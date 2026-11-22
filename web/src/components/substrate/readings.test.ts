@@ -18,6 +18,7 @@ import {
   servingEvidence,
   splitReading,
   tierReading,
+  shortSessionId,
 } from './readings'
 import { ApiError } from '../../api/client'
 import { substrateAttentionCount, substrateScreenCounts } from './attention'
@@ -460,5 +461,14 @@ describe('a template’s one memory-limit plan', () => {
     }
     expect(memoryRebuildStep(1)).toContain('the actor, move it')
     expect(memoryRebuildStep(4)).toContain('the actors, move them')
+  })
+})
+
+describe('shortSessionId', () => {
+  it('keeps the random tail, since UUIDv7 sessions started together share their leading digits', () => {
+    const a = shortSessionId('01a20561-c838-7e78-8774-cc8f79f013a8')
+    const b = shortSessionId('01a20561-16ba-7b0d-b4fd-5d664161cb1b')
+    expect(a).toBe('…79f013a8')
+    expect(a).not.toBe(b)
   })
 })
