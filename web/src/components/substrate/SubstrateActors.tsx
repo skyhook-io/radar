@@ -28,6 +28,7 @@ import {
   agentFilterValue,
   agentText,
   kagentCellText,
+  kagentUnreadText,
   kagentUnattributedText,
   shortSessionId,
   coverageInPart,
@@ -95,7 +96,8 @@ function AgentCell({ row, onAgent }: { row: SubstrateActorRow; onAgent?: (agent:
   const session = `kagent session ${shortSessionId(k.sessionId)}`
   if (k.kind === 'agentSession' && k.agent) {
     const agent = k.agent
-    const label = <span className="break-all font-mono text-[12px]">{agent.name}</span>
+    // Wraps after a hyphen, never mid-word, as the template column does.
+    const label = <Name name={agent.name} className="text-[12px]" />
     const hover = `${session} of Agent ${agentText(agent)}${k.earlierRevision ? `, on an earlier revision (${k.revision}) than the one new sessions start on` : ''}.${onAgent ? ' Click to list its sessions.' : ''}`
     return (
       <Tooltip content={hover} wrapperClassName="min-w-0 w-full">
@@ -467,8 +469,11 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
           </Collapse>
           <FilterChips chips={chips} />
         </div>}
+        {kagentUnreadText(data?.kagentUnread, data?.kagentAgents) && (
+          <p className="text-xs text-theme-text-secondary">{kagentUnreadText(data?.kagentUnread, data?.kagentAgents)}</p>
+        )}
         {kagentRequested && !kagentFilters ? (
-          <Notice>{kagentFeature.support === 'unsupported' ? 'Listing actors by kagent Agent needs a newer Radar in this cluster. Clear the kagent filters to list the actors.' : 'Checking whether Radar supports kagent filters…'}</Notice>
+          <Notice>{kagentFeature.support === 'unsupported' ? 'Listing actors by kagent Agent needs a newer Radar in this cluster.' : 'Checking whether Radar supports kagent filters…'}{' '}<button type="button" onClick={() => update({ agent: '', kagent: '' })} className="text-accent-text hover:underline">Clear kagent filters</button></Notice>
         ) : attentionOnly && data && data.attentionCount === undefined ? (
           <Notice>Filtering actors that need attention requires a newer Radar.</Notice>
         ) : notConnected && tier ? (
@@ -522,7 +527,9 @@ export function ActorsTable({
   const from = (data?.offset ?? page * ACTORS_PAGE_SIZE) + 1
   const to = (data?.offset ?? 0) + rows.length
   const cov = data?.coverage
-  const partial = coverageInPart(cov) || workerFilterPartial
+  // A kagent filter judged where the Agents weren't read: an Agent's count is a lower bound.
+  const agentsUnread = !!data?.kagentUnread?.length
+  const partial = coverageInPart(cov) || workerFilterPartial || agentsUnread
   const empty = loading
     ? 'Loading actors…'
     : !data
@@ -533,7 +540,9 @@ export function ActorsTable({
           ? 'No matching actors observed. Some worker disruptions could not be assessed.'
           : coverageInPart(cov)
           ? `No actors match in what Radar could read (${coverageReason(cov, 'actors')}).`
-          : 'No actors match.'
+          : agentsUnread
+            ? `No actors match where Radar could read kagent’s Agents; it couldn’t read them in ${data!.kagentUnread!.join(', ')}.`
+            : 'No actors match.'
   const pages = total !== undefined ? Math.ceil(total / ACTORS_PAGE_SIZE) : undefined
   return (
     <div aria-busy={placeholder || undefined} className={placeholder ? 'opacity-60' : undefined}>
