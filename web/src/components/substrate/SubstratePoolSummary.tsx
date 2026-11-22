@@ -13,7 +13,7 @@ import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { WorkspaceConditions } from '../workspace/WorkspaceConditions'
 import { coverageLabel } from '../workspace/coverage'
 import { RefreshFailedNotice } from '../workspace/layout'
-import { ACTOR_STATE_LABEL, definitiveFailure, attentionTone, placementTone, poolReadFailure, poolReading, splitReading, bytesText, coverageInPart, coverageReason, coverageUnread, cpuText, tierReading } from './readings'
+import { ACTOR_STATE_LABEL, compactActorLabel, definitiveFailure, attentionTone, placementTone, poolReadFailure, poolReading, splitReading, bytesText, coverageInPart, coverageReason, coverageUnread, cpuText, tierReading } from './readings'
 import { ACTOR_DRAWER_PARAM, SUBSTRATE_GROUP, SUBSTRATE_PATH, SUBSTRATE_SCREENS, encodeActorParam, substrateActorPath, substrateActorsPath, substratePoolPath, substrateTemplatePath } from './routes'
 import { IMPACT_LABEL, Name, Term, Unread, WorkerStateChip } from './shared'
 import { SlotsCell, slotsOffActive } from './SubstrateOverview'
@@ -66,15 +66,18 @@ function ActorCell({ actor, onOpen }: { actor: WorkerActor; onOpen: (ref: Substr
   // A lost sandbox is told apart by more than hue: a "lost" marker, so a 4px bar isn't the only cue.
   const lost = actor.workerImpact?.kind === 'restarted'
   const state = actor.workerImpact ? `${ACTOR_STATE_LABEL[actor.state]} · ${IMPACT_LABEL[actor.workerImpact.kind]}` : ACTOR_STATE_LABEL[actor.state]
+  const label = compactActorLabel(actor)
+  const agent = actor.kagent?.kind === 'agentSession' && actor.kagent.agent ? ` · kagent Agent ${actor.kagent.agent.name}` : ''
   return (
-    <Tooltip content={`${actor.atespace} / ${actor.name} · ${state} · template ${actor.template.name}${actor.workerImpact ? `. ${actor.workerImpact.reading}` : ''}`}>
+    <Tooltip content={`${actor.atespace} / ${actor.name}${agent} · ${state} · template ${actor.template.name}${actor.workerImpact ? `. ${actor.workerImpact.reading}` : ''}`}>
       <button
         type="button"
         onClick={() => onOpen(actor)}
         className="flex w-full min-w-0 items-center gap-1.5 rounded-md border border-theme-border bg-theme-base px-1.5 py-1 text-left font-mono text-[11px] text-theme-text-primary hover:bg-theme-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
       >
         <span aria-hidden className={clsx('h-3 w-1 shrink-0 rounded-sm', toneFillClass(tone))} />
-        <span className={clsx('min-w-0 truncate', lost && toneTextClass('unhealthy'))}>{actor.name}</span>
+        <span className={clsx('min-w-0 truncate', lost && toneTextClass('unhealthy'))}>{label.name}</span>
+        {label.agent && <span className="min-w-0 truncate font-sans text-theme-text-tertiary">{label.agent}</span>}
         {lost && <LostMarker />}
         <span className="sr-only">, {state}</span>
       </button>
