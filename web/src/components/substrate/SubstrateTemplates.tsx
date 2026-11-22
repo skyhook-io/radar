@@ -20,7 +20,7 @@ import { NotInContext, useContextPin } from './contextPin'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { type OpenSubject } from './SubstrateAttentionList'
 import { SubstrateConnectNotice, SubstrateTierBanner } from './SubstrateConnect'
-import { attentionTone, memoryRebuildStep, templateYamlCommand, bytesText, coverageInPart, coverageReason, cpuText, definitiveFailure, withoutReasonCode, fidelityLabel, goldenReading, splitReading, templateFilterValue, tierReading } from './readings'
+import { agentText, attentionTone, kagentGoldenStep, kagentTemplateText, memoryRebuildStep, templateYamlCommand, bytesText, coverageInPart, coverageReason, cpuText, definitiveFailure, withoutReasonCode, fidelityLabel, goldenReading, splitReading, templateFilterValue, tierReading } from './readings'
 import { SUBSTRATE_PATH, SUBSTRATE_SCREENS, substrateActorsPath, substrateTemplatePath } from './routes'
 import { CommandChip, Name, PoolMatchLinks, SUBSTRATE_TERMS, SUBSTRATE_WIDE, SubstrateCoverageNotice, SubstrateHeader, SubstrateSourceLine, Term, Unread, When, WholeNames } from './shared'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
@@ -83,6 +83,7 @@ export function SubstrateTemplatesScreen({ workspace, status }: { workspace?: Su
         <>
           <Name name={t.name} />
           <Sub><WholeNames text={t.atespace} /></Sub>
+          {kagentTemplateText(t.kagent) && <Sub><Tooltip content={kagentTemplateText(t.kagent)}><span>{t.kagent?.agent ? `kagent Agent ${agentText(t.kagent.agent)}` : 'kagent sandbox'}</span></Tooltip></Sub>}
         </>
       ),
     },
@@ -262,18 +263,21 @@ export function SubstrateTemplatePage({ template, onOpenSubject }: { template: S
   const crashGroup = workspace.data?.needsAttention.find((a) => a.rule === 'crashedActors')?.groups?.find((g) => g.subject?.kind === 'ActorTemplate' && g.subject.atespace === t.atespace && g.subject.name === t.name)
   const rebuild = t.golden.state === 'failed' && t.golden.cause === 'memoryLimit' && crashGroup?.cause === 'memoryLimit' && !crashGroup.kagent
   const crashStep = rebuild ? memoryRebuildStep(crashGroup!.count) : crashGroup?.nextStep
+  const agent = t.kagent?.kind === 'agentSession' ? t.kagent.agent : undefined
+  const goldenStep = agent ? kagentGoldenStep(agent, t.golden.cause === 'memoryLimit') : undefined
   const subject = { kind: 'ActorTemplate', namespace: t.atespace, group: '', name: t.name }
   const [lead, rest] = finding ? splitReading(finding.reading) : []
   const problem: WorkspaceProblem | undefined = finding ? {
     id: finding.id, category: finding.rule, source: 'reading', origin: { label: 'Substrate API and WorkerPool labels' },
     tone: attentionTone(finding), title: finding.rule === 'goldenSnapshotFailed' ? 'Startup snapshot failed' : 'No worker pool matches',
     subject, detail: lead, rawDetail: rest || (t.golden.error ? withoutReasonCode(t.golden.error) : undefined),
-    nextStep: rebuild && finding.rule === 'goldenSnapshotFailed' ? crashStep : finding.nextStep, rawDetailLabel: 'Details',
+    nextStep: finding.rule === 'goldenSnapshotFailed' ? goldenStep ?? (rebuild ? crashStep : finding.nextStep) : finding.nextStep, rawDetailLabel: 'Details',
   } : declaredNoPool || t.golden.state === 'failed' ? {
     id: 'template', category: 'startup', source: 'reading', subject, origin: { label: 'Substrate API and WorkerPool labels' },
     tone: declaredNoPool ? 'alert' : 'degraded',
     title: declaredNoPool ? 'No worker pool matches' : 'Startup snapshot failed',
     detail: declaredNoPool ? 'No pool’s labels match this template’s worker selector.' : 'New actors without a seed tag start from a cold boot. Substrate does not retry a failed build.',
+    nextStep: !declaredNoPool ? goldenStep : undefined,
     rawDetail: t.golden.error ? withoutReasonCode(t.golden.error) : undefined, rawDetailLabel: 'Details',
   } : undefined
   const actorCoverage = query.data?.coverage.actors
@@ -310,6 +314,22 @@ export function SubstrateTemplatePage({ template, onOpenSubject }: { template: S
           } />}
           <WorkspaceCard title="At a glance">
             <FactGrid>
+            {t.kagent && kagentTemplateText(t.kagent) && (
+              <FactRow label="kagent">
+                {t.kagent.agent ? (
+                  <>
+                    Agent{' '}
+                    <button type="button" onClick={() => onOpenSubject({ kind: 'Agent', namespace: t.kagent!.agent!.namespace, name: t.kagent!.agent!.name })} className="font-mono text-accent-text hover:underline">
+                      {agentText(t.kagent.agent)}
+                    </button>
+                    <div className="text-xs text-theme-text-secondary">{kagentTemplateText(t.kagent)}. kagent creates one template per revision and owns it.</div>
+                  </>
+                ) : (
+                  <span>{kagentTemplateText(t.kagent)}</span>
+                )}
+              </FactRow>
+            )}
+
               <FactRow label={<Term term="golden">Startup snapshot</Term>}>
                 <DimensionValue tone={declaredNoPool ? 'alert' : golden.severity === 'success' ? 'healthy' : golden.severity === 'warning' ? 'degraded' : 'neutral'}
                   source={<>Substrate template{t.golden.time && <> · <When iso={t.golden.time} prefix="updated" /></>}{t.golden.state === 'ready' && ' · New actors start from the golden snapshot'}</>}>
