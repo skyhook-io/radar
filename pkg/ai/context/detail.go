@@ -48,6 +48,7 @@ func minifyDetailUnstructured(obj map[string]any) map[string]any {
 func redactUnstructuredSecrets(obj map[string]any) {
 	stripK3sHelmValues(obj)
 	redactUpgradePlanEnvs(obj)
+	redactKagentLiterals(obj)
 	if spec, ok := obj["spec"]; ok {
 		RedactInlineSecrets(spec)
 	}

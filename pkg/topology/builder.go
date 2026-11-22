@@ -7193,6 +7193,10 @@ var genericCRDExclusions = map[string]map[string]bool{
 	"monitoring.coreos.com":         {"servicemonitor": true, "podmonitor": true},
 	"bitnami.com":                   {"sealedsecret": true},
 	"policy.networking.k8s.io":      {"clusternetworkpolicy": true},
+	// Read paths authorize these per kind (their spec can hold request
+	// headers inline); a topology frame is authorized per namespace, so they
+	// are never drawn.
+	"api.kagent.dev": {"remotemcpserver": true, "modelconfig": true},
 	"aquasecurity.github.io": {
 		"vulnerabilityreport": true, "configauditreport": true,
 		"exposedsecretreport": true, "sbomreport": true,
@@ -7208,10 +7212,12 @@ func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
 
 // ExactAccessCRD reports custom resources a caller may read only with access
 // to their own kind, not just to their namespace: Trivy reports can quote
-// secrets, and a MetalLB BGPPeer can hold its session password inline. The
+// secrets, a MetalLB BGPPeer can hold its session password inline, and a
+// kagent RemoteMCPServer or ModelConfig can hold request headers inline. The
 // topology never draws them from namespace visibility alone.
 func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers"
+	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers" ||
+		gvr.Group == "api.kagent.dev" && (gvr.Resource == "remotemcpservers" || gvr.Resource == "modelconfigs")
 }
 
 type exactCRDProvider interface {
