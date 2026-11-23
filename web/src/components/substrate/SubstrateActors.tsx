@@ -256,26 +256,28 @@ function WorkerCell({ row }: { row: SubstrateActorRow }) {
  * whole: the atespace rides beside the name rather than in a column of its
  * own. Narrow folds the atespace and template under the name.
  */
-function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage }): TableColumn<SubstrateActorRow>[] {
+function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage; revisionOnly?: boolean }): TableColumn<SubstrateActorRow>[] {
   return [
     {
-      header: 'Actor',
-      width: agent ? (wide ? '13%' : '23%') : (wide ? '15%' : '26%'),
+      header: agent?.revisionOnly ? 'Session' : 'Actor',
+      width: agent?.revisionOnly ? (wide ? '18%' : '23%') : agent ? (wide ? '13%' : '23%') : (wide ? '15%' : '26%'),
       cell: (r) => (
         <>
           <ActorName row={r} />
-          <Sub>{r.atespace}{!wide && <> · {r.template.name}</>}</Sub>
+          <Sub>{r.atespace}{!wide && !agent?.revisionOnly && <> · {r.template.name}</>}</Sub>
         </>
       ),
     },
     { header: 'State', width: wide ? '24%' : '29%', cell: (r) => <StateCell row={r} /> },
-    ...(wide ? [{ header: 'Template', width: '16%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
-    ...(agent ? [{ header: 'kagent Agent', width: wide ? '13%' : '16%', cell: (r: SubstrateActorRow) => <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),
+    ...(wide && !agent?.revisionOnly ? [{ header: 'Template', width: '16%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
+    ...(agent ? [{ header: agent.revisionOnly ? 'Revision' : 'kagent Agent', width: agent.revisionOnly ? '16%' : wide ? '13%' : '16%', cell: (r: SubstrateActorRow) => agent.revisionOnly ? (
+      <span className="text-xs">{r.kagent?.kind === 'agentSession' ? <>{r.kagent.newSessions ? 'Current' : r.kagent.earlierRevision ? 'Earlier' : 'Latest change'}<span className="block font-mono text-theme-text-tertiary">{shortRevision(r.kagent.revision)}</span></> : 'Unattributed'}</span>
+    ) : <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),
     { header: 'Worker or last node', width: wide ? '14%' : '20%', cell: (r) => <WorkerCell row={r} /> },
-    { header: 'Newest snapshot', width: wide ? '15%' : '21%', cell: (r) => <SnapshotCell row={r} /> },
+    { header: agent?.revisionOnly ? 'Saved session state' : 'Newest snapshot', width: wide ? '15%' : '21%', cell: (r) => <SnapshotCell row={r} /> },
     ...(wide
       ? [{
-          header: 'Last updated',
+          header: agent?.revisionOnly ? 'Updated' : 'Last updated',
           width: '12%',
           cell: (r: SubstrateActorRow) =>
             r.updateTime ? (
@@ -541,6 +543,7 @@ export function ActorsTable({
   onOpenActor,
   openActor,
   onAgent,
+  revisionOnly,
 }: {
   sort?: ActorSort
   workerFilterPartial?: boolean
@@ -554,6 +557,7 @@ export function ActorsTable({
   openActor: SubstrateRef | null
   /** Lists an Agent's sessions; absent where the Radar can't filter by Agent. */
   onAgent?: (agent: KagentAgentRef) => void
+  revisionOnly?: boolean
 }) {
   const wide = useMediaQuery(SUBSTRATE_WIDE)
   const rows = data?.rows ?? []
@@ -581,7 +585,7 @@ export function ActorsTable({
   return (
     <div aria-busy={placeholder || undefined} className={placeholder ? 'opacity-60' : undefined}>
       <SectionTable
-        columns={actorColumns(wide, onOpenActor, data?.kagentAgents || rows.some((r) => r.kagent) ? { onAgent, coverage: data?.kagentAgents } : undefined)}
+        columns={actorColumns(wide, onOpenActor, revisionOnly || data?.kagentAgents || rows.some((r) => r.kagent) ? { onAgent, coverage: data?.kagentAgents, revisionOnly } : undefined)}
         rows={rows}
         rowKey={(r) => `${r.atespace}/${r.name}`}
         rowResource={(r) => actorRowResource(r)}
