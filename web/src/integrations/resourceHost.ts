@@ -6,7 +6,7 @@ import type { SelectedResource } from '../types'
 import { kindToPluralWithGroup } from '../utils/navigation'
 
 export type HostResource = Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>
-export type DetailSlots = Pick<ComponentProps<typeof WorkloadView>, 'renderSummary' | 'renderHeaderActions' | 'extraTabs' | 'renderStatusBadge' | 'breadcrumb'>
+export type DetailSlots = Pick<ComponentProps<typeof WorkloadView>, 'renderSummary' | 'renderHeaderActions' | 'extraTabs' | 'renderStatusBadge' | 'breadcrumb' | 'showYamlTab'>
 export type HostFeatures = Partial<Record<RadarFeature, RadarFeatureSupport>>
 export type KindListMode = 'table' | 'wait' | 'view'
 export interface HostKind { name: string; kind: string; group: string }
@@ -59,7 +59,7 @@ export function hostsForResource(hosts: readonly ResourceHost[], resource: HostR
 }
 
 export function resourceHostForSlot(hosts: readonly ResourceHost[], resource: HostResource, slot: ExclusiveDetailSlot, features?: HostFeatures): ResourceHost | undefined {
-  return hostsForResource(hosts, resource, features).find(host => host.detailOwnership?.includes(slot))
+  return hostsForResource(hosts, resource, features).find(host => host.detailOwnership?.includes(slot) && (host.feature !== 'kagentWorkspace' || !features || hostSupport(host, features) === 'supported'))
 }
 
 export function composeResourceHosts(hosts: readonly ResourceHost[]): RendererOverrides {
@@ -101,6 +101,7 @@ export function composeDetailSlots(contributions: readonly { id: string; slots: 
   }
   return {
     ...(summary ? { renderSummary: summary, ...(breadcrumb ? { breadcrumb } : {}) } : {}),
+    ...(contributions.some(host => host.slots?.showYamlTab === false) ? { showYamlTab: false } : {}),
     ...(badge ? { renderStatusBadge: badge } : {}),
     ...(actions.length ? { renderHeaderActions: (props: Parameters<NonNullable<DetailSlots['renderHeaderActions']>>[0]) => actions.map(host => createElement(Fragment, { key: host.id }, host.slots!.renderHeaderActions!(props))) } : {}),
     ...(tabs.length ? { extraTabs: tabs } : {}),

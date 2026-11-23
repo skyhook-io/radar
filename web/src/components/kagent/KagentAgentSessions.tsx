@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useLocation } from 'react-router-dom'
 import { MessagesSquare } from 'lucide-react'
 import { RadarUpgradeNote, Section } from '@skyhook-io/k8s-ui'
 import { isForbiddenError } from '../../api/client'
@@ -32,9 +33,12 @@ export interface KagentAgentSessionsProps {
  */
 export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: KagentAgentSessionsProps) {
   const navigate = useWorkspaceNavigate()
+  const location = useLocation()
   const { connection } = useConnection()
   const query = useKagentAgentSessions(agent)
-  const openActor = onOpenActor ?? ((ref: SubstrateRef) => navigate(substrateActorPath(ref, connection.context || undefined)))
+  const openActor = onOpenActor ?? ((ref: SubstrateRef) => navigate(substrateActorPath(ref, connection.context || undefined), location.pathname.startsWith('/kagent/agents/') ? {
+    state: { returnLabel: `Agent: ${agent.name}`, returnPath: location.pathname + location.search, returnCtx: connection.context },
+  } : undefined))
   const openSessions = onOpenSessions ?? ((a: KagentAgentRef) => navigate(substrateActorsPath({ agent: agentFilterValue(a) })))
   const frame = (body: ReactNode) => <Section title="Sessions" icon={MessagesSquare} defaultExpanded><div className="space-y-2">{body}</div></Section>
 
@@ -49,8 +53,8 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
 
   const lower = !data.complete
   const total = data.sessions.total
-  const earlier = data.onEarlierRevisions
-  const current = total - earlier
+  const current = data.revisions.filter(r => r.newSessions).reduce((n, r) => n + r.sessions, 0)
+  const other = total - current
   const actorsIncomplete = data.coverage.actors.state !== 'full' && !data.coverage.actors.readAtespaces?.includes(agent.namespace) || data.coverage.actors.code === 'capExceeded'
   const templatesIncomplete = data.hintedEarlierRevisions > 0 && data.coverage.templates.state !== 'full'
   return frame(
@@ -60,7 +64,7 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
         <p className="text-sm text-theme-text-primary">
           <span className="font-medium">{count(total, lower)}</span> {total === 1 && !lower ? 'session' : 'sessions'}
           {total > 0 && (
-            <span className="text-theme-text-secondary"> · {count(current, lower)} on the current revision, {count(earlier, lower)} on earlier ones</span>
+            <span className="text-theme-text-secondary"> · {count(current, lower)} on the new-sessions revision, {count(other, lower)} on other revisions</span>
           )}
           {data.needAttention > 0 && <span className="text-theme-text-secondary"> · {count(data.needAttention, lower)} {data.needAttention === 1 ? 'needs' : 'need'} attention</span>}
         </p>

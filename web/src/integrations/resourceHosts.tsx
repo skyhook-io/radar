@@ -110,7 +110,11 @@ export function resourceIssueDetail(resource: HostResource, props: { issue: { ki
 
 export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[], features?: HostFeatures): DetailSlots {
   const slots = hostsForResource(resourceHosts, resource, features)
-    .map(host => ({ id: host.id, slots: host.detailSlots?.(resource) }))
+    .map(host => {
+      const support = features && host.feature === 'kagentWorkspace' ? hostSupport(host, features) : 'supported'
+      const slots = support === 'unsupported' ? undefined : host.detailSlots?.(resource)
+      return { id: host.id, slots: support === 'unknown' ? { showYamlTab: slots?.showYamlTab } : slots }
+    })
   return composeDetailSlots(slots, inheritedTabs)
 }
 
@@ -135,7 +139,8 @@ export function useResourceHostFeatures(): HostFeatures {
   const { support: cnpgWorkspace } = useRadarFeature('cnpgWorkspace')
   const { support: veleroWorkspace } = useRadarFeature('veleroWorkspace')
   const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
-  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace])
+  const { support: kagentWorkspace } = useRadarFeature('kagentWorkspace')
+  return useMemo(() => ({ cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace }), [cnpgWorkspace, veleroWorkspace, substrateWorkspace, kagentWorkspace])
 }
 
 
