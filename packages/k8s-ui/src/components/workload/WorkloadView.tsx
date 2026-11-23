@@ -412,6 +412,7 @@ type WorkloadViewBaseProps = {
   subheader?: ReactNode
   /** Expanded view: tab ids in display order; tabs not listed follow in their usual order. */
   tabOrder?: string[]
+  showYamlTab?: boolean
   /** Expanded view: relabel, lead, or replace the whole "Spec & status" body. */
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
   /** Domain actions rendered in the header (drawer and expanded). */
@@ -604,6 +605,7 @@ export function WorkloadView({
   extraTabsComplete,
   tabOrder,
   specTab,
+  showYamlTab = true,
   subheader,
   renderHeaderActions,
   renderShareAction,
@@ -660,7 +662,8 @@ export function WorkloadView({
   }, [notifyTabChange])
 
   // Collapsed mode state (YAML toggle for drawer mode)
-  const [showYaml, setShowYaml] = useState(initialTab === 'yaml')
+  const [yamlRequested, setShowYaml] = useState(initialTab === 'yaml')
+  const showYaml = showYamlTab && yamlRequested
   const [drawerSpec, setDrawerSpec] = useState(false)
   useEffect(() => {
     setShowYaml(initialTab === 'yaml')
@@ -957,7 +960,7 @@ export function WorkloadView({
       category: 'Drawer' as const,
       scope: 'drawer' as const,
       handler: () => switchView(true),
-      enabled: active && !expanded,
+      enabled: active && !expanded && showYamlTab,
     },
     {
       id: 'drawer-detail',
@@ -968,7 +971,7 @@ export function WorkloadView({
       handler: () => switchView(false),
       enabled: active && !expanded,
     },
-  ], [active, expanded, onBack, onClose, switchView]))
+  ], [active, expanded, onBack, onClose, switchView, showYamlTab]))
 
   const rolloutDisplay = resource && isRolloutStatusKind(apiKind)
     ? getWorkloadDisplayStatus(resource, apiKind, workloadPods)
@@ -1102,7 +1105,7 @@ export function WorkloadView({
       hidden: !(renderDiagnoseTabForState && (isDiagnoseKind(apiKind, group) || (reachableVia?.length ?? 0) > 0)),
     },
     { id: 'cost', label: 'Cost', icon: <Coins className="w-4 h-4" />, hidden: !costTabVisible },
-    { id: 'yaml', label: 'YAML', icon: <FileText className="w-4 h-4" /> },
+    { id: 'yaml', label: 'YAML', icon: <FileText className="w-4 h-4" />, hidden: !showYamlTab },
   ]
   const allTabs = orderById(mergeExtraTabs(tabs, availableExtraTabs), expanded ? tabOrder : undefined)
   const tabIsVisible = (id: TabType) => allTabs.some((tab) => tab.id === id && !tab.hidden)
@@ -1117,6 +1120,7 @@ export function WorkloadView({
   const logsTarget = tabTarget('logs')
   const topologyTarget = tabTarget('topology')
   const hiddenBuiltInTab = (
+    (requestedTab === 'yaml' && !showYamlTab) ||
     (requestedTab === 'spec' && !!resource && !resourceLoading && !expandedSummary) ||
     (requestedTab === 'topology' && topologyTabHidden) ||
     (requestedTab === 'metrics' && (!renderMetricsTab || (!!resource && !resourceLoading && !showMetricsTab))) ||
@@ -1244,7 +1248,7 @@ export function WorkloadView({
             data={resource}
             onClose={onClose}
             showYaml={showYaml}
-            onToggleYaml={drawerSummary ? undefined : () => switchView(!showYaml)}
+            onToggleYaml={drawerSummary || !showYamlTab ? undefined : () => switchView(!showYaml)}
             {...actionsBarPropsForState}
             leadingActions={headerActions}
           />
@@ -1257,6 +1261,7 @@ export function WorkloadView({
           <div className="shrink-0 border-b border-theme-border-subtle px-4 py-2.5" role="tablist" aria-label="Detail view">
             <div className="inline-flex rounded-lg bg-theme-elevated p-0.5 text-xs">
               {([['overview', 'Overview'], ['spec', 'Spec & status'], ['yaml', 'YAML']] as const).map(([id, label]) => {
+                if (id === 'yaml' && !showYamlTab) return null
                 const on = id === 'yaml' ? showYaml : !showYaml && (id === 'spec' ? drawerSpec : !drawerSpec)
                 return (
                   <button
