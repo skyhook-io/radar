@@ -83,7 +83,7 @@ export function SubstrateTemplatesScreen({ workspace, status }: { workspace?: Su
         <>
           <Name name={t.name} />
           <Sub><WholeNames text={t.atespace} /></Sub>
-          {kagentTemplateText(t.kagent) && <Sub><Tooltip content={kagentTemplateText(t.kagent)}><span>{t.kagent?.agent ? `kagent Agent ${agentText(t.kagent.agent)}` : 'kagent sandbox'}</span></Tooltip></Sub>}
+          {kagentTemplateText(t.kagent) && <Sub><Tooltip content={kagentTemplateText(t.kagent)}><span>{t.kagent?.kind === 'agentSession' ? `kagent Agent ${agentText(t.kagent.agent)}` : 'kagent sandbox'}</span></Tooltip></Sub>}
         </>
       ),
     },
@@ -314,13 +314,13 @@ export function SubstrateTemplatePage({ template, onOpenSubject }: { template: S
           } />}
           <WorkspaceCard title="At a glance">
             <FactGrid>
-            {t.kagent && kagentTemplateText(t.kagent) && (
+            {kagentTemplateText(t.kagent) && (
               <FactRow label="kagent">
-                {t.kagent.agent ? (
+                {agent ? (
                   <>
                     Agent{' '}
-                    <button type="button" onClick={() => onOpenSubject({ kind: 'Agent', namespace: t.kagent!.agent!.namespace, name: t.kagent!.agent!.name })} className="font-mono text-accent-text hover:underline">
-                      {agentText(t.kagent.agent)}
+                    <button type="button" onClick={() => onOpenSubject({ kind: 'Agent', namespace: agent.namespace, name: agent.name })} className="font-mono text-accent-text hover:underline">
+                      {agentText(agent)}
                     </button>
                     <div className="text-xs text-theme-text-secondary">{kagentTemplateText(t.kagent)}. kagent creates one template per revision and owns it.</div>
                   </>

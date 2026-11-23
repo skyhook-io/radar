@@ -134,15 +134,14 @@ export function egressText(e: SubstrateEgress): { text: ReactNode; tone: 'neutra
   }
 }
 
-function KagentFact({ detail, onOpenSubject }: { detail: SubstrateActorDetail; onOpenSubject?: OpenSubject }) {
-  const session = detail.actor.kagent!
+function KagentFact({ detail, session, onOpenSubject }: { detail: SubstrateActorDetail; session: NonNullable<SubstrateActorDetail['actor']['kagent']>; onOpenSubject?: OpenSubject }) {
   const k = detail.row.kagent
   return (
     <FactRow label="kagent">
       <Tooltip content={`kagent session ${session.sessionId}`}>
         <span>session <span className="font-mono">{shortSessionId(session.sessionId)}</span></span>
       </Tooltip>
-      {k?.kind === 'agentSession' && k.agent ? (
+      {k?.kind === 'agentSession' ? (
         <div>
           Agent <SubjectLink subject={{ kind: 'Agent', namespace: k.agent.namespace, name: k.agent.name }} label={`${k.agent.namespace}/${k.agent.name}`} onOpen={onOpenSubject} withKind={false} />
           {k.earlierRevision && <span className="text-xs text-theme-text-secondary"> · on an earlier revision ({k.revision}) than the one new sessions start on</span>}
@@ -162,7 +161,7 @@ function ActorAbout({ detail, onOpenSubject }: { detail: SubstrateActorDetail; o
   const { actor, template } = detail
   return (
     <FactGrid>
-      {actor.kagent && <KagentFact detail={detail} onOpenSubject={onOpenSubject} />}
+      {actor.kagent && <KagentFact detail={detail} session={actor.kagent} onOpenSubject={onOpenSubject} />}
       <FactRow label="Template">
         <SubjectLink subject={{ kind: 'ActorTemplate', ...actor.template }} onOpen={onOpenSubject} withKind={false} />
         {template && <div className="text-xs text-theme-text-tertiary">
