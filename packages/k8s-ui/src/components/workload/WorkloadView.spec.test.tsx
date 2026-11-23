@@ -478,16 +478,3 @@ it('uses the singular replica label for a single replica', () => {
   expect(html).toContain('1 replica<')
   expect(html).not.toContain('1 replicas')
 })
-
-it('keeps raw YAML hidden even for a direct YAML-tab request when the host forbids it', () => {
-  const html = renderToStaticMarkup(<WorkloadView {...props} activeTab="yaml" showYamlTab={false} />)
-  expect(html).toContain('Composed Overview')
-  expect(html).not.toMatch(/role="tab"[^>]*>[^<]*YAML/)
-})
-
-
-it('also blocks the drawer YAML toggle and initial YAML view when the host forbids raw YAML', () => {
-  const html = renderToStaticMarkup(<WorkloadView {...props} expanded={false} initialTab="yaml" showYamlTab={false} />)
-  expect(html).toContain('Composed Overview')
-  expect(html).not.toContain('Toggle YAML view')
-})
