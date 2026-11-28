@@ -5,7 +5,7 @@ When `GET /api/capabilities` reports `features.reviewedWorkloadActions: true`, c
 - `POST /api/workloads/{kind}/{namespace}/{name}/actions/preview`
 - `POST /api/workloads/{kind}/{namespace}/{name}/actions/execute`
 
-Requests bind to the active cluster connection, respect `--namespace-scope`, cap bodies at 2048 bytes (`413`), and decode JSON strictly (`400` on unknown or duplicate keys, trailing tokens, `null` `parameters`, or unsupported fields). For in-cluster RBAC setup, see [In-Cluster Deployment](in-cluster.md#reviewed-workload-actions).
+Requests bind to the active cluster connection, respect `--namespace-scope`, cap bodies at 2048 bytes (`413`), and decode JSON strictly (`400` on unknown or duplicate keys, trailing tokens, `null` `parameters`, or unsupported fields). For in-cluster permissions, see [In-Cluster RBAC](in-cluster.md#rbac) and [Reviewed workload access](in-cluster.md#reviewed-workload-actions).
 
 ## Request Envelope
 
@@ -59,7 +59,7 @@ Preview omits `parameters` (`{"action":"restart"}`) and returns a UTC marker in 
 
 - **Preview is read-only:** Preview never writes to Kubernetes. It returns the target identity, `field`, `before` (`null` when `spec.replicas` is unset), `after`, `effect`, `uid`, `resourceVersion`, `generation` (when present), and an opaque `reviewToken`. Admission and write RBAC are evaluated at execute time. When relevant, consult `POST /api/gitops/write-evidence`; autoscalers or GitOps controllers may still reconcile over live changes.
 - **Caller identity:** Requests run with the caller's live Kubernetes identity (impersonation or bearer token when auth is enabled). With `requireUserIdentity: true`, Radar rejects disabled auth, local/ServiceAccount/background principals, unverified identity headers, and tokenless user-token callers before any Kubernetes call (`403 workload_action_user_required`).
-- **Freshness and staleness:** `reviewToken` is an opaque digest binding the proposal to the target's material state; it carries no permissions and is not an approval record. Without `expectedResourceVersion`, status-only updates between preview and execute are allowed; with it, any `resourceVersion` change returns `409 workload_changed`.
+- **Freshness and staleness:** `reviewToken` is an opaque digest binding the proposal to the target's material state; it carries no permissions and is not an approval record. Clients that collect approvals should record the decision, reviewer, cluster, and exact request before dispatch. Without `expectedResourceVersion`, status-only updates between preview and execute are allowed; with it, any `resourceVersion` change returns `409 workload_changed`.
 - **Write outcomes:** Execute reads the live target, validates preconditions, and sends one versioned merge patch pinned to `metadata.uid` and `metadata.resourceVersion` without blind retries. For native `apps`/`batch` workloads, a successful change must advance an existing positive `generation`.
 
 ### Important Error Codes
