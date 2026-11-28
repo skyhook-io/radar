@@ -10,6 +10,7 @@ import { workloadPodAwaitsScheduling } from '../capacity/podDemandGate'
 import { Stethoscope } from 'lucide-react'
 import {
   WorkloadView as BaseWorkloadView,
+  WorkloadSourceSection,
   EditableYamlView,
   FetchResult,
   Section,
@@ -120,6 +121,8 @@ import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
+import { getApiBase } from '../../api/config'
+import { supportsWorkloadSource, toWorkloadSourceState, useWorkloadSource } from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
@@ -753,6 +756,10 @@ export function WorkloadView({
         queryKey: ['workload-pods', apiKind, namespace, name],
         ...(apiKind === 'rayclusters' ? { type: 'active' as const } : {}),
       }),
+      queryClient.refetchQueries({
+        queryKey: ['workload-source', getApiBase(), apiKind.toLowerCase(), namespace, name],
+        type: 'active',
+      }),
     ])
   }, [apiKind, effectiveGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
   const podWorkloadOwner = useMemo(
@@ -1291,6 +1298,17 @@ export function WorkloadView({
 
   const supportsWorkloadPods = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(apiKind)
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
+  const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
+  const workloadSourceEnabled =
+    workloadSourceSupported &&
+    rest.active !== false &&
+    !isNotFoundError(resourceError) &&
+    (!expanded || migratedTab === 'overview')
+  const workloadSourceQuery = useWorkloadSource(apiKind, namespace, name, workloadSourceEnabled)
+  const workloadSource =
+    workloadSourceSupported && !isNotFoundError(resourceError) && (workloadSourceEnabled || workloadSourceQuery.data)
+      ? toWorkloadSourceState(workloadSourceQuery)
+      : undefined
   const workloadAwaitsCapacity =
     karpenter?.state === 'available' &&
     (workloadPodsQuery.data?.pods ?? []).some(workloadPodAwaitsScheduling)
@@ -1356,6 +1374,7 @@ export function WorkloadView({
         }
         workloadPodsLoading={supportsWorkloadPods ? workloadPodsQuery.isLoading : false}
         workloadPodsError={supportsWorkloadPods ? (workloadPodsQuery.error as Error | null) : null}
+        workloadSource={workloadSource}
         servingResources={servingResources}
         renderServicePortAction={renderServicePortAction}
         renderServicePortPanel={renderServicePortPanel}
@@ -1423,7 +1442,16 @@ export function WorkloadView({
               name={n}
               resource={res}
               selectedRunKey={selectedRunKey}
-              leadContent={leadContent}
+              leadContent={
+                workloadSource ? (
+                  <>
+                    {leadContent}
+                    <WorkloadSourceSection state={workloadSource} variant="card" />
+                  </>
+                ) : (
+                  leadContent
+                )
+              }
               canViewLogs={baseActionsBarProps.canViewLogs}
               onSelectRun={handleSelectedRunChange}
               onSwitchToLogs={() => handleTabChange('logs')}

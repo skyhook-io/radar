@@ -1,0 +1,590 @@
+import type { ReactNode } from 'react'
+import { clsx } from 'clsx'
+import { AlertTriangle, ExternalLink, GitCommitHorizontal } from 'lucide-react'
+import type {
+  DeploymentSourceEntry,
+  ImageSourceAlternative,
+  ImageSourceContainerKind,
+  ImageSourceOrigin,
+  ImageSourceSuspect,
+  WorkloadDeploymentSource,
+  WorkloadDeploymentUnknown,
+  WorkloadImageSource,
+  WorkloadSourceState,
+} from '../../types/workload-source'
+import {
+  buildCommitBrowseUrl,
+  buildForgeRepoBrowseUrl,
+  formatRepoDisplayName,
+  shortCommitSha,
+} from '../../utils/git-provider-urls'
+import { formatRelativeAgeTime } from '../../utils/format'
+import { pluralize } from '../../utils/pluralize'
+import { Badge } from '../ui/Badge'
+import { Disclosure } from '../ui/Disclosure'
+import { RadarUpgradeNote } from '../ui/RadarUpgradeNote'
+import { Tooltip } from '../ui/Tooltip'
+import { Section } from '../ui/drawer-components'
+
+const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
+const CREDENTIALS_DOCS_URL = `${DOCS_URL}#authorization-and-private-registry-credentials`
+
+export interface WorkloadSourceSectionProps {
+  state?: WorkloadSourceState
+  variant?: 'inline' | 'card' | 'section'
+  className?: string
+}
+
+const CONTAINER_KIND_RANK: Record<ImageSourceContainerKind, number> = {
+  container: 0,
+  sidecar: 1,
+  init: 2,
+  ephemeral: 3,
+}
+
+const CONTAINER_KIND_BADGE: Partial<Record<ImageSourceContainerKind, string>> = {
+  sidecar: 'sidecar',
+  init: 'init',
+  ephemeral: 'ephemeral',
+}
+
+export function originLabel(from: ImageSourceOrigin): string {
+  switch (from) {
+    case 'provenance':
+      return 'build provenance'
+    case 'oci-label':
+      return 'image label'
+    case 'label-schema':
+      return 'image label (label-schema)'
+    case 'pod-env':
+    case 'image-env':
+      return 'DD_GIT_* variable'
+    case 'image-tag':
+      return 'tag looks like a commit (unverified)'
+  }
+}
+
+function suspectText(suspect: ImageSourceSuspect): string {
+  switch (suspect) {
+    case 'may_be_inherited':
+      return 'This label may come from the base image'
+    case 'dirty_checkout':
+      return 'Built from a modified checkout'
+  }
+}
+
+function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: string } {
+  switch (reason) {
+    case 'no_source_metadata':
+      return {
+        content: (
+          <>
+            This image doesn&apos;t say which commit it was built from. Add{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">
+              org.opencontainers.image.source
+            </code>{' '}
+            and{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">.revision</code>{' '}
+            labels in CI (docker/metadata-action sets them).
+          </>
+        ),
+        docsUrl: DOCS_URL,
+      }
+    case 'registry_auth_required':
+      return {
+        content: "Radar can't read this private image's metadata.",
+        docsUrl: CREDENTIALS_DOCS_URL,
+      }
+    case 'rate_limited':
+      return {
+        content: 'The image registry rate-limited metadata lookups. Try again shortly.',
+      }
+    case 'registry_unavailable':
+      return {
+        content: "Couldn't reach the image registry to read metadata.",
+      }
+    case 'registry_blocked':
+      return {
+        content: 'Radar blocked this registry address under its network policy.',
+        docsUrl: CREDENTIALS_DOCS_URL,
+      }
+    case 'budget_exhausted':
+      return {
+        content: 'Reading image metadata timed out before the registry answered.',
+      }
+    case 'image_not_found':
+      return {
+        content: "The running image digest wasn't found in the registry.",
+      }
+    case 'image_identity_unknown':
+      return {
+        content: 'Waiting for the container runtime to report an image digest.',
+      }
+    default:
+      return {
+        content: "Image source metadata couldn't be read.",
+      }
+  }
+}
+
+function deploymentUnknownText(reason: string): string | null {
+  switch (reason) {
+    case 'no_manager':
+      return null
+    case 'manager_ambiguous':
+      return 'Deployed by an ambiguous GitOps manager; synced revision unavailable.'
+    case 'manager_unreadable':
+      return "GitOps manager couldn't be read with your current permissions."
+    case 'manager_unsupported':
+      return "Managed by a tool that doesn't expose a synced revision in Radar's cache."
+    default:
+      return 'Deployment manager synced revision unavailable.'
+  }
+}
+
+function deploymentToolPrefix(tool: string, kind: string): string {
+  switch (tool) {
+    case 'argocd':
+      return `Argo CD ${kind}`
+    case 'flux':
+      return `Flux ${kind}`
+    case 'helm':
+      return `Helm ${kind}`
+    default:
+      return kind
+  }
+}
+
+function cleanRepoPath(path: string | undefined): string {
+  if (!path) return ''
+  const trimmed = path.trim().replace(/^\.\/+/, '').replace(/^\/+/, '').replace(/\/+$/, '')
+  return trimmed === '.' ? '' : trimmed
+}
+
+function orderImageRows(images: WorkloadImageSource[]): WorkloadImageSource[] {
+  return images
+    .map((row, index) => ({ row, index }))
+    .sort((a, b) => {
+      const rankDiff = (CONTAINER_KIND_RANK[a.row.kind] ?? 4) - (CONTAINER_KIND_RANK[b.row.kind] ?? 4)
+      return rankDiff !== 0 ? rankDiff : a.index - b.index
+    })
+    .map((entry) => entry.row)
+}
+
+function rowOriginSummary(row: WorkloadImageSource): string | null {
+  const repo = row.source.repository
+  const rev = row.source.revision
+  const candidate = row.source.revisionCandidate
+
+  if (repo && rev) {
+    const repoOrigin = originLabel(repo.from)
+    const revOrigin = originLabel(rev.from)
+    return repoOrigin === revOrigin
+      ? repoOrigin
+      : `repo: ${repoOrigin} · commit: ${revOrigin}`
+  }
+  if (repo && candidate) {
+    return `repo: ${originLabel(repo.from)} · ${originLabel(candidate.from)}`
+  }
+  if (repo) return originLabel(repo.from)
+  if (rev) return originLabel(rev.from)
+  if (candidate) return originLabel(candidate.from)
+  return null
+}
+
+function collectSuspects(row: WorkloadImageSource): ImageSourceSuspect[] {
+  const seen = new Set<ImageSourceSuspect>()
+  for (const fact of [row.source.repository, row.source.revision]) {
+    if (fact?.suspect) seen.add(fact.suspect)
+  }
+  return Array.from(seen)
+}
+
+function SourceSkeleton() {
+  return (
+    <div className="space-y-2" role="status" aria-busy="true">
+      <span className="sr-only">Loading workload source</span>
+      <div className="h-4 w-56 animate-pulse rounded bg-theme-elevated" />
+      <div className="h-3.5 w-40 animate-pulse rounded bg-theme-elevated" />
+    </div>
+  )
+}
+
+function ExternalLinkAnchor({ href, children, className }: { href: string; children: ReactNode; className?: string }) {
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={clsx('inline-flex items-center gap-1 text-accent-text hover:underline', className)}
+    >
+      <span>{children}</span>
+      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden />
+    </a>
+  )
+}
+
+function CommitValue({
+  repoURL,
+  revision,
+  unverified = false,
+}: {
+  repoURL?: string
+  revision: string
+  unverified?: boolean
+}) {
+  const short = shortCommitSha(revision)
+  const commitUrl = unverified ? null : buildCommitBrowseUrl(repoURL, revision)
+  const needsTooltip = short !== revision
+
+  const node = commitUrl ? (
+    <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
+      {short}
+    </ExternalLinkAnchor>
+  ) : (
+    <span
+      className={clsx(
+        'font-mono text-xs',
+        unverified ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+      )}
+    >
+      {short}
+    </span>
+  )
+
+  if (!needsTooltip) return node
+  return <Tooltip content={revision}>{node}</Tooltip>
+}
+
+function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
+  const fieldLabel = alt.field === 'repository' ? 'Repository' : 'Commit'
+  const displayValue =
+    alt.field === 'repository' ? formatRepoDisplayName(alt.value) : shortCommitSha(alt.value)
+  return (
+    <li className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-theme-text-secondary">
+      <span className="text-theme-text-tertiary">{fieldLabel}:</span>
+      <span className="break-all font-mono text-theme-text-primary">{displayValue}</span>
+      <span className="text-theme-text-tertiary">({originLabel(alt.from)})</span>
+      {alt.suspect && <span className="text-warning-text">· {suspectText(alt.suspect)}</span>}
+    </li>
+  )
+}
+
+function ImageSourceRow({
+  row,
+  showPodCount,
+}: {
+  row: WorkloadImageSource
+  showPodCount: boolean
+}) {
+  const isSecondary = row.kind !== 'container'
+  const kindBadge = CONTAINER_KIND_BADGE[row.kind]
+  const repo = row.source.repository
+  const rev = row.source.revision
+  const candidate = !rev ? row.source.revisionCandidate : undefined
+  const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
+  const repoUrl = repo ? buildForgeRepoBrowseUrl(repo.value) : null
+  const hasCodeFacts = Boolean(repo || rev || candidate)
+  const originText = hasCodeFacts ? rowOriginSummary(row) : null
+  const suspects = collectSuspects(row)
+  const alternatives = row.source.alternatives ?? []
+  const unknown = row.unknown ? unknownReasonCopy(row.unknown.reason) : null
+
+  return (
+    <div
+      data-container-kind={row.kind}
+      className={clsx(
+        'min-w-0 space-y-1',
+        isSecondary && 'opacity-75',
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <span className="font-mono font-medium text-theme-text-secondary">{row.container}</span>
+        {kindBadge && (
+          <Badge tone="structural" size="sm">
+            {kindBadge}
+          </Badge>
+        )}
+        {showPodCount && (
+          <Badge tone="structural" size="sm">
+            {pluralize(row.pods, 'pod')}
+          </Badge>
+        )}
+
+        {hasCodeFacts && (
+          <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+            {repo && (
+              repoUrl ? (
+                <ExternalLinkAnchor href={repoUrl} className="break-all font-mono text-xs">
+                  {repoDisplay}
+                </ExternalLinkAnchor>
+              ) : (
+                <span className="break-all font-mono text-xs text-theme-text-primary">
+                  {repoDisplay}
+                </span>
+              )
+            )}
+
+            {rev ? (
+              <>
+                {repo && <span className="text-theme-text-tertiary">@</span>}
+                <CommitValue repoURL={repo?.value} revision={rev.value} />
+              </>
+            ) : candidate ? (
+              <>
+                {repo && <span className="text-theme-text-tertiary">@</span>}
+                <CommitValue revision={candidate.value} unverified />
+              </>
+            ) : repo ? (
+              <span className="text-theme-text-tertiary">commit unknown</span>
+            ) : null}
+
+            {originText && (
+              <span className="text-theme-text-tertiary">· {originText}</span>
+            )}
+          </span>
+        )}
+      </div>
+
+      {suspects.map((s) => (
+        <div key={s} className="flex items-start gap-1.5 text-xs text-warning-text">
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span>{suspectText(s)}</span>
+        </div>
+      ))}
+
+      {unknown && (
+        <div className="text-xs text-theme-text-tertiary">
+          <span>{unknown.content}</span>
+          {unknown.docsUrl && (
+            <>
+              {' '}
+              <ExternalLinkAnchor href={unknown.docsUrl} className="text-xs font-medium">
+                Learn more
+              </ExternalLinkAnchor>
+            </>
+          )}
+        </div>
+      )}
+
+      {alternatives.length > 0 && (
+        <Disclosure
+          summary={`Other values seen (${alternatives.length})`}
+          summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
+          chevronClassName="h-3 w-3"
+        >
+          <ul className="mt-1 space-y-1 pl-4">
+            {alternatives.map((alt, idx) => (
+              <AlternativeRow key={`${alt.field}-${alt.from}-${alt.value}-${idx}`} alt={alt} />
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+    </div>
+  )
+}
+
+function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
+  const repoDisplay = entry.repoURL ? formatRepoDisplayName(entry.repoURL) : ''
+  const path = cleanRepoPath(entry.path)
+  const targetLabel = entry.chart
+    ? entry.chart
+    : repoDisplay && path
+      ? `${repoDisplay}/${path}`
+      : repoDisplay || path || ''
+  const repoBrowseUrl = entry.chart ? null : buildForgeRepoBrowseUrl(entry.repoURL)
+  const commitUrl = entry.revision ? buildCommitBrowseUrl(entry.repoURL, entry.revision) : null
+  const shortRev = entry.revision ? shortCommitSha(entry.revision) : ''
+  const revTruncated = Boolean(entry.revision && shortRev !== entry.revision)
+
+  if (!targetLabel && !shortRev) return null
+
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5 font-mono text-xs">
+      {targetLabel && (
+        repoBrowseUrl ? (
+          <ExternalLinkAnchor href={repoBrowseUrl} className="break-all font-mono text-xs">
+            {targetLabel}
+          </ExternalLinkAnchor>
+        ) : (
+          <span className="break-all text-theme-text-primary">{targetLabel}</span>
+        )
+      )}
+      {shortRev && (
+        <>
+          {targetLabel && <span className="text-theme-text-tertiary">@</span>}
+          {commitUrl ? (
+            revTruncated ? (
+              <Tooltip content={entry.revision}>
+                <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
+                  {shortRev}
+                </ExternalLinkAnchor>
+              </Tooltip>
+            ) : (
+              <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
+                {shortRev}
+              </ExternalLinkAnchor>
+            )
+          ) : revTruncated ? (
+            <Tooltip content={entry.revision}>
+              <span className="text-theme-text-primary">{shortRev}</span>
+            </Tooltip>
+          ) : (
+            <span className="text-theme-text-primary">{shortRev}</span>
+          )}
+        </>
+      )}
+    </span>
+  )
+}
+
+function DeploymentSourceLine({
+  deployment,
+  deploymentUnknown,
+}: {
+  deployment?: WorkloadDeploymentSource
+  deploymentUnknown?: WorkloadDeploymentUnknown
+}) {
+  if (deployment) {
+    const managerPrefix = deploymentToolPrefix(deployment.tool, deployment.manager.kind)
+    const sources = deployment.sources ?? []
+    return (
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle pt-2 text-xs">
+        <span className="text-theme-text-tertiary">Deployed by</span>
+        <span className="font-medium text-theme-text-primary">
+          {managerPrefix} {deployment.manager.name}
+        </span>
+        {sources.length > 0 ? (
+          sources.map((entry, idx) => (
+            <span key={`${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`} className="inline-flex flex-wrap items-baseline gap-1.5">
+              <span className="text-theme-text-tertiary">·</span>
+              <DeploymentSourceItem entry={entry} />
+            </span>
+          ))
+        ) : null}
+        <span className="text-theme-text-tertiary">
+          ({sources.length > 0 ? 'synced revision' : 'synced revision unavailable'}
+          {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
+        </span>
+      </div>
+    )
+  }
+
+  if (deploymentUnknown) {
+    const note = deploymentUnknownText(deploymentUnknown.reason)
+    if (!note) return null
+    return (
+      <div className="border-t border-theme-border-subtle pt-2 text-xs text-theme-text-tertiary">
+        {note}
+      </div>
+    )
+  }
+
+  return null
+}
+
+function SourceBody({ state }: { state: WorkloadSourceState }) {
+  if (state.status === 'loading') {
+    return <SourceSkeleton />
+  }
+
+  if (state.status === 'unsupported') {
+    return (
+      <RadarUpgradeNote
+        requirement={state.upgrade ?? { feature: 'Workload source' }}
+      />
+    )
+  }
+
+  if (state.status === 'error') {
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-theme-text-tertiary">
+        <span>Couldn&apos;t load source: {state.message}</span>
+        {state.onRetry && (
+          <button
+            type="button"
+            onClick={state.onRetry}
+            className="font-medium text-accent-text hover:underline"
+          >
+            Retry
+          </button>
+        )}
+      </div>
+    )
+  }
+
+  const orderedImages = orderImageRows(state.data.images ?? [])
+  const containerCounts = new Map<string, number>()
+  for (const row of orderedImages) {
+    containerCounts.set(row.container, (containerCounts.get(row.container) ?? 0) + 1)
+  }
+
+  return (
+    <div className="space-y-2.5">
+      {orderedImages.length > 0 ? (
+        <div className="space-y-2">
+          {orderedImages.map((row) => (
+            <ImageSourceRow
+              key={`${row.kind}:${row.container}:${row.digest || row.image}`}
+              row={row}
+              showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
+            />
+          ))}
+        </div>
+      ) : (
+        <div className="text-xs text-theme-text-tertiary">
+          No active pods to inspect for running code.
+        </div>
+      )}
+
+      <DeploymentSourceLine
+        deployment={state.data.deployment}
+        deploymentUnknown={state.data.deploymentUnknown}
+      />
+    </div>
+  )
+}
+
+export function WorkloadSourceSection({
+  state,
+  variant = 'inline',
+  className,
+}: WorkloadSourceSectionProps) {
+  if (!state) return null
+
+  if (variant === 'section') {
+    return (
+      <div className={className}>
+        <Section title="Source" icon={GitCommitHorizontal}>
+          <SourceBody state={state} />
+        </Section>
+      </div>
+    )
+  }
+
+  if (variant === 'card') {
+    return (
+      <section
+        className={clsx(
+          'rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm',
+          className,
+        )}
+      >
+        <div className="mb-3 flex min-w-0 items-center gap-2">
+          <GitCommitHorizontal className="h-4 w-4 shrink-0 text-theme-text-secondary" aria-hidden />
+          <h2 className="truncate text-[11px] font-semibold uppercase tracking-wide text-theme-text-secondary">
+            Source
+          </h2>
+        </div>
+        <SourceBody state={state} />
+      </section>
+    )
+  }
+
+  return (
+    <div className={clsx('min-w-0', className)}>
+      <div className="mb-2 text-xs font-medium text-theme-text-tertiary">Source</div>
+      <SourceBody state={state} />
+    </div>
+  )
+}

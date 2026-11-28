@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest'
-import { buildRepoBrowseUrl, buildPathBrowseUrl } from './git-provider-urls'
+import {
+  buildRepoBrowseUrl,
+  buildPathBrowseUrl,
+  buildForgeRepoBrowseUrl,
+  buildCommitBrowseUrl,
+  formatRepoDisplayName,
+  shortCommitSha,
+} from './git-provider-urls'
 
 describe('buildRepoBrowseUrl', () => {
   // Pass-through semantics: link the user's URL exactly as configured, no rewriting.
@@ -344,5 +351,77 @@ describe('buildPathBrowseUrl - unknown / no path', () => {
     ).toBe(
       'https://dev.azure.com/myorg/MyProject/_git/myrepo?path=/src&version=GBabc1234'
     )
+  })
+})
+
+describe('buildForgeRepoBrowseUrl', () => {
+  it('builds canonical https URLs for GitHub, GitLab (including subgroups), and Bitbucket', () => {
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io/radar.git')).toBe(
+      'https://github.com/skyhook-io/radar',
+    )
+    expect(buildForgeRepoBrowseUrl('https://gitlab.com/org/sub/service/')).toBe(
+      'https://gitlab.com/org/sub/service',
+    )
+    expect(buildForgeRepoBrowseUrl('https://bitbucket.org/team/app.git')).toBe(
+      'https://bitbucket.org/team/app',
+    )
+  })
+
+  it('returns null for Azure DevOps and unknown hosts', () => {
+    expect(buildForgeRepoBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://myorg.visualstudio.com/MyProject/_git/myrepo')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://git.internal.example.com/team/proj')).toBe(null)
+  })
+
+  it('refuses SCP/SSH schemes, custom ports, and malformed paths', () => {
+    expect(buildForgeRepoBrowseUrl('git@github.com:skyhook-io/radar.git')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('ssh://git@github.com/skyhook-io/radar.git')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com:8443/skyhook-io/radar')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://github.com/skyhook-io/radar/extra')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('https://bitbucket.org/team/app/extra')).toBe(null)
+    expect(buildForgeRepoBrowseUrl('javascript:alert(1)')).toBe(null)
+  })
+})
+
+describe('buildCommitBrowseUrl', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+
+  it('builds commit URLs for GitHub, GitLab, and Bitbucket', () => {
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', sha)).toBe(
+      `https://github.com/skyhook-io/radar/commit/${sha}`,
+    )
+    expect(buildCommitBrowseUrl('https://gitlab.com/org/sub/service', sha.toUpperCase())).toBe(
+      `https://gitlab.com/org/sub/service/-/commit/${sha}`,
+    )
+    expect(buildCommitBrowseUrl('https://bitbucket.org/team/app.git', 'deadbee')).toBe(
+      'https://bitbucket.org/team/app/commits/deadbee',
+    )
+  })
+
+  it('returns null for Azure DevOps, unknown hosts, SCP/SSH URLs, and non-commit revisions', () => {
+    expect(buildCommitBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('https://git.internal.example.com/team/proj', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('git@github.com:skyhook-io/radar.git', sha)).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', 'main')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', '1.2.3')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', 'abc123')).toBe(null)
+    expect(buildCommitBrowseUrl('https://github.com/skyhook-io/radar', '')).toBe(null)
+  })
+})
+
+describe('formatRepoDisplayName & shortCommitSha', () => {
+  it('formats known forges as owner/repo and unknown hosts as host/path', () => {
+    expect(formatRepoDisplayName('https://github.com/skyhook-io/radar.git')).toBe('skyhook-io/radar')
+    expect(formatRepoDisplayName('https://gitlab.com/org/sub/service')).toBe('org/sub/service')
+    expect(formatRepoDisplayName('https://git.internal.example.com/team/proj.git')).toBe(
+      'git.internal.example.com/team/proj',
+    )
+  })
+
+  it('shortens hex commit SHAs to 7 chars while leaving non-SHA versions intact', () => {
+    expect(shortCommitSha('a1b2c3d4e5f60718293a4b5c6d7e8f9012345678')).toBe('a1b2c3d')
+    expect(shortCommitSha('15.2.0')).toBe('15.2.0')
+    expect(shortCommitSha('v1.4.0')).toBe('v1.4.0')
   })
 })
