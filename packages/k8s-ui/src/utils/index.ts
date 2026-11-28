@@ -55,3 +55,4 @@ export {
   resourceActionLockKey,
   supportsReviewedAction,
 } from './resource-actions'
+export * from './kargo-authorized-stages'
