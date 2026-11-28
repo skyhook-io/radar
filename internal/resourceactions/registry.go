@@ -17,16 +17,22 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
+
+// GVRResolver resolves the live served API version for a registered CRD action
+// whose Entry.GVR.Version is empty (varying across clusters).
+type GVRResolver func(group, kind, resource string) (schema.GroupVersionResource, bool)
 
 // DirectRequest carries the typed target, client, and action-specific parameters
 // for a direct (non-previewed) execution via manual HTTP or MCP.
 type DirectRequest struct {
-	Client    dynamic.Interface
-	Namespace string
-	Name      string
-	Params    any
+	Client     dynamic.Interface
+	ResolveGVR GVRResolver
+	Namespace  string
+	Name       string
+	Params     any
 }
 
 // DirectResult holds the outcome of a direct execution.
@@ -53,45 +59,116 @@ type ReviewInput struct {
 	Params    any
 }
 
-// PreparedReview holds the preview facts and write/verify callbacks for a
-// reviewed action. Keeping apply and verify as callbacks lets future actions
-// supply strategic merge patches, child object creation, or custom verification
-// without replacing the shared review lifecycle.
+// PreparedReview holds the preview facts and execution lifecycle callbacks for
+// a reviewed action. Non-scalar actions (patch, named create, eviction) supply
+// their own AlreadySatisfied predicate and Execute callback so RunReviewed does
+// not assume every write returns the original target object.
 type PreparedReview struct {
-	Field          string
-	Before         any
-	After          any
-	Effect         string
-	DigestMaterial []any
-	CheckLive      func(obj *unstructured.Unstructured) error
-	Apply          func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) (*unstructured.Unstructured, error)
-	Verify         func(before, stored *unstructured.Unstructured) error
+	Field            string
+	Before           any
+	After            any
+	Effect           string
+	DigestMaterial   []any
+	AlreadySatisfied func(obj *unstructured.Unstructured) bool
+	CheckLive        func(obj *unstructured.Unstructured) error
+	Execute          func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, view *pkgactions.ReviewView) (auditOutcome string, err error)
 }
 
 // ReviewHandler prepares a reviewed action against a fetched live object.
 type ReviewHandler func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error)
 
-// Entry binds one canonical ActionKey to its GVR and executors.
+// Entry binds one canonical ActionKey to its target resource, lookup aliases,
+// and execution/review handlers.
 type Entry struct {
-	Spec   pkgactions.Spec
-	GVR    schema.GroupVersionResource
-	Direct DirectExecutor
-	Review ReviewHandler
+	Spec             pkgactions.Spec
+	GVR              schema.GroupVersionResource
+	Aliases          []string
+	AllowUnqualified bool
+	Direct           DirectExecutor
+	Review           ReviewHandler
 }
 
-// Registry is Radar's internal action registry indexed by canonical ActionKey
-// and stable ActionID.
+// ResolveGVR returns the live GroupVersionResource for e. Entries with a fixed
+// GVR.Version return it directly; entries with an empty GVR.Version (CRDs whose
+// served version varies by cluster) resolve through resolver.
+func (e Entry) ResolveGVR(resolver GVRResolver) (schema.GroupVersionResource, error) {
+	if e.GVR.Version != "" && e.GVR.Resource != "" {
+		return e.GVR, nil
+	}
+	if resolver == nil {
+		return schema.GroupVersionResource{}, fmt.Errorf("resource version for %s/%s is not discovered", e.Spec.Target.Group, e.Spec.Target.Kind)
+	}
+	gvr, ok := resolver(e.Spec.Target.Group, e.Spec.Target.Kind, e.Spec.Target.Resource)
+	if !ok || gvr.Version == "" || gvr.Resource == "" {
+		return schema.GroupVersionResource{}, fmt.Errorf("resource %s/%s is not installed or discovered in this cluster", e.Spec.Target.Group, e.Spec.Target.Kind)
+	}
+	if gvr.Group != e.Spec.Target.Group {
+		return schema.GroupVersionResource{}, fmt.Errorf("discovered group %q does not match expected group %q for %s", gvr.Group, e.Spec.Target.Group, e.Spec.Target.Kind)
+	}
+	return gvr, nil
+}
+
+type groupNameActionKey struct {
+	group  string
+	name   string
+	action string
+}
+
+type unqualifiedActionKey struct {
+	name   string
+	action string
+}
+
+// Registry is Radar's internal action registry indexed by canonical ActionKey,
+// stable ActionID, explicit (group, name, action), and opted-in unqualified
+// (name, action) spellings.
 type Registry struct {
-	byKey map[pkgactions.ActionKey]Entry
-	byID  map[pkgactions.ActionID]Entry
+	byKey         map[pkgactions.ActionKey]Entry
+	byID          map[pkgactions.ActionID]Entry
+	byGroupName   map[groupNameActionKey]Entry
+	byUnqualified map[unqualifiedActionKey]Entry
+	ambiguous     map[unqualifiedActionKey]bool
 }
 
 // NewRegistry creates an empty Registry.
 func NewRegistry() *Registry {
 	return &Registry{
-		byKey: make(map[pkgactions.ActionKey]Entry),
-		byID:  make(map[pkgactions.ActionID]Entry),
+		byKey:         make(map[pkgactions.ActionKey]Entry),
+		byID:          make(map[pkgactions.ActionID]Entry),
+		byGroupName:   make(map[groupNameActionKey]Entry),
+		byUnqualified: make(map[unqualifiedActionKey]Entry),
+		ambiguous:     make(map[unqualifiedActionKey]bool),
 	}
+}
+
+func entryLookupNames(entry Entry) []string {
+	seen := make(map[string]struct{}, 4+len(entry.Aliases))
+	var names []string
+	add := func(raw string) {
+		n := strings.ToLower(strings.TrimSpace(raw))
+		if n == "" {
+			return
+		}
+		if _, exists := seen[n]; exists {
+			return
+		}
+		seen[n] = struct{}{}
+		names = append(names, n)
+	}
+	add(entry.Spec.Key.Kind)
+	add(entry.Spec.Target.Kind)
+	add(entry.Spec.Target.Resource)
+	add(entry.GVR.Resource)
+	if b, ok := resourceid.BuiltinForKind(entry.Spec.Target.Kind); ok && b.Group == entry.Spec.Target.Group {
+		add(b.Resource)
+		for _, alias := range b.Aliases {
+			add(alias)
+		}
+	}
+	for _, alias := range entry.Aliases {
+		add(alias)
+	}
+	return names
 }
 
 // Register adds entry to r, rejecting invalid or duplicate identities.
@@ -116,6 +193,22 @@ func (r *Registry) Register(entry Entry) error {
 	}
 	r.byKey[entry.Spec.Key] = entry
 	r.byID[entry.Spec.ID] = entry
+
+	action := strings.ToLower(strings.TrimSpace(entry.Spec.Key.Action))
+	group := entry.Spec.Key.Group
+	for _, name := range entryLookupNames(entry) {
+		gk := groupNameActionKey{group: group, name: name, action: action}
+		r.byGroupName[gk] = entry
+		if entry.AllowUnqualified {
+			uk := unqualifiedActionKey{name: name, action: action}
+			if existing, exists := r.byUnqualified[uk]; exists && existing.Spec.ID != entry.Spec.ID {
+				delete(r.byUnqualified, uk)
+				r.ambiguous[uk] = true
+			} else if !r.ambiguous[uk] {
+				r.byUnqualified[uk] = entry
+			}
+		}
+	}
 	return nil
 }
 
@@ -131,32 +224,48 @@ func (r *Registry) LookupByID(id pkgactions.ActionID) (Entry, bool) {
 	return entry, ok
 }
 
+// Entries returns all registered entries sorted by ActionID.
+func (r *Registry) Entries() []Entry {
+	out := make([]Entry, 0, len(r.byID))
+	for _, e := range r.byID {
+		out = append(out, e)
+	}
+	slices.SortFunc(out, func(a, b Entry) int {
+		return strings.Compare(string(a.Spec.ID), string(b.Spec.ID))
+	})
+	return out
+}
+
 // Resolve looks up a registered entry using an explicit API group, kind/plural/alias,
-// and action verb. The group must match the target's exact canonical API group.
+// and action verb. The group must match the entry's exact canonical API group.
+// An empty group matches the core API group only (never "any group").
 func (r *Registry) Resolve(group, kind, action string) (Entry, bool) {
-	target, ok := pkgactions.ResolveTargetWithGroup(group, kind)
-	if !ok {
+	gk := groupNameActionKey{
+		group:  strings.TrimSpace(group),
+		name:   strings.ToLower(strings.TrimSpace(kind)),
+		action: strings.ToLower(strings.TrimSpace(action)),
+	}
+	if gk.name == "" || gk.action == "" {
 		return Entry{}, false
 	}
-	return r.Lookup(pkgactions.ActionKey{
-		Group:  target.Group,
-		Kind:   target.Kind,
-		Action: strings.ToLower(strings.TrimSpace(action)),
-	})
+	entry, ok := r.byGroupName[gk]
+	return entry, ok
 }
 
 // ResolveUnqualified looks up a registered entry from an unqualified kind
-// spelling (such as a URL path parameter or MCP kind argument) and action verb.
+// spelling (such as a legacy workload URL path parameter or MCP kind argument)
+// and action verb. Only entries with AllowUnqualified set participate, and
+// ambiguous spellings across multiple groups return false.
 func (r *Registry) ResolveUnqualified(kind, action string) (Entry, bool) {
-	target, ok := pkgactions.ResolveTargetByName(kind)
-	if !ok {
+	uk := unqualifiedActionKey{
+		name:   strings.ToLower(strings.TrimSpace(kind)),
+		action: strings.ToLower(strings.TrimSpace(action)),
+	}
+	if uk.name == "" || uk.action == "" || r.ambiguous[uk] {
 		return Entry{}, false
 	}
-	return r.Lookup(pkgactions.ActionKey{
-		Group:  target.Group,
-		Kind:   target.Kind,
-		Action: strings.ToLower(strings.TrimSpace(action)),
-	})
+	entry, ok := r.byUnqualified[uk]
+	return entry, ok
 }
 
 // ReviewedCapability projects live review-capable registrations into the
@@ -203,7 +312,7 @@ func Default() *Registry {
 	return defaultRegistry
 }
 
-// NewDefaultRegistry builds a fresh Registry populated with the reviewed workload families.
+// NewDefaultRegistry builds a fresh Registry populated with Radar's registered actions.
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	if err := registerReviewedWorkloadFamilies(r); err != nil {

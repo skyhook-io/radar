@@ -17,7 +17,12 @@ import (
 	kjson "sigs.k8s.io/json"
 )
 
-type workloadActionInput = pkgactions.ReviewRequest
+// workloadActionInput extends the portable ReviewRequest with HTTP-only
+// hosted caller policy (requireUserIdentity).
+type workloadActionInput struct {
+	pkgactions.ReviewRequest
+	RequireUserIdentity bool `json:"requireUserIdentity,omitempty"`
+}
 
 func (s *Server) actions() *resourceactions.Registry {
 	if s != nil && s.actionRegistry != nil {
@@ -29,7 +34,7 @@ func (s *Server) actions() *resourceactions.Registry {
 func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, now time.Time) (resourceactions.Entry, error) {
 	entry, _, err := resourceactions.Default().ResolveReviewed(resourceactions.ReviewedRequest{
 		Kind:     kind,
-		Envelope: in,
+		Envelope: in.ReviewRequest,
 		Execute:  execute,
 		Now:      now,
 	})
@@ -78,7 +83,7 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute 
 		Kind:      chi.URLParam(r, "kind"),
 		Namespace: ns,
 		Name:      name,
-		Envelope:  in,
+		Envelope:  in.ReviewRequest,
 		Execute:   execute,
 		Now:       now,
 	}

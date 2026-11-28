@@ -2,17 +2,14 @@ package resourceactions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/integration"
@@ -22,11 +19,8 @@ import (
 )
 
 var (
-	scaleFieldPath       = []string{"spec", "replicas"}
-	deployPauseFieldPath = []string{"spec", "paused"}
-	cronSuspendFieldPath = []string{"spec", "suspend"}
-	nativeRestartPath    = []string{"spec", "template", "metadata", "annotations", "kubectl.kubernetes.io/restartedAt"}
-	rolloutRestartPath   = []string{"spec", rollouts.RestartAtField}
+	nativeRestartPath  = []string{"spec", "template", "metadata", "annotations", "kubectl.kubernetes.io/restartedAt"}
+	rolloutRestartPath = []string{"spec", rollouts.RestartAtField}
 )
 
 const nativeRestartDisplayField = `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`
@@ -46,8 +40,12 @@ func registerReviewedWorkloadFamilies(r *Registry) error {
 
 func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
-		Spec: spec,
-		GVR:  gvrForTarget(spec.Target),
+		Spec:             spec,
+		GVR:              gvrForTarget(spec.Target),
+		AllowUnqualified: true,
+	}
+	if spec.Target.Group == rollouts.GVR.Group && spec.Target.Kind == "Rollout" {
+		entry.Aliases = []string{"ro"}
 	}
 	switch spec.Family {
 	case pkgactions.FamilyScale:
@@ -66,32 +64,6 @@ func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 		return Entry{}, fmt.Errorf("resourceactions: unhandled family %q for %q", spec.Family, spec.ID)
 	}
 	return entry, nil
-}
-
-// buildFieldPatch builds a JSON merge patch setting path to value, optionally
-// pinning metadata.uid for reviewed writes.
-func buildFieldPatch(uid string, value any, path []string) (map[string]any, error) {
-	patch := map[string]any{}
-	if uid != "" {
-		patch["metadata"] = map[string]any{"uid": uid}
-	}
-	if err := unstructured.SetNestedField(patch, value, path...); err != nil {
-		return nil, err
-	}
-	return patch, nil
-}
-
-func applyDirectFieldPatch(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, namespace, name string, value any, path []string) error {
-	patch, err := buildFieldPatch("", value, path)
-	if err != nil {
-		return err
-	}
-	body, err := json.Marshal(patch)
-	if err != nil {
-		return err
-	}
-	_, err = client.Resource(gvr).Namespace(namespace).Patch(ctx, name, types.MergePatchType, body, metav1.PatchOptions{})
-	return err
 }
 
 func readScalarField(obj *unstructured.Unstructured, kind string, path []string, after any) (any, error) {
@@ -140,6 +112,9 @@ func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path 
 		After:          after,
 		Effect:         effect,
 		DigestMaterial: []any{path, after},
+		AlreadySatisfied: func(*unstructured.Unstructured) bool {
+			return before == after
+		},
 		CheckLive: func(live *unstructured.Unstructured) error {
 			if extraLiveCheck != nil {
 				if err := extraLiveCheck(live); err != nil {
@@ -151,28 +126,31 @@ func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path 
 			}
 			return nil
 		},
-		Apply: func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-			patch, err := buildFieldPatch(string(live.GetUID()), after, path)
+		Execute: func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured, view *pkgactions.ReviewView) (string, error) {
+			patch, err := k8score.BuildScalarFieldMergePatch(string(live.GetUID()), after, path...)
 			if err != nil {
-				return nil, newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
+				return "", newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
 			}
-			return integration.ApplyVersionedMergePatch(ctx, client, gvr, live, patch)
-		},
-		Verify: func(live, stored *unstructured.Unstructured) error {
+			stored, err := integration.ApplyVersionedMergePatch(ctx, client, gvr, live, patch)
+			if err != nil {
+				return "", classifyKubernetesError(err, true)
+			}
 			actual, err := readScalarField(stored, entry.Spec.Target.Kind, path, after)
 			if err != nil || actual != after || stored.GetUID() != live.GetUID() {
 				message := "Kubernetes accepted the request but did not return the reviewed value; check the live resource"
 				if err == nil && stored.GetUID() == live.GetUID() {
 					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", displayField, actual, stored.GetResourceVersion())
 				}
-				return newError(http.StatusConflict, ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+				return "", newError(http.StatusConflict, ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
 			}
 			beforeGen := max(live.GetGeneration(), 0)
 			storedGen := max(stored.GetGeneration(), 0)
-			if (entry.GVR.Group == "apps" || entry.GVR.Group == "batch") && beforeGen > 0 && storedGen <= beforeGen {
-				return newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
+			if (gvr.Group == "apps" || gvr.Group == "batch") && beforeGen > 0 && storedGen <= beforeGen {
+				return "", newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
 			}
-			return nil
+			view.Generation = storedGen
+			view.ResourceVersion = stored.GetResourceVersion()
+			return "stored", nil
 		},
 	}, nil
 }
@@ -184,7 +162,11 @@ func directScale(ctx context.Context, entry Entry, req DirectRequest) (DirectRes
 	if !ok {
 		return DirectResult{}, fmt.Errorf("scale requires ScaleParams, got %T", req.Params)
 	}
-	if err := applyDirectFieldPatch(ctx, req.Client, entry.GVR, req.Namespace, req.Name, int64(params.Replicas), scaleFieldPath); err != nil {
+	gvr, err := entry.ResolveGVR(req.ResolveGVR)
+	if err != nil {
+		return DirectResult{}, err
+	}
+	if err := k8score.ApplyScalarFieldMergePatch(ctx, req.Client, gvr, req.Namespace, req.Name, int64(params.Replicas), k8score.ScalePatchPath()...); err != nil {
 		return DirectResult{}, fmt.Errorf("failed to scale workload: %w", err)
 	}
 	return DirectResult{}, nil
@@ -199,14 +181,18 @@ func reviewScale(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (P
 	if params.Replicas == 0 {
 		effect = "The workload controller scales this workload to zero Pods."
 	}
-	return prepareScalarFieldReview(entry, obj, scaleFieldPath, "spec.replicas", int64(params.Replicas), effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.ScalePatchPath(), "spec.replicas", int64(params.Replicas), effect, nil)
 }
 
 // --- Family 2: Deployment Pause / Resume ---
 
 func directDeploymentPause(ctx context.Context, entry Entry, req DirectRequest) (DirectResult, error) {
+	gvr, err := entry.ResolveGVR(req.ResolveGVR)
+	if err != nil {
+		return DirectResult{}, err
+	}
 	paused := entry.Spec.Key.Action == pkgactions.VerbPause
-	if err := applyDirectFieldPatch(ctx, req.Client, entry.GVR, req.Namespace, req.Name, paused, deployPauseFieldPath); err != nil {
+	if err := k8score.ApplyScalarFieldMergePatch(ctx, req.Client, gvr, req.Namespace, req.Name, paused, k8score.DeploymentPausedPatchPath()...); err != nil {
 		return DirectResult{}, fmt.Errorf("failed to patch deployment: %w", err)
 	}
 	return DirectResult{}, nil
@@ -218,14 +204,18 @@ func reviewDeploymentPause(entry Entry, obj *unstructured.Unstructured, _ Review
 	if paused {
 		effect = "New Deployment rollout changes wait until the Deployment is resumed. Existing Pods keep running."
 	}
-	return prepareScalarFieldReview(entry, obj, deployPauseFieldPath, "spec.paused", paused, effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.DeploymentPausedPatchPath(), "spec.paused", paused, effect, nil)
 }
 
 // --- Family 3: CronJob Suspend / Resume ---
 
 func directCronJobSuspend(ctx context.Context, entry Entry, req DirectRequest) (DirectResult, error) {
+	gvr, err := entry.ResolveGVR(req.ResolveGVR)
+	if err != nil {
+		return DirectResult{}, err
+	}
 	suspend := entry.Spec.Key.Action == pkgactions.VerbSuspend
-	if err := applyDirectFieldPatch(ctx, req.Client, entry.GVR, req.Namespace, req.Name, suspend, cronSuspendFieldPath); err != nil {
+	if err := k8score.ApplyScalarFieldMergePatch(ctx, req.Client, gvr, req.Namespace, req.Name, suspend, k8score.CronJobSuspendPatchPath()...); err != nil {
 		return DirectResult{}, fmt.Errorf("failed to patch cronjob: %w", err)
 	}
 	return DirectResult{}, nil
@@ -237,7 +227,7 @@ func reviewCronJobSuspend(entry Entry, obj *unstructured.Unstructured, _ ReviewI
 	if suspend {
 		effect = "The CronJob stops scheduling new Jobs. Jobs already running continue."
 	}
-	return prepareScalarFieldReview(entry, obj, cronSuspendFieldPath, "spec.suspend", suspend, effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.CronJobSuspendPatchPath(), "spec.suspend", suspend, effect, nil)
 }
 
 // --- Family 4: Restart ---

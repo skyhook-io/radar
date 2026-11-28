@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"time"
 
@@ -29,15 +28,6 @@ type ScaleBounds struct {
 	Min int32
 	Max int32
 }
-
-var (
-	// ReviewedScaleBounds is enforced on reviewed preview and execute calls.
-	ReviewedScaleBounds = ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas}
-	// ManualScaleBounds is enforced on direct HTTP scale calls.
-	ManualScaleBounds = ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas}
-	// MCPScaleBounds preserves the existing direct MCP tool range (0..MaxInt32).
-	MCPScaleBounds = ScaleBounds{Min: MinScaleReplicas, Max: math.MaxInt32}
-)
 
 // ScaleParams are the validated parameters for a scale action.
 type ScaleParams struct {
@@ -65,14 +55,13 @@ func (v *OptionalResourceVersion) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ReviewRequest is the wire request envelope for reviewed workload preview/execute.
+// ReviewRequest is the portable wire request envelope for reviewed preview/execute.
 type ReviewRequest struct {
 	Action                  string                  `json:"action"`
 	Parameters              json.RawMessage         `json:"parameters,omitempty"`
 	UID                     string                  `json:"uid,omitempty"`
 	ReviewToken             string                  `json:"reviewToken,omitempty"`
 	ExpectedResourceVersion OptionalResourceVersion `json:"expectedResourceVersion,omitempty"`
-	RequireUserIdentity     bool                    `json:"requireUserIdentity,omitempty"`
 }
 
 // ReviewView is the wire response envelope returned by reviewed preview and execute.
@@ -186,7 +175,7 @@ func ValidateReviewPreconditions(req ReviewRequest, execute bool) error {
 func DecodeReviewedParameters(spec Spec, raw json.RawMessage, execute bool, now time.Time) (any, error) {
 	switch spec.Family {
 	case FamilyScale:
-		return DecodeScaleParams(raw, ReviewedScaleBounds)
+		return DecodeScaleParams(raw, ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas})
 	case FamilyDeploymentPause, FamilyCronJobSuspend:
 		if err := RequireNoParams(raw, fmt.Sprintf("action %q does not accept parameters", spec.Key.Action)); err != nil {
 			return nil, err

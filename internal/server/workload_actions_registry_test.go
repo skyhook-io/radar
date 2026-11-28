@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -118,7 +120,7 @@ func TestManualScaleZeroVsMissingNullAndBounds(t *testing.T) {
 		}
 	})
 
-	t.Run("missing, null, negative, over-cap, and non-strict bodies are rejected without touching Kubernetes", func(t *testing.T) {
+	t.Run("missing, null, negative, over-cap, and invalid bodies are rejected without touching Kubernetes", func(t *testing.T) {
 		router, dyn := reviewedRestartRouter(t, reviewedDeployment())
 		for _, body := range []string{
 			``,
@@ -128,8 +130,6 @@ func TestManualScaleZeroVsMissingNullAndBounds(t *testing.T) {
 			`{"replicas":-1}`,
 			`{"replicas":10001}`,
 			`{"replicas":"0"}`,
-			`{"replicas":1,"extra":true}`,
-			`{"replicas":1,"replicas":2}`,
 		} {
 			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/deployments/prod/web/scale", strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")
@@ -150,6 +150,23 @@ func TestManualScaleZeroVsMissingNullAndBounds(t *testing.T) {
 
 		if len(dyn.Actions()) != 0 {
 			t.Fatalf("rejected scale requests reached Kubernetes: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("extra fields remain tolerated for existing manual scale callers", func(t *testing.T) {
+		obj := reviewedDeployment()
+		obj.Object["spec"] = map[string]any{"replicas": int64(2)}
+		router, dyn := reviewedRestartRouter(t, obj)
+
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/deployments/prod/web/scale", strings.NewReader(`{"replicas":4,"extra":true}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+		}
+		if len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "patch" {
+			t.Fatalf("expected single patch, got %v", dyn.Actions())
 		}
 	})
 }
@@ -224,4 +241,29 @@ func TestManualCronJobSuspendAndResumePatchOnlyAndAsCaller(t *testing.T) {
 			t.Fatalf("calls = %v (want %v), shared-client actions = %v", calls, want, dyn.Actions())
 		}
 	})
+}
+
+func TestWorkloadActionFailedInitialGETAuditsNoWrite(t *testing.T) {
+	router, _ := reviewedRestartRouter(t) // no deployment in fake tracker -> GET 404
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	token := strings.Repeat("ab", 32)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/Deployment/prod/web/actions/execute",
+		strings.NewReader(`{"action":"scale","parameters":{"replicas":2},"uid":"uid-1","reviewToken":"`+token+`"}`))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404 (body %s)", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), `"error_code":"workload_not_found"`) {
+		t.Fatalf("body = %s, want workload_not_found", w.Body.String())
+	}
+	if !strings.Contains(buf.String(), `outcome="no-write"`) {
+		t.Fatalf("audit log = %q, want outcome=\"no-write\"", buf.String())
+	}
 }

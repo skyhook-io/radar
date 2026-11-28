@@ -90,6 +90,62 @@ func TestRegistryValidationAndGroupDisambiguation(t *testing.T) {
 			t.Errorf("Resolve(%q, Deployment, scale) unexpectedly matched %q", wrongGroup, got.Spec.ID)
 		}
 	}
+
+	// Custom CRD with explicit group and dynamic version discovery resolves by
+	// explicit group only, never unqualified unless opted in.
+	extSecretKey := pkgactions.ActionKey{Group: "external-secrets.io", Kind: "ExternalSecret", Action: "refresh"}
+	if err := reg.Register(Entry{
+		Spec: pkgactions.Spec{
+			ID:     extSecretKey.ID(),
+			Key:    extSecretKey,
+			Target: pkgactions.TargetResource{Group: "external-secrets.io", Kind: "ExternalSecret", Resource: "externalsecrets", Scope: pkgactions.ScopeNamespaced},
+		},
+		Aliases: []string{"es"},
+	}); err != nil {
+		t.Fatalf("Register ExternalSecret: %v", err)
+	}
+	if got, ok := reg.Resolve("external-secrets.io", "es", "refresh"); !ok || got.Spec.ID != extSecretKey.ID() {
+		t.Fatalf("Resolve(external-secrets.io, es, refresh) = %q, %v", got.Spec.ID, ok)
+	}
+	if _, ok := reg.ResolveUnqualified("externalsecrets", "refresh"); ok {
+		t.Error("CRD without AllowUnqualified unexpectedly resolved unqualified")
+	}
+	extEntry, _ := reg.Lookup(extSecretKey)
+	if _, err := extEntry.ResolveGVR(nil); err == nil {
+		t.Error("ResolveGVR(nil) succeeded for dynamic-version CRD, want error")
+	}
+	wantGVR := schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1beta1", Resource: "externalsecrets"}
+	gotGVR, err := extEntry.ResolveGVR(func(group, kind, resource string) (schema.GroupVersionResource, bool) {
+		if group == "external-secrets.io" && kind == "ExternalSecret" {
+			return wantGVR, true
+		}
+		return schema.GroupVersionResource{}, false
+	})
+	if err != nil || gotGVR != wantGVR {
+		t.Fatalf("ResolveGVR = %v, %v; want %v", gotGVR, err, wantGVR)
+	}
+
+	// Ambiguous unqualified spellings across two groups are refused unqualified
+	// while remaining unambiguous with explicit group.
+	knativeSvc := pkgactions.ActionKey{Group: "serving.knative.dev", Kind: "Service", Action: "delete"}
+	coreSvc := pkgactions.ActionKey{Group: "", Kind: "Service", Action: "delete"}
+	for _, e := range []Entry{
+		{Spec: pkgactions.Spec{ID: coreSvc.ID(), Key: coreSvc, Target: pkgactions.TargetResource{Group: "", Version: "v1", Kind: "Service", Resource: "services", Scope: pkgactions.ScopeNamespaced}}, AllowUnqualified: true},
+		{Spec: pkgactions.Spec{ID: knativeSvc.ID(), Key: knativeSvc, Target: pkgactions.TargetResource{Group: "serving.knative.dev", Version: "v1", Kind: "Service", Resource: "services", Scope: pkgactions.ScopeNamespaced}}, AllowUnqualified: true},
+	} {
+		if err := reg.Register(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := reg.ResolveUnqualified("Service", "delete"); ok {
+		t.Error("ambiguous unqualified Service/delete resolved, want false")
+	}
+	if got, ok := reg.Resolve("", "Service", "delete"); !ok || got.Spec.ID != coreSvc.ID() {
+		t.Fatalf("Resolve('', Service, delete) = %q, %v", got.Spec.ID, ok)
+	}
+	if got, ok := reg.Resolve("serving.knative.dev", "Service", "delete"); !ok || got.Spec.ID != knativeSvc.ID() {
+		t.Fatalf("Resolve(serving.knative.dev, Service, delete) = %q, %v", got.Spec.ID, ok)
+	}
 }
 
 func TestDirectPatchOnlyActionsIssueSinglePatch(t *testing.T) {
@@ -266,14 +322,15 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 				After:          jobName,
 				Effect:         "Creates a one-off Job from the CronJob template.",
 				DigestMaterial: []any{jobName},
-				Apply: func(ctx context.Context, client dynamic.Interface, _ schema.GroupVersionResource, live *unstructured.Unstructured) (*unstructured.Unstructured, error) {
-					return k8score.NewWorkloadManager(client, nil).TriggerCronJobNamed(ctx, live.GetNamespace(), live.GetName(), jobName)
-				},
-				Verify: func(_, created *unstructured.Unstructured) error {
-					if created.GetName() != jobName {
-						return newError(http.StatusConflict, ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
+				Execute: func(ctx context.Context, client dynamic.Interface, _ schema.GroupVersionResource, live *unstructured.Unstructured, _ *pkgactions.ReviewView) (string, error) {
+					created, err := k8score.NewWorkloadManager(client, nil).TriggerCronJobNamed(ctx, live.GetNamespace(), live.GetName(), jobName)
+					if err != nil {
+						return "", err
 					}
-					return nil
+					if created.GetName() != jobName {
+						return "", newError(http.StatusConflict, ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
+					}
+					return "stored", nil
 				},
 			}, nil
 		},
@@ -315,5 +372,51 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 	}
 	if _, err := dyn.Tracker().Get(jobGVR, "prod", "nightly-manual-1"); err != nil {
 		t.Fatalf("expected created child Job: %v", err)
+	}
+}
+
+func TestReviewedFailedInitialGETAuditsNoWrite(t *testing.T) {
+	reg := NewDefaultRegistry()
+	entry, ok := reg.LookupByID(pkgactions.ActionDeploymentScale)
+	if !ok {
+		t.Fatal("missing deployment scale entry")
+	}
+
+	cases := []struct {
+		name       string
+		getErr     error
+		wantStatus int
+		wantCode   string
+	}{
+		{"not found", apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web"), http.StatusNotFound, ErrCodeWorkloadNotFound},
+		{"forbidden", apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web", errors.New("denied")), http.StatusForbidden, ""},
+		{"upstream failure", errors.New("connection refused"), http.StatusBadGateway, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dyn := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+			dyn.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+				return true, nil, tc.getErr
+			})
+			_, err := reg.RunReviewed(context.Background(), entry, pkgactions.ScaleParams{Replicas: 2}, ReviewedRequest{
+				Client:    dyn,
+				Kind:      "Deployment",
+				Namespace: "prod",
+				Name:      "web",
+				Envelope:  pkgactions.ReviewRequest{Action: "scale", UID: "uid-1", ReviewToken: "aa"},
+				Execute:   true,
+				Now:       time.Now().UTC(),
+			})
+			var actionErr *Error
+			if !errors.As(err, &actionErr) {
+				t.Fatalf("expected *Error, got %T (%v)", err, err)
+			}
+			if actionErr.Status != tc.wantStatus || actionErr.Code != tc.wantCode {
+				t.Fatalf("status=%d code=%q, want status=%d code=%q", actionErr.Status, actionErr.Code, tc.wantStatus, tc.wantCode)
+			}
+			if actionErr.AuditOutcome != "no-write" {
+				t.Fatalf("AuditOutcome = %q, want %q on failed initial GET", actionErr.AuditOutcome, "no-write")
+			}
+		})
 	}
 }

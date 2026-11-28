@@ -64,6 +64,7 @@ func newError(status int, code, message, auditOutcome string, cause error) *Erro
 // and injected cluster client and connection identity.
 type ReviewedRequest struct {
 	Client       dynamic.Interface
+	ResolveGVR   GVRResolver
 	ConnectionID string
 	Kind         string
 	Group        string // Optional explicit API group; when HasGroup is true, exact group matching is enforced.
@@ -122,11 +123,25 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 	if req.Client == nil {
 		return ReviewedOutcome{}, newError(http.StatusServiceUnavailable, "cluster_unavailable", "cluster client unavailable", "no-write", nil)
 	}
-	obj, err := req.Client.Resource(entry.GVR).Namespace(req.Namespace).Get(ctx, req.Name, metav1.GetOptions{})
+	gvr, err := entry.ResolveGVR(req.ResolveGVR)
+	if err != nil {
+		return ReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
+	}
+	var resource dynamic.ResourceInterface
+	if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
+		resource = req.Client.Resource(gvr)
+	} else {
+		resource = req.Client.Resource(gvr).Namespace(req.Namespace)
+	}
+	obj, err := resource.Get(ctx, req.Name, metav1.GetOptions{})
 	if err != nil {
 		return ReviewedOutcome{}, classifyKubernetesError(err, false)
 	}
-	if obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetName() != req.Name || obj.GetNamespace() != req.Namespace || obj.GetKind() != entry.Spec.Target.Kind {
+	expectedNS := req.Namespace
+	if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
+		expectedNS = ""
+	}
+	if obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetName() != req.Name || obj.GetNamespace() != expectedNS || obj.GetKind() != entry.Spec.Target.Kind {
 		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a resource without the requested identity or version", "no-write", nil)
 	}
 	if !obj.GetDeletionTimestamp().IsZero() {
@@ -146,12 +161,12 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 		}
 		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
 	}
-	view, err := buildReviewView(entry, obj, req.ConnectionID, prepared)
+	view, err := buildReviewView(entry, gvr, obj, req.ConnectionID, prepared)
 	if err != nil {
 		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
 	}
 	if req.Execute && (view.UID != req.Envelope.UID || view.ReviewToken != req.Envelope.ReviewToken || (req.Envelope.ExpectedResourceVersion != "" && string(req.Envelope.ExpectedResourceVersion) != view.ResourceVersion)) {
-		if view.UID == req.Envelope.UID && view.Before == view.After {
+		if view.UID == req.Envelope.UID && prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj) {
 			return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
 		}
 		return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
@@ -168,10 +183,10 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 	if !req.Execute {
 		return ReviewedOutcome{Entry: entry, View: view, AuditOutcome: "no-write"}, nil
 	}
-	if prepared.Apply == nil {
-		return ReviewedOutcome{}, newError(http.StatusInternalServerError, "", "action has no reviewed apply handler", "no-write", nil)
+	if prepared.Execute == nil {
+		return ReviewedOutcome{}, newError(http.StatusInternalServerError, "", "action has no reviewed execute handler", "no-write", nil)
 	}
-	stored, err := prepared.Apply(ctx, req.Client, entry.GVR, obj)
+	auditOutcome, err := prepared.Execute(ctx, req.Client, gvr, obj, &view)
 	if err != nil {
 		var actionErr *Error
 		if errors.As(err, &actionErr) {
@@ -179,25 +194,17 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 		}
 		return ReviewedOutcome{}, classifyKubernetesError(err, true)
 	}
-	if prepared.Verify != nil {
-		if err := prepared.Verify(obj, stored); err != nil {
-			var actionErr *Error
-			if errors.As(err, &actionErr) {
-				return ReviewedOutcome{}, actionErr
-			}
-			return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, err.Error(), "reviewed-value-not-confirmed", err)
-		}
+	if auditOutcome == "" {
+		auditOutcome = "stored"
 	}
-	view.Generation = max(stored.GetGeneration(), 0)
-	view.ResourceVersion = stored.GetResourceVersion()
-	return ReviewedOutcome{Entry: entry, View: view, AuditOutcome: "stored"}, nil
+	return ReviewedOutcome{Entry: entry, View: view, AuditOutcome: auditOutcome}, nil
 }
 
 // The digest is a stale-review check, not an authorization credential. Hub owns
 // the human decision. Exclude observed status so a rollout progressing during
 // review does not itself invalidate the intended write. Keep the spec and its
 // ownership: a target can be adopted between preview and execution.
-func buildReviewView(entry Entry, obj *unstructured.Unstructured, connectionID string, prepared PreparedReview) (pkgactions.ReviewView, error) {
+func buildReviewView(entry Entry, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, connectionID string, prepared PreparedReview) (pkgactions.ReviewView, error) {
 	var materialOwners []metav1.ManagedFieldsEntry
 	for _, owner := range obj.GetManagedFields() {
 		if owner.Subresource == "status" {
@@ -208,7 +215,7 @@ func buildReviewView(entry Entry, obj *unstructured.Unstructured, connectionID s
 	}
 	payload := make([]any, 0, 12+len(prepared.DigestMaterial))
 	payload = append(payload,
-		connectionID, entry.GVR, obj.GetNamespace(), obj.GetName(), obj.GetUID(),
+		connectionID, gvr, obj.GetNamespace(), obj.GetName(), obj.GetUID(),
 		obj.GetGeneration(), obj.Object["spec"], obj.GetLabels(), obj.GetAnnotations(),
 		obj.GetOwnerReferences(), materialOwners, entry.Spec.Key.Action,
 	)
@@ -234,15 +241,22 @@ func buildReviewView(entry Entry, obj *unstructured.Unstructured, connectionID s
 	}, nil
 }
 
+// classifyKubernetesError maps Kubernetes API errors to reviewed action errors.
+// When attemptedWrite is false (an unsuccessful initial GET), the audit outcome
+// stays "no-write" so audit logs accurately record that no write was attempted.
 func classifyKubernetesError(err error, attemptedWrite bool) *Error {
+	outcome := "no-write"
+	if attemptedWrite {
+		outcome = "rejected"
+	}
 	var status apierrors.APIStatus
 	switch {
 	case apierrors.IsNotFound(err):
-		return newError(http.StatusNotFound, ErrCodeWorkloadNotFound, "the workload was not found", "rejected", err)
+		return newError(http.StatusNotFound, ErrCodeWorkloadNotFound, "the workload was not found", outcome, err)
 	case apierrors.IsConflict(err) || workloadrestart.IsImmutableUID(err):
-		return newError(http.StatusConflict, ErrCodeWorkloadChanged, "Kubernetes rejected the change as conflicting; refresh the preview", "rejected", err)
+		return newError(http.StatusConflict, ErrCodeWorkloadChanged, "Kubernetes rejected the change as conflicting; refresh the preview", outcome, err)
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500 && status.Status().Code != http.StatusRequestTimeout:
-		return newError(int(status.Status().Code), "", err.Error(), "rejected", err)
+		return newError(int(status.Status().Code), "", err.Error(), outcome, err)
 	case attemptedWrite:
 		code := http.StatusBadGateway
 		if errors.Is(err, context.DeadlineExceeded) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
@@ -250,7 +264,7 @@ func classifyKubernetesError(err error, attemptedWrite bool) *Error {
 		}
 		return newError(code, ErrCodeActionUnconfirmed, "Kubernetes did not confirm whether it applied the change. Inspect the live workload before taking further action: "+err.Error(), "unconfirmed", err)
 	default:
-		return newError(http.StatusBadGateway, "", "the live workload could not be read: "+err.Error(), "rejected", err)
+		return newError(http.StatusBadGateway, "", "the live workload could not be read: "+err.Error(), outcome, err)
 	}
 }
 

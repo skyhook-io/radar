@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -150,7 +151,10 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		params, err := pkgactions.ValidateScaleReplicas(input.Replicas, pkgactions.MCPScaleBounds)
+		params, err := pkgactions.ValidateScaleReplicas(input.Replicas, pkgactions.ScaleBounds{
+			Min: pkgactions.MinScaleReplicas,
+			Max: math.MaxInt32,
+		})
 		if err != nil {
 			return nil, nil, err
 		}

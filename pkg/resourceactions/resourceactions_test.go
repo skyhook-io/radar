@@ -63,65 +63,34 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 	}
 }
 
-func TestCanonicalKindAndGroupDisambiguation(t *testing.T) {
-	// Valid exact-group resolutions (including aliases and mixed case).
-	for _, tc := range []struct {
-		group, kind, action string
-		wantID              ActionID
-		wantGroup           string
-		wantKind            string
-	}{
-		{"apps", "Deployment", "scale", ActionDeploymentScale, "apps", "Deployment"},
-		{"apps", "deployments", "SCALE", ActionDeploymentScale, "apps", "Deployment"},
-		{"apps", "deploy", "pause", ActionDeploymentPause, "apps", "Deployment"},
-		{"apps", "sts", "scale", ActionStatefulSetScale, "apps", "StatefulSet"},
-		{"apps", "ds", "restart", ActionDaemonSetRestart, "apps", "DaemonSet"},
-		{"batch", "cj", "suspend", ActionCronJobSuspend, "batch", "CronJob"},
-		{"batch", "CronJob", "resume", ActionCronJobResume, "batch", "CronJob"},
-		{"argoproj.io", "Rollout", "scale", ActionRolloutScale, "argoproj.io", "Rollout"},
-		{"argoproj.io", "rollouts", "restart", ActionRolloutRestart, "argoproj.io", "Rollout"},
-	} {
-		spec, ok := Resolve(tc.group, tc.kind, tc.action)
-		if !ok {
-			t.Fatalf("Resolve(%q, %q, %q) failed", tc.group, tc.kind, tc.action)
-		}
-		if spec.ID != tc.wantID || spec.Target.Group != tc.wantGroup || spec.Target.Kind != tc.wantKind {
-			t.Errorf("Resolve(%q, %q, %q) = %+v, want ID=%q %s/%s", tc.group, tc.kind, tc.action, spec, tc.wantID, tc.wantGroup, tc.wantKind)
-		}
+func TestPermissionSubresourceFormatting(t *testing.T) {
+	main := Permission{Group: "apps", Resource: "deployments", Verb: "patch"}
+	if got := main.ResourceWithSubresource(); got != "deployments" {
+		t.Fatalf("main.ResourceWithSubresource() = %q, want %q", got, "deployments")
 	}
-
-	// Same Kind name in a different API group (or core group) must NOT match.
-	for _, tc := range []struct {
-		group, kind, action string
-	}{
-		{"", "Deployment", "scale"},
-		{"custom.example.com", "Deployment", "scale"},
-		{"extensions", "Deployment", "restart"},
-		{"other.io", "Rollout", "scale"},
-		{"", "Rollout", "restart"},
-		{"custom.batch.io", "CronJob", "suspend"},
-		{"apps", "CronJob", "suspend"},
-		{"batch", "Deployment", "pause"},
-		{"argoproj.io", "Rollout", "pause"},
-		{"apps", "DaemonSet", "scale"},
-		{"apps", "StatefulSet", "pause"},
-	} {
-		if spec, ok := Resolve(tc.group, tc.kind, tc.action); ok {
-			t.Errorf("Resolve(%q, %q, %q) unexpectedly matched %q", tc.group, tc.kind, tc.action, spec.ID)
-		}
+	evict := Permission{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"}
+	if got := evict.ResourceWithSubresource(); got != "pods/eviction" {
+		t.Fatalf("evict.ResourceWithSubresource() = %q, want %q", got, "pods/eviction")
+	}
+	status := Permission{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"}
+	if got := status.ResourceWithSubresource(); got != "rollouts/status" {
+		t.Fatalf("status.ResourceWithSubresource() = %q, want %q", got, "rollouts/status")
 	}
 }
 
 func TestScaleParamsValidationAndBounds(t *testing.T) {
-	// Explicit zero is valid on manual, reviewed, and MCP bounds.
-	for _, bounds := range []ScaleBounds{ManualScaleBounds, ReviewedScaleBounds, MCPScaleBounds} {
+	reviewedBounds := ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas}
+	mcpBounds := ScaleBounds{Min: MinScaleReplicas, Max: math.MaxInt32}
+
+	// Explicit zero is valid on reviewed and MCP bounds.
+	for _, bounds := range []ScaleBounds{reviewedBounds, mcpBounds} {
 		got, err := DecodeScaleParams(json.RawMessage(`{"replicas":0}`), bounds)
 		if err != nil || got.Replicas != 0 {
 			t.Fatalf("bounds %+v explicit zero: got %+v, err %v", bounds, got, err)
 		}
 	}
 
-	// Missing, null, negative, non-object, duplicate, and unknown keys fail.
+	// Missing, null, negative, non-object, duplicate, and unknown keys fail strict decoding.
 	for _, raw := range []string{
 		``,
 		`null`,
@@ -134,33 +103,30 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 		`{"replicas":1,"extra":true}`,
 		`{"replicas":1,"replicas":2}`,
 	} {
-		if _, err := DecodeScaleParams(json.RawMessage(raw), ManualScaleBounds); err == nil {
+		if _, err := DecodeScaleParams(json.RawMessage(raw), reviewedBounds); err == nil {
 			t.Errorf("DecodeScaleParams(%s) succeeded, want error", raw)
 		}
 	}
 
-	// Upper bound differences: manual/reviewed cap at 10000; MCP preserves int32 max.
+	// Upper bound differences: reviewed caps at 10000; MCP preserves int32 max.
 	overCap := int32(10001)
-	if _, err := ValidateScaleReplicas(&overCap, ReviewedScaleBounds); err == nil {
-		t.Error("ReviewedScaleBounds accepted 10001")
+	if _, err := ValidateScaleReplicas(&overCap, reviewedBounds); err == nil {
+		t.Error("reviewedBounds accepted 10001")
 	}
-	if _, err := ValidateScaleReplicas(&overCap, ManualScaleBounds); err == nil {
-		t.Error("ManualScaleBounds accepted 10001")
-	}
-	got, err := ValidateScaleReplicas(&overCap, MCPScaleBounds)
+	got, err := ValidateScaleReplicas(&overCap, mcpBounds)
 	if err != nil || got.Replicas != 10001 {
-		t.Fatalf("MCPScaleBounds(10001) = %+v, %v", got, err)
+		t.Fatalf("mcpBounds(10001) = %+v, %v", got, err)
 	}
 	maxInt := int32(math.MaxInt32)
-	if got, err := ValidateScaleReplicas(&maxInt, MCPScaleBounds); err != nil || got.Replicas != math.MaxInt32 {
-		t.Fatalf("MCPScaleBounds(MaxInt32) = %+v, %v", got, err)
+	if got, err := ValidateScaleReplicas(&maxInt, mcpBounds); err != nil || got.Replicas != math.MaxInt32 {
+		t.Fatalf("mcpBounds(MaxInt32) = %+v, %v", got, err)
 	}
 	neg := int32(-1)
-	if _, err := ValidateScaleReplicas(&neg, MCPScaleBounds); err == nil {
-		t.Error("MCPScaleBounds accepted -1")
+	if _, err := ValidateScaleReplicas(&neg, mcpBounds); err == nil {
+		t.Error("mcpBounds accepted -1")
 	}
-	if _, err := ValidateScaleReplicas(nil, MCPScaleBounds); err == nil {
-		t.Error("MCPScaleBounds accepted nil")
+	if _, err := ValidateScaleReplicas(nil, mcpBounds); err == nil {
+		t.Error("mcpBounds accepted nil")
 	}
 }
 

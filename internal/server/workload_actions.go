@@ -195,17 +195,17 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			s.writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
-			return
-		}
+	var req struct {
+		Replicas *int32 `json:"replicas"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		s.writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	params, err := pkgactions.DecodeScaleParams(body, pkgactions.ManualScaleBounds)
+	params, err := pkgactions.ValidateScaleReplicas(req.Replicas, pkgactions.ScaleBounds{
+		Min: pkgactions.MinScaleReplicas,
+		Max: pkgactions.MaxScaleReplicas,
+	})
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
