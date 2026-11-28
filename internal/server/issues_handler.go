@@ -322,7 +322,6 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	withheld := ResourceIssuesWithheld{Issues: len(read.evidenceWithheld)}
 	withheld.Issues += s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
-	conn := k8s.BoundOrCurrent(r.Context())
 	coverage := resourceIssuesCoverageOK
 	if !read.nativeHelm {
 		coverage = resourceIssuesCoverage(conn, kind, group, namespace)
