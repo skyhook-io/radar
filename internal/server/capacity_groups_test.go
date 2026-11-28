@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -165,19 +166,19 @@ func withLister(base capacityConfigMapCache, lister corelisters.ConfigMapLister)
 // mid-request kubeconfig switch must fail the comparison rather than let pool
 // specs from one cluster be stitched to nodes from another.
 func TestCapacityClusterIdentityDetectsContextSwitch(t *testing.T) {
-	identity := currentCapacityClusterIdentity()
-	if !identity.stillCurrent() {
+	identity := currentCapacityClusterIdentity(context.Background())
+	if !identity.stillCurrent(context.Background()) {
 		t.Fatal("a freshly captured identity must compare equal to the live one")
 	}
 
 	previous := k8s.SetTestContextName(identity.contextName + "-switched")
 	t.Cleanup(func() { k8s.SetTestContextName(previous) })
-	if identity.stillCurrent() {
+	if identity.stillCurrent(context.Background()) {
 		t.Fatal("context switch went undetected — the response would mix two clusters")
 	}
 
 	k8s.SetTestContextName(previous)
-	if !identity.stillCurrent() {
+	if !identity.stillCurrent(context.Background()) {
 		t.Fatal("identity must compare equal again once the context is restored")
 	}
 }
@@ -190,8 +191,8 @@ func switchCapacityContextAfterFirstRead(t *testing.T) {
 	previous := capacityClusterIdentityNow
 	t.Cleanup(func() { capacityClusterIdentityNow = previous })
 	reads := 0
-	capacityClusterIdentityNow = func() capacityClusterIdentity {
-		identity := previous()
+	capacityClusterIdentityNow = func(ctx context.Context) capacityClusterIdentity {
+		identity := previous(ctx)
 		if reads > 0 {
 			identity.contextName += "-switched"
 		}
@@ -256,8 +257,8 @@ func TestCapacityResponseMetaStampsFromCapturedIdentity(t *testing.T) {
 
 	previous := capacityClusterIdentityNow
 	t.Cleanup(func() { capacityClusterIdentityNow = previous })
-	capacityClusterIdentityNow = func() capacityClusterIdentity {
-		identity := previous()
+	capacityClusterIdentityNow = func(ctx context.Context) capacityClusterIdentity {
+		identity := previous(ctx)
 		identity.activeClusterContext = "captured-context"
 		identity.clusterName = "captured-cluster"
 		return identity
@@ -313,20 +314,20 @@ func TestCapacityClusterIdentityToleratesTimelineStoreAppearing(t *testing.T) {
 	previous := capacityClusterIdentityNow
 	t.Cleanup(func() { capacityClusterIdentityNow = previous })
 
-	base := previous()
+	base := previous(context.Background())
 	base.timeline = nil
 	live := base
-	capacityClusterIdentityNow = func() capacityClusterIdentity { return live }
-	captured := currentCapacityClusterIdentity()
+	capacityClusterIdentityNow = func(context.Context) capacityClusterIdentity { return live }
+	captured := currentCapacityClusterIdentity(context.Background())
 
 	live.timeline = pkgtimeline.NewMemoryStore(10)
-	if !captured.stillCurrent() {
+	if !captured.stillCurrent(context.Background()) {
 		t.Fatal("the timeline store appearing was treated as a context switch")
 	}
 
-	captured = currentCapacityClusterIdentity()
+	captured = currentCapacityClusterIdentity(context.Background())
 	live.timeline = pkgtimeline.NewMemoryStore(10)
-	if captured.stillCurrent() {
+	if captured.stillCurrent(context.Background()) {
 		t.Fatal("a replaced timeline store went undetected")
 	}
 }

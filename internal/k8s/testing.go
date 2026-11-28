@@ -971,6 +971,11 @@ func CloseTestConnectionCaches(conn *Connection) {
 	conn.closeResourceCache()
 }
 
+// CloseTestConnectionDynamicCache detaches and stops only conn's dynamic cache.
+func CloseTestConnectionDynamicCache(conn *Connection) {
+	conn.closeDynamicResourceCache()
+}
+
 // InstallTestServingConnection installs a named connection's config, dynamic
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.

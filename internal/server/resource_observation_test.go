@@ -238,6 +238,7 @@ func TestAPIResourcesRejectsDiscoveryReplacedDuringAssembly(t *testing.T) {
 	t.Cleanup(k8s.SnapshotTestConnection())
 	var replaced atomic.Bool
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		k8s.RetireServingConnection()
 		k8s.ResetResourceDiscovery()
 		replaced.Store(true)
 		w.Header().Set("Content-Type", "application/json")

@@ -41,8 +41,9 @@ var kueueHistoryKinds = []resourceapi.KindRef{
 // watchedSince is when Radar began watching the kinds it does collect, when
 // that is later than this process's observation start.
 func (s *Server) kueueHistoryReads(r *http.Request, namespace string, live liveIdentity, knownDependency bool) (gaps []resourceapi.Gap, watchedSince time.Time) {
-	discovery := k8s.GetResourceDiscovery()
-	dynamicCache := k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
+	dynamicCache := conn.DynamicResourceCache()
 	var unknown []kueueHistoryKindRead
 	if discovery == nil || dynamicCache == nil {
 		for _, ref := range kueueHistoryKinds {
