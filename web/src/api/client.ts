@@ -5860,6 +5860,214 @@ export function useStopWorkflow() {
 }
 
 // ============================================================================
+// Job suspend / resume
+// ============================================================================
+
+export interface JobSuspendResult {
+  actionId: string;
+  message: string;
+  namespace: string;
+  name: string;
+  uid: string;
+  resourceVersion: string;
+  generation: number;
+  suspended: boolean;
+  changed: boolean;
+  patchAdmitted: boolean;
+  observedStatus: {
+    activePods: number;
+    terminatingPods?: number;
+    succeededPods: number;
+    failedPods: number;
+    suspended?: boolean;
+  };
+}
+
+export function jobSuspendErrorMessage(
+  body: { error?: string; error_code?: string },
+  status: number,
+  suspend: boolean,
+): string {
+  switch (body.error_code) {
+    case "job_replaced":
+      return "A different Job now has this name, so nothing was changed. Reopen it to review the current Job.";
+    case "job_changed":
+      return "The Job changed before the update could be applied. Refresh and try again.";
+    case "job_kueue_managed":
+      return "This Job is managed by Kueue, which controls its suspension state. Manage it through Kueue instead.";
+    case "job_kueue_check_incomplete":
+      return body.error || "Could not verify whether Kueue manages this Job, so nothing was changed. Try again shortly.";
+    case "job_terminal":
+      return "This Job has already finished and cannot be suspended or resumed.";
+    case "job_terminating":
+      return "This Job is terminating and cannot be suspended or resumed.";
+    case "job_suspend_not_stored":
+      return "Kubernetes accepted the update, but the Job did not keep the requested suspend state. An admission policy or controller may have overridden it.";
+    default:
+      return body.error || (suspend ? `Failed to suspend Job (HTTP ${status})` : `Failed to resume Job (HTTP ${status})`);
+  }
+}
+
+export function isJobSuspendTargetGone(error: unknown): boolean {
+  return error instanceof ApiError && (error.status === 404 || error.data?.error_code === "job_replaced");
+}
+
+export function reportJobSuspendOutcome(suspend: boolean, result: JobSuspendResult): void {
+  if (!result.changed) {
+    showApiNotice(suspend ? "Job is already suspended" : "Job is already running", undefined, "info");
+    return;
+  }
+  if (suspend) {
+    const activePods = result.observedStatus?.activePods ?? 0;
+    const detail = activePods > 0
+      ? `Kubernetes is terminating ${activePods} active ${activePods === 1 ? "Pod" : "Pods"} and will not start new ones until resumed.`
+      : "Kubernetes will terminate any active Pods and will not start new ones until resumed.";
+    showApiSuccess("Job suspend requested", detail);
+    return;
+  }
+  showApiSuccess("Job resume requested", "Kubernetes will schedule Pods for this Job asynchronously.");
+}
+
+function useSetJobSuspended(suspend: boolean) {
+  const queryClient = useQueryClient();
+  const action = suspend ? "suspend" : "resume";
+
+  return useMutation({
+    mutationFn: async ({
+      namespace,
+      name,
+      uid,
+    }: {
+      namespace: string;
+      name: string;
+      uid: string;
+    }): Promise<JobSuspendResult> => {
+      const response = await apiFetch(
+        `${getApiBase()}/jobs/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/${action}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uid }),
+        },
+      );
+      if (!response.ok) {
+        const body = await readErrorBody(response);
+        throw new ApiError(jobSuspendErrorMessage(body, response.status, suspend), response.status, body);
+      }
+      return response.json() as Promise<JobSuspendResult>;
+    },
+    // Suspend surfaces refusals inline in its confirmation dialog; Resume runs
+    // directly and reports errors through the global mutation toast.
+    meta: suspend ? undefined : { errorMessage: "Failed to resume Job" },
+    onSuccess: (result) => {
+      reportJobSuspendOutcome(suspend, result);
+    },
+    onSettled: (_data, _error, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["resource", "jobs", variables.namespace, variables.name] });
+      queryClient.invalidateQueries({ queryKey: ["resources", "jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["workload-runs"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+export function useSuspendJob() {
+  return useSetJobSuspended(true);
+}
+
+export function useResumeJob() {
+  return useSetJobSuspended(false);
+}
+
+// ============================================================================
+// ExternalSecret refresh
+// ============================================================================
+
+export interface ExternalSecretRefreshResult {
+  actionId: string;
+  message: string;
+  apiVersion: string;
+  namespace: string;
+  name: string;
+  uid: string;
+  resourceVersion: string;
+  patchAdmitted: boolean;
+  observedSyncStatus: {
+    ready?: string;
+    reason?: string;
+    message?: string;
+    refreshTime?: string;
+    syncedResourceVersion?: string;
+  };
+}
+
+export function externalSecretRefreshErrorMessage(
+  body: { error?: string; error_code?: string },
+  status: number,
+): string {
+  switch (body.error_code) {
+    case "externalsecret_replaced":
+      return "A different ExternalSecret now has this name, so no refresh was requested. Reopen it to review the current resource.";
+    case "externalsecret_changed":
+      return "The ExternalSecret changed before the refresh could be requested. Refresh and try again.";
+    case "externalsecret_terminating":
+      return "This ExternalSecret is terminating and cannot be refreshed.";
+    case "externalsecret_refresh_unsupported":
+      return body.error || "This ExternalSecret does not support manual refresh.";
+    case "externalsecret_refresh_not_stored":
+      return "Kubernetes accepted the update, but did not record the refresh request. An admission policy or controller may have overridden it.";
+    case "externalsecret_not_installed":
+      return "ExternalSecret is not served by this cluster.";
+    case "externalsecret_discovery_unavailable":
+      return "ExternalSecret API discovery is unavailable; try again shortly.";
+    default:
+      return body.error || `Failed to request ExternalSecret refresh (HTTP ${status})`;
+  }
+}
+
+export function useRefreshExternalSecret() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async ({
+      namespace,
+      name,
+      uid,
+    }: {
+      namespace: string;
+      name: string;
+      uid: string;
+    }): Promise<ExternalSecretRefreshResult> => {
+      const response = await apiFetch(
+        `${getApiBase()}/externalsecrets/${encodeURIComponent(namespace)}/${encodeURIComponent(name)}/refresh`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uid }),
+        },
+      );
+      if (!response.ok) {
+        const body = await readErrorBody(response);
+        throw new ApiError(externalSecretRefreshErrorMessage(body, response.status), response.status, body);
+      }
+      return response.json() as Promise<ExternalSecretRefreshResult>;
+    },
+    meta: { errorMessage: "Failed to request ExternalSecret refresh" },
+    onSuccess: () => {
+      showApiSuccess(
+        "Refresh requested",
+        "External Secrets Operator will reconcile this ExternalSecret asynchronously. Check Sync Status for the result.",
+      );
+    },
+    onSettled: (_data, _error, variables) => {
+      queryClient.invalidateQueries({ queryKey: ["resource", "externalsecrets", variables.namespace, variables.name] });
+      queryClient.invalidateQueries({ queryKey: ["resources", "externalsecrets"] });
+      queryClient.invalidateQueries({ queryKey: ["topology"] });
+    },
+  });
+}
+
+// ============================================================================
 // Workload operations
 // ============================================================================
 

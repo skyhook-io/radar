@@ -177,6 +177,9 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		"PUT /api/helm/releases/{namespace}/{name}/source":                 resourceactions.ActionHelmSetSource,
 		"DELETE /api/helm/releases/{namespace}/{name}":                     resourceactions.ActionHelmUninstall,
 		"POST /api/capi/clusters/{ns}/{name}/connect":                      resourceactions.ActionCAPIClusterConnect,
+		"POST /api/jobs/{namespace}/{name}/suspend":                        resourceactions.ActionJobSuspend,
+		"POST /api/jobs/{namespace}/{name}/resume":                         resourceactions.ActionJobResume,
+		"POST /api/externalsecrets/{namespace}/{name}/refresh":             resourceactions.ActionExternalSecretRefresh,
 	} {
 		b, ok := boundRoutes[route]
 		if !ok || !slices.Equal(b.ActionIDs, []pkgactions.ActionID{wantID}) {

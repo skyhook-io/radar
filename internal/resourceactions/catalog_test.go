@@ -14,7 +14,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 128
+	const wantTotal = 131
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -38,6 +38,8 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		FamilyWorkloadRollback:           4,
 		FamilyWorkloadImages:             4,
 		FamilyCronJobTrigger:             1,
+		FamilyJobSuspend:                 2,
+		FamilyExternalSecrets:            1,
 		FamilyRolloutDelivery:            5,
 		FamilyArgoWorkflows:              2,
 		FamilyArgoCD:                     7,
@@ -103,6 +105,29 @@ func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 	// Port-forward stop is registered as its own lifecycle operation alongside start.
 	if _, ok := reg.LookupByID(ActionPodPortForwardStop); !ok {
 		t.Fatalf("missing %q in default registry", ActionPodPortForwardStop)
+	}
+
+	// Job suspend/resume and ExternalSecret refresh are registered as non-reviewed
+	// group-qualified direct actions; ExternalSecret leaves GVR.Version empty for
+	// live cluster discovery across v1/v1beta1.
+	for _, id := range []pkgactions.ActionID{ActionJobSuspend, ActionJobResume, ActionExternalSecretRefresh} {
+		entry, ok := reg.LookupByID(id)
+		if !ok {
+			t.Fatalf("missing %q in default registry", id)
+		}
+		if entry.Spec.Reviewable || entry.AllowUnqualified {
+			t.Errorf("%q reviewable=%v allowUnqualified=%v, want false/false", id, entry.Spec.Reviewable, entry.AllowUnqualified)
+		}
+	}
+	esEntry, _ := reg.LookupByID(ActionExternalSecretRefresh)
+	if esEntry.GVR.Version != "" {
+		t.Errorf("%q GVR.Version = %q, want empty for live version discovery", ActionExternalSecretRefresh, esEntry.GVR.Version)
+	}
+	if _, ok := reg.ResolveUnqualified("Job", pkgactions.VerbSuspend); ok {
+		t.Error("batch/Job/suspend unexpectedly resolved unqualified")
+	}
+	if _, ok := reg.ResolveUnqualified("ExternalSecret", "refresh"); ok {
+		t.Error("external-secrets.io/ExternalSecret/refresh unexpectedly resolved unqualified")
 	}
 
 	// Verify BindHTTPHandler preserves ServeHTTP and exposes single and multi-ID RouteBindings.

@@ -69,6 +69,8 @@ const deniedWorkloadWrites: WorkloadWritePermissions = {
   daemonSets: false,
   statefulSets: false,
   rollouts: false,
+  jobs: false,
+  externalSecrets: false,
 }
 
 function resourceCountKey(kind: NonNullable<SelectedKindInfo>): string {

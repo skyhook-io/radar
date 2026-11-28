@@ -864,6 +864,13 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/suspend", pkgactions.ActionCronJobSuspend, s.bindWrite(s.handleSuspendCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/resume", pkgactions.ActionCronJobResume, s.bindWrite(s.handleResumeCronJob))
 
+			// Job operations
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/suspend", resourceactions.ActionJobSuspend, s.bindWrite(s.handleSuspendJob))
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/resume", resourceactions.ActionJobResume, s.bindWrite(s.handleResumeJob))
+
+			// ExternalSecret operations
+			s.bindAction(r, http.MethodPost, "/externalsecrets/{namespace}/{name}/refresh", resourceactions.ActionExternalSecretRefresh, s.bindWrite(s.handleRefreshExternalSecret))
+
 			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
 			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
 

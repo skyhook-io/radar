@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -17,6 +18,8 @@ const (
 	FamilyWorkloadRollback  pkgactions.Family = "workload-rollback"
 	FamilyWorkloadImages    pkgactions.Family = "workload-images"
 	FamilyCronJobTrigger    pkgactions.Family = "cronjob-trigger"
+	FamilyJobSuspend        pkgactions.Family = "job-suspend"
+	FamilyExternalSecrets   pkgactions.Family = "external-secrets"
 	FamilyRolloutDelivery   pkgactions.Family = "rollout-delivery"
 	FamilyArgoWorkflows     pkgactions.Family = "argo-workflows"
 	FamilyArgoCD            pkgactions.Family = "argocd"
@@ -47,6 +50,13 @@ const (
 	ActionRolloutSetImages     pkgactions.ActionID = "argoproj.io/Rollout/set-images"
 
 	ActionCronJobTrigger pkgactions.ActionID = "batch/CronJob/trigger"
+
+	// Job operations.
+	ActionJobSuspend pkgactions.ActionID = "batch/Job/suspend"
+	ActionJobResume  pkgactions.ActionID = "batch/Job/resume"
+
+	// External Secrets Operator.
+	ActionExternalSecretRefresh pkgactions.ActionID = "external-secrets.io/ExternalSecret/refresh"
 
 	// Argo Rollouts progressive delivery.
 	ActionRolloutAbort       pkgactions.ActionID = "argoproj.io/Rollout/abort"
@@ -212,9 +222,16 @@ func registerExistingCatalog(r *Registry) error {
 	stsTarget := builtinCatalogTarget("StatefulSet")
 	dsTarget := builtinCatalogTarget("DaemonSet")
 	cronTarget := builtinCatalogTarget("CronJob")
+	jobTarget := builtinCatalogTarget("Job")
 	nodeTarget := builtinCatalogTarget("Node")
 	podTarget := builtinCatalogTarget("Pod")
 	svcTarget := builtinCatalogTarget("Service")
+	externalSecretTarget := pkgactions.TargetResource{
+		Group:    k8score.ExternalSecretAPIGroup,
+		Kind:     "ExternalSecret",
+		Resource: k8score.ExternalSecretResource,
+		Scope:    pkgactions.ScopeNamespaced,
+	}
 	rolloutTarget := pkgactions.TargetResource{
 		Group:    rollouts.GVR.Group,
 		Version:  rollouts.GVR.Version,
@@ -253,6 +270,13 @@ func registerExistingCatalog(r *Registry) error {
 
 		// CronJob trigger (1).
 		catalogEntry(FamilyCronJobTrigger, cronTarget, "trigger", true),
+
+		// Job suspend/resume (2).
+		catalogEntry(FamilyJobSuspend, jobTarget, pkgactions.VerbSuspend, false),
+		catalogEntry(FamilyJobSuspend, jobTarget, pkgactions.VerbResume, false),
+
+		// External Secrets Operator (1).
+		catalogEntry(FamilyExternalSecrets, externalSecretTarget, "refresh", false),
 
 		// Argo Rollouts progressive delivery (5).
 		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "abort", true),
