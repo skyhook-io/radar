@@ -37,6 +37,27 @@ describe('getJobSuspendActionState', () => {
       suspended: false,
     })
     expect(getJobSuspendActionState(makeJob(), true)).toMatchObject({ state: 'managed', suspended: false })
+    expect(getJobSuspendActionState(makeJob({
+      metadata: {
+        ownerReferences: [{ apiVersion: 'jobset.x-k8s.io/v1alpha2', kind: 'JobSet', name: 'train', uid: 'js-1', controller: true }],
+      },
+    }))).toEqual({
+      state: 'managed',
+      suspended: false,
+      reason: 'Managed by JobSet train — suspend or resume the JobSet instead.',
+    })
+    // CronJob-owned, forged-label, and foreign-group Jobs remain directly controllable.
+    expect(getJobSuspendActionState(makeJob({
+      metadata: {
+        ownerReferences: [{ apiVersion: 'batch/v1', kind: 'CronJob', name: 'nightly', uid: 'cj-1', controller: true }],
+      },
+    }))).toEqual({ state: 'suspend', activePods: 2 })
+    expect(getJobSuspendActionState(makeJob({
+      metadata: {
+        labels: { 'jobset.sigs.k8s.io/jobset-name': 'train' },
+        ownerReferences: [{ apiVersion: 'jobset.example.com/v1', kind: 'JobSet', name: 'train', uid: 'js-1', controller: true }],
+      },
+    }))).toEqual({ state: 'suspend', activePods: 2 })
     expect(getJobSuspendActionState(makeJob({ status: { completionTime: '2026-11-28T10:00:00Z' } }))).toEqual({ state: 'none' })
     expect(getJobSuspendActionState(makeJob({ status: { conditions: [{ type: 'Failed', status: 'True' }] } }))).toEqual({ state: 'none' })
     expect(getJobSuspendActionState(makeJob({ metadata: { deletionTimestamp: '2026-11-28T10:00:00Z' } }))).toEqual({ state: 'none' })

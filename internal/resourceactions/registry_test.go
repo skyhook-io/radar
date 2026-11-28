@@ -400,7 +400,7 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 						return "", err
 					}
 					if created.GetName() != jobName {
-						return "", newError(http.StatusConflict, ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
+						return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
 					}
 					return "stored", nil
 				},
@@ -460,7 +460,7 @@ func TestReviewedFailedInitialGETAuditsNoWrite(t *testing.T) {
 		wantStatus int
 		wantCode   string
 	}{
-		{"not found", apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web"), http.StatusNotFound, ErrCodeWorkloadNotFound},
+		{"not found", apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web"), http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound},
 		{"forbidden", apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web", errors.New("denied")), http.StatusForbidden, ""},
 		{"upstream failure", errors.New("connection refused"), http.StatusBadGateway, ""},
 	}

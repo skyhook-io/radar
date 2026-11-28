@@ -13,6 +13,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -216,7 +218,7 @@ func TestWorkloadActionReviewDrift(t *testing.T) {
 				t.Fatal(status, out)
 			}
 			if tc.want == 409 {
-				if out["error_code"] != errCodeWorkloadChanged || writes(dyn) != 0 {
+				if out["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 0 {
 					t.Fatal(out, dyn.Actions())
 				}
 			} else {
@@ -239,10 +241,10 @@ func TestWorkloadActionStoreResult(t *testing.T) {
 		{"RBAC denial", 403, "", func(*unstructured.Unstructured) (runtime.Object, error) {
 			return nil, apierrors.NewForbidden(deploymentsGVR.GroupResource(), "web", nil)
 		}},
-		{"atomic conflict", 409, errCodeWorkloadChanged, func(*unstructured.Unstructured) (runtime.Object, error) {
+		{"atomic conflict", 409, pkgactions.ErrCodeWorkloadChanged, func(*unstructured.Unstructured) (runtime.Object, error) {
 			return nil, apierrors.NewConflict(deploymentsGVR.GroupResource(), "web", nil)
 		}},
-		{"recreated during write", 409, errCodeWorkloadChanged, func(*unstructured.Unstructured) (runtime.Object, error) {
+		{"recreated during write", 409, pkgactions.ErrCodeWorkloadChanged, func(*unstructured.Unstructured) (runtime.Object, error) {
 			return nil, apierrors.NewInvalid(schema.GroupKind{Group: "apps", Kind: "Deployment"}, "web", field.ErrorList{field.Invalid(field.NewPath("metadata", "uid"), "uid-1", "field is immutable")})
 		}},
 		{"admission removed true", 409, "workload_action_not_stored", func(obj *unstructured.Unstructured) (runtime.Object, error) { return obj, nil }},
@@ -337,18 +339,18 @@ func TestWorkloadActionGuards(t *testing.T) {
 		mutate               func(*unstructured.Unstructured)
 	}{
 		{"Deployment", "resume", "workload_action_unchanged", func(*unstructured.Unstructured) {}},
-		{"Deployment", "restart", errCodeWorkloadPaused, func(o *unstructured.Unstructured) { o.Object["spec"].(map[string]any)["paused"] = true }},
-		{"DaemonSet", "restart", errCodeRestartNotApplicable, func(o *unstructured.Unstructured) {
+		{"Deployment", "restart", pkgactions.ErrCodeWorkloadPaused, func(o *unstructured.Unstructured) { o.Object["spec"].(map[string]any)["paused"] = true }},
+		{"DaemonSet", "restart", resourceactions.ErrCodeRestartNotApplicable, func(o *unstructured.Unstructured) {
 			o.Object["spec"].(map[string]any)["updateStrategy"] = map[string]any{"type": "OnDelete"}
 		}},
-		{"StatefulSet", "restart", errCodeRestartNotApplicable, func(o *unstructured.Unstructured) {
+		{"StatefulSet", "restart", resourceactions.ErrCodeRestartNotApplicable, func(o *unstructured.Unstructured) {
 			o.Object["spec"].(map[string]any)["updateStrategy"] = map[string]any{"rollingUpdate": map[string]any{"partition": int64(1)}}
 		}},
 		{"Rollout", "restart", "workload_action_unchanged", func(o *unstructured.Unstructured) {
 			o.SetAPIVersion("argoproj.io/v1alpha1")
 			o.Object["spec"].(map[string]any)["restartAt"] = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
 		}},
-		{"Deployment", "pause", errCodeWorkloadTerminating, func(o *unstructured.Unstructured) { now := metav1.Now(); o.SetDeletionTimestamp(&now) }},
+		{"Deployment", "pause", pkgactions.ErrCodeWorkloadTerminating, func(o *unstructured.Unstructured) { now := metav1.Now(); o.SetDeletionTimestamp(&now) }},
 	} {
 		t.Run(tc.kind+"/"+tc.action+"/"+tc.reason, func(t *testing.T) {
 			obj := reviewedDeployment()
@@ -386,7 +388,7 @@ func TestWorkloadActionStrictVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	code, out = requestWorkloadAction(t, router, "Deployment", "execute", input)
-	if code != 409 || out["error_code"] != errCodeWorkloadChanged || writes(dyn) != 1 {
+	if code != 409 || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 1 {
 		t.Fatal(code, out, dyn.Actions())
 	}
 	for _, bad := range []any{"", nil, 42} {

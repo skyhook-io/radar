@@ -85,7 +85,7 @@ export function ExternalSecretRefreshAction({
   }
 
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center gap-2">
       <Tooltip content="Ask External Secrets Operator to reconcile this ExternalSecret asynchronously" delay={150}>
         <button
           type="button"

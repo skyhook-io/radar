@@ -14,6 +14,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	clienttesting "k8s.io/client-go/testing"
+
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
 func routingService() *unstructured.Unstructured {
@@ -284,7 +286,7 @@ func TestReviewedRoutingTargetIsCheckedBeforeEvidence(t *testing.T) {
 	q["expectedResourceVersion"] = "changed"
 	dyn.ClearActions()
 	code, out := requestServiceAction(t, router, "execute", q)
-	if code != 409 || out["error_code"] != errCodeWorkloadChanged || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
+	if code != 409 || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
 		t.Fatal(code, out, dyn.Actions())
 	}
 }

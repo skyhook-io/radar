@@ -131,7 +131,7 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 				}
 			}
 			if before == after {
-				return newError(http.StatusConflict, ErrCodeActionUnchanged, "the target is already in the requested state", "no-write", nil)
+				return newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the target is already in the requested state", "no-write", nil)
 			}
 			return nil
 		},
@@ -150,7 +150,7 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 				if err == nil && stored.GetUID() == live.GetUID() {
 					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", displayField, actual, stored.GetResourceVersion())
 				}
-				return "", newError(http.StatusConflict, ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
 			}
 			if verifyStored != nil {
 				if err := verifyStored(live, stored); err != nil {
@@ -160,7 +160,7 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 			beforeGen := max(live.GetGeneration(), 0)
 			storedGen := max(stored.GetGeneration(), 0)
 			if (gvr.Group == "apps" || gvr.Group == "batch") && beforeGen > 0 && storedGen <= beforeGen {
-				return "", newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
+				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
 			}
 			view.Generation = storedGen
 			view.ResourceVersion = stored.GetResourceVersion()
@@ -289,7 +289,7 @@ func reviewRestart(entry Entry, obj *unstructured.Unstructured, in ReviewInput) 
 		if err := k8score.CheckReviewedRestart(live); err != nil {
 			code := ErrCodeRestartNotApplicable
 			if errors.Is(err, k8score.ErrRestartPaused) {
-				code = ErrCodeWorkloadPaused
+				code = pkgactions.ErrCodeWorkloadPaused
 			}
 			return newError(http.StatusConflict, code, err.Error(), "no-write", err)
 		}
@@ -308,7 +308,7 @@ func reviewRestart(entry Entry, obj *unstructured.Unstructured, in ReviewInput) 
 			if prior, err := time.Parse(time.RFC3339, previous); err == nil {
 				markerTime, _ := time.Parse(time.RFC3339, marker)
 				if !markerTime.After(prior) {
-					return newError(http.StatusConflict, ErrCodeActionUnchanged, "the existing rollout restart cutoff already covers the requested time", "no-write", nil)
+					return newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the existing rollout restart cutoff already covers the requested time", "no-write", nil)
 				}
 			}
 		}

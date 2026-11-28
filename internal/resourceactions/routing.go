@@ -175,7 +175,7 @@ func verifySiblingLabels(parentPath []string, key, value string) func(live, stor
 		if readErr != nil || storedErr != nil || !maps.Equal(expected, actualLabels) {
 			return newError(
 				http.StatusConflict,
-				ErrCodeActionNotStored,
+				pkgactions.ErrCodeActionNotStored,
 				"Kubernetes returned additional changes to the reviewed labels. Inspect the full live selector or Pod template before taking further action",
 				"reviewed-value-not-confirmed",
 				errors.Join(readErr, storedErr),

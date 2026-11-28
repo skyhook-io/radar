@@ -3,6 +3,18 @@ import { Pause, Play } from 'lucide-react'
 import { ActionConfirmDialog, type ActionConfirmResult } from './ActionConfirmDialog'
 import { Tooltip } from '../ui/Tooltip'
 import { isKueueQueuedJob } from '../resources/resource-utils'
+import { isApiGroup } from '../resources/resource-utils-cnpg'
+import { JOBSET_API_VERSION } from '../resources/resource-utils-jobset-lws'
+
+const JOBSET_GROUP = JOBSET_API_VERSION.slice(0, JOBSET_API_VERSION.indexOf('/'))
+
+function getJobSetControllerOwner(data: any): { name?: string } | undefined {
+  const refs = data?.metadata?.ownerReferences
+  if (!Array.isArray(refs)) return undefined
+  return refs.find(
+    (ref: any) => ref?.controller === true && ref?.kind === 'JobSet' && isApiGroup(ref?.apiVersion, JOBSET_GROUP),
+  )
+}
 
 export type JobSuspendActionState =
   | { state: 'none' }
@@ -26,6 +38,15 @@ export function getJobSuspendActionState(data: any, kueueManaged = false): JobSu
   if (isTerminalJob(data)) return { state: 'none' }
 
   const suspended = data?.spec?.suspend === true
+  const jobSetOwner = getJobSetControllerOwner(data)
+  if (jobSetOwner) {
+    const label = typeof jobSetOwner.name === 'string' && jobSetOwner.name.trim() !== '' ? `JobSet ${jobSetOwner.name}` : 'a JobSet'
+    return {
+      state: 'managed',
+      suspended,
+      reason: `Managed by ${label} — suspend or resume the JobSet instead.`,
+    }
+  }
   if (kueueManaged || isKueueQueuedJob(data)) {
     return {
       state: 'managed',

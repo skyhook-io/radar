@@ -365,13 +365,9 @@ func (s *Server) handleRollbackWorkload(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// errCodeWorkloadPaused lets the UI point at its own Resume control instead of
-// showing the server's text, which is written for API and agent callers.
-const errCodeWorkloadPaused = "workload_paused"
-
 func (s *Server) writeWorkloadRollbackError(w http.ResponseWriter, status int, err error) {
 	if errors.Is(err, k8score.ErrWorkloadPaused) {
-		s.writeErrorCode(w, status, errCodeWorkloadPaused, err.Error())
+		s.writeErrorCode(w, status, pkgactions.ErrCodeWorkloadPaused, err.Error())
 		return
 	}
 	s.writeError(w, status, err.Error())

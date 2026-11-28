@@ -29,6 +29,7 @@ const (
 	errCodeJobChanged              = "job_changed"
 	errCodeJobTerminating          = "job_terminating"
 	errCodeJobTerminal             = "job_terminal"
+	errCodeJobJobSetManaged        = "job_jobset_managed"
 	errCodeJobKueueManaged         = "job_kueue_managed"
 	errCodeJobKueueCheckIncomplete = "job_kueue_check_incomplete"
 	errCodeJobSuspendNotStored     = "job_suspend_not_stored"
@@ -213,6 +214,9 @@ func (s *Server) writeJobSuspendError(w http.ResponseWriter, namespace, name str
 		return "refused"
 	case errors.Is(err, k8score.ErrJobTerminal):
 		s.writeErrorCode(w, http.StatusConflict, errCodeJobTerminal, "This Job has already finished and cannot be suspended or resumed.")
+		return "refused"
+	case errors.Is(err, k8score.ErrJobJobSetManaged):
+		s.writeErrorCode(w, http.StatusConflict, errCodeJobJobSetManaged, "This Job is managed by a JobSet, which controls its suspension state. Manage the JobSet instead.")
 		return "refused"
 	case errors.Is(err, k8score.ErrJobKueueManaged):
 		s.writeErrorCode(w, http.StatusConflict, errCodeJobKueueManaged, "This Job is managed by Kueue, which controls its suspension state. Manage it through Kueue instead.")

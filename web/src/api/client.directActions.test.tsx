@@ -139,6 +139,7 @@ describe('Job suspend/resume hooks', () => {
     expect((error as Error).message).toContain('different Job')
     expect(showApiError).not.toHaveBeenCalled()
     expect(invalidated).toContainEqual(['resource', 'jobs', 'batch-ns', 'nightly-etl'])
+    expect(jobSuspendErrorMessage({ error_code: 'job_jobset_managed' }, 409, true)).toContain('Manage the JobSet instead')
     expect(jobSuspendErrorMessage({ error_code: 'job_kueue_managed' }, 409, true)).toContain('managed by Kueue')
   })
 
@@ -158,7 +159,7 @@ describe('Job suspend/resume hooks', () => {
 })
 
 describe('ExternalSecret refresh hook', () => {
-  it('posts UID to /externalsecrets/{ns}/{name}/refresh, states refresh requested, and invalidates queries', async () => {
+  it('posts UID to /externalsecrets/{ns}/{name}/refresh without a redundant success toast and invalidates queries', async () => {
     const { requests, invalidated } = await runMutation(
       useRefreshExternalSecret,
       { namespace: 'payments', name: 'db-creds', uid: 'es-uid-1' },
@@ -181,10 +182,7 @@ describe('ExternalSecret refresh hook', () => {
     expect(requests[0].method).toBe('POST')
     expect(requests[0].url).toMatch(/\/externalsecrets\/payments\/db-creds\/refresh$/)
     expect(JSON.parse(String(requests[0].body))).toEqual({ uid: 'es-uid-1' })
-    expect(showApiSuccess).toHaveBeenCalledWith(
-      'Refresh requested',
-      expect.stringContaining('Sync Status'),
-    )
+    expect(showApiSuccess).not.toHaveBeenCalled()
     expect(invalidated).toContainEqual(['resource', 'externalsecrets', 'payments', 'db-creds'])
     expect(invalidated).toContainEqual(['resources', 'externalsecrets'])
   })
