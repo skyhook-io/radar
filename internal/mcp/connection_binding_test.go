@@ -44,4 +44,18 @@ func TestToolCallsRunBoundToOneConnection(t *testing.T) {
 	if bound != installed {
 		t.Fatalf("tool call bound to %p, want the connection installed when the call arrived %p", bound, installed)
 	}
+
+	// Binding is per call, not per session: after a switch the same session's
+	// next call reads the new connection.
+	k8s.SetTestClient(&kubernetes.Clientset{})
+	next := k8s.Current()
+	if next == installed {
+		t.Fatal("test setup: installing a new client did not install a new connection")
+	}
+	if _, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "binding_probe", Arguments: map[string]any{}}); err != nil {
+		t.Fatal(err)
+	}
+	if bound != next {
+		t.Fatalf("second call on the same session bound to %p, want the newly installed connection %p", bound, next)
+	}
 }
