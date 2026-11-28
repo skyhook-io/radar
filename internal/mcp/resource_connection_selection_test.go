@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -281,8 +282,10 @@ func TestBoundMCPToolRejectsRetiredBoundCachesMidRead(t *testing.T) {
 	connA := k8s.Current()
 	t.Cleanup(func() { k8s.CloseTestConnectionCaches(connA) })
 
+	var retiredMidRead atomic.Bool
 	dynA.PrependReactor("get", "customresourcedefinitions", func(ktesting.Action) (bool, runtime.Object, error) {
 		k8s.CloseTestConnectionCaches(connA)
+		retiredMidRead.Store(true)
 		return false, nil, nil
 	})
 
@@ -296,6 +299,11 @@ func TestBoundMCPToolRejectsRetiredBoundCachesMidRead(t *testing.T) {
 	}
 	connB := k8s.Current()
 	t.Cleanup(func() { k8s.CloseTestConnectionCaches(connB) })
+	var bGets atomic.Int32
+	dynB.PrependReactor("get", "*", func(ktesting.Action) (bool, runtime.Object, error) {
+		bGets.Add(1)
+		return false, nil, nil
+	})
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-b"})
 
 	ctx := k8s.WithConnection(context.Background(), connA)
@@ -307,6 +315,12 @@ func TestBoundMCPToolRejectsRetiredBoundCachesMidRead(t *testing.T) {
 	})
 	if err == nil || !strings.HasPrefix(err.Error(), "connection_changed:") || isObjectNotFound(err) {
 		t.Fatalf("retiring bound connection A mid-read = %v, want connection_changed (not object_not_found)", err)
+	}
+	if !retiredMidRead.Load() {
+		t.Fatal("the read never reached connection A's GET, so the retirement path was not exercised")
+	}
+	if got := bGets.Load(); got != 0 {
+		t.Fatalf("connection B received %d GETs from a read bound to A", got)
 	}
 	if connB.ResourceCache() == nil || connB.DynamicResourceCache() == nil {
 		t.Fatal("retiring connection A unexpectedly detached installed connection B's caches")
