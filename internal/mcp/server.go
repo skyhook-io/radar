@@ -32,7 +32,6 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	)
 
 	server.AddReceivingMiddleware(recoverMiddleware)
-	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
 	// Repair recognisable argument-name mistakes before schema validation, and
 	// report the accepted argument names when validation still fails. Every tool
@@ -40,6 +39,10 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
 	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
+	// Each call wraps the handler built so far, so this one runs first and every
+	// middleware above it, the vulnerability filter included, reads the same
+	// connection as the tool.
+	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
 	registerTools(server, includeWrites, includeExec, paramRegistry)
 	registerResources(server)
