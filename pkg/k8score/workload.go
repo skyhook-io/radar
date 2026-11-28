@@ -1476,45 +1476,19 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
 	}
 
-	rsGVR, ok, err := m.workloadGVR("replicasets")
+	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("replicasets resource not found")
-	}
-	rsList, err := m.dynClient.Resource(rsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list replicasets: %w", err)
-	}
 
-	var targetRS *unstructured.Unstructured
-	for i := range rsList.Items {
-		rs := &rsList.Items[i]
-		if !ownedBy(rs, deployment.GetUID()) {
-			continue
-		}
-		revNum, err := strconv.ParseInt(rs.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64)
-		if err == nil && revNum == revision {
-			targetRS = rs
-			break
-		}
-	}
+	targetRS := selectDeploymentRevisionReplicaSet(rsList, deployment.GetUID(), revision)
 	if targetRS == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}
 
-	template, found, err := unstructured.NestedMap(targetRS.Object, "spec", "template")
-	if err != nil || !found {
-		return fmt.Errorf("failed to extract pod template from revision %d", revision)
-	}
-	if labels, found, _ := unstructured.NestedStringMap(template, "metadata", "labels"); found {
-		delete(labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		if len(labels) == 0 {
-			unstructured.RemoveNestedField(template, "metadata", "labels")
-		} else if err := unstructured.SetNestedStringMap(template, labels, "metadata", "labels"); err != nil {
-			return fmt.Errorf("failed to strip pod-template-hash from revision %d: %w", revision, err)
-		}
+	template, err := extractDeploymentRollbackTemplate(targetRS, revision)
+	if err != nil {
+		return err
 	}
 
 	live, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
@@ -1524,25 +1498,11 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 		return fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
 	}
 
-	annotations := map[string]string{}
-	for k, v := range deployment.GetAnnotations() {
-		if deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
-	for k, v := range targetRS.GetAnnotations() {
-		if !deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
+	annotations := mergeDeploymentRollbackAnnotations(deployment, targetRS)
 
-	patch, err := json.Marshal([]map[string]any{
-		{"op": "replace", "path": "/metadata/resourceVersion", "value": deployment.GetResourceVersion()},
-		{"op": "replace", "path": "/spec/template", "value": template},
-		{"op": "add", "path": "/metadata/annotations", "value": annotations},
-	})
+	patch, err := buildDeploymentRollbackPatch(deployment.GetResourceVersion(), "", template, annotations)
 	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
+		return err
 	}
 
 	deployGVR, ok, err := m.workloadGVR("deployments")
