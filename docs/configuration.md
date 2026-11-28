@@ -46,6 +46,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--auth-mode` | `none` | Authentication mode: `none`, `proxy`, or `oidc` ([details](authentication.md)) |
 | `--no-mcp` | `false` | Disable all MCP endpoints |
 | `--mcp-read-only` | `false` | Expose only read-only MCP tools; disable `/mcp` (env: `RADAR_MCP_READ_ONLY`) |
+| `--mcp-oauth` | `false` | Let remote MCP clients sign in through Radar's OIDC login with OAuth (Helm: `mcp.oauth.enabled`). Requires standalone `--auth-mode=oidc` (not Radar Cloud), MCP enabled and a single replica ([authentication](authentication.md), [MCP](mcp.md)) |
 | `--mcp-catalog-stdio` | `false` | Start only the MCP catalog over stdio for registry introspection |
 | `--version` | | Show version and exit |
 
@@ -635,6 +636,8 @@ choose **Save changes**. **Discard** resets the form without changing saved sett
 Switching A → B → A restores A's settings. A context with no saved settings uses
 discovery. Local CLI and Desktop share `~/.radar/clusters.json`.
 
+Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
+
 Local Prometheus discovery can fall back to port-forwarding. If access is denied,
 the error names the missing permission when available, such as `list pods` or
 `create pods/portforward`. Grant it in the Prometheus Service’s namespace, or
@@ -734,8 +737,7 @@ file-edited, not editable in Settings. Radar rejects unknown fields and
 validates accepted cluster targets, URLs, HTTP headers and integration-specific
 rules when it reads the file; an invalid connection pauses only that integration.
 
-CLI and Desktop reread bounded file contents on the next integration operation,
-including background consumers, not only when Settings opens. A content hash
+CLI and Desktop reread bounded file contents at HTTP and MCP operation entry. Background work uses the settings captured by its integration member. A content hash
 avoids reparsing unchanged data. Concurrent saves use a file lock and revision
 checks. Draft revisions cover the selected context and integration, including
 redacted credentials: saving Argo CD or another cluster does not invalidate an
@@ -776,6 +778,10 @@ tab identifies its kubeconfig entry. In-cluster installations show operator
 configuration guidance instead of local-file information. Discovery-only credentials may require
 reentry. An unavailable kubeconfig is distinguished from a context confirmed
 removed from a readable file.
+
+If you save a Kubecost URL while disconnected and Radar cannot resolve the
+cluster ID, Settings reports that it saved the URL without checking it. Cost
+checks the saved connection once Kubernetes is available.
 
 CAPI profiles use management-source/namespace/name identity, not temporary
 kubeconfig paths. Changes to the Kubernetes server, CA trust, TLS settings, proxy
@@ -942,8 +948,8 @@ OpenObserve has its data.
 
 **In Settings.** Open Settings → Metrics and choose **OpenObserve** instead of
 **Prometheus-compatible**. The first time, enter the OpenObserve address, the
-organization (`default` unless you use another), a user or service account
-email and its token, then click **Test and save**. Advanced holds an extra CA
+organization ID (empty means `default`), a user or service account
+email and its token, then click **Save changes**. Advanced holds an extra CA
 certificate file and a cluster label override. Radar saves only when the login
 works and it finds this cluster in OpenObserve:
 
@@ -954,11 +960,11 @@ works and it finds this cluster in OpenObserve:
   OpenObserve has, and shows how to add the ID label (below).
 
 For the next cluster, switch to it and choose OpenObserve again: Radar offers
-the saved connection, so one click tests and saves it for that cluster. Changes
-to the connection apply to every cluster that uses it. Leaving the token empty
+the saved connection filled in, so **Use for this cluster** tests and saves it
+for that cluster. Changes to the connection apply to every cluster that uses it. Leaving the token empty
 while the address, organization and user stay the same keeps the saved token.
-**Use Prometheus for this cluster** turns OpenObserve off for the current
-cluster only; **Remove saved OpenObserve connection** removes the connection
+**Use Prometheus for this cluster**, under Prometheus-compatible, turns
+OpenObserve off for the current cluster only; **Remove OpenObserve connection** removes the connection
 and every cluster's match. Saving and removing work only while Radar listens
 on this machine alone, not on a shared `--listen-address`.
 

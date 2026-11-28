@@ -73,6 +73,22 @@ export function canSuspendCronJob(writes: WorkloadWritePermissions | undefined):
   return writes?.cronJobs !== false
 }
 
+// Job suspend/resume and ExternalSecret refresh require the modern capability
+// field to be explicitly true so older installed agents cleanly omit the control.
+export function canSuspendJob(
+  kind: BulkWorkloadKindInfo | null | undefined,
+  writes: WorkloadWritePermissions | undefined,
+): boolean {
+  return kind?.name.toLowerCase() === 'jobs' && kind.group === 'batch' && writes?.jobs === true
+}
+
+export function canRefreshExternalSecret(
+  kind: BulkWorkloadKindInfo | null | undefined,
+  writes: WorkloadWritePermissions | undefined,
+): boolean {
+  return kind?.name.toLowerCase() === 'externalsecrets' && kind.group === 'external-secrets.io' && writes?.externalSecrets === true
+}
+
 export function isPausedDeployment(
   resource: { apiVersion?: string; kind?: string; spec?: { paused?: unknown } } | null | undefined,
 ): boolean {

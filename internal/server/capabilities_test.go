@@ -12,13 +12,15 @@ func TestMergeNamespaceCapabilitiesUsesCleanNamespaceDenies(t *testing.T) {
 		Logs:        true,
 		PortForward: true,
 		WorkloadWrites: k8s.WorkloadWritePermissions{
-			Deployments:  true,
-			DaemonSets:   true,
-			StatefulSets: true,
-			Rollouts:     true,
-			Workflows:    true,
-			CronJobs:     true,
-			CreateJobs:   true,
+			Deployments:     true,
+			DaemonSets:      true,
+			StatefulSets:    true,
+			Rollouts:        true,
+			Workflows:       true,
+			CronJobs:        true,
+			CreateJobs:      true,
+			Jobs:            true,
+			ExternalSecrets: true,
 		},
 	}
 	nsCaps := &k8s.NamespaceCapabilities{}
@@ -39,23 +41,27 @@ func TestMergeNamespaceCapabilitiesPreservesGlobalOnErroredChecks(t *testing.T) 
 		Logs:        true,
 		PortForward: true,
 		WorkloadWrites: k8s.WorkloadWritePermissions{
-			Deployments:  true,
-			DaemonSets:   true,
-			StatefulSets: true,
-			Rollouts:     true,
-			Workflows:    true,
-			CronJobs:     true,
-			CreateJobs:   true,
+			Deployments:     true,
+			DaemonSets:      true,
+			StatefulSets:    true,
+			Rollouts:        true,
+			Workflows:       true,
+			CronJobs:        true,
+			CreateJobs:      true,
+			Jobs:            true,
+			ExternalSecrets: true,
 		},
 	}
 	nsCaps := &k8s.NamespaceCapabilities{
 		Errors: k8s.NamespaceCapabilityErrors{
 			Exec: true,
 			WorkloadWrites: k8s.WorkloadWriteCapabilityErrors{
-				Deployments: true,
-				Workflows:   true,
-				CronJobs:    true,
-				CreateJobs:  true,
+				Deployments:     true,
+				Workflows:       true,
+				CronJobs:        true,
+				CreateJobs:      true,
+				Jobs:            true,
+				ExternalSecrets: true,
 			},
 		},
 	}
@@ -77,8 +83,24 @@ func TestMergeNamespaceCapabilitiesPreservesGlobalOnErroredChecks(t *testing.T) 
 	if !caps.WorkloadWrites.CronJobs || !caps.WorkloadWrites.CreateJobs {
 		t.Fatalf("errored CronJob action checks should preserve global grants: %+v", caps.WorkloadWrites)
 	}
+	if !caps.WorkloadWrites.Jobs || !caps.WorkloadWrites.ExternalSecrets {
+		t.Fatalf("errored Job/ExternalSecret action checks should preserve global grants: %+v", caps.WorkloadWrites)
+	}
 	if caps.WorkloadWrites.DaemonSets || caps.WorkloadWrites.StatefulSets || caps.WorkloadWrites.Rollouts {
 		t.Fatalf("clean workload write denies should still override non-errored grants: %+v", caps.WorkloadWrites)
+	}
+}
+
+func TestMergeNamespaceCapabilitiesJobAndExternalSecretActionsAreIndependent(t *testing.T) {
+	for _, jobsAllowed := range []bool{false, true} {
+		caps := &k8s.Capabilities{
+			WorkloadWrites: k8s.WorkloadWritePermissions{Jobs: !jobsAllowed, ExternalSecrets: jobsAllowed},
+		}
+		writes := k8s.WorkloadWritePermissions{Jobs: jobsAllowed, ExternalSecrets: !jobsAllowed}
+		mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{WorkloadWrites: writes})
+		if caps.WorkloadWrites != writes {
+			t.Errorf("got %+v, want namespace grants %+v", caps.WorkloadWrites, writes)
+		}
 	}
 }
 
@@ -130,5 +152,30 @@ func TestPodDebugHiddenInCloudMode(t *testing.T) {
 	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{Exec: true, PodDebug: true})
 	if caps.PodDebug {
 		t.Fatal("hosted view offered the direct debug action")
+	}
+}
+
+func TestMergeNamespaceCapabilitiesPodEvict(t *testing.T) {
+	// Clean namespace grant enables PodEvict in that namespace.
+	caps := &k8s.Capabilities{PodEvict: false}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{PodEvict: true})
+	if !caps.PodEvict {
+		t.Fatal("clean namespace grant should enable PodEvict")
+	}
+
+	// Clean namespace deny overrides a global PodEvict grant.
+	caps = &k8s.Capabilities{PodEvict: true}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{})
+	if caps.PodEvict {
+		t.Fatal("clean namespace deny should override global PodEvict grant")
+	}
+
+	// Errored namespace check preserves an existing global PodEvict grant.
+	caps = &k8s.Capabilities{PodEvict: true}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{
+		Errors: k8s.NamespaceCapabilityErrors{PodEvict: true},
+	})
+	if !caps.PodEvict {
+		t.Fatal("errored namespace check should preserve global PodEvict grant")
 	}
 }

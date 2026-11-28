@@ -1,10 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -203,14 +206,26 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 	})
 }
 
+func testDeploymentContainer(t *testing.T, obj *unstructured.Unstructured, name string) map[string]any {
+	t.Helper()
+	raw, _, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "spec", "containers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	containers, _ := raw.([]any)
+	for _, item := range containers {
+		if container, ok := item.(map[string]any); ok && container["name"] == name {
+			return container
+		}
+	}
+	t.Fatalf("container %q not found in deployment", name)
+	return nil
+}
+
 func TestReviewedResourceBindingAndAdmission(t *testing.T) {
 	obj := reviewedResourceDeployment()
 	router, dyn := resourceActionRouter(t, obj, func(stored *unstructured.Unstructured) {
-		change := containerResourceChange{Container: "proxy"}
-		container, err := change.container(stored)
-		if err != nil {
-			t.Fatal(err)
-		}
+		container := testDeploymentContainer(t, stored, "proxy")
 		container["image"] = "rewritten:2"
 	})
 	params := map[string]any{"container": "api", "resource": "memory", "request": "128Mi", "limit": "512Mi"}
@@ -279,12 +294,8 @@ func TestReviewedResourceAdmissionReceipt(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedResourceDeployment()
-			target := containerResourceChange{Container: "api", Resource: "memory"}
 			router, dyn := resourceActionRouter(t, obj, func(stored *unstructured.Unstructured) {
-				c, err := target.container(stored)
-				if err != nil {
-					t.Fatal(err)
-				}
+				c := testDeploymentContainer(t, stored, "api")
 				tc.admit(stored, c)
 			})
 			input := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
@@ -308,10 +319,7 @@ func TestReviewedResourceAdmissionReceipt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				c, err := target.container(obj)
-				if err != nil {
-					t.Fatal(err)
-				}
+				c := testDeploymentContainer(t, obj, "api")
 				_ = unstructured.SetNestedField(c, "536870912", "resources", "limits", "memory")
 				if !reflect.DeepEqual(obj.Object["spec"], stored.(*unstructured.Unstructured).Object["spec"]) {
 					t.Fatal("stored spec differs from exactly one intended edit")
@@ -336,8 +344,7 @@ func TestReviewedResourceDriftPrecedesPlanning(t *testing.T) {
 			_ = unstructured.SetNestedField(o.Object, "2Gi", "spec", "template", "spec", "resources", "limits", "memory")
 		}, false},
 		{"retained request drifted and limit already applied", func(o *unstructured.Unstructured) {
-			target := containerResourceChange{Container: "api"}
-			c, _ := target.container(o)
+			c := testDeploymentContainer(t, o, "api")
 			_ = unstructured.SetNestedField(c, "256Mi", "resources", "requests", "memory")
 			_ = unstructured.SetNestedField(c, "512Mi", "resources", "limits", "memory")
 		}, false},
@@ -373,11 +380,7 @@ func TestReviewedResourceInheritedRequest(t *testing.T) {
 	_ = unstructured.SetNestedField(obj.Object, int64(1), "spec", "replicas")
 	_ = unstructured.SetNestedField(obj.Object, "Recreate", "spec", "strategy", "type")
 	cn := strings.Repeat("p", 63)
-	target := containerResourceChange{Container: "proxy"}
-	c, err := target.container(obj)
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := testDeploymentContainer(t, obj, "proxy")
 	c["name"] = cn
 	_ = unstructured.SetNestedField(c, "9223372036854775807", "resources", "limits", "memory")
 	router, dyn := resourceActionRouter(t, obj, nil)
@@ -389,5 +392,46 @@ func TestReviewedResourceInheritedRequest(t *testing.T) {
 	text := p["effect"].(string)
 	if len(text) > 1024 || !strings.Contains(text, "inherited") || !strings.Contains(text, "raises measured utilization") || !strings.Contains(text, "Guaranteed QoS") {
 		t.Fatal(text)
+	}
+}
+
+func TestReviewedContainerResourcesAuditAndRouteBoundary(t *testing.T) {
+	obj := reviewedResourceDeployment()
+	router, dyn := resourceActionRouter(t, obj, nil)
+
+	// Unsupported target kind on workload route and Service route both reject with 400 without touching Kubernetes.
+	in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
+	if code, v := requestWorkloadAction(t, router, "StatefulSet", "preview", in); code != 400 || writes(dyn) != 0 {
+		t.Fatalf("StatefulSet sizing preview = %d %v", code, v)
+	}
+	svcReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/services/prod/web/actions/preview",
+		strings.NewReader(`{"action":"setContainerResources","parameters":{"container":"api","resource":"memory","limit":"512Mi"}}`))
+	svcReq.Header.Set("Content-Type", "application/json")
+	svcW := httptest.NewRecorder()
+	router.ServeHTTP(svcW, svcReq)
+	if svcW.Code != http.StatusBadRequest || len(dyn.Actions()) != 0 {
+		t.Fatalf("Service route sizing preview = %d %s (actions=%v)", svcW.Code, svcW.Body.String(), dyn.Actions())
+	}
+
+	// Execute emits audit log with container and resource_dimension fields.
+	var buf bytes.Buffer
+	prev := log.Writer()
+	log.SetOutput(&buf)
+	t.Cleanup(func() { log.SetOutput(prev) })
+
+	code, preview := requestWorkloadAction(t, router, "Deployment", "preview", in)
+	if code != 200 {
+		t.Fatalf("preview = %d %v", code, preview)
+	}
+	in["uid"], in["reviewToken"], in["expectedResourceVersion"] = preview["uid"], preview["reviewToken"], preview["resourceVersion"]
+	code, execResp := requestWorkloadAction(t, router, "Deployment", "execute", in)
+	if code != 200 {
+		t.Fatalf("execute = %d %v", code, execResp)
+	}
+	auditOut := buf.String()
+	for _, needle := range []string{`action="setContainerResources"`, `container="api"`, `resource_dimension="memory"`, `outcome="stored"`} {
+		if !strings.Contains(auditOut, needle) {
+			t.Errorf("audit output missing %s:\n%s", needle, auditOut)
+		}
 	}
 }

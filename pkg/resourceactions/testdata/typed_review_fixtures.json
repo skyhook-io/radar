@@ -1,0 +1,124 @@
+{
+  "rollback": {
+    "preview": {
+      "actionId": "apps/Deployment/rollback",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "reviewToken": "1111111111111111111111111111111111111111111111111111111111111111",
+      "change": {
+        "revision": 5,
+        "replicaSetName": "checkout-6f8b9c7d5",
+        "replicaSetUID": "rs-uid-5",
+        "templateDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "changedPaths": [
+          "spec.template.spec.containers[name=checkout].image",
+          "metadata.annotations[\"kubernetes.io/change-cause\"]"
+        ]
+      }
+    },
+    "execute": {
+      "actionId": "apps/Deployment/rollback",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "result": {
+        "revision": 5,
+        "replicaSetName": "checkout-6f8b9c7d5",
+        "replicaSetUID": "rs-uid-5",
+        "templateDigest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "resourceVersion": "419",
+        "generation": 8
+      }
+    }
+  },
+  "trigger": {
+    "preview": {
+      "actionId": "batch/CronJob/trigger",
+      "target": {
+        "group": "batch",
+        "kind": "CronJob",
+        "namespace": "shop",
+        "name": "nightly-reconcile",
+        "uid": "cj-uid-2",
+        "resourceVersion": "88",
+        "generation": 3
+      },
+      "reviewToken": "2222222222222222222222222222222222222222222222222222222222222222",
+      "change": {
+        "jobName": "nightly-reconcile-manual-7f9k2",
+        "payloadDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    },
+    "execute": {
+      "actionId": "batch/CronJob/trigger",
+      "target": {
+        "group": "batch",
+        "kind": "CronJob",
+        "namespace": "shop",
+        "name": "nightly-reconcile",
+        "uid": "cj-uid-2",
+        "resourceVersion": "88",
+        "generation": 3
+      },
+      "result": {
+        "jobNamespace": "shop",
+        "jobName": "nightly-reconcile-manual-7f9k2",
+        "jobUID": "job-uid-99",
+        "payloadDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    }
+  },
+  "evict": {
+    "preview": {
+      "actionId": "core/Pod/evict",
+      "target": {
+        "group": "",
+        "kind": "Pod",
+        "namespace": "shop",
+        "name": "checkout-6f8b9c7d5-x9z2k",
+        "uid": "pod-uid-3",
+        "resourceVersion": "1205"
+      },
+      "reviewToken": "3333333333333333333333333333333333333333333333333333333333333333",
+      "change": {
+        "controller": {
+          "kind": "ReplicaSet",
+          "name": "checkout-6f8b9c7d5"
+        },
+        "nodeName": "ip-10-0-1-42.ec2.internal",
+        "disruption": {
+          "podDisruptionBudgets": [
+            "checkout-pdb"
+          ]
+        }
+      }
+    },
+    "execute": {
+      "actionId": "core/Pod/evict",
+      "target": {
+        "group": "",
+        "kind": "Pod",
+        "namespace": "shop",
+        "name": "checkout-6f8b9c7d5-x9z2k",
+        "uid": "pod-uid-3",
+        "resourceVersion": "1205"
+      },
+      "result": {
+        "accepted": true
+      }
+    }
+  }
+}

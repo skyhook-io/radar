@@ -7,6 +7,17 @@ When `GET /api/capabilities` reports `features.reviewedWorkloadActions: true`, c
 - `POST /api/services/{namespace}/{name}/actions/preview` *(when `features.reviewedRoutingActions: true`)*
 - `POST /api/services/{namespace}/{name}/actions/execute` *(when `features.reviewedRoutingActions: true`)*
 
+## Capability Discovery
+
+`GET /api/capabilities` publishes both the legacy feature flag and the live reviewed-action catalog projection:
+
+- `features.reviewedWorkloadActions` (`bool`): remains `true` for existing clients.
+- `reviewedActions` (`object`): computed from Radar's live review-capable registrations:
+  - `contractVersion` (`int`): current wire contract version (`1`).
+  - `actions` (`string[]`): sorted list of supported concrete action IDs formatted as `<group>/<Kind>/<action>` (for example, `apps/Deployment/scale`, `argoproj.io/Rollout/restart`, `batch/CronJob/suspend`; `"core"` represents the core API group).
+
+Clients such as Radar Hub intersect `reviewedActions` with their own trusted action definitions and policy, and fall back to `features.reviewedWorkloadActions` only for older Radar builds that omit `reviewedActions`.
+
 Requests bind to the active cluster connection, respect `--namespace-scope`, cap bodies at 2048 bytes (`413`), and decode JSON strictly (`400` on unknown or duplicate keys, trailing tokens, `null` `parameters`, or unsupported fields). For in-cluster permissions, see [In-Cluster RBAC](in-cluster.md#rbac) and [Reviewed workload access](in-cluster.md#reviewed-workload-actions).
 
 ## Request Envelope
@@ -22,15 +33,15 @@ Requests bind to the active cluster connection, respect `--namespace-scope`, cap
 
 ## Supported Actions
 
-| Action | Target kinds | Preview `parameters` | Execute `parameters` | Field |
-|---|---|---|---|---|
-| `scale` | `Deployment`, `StatefulSet`, `Rollout` (`argoproj.io`) | `{"replicas": <0..10000>}` | `{"replicas": <0..10000>}` | `spec.replicas` |
-| `pause` / `resume` | `Deployment` | omit | omit | `spec.paused` |
-| `suspend` / `resume` | `CronJob` | omit | omit | `spec.suspend` |
-| `restart` | `Deployment`, `StatefulSet`, `DaemonSet`, `Rollout` (`argoproj.io`) | omit | `{"restartAt": "<preview.after>"}` | `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` (`spec.restartAt` on `Rollout`) |
-| `setPodTemplateLabel` | `Deployment` *(when `features.reviewedRoutingActions: true`)* | `{"labelKey": "<key>", "labelValue": "<value>"}` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `spec.template.metadata.labels["<key>"]` |
-| `setServiceSelectorLabel` | `Service` *(via `/api/services/...`)* | `{"labelKey": "<key>", "labelValue": "<value>"}` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `spec.selector["<key>"]` |
-| `setContainerResources` | `Deployment` *(when `features.reviewedContainerResources: true`)* | `{"container": "<name>", "resource": "cpu"\|"memory", "request"?: "<qty>", "limit"?: "<qty>"}` | same as preview | `spec.template.spec.containers[name="<name>"].resources` |
+| Action | Target kinds | Action IDs | Preview `parameters` | Execute `parameters` | Field |
+|---|---|---|---|---|---|
+| `scale` | `Deployment`, `StatefulSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale` | `{"replicas": <0..10000>}` | `{"replicas": <0..10000>}` | `spec.replicas` |
+| `pause` / `resume` | `Deployment` | `apps/Deployment/pause`, `apps/Deployment/resume` | omit | omit | `spec.paused` |
+| `suspend` / `resume` | `CronJob` | `batch/CronJob/suspend`, `batch/CronJob/resume` | omit | omit | `spec.suspend` |
+| `restart` | `Deployment`, `StatefulSet`, `DaemonSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart` | omit | `{"restartAt": "<preview.after>"}` | `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` (`spec.restartAt` on `Rollout`) |
+| `setPodTemplateLabel` | `Deployment` *(when `features.reviewedRoutingActions: true`)* | `apps/Deployment/setPodTemplateLabel` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `spec.template.metadata.labels["<key>"]` |
+| `setServiceSelectorLabel` | `Service` *(via `/api/services/...`)* | `core/Service/setServiceSelectorLabel` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `{"labelKey": "<key>", "labelValue": "<value>"}` | `spec.selector["<key>"]` |
+| `setContainerResources` | `Deployment` *(when `features.reviewedContainerResources: true`)* | `apps/Deployment/setContainerResources` | `{"container": "<name>", "resource": "cpu"\|"memory", "request"?: "<qty>", "limit"?: "<qty>"}` | same as preview | `spec.template.spec.containers[name="<name>"].resources` |
 
 No-argument stages (`pause`, `resume`, `suspend`, and `restart` preview) reject any `parameters` field (including `{}` and `null`). For label actions, an explicit empty string `""` is a valid Kubernetes label value (`null` is rejected), and other keys remain intact. For `setContainerResources`, omit `request` or `limit` to preserve the live setting (at least one must be provided; empty string or `null` is rejected).
 
