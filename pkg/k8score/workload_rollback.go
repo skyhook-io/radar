@@ -244,16 +244,16 @@ func canonicalPodTemplateDigest(template map[string]any) (string, error) {
 }
 
 type deploymentRollbackDigestEnvelope struct {
-	Namespace               string            `json:"namespace"`
-	Name                    string            `json:"name"`
-	UID                     types.UID         `json:"uid"`
-	LiveTemplateDigest      string            `json:"liveTemplateDigest"`
-	LiveNonKeptAnnotations  map[string]string `json:"liveNonKeptAnnotations"`
-	RevisionNumber          int64             `json:"revisionNumber"`
-	ReplicaSetName          string            `json:"replicaSetName"`
-	ReplicaSetUID           types.UID         `json:"replicaSetUID"`
-	TargetTemplateDigest    string            `json:"targetTemplateDigest"`
-	RestoredTargetNonKept   map[string]string `json:"restoredTargetNonKept"`
+	Namespace              string            `json:"namespace"`
+	Name                   string            `json:"name"`
+	UID                    types.UID         `json:"uid"`
+	LiveTemplateDigest     string            `json:"liveTemplateDigest"`
+	LiveNonKeptAnnotations map[string]string `json:"liveNonKeptAnnotations"`
+	RevisionNumber         int64             `json:"revisionNumber"`
+	ReplicaSetName         string            `json:"replicaSetName"`
+	ReplicaSetUID          types.UID         `json:"replicaSetUID"`
+	TargetTemplateDigest   string            `json:"targetTemplateDigest"`
+	RestoredTargetNonKept  map[string]string `json:"restoredTargetNonKept"`
 }
 
 func deploymentRollbackDigest(
