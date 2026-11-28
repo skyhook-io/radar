@@ -115,7 +115,7 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 	if !current() {
 		return dynamicList{}, errReadHandlesChanged
 	}
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	direct := k8s.ShouldBypassDynamicInformer(gvr)
 	targets := namespaces
 	var collected, unanswered []string

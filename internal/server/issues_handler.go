@@ -174,7 +174,7 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
@@ -183,11 +183,12 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) issueClusterScopedAccess(r *http.Request) func(kind, group string) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
 	return func(kind, group string) bool {
 		if auth.UserFromContext(r.Context()) == nil {
 			return true
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 		if !clusterScoped {
 			return false
 		}
@@ -196,6 +197,7 @@ func (s *Server) issueClusterScopedAccess(r *http.Request) func(kind, group stri
 }
 
 func (s *Server) issueRelatedResourceAccess(r *http.Request) func(issues.Ref) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
 	return func(ref issues.Ref) bool {
 		if auth.UserFromContext(r.Context()) == nil {
 			return true
@@ -212,7 +214,7 @@ func (s *Server) issueRelatedResourceAccess(r *http.Request) func(issues.Ref) bo
 			}
 			return true
 		}
-		clusterScoped, group, resource := k8s.ClassifyKindScope(ref.Kind, ref.Group)
+		clusterScoped, group, resource := conn.Discovery().ClassifyKindScope(ref.Kind, ref.Group)
 		return clusterScoped && s.canRead(r, group, resource, "", "get")
 	}
 }
@@ -348,7 +350,15 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
+	if resourceIssuesHandlesChanged(conn, read.subjectCache, read.subjectDynamic) {
+		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
+		return
+	}
 	s.writeJSON(w, resp)
+}
+
+func resourceIssuesHandlesChanged(conn *k8s.Connection, cache *k8s.ResourceCache, dyn *k8s.DynamicResourceCache) bool {
+	return conn.ResourceCache() != cache || (dyn != nil && (conn.DynamicResourceCache() != dyn || dyn.IsStopped()))
 }
 
 // resourceIssuesTarget names the resource a per-resource issues read is
@@ -369,6 +379,8 @@ type resourceIssuesRead struct {
 	unchecked        []issuesapi.UncheckedSource
 	evidenceWithheld map[string]bool
 	nativeHelm       bool
+	subjectCache     *k8s.ResourceCache
+	subjectDynamic   *k8s.DynamicResourceCache
 	// correlationStatus is the envelope's correlation_status per correlated
 	// id; empty for an id that was found.
 	correlationStatus map[string]string
@@ -400,8 +412,9 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// passing a plural can't silently get an empty result. Canonical (PascalCase)
 	// input passes straight through the rawKind fallback when discovery can't
 	// resolve it (e.g. not yet connected).
+	conn := k8s.BoundOrCurrent(r.Context())
 	kind := rawKind
-	if disc := k8s.BoundOrCurrent(r.Context()).Discovery(); disc != nil {
+	if disc := conn.Discovery(); disc != nil {
 		if gvr, ok := disc.GetGVRWithGroup(rawKind, group); ok {
 			if canonical := disc.GetKindForGVR(gvr); canonical != "" {
 				kind = canonical
@@ -426,6 +439,7 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// the singular and plural route names are matched here.
 	nativeHelm := issues.KindFilterIncludes([]string{rawKind}, "HelmRelease", "helmreleases") && group == issues.NativeHelmGroup && namespace != ""
 
+	subjectCache, subjectDynamic, _ := provider.CacheIdentity()
 	evidenceWithheld := map[string]bool{}
 	var unchecked []issuesapi.UncheckedSource
 	var related []issues.Issue
@@ -456,11 +470,14 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 		}, group, kind, namespace, name)
 	}
 	read.kind = kind
+	if resourceIssuesHandlesChanged(conn, subjectCache, subjectDynamic) {
+		return read, errReadHandlesChanged
+	}
 	if related == nil {
 		related = []issues.Issue{}
 	}
 	read.related, read.unchecked, read.evidenceWithheld = related, unchecked, evidenceWithheld
-	read.nativeHelm = nativeHelm
+	read.nativeHelm, read.subjectCache, read.subjectDynamic = nativeHelm, subjectCache, subjectDynamic
 	for _, id := range correlate {
 		status, history, err := s.correlateResourceIssue(r, related, id, helmReleases)
 		if err != nil {

@@ -67,7 +67,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// policyReportLookupAdapter wraps internal/k8s.GetPolicyReportIndex() into
+// policyReportLookupAdapter wraps (*k8s.Connection).PolicyReportIndex() into
 // the resourcecontext.PolicyReportLookup interface, translating the
 // richer pkg/policyreports.Finding shape (which carries Severity +
 // Category) into the agent-facing resourcecontext.KyvernoFinding shape
@@ -174,7 +174,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	// per-namespace and/or cluster-wide list-secrets SAR for `kind=secrets`).
 	// Caller denials stay explicit before reading or shaping any rows.
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
 	if readCache(conn) != started {
@@ -290,7 +290,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	// preflight RBAC above has already authorized cluster-scoped reads,
 	// so we pass nil here to compose cluster-wide.
 	if !skipContext && level == aicontext.LevelSummary {
-		idxNamespaces := issueIndexNamespaces(namespaces, kind, group)
+		idxNamespaces := issueIndexNamespaces(conn.Discovery(), namespaces, kind, group)
 		builder, cancel := summarycontext.WithBudget(r.Context(), func(ctx context.Context) summarycontext.Builder {
 			return s.newResourceSummaryContextBuilder(r.WithContext(ctx), idxNamespaces)
 		})
@@ -311,8 +311,8 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 // returns nil so cluster-scoped issues (which live at namespace="") are
 // not filtered out by the user's namespace-restricted access set.
 // Namespaced kinds pass through unchanged.
-func issueIndexNamespaces(namespaces []string, kind, group string) []string {
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+func issueIndexNamespaces(disc *k8s.ResourceDiscovery, namespaces []string, kind, group string) []string {
+	clusterScoped, _, _ := disc.ClassifyKindScope(kind, group)
 	if clusterScoped {
 		return nil
 	}
@@ -350,7 +350,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 	}
 
 	if !skipContext && level == aicontext.LevelSummary {
-		idxNamespaces := issueIndexNamespaces(namespaces, kind, group)
+		idxNamespaces := issueIndexNamespaces(conn.Discovery(), namespaces, kind, group)
 		builder, cancel := summarycontext.WithBudget(r.Context(), func(ctx context.Context) summarycontext.Builder {
 			return s.newResourceSummaryContextBuilder(r.WithContext(ctx), idxNamespaces)
 		})
@@ -429,7 +429,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 	var readable runtime.Object
 	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
 			target = nil
@@ -629,8 +629,8 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	// Wired unconditionally: a nil index is exactly the case that needs to
 	// report WHY it is nil.
 	opts.PolicyReports = policyReportLookupAdapter{
-		idx:    k8s.GetPolicyReportIndex(),
-		status: k8s.GetPolicyReportStatus(),
+		idx:    conn.PolicyReportIndex(),
+		status: conn.PolicyReportStatus(),
 		// Authorized at the subject's own scope, exactly as the UI does it: a
 		// cluster-scoped resource asks about the cluster-scoped report kind,
 		// which is a different grant from the namespaced one.

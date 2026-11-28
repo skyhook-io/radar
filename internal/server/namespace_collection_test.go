@@ -62,7 +62,7 @@ func describeCollection(c *NamespaceCollection) []string {
 func TestNamespaceCollectionGroupsKindsByNamespaces(t *testing.T) {
 	cache := newCollectionTestCache(t, collectionScopes, collectionNamespaces)
 
-	got := namespaceCollectionFor(cache, nil, nil, []string{"alpha", "beta", "gamma"}, nil)
+	got := namespaceCollectionFor(cache, nil, nil, nil, []string{"alpha", "beta", "gamma"}, nil)
 	want := []string{"ConfigMap,Pod: alpha", "Service: alpha,beta"}
 	if described := describeCollection(got); !slices.Equal(described, want) {
 		t.Fatalf("collection = %v, want %v (cluster-wide, cluster-only and uncollected kinds are left out)", described, want)
@@ -81,7 +81,7 @@ func TestNamespaceCollectionGroupsKindsByNamespaces(t *testing.T) {
 func TestNamespaceCollectionNamesOnlyVisibleNamespaces(t *testing.T) {
 	cache := newCollectionTestCache(t, collectionScopes, collectionNamespaces)
 
-	got := namespaceCollectionFor(cache, nil, nil, []string{"beta"}, nil)
+	got := namespaceCollectionFor(cache, nil, nil, nil, []string{"beta"}, nil)
 	if want := []string{"ConfigMap,Pod: ", "Service: beta"}; !slices.Equal(describeCollection(got), want) {
 		t.Fatalf("collection = %v, want %v", describeCollection(got), want)
 	}
@@ -93,7 +93,7 @@ func TestNamespaceCollectionNamesOnlyVisibleNamespaces(t *testing.T) {
 	}
 
 	// Kinds that differ only in namespaces the caller can't see form one group.
-	got = namespaceCollectionFor(cache, nil, nil, nil, nil)
+	got = namespaceCollectionFor(cache, nil, nil, nil, nil, nil)
 	if want := []string{"ConfigMap,Pod,Service: "}; !slices.Equal(describeCollection(got), want) {
 		t.Fatalf("collection with nothing visible = %v, want %v", describeCollection(got), want)
 	}
@@ -106,10 +106,10 @@ func TestNamespaceCollectionIsAbsentWhenNothingIsNarrowed(t *testing.T) {
 		k8score.Nodes:       {Enabled: true},
 	}, nil)
 
-	if got := namespaceCollectionFor(cache, &k8s.PermissionCheckResult{ScopeCandidatesTruncated: true}, nil, []string{"alpha"}, nil); got != nil {
+	if got := namespaceCollectionFor(cache, nil, &k8s.PermissionCheckResult{ScopeCandidatesTruncated: true}, nil, []string{"alpha"}, nil); got != nil {
 		t.Fatalf("collection = %v, want none: nothing is collected in only some namespaces", describeCollection(got))
 	}
-	if got := namespaceCollectionFor(nil, nil, nil, []string{"alpha"}, nil); got != nil {
+	if got := namespaceCollectionFor(nil, nil, nil, nil, []string{"alpha"}, nil); got != nil {
 		t.Fatalf("collection without a cache = %v, want none", describeCollection(got))
 	}
 }
@@ -125,7 +125,7 @@ func TestNamespaceCollectionMayBeIncompleteWhenCandidatesWereTruncated(t *testin
 		{&k8s.PermissionCheckResult{}, false},
 		{&k8s.PermissionCheckResult{ScopeCandidatesTruncated: true}, true},
 	} {
-		if got := namespaceCollectionFor(cache, tc.permissions, nil, []string{"alpha"}, nil); got.MayBeIncomplete != tc.want {
+		if got := namespaceCollectionFor(cache, nil, tc.permissions, nil, []string{"alpha"}, nil); got.MayBeIncomplete != tc.want {
 			t.Errorf("permissions %+v: MayBeIncomplete = %v, want %v", tc.permissions, got.MayBeIncomplete, tc.want)
 		}
 	}
@@ -146,7 +146,7 @@ func TestNamespaceCollectionMayBeIncompleteWhenRadarCollectsBeyondItsList(t *tes
 		{"short list missing a collected namespace", []string{"alpha"}, true},
 		{"empty short list", []string{}, true},
 	} {
-		if got := namespaceCollectionFor(cache, nil, nil, []string{"alpha"}, tc.radarList); got.MayBeIncomplete != tc.want {
+		if got := namespaceCollectionFor(cache, nil, nil, nil, []string{"alpha"}, tc.radarList); got.MayBeIncomplete != tc.want {
 			t.Errorf("%s: MayBeIncomplete = %v, want %v", tc.name, got.MayBeIncomplete, tc.want)
 		}
 	}
@@ -196,7 +196,7 @@ func TestDynamicBuiltinKindsArePlannedLikeCounts(t *testing.T) {
 	}
 
 	cache := newCollectionTestCache(t, collectionScopes, collectionNamespaces)
-	got := namespaceCollectionFor(cache, nil, dynamic, []string{"alpha", "beta"}, nil)
+	got := namespaceCollectionFor(cache, nil, nil, dynamic, []string{"alpha", "beta"}, nil)
 	if want := []string{"ConfigMap,Pod,ResourceClaim: alpha", "Service: alpha,beta"}; !slices.Equal(describeCollection(got), want) {
 		t.Fatalf("collection = %v, want %v", describeCollection(got), want)
 	}

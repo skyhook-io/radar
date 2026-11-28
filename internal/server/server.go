@@ -2481,7 +2481,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// DiscoverNamespaces if needed). canRead below relies on it.
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
 
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
 	if readCache(conn) != started {
@@ -3136,7 +3136,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// A found object proves existence before its store can prove a miss.
 	var readable any
 	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
 			target = nil
@@ -3198,7 +3198,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// its own group must still take the typed path below. Without this guard,
 	// deployments?group=apps fell through to the dynamic cache and 400'd with
 	// "unknown resource kind: deployments (group: apps)". Cluster-scoped gating
-	// is already done at the top of this handler via k8s.ClassifyKindScope.
+	// is already done at the top of this handler via conn.Discovery().ClassifyKindScope.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
 		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
@@ -3535,7 +3535,8 @@ func (s *Server) handlePodMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetPodMetrics(r.Context(), namespace, name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetPodMetrics(r.Context(), namespace, name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Pod metrics not found (metrics-server may not be installed)")
@@ -3556,7 +3557,8 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetNodeMetrics(r.Context(), name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetNodeMetrics(r.Context(), name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Node metrics not found (metrics-server may not be installed)")
@@ -3778,7 +3780,8 @@ func (s *Server) handlePodMetricsHistory(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return
@@ -3819,7 +3822,8 @@ func (s *Server) handleNodeMetricsHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return

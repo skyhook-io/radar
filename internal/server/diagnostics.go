@@ -477,7 +477,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	// Permissions — read-only from cache, no RBAC checks
 	collectClusterSection("permissions", func() {
 		caps := k8s.GetCachedCapabilities()
-		permResult := k8s.GetCachedPermissionResult()
+		permResult := conn.CachedPermissionResult()
 		if caps == nil && permResult == nil {
 			return
 		}

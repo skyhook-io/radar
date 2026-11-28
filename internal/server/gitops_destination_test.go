@@ -178,7 +178,7 @@ func TestGitOpsDestinationGVRUsesExactGroup(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind+"/"+tc.group, func(t *testing.T) {
-			gvr, err := gitOpsDestinationGVR(tc.kind, tc.group)
+			gvr, err := gitOpsDestinationGVR(k8s.ServedGVR, tc.kind, tc.group)
 			if tc.wantGroup == "" {
 				if err == nil {
 					t.Fatalf("resolved foreign identity to %+v", gvr)

@@ -45,11 +45,12 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		return listAuthorization{}, nil
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Cluster-only kinds (Nodes, PVs, StorageClasses, ClusterRoles, cluster-
 	// scoped CRDs) have no namespace dimension — gate via SAR. Run BEFORE the
 	// readscope.NoNamespaceAccess check so a user with explicit cluster-scoped RBAC but
 	// no namespace access can still read those resources.
-	isClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	isClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if isClusterScoped {
 		if allowed, checked := s.canReadDecision(r, gvrGroup, gvrResource, "", "list"); !allowed {
 			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", kind))
@@ -77,7 +78,7 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	if kind == "secrets" || kind == "secret" {
 		exactGroup = ""
 	}
-	resourceGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(r.Context()).Discovery(), kind, exactGroup)
+	resourceGroup, resource := k8s.ExactNamespaceAccessResource(conn.Discovery(), kind, exactGroup)
 	if resource == "" {
 		return listAuthorization{namespaces: namespaces}, nil
 	}
@@ -134,7 +135,7 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 	}()
 
 	isNamespacesKind := kind == "namespaces" || kind == "namespace"
-	isClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	isClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	switch {
 	case isNamespacesKind:
 		// Full Namespace object access requires explicit get-namespaces SAR.

@@ -193,7 +193,7 @@ func (s *Server) handleResourceCounts(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		authz, failure := s.preflightResourceList(r, normalizeKind(kl.Kind()), "", namespaces)
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kl.Kind(), "")
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kl.Kind(), "")
 		if failure != nil {
 			if failure = noAccessFailure(failure, countTarget(authz.gaps, clusterScoped), accessCheckFailed); failure.code == readreason.UserPermissionCheckFailed {
 				markUnavailable(kl.CountKey())

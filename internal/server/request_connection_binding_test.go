@@ -27,6 +27,8 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -416,7 +418,6 @@ func TestBoundDashboardReadStaysOnConnectionAAcrossSwitch(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	var enteredOnce, releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	defer unblock()
 
 	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var review authv1.SubjectAccessReview
@@ -433,6 +434,7 @@ func TestBoundDashboardReadStaysOnConnectionAAcrossSwitch(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(review)
 	}))
 	defer srvA.Close()
+	defer unblock()
 
 	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var review authv1.SubjectAccessReview
@@ -583,6 +585,122 @@ func TestBoundDashboardReadStaysOnConnectionAAcrossSwitch(t *testing.T) {
 	}
 	if !sawA || sawB {
 		t.Fatalf("problems = %+v, want only pod-a-crash from connection A (sawA=%v sawB=%v)", dash.Problems, sawA, sawB)
+	}
+}
+
+func TestBoundResourceIssuesReadRefusesWhenConnectionCachesCloseMidRead(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	oldStatus := k8s.GetConnectionStatus()
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+
+	srvA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var review authv1.SubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if attrs := review.Spec.ResourceAttributes; attrs != nil && attrs.Resource == "nodes" && attrs.Verb == "list" {
+			enteredOnce.Do(func() { close(entered) })
+			<-release
+		}
+		review.Status.Allowed = true
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(review)
+	}))
+	defer srvA.Close()
+	defer unblock()
+
+	cfgA := &rest.Config{Host: srvA.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}
+	clientA, err := kubernetes.NewForConfig(cfgA)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	unreadyNode := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: "node-a-uid"},
+		Status: corev1.NodeStatus{
+			Conditions: []corev1.NodeCondition{{
+				Type:    corev1.NodeReady,
+				Status:  corev1.ConditionFalse,
+				Reason:  "KubeletNotReady",
+				Message: "kubelet stopped posting node status",
+			}},
+		},
+	}
+
+	k8s.InstallTestConnection("cluster-a", cfgA, clientA, nil)
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
+		unreadyNode,
+	)); err != nil {
+		t.Fatal(err)
+	}
+	connA := k8s.Current()
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(connA) })
+	k8s.RetireServingConnection()
+	if !k8s.AdmitStartup(context.Background(), connA, k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-a"}) {
+		t.Fatal("admit connection A")
+	}
+
+	env := newAuthTestServer(t)
+
+	type result struct {
+		status int
+		body   []byte
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodGet, env.ts.URL+"/api/issues/resource/Node/_/node-a", nil)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		req.Header.Set("X-Forwarded-User", "alice")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		defer resp.Body.Close()
+		var body []byte
+		if resp.Body != nil {
+			var decoded json.RawMessage
+			_ = json.NewDecoder(resp.Body).Decode(&decoded)
+			body = decoded
+		}
+		done <- result{status: resp.StatusCode, body: body}
+	}()
+
+	select {
+	case <-entered:
+	case res := <-done:
+		t.Fatalf("resource issues read finished before scan paused: status=%d err=%v body=%s", res.status, res.err, res.body)
+	case <-time.After(10 * time.Second):
+		t.Fatal("connection A never reached the mid-scan node list access review")
+	}
+
+	// Simulate retirement closing connection A's caches mid-scan.
+	k8s.CloseTestConnectionCaches(connA)
+	unblock()
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("resource issues request failed: %v", res.err)
+	}
+	if res.status != http.StatusConflict {
+		t.Fatalf("status = %d, want 409 connection_changed (not 200 []): %s", res.status, res.body)
+	}
+	var readErr resourceapi.ReadError
+	if err := json.Unmarshal(res.body, &readErr); err != nil {
+		t.Fatalf("decode error body %s: %v", res.body, err)
+	}
+	if readErr.ErrorCode != readreason.ConnectionChanged {
+		t.Fatalf("error_code = %q, want %q: %s", readErr.ErrorCode, readreason.ConnectionChanged, res.body)
 	}
 }
 

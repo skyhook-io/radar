@@ -115,17 +115,6 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			}
 		}
 	}
-	if pkg.Name == "server" {
-		server := checked.Scope().Lookup("Server").Type()
-		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
-			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
-		}
-		checkServerInstalledGetters(t, fset, files, info)
-		return
-	}
-	if pkg.Name == "k8s" {
-		checkConnectionMethodGetters(t, fset, files, checked, info)
-	}
 	installedGetters := []string{
 		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
 		"GetClient", "GetClientInterface", "GetConfig", "Current",
@@ -134,6 +123,17 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	}
 	installedWrappers := []string{
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+	}
+	if pkg.Name == "server" {
+		server := checked.Scope().Lookup("Server").Type()
+		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
+			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
+		}
+		checkServerInstalledGetters(t, fset, files, info, installedGetters, installedWrappers)
+		return
+	}
+	if pkg.Name == "k8s" {
+		checkConnectionMethodGetters(t, fset, files, checked, info)
 	}
 	var bannedGetters []string
 	switch pkg.Name {
@@ -294,15 +294,14 @@ func checkConnectionMethodGetters(t *testing.T, fset *token.FileSet, files []*as
 	}
 }
 
-func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast.File, info *types.Info) {
+func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast.File, info *types.Info, installedGetters, installedWrappers []string) {
 	t.Helper()
-	banned := []string{
-		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
-		"GetClient", "GetClientInterface", "GetConfig", "Current",
-		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
-		"SnapshotCaches", "ReadableCacheForKind",
-		"UserClient", "UserDynamicClient", "UserConfig",
-	}
+	banned := append(slices.Clone(installedGetters), installedWrappers...)
+	banned = append(banned,
+		"SnapshotCaches",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "ResolveMetricsGVR", "GetMetricsHistory",
+		"GetPolicyReportIndex", "GetPolicyReportStatus", "GetKyvernoStatus",
+	)
 	allowed := map[string]bool{
 		"(*Server).refreshAIEngine":                  true, // Long-lived AI run manager callback has no request context.
 		"(*Server).handleSetActiveNamespace":         true, // Connection-lifecycle handler for namespace rescope.

@@ -201,14 +201,14 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 	var manager *topology.ManagerAnswer
 	var unavailable string
 	if fetched, ok := k8s.OwnershipObservation(target); ok {
-		manager, unavailable = k8s.AnswerLiveManager(k8s.BoundOrCurrent(r.Context()), fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+		manager, unavailable = k8s.AnswerLiveManager(conn, fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 	}
 	var owner *topology.ResourceRef
 	switch {
 	case manager != nil:
 		owner = manager.Lead
 	case unavailable == "":
-		owner = resolveWriteEvidenceOwner(req, target)
+		owner = resolveWriteEvidenceOwner(conn.ServedGVR, req, target)
 	}
 	if manager == nil && owner != nil && owner.Namespace == "" && owner.Group == "argoproj.io" && strings.EqualFold(owner.Kind, "Application") {
 		owner.Namespace = findTrackingArgoApplication(r.Context(), dyn, owner.Name, req.writeEvidenceRef)
@@ -216,7 +216,7 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 	var ownerObj *unstructured.Unstructured
 	var ownerErr error
 	if owner != nil {
-		ownerGVR, gitOpsOwner := gitOpsOwnerGVR(owner)
+		ownerGVR, gitOpsOwner := gitOpsOwnerGVR(conn.ServedGVR, owner)
 		switch {
 		case !gitOpsOwner:
 			// Native Helm: no controller policy to read.
@@ -279,7 +279,7 @@ func pickTrackingArgoApplication(ctx context.Context, dyn dynamic.Interface, can
 	return found
 }
 
-func resolveWriteEvidenceOwner(req gitOpsWriteEvidenceRequest, target *unstructured.Unstructured) *topology.ResourceRef {
+func resolveWriteEvidenceOwner(served gitops.FluxGVRResolver, req gitOpsWriteEvidenceRequest, target *unstructured.Unstructured) *topology.ResourceRef {
 	if req.Owner != nil && req.Owner.Name != "" {
 		return &topology.ResourceRef{Kind: req.Owner.Kind, Group: req.Owner.Group, Namespace: req.Owner.Namespace, Name: req.Owner.Name}
 	}
@@ -288,7 +288,7 @@ func resolveWriteEvidenceOwner(req gitOpsWriteEvidenceRequest, target *unstructu
 		return nil
 	}
 	ref := refs[0]
-	if _, gitOps := gitOpsOwnerGVR(&ref); !gitOps && !isNativeHelmOwner(&ref) {
+	if _, gitOps := gitOpsOwnerGVR(served, &ref); !gitOps && !isNativeHelmOwner(&ref) {
 		return nil
 	}
 	return &ref
@@ -298,7 +298,7 @@ func isNativeHelmOwner(ref *topology.ResourceRef) bool {
 	return ref != nil && ref.Kind == "HelmRelease" && ref.Group == ""
 }
 
-func gitOpsOwnerGVR(ref *topology.ResourceRef) (schema.GroupVersionResource, bool) {
+func gitOpsOwnerGVR(served gitops.FluxGVRResolver, ref *topology.ResourceRef) (schema.GroupVersionResource, bool) {
 	if ref == nil {
 		return schema.GroupVersionResource{}, false
 	}
@@ -308,7 +308,7 @@ func gitOpsOwnerGVR(ref *topology.ResourceRef) (schema.GroupVersionResource, boo
 	if ref.Group == "kustomize.toolkit.fluxcd.io" || ref.Group == "helm.toolkit.fluxcd.io" {
 		entry, err := gitops.ResolveFluxKind(ref.Kind)
 		if err == nil && entry.GVR.Group == ref.Group {
-			return entry.Served(k8s.ServedGVR).GVR, true
+			return entry.Served(served).GVR, true
 		}
 	}
 	return schema.GroupVersionResource{}, false

@@ -112,7 +112,8 @@ func (s *Server) handlePolicyResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := k8s.GetPolicyReportStatus()
+	conn := k8s.BoundOrCurrent(r.Context())
+	status := conn.PolicyReportStatus()
 	resp := PolicyResourceResponse{
 		Status:       string(status.Status),
 		ReasonCode:   status.ReasonCode,
@@ -121,7 +122,7 @@ func (s *Server) handlePolicyResource(w http.ResponseWriter, r *http.Request) {
 		Findings:     []PolicyResourceFinding{},
 	}
 
-	index := k8s.GetPolicyReportIndex()
+	index := conn.PolicyReportIndex()
 	if index == nil || status.Status != k8s.KyvernoStatusReady {
 		// Not evaluated. Everything above already says why; the empty finding
 		// list is not an assertion of compliance.
@@ -324,7 +325,8 @@ func (s *Server) handlePolicyCoverage(w http.ResponseWriter, r *http.Request) {
 	namespace := r.URL.Query().Get("namespace")
 	limit := coverageLimit(r.URL.Query().Get("limit"))
 
-	status := k8s.GetPolicyReportStatus()
+	conn := k8s.BoundOrCurrent(r.Context())
+	status := conn.PolicyReportStatus()
 	resp := PolicyCoverageResponse{
 		Status:       string(status.Status),
 		ReasonCode:   status.ReasonCode,
@@ -334,7 +336,7 @@ func (s *Server) handlePolicyCoverage(w http.ResponseWriter, r *http.Request) {
 		Rules:        []PolicyCoverageRule{},
 	}
 
-	index := k8s.GetPolicyReportIndex()
+	index := conn.PolicyReportIndex()
 	if index == nil || status.Status != k8s.KyvernoStatusReady {
 		s.writeJSON(w, resp)
 		return

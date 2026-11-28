@@ -131,9 +131,11 @@ func (s *Server) handleJobSetResources(w http.ResponseWriter, r *http.Request) {
 		s.writeWorkloadError(w, err)
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	metrics := map[string]k8score.PodMetrics{}
 	unavailable := ""
-	gvr, discovered := k8s.ResolveMetricsGVR("pods")
+	gvr, discovered := conn.ResolveMetricsGVR("pods")
 	client := s.getDynamicClientForRequest(r)
 	if !discovered {
 		unavailable = "The Kubernetes resource metrics API is unavailable."

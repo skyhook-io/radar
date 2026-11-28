@@ -130,9 +130,10 @@ func currentOpenObserveTarget(ctx context.Context) (k8s.ProfileTarget, openobser
 	var t openobserve.Target
 	var err error
 	if !captureClusterReads(func() {
-		target, err = k8s.CurrentProfileTarget()
+		conn := k8s.BoundOrCurrent(ctx)
+		target, err = k8s.ProfileTargetFor(conn)
 		if err == nil {
-			t = openObserveTarget(ctx, target)
+			t = openObserveTarget(k8s.WithConnection(ctx, conn), target)
 		}
 	}) {
 		return k8s.ProfileTarget{}, openobserve.Target{}, k8s.ErrContextConfigurationBusy

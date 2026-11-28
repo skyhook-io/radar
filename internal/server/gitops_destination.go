@@ -47,7 +47,8 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	gvr, err := gitOpsDestinationGVR(kind, r.URL.Query().Get("group"))
+	conn := k8s.BoundOrCurrent(r.Context())
+	gvr, err := gitOpsDestinationGVR(conn.ServedGVR, kind, r.URL.Query().Get("group"))
 	if err != nil {
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -67,7 +68,7 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 			s.writeDestinationError(w, err, namespace, name)
 			return
 		}
-		cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
+		cache := conn.ResourceCache()
 		server = argoDestinationServer(app, func(appNamespace, name string) []string {
 			return argoClusterServers(cache, appNamespace, name)
 		})
@@ -103,7 +104,7 @@ func (s *Server) handleGitOpsDestination(w http.ResponseWriter, r *http.Request)
 
 // A missing group retains the controller-specific routes used by older UIs.
 // An explicit identity must never resolve a same-named object in another group.
-func gitOpsDestinationGVR(kind, group string) (schema.GroupVersionResource, error) {
+func gitOpsDestinationGVR(served gitops.FluxGVRResolver, kind, group string) (schema.GroupVersionResource, error) {
 	if strings.EqualFold(kind, "applications") || strings.EqualFold(kind, "application") {
 		if group == "" || group == argoApplicationGVR.Group {
 			return argoApplicationGVR, nil
@@ -114,7 +115,7 @@ func gitOpsDestinationGVR(kind, group string) (schema.GroupVersionResource, erro
 			return schema.GroupVersionResource{}, err
 		}
 		if group == "" || group == entry.GVR.Group {
-			return entry.Served(k8s.ServedGVR).GVR, nil
+			return entry.Served(served).GVR, nil
 		}
 	}
 	return schema.GroupVersionResource{}, fmt.Errorf("GitOps destination lookup is not supported for %s in API group %q", kind, group)

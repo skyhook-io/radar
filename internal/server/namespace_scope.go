@@ -277,7 +277,7 @@ func (s *Server) loadSavedNamespacePreference(r *http.Request) {
 	var seed []string
 	if ns := k8s.ConfiguredNamespaceForCurrentContext(); ns != "" {
 		seed = []string{ns}
-	} else if ns := k8s.GetContextNamespace(); ns != "" {
+	} else if ns := conn.ContextNamespace(); ns != "" {
 		seed = []string{ns}
 	}
 	// Pruned against known namespaces so a stale kubeconfig value can't
@@ -463,7 +463,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	// against the same context it was computed from, not a switched-in one.
 	pickCtx, activesRaw := s.getActiveNamespaceForUserInContext(r)
 	actives := s.pruneDeletedNamespacePicks(r, pickCtx, activesRaw)
-	kubeNs := k8s.GetContextNamespace()
+	kubeNs := conn.ContextNamespace()
 	cacheScopeNs := conn.NamespaceScopeTarget()
 
 	// What the SA / kubeconfig identity sees — used as the input set for
@@ -477,7 +477,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	// every listed namespace. Callers that resolve what they no longer see
 	// (Radar Cloud alerts) would otherwise close issues in a namespace whose
 	// grant was removed.
-	if source == k8s.NamespaceListRBAC && !k8s.GetCachedPermissionResult().ReadableInEvery(saAccessible) {
+	if source == k8s.NamespaceListRBAC && !conn.CachedPermissionResult().ReadableInEvery(saAccessible) {
 		authoritative = false
 	}
 
@@ -548,7 +548,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	// — cluster-wide list access (authoritative) is sufficient; otherwise we
 	// require a kubeconfig or --namespace fallback so the UI has something
 	// to fall back to.
-	canClear := authoritative || k8s.HasNamespaceFallback()
+	canClear := authoritative || conn.HasNamespaceFallback()
 	if k8s.ForceNamespaceScope {
 		canClear = false
 	}
@@ -562,7 +562,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	if namespaces == nil {
 		namespaces = []string{}
 	}
-	denied := deniedNamespaces(namespaces, k8s.GetCachedPermissionResult(), k8s.ForceNamespaceScope, cacheScopeNs)
+	denied := deniedNamespaces(namespaces, conn.CachedPermissionResult(), k8s.ForceNamespaceScope, cacheScopeNs)
 
 	// Pinned, the picker already says what Radar watches; a failed load leaves no visible list.
 	var collection *NamespaceCollection
@@ -575,7 +575,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		cache := readCache(conn)
-		collection = namespaceCollectionFor(cache, cache.PermissionResult(), dynamicBuiltinCollection(conn), namespaces, radarList)
+		collection = namespaceCollectionFor(cache, conn.Discovery(), cache.PermissionResult(), dynamicBuiltinCollection(conn), namespaces, radarList)
 	}
 
 	s.writeJSON(w, NamespaceScopeResponse{

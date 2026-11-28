@@ -964,6 +964,13 @@ func InstallTestConnection(name string, cfg *rest.Config, client *kubernetes.Cli
 	return next
 }
 
+// CloseTestConnectionCaches stops and detaches conn's typed and dynamic caches,
+// matching the cache teardown a retired connection undergoes during a switch.
+func CloseTestConnectionCaches(conn *Connection) {
+	conn.closeDynamicResourceCache()
+	conn.closeResourceCache()
+}
+
 // InstallTestServingConnection installs a named connection's config, dynamic
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.

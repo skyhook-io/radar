@@ -813,7 +813,8 @@ func (s *Server) loadCapacityNodeUsage(r *http.Request, meta *capacityapi.Respon
 		meta.Coverage[capacityapi.CoverageNodeMetrics] = deniedCoverage("node_metrics_list_denied", []string{"actualUsage"})
 		return map[string]capacitymodel.NodeUsageSample{}
 	}
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		meta.Coverage[capacityapi.CoverageNodeMetrics] = unavailableCoverage("node_metrics_unavailable", []string{"actualUsage"})
 		return map[string]capacitymodel.NodeUsageSample{}

@@ -80,7 +80,7 @@ func (s *Server) handleAINeighborhood(w http.ResponseWriter, r *http.Request) {
 			s.writeError(w, http.StatusForbidden, "insufficient permissions for cluster-scoped "+rawKind)
 			return
 		}
-	} else if rootClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(rawKind, group); rootClusterScoped {
+	} else if rootClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(rawKind, group); rootClusterScoped {
 		if !s.canRead(r, gvrGroup, gvrResource, "", "get") {
 			s.writeError(w, http.StatusForbidden, "insufficient permissions for cluster-scoped "+rawKind)
 			return
@@ -271,7 +271,8 @@ func (s *Server) canReadNeighborhoodNode(r *http.Request, n *topology.Node) bool
 		}
 	}
 
-	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookup(k8s.BoundOrCurrent(r.Context())))
+	conn := k8s.BoundOrCurrent(r.Context())
+	decision, tuples := topology.RBACTuplesForNode(n, pseudoKindDiscoveryLookup(conn))
 	switch decision {
 	case topology.NodeRBACAllow:
 		return true
@@ -295,7 +296,7 @@ func (s *Server) canReadNeighborhoodNode(r *http.Request, n *topology.Node) bool
 				group = resourceid.GroupFromAPIVersion(v)
 			}
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(string(n.Kind), group)
+		clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(string(n.Kind), group)
 		if !clusterScoped {
 			return true
 		}

@@ -200,6 +200,13 @@ func (c *Connection) ClusterName() string {
 	return c.clusterName
 }
 
+func (c *Connection) ContextNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.contextNamespace
+}
+
 // Discovery returns the API discovery built for this connection, or nil until
 // its first build finishes.
 func (c *Connection) Discovery() *ResourceDiscovery {

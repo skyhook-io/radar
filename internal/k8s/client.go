@@ -1475,6 +1475,17 @@ func HasNamespaceFallback() bool {
 	return contextNamespace != "" || fallbackNamespace != "" || len(fallbackNamespaces) > 0
 }
 
+// HasNamespaceFallback reports whether this connection's kubeconfig context or
+// process namespace flags provide a namespace fallback.
+func (c *Connection) HasNamespaceFallback() bool {
+	if c != nil && c.contextNamespace != "" {
+		return true
+	}
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return fallbackNamespace != "" || len(fallbackNamespaces) > 0
+}
+
 // GetAccessibleNamespaces returns the list of namespaces the user has
 // access to plus a flag indicating whether the list is authoritative.
 //
