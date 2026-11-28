@@ -318,5 +318,8 @@ func NewDefaultRegistry() *Registry {
 	if err := registerReviewedWorkloadFamilies(r); err != nil {
 		panic(err)
 	}
+	if err := registerExistingCatalog(r); err != nil {
+		panic(err)
+	}
 	return r
 }

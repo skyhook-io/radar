@@ -25,16 +25,11 @@ import (
 func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 	reg := NewDefaultRegistry()
 
-	// Add a non-reviewable entry to confirm ReviewedCapability projects only
-	// live review-capable registrations.
-	nonReviewSpec := pkgactions.Spec{
-		ID:         pkgactions.ActionID("batch/CronJob/trigger"),
-		Key:        pkgactions.ActionKey{Group: "batch", Kind: "CronJob", Action: "trigger"},
-		Target:     pkgactions.TargetResource{Group: "batch", Version: "v1", Kind: "CronJob", Resource: "cronjobs", Scope: pkgactions.ScopeNamespaced},
-		Reviewable: false,
-	}
-	if err := reg.Register(Entry{Spec: nonReviewSpec, GVR: gvrForTarget(nonReviewSpec.Target)}); err != nil {
-		t.Fatalf("Register non-reviewable: %v", err)
+	// Confirm non-reviewable catalog entries exist in Default() but are excluded
+	// from ReviewedCapability().
+	trigger, ok := reg.LookupByID(ActionCronJobTrigger)
+	if !ok || trigger.Spec.Reviewable {
+		t.Fatalf("expected non-reviewable %q in default registry, got %+v, %v", ActionCronJobTrigger, trigger.Spec, ok)
 	}
 
 	cap := reg.ReviewedCapability()
