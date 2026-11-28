@@ -10,13 +10,25 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
 func TestNoClusterGlobals(t *testing.T) {
+	for _, dir := range []string{".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server"} {
+		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
+	}
+}
+
+func checkClusterGlobals(t *testing.T, dir string) {
 	denied := []string{
+		"github.com/skyhook-io/radar/internal/helm.UninstallMemo", "*github.com/skyhook-io/radar/internal/helm.UninstallMemo",
+		"github.com/skyhook-io/radar/internal/portforward.Handles", "*github.com/skyhook-io/radar/internal/portforward.Handles",
+		"resourceObservers", "*resourceObservers",
+		"github.com/skyhook-io/radar/internal/portforward.Manager", "*github.com/skyhook-io/radar/internal/portforward.Manager",
+		"map[*github.com/skyhook-io/radar/internal/portforward.Handle]struct{}", "*github.com/skyhook-io/radar/internal/portforward.Handle",
 		"*k8s.io/client-go/kubernetes.Clientset", "k8s.io/client-go/kubernetes.Interface",
 		"*k8s.io/client-go/rest.Config", "k8s.io/client-go/dynamic.Interface",
 		"*k8s.io/client-go/discovery.DiscoveryClient", "k8s.io/client-go/discovery.DiscoveryInterface",
@@ -30,14 +42,14 @@ func TestNoClusterGlobals(t *testing.T) {
 		"github.com/skyhook-io/radar/pkg/policyreports.Index", "*github.com/skyhook-io/radar/pkg/policyreports.Index",
 		"*PermissionCheckResult", "*Capabilities", "userCapEntry", "*userCapEntry", "userNSCapEntry", "*userNSCapEntry",
 	}
-	pkg, err := build.ImportDir(".", 0)
+	pkg, err := build.ImportDir(dir, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	fset := token.NewFileSet()
 	var files []*ast.File
 	for _, name := range pkg.GoFiles {
-		f, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
+		f, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, parser.SkipObjectResolution)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -46,7 +58,7 @@ func TestNoClusterGlobals(t *testing.T) {
 
 	// Resolve constructor results (including multi-result initializers) and
 	// import aliases using the same dependency versions the test was built with.
-	out, err := exec.Command("go", "list", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}", ".").Output()
+	out, err := exec.Command("go", "list", "-deps", "-export", "-f", "{{.ImportPath}} {{.Export}}", dir).Output()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,11 +73,63 @@ func TestNoClusterGlobals(t *testing.T) {
 		return os.Open(exports[path])
 	})}
 	info := &types.Info{Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{}}
-	checked, err := conf.Check("github.com/skyhook-io/radar/internal/k8s", fset, files, info)
+	checked, err := conf.Check("github.com/skyhook-io/radar/internal/"+pkg.Name, fset, files, info)
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkConnectionMethodGetters(t, fset, files, checked, info)
+	removed := map[string][]string{
+		"helm":        {"uninstallStarts"},
+		"k8s":         {"RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
+		"portforward": {"onForwardLost", "SetOnForwardLost"},
+		"prometheus": {"discoveryGate", "RegisterRediscoverySignals", "observeResourceChange", "globalClient", "GetClient", "ClientForOperation", "clientMu",
+			"activeRelay", "relayHooks", "relayHooksMu", "notifyRelayChange", "OnRelayChange", "EnableRelay", "DisableRelay", "RelayActive", "OperatorScopeDuringRelay",
+			"scanManager", "RightsizingScans", "note", "noteMu", "SetSourceNote", "ConnectionSource", "Reinitialize", "Initialize", "Reset", "Retire",
+			"Configure", "SetManualURL", "SetHeaders", "HasHeaders", "CurrentHeaders", "CurrentConfig", "SetWorkloadMetricsScope", "Availability", "Prewarm"},
+		"argocd": {"defaultManager", "CurrentManager", "ReadMayRecover", "ManagedResourcesCached", "ApplicationHealthCached", "RevisionMetadataCached", "RepositoriesCached",
+			"SetConfig", "RestoreConfig", "SeedFromEnvVars", "SeedFromEnv", "SeedFromEnvFailed", "IsEnvManaged", "EnvManagedConfig", "EnvManagedError",
+			"IsConfigured", "AnonymousReadAllowed", "TokenSet", "LastProbeError", "TokenContext", "TokenBinding", "TokenBindingUpgradeRequired",
+			"Reset", "Get", "Probe", "Prewarm", "Connecting", "Retrying", "LastReadError", "Address", "RedactToken"},
+		"opencost": {"defaultManager", "CurrentManager", "processCurrencyResolver", "PublishCurrencyResolver", "ResolveCurrency", "InvalidateCurrency", "Selected",
+			"ConfigSnapshot", "Reset", "Configure", "ConfigureStartup", "DisableLocal", "IsEnvManaged", "EnvManagedError", "SelectedSourceSnapshot"},
+		"traffic": {"manager", "initOnce", "metricsConfigMu", "metricsConfigGen", "configuredMetricsURL", "configuredMetricsHeaders", "configuredBeylaJobSelector",
+			"SetMetricsConfig", "SetMetricsURL", "SetMetricsHeaders", "SetBeylaJobSelector", "BeylaJobSelector", "GetManager", "Initialize",
+			"InitializeWithPortForwards", "ReinitializeWithPortForwards", "Reset"},
+		"openobserve": {"Default"},
+		"connections": {"RegisterRefresh", "Refresh", "refreshMu", "refreshOperation"},
+		"server":      {"lastUsageTrafficSource"},
+	}
+	for _, name := range removed[pkg.Name] {
+		switch obj := checked.Scope().Lookup(name).(type) {
+		case *types.Var, *types.Func:
+			t.Errorf("%s: %s belongs to its owning connection or member", fset.Position(obj.Pos()), name)
+		}
+	}
+	if pkg.Name == "connectionruntime" {
+		runtime := checked.Scope().Lookup("Runtime").Type()
+		for _, method := range []string{"Apply", "ActivateSwitch", "Refresh"} {
+			if obj, _, _ := types.LookupFieldOrMethod(runtime, true, checked, method); obj != nil {
+				t.Errorf("%s: %s must run through the checked edit and admission paths", fset.Position(obj.Pos()), method)
+			}
+		}
+	}
+	if pkg.Name == "server" {
+		server := checked.Scope().Lookup("Server").Type()
+		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
+			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
+		}
+		return
+	}
+	if pkg.Name == "k8s" {
+		checkConnectionMethodGetters(t, fset, files, checked, info)
+	}
+	if slices.Contains([]string{"helm", "prometheus", "argocd", "opencost", "traffic"}, pkg.Name) {
+		for ident, obj := range info.Uses {
+			if obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
+				slices.Contains([]string{"GetResourceCache", "GetDynamicResourceCache"}, obj.Name()) {
+				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+			}
+		}
+	}
 	for _, name := range checked.Scope().Names() {
 		v, ok := checked.Scope().Lookup(name).(*types.Var)
 		if !ok {
@@ -82,7 +146,7 @@ func TestNoClusterGlobals(t *testing.T) {
 			typ = types.NewPointer(types.Unalias(ptr.Elem()))
 		}
 		typeName := types.TypeString(typ, func(p *types.Package) string {
-			if p == checked {
+			if p == checked && pkg.Name == "k8s" {
 				return ""
 			}
 			return p.Path()
@@ -94,10 +158,14 @@ func TestNoClusterGlobals(t *testing.T) {
 		_, isMap := typ.Underlying().(*types.Map)
 		cacheType := isMap || typeName == "sync.Map" || typeName == "golang.org/x/sync/singleflight.Group"
 		lowerName := strings.ToLower(name)
+		forwardMap := isMap && strings.Contains(typeName, "github.com/skyhook-io/radar/internal/portforward.")
 		cacheName := strings.Contains(lowerName, "capabilit") || strings.Contains(lowerName, "perm")
 		policyState := strings.Contains(lowerName, "kyverno") || strings.Contains(lowerName, "policyreport") || strings.Contains(lowerName, "warmup")
 		policyCounter := policyState && (strings.HasSuffix(lowerName, "gen") || strings.HasSuffix(lowerName, "generation"))
-		if policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
+		if name == "helmResetFunc" || name == "helmReinitFunc" {
+			t.Errorf("%s: Helm operations use the request connection and need no switch callback", name)
+		}
+		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
 			t.Errorf("%s: %s has type %s: cluster state belongs on *Connection", fset.Position(v.Pos()), name, typeName)
 		}
 	}

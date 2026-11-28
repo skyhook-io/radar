@@ -740,7 +740,7 @@ func TestManager_DetectSources_IncludesBeyla(t *testing.T) {
 }
 
 func TestBeylaSource_QueryL4_NamespaceFilterIsValidPromQL(t *testing.T) {
-	q := beylaRateQuery(beylaL4GroupBy, beylaFlowMetric, beylaJobSelector(), "test-ns", beylaL4DirectionFilter, rateWindowFor(0))
+	q := beylaRateQuery(beylaL4GroupBy, beylaFlowMetric, defaultBeylaJobSelector, "test-ns", beylaL4DirectionFilter, rateWindowFor(0))
 	if !strings.Contains(q, `k8s_src_namespace="test-ns"}`) || !strings.Contains(q, `k8s_dst_namespace="test-ns"}`) {
 		t.Errorf("namespace matchers must live inside the label selector, got: %s", q)
 	}
@@ -762,7 +762,7 @@ func TestBeylaRateQuery_CountsCrossNodeFlowsOnce(t *testing.T) {
 }
 
 func TestBeylaRateQuery_NamespaceFilterReachesEveryBranch(t *testing.T) {
-	q := beylaRateQuery(beylaL4GroupBy, beylaFlowMetric, beylaJobSelector(), "ns1", beylaL4DirectionFilter, rateWindowFor(0))
+	q := beylaRateQuery(beylaL4GroupBy, beylaFlowMetric, defaultBeylaJobSelector, "ns1", beylaL4DirectionFilter, rateWindowFor(0))
 	for _, label := range []string{"k8s_src_namespace", "k8s_dst_namespace"} {
 		if n := strings.Count(q, label+`="ns1"`); n != 3 {
 			t.Errorf("%s matcher appears %d times, want once per node branch (3): %s", label, n, q)
@@ -851,7 +851,7 @@ func TestBeylaSource_GetFlows_NoNodeLabelWarningWhenProbeFails(t *testing.T) {
 }
 
 func TestBeylaSource_QueryL7_UsesCorrectMetricAndLabels(t *testing.T) {
-	q := beylaL7RateQuery(beylaJobSelector(), "test-ns", rateWindowFor(0))
+	q := beylaL7RateQuery(defaultBeylaJobSelector, "test-ns", rateWindowFor(0))
 	if !strings.Contains(q, "http_server_request_duration_seconds_count") {
 		t.Errorf("expected the OTel-aligned Beyla HTTP server metric, got: %s", q)
 	}
@@ -1729,7 +1729,7 @@ func TestQueryL7DetailCombinesReplicasOnOnePort(t *testing.T) {
 		return emptyResult(), nil
 	}
 
-	latency, errors, _ := src.queryL7Detail(context.Background(), FlowOptions{}, beylaJobSelector())
+	latency, errors, _ := src.queryL7Detail(context.Background(), FlowOptions{}, defaultBeylaJobSelector)
 	key := dstPortKey{"demo", "web", 80}
 
 	got, ok := errors.perPort[key]
@@ -1824,7 +1824,7 @@ func TestReplyLossFractionRejectsAnImpossibleFraction(t *testing.T) {
 			src.queryFn = func(_ context.Context, _ string) (*prom.QueryResult, error) {
 				return promResult("vector", promSeries(map[string]string{}, tc.val)), nil
 			}
-			if got := src.replyLossFraction(context.Background(), rateWindowFor(0), beylaJobSelector()); got != tc.want {
+			if got := src.replyLossFraction(context.Background(), rateWindowFor(0), defaultBeylaJobSelector); got != tc.want {
 				t.Errorf("got %v, want %v", got, tc.want)
 			}
 		})
@@ -1983,5 +1983,47 @@ func TestBeylaSource_GetFlows_UnorientedProtocolBytes(t *testing.T) {
 	udp, tcp := a.BytesByProtocol["udp"], a.BytesByProtocol["tcp"]
 	if udp.BytesSent != 10*defaultRateWindowSeconds || udp.BytesRecv != 25*defaultRateWindowSeconds || tcp.BytesSent != 4*defaultRateWindowSeconds || tcp.BytesRecv != 0 {
 		t.Errorf("protocol buckets: %+v", a.BytesByProtocol)
+	}
+}
+
+func TestBeylaSource_GetFlows_PortFromServiceWhenDstPortIsNotExported(t *testing.T) {
+	src := &BeylaSource{k8sClient: fake.NewSimpleClientset()}
+	src.servicePorts = func(ns, name, _, _ string) ([]int, bool) {
+		if ns == "demo" && name == "db" {
+			return []int{5432}, true
+		}
+		return nil, false
+	}
+	src.queryFn = func(_ context.Context, query string) (*prom.QueryResult, error) {
+		if strings.Contains(query, `direction="unknown"`) {
+			return emptyResult(), nil
+		}
+		if strings.Contains(query, "beyla_network_flow_bytes_total") {
+			return promResult("vector", promSeries(map[string]string{
+				"k8s_src_owner_name": "api", "k8s_src_namespace": "demo",
+				"k8s_dst_owner_name": "db", "k8s_dst_namespace": "demo",
+				"k8s_dst_owner_type": "Deployment", "transport": "TCP",
+			}, 40.0)), nil
+		}
+		return emptyResult(), nil
+	}
+
+	resp, err := src.GetFlows(context.Background(), FlowOptions{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(resp.Flows) != 1 {
+		t.Fatalf("expected 1 flow, got %d", len(resp.Flows))
+	}
+	f := resp.Flows[0]
+	if f.Port != 5432 || f.PortSource != PortSourceService {
+		t.Errorf("got port %d/%q, want 5432 taken from the Service", f.Port, f.PortSource)
+	}
+	if !strings.Contains(resp.Warning, "taken from Service specs, not observed") {
+		t.Errorf("warning must say ports are taken from Services: %s", resp.Warning)
+	}
+	agg := AggregateFlows(resp.Flows)
+	if len(agg) != 1 || agg[0].PortSource != PortSourceService {
+		t.Errorf("the aggregate edge must keep the marking: %+v", agg)
 	}
 }
