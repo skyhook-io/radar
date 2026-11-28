@@ -307,21 +307,21 @@ func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast
 		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
 	)
 	allowed := map[string]bool{
-		"(*Server).refreshAIEngine":                  true, // Long-lived AI run manager callback has no request context.
-		"(*Server).handleSetActiveNamespace":         true, // Connection-lifecycle handler for namespace rescope.
-		"(*Server).canReadUserSAR":                   true, // SSE change authorizer runs SARs on the installed cluster across switches.
-		"(*Server).handleSwitchContext":              true, // Connection-lifecycle handler for context switching.
-		"(*Server).handleConnectionStatus":           true, // Connection-lifecycle handler reporting installed connection status.
-		"(*Server).handleConnectionRetry":            true, // Connection-lifecycle handler retrying the installed connection.
-		"currentPermissionConnection":                true, // Server-wide permission cache key callback has no request context.
-		"(*Server).newSSEChangeAuthorizer":           true, // Long-lived SSE stream memo keyed by the installed context name.
-		"(*SSEBroadcaster).watchDeferredSync":        true, // SSE background worker has no request context.
-		"(*SSEBroadcaster).watchResourceChanges":     true, // SSE background worker has no request context.
-		"(*SSEBroadcaster).broadcastTopologyUpdate":  true, // SSE broadcaster worker has no request context.
-		"(*SSEBroadcaster).HandleSSE":                true, // SSE broadcaster stream handler is shared across switches.
-		"(*Server).logStartupSummaryBlock":           true, // Startup banner logged once outside any request.
-		"clusterSample":                              true, // Background usage sampler has no request context.
-		"servedIntegrations":                         true, // Background usage sampler has no request context.
+		"(*Server).refreshAIEngine":                 true, // Long-lived AI run manager callback has no request context.
+		"(*Server).handleSetActiveNamespace":        true, // Connection-lifecycle handler for namespace rescope.
+		"(*Server).canReadUserSAR":                  true, // SSE change authorizer runs SARs on the installed cluster across switches.
+		"(*Server).handleSwitchContext":             true, // Connection-lifecycle handler for context switching.
+		"(*Server).handleConnectionStatus":          true, // Connection-lifecycle handler reporting installed connection status.
+		"(*Server).handleConnectionRetry":           true, // Connection-lifecycle handler retrying the installed connection.
+		"currentPermissionConnection":               true, // Server-wide permission cache key callback has no request context.
+		"(*Server).newSSEChangeAuthorizer":          true, // Long-lived SSE stream memo keyed by the installed context name.
+		"(*SSEBroadcaster).watchDeferredSync":       true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).watchResourceChanges":    true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).broadcastTopologyUpdate": true, // SSE broadcaster worker has no request context.
+		"(*SSEBroadcaster).HandleSSE":               true, // SSE broadcaster stream handler is shared across switches.
+		"(*Server).logStartupSummaryBlock":          true, // Startup banner logged once outside any request.
+		"clusterSample":                             true, // Background usage sampler has no request context.
+		"servedIntegrations":                        true, // Background usage sampler has no request context.
 	}
 	enclosingName := func(decl ast.Decl) string {
 		fn, ok := decl.(*ast.FuncDecl)

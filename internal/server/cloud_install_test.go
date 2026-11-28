@@ -956,7 +956,9 @@ func TestGitOpsBlockedCarriesTheVerifiedOwnersMethod(t *testing.T) {
 
 func TestDiscoverConnectedNamesAlreadyCloudDeployments(t *testing.T) {
 	m := newCloudInstallManager(CloudConnectConfig{HubAPIURL: "https://api.test.example", HubAppURL: "https://app.test.example"})
-	m.backend.captureClients = func(context.Context) (cloudInstallClients, string, error) { return cloudInstallClients{}, "kind-dev", nil }
+	m.backend.captureClients = func(context.Context) (cloudInstallClients, string, error) {
+		return cloudInstallClients{}, "kind-dev", nil
+	}
 	m.backend.discover = func(context.Context, cloudInstallClients) (cloudinstall.DiscoveryResult, error) {
 		return cloudinstall.DiscoveryResult{
 			Namespace: []cloudinstall.RadarTarget{

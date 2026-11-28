@@ -108,8 +108,10 @@ func TestApplicationEvidenceCollectContextAndIdentity(t *testing.T) {
 			calls := 0
 			api := &applicationEvidenceAPI{
 				operationContext: func() context.Context { return operation },
-				snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: "https://unused.invalid"}, "test-context" },
-				currentContext:   func(context.Context) string { return active },
+				snapshot: func(context.Context) (*rest.Config, string) {
+					return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+				},
+				currentContext: func(context.Context) string { return active },
 				collect: func(ctx context.Context, _ kubernetes.Interface, _ *rest.Config, a evidence.Adapter, target collector.Target) collector.Result {
 					calls++
 					if scenario == "switched away and back" {
@@ -172,8 +174,10 @@ func TestApplicationEvidenceCandidatesDoNotCollect(t *testing.T) {
 	defer permissionServer.Close()
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: permissionServer.URL}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: permissionServer.URL}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(_ context.Context, _ trace.Deps, subject collector.Subject) collector.CandidateSet {
 			return collector.CandidateSet{SubjectUID: "subject-uid", Candidates: []collector.Candidate{{Application: evidence.Vault, Target: collector.Target{Namespace: "default", Pod: "vault-0", UID: "pod-uid"}}}}
 		},
@@ -215,8 +219,10 @@ func TestApplicationEvidenceChecksCandidatesConcurrently(t *testing.T) {
 	t.Cleanup(k8s.SetTestLocalMode())
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: permissions.URL}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: permissions.URL}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
 			candidates := make([]collector.Candidate, 3)
 			for i := range candidates {
@@ -260,8 +266,10 @@ func TestApplicationEvidencePermissionTimeoutCanBeRetried(t *testing.T) {
 	t.Cleanup(k8s.SetTestLocalMode())
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: permissions.URL}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: permissions.URL}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
 			return collector.CandidateSet{SubjectUID: "uid", Candidates: []collector.Candidate{{Application: evidence.Vault, Target: collector.Target{Namespace: "default", Pod: "vault-0", UID: "uid"}}}}
 		},
@@ -290,8 +298,10 @@ func TestApplicationEvidenceCandidatesDiscardSwitchedContext(t *testing.T) {
 	defer switchContext()
 	api := &applicationEvidenceAPI{
 		operationContext: func() context.Context { return operation },
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: "https://unused.invalid"}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
 			switchContext()
 			return collector.CandidateSet{SubjectUID: "old-subject", Candidates: []collector.Candidate{}}
@@ -309,7 +319,10 @@ func TestApplicationEvidenceRefusesTransitionBeforeSnapshot(t *testing.T) {
 	t.Cleanup(k8s.SetTestContextOperationInProgress(true))
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { t.Fatal("read a configuration during transition"); return nil, "" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			t.Fatal("read a configuration during transition")
+			return nil, ""
+		},
 	}
 	s := &Server{applicationEvidence: api}
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
@@ -337,8 +350,10 @@ func TestApplicationEvidenceRejectsAmbiguousCustomSubject(t *testing.T) {
 	calls := 0
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: "https://unused.invalid"}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(_ context.Context, _ trace.Deps, subject collector.Subject) collector.CandidateSet {
 			calls++
 			if subject.Group != "networking.istio.io" {
@@ -375,8 +390,10 @@ func TestApplicationEvidencePermissionFailuresRemainRetryable(t *testing.T) {
 	defer permissions.Close()
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: permissions.URL}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: permissions.URL}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
 			return collector.CandidateSet{SubjectUID: "uid", Candidates: []collector.Candidate{{Application: evidence.Vault, Target: collector.Target{Namespace: "default", Pod: "vault-0", UID: "uid"}}}}
 		},
@@ -405,8 +422,10 @@ func TestApplicationEvidenceDoesNotInferAnUndiscoveredSubject(t *testing.T) {
 	t.Cleanup(k8s.ResetTestDynamicState)
 	api := &applicationEvidenceAPI{
 		operationContext: context.Background,
-		snapshot:         func(context.Context) (*rest.Config, string) { return &rest.Config{Host: "https://unused.invalid"}, "test-context" },
-		currentContext:   func(context.Context) string { return "test-context" },
+		snapshot: func(context.Context) (*rest.Config, string) {
+			return &rest.Config{Host: "https://unused.invalid"}, "test-context"
+		},
+		currentContext: func(context.Context) string { return "test-context" },
 		resolve: func(context.Context, trace.Deps, collector.Subject) collector.CandidateSet {
 			t.Fatal("resolved an undiscovered custom subject")
 			return collector.CandidateSet{}
