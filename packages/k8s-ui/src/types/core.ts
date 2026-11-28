@@ -1,6 +1,7 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ReviewedActionsCapability } from './reviewed-actions'
 
 // Topology types matching the Go backend
 
@@ -67,6 +68,10 @@ export interface WorkloadWritePermissions {
   cronJobs?: boolean
   /** Can create Jobs (Trigger a CronJob). Absent from an older Radar, which showed the action to everyone. */
   createJobs?: boolean
+  /** Can patch batch/v1 Jobs (Suspend, Resume). Absent from an older Radar; treat absence as not allowed. */
+  jobs?: boolean
+  /** Can patch external-secrets.io ExternalSecrets (Request refresh). Absent from an older Radar; treat absence as not allowed. */
+  externalSecrets?: boolean
 }
 
 export type WorkloadContainerType = 'container' | 'initContainer'
@@ -130,6 +135,8 @@ export interface Capabilities {
   podExecUID?: boolean
   podDebugImage?: string
   podDebug?: boolean
+  /** Can create pods/eviction in the active namespace. Absent from older Radars; treat absence as not allowed. */
+  podEvict?: boolean
   exec: boolean           // Terminal feature (pods/exec)
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
@@ -159,6 +166,8 @@ export interface Capabilities {
   // Optional because Radar Hub can embed a newer frontend against an older
   // in-cluster Radar agent. Features require an explicit server advertisement.
   features?: FeatureCapabilities
+  /** Live review-capable action IDs and contract version advertised by Radar. Absent from older Radars. */
+  reviewedActions?: ReviewedActionsCapability
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)
@@ -184,6 +193,7 @@ export interface CloudConnectCapability {
 
 export interface FeatureCapabilities {
   gitopsActionCapabilities?: boolean
+  ownerAccessGrantReview?: boolean
  helmSourceIdentity?: boolean
   helmInventory?: boolean
   datadogRightsizing?: boolean
@@ -209,6 +219,7 @@ export interface FeatureCapabilities {
   workloadHistory?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
+  cnpgPostureChecks?: boolean
   veleroWorkspace?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/backup */
   veleroBackupNow?: boolean
@@ -250,6 +261,7 @@ export interface FeatureCapabilities {
   runtimeAdvisoryChecks?: boolean
   runtimeAdvisoryProgress?: boolean
   sealedSecretsController?: boolean // GET /api/sealedsecrets/controller
+  traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
   sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
   workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
@@ -1083,6 +1095,8 @@ export interface APIResource {
   definitionName?: string
   featured?: boolean
   verbs: string[]
+  /** kubectl short names from API discovery (e.g. "pdb"). Absent on older Radar. */
+  shortNames?: string[]
   observation?: DynamicResourceObservation
 }
 
@@ -1715,11 +1729,16 @@ export interface TrafficEndpoint {
 }
 
 // Traffic flow between two endpoints
+/** Set when a port was not observed but taken from the destination's Services:
+ *  `service` for their one port, `serviceMultiple` (port 0) for several. */
+export type TrafficPortSource = 'service' | 'serviceMultiple'
+
 export interface TrafficFlow {
   source: TrafficEndpoint
   destination: TrafficEndpoint
   protocol: string // tcp, udp, http, grpc
   port: number
+  portSource?: TrafficPortSource
   l7Protocol?: string // HTTP, gRPC, DNS
   httpMethod?: string
   httpPath?: string
@@ -1743,6 +1762,9 @@ export interface TrafficFlow {
   /** The conversation's initiator could not be established, so source and
    *  destination are ordered arbitrarily rather than describing a caller. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   /** 5xx responses per second. How a rate-based source reports failures: it
    *  measures a rate rather than observing individual responses, so it has a
    *  status code for no single flow. */
@@ -1783,6 +1805,7 @@ export interface AggregatedFlow {
   destination: TrafficEndpoint
   protocol: string
   port: number
+  portSource?: TrafficPortSource
   flowCount: number
   bytesByProtocol?: Record<string, { bytesSent: number; bytesRecv: number }>
   /** Cross-protocol sums kept for compatibility; display the breakdown when present. */
@@ -1793,6 +1816,9 @@ export interface AggregatedFlow {
   /** The conversation's initiator could not be established, so the endpoints are
    *  ordered arbitrarily and the edge is drawn without an arrowhead. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   l7Protocol?: string // HTTP, gRPC, DNS
   requestCount?: number
   errorCount?: number

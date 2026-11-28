@@ -73,13 +73,13 @@ func TestHelmListAndUpgradeCheckRecordOnlyRealFailures(t *testing.T) {
 	// A 5xx Helm error that reads as a connectivity failure can mark the
 	// cluster disconnected; keep that out of later tests.
 	previousStatus := k8s.GetConnectionStatus()
-	t.Cleanup(func() { k8s.SetConnectionStatus(previousStatus) })
-	ResetClient()
-	if err := InitializeWithRESTConfig(config); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(previousStatus) })
+	ResetTestClient()
+	previousConfig := k8s.SetTestConfig(config)
+	t.Cleanup(func() { k8s.SetTestConfig(previousConfig) })
+	Initialize(nil)
 	t.Cleanup(func() {
-		ResetClient()
+		ResetTestClient()
 		k8s.SetTestClient(previousClient)
 	})
 

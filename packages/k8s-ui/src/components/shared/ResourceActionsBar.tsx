@@ -37,6 +37,8 @@ import { DrainPlanDialog, DEFAULT_DRAIN_DIALOG_OPTIONS, type DrainDialogOptions,
 import { ActionConfirmDialog } from './ActionConfirmDialog'
 import { WorkflowStopAction, type WorkflowStopStrategy } from './WorkflowStopDialog'
 import { WorkflowTemplateSubmitDialog } from './WorkflowTemplateSubmitDialog'
+import { JobSuspendAction, type JobSuspendActionProps } from './JobSuspendAction'
+import { ExternalSecretRefreshAction, type ExternalSecretRefreshActionProps } from './ExternalSecretRefreshAction'
 import type { WorkflowTemplateSubmission } from '../../utils/workflow-template-submit'
 import { Input } from '../ui/Input'
 import { jobNameError, manualJobIndexRoom, suggestManualJobName } from '../../utils/job-name'
@@ -97,6 +99,7 @@ interface ResourceActionsBarProps {
 
   podDebugAction?: React.ReactNode
   renderPodDebug?: (pod: any) => React.ReactNode
+  podEvictAction?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -148,6 +151,17 @@ interface ResourceActionsBarProps {
   isSuspendingCronJob?: boolean
   onResumeCronJob?: (params: { namespace: string; name: string }) => void
   isResumingCronJob?: boolean
+
+  // batch/v1 Job suspend / resume
+  jobKueueManaged?: boolean
+  onSuspendJob?: JobSuspendActionProps['onSuspendJob']
+  onResumeJob?: JobSuspendActionProps['onResumeJob']
+  isSuspendingJob?: boolean
+  isResumingJob?: boolean
+
+  // external-secrets.io ExternalSecret manual refresh
+  onRefreshExternalSecret?: ExternalSecretRefreshActionProps['onRefreshExternalSecret']
+  isRefreshingExternalSecret?: boolean
 
   // Argo Workflow Stop / Terminate. A host passes the callback only when the
   // Radar serves the stop endpoint and the caller may patch Workflows, and
@@ -241,6 +255,9 @@ export function ResourceActionsBar({
   onTriggerCronJob, isTriggeringCronJob, cronJobTriggerDialog,
   onSuspendCronJob, isSuspendingCronJob,
   onResumeCronJob, isResumingCronJob,
+  jobKueueManaged,
+  onSuspendJob, onResumeJob, isSuspendingJob, isResumingJob,
+  onRefreshExternalSecret, isRefreshingExternalSecret,
   onSubmitWorkflowTemplate, isSubmittingWorkflowTemplate, workflowTemplateSubmitUpgrade,
   gitOpsActionDisabledReasons,
   onStopWorkflow, isStoppingWorkflow, workflowStopUpgrade,
@@ -258,7 +275,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction,
+  renderPodDebug, podDebugAction, podEvictAction,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -473,6 +490,7 @@ export function ResourceActionsBar({
               className: '!px-3 !py-1.5 !text-xs',
             })
           )}
+          {podEvictAction}
         </>
       )}
 
@@ -724,6 +742,31 @@ export function ResourceActionsBar({
           <FileText className="w-3.5 h-3.5" />
           Logs
         </button>
+      )}
+
+      {/* Job actions */}
+      {coreBatchJob && (
+        <JobSuspendAction
+          data={data}
+          namespace={resource.namespace}
+          name={resource.name}
+          kueueManaged={jobKueueManaged}
+          onSuspendJob={onSuspendJob}
+          onResumeJob={onResumeJob}
+          isSuspendingJob={isSuspendingJob}
+          isResumingJob={isResumingJob}
+        />
+      )}
+
+      {/* ExternalSecret refresh */}
+      {kind === 'externalsecrets' && isApiGroup(data?.apiVersion || resource.group, 'external-secrets.io') && (
+        <ExternalSecretRefreshAction
+          data={data}
+          namespace={resource.namespace}
+          name={resource.name}
+          onRefreshExternalSecret={onRefreshExternalSecret}
+          isRefreshingExternalSecret={isRefreshingExternalSecret}
+        />
       )}
 
       {/* Job logs */}

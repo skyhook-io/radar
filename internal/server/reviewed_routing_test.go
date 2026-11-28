@@ -330,3 +330,137 @@ func TestReviewedRoutingPublicationDriftAndSelectorAdmission(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewedRoutingRouteSeparationAndIdentityAndPermissions(t *testing.T) {
+	t.Run("Service routing action is rejected on workload and typed routes; workload actions are rejected on Service and typed routes", func(t *testing.T) {
+		router, dyn := reviewedRestartRouter(t, reviewedDeployment(), routingService(), routingPod("stable", "stable", true), routingSlice("v4"))
+		svcBody := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
+		depBody := map[string]any{"action": "setPodTemplateLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
+
+		// Workload route must refuse Service selector action with helpful 400.
+		for _, kind := range []string{"Service", "services", "svc"} {
+			code, out := requestWorkloadAction(t, router, kind, "preview", svcBody)
+			if code != http.StatusBadRequest || !strings.Contains(fmt.Sprint(out["error"]), "Service action endpoint") {
+				t.Errorf("POST /api/workloads/%s/.../preview = %d %v, want 400 mentioning Service action endpoint", kind, code, out)
+			}
+		}
+
+		// Service route must refuse workload actions.
+		for _, body := range []map[string]any{
+			depBody,
+			{"action": "scale", "parameters": map[string]any{"replicas": 2}},
+			{"action": "pause"},
+		} {
+			code, out := requestServiceAction(t, router, "preview", body)
+			if code != http.StatusBadRequest {
+				t.Errorf("POST /api/services/.../preview (%v) = %d %v, want 400", body["action"], code, out)
+			}
+		}
+
+		// New typed route stays separate from both routing actions.
+		for _, tc := range []struct {
+			path string
+			body map[string]any
+		}{
+			{"/api/resource-actions/apps/Deployment/prod/web/preview", depBody},
+			{"/api/resource-actions/core/Service/prod/web/preview", svcBody},
+		} {
+			raw, _ := json.Marshal(tc.body)
+			req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader(string(raw)))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, req)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("POST %s = %d %s, want 400", tc.path, w.Code, w.Body.String())
+			}
+		}
+
+		// requireUserIdentity rejects Service routing requests before touching Kubernetes.
+		reqBody := map[string]any{
+			"action":              "setServiceSelectorLabel",
+			"parameters":          map[string]any{"labelKey": "track", "labelValue": "stable"},
+			"requireUserIdentity": true,
+		}
+		code, out := requestServiceAction(t, router, "preview", reqBody)
+		if code != http.StatusForbidden || out["error_code"] != "workload_action_user_required" {
+			t.Fatalf("requireUserIdentity on Service route = %d %v, want 403 workload_action_user_required", code, out)
+		}
+
+		if len(dyn.Actions()) != 0 {
+			t.Fatalf("rejected requests reached Kubernetes: %v", dyn.Actions())
+		}
+	})
+
+	t.Run("evidence permission denial stays distinct from write dispatch denial", func(t *testing.T) {
+		svc := routingService()
+		router, dyn := reviewedRestartRouter(t, svc, routingPod("stable", "stable", true), routingSlice("v4"))
+		q := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
+		code, review := requestServiceAction(t, router, "preview", q)
+		if code != http.StatusOK {
+			t.Fatalf("preview = %d %v", code, review)
+		}
+		q["uid"] = review["uid"]
+		q["reviewToken"] = review["reviewToken"]
+		dyn.PrependReactor("patch", "services", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "services"}, "web", errors.New("patch denied"))
+		})
+		code, out := requestServiceAction(t, router, "execute", q)
+		if code != http.StatusForbidden || out["error_code"] != nil {
+			t.Fatalf("Service patch forbidden = %d %v, want 403 without routing_evidence_denied", code, out)
+		}
+	})
+
+	t.Run("Deployment routing evidence, drift, and sibling template label admission verification", func(t *testing.T) {
+		obj := reviewedDeployment()
+		obj.Object["spec"] = map[string]any{
+			"selector": map[string]any{"matchLabels": map[string]any{"app": "api"}},
+			"template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "api"}}},
+		}
+		existingSvc := routingService()
+		newSvc := routingService()
+		newSvc.SetName("web-canary")
+		newSvc.SetUID("svc-canary-uid")
+		_ = unstructured.SetNestedStringMap(newSvc.Object, map[string]string{"app": "api", "track": "canary"}, "spec", "selector")
+
+		router, dyn := reviewedRestartRouter(t, obj, existingSvc, newSvc)
+		q := map[string]any{"action": "setPodTemplateLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "canary"}}
+		code, preview := requestWorkloadAction(t, router, "Deployment", "preview", q)
+		if code != http.StatusOK {
+			t.Fatalf("preview = %d %v", code, preview)
+		}
+		impact := preview["deploymentServiceImpact"].(map[string]any)
+		existing := impact["existingServiceSelectors"].([]any)
+		added := impact["newServiceSelectors"].([]any)
+		if len(existing) != 1 || existing[0] != "web" || len(added) != 1 || added[0] != "web-canary" {
+			t.Fatalf("unexpected deploymentServiceImpact: %v", impact)
+		}
+
+		// Service selector drift between preview and execute invalidates the review token.
+		q["uid"] = preview["uid"]
+		q["reviewToken"] = preview["reviewToken"]
+		driftedSvc := newSvc.DeepCopy()
+		driftedSvc.SetUID("svc-canary-uid-2")
+		if err := dyn.Tracker().Update(schema.GroupVersionResource{Version: "v1", Resource: "services"}, driftedSvc, "prod"); err != nil {
+			t.Fatal(err)
+		}
+		code, out := requestWorkloadAction(t, router, "Deployment", "execute", q)
+		if code != http.StatusConflict || out["error_code"] != "routing_review_changed" || writes(dyn) != 0 {
+			t.Fatalf("service drift = %d %v", code, out)
+		}
+
+		// Restore matching Service and verify admission sibling-label rewrite refusal.
+		if err := dyn.Tracker().Update(schema.GroupVersionResource{Version: "v1", Resource: "services"}, newSvc, "prod"); err != nil {
+			t.Fatal(err)
+		}
+		dyn.PrependReactor("patch", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			stored := obj.DeepCopy()
+			stored.SetGeneration(obj.GetGeneration() + 1)
+			_ = unstructured.SetNestedStringMap(stored.Object, map[string]string{"app": "api", "track": "canary", "injected": "yes"}, "spec", "template", "metadata", "labels")
+			return true, stored, nil
+		})
+		code, out = requestWorkloadAction(t, router, "Deployment", "execute", q)
+		if code != http.StatusConflict || out["error_code"] != "workload_action_not_stored" {
+			t.Fatalf("sibling label rewrite = %d %v, want 409 workload_action_not_stored", code, out)
+		}
+	})
+}

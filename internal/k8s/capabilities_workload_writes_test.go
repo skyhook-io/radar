@@ -19,6 +19,8 @@ func TestWorkloadWriteChecksMapToTheirFields(t *testing.T) {
 		{"argoproj.io", "workflows", "create", &p.CreateWorkflows, &e.CreateWorkflows},
 		{"batch", "cronjobs", "patch", &p.CronJobs, &e.CronJobs},
 		{"batch", "jobs", "create", &p.CreateJobs, &e.CreateJobs},
+		{"batch", "jobs", "patch", &p.Jobs, &e.Jobs},
+		{"external-secrets.io", "externalsecrets", "patch", &p.ExternalSecrets, &e.ExternalSecrets},
 	}
 	if len(workloadWriteChecks) != len(want) {
 		t.Fatalf("workloadWriteChecks has %d entries, want %d", len(workloadWriteChecks), len(want))
@@ -44,6 +46,8 @@ func TestMergeWorkloadWritesKeepsEachFieldSeparate(t *testing.T) {
 		func(p *WorkloadWritePermissions) *bool { return &p.CreateWorkflows },
 		func(p *WorkloadWritePermissions) *bool { return &p.CronJobs },
 		func(p *WorkloadWritePermissions) *bool { return &p.CreateJobs },
+		func(p *WorkloadWritePermissions) *bool { return &p.Jobs },
+		func(p *WorkloadWritePermissions) *bool { return &p.ExternalSecrets },
 	}
 	errFields := []func(*WorkloadWriteCapabilityErrors) *bool{
 		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Deployments },
@@ -54,6 +58,8 @@ func TestMergeWorkloadWritesKeepsEachFieldSeparate(t *testing.T) {
 		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateWorkflows },
 		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CronJobs },
 		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateJobs },
+		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Jobs },
+		func(e *WorkloadWriteCapabilityErrors) *bool { return &e.ExternalSecrets },
 	}
 	for i := range fields {
 		// The namespaced answer reaches only its own field.
