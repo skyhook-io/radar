@@ -24,6 +24,8 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
@@ -175,14 +177,14 @@ func TestReviewedRestartRefusals(t *testing.T) {
 		status           int
 		code             string
 	}{
-		{"missing", "daemonsets", body, nil, 404, errCodeWorkloadNotFound},
-		{"wrong uid", "deployments", `{"uid":"old"}`, nil, 409, errCodeWorkloadChanged},
-		{"stale version", "deployments", `{"uid":"uid-1","resourceVersion":"6"}`, nil, 409, errCodeWorkloadChanged},
-		{"paused", "deployments", body, func(obj *unstructured.Unstructured) { obj.Object["spec"].(map[string]any)["paused"] = true }, 409, errCodeWorkloadPaused},
+		{"missing", "daemonsets", body, nil, 404, pkgactions.ErrCodeWorkloadNotFound},
+		{"wrong uid", "deployments", `{"uid":"old"}`, nil, 409, pkgactions.ErrCodeWorkloadChanged},
+		{"stale version", "deployments", `{"uid":"uid-1","resourceVersion":"6"}`, nil, 409, pkgactions.ErrCodeWorkloadChanged},
+		{"paused", "deployments", body, func(obj *unstructured.Unstructured) { obj.Object["spec"].(map[string]any)["paused"] = true }, 409, pkgactions.ErrCodeWorkloadPaused},
 		{"OnDelete", "statefulsets", body, func(obj *unstructured.Unstructured) {
 			obj.SetKind("StatefulSet")
 			obj.Object["spec"].(map[string]any)["updateStrategy"] = map[string]any{"type": "OnDelete"}
-		}, 409, errCodeRestartNotApplicable},
+		}, 409, resourceactions.ErrCodeRestartNotApplicable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedDeployment()
@@ -211,7 +213,7 @@ func TestReviewedRestartKubernetesErrors(t *testing.T) {
 		{"expired credentials", "get", apierrors.NewUnauthorized("expired"), 401, ""},
 		{"get denied", "get", apierrors.NewForbidden(deploymentsGVR.GroupResource(), "web", errors.New("get denied")), 403, ""},
 		{"patch denied", "patch", apierrors.NewForbidden(deploymentsGVR.GroupResource(), "web", errors.New("patch denied")), 403, ""},
-		{"immutable UID", "patch", invalid(field.NewPath("metadata", "uid"), "field is immutable"), 409, errCodeWorkloadChanged},
+		{"immutable UID", "patch", invalid(field.NewPath("metadata", "uid"), "field is immutable"), 409, pkgactions.ErrCodeWorkloadChanged},
 		{"invalid UID by policy", "patch", invalid(field.NewPath("metadata", "uid"), "not allowed by policy"), 422, ""},
 		{"invalid spec", "patch", invalid(field.NewPath("spec"), "rejected by policy"), 422, ""},
 		{"bad request", "patch", apierrors.NewBadRequest("invalid patch"), 400, ""},

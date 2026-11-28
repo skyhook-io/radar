@@ -62,14 +62,19 @@ type PodEvictionAssessment struct {
 	PDBMayBlock         bool                   `json:"pdbMayBlock,omitempty"`
 	BlockingPDB         string                 `json:"blockingPDB,omitempty"`
 	PDBReason           string                 `json:"pdbReason,omitempty"`
-	PDBError            string                 `json:"pdbError,omitempty"`
 }
 
 // PodEvictionRequest configures one single-attempt policy/v1 Pod eviction.
+// UID is mandatory and always sent in DeleteOptions.Preconditions.UID.
+// When ResourceVersion is non-empty, it is sent alongside UID in
+// DeleteOptions.Preconditions.ResourceVersion so Kubernetes rejects the
+// eviction with 409 Conflict if the Pod changed (including status updates) or
+// was replaced after the caller's verified read.
 type PodEvictionRequest struct {
-	Namespace string
-	Name      string
-	UID       types.UID
+	Namespace       string
+	Name            string
+	UID             types.UID
+	ResourceVersion string
 }
 
 // PodEvictionResult records an accepted single-Pod eviction.
@@ -165,40 +170,6 @@ func AssessPodEviction(pod corev1.Pod, pdbs []policyv1.PodDisruptionBudget) PodE
 	return assessment
 }
 
-// PlanPodEviction reads the live Pod and, when relevant, the namespace's
-// PodDisruptionBudgets using only the supplied client. A PDB list error leaves
-// PDBChecked=false and PDBError populated instead of failing the preview.
-func PlanPodEviction(ctx context.Context, client kubernetes.Interface, namespace, name string) (*PodEvictionAssessment, error) {
-	if client == nil {
-		return nil, fmt.Errorf("%w: kubernetes client must not be nil", ErrInvalidPodEviction)
-	}
-	if strings.TrimSpace(namespace) == "" || strings.TrimSpace(name) == "" {
-		return nil, fmt.Errorf("%w: namespace and pod name are required", ErrInvalidPodEviction)
-	}
-
-	pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, err
-	}
-
-	assessment := AssessPodEviction(*pod, nil)
-	if !assessment.Allowed || assessment.BypassesPDB {
-		return &assessment, nil
-	}
-
-	pdbList, err := client.PolicyV1().PodDisruptionBudgets(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		assessment.PDBError = fmt.Sprintf("list PodDisruptionBudgets in %s: %v", namespace, err)
-		return &assessment, nil
-	}
-	pdbs := pdbList.Items
-	if pdbs == nil {
-		pdbs = []policyv1.PodDisruptionBudget{}
-	}
-	assessment = AssessPodEviction(*pod, pdbs)
-	return &assessment, nil
-}
-
 // IsPodEvictionPDBDenied reports whether the Kubernetes Eviction API explicitly
 // attributed an error to a PodDisruptionBudget via a DisruptionBudget cause.
 // It does not guess from HTTP status codes (such as 429) alone.
@@ -239,7 +210,8 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 }
 
 // EvictPodOnce submits a single policy/v1 eviction POST bound to the mandatory
-// Pod UID precondition with client-go retries disabled (MaxRetries(0)). It never
+// Pod UID precondition (and optional latest verified ResourceVersion
+// precondition) with client-go retries disabled (MaxRetries(0)). It never
 // falls back to DELETE. Standard Kubernetes API errors are returned directly so
 // callers can inspect them with apierrors; PDB denials carrying a structured
 // DisruptionBudget cause wrap ErrPodEvictionPDBDenied.
@@ -255,6 +227,12 @@ func EvictPodOnce(ctx context.Context, client kubernetes.Interface, req PodEvict
 	}
 
 	uid := req.UID
+	preconditions := &metav1.Preconditions{
+		UID: &uid,
+	}
+	if rv := strings.TrimSpace(req.ResourceVersion); rv != "" {
+		preconditions.ResourceVersion = &rv
+	}
 	eviction := &policyv1.Eviction{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: policyv1.SchemeGroupVersion.String(),
@@ -265,9 +243,7 @@ func EvictPodOnce(ctx context.Context, client kubernetes.Interface, req PodEvict
 			Namespace: req.Namespace,
 		},
 		DeleteOptions: &metav1.DeleteOptions{
-			Preconditions: &metav1.Preconditions{
-				UID: &uid,
-			},
+			Preconditions: preconditions,
 		},
 	}
 

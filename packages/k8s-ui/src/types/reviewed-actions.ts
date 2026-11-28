@@ -116,11 +116,40 @@ export interface PodEvictResult {
 
 // --- Discriminated unions (discriminated solely by `actionId`) ---
 
-export interface TypedReviewPreviewEnvelope<ID extends TypedReviewedActionID, Change> {
+/**
+ * Token-free projection of a typed review preview containing only the portable
+ * action facts (`actionId`, `target`, `change`). Used by Hub Web, which holds
+ * its own approval token and never receives the cluster `reviewToken`.
+ */
+export interface TypedReviewDetailsEnvelope<ID extends TypedReviewedActionID, Change> {
   actionId: ID
   target: ReviewedActionTarget
-  reviewToken: string
   change: Change
+}
+
+export type DeploymentRollbackDetails = TypedReviewDetailsEnvelope<
+  'apps/Deployment/rollback',
+  DeploymentRollbackPreviewChange
+>
+
+export type CronJobTriggerDetails = TypedReviewDetailsEnvelope<
+  'batch/CronJob/trigger',
+  CronJobTriggerPreviewChange
+>
+
+export type PodEvictDetails = TypedReviewDetailsEnvelope<
+  'core/Pod/evict',
+  PodEvictPreviewChange
+>
+
+export type TypedReviewDetails =
+  | DeploymentRollbackDetails
+  | CronJobTriggerDetails
+  | PodEvictDetails
+
+export interface TypedReviewPreviewEnvelope<ID extends TypedReviewedActionID, Change>
+  extends TypedReviewDetailsEnvelope<ID, Change> {
+  reviewToken: string
 }
 
 export type DeploymentRollbackPreview = TypedReviewPreviewEnvelope<
@@ -213,6 +242,7 @@ function isStringArray(value: unknown): value is string[] {
 }
 
 const TARGET_KEYS = new Set(['group', 'kind', 'namespace', 'name', 'uid', 'resourceVersion', 'generation'])
+const DETAILS_ENVELOPE_KEYS = new Set(['actionId', 'target', 'change'])
 const PREVIEW_ENVELOPE_KEYS = new Set(['actionId', 'target', 'reviewToken', 'change'])
 const EXECUTE_ENVELOPE_KEYS = new Set(['actionId', 'target', 'result'])
 const ROLLBACK_PREVIEW_KEYS = new Set(['revision', 'replicaSetName', 'replicaSetUID', 'templateDigest', 'changedPaths', 'changedPathsTruncated'])
@@ -263,11 +293,10 @@ export function isTypedReviewedActionID(value: unknown): value is TypedReviewedA
   )
 }
 
-export function isTypedReviewPreview(value: unknown): value is TypedReviewPreview {
-  if (!isRecord(value) || !hasOnlyKeys(value, PREVIEW_ENVELOPE_KEYS) || !isTypedReviewedActionID(value.actionId)) return false
+function hasValidTypedReviewTargetAndChange(value: Record<string, unknown>): boolean {
+  if (!isTypedReviewedActionID(value.actionId)) return false
   const [group, kind] = expectedGroupKind(value.actionId)
   if (!isReviewedActionTarget(value.target, group, kind)) return false
-  if (typeof value.reviewToken !== 'string' || !REVIEW_TOKEN_RE.test(value.reviewToken)) return false
   if (!isRecord(value.change)) return false
 
   const c = value.change
@@ -321,6 +350,24 @@ export function isTypedReviewPreview(value: unknown): value is TypedReviewPrevie
       return true
     }
   }
+}
+
+export function isTypedReviewDetails(value: unknown): value is TypedReviewDetails {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, DETAILS_ENVELOPE_KEYS) &&
+    hasValidTypedReviewTargetAndChange(value)
+  )
+}
+
+export function isTypedReviewPreview(value: unknown): value is TypedReviewPreview {
+  return (
+    isRecord(value) &&
+    hasOnlyKeys(value, PREVIEW_ENVELOPE_KEYS) &&
+    typeof value.reviewToken === 'string' &&
+    REVIEW_TOKEN_RE.test(value.reviewToken) &&
+    hasValidTypedReviewTargetAndChange(value)
+  )
 }
 
 export function isTypedReviewExecuteResult(value: unknown): value is TypedReviewExecuteResult {

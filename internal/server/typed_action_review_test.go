@@ -31,7 +31,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -416,7 +415,7 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 			"reviewToken":             prevEnv.ReviewToken,
 			"expectedResourceVersion": "10",
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeWorkloadChanged || patchCount != 0 {
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || patchCount != 0 {
 			t.Fatalf("expectedRV mismatch: code=%d out=%v patches=%d", code, out, patchCount)
 		}
 
@@ -455,7 +454,7 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out := requestTypedAction(t, router, "apps", "Deployment", "shop", "checkout", "preview",
 			map[string]any{"action": "rollback", "parameters": map[string]any{"revision": 99}},
 		)
-		if code != http.StatusNotFound || out["error_code"] != resourceactions.ErrCodeRollbackRevisionNotFound {
+		if code != http.StatusNotFound || out["error_code"] != pkgactions.ErrCodeRollbackRevisionNotFound {
 			t.Fatalf("wrong revision preview = %d %v", code, out)
 		}
 
@@ -478,7 +477,7 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         "wrong-uid",
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeWorkloadChanged {
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged {
 			t.Fatalf("wrong UID = %d %v", code, out)
 		}
 
@@ -494,7 +493,7 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeWorkloadChanged {
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged {
 			t.Fatalf("RS mutated = %d %v", code, out)
 		}
 		// Restore RS.
@@ -534,8 +533,8 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeActionNotStored {
-			t.Fatalf("admission mutated = %d %v, want 409 %s", code, out, resourceactions.ErrCodeActionNotStored)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeActionNotStored {
+			t.Fatalf("admission mutated = %d %v, want 409 %s", code, out, pkgactions.ErrCodeActionNotStored)
 		}
 
 		// Lost receipt (timeout) -> 504 workload_action_unconfirmed, single patch attempt!
@@ -548,8 +547,8 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusGatewayTimeout || out["error_code"] != resourceactions.ErrCodeActionUnconfirmed || patchCalls != 1 {
-			t.Fatalf("lost receipt = %d %v patches=%d, want 504 %s with 1 patch", code, out, patchCalls, resourceactions.ErrCodeActionUnconfirmed)
+		if code != http.StatusGatewayTimeout || out["error_code"] != pkgactions.ErrCodeActionUnconfirmed || patchCalls != 1 {
+			t.Fatalf("lost receipt = %d %v patches=%d, want 504 %s with 1 patch", code, out, patchCalls, pkgactions.ErrCodeActionUnconfirmed)
 		}
 	})
 
@@ -609,8 +608,8 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out := requestTypedAction(t, routerSame, "apps", "Deployment", "shop", "checkout", "preview",
 			map[string]any{"action": "rollback", "parameters": map[string]any{"revision": 1}},
 		)
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeActionUnchanged {
-			t.Fatalf("already-current rollback = %d %v, want 409 %s", code, out, resourceactions.ErrCodeActionUnchanged)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeActionUnchanged {
+			t.Fatalf("already-current rollback = %d %v, want 409 %s", code, out, pkgactions.ErrCodeActionUnchanged)
 		}
 	})
 }
@@ -711,8 +710,8 @@ func TestTypedCronJobTriggerEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeJobNameOccupied {
-			t.Fatalf("name collision = %d %v, want 409 %s", code, out, resourceactions.ErrCodeJobNameOccupied)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeJobNameOccupied {
+			t.Fatalf("name collision = %d %v, want 409 %s", code, out, pkgactions.ErrCodeJobNameOccupied)
 		}
 		if err := dyn.Tracker().Delete(jobGVR, "shop", prevChange.JobName); err != nil {
 			t.Fatal(err)
@@ -762,8 +761,8 @@ func TestTypedCronJobTriggerEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeActionNotStored {
-			t.Fatalf("admission stripped provenance = %d %v, want 409 %s", code, out, resourceactions.ErrCodeActionNotStored)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeActionNotStored {
+			t.Fatalf("admission stripped provenance = %d %v, want 409 %s", code, out, pkgactions.ErrCodeActionNotStored)
 		}
 
 		// Lost receipt where Job did NOT land -> 504 workload_action_unconfirmed, single Create!
@@ -775,7 +774,7 @@ func TestTypedCronJobTriggerEndToEndAndEdgeCases(t *testing.T) {
 			"uid":         prevEnv.Target.UID,
 			"reviewToken": prevEnv.ReviewToken,
 		})
-		if code != http.StatusGatewayTimeout || out["error_code"] != resourceactions.ErrCodeActionUnconfirmed || createCalls != 1 {
+		if code != http.StatusGatewayTimeout || out["error_code"] != pkgactions.ErrCodeActionUnconfirmed || createCalls != 1 {
 			t.Fatalf("lost receipt missing = %d %v creates=%d", code, out, createCalls)
 		}
 
@@ -928,14 +927,28 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		if strings.Contains(string(rawExec), `"podUID"`) {
 			t.Fatalf("evict execute response must not duplicate podUID: %s", rawExec)
 		}
-		if capturedEviction.DeleteOptions == nil || capturedEviction.DeleteOptions.Preconditions == nil || capturedEviction.DeleteOptions.Preconditions.UID == nil || *capturedEviction.DeleteOptions.Preconditions.UID != "pod-uid-3" {
-			t.Fatalf("eviction missing UID precondition: %+v", capturedEviction)
+		if capturedEviction.DeleteOptions == nil || capturedEviction.DeleteOptions.Preconditions == nil ||
+			capturedEviction.DeleteOptions.Preconditions.UID == nil || *capturedEviction.DeleteOptions.Preconditions.UID != "pod-uid-3" ||
+			capturedEviction.DeleteOptions.Preconditions.ResourceVersion == nil || *capturedEviction.DeleteOptions.Preconditions.ResourceVersion != "1209" {
+			t.Fatalf("eviction missing UID/latest ResourceVersion preconditions: %+v", capturedEviction)
 		}
 		if !slices.Contains(seenUsers, "POST /api/v1/namespaces/shop/pods/checkout-0/eviction as alice") {
 			t.Fatalf("expected caller impersonation on eviction POST, saw %v", seenUsers)
 		}
 		if !strings.Contains(auditBuf.String(), `outcome="accepted"`) {
 			t.Fatalf("expected accepted audit outcome, got %q", auditBuf.String())
+		}
+
+		// Caller requesting an exact earlier expectedResourceVersion still refuses status churn before POST.
+		evictPostCount.Store(0)
+		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
+			"action":                  "evict",
+			"uid":                     prevEnv.Target.UID,
+			"reviewToken":             prevEnv.ReviewToken,
+			"expectedResourceVersion": "1205",
+		}, asAlice)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || evictPostCount.Load() != 0 {
+			t.Fatalf("expectedResourceVersion mismatch = %d %v posts=%d, want 409 %s with 0 POSTs", code, out, evictPostCount.Load(), pkgactions.ErrCodeWorkloadChanged)
 		}
 	})
 
@@ -974,8 +987,8 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out := requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
 		}, asAlice)
-		if code != http.StatusTooManyRequests || out["error_code"] != resourceactions.ErrCodePodEvictionPDBBlocked || evictPostCount.Load() != 1 {
-			t.Fatalf("PDB denial = %d %v posts=%d, want 429 %s with 1 POST", code, out, evictPostCount.Load(), resourceactions.ErrCodePodEvictionPDBBlocked)
+		if code != http.StatusTooManyRequests || out["error_code"] != pkgactions.ErrCodePodEvictionPDBBlocked || evictPostCount.Load() != 1 {
+			t.Fatalf("PDB denial = %d %v posts=%d, want 429 %s with 1 POST", code, out, evictPostCount.Load(), pkgactions.ErrCodePodEvictionPDBBlocked)
 		}
 
 		// 2. API throttle (429 WITHOUT DisruptionBudget cause + Retry-After): single POST, distinct code!
@@ -992,8 +1005,8 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
 		}, asAlice)
-		if code != http.StatusTooManyRequests || out["error_code"] != resourceactions.ErrCodePodEvictionThrottled || evictPostCount.Load() != 1 {
-			t.Fatalf("throttle = %d %v posts=%d, want 429 %s with 1 POST", code, out, evictPostCount.Load(), resourceactions.ErrCodePodEvictionThrottled)
+		if code != http.StatusTooManyRequests || out["error_code"] != pkgactions.ErrCodePodEvictionThrottled || evictPostCount.Load() != 1 {
+			t.Fatalf("throttle = %d %v posts=%d, want 429 %s with 1 POST", code, out, evictPostCount.Load(), pkgactions.ErrCodePodEvictionThrottled)
 		}
 
 		// 3. Denied permission (403).
@@ -1015,8 +1028,29 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
 		}, asAlice)
-		if code != http.StatusBadGateway || out["error_code"] != resourceactions.ErrCodeActionUnconfirmed || evictPostCount.Load() != 1 {
-			t.Fatalf("lost receipt = %d %v posts=%d, want 502 %s with 1 POST", code, out, evictPostCount.Load(), resourceactions.ErrCodeActionUnconfirmed)
+		if code != http.StatusBadGateway || out["error_code"] != pkgactions.ErrCodeActionUnconfirmed || evictPostCount.Load() != 1 {
+			t.Fatalf("lost receipt = %d %v posts=%d, want 502 %s with 1 POST", code, out, evictPostCount.Load(), pkgactions.ErrCodeActionUnconfirmed)
+		}
+
+		// 4b. Precondition conflict at eviction POST (changed or replaced Pod after final verified GET) -> 409 workload_changed, 1 POST!
+		evictPostCount.Store(0)
+		evictHandler = func(*http.Request, []byte) (*http.Response, error) {
+			return typedJSONHTTPResponse(http.StatusConflict, metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Reason:   metav1.StatusReasonConflict,
+				Code:     http.StatusConflict,
+				Message:  "Operation cannot be fulfilled on pods \"checkout-0\": the ResourceVersion in the precondition (1205) does not match the ResourceVersion in record (1210)",
+			}), nil
+		}
+		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
+			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
+		}, asAlice)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || evictPostCount.Load() != 1 {
+			t.Fatalf("evict POST conflict = %d %v posts=%d, want 409 %s with 1 POST", code, out, evictPostCount.Load(), pkgactions.ErrCodeWorkloadChanged)
+		}
+		if errMsg, _ := out["error"].(string); !strings.Contains(errMsg, "changed or was replaced") {
+			t.Fatalf("evict POST conflict error = %q, want message covering changed or replaced pod", errMsg)
 		}
 
 		// 5. Replaced Pod (live UID changed) -> 409 workload_changed, zero eviction POSTs!
@@ -1025,8 +1059,8 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
 		}, asAlice)
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodeWorkloadChanged || evictPostCount.Load() != 0 {
-			t.Fatalf("replaced pod = %d %v posts=%d, want 409 %s with 0 POSTs", code, out, evictPostCount.Load(), resourceactions.ErrCodeWorkloadChanged)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeWorkloadChanged || evictPostCount.Load() != 0 {
+			t.Fatalf("replaced pod = %d %v posts=%d, want 409 %s with 0 POSTs", code, out, evictPostCount.Load(), pkgactions.ErrCodeWorkloadChanged)
 		}
 
 		// 6. Already gone Pod -> 404 workload_not_found, zero eviction POSTs!
@@ -1034,8 +1068,8 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,
 		}, asAlice)
-		if code != http.StatusNotFound || out["error_code"] != resourceactions.ErrCodeWorkloadNotFound || evictPostCount.Load() != 0 {
-			t.Fatalf("gone pod = %d %v posts=%d, want 404 %s with 0 POSTs", code, out, evictPostCount.Load(), resourceactions.ErrCodeWorkloadNotFound)
+		if code != http.StatusNotFound || out["error_code"] != pkgactions.ErrCodeWorkloadNotFound || evictPostCount.Load() != 0 {
+			t.Fatalf("gone pod = %d %v posts=%d, want 404 %s with 0 POSTs", code, out, evictPostCount.Load(), pkgactions.ErrCodeWorkloadNotFound)
 		}
 
 		// 7. Unmanaged Pod refused on preview -> 409 pod_evict_not_applicable.
@@ -1043,8 +1077,8 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		unmanaged.OwnerReferences = nil
 		livePod = unmanaged
 		code, _, out = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "preview", `{"action":"evict"}`, asAlice)
-		if code != http.StatusConflict || out["error_code"] != resourceactions.ErrCodePodEvictNotApplicable {
-			t.Fatalf("unmanaged pod preview = %d %v, want 409 %s", code, out, resourceactions.ErrCodePodEvictNotApplicable)
+		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodePodEvictNotApplicable {
+			t.Fatalf("unmanaged pod preview = %d %v, want 409 %s", code, out, pkgactions.ErrCodePodEvictNotApplicable)
 		}
 	})
 }

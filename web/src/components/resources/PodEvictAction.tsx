@@ -64,6 +64,7 @@ type EvictErrorKind =
   | 'pdb_blocked'
   | 'throttled'
   | 'stale'
+  | 'replaced'
   | 'gone'
   | 'not_applicable'
   | 'forbidden'
@@ -149,6 +150,9 @@ interface EvictDraft {
   base: string
   connection?: string
   context?: string
+  namespace: string
+  name: string
+  uid: string
 }
 
 export function PodEvictAction({
@@ -189,7 +193,7 @@ export function PodEvictAction({
     connection ?? '',
     {
       mutationFn: ({ request }: {
-        request: { reviewedContext: string; base: string; uid: string; reviewToken: string }
+        request: { reviewedContext: string; base: string; namespace: string; name: string; uid: string; reviewToken: string }
       }) => {
         if (getApiBase() !== request.base || (connectionHeaderValue() ?? '') !== request.reviewedContext) {
           throw new ApiError(
@@ -198,7 +202,7 @@ export function PodEvictAction({
             { error_code: 'context_changed' },
           )
         }
-        return executePodEvict(namespace, name, request.reviewedContext || undefined, {
+        return executePodEvict(request.namespace, request.name, request.reviewedContext || undefined, {
           uid: request.uid,
           reviewToken: request.reviewToken,
         })
@@ -220,9 +224,21 @@ export function PodEvictAction({
     setErrorState(undefined)
     setAccepted(false)
     try {
-      const livePreview = await previewPodEvict(namespace, name, activeDraft.connection)
+      const livePreview = await previewPodEvict(activeDraft.namespace, activeDraft.name, activeDraft.connection)
       if (!mounted.current || previewSeq.current !== seq) return
       if (getApiBase() !== activeDraft.base || connectionHeaderValue() !== activeDraft.connection) return
+      if (livePreview.target.uid !== activeDraft.uid) {
+        setErrorState({
+          kind: 'replaced',
+          dialog: {
+            state: 'error',
+            title: 'Pod was replaced',
+            message: `Pod ${activeDraft.namespace}/${activeDraft.name} now has a different identity (UID) than the Pod open in this drawer. Close this dialog and reopen the replacement Pod before evicting.`,
+          },
+        })
+        invalidatePodQueries()
+        return
+      }
       setPreview(livePreview)
     } catch (err) {
       if (!mounted.current || previewSeq.current !== seq) return
@@ -236,7 +252,7 @@ export function PodEvictAction({
         setPreviewLoading(false)
       }
     }
-  }, [invalidatePodQueries, name, namespace])
+  }, [invalidatePodQueries])
 
   // Clear ephemeral preview state whenever the dialog closes.
   useEffect(() => {
@@ -253,6 +269,9 @@ export function PodEvictAction({
       base: getApiBase(),
       connection: connectionHeaderValue(),
       context,
+      namespace,
+      name,
+      uid: podUID,
     }
     setDraft(nextDraft)
     void loadPreview(nextDraft)
@@ -272,6 +291,9 @@ export function PodEvictAction({
       base: getApiBase(),
       connection: connectionHeaderValue(),
       context,
+      namespace: draft.namespace,
+      name: draft.name,
+      uid: draft.uid,
     }
     setDraft(nextDraft)
     void loadPreview(nextDraft)
@@ -279,6 +301,26 @@ export function PodEvictAction({
 
   async function confirmEvict() {
     if (!draft || !preview || submitting.current || accepted) return
+    if (
+      preview.target.namespace !== draft.namespace ||
+      preview.target.name !== draft.name ||
+      preview.target.uid !== draft.uid ||
+      namespace !== draft.namespace ||
+      name !== draft.name ||
+      podUID !== draft.uid
+    ) {
+      setPreview(undefined)
+      setErrorState({
+        kind: 'replaced',
+        dialog: {
+          state: 'error',
+          title: 'Pod was replaced',
+          message: `Pod ${draft.namespace}/${draft.name} no longer matches the identity open in this drawer. Close this dialog and reopen the Pod before evicting.`,
+        },
+      })
+      invalidatePodQueries()
+      return
+    }
     const sameConnection = () => getApiBase() === draft.base && connectionHeaderValue() === draft.connection
     submitting.current = true
     setErrorState(undefined)
@@ -287,6 +329,8 @@ export function PodEvictAction({
         request: {
           base: draft.base,
           reviewedContext: draft.connection ?? '',
+          namespace: draft.namespace,
+          name: draft.name,
           uid: preview.target.uid,
           reviewToken: preview.reviewToken,
         },
@@ -294,7 +338,7 @@ export function PodEvictAction({
       invalidatePodQueries()
       showApiSuccess(
         'Eviction accepted',
-        `${namespace}/${name} was accepted for eviction. Replacement readiness is tracked in the resource view.`,
+        `${draft.namespace}/${draft.name} was accepted for eviction. Replacement readiness is tracked in the resource view.`,
       )
       if (mounted.current && sameConnection()) {
         setAccepted(true)
@@ -319,13 +363,25 @@ export function PodEvictAction({
   if (!draft && (!supported || !canEvict || !eligible)) return null
 
   const changedConnection = !!draft && (draft.base !== getApiBase() || draft.connection !== connection)
+  const replacedInDrawer = !!draft && (draft.uid !== podUID || draft.namespace !== namespace || draft.name !== name)
   const retainedOutcome = mutation.outcomeError
     ? actionDialogResult(mutation.outcomeError, { unknown: 'Eviction outcome is unknown' })
     : undefined
-  const outcome = accepted ? undefined : (errorState?.dialog ?? retainedOutcome)
+  const replacedOutcome: ActionConfirmResult | undefined =
+    !accepted && replacedInDrawer && !errorState
+      ? {
+          state: 'error',
+          title: 'Pod was replaced',
+          message: `Pod ${draft.namespace}/${draft.name} now has a different identity than when this dialog opened. Close this dialog and reopen the replacement Pod before evicting.`,
+        }
+      : undefined
+  const outcome = accepted ? undefined : (errorState?.dialog ?? replacedOutcome ?? retainedOutcome)
   const isUnknown = outcome?.state === 'unknown'
-  const isStale = !accepted && (errorState?.kind === 'stale' || changedConnection)
-  const isBlocked = !accepted && (errorState?.kind === 'gone' || errorState?.kind === 'not_applicable' || errorState?.kind === 'forbidden')
+  const isReplaced = !accepted && (errorState?.kind === 'replaced' || replacedInDrawer)
+  const isStale = !accepted && !isReplaced && (errorState?.kind === 'stale' || changedConnection)
+  const isBlocked =
+    !accepted &&
+    (isReplaced || errorState?.kind === 'gone' || errorState?.kind === 'not_applicable' || errorState?.kind === 'forbidden')
 
   const controller = preview?.change.controller
   const isDaemonSet = controller?.kind === 'DaemonSet'
@@ -418,7 +474,7 @@ export function PodEvictAction({
                   : undefined
         }
         disabledReason={
-          isBlocked && errorState?.dialog.title ? errorState.dialog.title : undefined
+          isBlocked && outcome?.title ? outcome.title : undefined
         }
         result={outcome}
         guard={
@@ -431,7 +487,11 @@ export function PodEvictAction({
                 onClick={() => {
                   mutation.acknowledgeOutcome()
                   setErrorState(undefined)
-                  refreshPreview()
+                  if (replacedInDrawer) {
+                    setDraft(undefined)
+                  } else {
+                    refreshPreview()
+                  }
                 }}
               >
                 I checked the live Pod
@@ -447,7 +507,7 @@ export function PodEvictAction({
             message={`Kubernetes accepted eviction for ${namespace}/${name}. Check the resource view for replacement readiness.`}
           />
         )}
-        {!accepted && !isUnknown && isStale && !changedConnection && (
+        {!accepted && !isUnknown && !isReplaced && isStale && !changedConnection && (
           <div className="flex items-center justify-between gap-3 rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs text-theme-text-secondary">
             <span>Inspect the live Pod with its current identity before retrying.</span>
             <button

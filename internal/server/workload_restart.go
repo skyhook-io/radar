@@ -23,11 +23,7 @@ import (
 )
 
 const (
-	errCodeWorkloadChanged      = "workload_changed"
-	errCodeWorkloadTerminating  = "workload_terminating"
-	errCodeWorkloadNotFound     = "workload_not_found"
-	errCodeRestartNotApplicable = "restart_not_applicable"
-	errCodeRestartNotStored     = "restart_not_stored"
+	errCodeRestartNotStored = "restart_not_stored"
 )
 
 func parseRestartPreconditions(body []byte) (workloadrestart.Preconditions, error) {
@@ -155,7 +151,7 @@ func (s *Server) writeUnconditionalRestartError(w http.ResponseWriter, normalize
 		return
 	}
 	if errors.Is(err, k8score.ErrRestartPaused) {
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadPaused, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, err.Error())
 		return
 	}
 	if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -173,19 +169,19 @@ func (s *Server) writeReviewedRestartError(w http.ResponseWriter, kind, namespac
 	var status apierrors.APIStatus
 	switch {
 	case errors.Is(err, workloadrestart.ErrChanged):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadChanged, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error())
 	case errors.Is(err, workloadrestart.ErrNotStored):
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		s.writeJSON(w, map[string]string{"error": err.Error(), "error_code": errCodeRestartNotStored, "restartedAt": result.RestartedAt})
 	case errors.Is(err, k8score.ErrRestartPaused):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadPaused, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, err.Error())
 	case errors.Is(err, k8score.ErrRestartNotApplicable):
-		s.writeErrorCode(w, http.StatusConflict, errCodeRestartNotApplicable, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, resourceactions.ErrCodeRestartNotApplicable, err.Error())
 	case errors.Is(err, k8score.ErrWorkloadTerminating), errors.Is(err, rollouts.ErrResourceTerminating):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadTerminating, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, err.Error())
 	case apierrors.IsNotFound(err):
-		s.writeErrorCode(w, http.StatusNotFound, errCodeWorkloadNotFound, "the reviewed workload was not found")
+		s.writeErrorCode(w, http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, "the reviewed workload was not found")
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500:
 		s.writeError(w, int(status.Status().Code), err.Error())
 	case errors.Is(err, context.DeadlineExceeded), apierrors.IsTimeout(err), apierrors.IsServerTimeout(err):

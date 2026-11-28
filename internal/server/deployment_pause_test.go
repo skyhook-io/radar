@@ -21,6 +21,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
 var pauseDeploymentsGVR = schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
@@ -351,8 +352,8 @@ func TestRestartPausedDeploymentReturnsWorkloadPaused(t *testing.T) {
 		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if body.ErrorCode != errCodeWorkloadPaused {
-			t.Fatalf("%s: error_code = %q, want %q", kind, body.ErrorCode, errCodeWorkloadPaused)
+		if body.ErrorCode != pkgactions.ErrCodeWorkloadPaused {
+			t.Fatalf("%s: error_code = %q, want %q", kind, body.ErrorCode, pkgactions.ErrCodeWorkloadPaused)
 		}
 	}
 	if n := pausePatchCount(dyn); n != 0 {

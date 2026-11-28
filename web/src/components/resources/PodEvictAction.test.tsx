@@ -221,15 +221,15 @@ describe('PodEvictAction', () => {
     expect(sessionStorage.length).toBe(0)
   })
 
-  it('explains temporary PDB refusal, stale refresh, already gone, and unknown outcome lock in place', async () => {
-    // 1. PDB temporary refusal (429) vs stale refresh (409 -> refresh -> new UID).
+  it('explains temporary PDB refusal, stale refresh on the same UID, already gone, and unknown outcome lock in place', async () => {
+    // 1. PDB temporary refusal (429) vs stale refresh on the SAME UID (409 -> refresh -> new RV/token).
     const refreshedPreview = makePreview({
       target: {
         group: '',
         kind: 'Pod',
         namespace: 'shop',
         name: 'checkout-0',
-        uid: 'pod-uid-4',
+        uid: 'pod-uid-3',
         resourceVersion: '1220',
       },
       reviewToken: REFRESHED_TOKEN,
@@ -241,7 +241,7 @@ describe('PodEvictAction', () => {
         error_code: 'pod_eviction_pdb_blocked',
       }), { status: 429 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
-        error: 'the pod was replaced since preview',
+        error: 'the pod changed before eviction could apply',
         error_code: 'workload_changed',
       }), { status: 409 }))
       .mockResolvedValueOnce(new Response(JSON.stringify(refreshedPreview), { status: 200 }))
@@ -281,6 +281,90 @@ describe('PodEvictAction', () => {
     renderEvict(basePod, true, qc)
     act(() => buttonsByText('Evict Pod')[0].click())
     await flush()
+    expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+    expect(buttonsByText('I checked the live Pod')).toHaveLength(1)
+  })
+
+  it('refuses confirmation and requires reopening when live preview returns a different Pod UID, namespace, or name', async () => {
+    const replacedPreview = makePreview({
+      target: {
+        group: '',
+        kind: 'Pod',
+        namespace: 'shop',
+        name: 'checkout-0',
+        uid: 'pod-uid-4',
+        resourceVersion: '1220',
+      },
+      reviewToken: REFRESHED_TOKEN,
+    })
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(makePreview()), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        error: 'the pod changed or was replaced before eviction could apply',
+        error_code: 'workload_changed',
+      }), { status: 409 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(replacedPreview), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const qc = new QueryClient()
+    const invalidateSpy = vi.spyOn(qc, 'invalidateQueries')
+    renderEvict(basePod, true, qc)
+    act(() => buttonsByText('Evict Pod')[0].click())
+    await flush()
+
+    // Execute returns 409 -> user clicks Refresh preview -> live Pod now has a different UID!
+    act(() => buttonsByText('Evict Pod').at(-1)!.click())
+    await flush()
+    act(() => buttonsByText('Refresh preview')[0].click())
+    await flush()
+
+    expect(document.body.textContent).toContain('Pod was replaced')
+    expect(document.body.textContent).toContain('reopen')
+    // Confirmation is not enabled and stale refresh is not offered for a replacement.
+    expect(buttonsByText('Evict Pod')).toHaveLength(1) // only launcher button outside dialog
+    expect(buttonsByText('Refresh preview')).toHaveLength(0)
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['resource', 'pods', 'shop', 'checkout-0'] })
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+
+    // Wrong namespace or wrong name on preview also cannot enable confirmation.
+    act(() => root!.unmount())
+    const wrongTargetFetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(makePreview({
+        target: { ...makePreview().target, namespace: 'other-ns' },
+      })), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify(makePreview({
+        target: { ...makePreview().target, name: 'other-pod' },
+      })), { status: 200 }))
+    vi.stubGlobal('fetch', wrongTargetFetch)
+
+    for (let i = 0; i < 2; i++) {
+      renderEvict(basePod, true, new QueryClient())
+      act(() => buttonsByText('Evict Pod')[0].click())
+      await flush()
+      expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+      act(() => root!.unmount())
+    }
+  })
+
+  it('treats a mismatched execute receipt as uncertain and never reports Eviction accepted', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(makePreview()), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({
+        actionId: 'core/Pod/evict',
+        target: { ...makePreview().target, uid: 'pod-uid-different' },
+        result: { accepted: true },
+      }), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderEvict(basePod, true, new QueryClient())
+    act(() => buttonsByText('Evict Pod')[0].click())
+    await flush()
+
+    act(() => buttonsByText('Evict Pod').at(-1)!.click())
+    await flush()
+
+    expect(document.body.textContent).not.toContain('Eviction accepted')
+    expect(document.body.textContent).toContain('Eviction outcome is unknown')
     expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
     expect(buttonsByText('I checked the live Pod')).toHaveLength(1)
   })

@@ -22,21 +22,10 @@ import (
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
-// Error codes returned by the reviewed action lifecycle.
+// Internal-only error code returned by the scalar restart review lifecycle.
+// Shared refusal codes consumed by Hub live in pkg/resourceactions.
 const (
-	ErrCodeWorkloadChanged          = "workload_changed"
-	ErrCodeWorkloadTerminating      = "workload_terminating"
-	ErrCodeWorkloadNotFound         = "workload_not_found"
-	ErrCodeWorkloadPaused           = "workload_paused"
-	ErrCodeRestartNotApplicable     = "restart_not_applicable"
-	ErrCodeActionUnchanged          = "workload_action_unchanged"
-	ErrCodeActionNotStored          = "workload_action_not_stored"
-	ErrCodeActionUnconfirmed        = "workload_action_unconfirmed"
-	ErrCodeRollbackRevisionNotFound = "rollback_revision_not_found"
-	ErrCodeJobNameOccupied          = "job_name_occupied"
-	ErrCodePodEvictNotApplicable    = "pod_evict_not_applicable"
-	ErrCodePodEvictionPDBBlocked    = "pod_eviction_pdb_blocked"
-	ErrCodePodEvictionThrottled     = "pod_eviction_throttled"
+	ErrCodeRestartNotApplicable = "restart_not_applicable"
 )
 
 // ErrUnsupportedAction reports that an action key is not registered or not reviewable.
@@ -216,7 +205,7 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 	}
 	gvr, err := entry.ResolveGVR(req.ResolveGVR)
 	if err != nil {
-		return ReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
+		return ReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
 	}
 	var resource dynamic.ResourceInterface
 	if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
@@ -236,7 +225,7 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a resource without the requested identity or version", "no-write", nil)
 	}
 	if !obj.GetDeletionTimestamp().IsZero() {
-		return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the workload is being deleted", "no-write", nil)
+		return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the workload is being deleted", "no-write", nil)
 	}
 	prepared, err := entry.Review(entry, obj, ReviewInput{
 		Namespace: req.Namespace,
@@ -258,9 +247,9 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 	}
 	if req.Execute && (view.UID != req.Envelope.UID || view.ReviewToken != req.Envelope.ReviewToken || (req.Envelope.ExpectedResourceVersion != "" && string(req.Envelope.ExpectedResourceVersion) != view.ResourceVersion)) {
 		if view.UID == req.Envelope.UID && prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj) {
-			return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
+			return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
 		}
-		return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
+		return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
 	}
 	if prepared.CheckLive != nil {
 		if err := prepared.CheckLive(obj); err != nil {
@@ -268,7 +257,7 @@ func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req
 			if errors.As(err, &actionErr) {
 				return ReviewedOutcome{}, actionErr
 			}
-			return ReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, err.Error(), "no-write", err)
+			return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
 		}
 	}
 	if !req.Execute {
@@ -343,9 +332,9 @@ func classifyKubernetesError(err error, attemptedWrite bool) *Error {
 	var status apierrors.APIStatus
 	switch {
 	case apierrors.IsNotFound(err):
-		return newError(http.StatusNotFound, ErrCodeWorkloadNotFound, "the workload was not found", outcome, err)
+		return newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, "the workload was not found", outcome, err)
 	case apierrors.IsConflict(err) || workloadrestart.IsImmutableUID(err):
-		return newError(http.StatusConflict, ErrCodeWorkloadChanged, "Kubernetes rejected the change as conflicting; refresh the preview", outcome, err)
+		return newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "Kubernetes rejected the change as conflicting; refresh the preview", outcome, err)
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500 && status.Status().Code != http.StatusRequestTimeout:
 		return newError(int(status.Status().Code), "", err.Error(), outcome, err)
 	case attemptedWrite:
@@ -353,7 +342,7 @@ func classifyKubernetesError(err error, attemptedWrite bool) *Error {
 		if errors.Is(err, context.DeadlineExceeded) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) {
 			code = http.StatusGatewayTimeout
 		}
-		return newError(code, ErrCodeActionUnconfirmed, "Kubernetes did not confirm whether it applied the change. Inspect the live workload before taking further action: "+err.Error(), "unconfirmed", err)
+		return newError(code, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes did not confirm whether it applied the change. Inspect the live workload before taking further action: "+err.Error(), "unconfirmed", err)
 	default:
 		return newError(http.StatusBadGateway, "", "the live workload could not be read: "+err.Error(), outcome, err)
 	}

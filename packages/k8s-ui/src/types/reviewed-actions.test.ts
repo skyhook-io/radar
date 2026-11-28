@@ -3,9 +3,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   TYPED_REVIEWED_ACTION_IDS,
+  isTypedReviewDetails,
   isTypedReviewExecuteResult,
   isTypedReviewPreview,
   isTypedReviewedActionID,
+  type TypedReviewDetails,
   type TypedReviewExecuteResult,
   type TypedReviewPreview,
 } from './reviewed-actions'
@@ -22,7 +24,7 @@ const fixtures = JSON.parse(
   ),
 ) as Record<'rollback' | 'trigger' | 'evict', FixturePair>
 
-function summarizePreview(p: TypedReviewPreview): string {
+function summarizePreview(p: TypedReviewDetails | TypedReviewPreview): string {
   switch (p.actionId) {
     case 'apps/Deployment/rollback':
       return `rev:${p.change.revision}:${p.change.replicaSetUID}:${p.change.changedPaths.length}`
@@ -125,5 +127,56 @@ describe('typed reviewed action wire fixtures (Go <-> TS agreement)', () => {
     }
     triggerExecBadName.result.jobName = 'UpperCase_Invalid'
     expect(isTypedReviewExecuteResult(triggerExecBadName)).toBe(false)
+  })
+
+  it('validates token-free TypedReviewDetails projections while rejecting reviewToken, unknown fields, and malformed objects', () => {
+    for (const key of ['rollback', 'trigger', 'evict'] as const) {
+      const preview = fixtures[key].preview as Record<string, unknown>
+      const details = {
+        actionId: preview.actionId,
+        target: structuredClone(preview.target),
+        change: structuredClone(preview.change),
+      }
+      expect(isTypedReviewDetails(details)).toBe(true)
+      // Token-free details must not satisfy the cluster preview guard (reviewToken is required there).
+      expect(isTypedReviewPreview(details)).toBe(false)
+      // Cluster preview containing reviewToken must not satisfy the token-free details guard.
+      expect(isTypedReviewDetails(preview)).toBe(false)
+      // Extra unknown top-level field on details is rejected.
+      expect(isTypedReviewDetails({ ...details, extraField: true })).toBe(false)
+      // Unknown field inside target is rejected by both guards.
+      expect(isTypedReviewDetails({
+        ...details,
+        target: { ...(details.target as Record<string, unknown>), extra: 'nope' },
+      })).toBe(false)
+      // Unknown field inside change is rejected by both guards.
+      expect(isTypedReviewDetails({
+        ...details,
+        change: { ...(details.change as Record<string, unknown>), extra: 'nope' },
+      })).toBe(false)
+    }
+
+    // Malformed objects and primitives are rejected.
+    for (const bad of [null, undefined, 'string', 42, [], {}, { actionId: 'core/Pod/evict' }]) {
+      expect(isTypedReviewDetails(bad)).toBe(false)
+      expect(isTypedReviewPreview(bad)).toBe(false)
+      expect(isTypedReviewExecuteResult(bad)).toBe(false)
+    }
+
+    // Malformed change fields (e.g. missing controller, invalid jobName, empty changedPaths) fail details too.
+    const badEvict = structuredClone(fixtures.evict.preview) as Record<string, unknown>
+    delete badEvict.reviewToken
+    delete (badEvict.change as Record<string, unknown>).controller
+    expect(isTypedReviewDetails(badEvict)).toBe(false)
+
+    const badTrigger = structuredClone(fixtures.trigger.preview) as Record<string, unknown>
+    delete badTrigger.reviewToken
+    ;(badTrigger.change as Record<string, unknown>).jobName = 'Bad_Job_Name'
+    expect(isTypedReviewDetails(badTrigger)).toBe(false)
+
+    const badRollback = structuredClone(fixtures.rollback.preview) as Record<string, unknown>
+    delete badRollback.reviewToken
+    ;(badRollback.change as Record<string, unknown>).changedPaths = []
+    expect(isTypedReviewDetails(badRollback)).toBe(false)
   })
 })

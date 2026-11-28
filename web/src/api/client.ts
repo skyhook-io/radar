@@ -6053,12 +6053,6 @@ export function useRefreshExternalSecret() {
       return response.json() as Promise<ExternalSecretRefreshResult>;
     },
     meta: { errorMessage: "Failed to request ExternalSecret refresh" },
-    onSuccess: () => {
-      showApiSuccess(
-        "Refresh requested",
-        "External Secrets Operator will reconcile this ExternalSecret asynchronously. Check Sync Status for the result.",
-      );
-    },
     onSettled: (_data, _error, variables) => {
       queryClient.invalidateQueries({ queryKey: ["resource", "externalsecrets", variables.namespace, variables.name] });
       queryClient.invalidateQueries({ queryKey: ["resources", "externalsecrets"] });

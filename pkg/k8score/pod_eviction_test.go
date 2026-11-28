@@ -142,66 +142,6 @@ func TestAssessPodEvictionV1SafetyRulesAndDaemonSetAllowance(t *testing.T) {
 	}
 }
 
-func TestPlanPodEvictionIsReadOnlyAndHandlesPDBVisibility(t *testing.T) {
-	t.Run("reads pod and PDBs for eligible pod without mutating", func(t *testing.T) {
-		p := drainTestPod("web-1")
-		p.UID = "uid-web-1"
-		budget := pdb("shop", "web-pdb", &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}}, 0)
-		client := fake.NewSimpleClientset(&p, &budget)
-
-		plan, err := PlanPodEviction(context.Background(), client, "shop", "web-1")
-		if err != nil {
-			t.Fatalf("PlanPodEviction: %v", err)
-		}
-		if !plan.Allowed || !plan.PDBChecked || !plan.PDBMayBlock || plan.BlockingPDB != "shop/web-pdb" {
-			t.Fatalf("unexpected plan: %+v", plan)
-		}
-		if len(plan.MatchingPDBs) != 1 || plan.MatchingPDBs[0] != "shop/web-pdb" {
-			t.Fatalf("unexpected matching PDBs: %v", plan.MatchingPDBs)
-		}
-		for _, a := range client.Actions() {
-			if a.GetVerb() != "get" && a.GetVerb() != "list" {
-				t.Fatalf("plan must be read-only, saw %s %s", a.GetVerb(), a.GetResource().Resource)
-			}
-		}
-	})
-
-	t.Run("reports PDB list denial without failing the plan", func(t *testing.T) {
-		p := drainTestPod("web-1")
-		p.UID = "uid-web-1"
-		client := fake.NewSimpleClientset(&p)
-		client.PrependReactor("list", "poddisruptionbudgets", func(k8stesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, "", errors.New("denied"))
-		})
-
-		plan, err := PlanPodEviction(context.Background(), client, "shop", "web-1")
-		if err != nil {
-			t.Fatalf("PlanPodEviction: %v", err)
-		}
-		if !plan.Allowed || plan.PDBChecked || plan.PDBError == "" {
-			t.Fatalf("unevaluated PDBs must be explicitly reported: %+v", plan)
-		}
-	})
-
-	t.Run("skips PDB list when pod is refused", func(t *testing.T) {
-		p := drainTestPod("bare", withoutOwner)
-		p.UID = "uid-bare"
-		client := fake.NewSimpleClientset(&p)
-		client.PrependReactor("list", "poddisruptionbudgets", func(k8stesting.Action) (bool, runtime.Object, error) {
-			t.Fatal("must not list PDBs for a refused pod")
-			return true, nil, nil
-		})
-
-		plan, err := PlanPodEviction(context.Background(), client, "shop", "bare")
-		if err != nil {
-			t.Fatalf("PlanPodEviction: %v", err)
-		}
-		if plan.Allowed || plan.RefusalCode != PodEvictionRefusalUnmanaged {
-			t.Fatalf("unexpected refused plan: %+v", plan)
-		}
-	})
-}
-
 func TestEvictPodOnceValidatesMandatoryUIDAndPreservesAPIErrors(t *testing.T) {
 	t.Run("requires mandatory Pod UID before any API call", func(t *testing.T) {
 		client := fake.NewSimpleClientset()
@@ -354,9 +294,10 @@ func TestEvictPodOnceValidatesMandatoryUIDAndPreservesAPIErrors(t *testing.T) {
 			})
 
 			res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
-				Namespace: "shop",
-				Name:      "web-1",
-				UID:       "uid-1",
+				Namespace:       "shop",
+				Name:            "web-1",
+				UID:             "uid-1",
+				ResourceVersion: "1209",
 			})
 			tc.check(t, res, err)
 			if attempts != 1 {
@@ -368,14 +309,35 @@ func TestEvictPodOnceValidatesMandatoryUIDAndPreservesAPIErrors(t *testing.T) {
 				}
 			}
 			if seenEviction == nil || seenEviction.DeleteOptions == nil || seenEviction.DeleteOptions.Preconditions == nil ||
-				seenEviction.DeleteOptions.Preconditions.UID == nil || *seenEviction.DeleteOptions.Preconditions.UID != "uid-1" {
-				t.Fatalf("eviction request missing mandatory UID precondition: %+v", seenEviction)
+				seenEviction.DeleteOptions.Preconditions.UID == nil || *seenEviction.DeleteOptions.Preconditions.UID != "uid-1" ||
+				seenEviction.DeleteOptions.Preconditions.ResourceVersion == nil || *seenEviction.DeleteOptions.Preconditions.ResourceVersion != "1209" {
+				t.Fatalf("eviction request missing UID/ResourceVersion preconditions: %+v", seenEviction)
 			}
 			if seenEviction.DeleteOptions.GracePeriodSeconds != nil || len(seenEviction.DeleteOptions.DryRun) != 0 {
 				t.Fatalf("v1 reviewed eviction must not set gracePeriodSeconds or dryRun: %+v", seenEviction.DeleteOptions)
 			}
 		})
 	}
+
+	t.Run("omits ResourceVersion precondition when empty", func(t *testing.T) {
+		client := fake.NewSimpleClientset()
+		var seenEviction *policyv1.Eviction
+		client.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, runtime.Object, error) {
+			seenEviction = a.(k8stesting.CreateAction).GetObject().(*policyv1.Eviction)
+			return true, nil, nil
+		})
+		res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
+			Namespace: "shop",
+			Name:      "web-1",
+			UID:       "uid-1",
+		})
+		if err != nil || res == nil || !res.Accepted {
+			t.Fatalf("unexpected result: res=%+v err=%v", res, err)
+		}
+		if seenEviction.DeleteOptions.Preconditions.ResourceVersion != nil {
+			t.Fatalf("expected nil ResourceVersion precondition when omitted, got %q", *seenEviction.DeleteOptions.Preconditions.ResourceVersion)
+		}
+	})
 }
 
 func writeJSONStatus(w http.ResponseWriter, code int, retryAfter string, status metav1.Status) {
@@ -404,6 +366,7 @@ func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *test
 		mu         sync.Mutex
 		mode       = modePDB429
 		currentUID = types.UID("pod-uid-recreated")
+		currentRV  = "502"
 		requests   int
 		lastMethod string
 		lastPath   string
@@ -493,6 +456,16 @@ func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *test
 			})
 			return
 		}
+		if ev.DeleteOptions.Preconditions.ResourceVersion != nil && *ev.DeleteOptions.Preconditions.ResourceVersion != currentRV {
+			writeJSONStatus(w, http.StatusConflict, "", metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Code:     http.StatusConflict,
+				Reason:   metav1.StatusReasonConflict,
+				Message:  "the ResourceVersion in the precondition does not match the ResourceVersion in record",
+			})
+			return
+		}
 
 		writeJSONStatus(w, http.StatusCreated, "", metav1.Status{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
@@ -510,11 +483,12 @@ func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *test
 		t.Fatalf("kubernetes.NewForConfig: %v", err)
 	}
 
-	// 1. 429 PDB denial with Retry-After header must issue exactly ONE HTTP POST.
+	// 1. 429 PDB denial with Retry-After header must issue exactly ONE HTTP POST with UID + ResourceVersion preconditions.
 	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
-		Namespace: "shop",
-		Name:      "web-0",
-		UID:       "pod-uid-old",
+		Namespace:       "shop",
+		Name:            "web-0",
+		UID:             "pod-uid-old",
+		ResourceVersion: "501",
 	})
 	if !errors.Is(err, ErrPodEvictionPDBDenied) || !apierrors.IsTooManyRequests(err) {
 		t.Fatalf("PDB 429 err = %v, want wrapped ErrPodEvictionPDBDenied + TooManyRequests", err)
@@ -529,7 +503,8 @@ func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *test
 	}
 	if gotBody.APIVersion != "policy/v1" || gotBody.Kind != "Eviction" || gotBody.Name != "web-0" || gotBody.Namespace != "shop" ||
 		gotBody.DeleteOptions == nil || gotBody.DeleteOptions.Preconditions == nil ||
-		gotBody.DeleteOptions.Preconditions.UID == nil || *gotBody.DeleteOptions.Preconditions.UID != "pod-uid-old" {
+		gotBody.DeleteOptions.Preconditions.UID == nil || *gotBody.DeleteOptions.Preconditions.UID != "pod-uid-old" ||
+		gotBody.DeleteOptions.Preconditions.ResourceVersion == nil || *gotBody.DeleteOptions.Preconditions.ResourceVersion != "501" {
 		t.Fatalf("unexpected wire eviction payload: %+v", gotBody)
 	}
 
@@ -561,11 +536,23 @@ func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *test
 		t.Fatalf("stale UID err = %v, want 409 Conflict", err)
 	}
 
-	// 4. Matching UID succeeds.
+	// 3b. Matching UID with stale ResourceVersion returns 409 Conflict.
+	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+		Namespace:       "shop",
+		Name:            "web-0",
+		UID:             "pod-uid-recreated",
+		ResourceVersion: "501",
+	})
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("stale ResourceVersion err = %v, want 409 Conflict", err)
+	}
+
+	// 4. Matching UID + ResourceVersion succeeds.
 	res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
-		Namespace: "shop",
-		Name:      "web-0",
-		UID:       "pod-uid-recreated",
+		Namespace:       "shop",
+		Name:            "web-0",
+		UID:             "pod-uid-recreated",
+		ResourceVersion: "502",
 	})
 	if err != nil || res == nil || !res.Accepted {
 		t.Fatalf("matching UID eviction failed: res=%+v err=%v", res, err)
