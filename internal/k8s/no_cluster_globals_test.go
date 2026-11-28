@@ -123,6 +123,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	}
 	installedWrappers := []string{
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
+		"GetPolicyReportIndex", "GetPolicyReportStatus",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "GetMetricsHistory",
 	}
 	if pkg.Name == "server" {
 		server := checked.Scope().Lookup("Server").Type()

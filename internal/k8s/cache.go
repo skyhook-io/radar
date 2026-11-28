@@ -407,6 +407,15 @@ func (c *ResourceCache) connection() *Connection {
 	return Current()
 }
 
+// connectionFor is the connection that built c, else ctx's, so a read on one
+// cluster's cache never takes its dynamic cache or discovery from another.
+func (c *ResourceCache) connectionFor(ctx context.Context) *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return BoundOrCurrent(ctx)
+}
+
 func newConnectionCache() *connectionCache {
 	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
 }
@@ -1598,7 +1607,7 @@ func (c *ResourceCache) getTypedAsUnstructured(ctx context.Context, gvr schema.G
 }
 
 func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, bool, error) {
-	dynamicCache := BoundOrCurrent(ctx).DynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1607,7 +1616,7 @@ func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVers
 }
 
 func (c *ResourceCache) typedDirectList(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, bool, error) {
-	dynamicCache := BoundOrCurrent(ctx).DynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1670,7 +1679,7 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 		}
 	}
 
-	conn := BoundOrCurrent(ctx)
+	conn := c.connectionFor(ctx)
 	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, err
@@ -1695,7 +1704,7 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 // dynamic kind straight from the API server, never through an informer. It
 // resolves the GVR the same way ListDynamicWithGroup does.
 func (c *ResourceCache) ListDirectSelectedWithGroup(ctx context.Context, kind, namespace, group, labelSelector string, limit int64) ([]*unstructured.Unstructured, bool, error) {
-	conn := BoundOrCurrent(ctx)
+	conn := c.connectionFor(ctx)
 	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, false, err
@@ -1805,7 +1814,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 		}
 	}
 
-	conn := BoundOrCurrent(ctx)
+	conn := c.connectionFor(ctx)
 	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)

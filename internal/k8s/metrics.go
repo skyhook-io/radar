@@ -44,7 +44,7 @@ func (c *Connection) MetricsAPIPath(resource string) (string, bool) {
 
 // GetPodMetrics fetches metrics for a specific pod from the metrics.k8s.io API.
 func GetPodMetrics(ctx context.Context, namespace, name string) (*PodMetrics, error) {
-	return Current().GetPodMetrics(ctx, namespace, name)
+	return BoundOrCurrent(ctx).GetPodMetrics(ctx, namespace, name)
 }
 
 // GetPodMetrics fetches metrics for a specific pod from the metrics.k8s.io API on this connection.
@@ -62,7 +62,7 @@ func (c *Connection) GetPodMetrics(ctx context.Context, namespace, name string) 
 
 // GetNodeMetrics fetches metrics for a specific node from the metrics.k8s.io API.
 func GetNodeMetrics(ctx context.Context, name string) (*NodeMetrics, error) {
-	return Current().GetNodeMetrics(ctx, name)
+	return BoundOrCurrent(ctx).GetNodeMetrics(ctx, name)
 }
 
 // GetNodeMetrics fetches metrics for a specific node from the metrics.k8s.io API on this connection.

@@ -38,6 +38,8 @@ type Connection struct {
 	ownershipOnce                            sync.Once
 	ownership                                *cachesource.Source
 	integrations                             atomic.Pointer[integrationSlot]
+	serverVersionMemo                        serverVersionMemo
+	nkpAPIMemo                               nkpAPIMemo
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.

@@ -964,8 +964,8 @@ func InstallTestConnection(name string, cfg *rest.Config, client *kubernetes.Cli
 	return next
 }
 
-// CloseTestConnectionCaches stops and detaches conn's typed and dynamic caches,
-// matching the cache teardown a retired connection undergoes during a switch.
+// CloseTestConnectionCaches detaches and stops conn's typed and dynamic caches,
+// the way a switch tears down a retiring connection.
 func CloseTestConnectionCaches(conn *Connection) {
 	conn.closeDynamicResourceCache()
 	conn.closeResourceCache()
