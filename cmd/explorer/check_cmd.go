@@ -303,8 +303,8 @@ func checkJava4Shell(ctx context.Context, client kubernetes.Interface, inventory
 			return resourceid.NewRef("", "Pod", pod.Namespace, pod.Name)
 		}
 		return resourceid.NewRef(owner.Group, owner.Kind, pod.Namespace, owner.Name)
-	}, func(pod *corev1.Pod) images.Java4ShellRegistryAccess {
-		access := images.Java4ShellRegistryAccess{RadarCredentials: true}
+	}, func(pod *corev1.Pod) images.RegistryAccess {
+		access := images.RegistryAccess{RadarCredentials: true}
 		for _, ref := range pod.Spec.ImagePullSecrets {
 			if ref.Name == "" {
 				continue
