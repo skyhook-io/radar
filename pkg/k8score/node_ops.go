@@ -9,7 +9,6 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -317,17 +316,7 @@ func hasLocalStorage(pod corev1.Pod) bool {
 // otherwise occupy every slot until the shared deadline, and pods with no budget at
 // all would time out without a single eviction attempt.
 func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, gracePeriod *int64, sem chan struct{}) error {
-	eviction := &policyv1.Eviction{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      pod.Name,
-			Namespace: pod.Namespace,
-		},
-	}
-	if gracePeriod != nil {
-		eviction.DeleteOptions = &metav1.DeleteOptions{
-			GracePeriodSeconds: gracePeriod,
-		}
-	}
+	eviction := buildPodEvictionRequest(pod.Namespace, pod.Name, "", "", gracePeriod, false)
 
 	backoff := 500 * time.Millisecond
 	maxBackoff := 5 * time.Second
@@ -351,7 +340,7 @@ func evictPod(ctx context.Context, client kubernetes.Interface, pod corev1.Pod, 
 			<-sem
 			return deadlineErr()
 		}
-		err := client.PolicyV1().Evictions(pod.Namespace).Evict(ctx, eviction)
+		err := dispatchPodEviction(ctx, client, eviction)
 		<-sem
 		attempted = true
 
