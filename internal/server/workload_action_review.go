@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -45,12 +46,19 @@ func (v *optionalWorkloadVersion) UnmarshalJSON(data []byte) error {
 
 type workloadActionInput struct {
 	Action                  string                  `json:"action"`
-	Replicas                *int32                  `json:"replicas,omitempty"`
+	Parameters              json.RawMessage         `json:"parameters,omitempty"`
 	UID                     string                  `json:"uid,omitempty"`
 	ReviewToken             string                  `json:"reviewToken,omitempty"`
 	ExpectedResourceVersion optionalWorkloadVersion `json:"expectedResourceVersion,omitempty"`
-	RestartAt               string                  `json:"restartAt,omitempty"`
 	RequireUserIdentity     bool                    `json:"requireUserIdentity,omitempty"`
+}
+
+type scaleActionParameters struct {
+	Replicas *int32 `json:"replicas"`
+}
+
+type restartExecuteParameters struct {
+	RestartAt string `json:"restartAt"`
 }
 
 type workloadActionView struct {
@@ -78,6 +86,18 @@ type workloadActionField struct {
 	effect string
 }
 
+func decodeWorkloadActionParameters(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("parameters must be a JSON object")
+	}
+	fieldErrors, err := kjson.UnmarshalStrict(trimmed, dst)
+	if err != nil || len(fieldErrors) > 0 {
+		return fmt.Errorf("invalid parameters: %s", errors.Join(append(fieldErrors, err)...))
+	}
+	return nil
+}
+
 func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, now time.Time) (workloadActionField, error) {
 	var field workloadActionField
 	b, ok := resourceid.BuiltinForName(kind)
@@ -93,27 +113,28 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 		if strings.TrimSpace(in.UID) == "" || err != nil || len(digest) != sha256.Size {
 			return field, errors.New("execution requires the uid and reviewToken returned by preview")
 		}
-	} else if in.UID != "" || in.ReviewToken != "" || in.RestartAt != "" || in.ExpectedResourceVersion != "" {
-		return field, errors.New("preview accepts only the action and its arguments")
-	}
-	if in.Action != "scale" && in.Replicas != nil {
-		return field, errors.New("replicas is only valid for scale")
-	}
-	if in.Action != "restart" && in.RestartAt != "" {
-		return field, errors.New("restartAt is only valid for restart")
+	} else if in.UID != "" || in.ReviewToken != "" || in.ExpectedResourceVersion != "" {
+		return field, errors.New("preview accepts only the action and its parameters")
 	}
 	switch {
 	case in.Action == "scale" && (field.kind == "Deployment" || field.kind == "StatefulSet" || field.kind == "Rollout"):
-		if in.Replicas == nil || *in.Replicas < 0 || *in.Replicas > 10000 {
+		var params scaleActionParameters
+		if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+			return field, err
+		}
+		if params.Replicas == nil || *params.Replicas < 0 || *params.Replicas > 10000 {
 			return field, errors.New("scale requires replicas between 0 and 10000")
 		}
 		field.path = []string{"spec", "replicas"}
-		field.after = int64(*in.Replicas)
+		field.after = int64(*params.Replicas)
 		field.effect = "The workload controller reconciles the requested replica count."
-		if *in.Replicas == 0 {
+		if *params.Replicas == 0 {
 			field.effect = "The workload controller scales this workload to zero Pods."
 		}
 	case (in.Action == "pause" || in.Action == "resume") && field.kind == "Deployment":
+		if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, fmt.Errorf("action %q does not accept parameters", in.Action)
+		}
 		field.path = []string{"spec", "paused"}
 		field.after = in.Action == "pause"
 		field.effect = "The Deployment controller resumes processing pending rollout changes."
@@ -121,6 +142,9 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 			field.effect = "New Deployment rollout changes wait until the Deployment is resumed. Existing Pods keep running."
 		}
 	case (in.Action == "suspend" || in.Action == "resume") && field.kind == "CronJob":
+		if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, fmt.Errorf("action %q does not accept parameters", in.Action)
+		}
 		field.path = []string{"spec", "suspend"}
 		field.after = in.Action == "suspend"
 		field.effect = "Scheduled Jobs can run again. Kubernetes may start missed Jobs according to the CronJob deadline."
@@ -136,13 +160,19 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 		}
 		marker := now.UTC().Format(layout)
 		if execute {
-			t, err := time.Parse(layout, in.RestartAt)
+			var params restartExecuteParameters
+			if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+				return field, err
+			}
+			t, err := time.Parse(layout, params.RestartAt)
 			// Different Radar replicas can serve preview and execute. Keep a
 			// minute for ordinary clock skew without accepting scheduled restarts.
-			if err != nil || t.UTC().Format(layout) != in.RestartAt || t.After(now.Add(time.Minute)) {
+			if err != nil || t.UTC().Format(layout) != params.RestartAt || t.After(now.Add(time.Minute)) {
 				return field, errors.New("restartAt must be the UTC restart marker returned by preview")
 			}
-			marker = in.RestartAt
+			marker = params.RestartAt
+		} else if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, errors.New("restart preview does not accept parameters")
 		}
 		field.after = marker
 		field.effect = "The workload controller rolls Pods using its configured update strategy."
