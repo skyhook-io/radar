@@ -15,18 +15,15 @@ import (
 	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
 const (
-	errCodeWorkloadChanged      = "workload_changed"
-	errCodeWorkloadTerminating  = "workload_terminating"
-	errCodeWorkloadNotFound     = "workload_not_found"
-	errCodeRestartNotApplicable = "restart_not_applicable"
-	errCodeRestartNotStored     = "restart_not_stored"
+	errCodeRestartNotStored = "restart_not_stored"
 )
 
 func parseRestartPreconditions(body []byte) (workloadrestart.Preconditions, error) {
@@ -97,9 +94,13 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
+	var entry resourceactions.Entry
+	var ok bool
 	switch normalizedKind {
 	case "deployments", "statefulsets", "daemonsets", "rollouts":
-	default:
+		entry, ok = s.actions().ResolveUnqualified(normalizedKind, pkgactions.VerbRestart)
+	}
+	if !ok {
 		s.writeError(w, http.StatusBadRequest, k8score.ErrUnsupportedRestartKind.Error())
 		return
 	}
@@ -114,19 +115,27 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var result workloadrestart.Result
+	var preconditions *workloadrestart.Preconditions
 	if review.UID != "" {
-		result, err = k8score.NewWorkloadManager(client, nil).RestartReviewedWorkload(r.Context(), kind, namespace, name, review)
-		if err != nil {
+		preconditions = &review
+	}
+	directRes, err := s.actions().ExecuteDirect(r.Context(), entry.Spec.Key, resourceactions.DirectRequest{
+		Client:    client,
+		Namespace: namespace,
+		Name:      name,
+		Params:    resourceactions.DirectRestartParams{Preconditions: preconditions},
+	})
+	var result workloadrestart.Result
+	if directRes.Restart != nil {
+		result = *directRes.Restart
+	}
+	if err != nil {
+		if preconditions != nil {
 			s.writeReviewedRestartError(w, kind, namespace, name, result, err)
-			return
+		} else {
+			s.writeUnconditionalRestartError(w, entry.Spec.Target.Resource, namespace, name, err)
 		}
-	} else {
-		result, err = k8s.RestartWorkloadWithClient(r.Context(), kind, namespace, name, client)
-		if err != nil {
-			s.writeUnconditionalRestartError(w, normalizedKind, namespace, name, err)
-			return
-		}
+		return
 	}
 	s.writeJSON(w, struct {
 		Message string `json:"message"`
@@ -142,7 +151,7 @@ func (s *Server) writeUnconditionalRestartError(w http.ResponseWriter, normalize
 		return
 	}
 	if errors.Is(err, k8score.ErrRestartPaused) {
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadPaused, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, err.Error())
 		return
 	}
 	if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
@@ -160,19 +169,19 @@ func (s *Server) writeReviewedRestartError(w http.ResponseWriter, kind, namespac
 	var status apierrors.APIStatus
 	switch {
 	case errors.Is(err, workloadrestart.ErrChanged):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadChanged, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error())
 	case errors.Is(err, workloadrestart.ErrNotStored):
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		s.writeJSON(w, map[string]string{"error": err.Error(), "error_code": errCodeRestartNotStored, "restartedAt": result.RestartedAt})
 	case errors.Is(err, k8score.ErrRestartPaused):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadPaused, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, err.Error())
 	case errors.Is(err, k8score.ErrRestartNotApplicable):
-		s.writeErrorCode(w, http.StatusConflict, errCodeRestartNotApplicable, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, resourceactions.ErrCodeRestartNotApplicable, err.Error())
 	case errors.Is(err, k8score.ErrWorkloadTerminating), errors.Is(err, rollouts.ErrResourceTerminating):
-		s.writeErrorCode(w, http.StatusConflict, errCodeWorkloadTerminating, err.Error())
+		s.writeErrorCode(w, http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, err.Error())
 	case apierrors.IsNotFound(err):
-		s.writeErrorCode(w, http.StatusNotFound, errCodeWorkloadNotFound, "the reviewed workload was not found")
+		s.writeErrorCode(w, http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, "the reviewed workload was not found")
 	case errors.As(err, &status) && status.Status().Code >= 400 && status.Status().Code < 500:
 		s.writeError(w, int(status.Status().Code), err.Error())
 	case errors.Is(err, context.DeadlineExceeded), apierrors.IsTimeout(err), apierrors.IsServerTimeout(err):

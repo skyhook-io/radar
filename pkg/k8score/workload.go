@@ -299,6 +299,20 @@ func stripServerManagedFields(obj *unstructured.Unstructured) {
 	}
 }
 
+func (m *WorkloadManager) requireWorkloadGVR(kind string) (schema.GroupVersionResource, error) {
+	if m.dynClient == nil {
+		return schema.GroupVersionResource{}, fmt.Errorf("dynamic client not initialized")
+	}
+	gvr, ok, err := m.workloadGVR(kind)
+	if err != nil {
+		return schema.GroupVersionResource{}, err
+	}
+	if !ok {
+		return schema.GroupVersionResource{}, fmt.Errorf("%s resource not found", kind)
+	}
+	return gvr, nil
+}
+
 // workloadGVR resolves a kind a workload action reads or writes (Deployment,
 // ReplicaSet, ControllerRevision, Job, ...). Discovery answers when it knows the
 // kind; while it is still loading, which on a slow cluster can outlast a switch
@@ -778,22 +792,6 @@ func indexSuffixLength(jobSpec map[string]any) int {
 	return len(strconv.FormatInt(completions-1, 10)) + 1
 }
 
-// manualJobGenerateName keeps "-manual-" whole within the 58 characters the
-// API server keeps of a generateName before appending its 5 random ones, less
-// the room an Indexed Job's Pod hostnames need. Those hostnames are DNS
-// labels, so an Indexed Job's name has no dots.
-func manualJobGenerateName(cronJobName string, indexRoom int) string {
-	const suffix = "-manual-"
-	maxBase := validation.LabelValueMaxLength - 5 - indexRoom
-	if indexRoom > 0 {
-		cronJobName = strings.ReplaceAll(cronJobName, ".", "-")
-	}
-	if len(cronJobName)+len(suffix) > maxBase {
-		cronJobName = strings.TrimRight(cronJobName[:maxBase-len(suffix)], "-.")
-	}
-	return cronJobName + suffix
-}
-
 // TriggerCronJobNamed creates a Job from a CronJob. An empty jobName lets the
 // API server generate one from "<cronjob>-manual-".
 func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, name, jobName string) (*unstructured.Unstructured, error) {
@@ -819,60 +817,9 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 		return nil, fmt.Errorf("failed to get cronjob: %w", err)
 	}
 
-	jobTemplate, found, err := unstructured.NestedMap(cronJob.Object, "spec", "jobTemplate")
+	job, _, err := buildCronJobJob(cronJob, namespace, name, jobName, "")
 	if err != nil {
-		return nil, fmt.Errorf("failed to get job template from cronjob %s/%s: %w", namespace, name, err)
-	}
-	if !found {
-		return nil, fmt.Errorf("cronjob %s/%s has no spec.jobTemplate", namespace, name)
-	}
-	jobSpec, _, _ := unstructured.NestedMap(jobTemplate, "spec")
-	indexRoom := indexSuffixLength(jobSpec)
-	if indexRoom > 0 && strings.Contains(jobName, ".") {
-		return nil, fmt.Errorf("%w %q: an Indexed Job's name becomes its Pods' hostnames, which cannot contain '.'", ErrInvalidJobName, jobName)
-	}
-	if maxLen := validation.LabelValueMaxLength - indexRoom; indexRoom > 0 && len(jobName) > maxLen {
-		return nil, fmt.Errorf("%w %q: must be no more than %d characters, so the Pods' hostnames <job>-<index> fit 63", ErrInvalidJobName, jobName, maxLen)
-	}
-
-	job := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "batch/v1",
-			"kind":       "Job",
-			"metadata": map[string]any{
-				"namespace": namespace,
-				"annotations": map[string]any{
-					"cronjob.kubernetes.io/instantiate": "manual",
-				},
-				"ownerReferences": []any{
-					map[string]any{
-						"apiVersion":         cronJob.GetAPIVersion(),
-						"kind":               cronJob.GetKind(),
-						"name":               cronJob.GetName(),
-						"uid":                string(cronJob.GetUID()),
-						"controller":         true,
-						"blockOwnerDeletion": true,
-					},
-				},
-			},
-		},
-	}
-
-	if jobName != "" {
-		job.SetName(jobName)
-	} else {
-		job.SetGenerateName(manualJobGenerateName(name, indexRoom))
-	}
-
-	if spec, found, _ := unstructured.NestedMap(jobTemplate, "spec"); found {
-		if err := unstructured.SetNestedMap(job.Object, spec, "spec"); err != nil {
-			return nil, fmt.Errorf("failed to set job spec: %w", err)
-		}
-	}
-	if labels, found, _ := unstructured.NestedStringMap(jobTemplate, "metadata", "labels"); found {
-		if err := unstructured.SetNestedStringMap(job.Object, labels, "metadata", "labels"); err != nil {
-			return nil, fmt.Errorf("failed to set job labels: %w", err)
-		}
+		return nil, err
 	}
 
 	jobGVR, ok, err := m.workloadGVR("jobs")
@@ -904,11 +851,7 @@ func (m *WorkloadManager) SetCronJobSuspend(ctx context.Context, namespace, name
 		return fmt.Errorf("cronjobs resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"suspend":%t}}`, suspend)
-	_, err = m.dynClient.Resource(cronJobGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if err := ApplyScalarFieldMergePatch(ctx, m.dynClient, cronJobGVR, namespace, name, suspend, CronJobSuspendPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch cronjob: %w", err)
 	}
 
@@ -980,10 +923,7 @@ func (m *WorkloadManager) SetDeploymentPaused(ctx context.Context, namespace, na
 		return fmt.Errorf("deployments resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"paused":%t}}`, paused)
-	if _, err := m.dynClient.Resource(deploymentGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
+	if err := ApplyScalarFieldMergePatch(ctx, m.dynClient, deploymentGVR, namespace, name, paused, DeploymentPausedPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch deployment: %w", err)
 	}
 
@@ -1015,10 +955,7 @@ func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, na
 		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	if _, err := m.dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
+	if err := ApplyScalarFieldMergePatch(ctx, m.dynClient, gvr, namespace, name, int64(replicas), ScalePatchPath()...); err != nil {
 		return fmt.Errorf("failed to scale workload: %w", err)
 	}
 
@@ -1044,11 +981,7 @@ func ScaleWorkloadDirect(ctx context.Context, dynClient dynamic.Interface, kind,
 		return fmt.Errorf("scaling not supported for %s (only deployments and statefulsets)", kind)
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	_, err := dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if err := ApplyScalarFieldMergePatch(ctx, dynClient, gvr, namespace, name, int64(replicas), ScalePatchPath()...); err != nil {
 		return fmt.Errorf("failed to scale workload: %w", err)
 	}
 
@@ -1535,45 +1468,19 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
 	}
 
-	rsGVR, ok, err := m.workloadGVR("replicasets")
+	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("replicasets resource not found")
-	}
-	rsList, err := m.dynClient.Resource(rsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list replicasets: %w", err)
-	}
 
-	var targetRS *unstructured.Unstructured
-	for i := range rsList.Items {
-		rs := &rsList.Items[i]
-		if !ownedBy(rs, deployment.GetUID()) {
-			continue
-		}
-		revNum, err := strconv.ParseInt(rs.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64)
-		if err == nil && revNum == revision {
-			targetRS = rs
-			break
-		}
-	}
+	targetRS := selectDeploymentRevisionReplicaSet(rsList, deployment.GetUID(), revision)
 	if targetRS == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}
 
-	template, found, err := unstructured.NestedMap(targetRS.Object, "spec", "template")
-	if err != nil || !found {
-		return fmt.Errorf("failed to extract pod template from revision %d", revision)
-	}
-	if labels, found, _ := unstructured.NestedStringMap(template, "metadata", "labels"); found {
-		delete(labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		if len(labels) == 0 {
-			unstructured.RemoveNestedField(template, "metadata", "labels")
-		} else if err := unstructured.SetNestedStringMap(template, labels, "metadata", "labels"); err != nil {
-			return fmt.Errorf("failed to strip pod-template-hash from revision %d: %w", revision, err)
-		}
+	template, err := extractDeploymentRollbackTemplate(targetRS, revision)
+	if err != nil {
+		return err
 	}
 
 	live, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
@@ -1583,25 +1490,11 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 		return fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
 	}
 
-	annotations := map[string]string{}
-	for k, v := range deployment.GetAnnotations() {
-		if deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
-	for k, v := range targetRS.GetAnnotations() {
-		if !deploymentRollbackKeptAnnotations[k] {
-			annotations[k] = v
-		}
-	}
+	annotations := mergeDeploymentRollbackAnnotations(deployment, targetRS)
 
-	patch, err := json.Marshal([]map[string]any{
-		{"op": "replace", "path": "/metadata/resourceVersion", "value": deployment.GetResourceVersion()},
-		{"op": "replace", "path": "/spec/template", "value": template},
-		{"op": "add", "path": "/metadata/annotations", "value": annotations},
-	})
+	patch, err := buildDeploymentRollbackPatch(deployment.GetResourceVersion(), "", template, annotations)
 	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
+		return err
 	}
 
 	deployGVR, ok, err := m.workloadGVR("deployments")
@@ -1703,21 +1596,32 @@ func ownedBy(obj *unstructured.Unstructured, uid types.UID) bool {
 	return false
 }
 
+func normalizePodTemplate(template map[string]any, ignoreDeploymentHash bool) (corev1.PodTemplateSpec, error) {
+	var typed corev1.PodTemplateSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(template, &typed); err != nil {
+		return corev1.PodTemplateSpec{}, err
+	}
+	if ignoreDeploymentHash && len(typed.Labels) > 0 {
+		delete(typed.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+		if len(typed.Labels) == 0 {
+			typed.Labels = nil
+		}
+	}
+	return typed, nil
+}
+
 // podTemplatesEqual compares templates as typed objects, the way the controllers
 // and kubectl do, so equivalent quantities and absent-vs-empty fields are not
 // mistaken for a difference. ignoreDeploymentHash drops pod-template-hash, which
 // is Deployment controller bookkeeping and means nothing to other workloads.
 func podTemplatesEqual(a, b map[string]any, ignoreDeploymentHash bool) (bool, error) {
-	var ta, tb corev1.PodTemplateSpec
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(a, &ta); err != nil {
+	ta, err := normalizePodTemplate(a, ignoreDeploymentHash)
+	if err != nil {
 		return false, err
 	}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(b, &tb); err != nil {
+	tb, err := normalizePodTemplate(b, ignoreDeploymentHash)
+	if err != nil {
 		return false, err
-	}
-	if ignoreDeploymentHash {
-		delete(ta.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		delete(tb.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 	}
 	return apiequality.Semantic.DeepEqual(ta, tb), nil
 }

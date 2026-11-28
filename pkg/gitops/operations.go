@@ -251,6 +251,21 @@ var fluxKinds = map[string]FluxKindEntry{
 	"alert":          {GVR: schema.GroupVersionResource{Group: "notification.toolkit.fluxcd.io", Version: "v1beta3", Resource: "alerts"}, Kind: "Alert"},
 }
 
+// FluxKinds returns all supported FluxCD resource kinds in deterministic order.
+func FluxKinds() []FluxKindEntry {
+	out := make([]FluxKindEntry, 0, len(fluxKinds))
+	for _, entry := range fluxKinds {
+		out = append(out, entry)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].GVR.Group != out[j].GVR.Group {
+			return out[i].GVR.Group < out[j].GVR.Group
+		}
+		return out[i].Kind < out[j].Kind
+	})
+	return out
+}
+
 // FluxGVRResolver returns the version of a Flux kind the cluster serves. Flux
 // promotes its APIs over releases (Bucket reached v1 in Flux 2.4, OCIRepository in
 // 2.6), so the static table names only the newest version.

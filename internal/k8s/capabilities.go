@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -22,6 +23,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -111,13 +113,21 @@ func (r *PermissionCheckResult) CredentialRejectedNamespaces(resource string, na
 	return out
 }
 
+type OwnerAccessSetup struct {
+	Mode    string            `json:"mode"`
+	Blocked map[string]string `json:"blocked,omitempty"`
+}
+
 // Capabilities represents the features available based on RBAC permissions
 type Capabilities struct {
+	OwnerAccess            *[]string                `json:"ownerAccess,omitempty"`
+	OwnerAccessSetup       *OwnerAccessSetup        `json:"ownerAccessSetup,omitempty"`
 	ConfigManagement       string                   `json:"configManagement"`
 	Exec                   bool                     `json:"exec"` // Can create pods/exec (terminal feature)
 	PodExecUID             bool                     `json:"podExecUID,omitempty"`
 	PodDebugImage          string                   `json:"podDebugImage,omitempty"`
 	PodDebug               bool                     `json:"podDebug,omitempty"` // Scoped to the requested namespace.
+	PodEvict               bool                     `json:"podEvict,omitempty"` // Can create pods/eviction (scoped to the requested namespace when queried)
 	LocalTerminal          bool                     `json:"localTerminal"`      // Local terminal available (not in-cluster, not disabled)
 	LocalShell             string                   `json:"localShell"`         // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
 	Logs                   bool                     `json:"logs"`               // Can get pods/log (log viewer)
@@ -133,9 +143,10 @@ type Capabilities struct {
 	MCPHTTPTools           bool                     `json:"mcpHttpTools"`
 	MCPApplicationEvidence bool                     `json:"mcpApplicationEvidence"`
 	MCPEnabled             bool                     `json:"mcpEnabled"`              // MCP server is running
-	Deployment             DeploymentInfo           `json:"deployment"`              // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
-	Features               FeatureCapabilities      `json:"features"`                // Versioned server features that newer embedded frontends must negotiate
-	AuthEnabled            bool                     `json:"authEnabled,omitempty"`   // Auth is enabled on the server
+	Deployment             DeploymentInfo                             `json:"deployment"`                // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
+	Features               FeatureCapabilities                        `json:"features"`                  // Versioned server features that newer embedded frontends must negotiate
+	ReviewedActions        *resourceactions.ReviewedActionsCapability `json:"reviewedActions,omitempty"` // Live review-capable action IDs and contract version computed from registered actions
+	AuthEnabled            bool                                       `json:"authEnabled,omitempty"`     // Auth is enabled on the server
 	Username               string                   `json:"username,omitempty"`      // Authenticated username (when auth enabled)
 	Resources              *ResourcePermissions     `json:"resources,omitempty"`     // Per-resource-type permissions
 	Visibility             *VisibilitySummary       `json:"visibility,omitempty"`    // Present when resource visibility is limited enough to make diagnostics incomplete
@@ -213,6 +224,7 @@ type FeatureCapabilities struct {
 	// The workspace and its read/action surfaces, excluding protection setup.
 	CNPGWorkspace       bool `json:"cnpgWorkspace"`
 	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`
+	CNPGPostureChecks   bool `json:"cnpgPostureChecks"` // Cluster posture Checks in the workspace's audit findings
 	// GET /api/velero/workspace and GET /api/velero/schedules/{namespace}/{name}/activity
 	VeleroWorkspace     bool `json:"veleroWorkspace"`
 	VeleroBackupNow     bool `json:"veleroBackupNow"`     // POST /api/velero/schedules/{namespace}/{name}/backup
@@ -234,6 +246,7 @@ type FeatureCapabilities struct {
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`      // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`             // GET /api/traffic/flows/records
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`        // POST /api/gitops/write-evidence
+	OwnerAccessGrantReview       bool `json:"ownerAccessGrantReview"`     // GET /api/cloud/owner-access/review
 	GitOpsActionCapabilities     bool `json:"gitopsActionCapabilities"`   // GET /api/gitops/capabilities/{kind}/{namespace}/{name}
 	AgentSigninCheck             bool `json:"agentSigninCheck"`           // GET /api/agents/signin
 	// POST /api/argo/applications/{namespace}/{name}/rollback starts a sync to
@@ -272,6 +285,8 @@ type FeatureCapabilities struct {
 	RuntimeAdvisoryProgress bool `json:"runtimeAdvisoryProgress"` // GET /api/vulnerabilities/java4shell/stream
 	// GET /api/sealedsecrets/controller
 	SealedSecretsController bool `json:"sealedSecretsController"`
+	// GET /api/traefik/routes
+	TraefikRoutes bool `json:"traefikRoutes"`
 	// POST /api/cronjobs/{namespace}/{name}/trigger accepts {"jobName": ...};
 	// an older Radar ignores the body and names the Job itself.
 	CronJobTriggerJobName bool `json:"cronJobTriggerJobName"`
@@ -298,8 +313,10 @@ type WorkloadWritePermissions struct {
 	Workflows    bool `json:"workflows"` // Argo Workflows: Stop and Terminate patch spec.shutdown
 	// Argo Workflows: create, to submit a WorkflowTemplate.
 	CreateWorkflows bool `json:"createWorkflows"`
-	CronJobs        bool `json:"cronJobs"`   // Suspend and Resume patch spec.suspend
-	CreateJobs      bool `json:"createJobs"` // Trigger creates a Job from the CronJob's template
+	CronJobs        bool `json:"cronJobs"`        // Suspend and Resume patch spec.suspend
+	CreateJobs      bool `json:"createJobs"`      // Trigger creates a Job from the CronJob's template
+	Jobs            bool `json:"jobs"`            // Suspend and Resume patch batch/v1 Job spec.suspend
+	ExternalSecrets bool `json:"externalSecrets"` // Manual refresh patches external-secrets.io ExternalSecret annotations
 }
 
 type WorkloadWriteCapabilityErrors struct {
@@ -311,6 +328,8 @@ type WorkloadWriteCapabilityErrors struct {
 	CreateWorkflows bool
 	CronJobs        bool
 	CreateJobs      bool
+	Jobs            bool
+	ExternalSecrets bool
 }
 
 // workloadWriteChecks lists the workload write permissions in the order their
@@ -329,6 +348,8 @@ var workloadWriteChecks = []struct {
 	{"argoproj.io", "workflows", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateWorkflows }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateWorkflows }},
 	{"batch", "cronjobs", "patch", func(p *WorkloadWritePermissions) *bool { return &p.CronJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CronJobs }},
 	{"batch", "jobs", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateJobs }},
+	{"batch", "jobs", "patch", func(p *WorkloadWritePermissions) *bool { return &p.Jobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Jobs }},
+	{"external-secrets.io", "externalsecrets", "patch", func(p *WorkloadWritePermissions) *bool { return &p.ExternalSecrets }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.ExternalSecrets }},
 }
 
 // MergeWorkloadWrites folds one namespace's workload write answers into the
@@ -341,6 +362,7 @@ func MergeWorkloadWrites(global *WorkloadWritePermissions, namespaced WorkloadWr
 
 type NamespaceCapabilityErrors struct {
 	PodDebug       bool
+	PodEvict       bool
 	Exec           bool
 	Logs           bool
 	PortForward    bool
@@ -351,12 +373,21 @@ type NamespaceCapabilityErrors struct {
 // NamespaceCapabilities holds the effective capabilities for a specific namespace.
 type NamespaceCapabilities struct {
 	PodDebug       bool                      `json:"podDebug"`
+	PodEvict       bool                      `json:"podEvict,omitempty"`
 	Exec           bool                      `json:"exec"`
 	Logs           bool                      `json:"logs"`
 	PortForward    bool                      `json:"portForward"`
 	HelmWrite      bool                      `json:"helmWrite"` // Helm writes a release as a Secret in its namespace
 	WorkloadWrites WorkloadWritePermissions  `json:"workloadWrites"`
 	Errors         NamespaceCapabilityErrors `json:"-"`
+}
+
+func podEvictPermissionCheck() (group, resource, verb string) {
+	if spec, ok := resourceactions.LookupByID(resourceactions.ActionPodEvict); ok && len(spec.DirectPermissions) > 0 {
+		p := spec.DirectPermissions[0]
+		return p.Group, p.ResourceWithSubresource(), p.Verb
+	}
+	return "", "pods/eviction", "create"
 }
 
 // DeploymentInfo describes how / where this Radar binary is running.
@@ -398,6 +429,7 @@ type DeploymentInfo struct {
 }
 
 type permissionState struct {
+	readCaches          sync.Map // host permission cache -> cache for reads bound to this connection
 	resourcePermsMu     sync.RWMutex
 	cachedPermResult    *PermissionCheckResult
 	resourcePermsExpiry time.Time
@@ -427,6 +459,25 @@ func (c *Connection) permissions() *permissionState {
 	}
 	c.perms.CompareAndSwap(nil, &permissionState{})
 	return c.perms.Load()
+}
+
+// PermissionCacheFor returns the permission cache for ctx's bound connection.
+// Each connection has a separate cache per host cache. Without a bound
+// connection or when host is nil, it returns host.
+func PermissionCacheFor(ctx context.Context, host *pkgauth.PermissionCache) *pkgauth.PermissionCache {
+	conn := ConnectionFrom(ctx)
+	if conn == nil || host == nil {
+		return host
+	}
+	caches := &conn.permissions().readCaches
+	if found, ok := caches.Load(host); ok {
+		return found.(*pkgauth.PermissionCache)
+	}
+	// Keyed like the host's, so discovery and reviews on this connection's
+	// cache are accepted for it.
+	generation := strconv.FormatUint(conn.ClientGeneration(), 10)
+	found, _ := caches.LoadOrStore(host, pkgauth.NewPermissionCache().WithConnectionKey(func() string { return generation }))
+	return found.(*pkgauth.PermissionCache)
 }
 
 // ResetPermissions retires in-flight checks along with their cache. Each
@@ -518,8 +569,10 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	}
 
 	caps := &Capabilities{}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks := []capCheck{
 		{resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
+		{group: evictGroup, resource: evictResource, verb: evictVerb, result: &caps.PodEvict, namespaceFallback: true},
 		{resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
 		{resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
 		{resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
@@ -663,7 +716,9 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 			capCheck{resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
 		)
 	}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks = append(checks,
+		capCheck{group: evictGroup, resource: evictResource, verb: evictVerb, result: &result.PodEvict, apiError: &result.Errors.PodEvict},
 		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
 		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
 	)
@@ -797,8 +852,10 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	}
 
 	caps := &Capabilities{}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks := []capCheck{
 		{resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
+		{group: evictGroup, resource: evictResource, verb: evictVerb, result: &caps.PodEvict, namespaceFallback: true},
 		{resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
 		{resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
 		{resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
@@ -915,7 +972,9 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 			capCheck{resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
 		)
 	}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks = append(checks,
+		capCheck{group: evictGroup, resource: evictResource, verb: evictVerb, result: &result.PodEvict, apiError: &result.Errors.PodEvict},
 		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
 		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
 	)

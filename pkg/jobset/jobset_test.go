@@ -67,6 +67,31 @@ func TestControlsRejectsUnusableRoots(t *testing.T) {
 	}
 }
 
+func TestControllerOwnerMatchesJobSetGroup(t *testing.T) {
+	_, jobs, _ := loadMembership(t)
+	var got []string
+	for i := range jobs {
+		if ControllerOwner(&jobs[i]) != nil {
+			got = append(got, jobs[i].Name)
+		}
+	}
+	want := []string{
+		"train-driver-0",
+		"train-workers-0",
+		"train-workers-1",
+		"other-version",
+		"stale-uid",
+		"other-jobset",
+		"other-namespace",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ControllerOwner matched %v, want %v", got, want)
+	}
+	if ControllerOwner(nil) != nil {
+		t.Fatal("nil child must not have a JobSet controller owner")
+	}
+}
+
 func jobSetObject(spec, status map[string]any) *unstructured.Unstructured {
 	obj := map[string]any{"apiVersion": APIVersion, "kind": Kind, "metadata": map[string]any{"name": "train", "namespace": "ml"}}
 	if spec != nil {

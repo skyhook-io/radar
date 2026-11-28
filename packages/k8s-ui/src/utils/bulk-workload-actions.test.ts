@@ -7,6 +7,8 @@ import {
   canSetWorkloadImages,
   canStopWorkflow,
   canSuspendCronJob,
+  canSuspendJob,
+  canRefreshExternalSecret,
   canTriggerCronJob,
   intersectWorkloadWrites,
   isPausedDeployment,
@@ -159,5 +161,27 @@ describe('CronJob actions', () => {
     expect(canSuspendCronJob(writes())).toBe(true)
     expect(canTriggerCronJob(undefined)).toBe(true)
     expect(canSuspendCronJob(undefined)).toBe(true)
+  })
+})
+
+describe('Job and ExternalSecret direct actions', () => {
+  it('allows Job suspend/resume only for batch/jobs with an explicit jobs patch grant', () => {
+    expect(canSuspendJob({ name: 'jobs', group: 'batch' }, writes({ jobs: true }))).toBe(true)
+    expect(canSuspendJob({ name: 'jobs', group: 'batch' }, writes({ jobs: false }))).toBe(false)
+    // Older Radar omits the jobs hint: treat absence as unavailable.
+    expect(canSuspendJob({ name: 'jobs', group: 'batch' }, writes())).toBe(false)
+    expect(canSuspendJob({ name: 'jobs', group: 'batch' }, undefined)).toBe(false)
+    expect(canSuspendJob({ name: 'jobs', group: 'example.com' }, writes({ jobs: true }))).toBe(false)
+    expect(canSuspendJob({ name: 'cronjobs', group: 'batch' }, writes({ jobs: true, cronJobs: true }))).toBe(false)
+  })
+
+  it('allows ExternalSecret refresh only for external-secrets.io/externalsecrets with an explicit patch grant', () => {
+    expect(canRefreshExternalSecret({ name: 'externalsecrets', group: 'external-secrets.io' }, writes({ externalSecrets: true }))).toBe(true)
+    expect(canRefreshExternalSecret({ name: 'externalsecrets', group: 'external-secrets.io' }, writes({ externalSecrets: false }))).toBe(false)
+    // Older Radar omits the externalSecrets hint: treat absence as unavailable.
+    expect(canRefreshExternalSecret({ name: 'externalsecrets', group: 'external-secrets.io' }, writes())).toBe(false)
+    expect(canRefreshExternalSecret({ name: 'externalsecrets', group: 'external-secrets.io' }, undefined)).toBe(false)
+    expect(canRefreshExternalSecret({ name: 'externalsecrets', group: 'example.com' }, writes({ externalSecrets: true }))).toBe(false)
+    expect(canRefreshExternalSecret({ name: 'secrets', group: '' }, writes({ externalSecrets: true }))).toBe(false)
   })
 })

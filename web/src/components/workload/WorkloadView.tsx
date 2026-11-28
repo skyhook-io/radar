@@ -32,6 +32,8 @@ import {
   type WorkflowTemplateSubmission,
   canSuspendCronJob,
   canTriggerCronJob,
+  canSuspendJob,
+  canRefreshExternalSecret,
   isCoreBatchJob,
   type SetImageOwnership,
   SET_IMAGE_WRITES,
@@ -73,6 +75,10 @@ import {
   useTriggerCronJob,
   useSuspendCronJob,
   useResumeCronJob,
+  useSuspendJob,
+  useResumeJob,
+  isJobSuspendTargetGone,
+  useRefreshExternalSecret,
   useSubmitWorkflowTemplate,
   useRestartWorkload,
   usePauseDeployment,
@@ -113,6 +119,7 @@ import { RightsizingStrip } from '../resource/RightsizingStrip'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
+import { PodEvictAction, type PodEvictTarget } from '../resources/PodEvictAction'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -148,7 +155,7 @@ import {
   defaultScheme,
   defaultPathForPort,
 } from '../curl/ServiceCurlButton'
-import { useToast } from '../ui/Toast'
+import { useToast, showApiError } from '../ui/Toast'
 import { CreateResourceDialog } from '../shared/CreateResourceDialog'
 import { cleanYamlForDuplicate } from '../../utils/skeleton-yaml'
 import { useDesktopDownload } from '../../hooks/useDesktopDownload'
@@ -343,7 +350,7 @@ function useActionsBarProps(
   group: string | undefined,
   cascadeEnabled: boolean,
   nodeUID: string,
-  pod?: PodDebugTarget,
+  pod?: PodDebugTarget & PodEvictTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -353,7 +360,7 @@ function useActionsBarProps(
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, workloadWrites, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, canEvictPod, workloadWrites, workloadWritesPending } = nsCaps
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
   // Live forward when local+RBAC; otherwise (in-cluster/Cloud) still surface the
@@ -373,6 +380,9 @@ function useActionsBarProps(
   const triggerCronJobMutation = useTriggerCronJob()
   const suspendCronJobMutation = useSuspendCronJob()
   const resumeCronJobMutation = useResumeCronJob()
+  const suspendJobMutation = useSuspendJob()
+  const resumeJobMutation = useResumeJob()
+  const refreshExternalSecretMutation = useRefreshExternalSecret()
   const workflowStop = useWorkflowStopAction(kind, group, namespace)
   const submitWorkflowTemplateMutation = useSubmitWorkflowTemplate()
 
@@ -397,6 +407,8 @@ function useActionsBarProps(
   const cronJobPermissionsReady = kind === 'cronjobs' && group === 'batch' && !workloadWritesPending
   const allowCronJobTrigger = cronJobPermissionsReady && canTriggerCronJob(workloadWrites)
   const allowCronJobSuspend = cronJobPermissionsReady && canSuspendCronJob(workloadWrites)
+  const allowJobSuspend = !workloadWritesPending && canSuspendJob({ name: kind, group }, workloadWrites)
+  const allowExternalSecretRefresh = !workloadWritesPending && canRefreshExternalSecret({ name: kind, group }, workloadWrites)
   const loadImages = useCallback(
     (params: { kind: string; namespace: string; name: string }) =>
       queryClient.fetchQuery({
@@ -457,6 +469,7 @@ function useActionsBarProps(
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
+    podEvictAction: pod && <PodEvictAction key={`evict-${pod.metadata.uid}`} pod={pod} canEvict={canEvictPod} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -537,6 +550,25 @@ function useActionsBarProps(
     isSuspendingCronJob: suspendCronJobMutation.isPending,
     onResumeCronJob: allowCronJobSuspend ? resumeCronJobMutation.mutate : undefined,
     isResumingCronJob: resumeCronJobMutation.isPending,
+    onSuspendJob: allowJobSuspend
+      ? (params: { namespace: string; name: string; uid: string }) =>
+          suspendJobMutation.mutateAsync(params).catch((error: unknown) => {
+            if (isJobSuspendTargetGone(error)) {
+              showApiError('Failed to suspend Job', error instanceof Error ? error.message : 'Job no longer exists.')
+              return
+            }
+            throw error
+          })
+      : undefined,
+    onResumeJob: allowJobSuspend
+      ? (params: { namespace: string; name: string; uid: string }) => resumeJobMutation.mutateAsync(params)
+      : undefined,
+    isSuspendingJob: suspendJobMutation.isPending,
+    isResumingJob: resumeJobMutation.isPending,
+    onRefreshExternalSecret: allowExternalSecretRefresh
+      ? (params: { namespace: string; name: string; uid: string }) => refreshExternalSecretMutation.mutateAsync(params)
+      : undefined,
+    isRefreshingExternalSecret: refreshExternalSecretMutation.isPending,
     // mutateAsync, not mutate: the submit dialog stays open when this rejects.
     onSubmitWorkflowTemplate: canSubmitTemplates
       ? (submission: WorkflowTemplateSubmission) => submitWorkflowTemplateMutation.mutateAsync(submission)

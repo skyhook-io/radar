@@ -10,7 +10,6 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
-	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
 // Re-export types from pkg/k8score for backward compatibility.
@@ -114,47 +113,12 @@ func TriggerCronJobWithClient(ctx context.Context, namespace, name, jobName stri
 	return getWorkloadManagerWithClient(ctx, client).TriggerCronJobNamed(ctx, namespace, name, jobName)
 }
 
-// SetCronJobSuspend sets the suspend field on a CronJob.
-func SetCronJobSuspend(ctx context.Context, namespace, name string, suspend bool) error {
-	return getWorkloadManager().SetCronJobSuspend(ctx, namespace, name, suspend)
-}
-
-// SetCronJobSuspendWithClient sets the suspend field on a CronJob using the provided client.
-func SetCronJobSuspendWithClient(ctx context.Context, namespace, name string, suspend bool, client dynamic.Interface) error {
-	return getWorkloadManagerWithClient(ctx, client).SetCronJobSuspend(ctx, namespace, name, suspend)
-}
-
-// RestartWorkload performs a rolling restart on a Deployment, StatefulSet, or DaemonSet.
-func RestartWorkload(ctx context.Context, kind, namespace, name string) error {
-	return getWorkloadManager().RestartWorkload(ctx, kind, namespace, name)
-}
-
-// RestartWorkloadWithClient performs a rolling restart using the provided client.
-func RestartWorkloadWithClient(ctx context.Context, kind, namespace, name string, client dynamic.Interface) (workloadrestart.Result, error) {
-	return getWorkloadManagerWithClient(ctx, client).RestartWorkloadWithResult(ctx, kind, namespace, name)
-}
-
-// SetDeploymentPausedWithClient sets spec.paused on a Deployment using the provided client.
-func SetDeploymentPausedWithClient(ctx context.Context, namespace, name string, paused bool, client dynamic.Interface) error {
-	return getWorkloadManagerWithClient(ctx, client).SetDeploymentPaused(ctx, namespace, name, paused)
-}
-
 func GetWorkloadImagesWithClient(ctx context.Context, kind, namespace, name string, client dynamic.Interface) (*WorkloadImageInventory, error) {
 	return getWorkloadManagerWithClient(ctx, client).GetWorkloadImages(ctx, kind, namespace, name)
 }
 
 func SetWorkloadImagesWithClient(ctx context.Context, kind, namespace, name string, updates []WorkloadImageUpdate, client dynamic.Interface) (*SetWorkloadImagesResult, error) {
 	return getWorkloadManagerWithClient(ctx, client).SetWorkloadImages(ctx, kind, namespace, name, updates)
-}
-
-// ScaleWorkload scales a Deployment or StatefulSet to the specified replica count.
-func ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
-	return getWorkloadManager().ScaleWorkload(ctx, kind, namespace, name, replicas)
-}
-
-// ScaleWorkloadWithClient scales a workload using the provided client.
-func ScaleWorkloadWithClient(ctx context.Context, kind, namespace, name string, replicas int32, client dynamic.Interface) error {
-	return getWorkloadManagerWithClient(ctx, client).ScaleWorkload(ctx, kind, namespace, name, replicas)
 }
 
 // ListWorkloadRevisions returns the revision history for a Deployment, StatefulSet, or DaemonSet.

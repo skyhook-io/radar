@@ -32,6 +32,7 @@ import (
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
 	"github.com/skyhook-io/radar/internal/summarycontext"
@@ -258,7 +259,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			// readOnlyHint must be told that.
 			Annotations: diagnoseAnno,
 		}
-		addToolWithRegistry(paramRegistry, server, tool, logToolCall("diagnose", handleDiagnose))
+		addActionToolWithRegistry(paramRegistry, server, tool, diagnoseActionBinding(), logToolCall("diagnose", handleDiagnose))
 	} else {
 		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "diagnose",
@@ -634,22 +635,22 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		return
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "collect_application_evidence",
 		Description: "Read RabbitMQ alarms/resource values, NATS JetStream observations or Vault node state from one Pod. Requires operator approval and Pod-read/port-forward permissions; opens a temporary port-forward. Local only. Unavailable evidence is not a health verdict.",
 		InputSchema: applicationEvidenceInputSchema(),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
-	}, logToolCall("collect_application_evidence", handleRuntimeEvidence))
+	}, singleMCPActionBinding(resourceactions.ActionApplicationEvidence), logToolCall("collect_application_evidence", handleRuntimeEvidence))
 
 	if !k8s.ForceDisableHelmWrite {
-		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "manage_helm",
 			Description: "Install/upgrade/rollback/uninstall native Helm as the caller. Install needs an exact version (get_helm_chart lists them) and configured source; refuses existing history. Upgrade can reuse a complete stored chart without a source; version omission requires latest/deployed agreement. Other upgrades need a confirmed configured source. dry_run previews upgrades (identical merge rules) and rollbacks (live takeover/retention checks; rollback claims existing objects unchecked); expected_revision checks for stale edits, not an atomic lock. Upgrade merges last deployed overrides (latest failed/superseded if none deployed). Latest get_helm_release values may differ: inspect history/values_diff after failure. Maps merge, lists replace; hidden-credential container replacement is refused unless replace_values=true replaces ALL overrides. Change GitOps dependencies in git. Uninstall without confirm previews resources; return the reviewed token to delete. Coordinate writers: Helm has no atomic revision-conditioned uninstall. Hooks may run; operations take minutes and can outlive client timeouts. Inspect get_helm_release before retrying; use wait_for for readiness. Never pass literal credentials.",
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)},
-		}, logToolCall("manage_helm", handleManageHelm))
+		}, manageHelmActionBinding(), logToolCall("manage_helm", handleManageHelm))
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
 			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
@@ -663,9 +664,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"rollback with manage_rollout promote-full.",
 		InputSchema: manageWorkloadInputSchema(),
 		Annotations: writeTool,
-	}, logToolCall("manage_workload", handleManageWorkload))
+	}, manageWorkloadActionBinding(), logToolCall("manage_workload", handleManageWorkload))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_rollout",
 		Description: "Drive an Argo Rollout's progressive delivery (the verbs with no Deployment equivalent). " +
 			"'abort' reverts traffic to the last stable version at once without touching spec, and stays " +
@@ -678,18 +679,18 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"A Rollout paused on InconclusiveAnalysisRun names its AnalysisRun in " +
 			"status.canary/blueGreen — get_resource kind=AnalysisRun for the deciding metric before choosing a verb.",
 		Annotations: writeTool,
-	}, logToolCall("manage_rollout", handleManageRollout))
+	}, manageRolloutActionBinding(), logToolCall("manage_rollout", handleManageRollout))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_cronjob",
 		Description: "Operate on a Kubernetes CronJob: " +
 			"'trigger' runs a Job now from the CronJob's template (job_name optional), to check a fix without waiting for the schedule when an extra run is safe; " +
 			"'suspend' pauses the schedule (no new Jobs are created); " +
 			"'resume' re-enables a suspended schedule.",
 		Annotations: writeTool,
-	}, logToolCall("manage_cronjob", handleManageCronJob))
+	}, manageCronJobActionBinding(), logToolCall("manage_cronjob", handleManageCronJob))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
 		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
 			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
@@ -697,9 +698,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
 		Annotations: writeTool,
-	}, logToolCall("manage_gitops", handleManageGitOps))
+	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
 		Description: "Create or update a Kubernetes resource from a YAML manifest. " +
 			"In 'apply' mode (default), performs a server-side apply with FieldManager=radar " +
@@ -715,9 +716,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"for workloads, and current related issues; " +
 			"set verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("apply_resource", handleApplyResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceApply), logToolCall("apply_resource", handleApplyResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "patch_resource",
 		Description: "Patch one existing Kubernetes resource with JSON Patch, JSON Merge Patch, or strategic merge patch. " +
 			"Use this for precise field/list mutations such as removing a bad dnsConfig, hostPort, " +
@@ -731,9 +732,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"dry-run preview diffs; JSON Patch calls also include per-operation field checks. Set " +
 			"verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("patch_resource", handlePatchResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourcePatch), logToolCall("patch_resource", handlePatchResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "delete_resource",
 		Description: "Delete one Kubernetes object as the caller, in two calls: the first returns a server dry-run preview and, " +
 			"when the ownership preview resolves the object, a confirm token; after reviewing it, call again with dry_run=false " +
@@ -745,9 +746,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"unless GC finalizers record a policy. Radar never edits finalizers, so an accepted deletion can stay pending: " +
 			"inspect what blocks it before removing a finalizer with patch_resource.",
 		Annotations: writeTool,
-	}, logToolCall("delete_resource", handleDeleteResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceDelete), logToolCall("delete_resource", handleDeleteResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_node",
 		Description: "Cordon, uncordon or drain a node. A drain waits until evicted pods are gone; with wait_for_deletion=false " +
 			"it returns outcome started once evictions are accepted, unless the drain is incomplete. Outcome incomplete (status " +
@@ -755,7 +756,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"partial) means their deletion could not be verified. skippedPods with expectedSkip=true were left in place by " +
 			"design. A complete drain does not mean the node is safe to shut down.",
 		Annotations: writeTool,
-	}, logToolCall("manage_node", handleManageNode))
+	}, manageNodeActionBinding(), logToolCall("manage_node", handleManageNode))
 
 	if includeExec && httpToolsEnabled.Load() && k8s.IsInCluster() {
 		registerHTTPTools(server, paramRegistry, &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)})
@@ -794,7 +795,7 @@ type getResourceInput struct {
 	Group        string `json:"group,omitempty" jsonschema:"API group when the kind is ambiguous (e.g. cluster.x-k8s.io for CAPI Cluster vs CNPG Cluster)"`
 	Namespace    string `json:"namespace,omitempty" jsonschema:"namespace for namespaced kinds. Leave empty for cluster-scoped kinds (Node, ClusterRole, ClusterRoleBinding, IngressClass, PriorityClass, StorageClass, etc.)."`
 	Name         string `json:"name" jsonschema:"resource name"`
-	Include      string `json:"include,omitempty" jsonschema:"optional extras, comma-separated: events, metrics, changes, revisions, issues, drain-plan. revisions lists rollback targets for Deployment/StatefulSet/DaemonSet/Rollout (Rollouts mark isStable, the revision an abort reverts to); fetch it before manage_workload rollback. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Separate from context. For logs use get_pod_logs / get_workload_logs or diagnose."`
+	Include      string `json:"include,omitempty" jsonschema:"comma-separated: events, metrics, changes, revisions, issues, drain-plan, identity (observed uid + resourceVersion). Before manage_workload rollback, get revisions for Deployment/StatefulSet/DaemonSet/Rollout; isStable is the Rollout abort target. issues adds up to 3 relatedIssues; pod/template differences in them are context, not proof of admission mutation. drain-plan (Node only) is a read-only estimate for a drain with force, DaemonSets ignored and emptyDir data deleted (see its options), not eviction history; a default manage_node drain doesn't force, so unmanaged pods it lists as evicted would stay behind and leave that drain incomplete. Independent of context. Logs: get_pod_logs, get_workload_logs or diagnose."`
 	Relationship string `json:"relationship,omitempty" jsonschema:"a field a partial-preview warning named, e.g. dependents: returns up to 200 of it"`
 	Context      string `json:"context,omitempty" jsonschema:"resourceContext tier: 'basic' (default; attaches relationships and available resource-specific summaries) or 'none' (bare minified resource, wrapped as {resource, ...} when warnings note Pod/template divergence or staleEnv lists env holding a pre-write Secret/ConfigMap value). For full diagnostic tier with logs + events bundled, use the diagnose tool for supported kinds."`
 }
@@ -1399,6 +1400,17 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to read resource metadata: %w", err)
 		}
+		if includes["identity"] {
+			if objectMeta.GetUID() == "" || objectMeta.GetResourceVersion() == "" {
+				result["identityError"] = "This observation has no complete UID and resourceVersion pair. It cannot guard a change."
+			} else {
+				identity := map[string]any{"uid": string(objectMeta.GetUID()), "resourceVersion": objectMeta.GetResourceVersion()}
+				if generation := objectMeta.GetGeneration(); generation > 0 {
+					identity["generation"] = generation
+				}
+				result["identity"] = identity
+			}
+		}
 		attachResourceExtras(ctx, cache, result, includes, canonicalKind, canonicalGroup, namespace, name, objectMeta.GetUID(), types.UID(objectMeta.GetAnnotations()[corev1.MirrorPodAnnotationKey]))
 		// The drain plan, metrics and revisions resolve the cluster client when
 		// they run, so a switch during them would pair this cluster's resource
@@ -1637,14 +1649,14 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 	var unknown []string
 	for tok := range includes {
 		switch tok {
-		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan":
+		case "events", "metrics", "logs", "changes", "revisions", "issues", "drain-plan", "identity":
 		default:
 			unknown = append(unknown, tok)
 		}
 	}
 	if len(unknown) > 0 {
 		sort.Strings(unknown)
-		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan)", strings.Join(unknown, ", "))
+		result["includeError"] = fmt.Sprintf("unknown include value(s): %s (valid: events, metrics, changes, revisions, issues, drain-plan, identity)", strings.Join(unknown, ", "))
 	}
 
 }
@@ -3197,20 +3209,21 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 	}
 
 	// Helm releases — sort failed-first before slicing
-	helmClient := helm.GetClient()
+	helmCtx := k8s.CaptureConnection(ctx)
+	helmClient := helm.GetClient(helmCtx)
 	if helmClient == nil {
 		d.HelmReleases.Unavailable = true
 		d.HelmReleases.UnavailableReason = "Helm client not initialized."
 	} else {
-		user := userFromContext(ctx)
+		user := userFromContext(helmCtx)
 		// The scope comes first, as in list_helm_releases: its namespace check
 		// caches the answer the resolver then reads.
-		scope := mcpHelmObjectScope(ctx, namespace)
-		namespaces, checked, unread := resolveHelmStorageScope(ctx, namespace)
+		scope := mcpHelmObjectScope(helmCtx, namespace)
+		namespaces, checked, unread := resolveHelmStorageScope(helmCtx, namespace)
 		if namespaces != nil && len(namespaces) == 0 {
 			// No namespace access: leave the zero-value Helm summary.
 		} else {
-			releases, read, denied, err := helmClient.ListReleasesRecordingAccess(ctx, namespaces, user, scope)
+			releases, read, denied, err := helmClient.ListReleasesRecordingAccess(helmCtx, namespaces, user, scope)
 			if !checked && ((err == nil && len(read) == 0 && len(denied) > 0) || helm.ReleaseReadDeniedForCaller(err)) {
 				// A permission check went unanswered, so the refusal may be of a
 				// cluster-wide fallback the caller can't make even though some
@@ -3519,7 +3532,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	composeFilters.Limit = issues.NoLimit
 	composeFilters.Filter = nil
 	out, stats := issues.ComposeWithStats(provider, composeFilters)
-	helmIssues, helmUnchecked, helmIncomplete := nativeHelmIssuesForContext(ctx, allowedNamespaces, filters)
+	helmIssues, helmUnchecked, helmIncomplete := nativeHelmIssuesForContext(ctx, input.Namespace, filters)
 	out, stats = issues.MergeExternalIssues(out, stats, filters, helmIssues)
 	// Shared base response shape (issues.ListResponse), then MCP-specific
 	// enrichments below.
@@ -3528,7 +3541,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		resp.UncheckedSources = append(resp.UncheckedSources, helmUnchecked)
 	}
 	resp.ClusterContext = provider.ClusterContextForIssues(allowedNamespaces, func(group, resource string) bool {
-		return canReadInNamespace(ctx, group, resource, "kube-system", "list")
+		return checkNamespaceAccess(ctx, "kube-system") && canReadInNamespace(ctx, group, resource, "kube-system", "list")
 	})
 	// Per-issue change correlation (single-namespace responses): each
 	// critical and warning issue (criticals first under a shared cap)
@@ -3572,11 +3585,11 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 			len(out), stats.TotalMatched,
 		)
 	}
-	if resp.ClusterContext != nil && resp.ClusterContext.DNS != nil && resp.ClusterContext.DNS.Hint != "" {
+	if resp.ClusterContext != nil && resp.ClusterContext.DNSConfig != nil && resp.ClusterContext.DNSConfig.Hint != "" {
 		if resp.NarrowHint != "" {
 			resp.NarrowHint += "; "
 		}
-		resp.NarrowHint += resp.ClusterContext.DNS.Hint
+		resp.NarrowHint += resp.ClusterContext.DNSConfig.Hint
 	}
 	if result := k8s.GetCachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(allowedNamespaces)); visibility != nil {
@@ -3586,16 +3599,21 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 	return toJSONResult(resp)
 }
 
-func nativeHelmIssuesForContext(ctx context.Context, namespaces []string, filters issues.Filters) (found []issues.Issue, unchecked issuesapi.UncheckedSource, incomplete bool) {
+func nativeHelmIssuesForContext(ctx context.Context, namespace string, filters issues.Filters) (found []issues.Issue, unchecked issuesapi.UncheckedSource, incomplete bool) {
 	if !issues.KindFilterIncludes(filters.Kinds, "HelmRelease", "helmreleases") {
 		return nil, unchecked, false
 	}
-	helmClient := helm.GetClient()
+	ctx = k8s.CaptureConnection(ctx)
+	helmClient := helm.GetClient(ctx)
 	if helmClient == nil {
 		return nil, unchecked, false
 	}
 	user := userFromContext(ctx)
-	helmNamespaces := namespaces
+	var requested []string
+	if namespace != "" {
+		requested = []string{namespace}
+	}
+	helmNamespaces := filterNamespacesForUser(ctx, requested)
 	checked := true
 	var unread []string
 	if helmNamespaces == nil {

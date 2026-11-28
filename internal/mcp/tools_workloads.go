@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -21,8 +22,10 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -55,12 +58,17 @@ type manageRolloutInput struct {
 	Name      string `json:"name" jsonschema:"rollout name"`
 }
 
-var rolloutActions = map[string]func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error){
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
+type rolloutActionBinding struct {
+	ActionID pkgactions.ActionID
+	Run      func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error)
+}
+
+var rolloutActions = map[string]rolloutActionBinding{
+	"abort":        {ActionID: resourceactions.ActionRolloutAbort, Run: rollouts.Abort},
+	"retry":        {ActionID: resourceactions.ActionRolloutRetry, Run: rollouts.Retry},
+	"promote":      {ActionID: resourceactions.ActionRolloutPromote, Run: rollouts.Promote},
+	"promote-full": {ActionID: resourceactions.ActionRolloutPromoteFull, Run: rollouts.PromoteFull},
+	"skip-step":    {ActionID: resourceactions.ActionRolloutSkipStep, Run: rollouts.SkipCurrentStep},
 }
 
 type manageCronJobInput struct {
@@ -119,8 +127,16 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	switch strings.ToLower(input.Action) {
 	case "restart":
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, pkgactions.VerbRestart)
+		if !ok {
+			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
+		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+		}); err != nil {
 			return nil, nil, restartFailure(err)
 		}
 		resp := map[string]any{
@@ -140,14 +156,30 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		if err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient); err != nil {
+		params, err := pkgactions.ValidateScaleReplicas(input.Replicas, pkgactions.ScaleBounds{
+			Min: pkgactions.MinScaleReplicas,
+			Max: math.MaxInt32,
+		})
+		if err != nil {
+			return nil, nil, err
+		}
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, pkgactions.VerbScale)
+		if !ok {
+			return nil, nil, fmt.Errorf("scaling is not supported for %s", kind)
+		}
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    params,
+		}); err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
 		return toJSONResult(map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
-			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
-			"replicas": *input.Replicas,
+			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, params.Replicas),
+			"replicas": params.Replicas,
 		})
 
 	case "rollback":
@@ -163,11 +195,17 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	case "pause", "resume":
 		action := strings.ToLower(input.Action)
-		if kind != "deployments" {
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, action)
+		if !ok || entry.Spec.Target.Group != "apps" || entry.Spec.Target.Kind != "Deployment" {
 			return nil, nil, fmt.Errorf("%s is only supported for Deployments", action)
 		}
 		paused := action == "pause"
-		if err := k8s.SetDeploymentPausedWithClient(ctx, input.Namespace, input.Name, paused, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 		}
 		return toJSONResult(deploymentPausedResult(input.Namespace, input.Name, paused))
@@ -242,7 +280,7 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
 
-	result, err := op(ctx, dynClient, input.Namespace, input.Name)
+	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 	}
@@ -274,9 +312,13 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if input.JobName != "" && action != "trigger" {
 		return nil, nil, fmt.Errorf("job_name applies only to action=trigger, not %q", input.Action)
 	}
+	actionID, ok := cronJobActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+	}
 
-	switch action {
-	case "trigger":
+	switch actionID {
+	case resourceactions.ActionCronJobTrigger:
 		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, input.JobName, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("trigger failed: %w", err)
@@ -287,8 +329,14 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"jobName": job.GetName(),
 		})
 
-	case "suspend":
-		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, true, dynClient); err != nil {
+	case pkgactions.ActionCronJobSuspend:
+		key, _ := pkgactions.ParseActionID(actionID)
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("suspend failed: %w", err)
 		}
 		return toJSONResult(map[string]string{
@@ -296,8 +344,14 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"message": fmt.Sprintf("Suspended CronJob %s/%s", input.Namespace, input.Name),
 		})
 
-	case "resume":
-		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, false, dynClient); err != nil {
+	case pkgactions.ActionCronJobResume:
+		key, _ := pkgactions.ParseActionID(actionID)
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("resume failed: %w", err)
 		}
 		return toJSONResult(map[string]string{
@@ -818,8 +872,14 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "cordon":
+	action := strings.ToLower(input.Action)
+	actionID, ok := nodeActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionNodeCordon:
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)
 		}
@@ -828,7 +888,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s cordoned (marked unschedulable)", input.Name),
 		})
 
-	case "uncordon":
+	case resourceactions.ActionNodeUncordon:
 		if err := k8s.UncordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("uncordon failed: %w", err)
 		}
@@ -837,7 +897,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s uncordoned (marked schedulable)", input.Name),
 		})
 
-	case "drain":
+	case resourceactions.ActionNodeDrain:
 		// Default deleteEmptyDirData to true (most pods use emptyDir for tmp/caches)
 		deleteLocal := true
 		if input.DeleteEmptyDirData != nil {
