@@ -2044,9 +2044,11 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 // already up to the cache TTL old be re-cached under the SSE memo's own TTL,
 // stacking staleness — and the shared entry's connection stamping wouldn't help,
 // because the SSE memo, not the shared cache, is what a long-lived stream reads.
-// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone.
+// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone. It
+// asks the installed cluster, not the subscription's: a stream outlives a
+// switch, and its memo is keyed by the current context.
 func (s *Server) canReadUserSAR(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
-	return canReadUserSARWith(ctx, k8s.BoundOrCurrent(ctx).Client(), user, group, resource, namespace, verb)
+	return canReadUserSARWith(ctx, k8s.GetClient(), user, group, resource, namespace, verb)
 }
 
 func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
@@ -5731,10 +5733,7 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 	base := func(group, resource, namespace, verb string) (bool, bool) {
 		sarCtx, cancel := context.WithTimeout(ctx, sseChangeAuthSARTimeout)
 		defer cancel()
-		// SSE streams survive context switches and memoizedAuthorizer keys on the
-		// current context, so fresh SARs must query the current cluster rather than
-		// the subscribe-time binding.
-		return canReadUserSARWith(sarCtx, k8s.GetClient(), user, group, resource, namespace, verb)
+		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
 	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.GetContextName, time.Now)
 }
