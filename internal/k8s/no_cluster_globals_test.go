@@ -133,6 +133,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	}
 	installedWrappers := []string{
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
+		"GetPolicyReportIndex", "GetPolicyReportStatus",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "GetMetricsHistory",
 	}
 	var bannedGetters []string
 	switch pkg.Name {
