@@ -16,7 +16,9 @@ func TestActionKeyAndIDRoundTrip(t *testing.T) {
 		{ActionKey{Group: "apps", Kind: "Deployment", Action: "scale"}, ActionDeploymentScale},
 		{ActionKey{Group: "argoproj.io", Kind: "Rollout", Action: "restart"}, ActionRolloutRestart},
 		{ActionKey{Group: "batch", Kind: "CronJob", Action: "suspend"}, ActionCronJobSuspend},
-		{ActionKey{Group: "", Kind: "Pod", Action: "evict"}, ActionID("core/Pod/evict")},
+		{ActionKey{Group: "", Kind: "Pod", Action: "evict"}, ActionPodEvict},
+		{ActionKey{Group: "apps", Kind: "Deployment", Action: "rollback"}, ActionDeploymentRollback},
+		{ActionKey{Group: "batch", Kind: "CronJob", Action: "trigger"}, ActionCronJobTrigger},
 	} {
 		if got := tc.key.ID(); got != tc.id {
 			t.Errorf("%+v.ID() = %q, want %q", tc.key, got, tc.id)
@@ -36,9 +38,11 @@ func TestActionKeyAndIDRoundTrip(t *testing.T) {
 
 func TestTrustedSpecsConsistency(t *testing.T) {
 	specs := Specs()
-	if len(specs) != 11 {
-		t.Fatalf("len(Specs()) = %d, want 11", len(specs))
+	if len(specs) != 14 {
+		t.Fatalf("len(Specs()) = %d, want 14", len(specs))
 	}
+	typedCount := 0
+	scalarCount := 0
 	for i, s := range specs {
 		if !s.Key.Valid() {
 			t.Errorf("spec %q has invalid key %+v", s.ID, s.Key)
@@ -60,6 +64,26 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 		if !s.Reviewable {
 			t.Errorf("trusted reviewed spec %q is not marked Reviewable", s.ID)
 		}
+		switch s.ReviewRoute {
+		case ReviewRouteScalar:
+			scalarCount++
+			if UsesTypedReviewRoute(s.ID) {
+				t.Errorf("scalar spec %q reported UsesTypedReviewRoute=true", s.ID)
+			}
+		case ReviewRouteTyped:
+			typedCount++
+			if !UsesTypedReviewRoute(s.ID) {
+				t.Errorf("typed spec %q reported UsesTypedReviewRoute=false", s.ID)
+			}
+		default:
+			t.Errorf("spec %q has unexpected ReviewRoute %q", s.ID, s.ReviewRoute)
+		}
+	}
+	if scalarCount != 11 || typedCount != 3 {
+		t.Fatalf("scalar=%d typed=%d, want 11 and 3", scalarCount, typedCount)
+	}
+	if UsesTypedReviewRoute("unknown/Kind/op") {
+		t.Error("UsesTypedReviewRoute accepted unknown ID")
 	}
 }
 

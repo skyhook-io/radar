@@ -1,0 +1,115 @@
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  TYPED_REVIEWED_ACTION_IDS,
+  isTypedReviewExecuteResult,
+  isTypedReviewPreview,
+  isTypedReviewedActionID,
+  type TypedReviewExecuteResult,
+  type TypedReviewPreview,
+} from './reviewed-actions'
+
+interface FixturePair {
+  preview: unknown
+  execute: unknown
+}
+
+const fixtures = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL('../../../../pkg/resourceactions/testdata/typed_review_fixtures.json', import.meta.url)),
+    'utf8',
+  ),
+) as Record<'rollback' | 'trigger' | 'evict', FixturePair>
+
+function summarizePreview(p: TypedReviewPreview): string {
+  switch (p.actionId) {
+    case 'apps/Deployment/rollback':
+      return `rev:${p.change.revision}:${p.change.replicaSetUID}:${p.change.changedPaths.length}`
+    case 'batch/CronJob/trigger':
+      return `job:${p.change.jobName}:${p.change.payloadDigest}`
+    case 'core/Pod/evict':
+      return `pod:${p.change.controller?.kind ?? 'none'}/${p.change.controller?.name ?? 'none'}:${p.change.disruption?.disruptionsAllowed ?? 'unknown'}`
+  }
+}
+
+function summarizeExecute(r: TypedReviewExecuteResult): string {
+  switch (r.actionId) {
+    case 'apps/Deployment/rollback':
+      return `rv:${r.result.resourceVersion}:gen:${r.result.generation}:${r.result.templateDigest}`
+    case 'batch/CronJob/trigger':
+      return `job:${r.result.jobNamespace}/${r.result.jobName}:${r.result.jobUID}`
+    case 'core/Pod/evict':
+      return `evicted:${r.result.podUID}:${String(r.result.accepted)}`
+  }
+}
+
+describe('typed reviewed action wire fixtures (Go <-> TS agreement)', () => {
+  it('covers all three typed reviewed action IDs', () => {
+    expect(TYPED_REVIEWED_ACTION_IDS).toEqual([
+      'apps/Deployment/rollback',
+      'batch/CronJob/trigger',
+      'core/Pod/evict',
+    ])
+    for (const id of TYPED_REVIEWED_ACTION_IDS) {
+      expect(isTypedReviewedActionID(id)).toBe(true)
+    }
+    expect(isTypedReviewedActionID('apps/Deployment/scale')).toBe(false)
+  })
+
+  it('decodes Go-marshalled rollback preview and execute fixtures', () => {
+    const { preview, execute } = fixtures.rollback
+    expect(isTypedReviewPreview(preview)).toBe(true)
+    expect(isTypedReviewExecuteResult(execute)).toBe(true)
+    if (!isTypedReviewPreview(preview) || !isTypedReviewExecuteResult(execute)) return
+
+    expect(summarizePreview(preview)).toBe('rev:5:rs-uid-5:2')
+    expect(summarizeExecute(execute)).toBe(
+      `rv:419:gen:8:sha256:${'a'.repeat(64)}`,
+    )
+    expect(preview.target.generation).toBe(7)
+    expect(execute.target.resourceVersion).toBe('412')
+  })
+
+  it('decodes Go-marshalled trigger preview and execute fixtures', () => {
+    const { preview, execute } = fixtures.trigger
+    expect(isTypedReviewPreview(preview)).toBe(true)
+    expect(isTypedReviewExecuteResult(execute)).toBe(true)
+    if (!isTypedReviewPreview(preview) || !isTypedReviewExecuteResult(execute)) return
+
+    expect(summarizePreview(preview)).toBe(
+      `job:nightly-reconcile-manual-7f9k2:sha256:${'b'.repeat(64)}`,
+    )
+    expect(summarizeExecute(execute)).toBe('job:shop/nightly-reconcile-manual-7f9k2:job-uid-99')
+    expect(execute.target.uid).toBe('cj-uid-2')
+  })
+
+  it('decodes Go-marshalled evict preview and execute fixtures', () => {
+    const { preview, execute } = fixtures.evict
+    expect(isTypedReviewPreview(preview)).toBe(true)
+    expect(isTypedReviewExecuteResult(execute)).toBe(true)
+    if (!isTypedReviewPreview(preview) || !isTypedReviewExecuteResult(execute)) return
+
+    expect(preview.target.group).toBe('')
+    expect(preview.target.generation).toBeUndefined()
+    expect(summarizePreview(preview)).toBe('pod:ReplicaSet/checkout-6f8b9c7d5:1')
+    expect(summarizeExecute(execute)).toBe('evicted:pod-uid-3:true')
+  })
+
+  it('rejects scalar action IDs, mismatched targets, and invalid receipts', () => {
+    const rollbackPreview = structuredClone(fixtures.rollback.preview) as Record<string, unknown>
+    rollbackPreview.actionId = 'apps/Deployment/scale'
+    expect(isTypedReviewPreview(rollbackPreview)).toBe(false)
+
+    const evictExec = structuredClone(fixtures.evict.execute) as { result: Record<string, unknown> }
+    evictExec.result.accepted = false
+    expect(isTypedReviewExecuteResult(evictExec)).toBe(false)
+
+    const triggerExec = structuredClone(fixtures.trigger.execute) as {
+      target: { uid: string }
+      result: Record<string, unknown>
+    }
+    triggerExec.result.jobUID = triggerExec.target.uid
+    expect(isTypedReviewExecuteResult(triggerExec)).toBe(false)
+  })
+})
