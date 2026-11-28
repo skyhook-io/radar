@@ -309,8 +309,10 @@ type WorkloadWritePermissions struct {
 	Workflows    bool `json:"workflows"` // Argo Workflows: Stop and Terminate patch spec.shutdown
 	// Argo Workflows: create, to submit a WorkflowTemplate.
 	CreateWorkflows bool `json:"createWorkflows"`
-	CronJobs        bool `json:"cronJobs"`   // Suspend and Resume patch spec.suspend
-	CreateJobs      bool `json:"createJobs"` // Trigger creates a Job from the CronJob's template
+	CronJobs        bool `json:"cronJobs"`        // Suspend and Resume patch spec.suspend
+	CreateJobs      bool `json:"createJobs"`      // Trigger creates a Job from the CronJob's template
+	Jobs            bool `json:"jobs"`            // Suspend and Resume patch batch/v1 Job spec.suspend
+	ExternalSecrets bool `json:"externalSecrets"` // Manual refresh patches external-secrets.io ExternalSecret annotations
 }
 
 type WorkloadWriteCapabilityErrors struct {
@@ -322,6 +324,8 @@ type WorkloadWriteCapabilityErrors struct {
 	CreateWorkflows bool
 	CronJobs        bool
 	CreateJobs      bool
+	Jobs            bool
+	ExternalSecrets bool
 }
 
 // workloadWriteChecks lists the workload write permissions in the order their
@@ -340,6 +344,8 @@ var workloadWriteChecks = []struct {
 	{"argoproj.io", "workflows", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateWorkflows }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateWorkflows }},
 	{"batch", "cronjobs", "patch", func(p *WorkloadWritePermissions) *bool { return &p.CronJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CronJobs }},
 	{"batch", "jobs", "create", func(p *WorkloadWritePermissions) *bool { return &p.CreateJobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.CreateJobs }},
+	{"batch", "jobs", "patch", func(p *WorkloadWritePermissions) *bool { return &p.Jobs }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.Jobs }},
+	{"external-secrets.io", "externalsecrets", "patch", func(p *WorkloadWritePermissions) *bool { return &p.ExternalSecrets }, func(e *WorkloadWriteCapabilityErrors) *bool { return &e.ExternalSecrets }},
 }
 
 // MergeWorkloadWrites folds one namespace's workload write answers into the

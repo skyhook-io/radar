@@ -67,6 +67,10 @@ export interface WorkloadWritePermissions {
   cronJobs?: boolean
   /** Can create Jobs (Trigger a CronJob). Absent from an older Radar, which showed the action to everyone. */
   createJobs?: boolean
+  /** Can patch batch/v1 Jobs (Suspend, Resume). Absent from an older Radar; treat absence as not allowed. */
+  jobs?: boolean
+  /** Can patch external-secrets.io ExternalSecrets (Request refresh). Absent from an older Radar; treat absence as not allowed. */
+  externalSecrets?: boolean
 }
 
 export type WorkloadContainerType = 'container' | 'initContainer'
