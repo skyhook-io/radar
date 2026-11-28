@@ -694,11 +694,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/fleet-metrics", s.handleCNPGFleetMetrics)
 			r.Get("/cnpg/poolers/{namespace}/{name}/runtime", s.handleCNPGPoolerRuntime)
 			r.Get("/cnpg/clusters/{namespace}/{name}/capabilities", s.handleCNPGClusterCapabilities)
-			s.bindDynamicAction(r, http.MethodPost, "/cnpg/clusters/{namespace}/{name}/actions/{action}", cnpgClusterActionIDs(), s.resolveCNPGClusterAction, s.bindWrite(s.handleCNPGClusterAction))
+			s.bindActions(r, http.MethodPost, "/cnpg/clusters/{namespace}/{name}/actions/{action}", cnpgClusterActionIDs(), s.bindWrite(s.handleCNPGClusterAction))
 			r.Post("/cnpg/clusters/{namespace}/{name}/protection/preview", s.handleCNPGArchivingPreview)
 			r.Get("/cnpg/clusters/{namespace}/{name}/schedule-preview", s.handleCNPGDraftSchedulePreview)
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/capabilities", s.handleCNPGScheduleCapabilities)
-			s.bindDynamicAction(r, http.MethodPost, "/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", cnpgScheduleActionIDs(), s.resolveCNPGScheduleAction, s.bindWrite(s.handleCNPGScheduleAction))
+			s.bindActions(r, http.MethodPost, "/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", cnpgScheduleActionIDs(), s.bindWrite(s.handleCNPGScheduleAction))
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/schedule-preview", s.handleCNPGSchedulePreview)
 			r.Get("/cnpg/scheduledbackups/{namespace}/{name}/method-preview", s.handleCNPGScheduleMethodPreview)
 			r.Get("/cnpg/clusters/{namespace}/{name}/sessions", s.handleCNPGClusterSessions)
@@ -707,17 +707,17 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cnpg/clusters/{namespace}/{name}/instances/{pod}/destroy-plan", s.handleCNPGDestroyPlan)
 			r.Get("/cnpg/poolers/{namespace}/{name}/capabilities", s.handleCNPGPoolerCapabilities)
 			r.Get("/cnpg/poolers/{namespace}/{name}/pgbouncer-state", s.handleCNPGPgBouncerState)
-			s.bindDynamicAction(r, http.MethodPost, "/cnpg/poolers/{namespace}/{name}/actions/{action}", cnpgPoolerActionIDs(), s.resolveCNPGPoolerAction, s.bindWrite(s.handleCNPGPoolerAction))
+			s.bindActions(r, http.MethodPost, "/cnpg/poolers/{namespace}/{name}/actions/{action}", cnpgPoolerActionIDs(), s.bindWrite(s.handleCNPGPoolerAction))
 			r.Get("/velero/workspace", s.handleVeleroWorkspace)
 			r.Get("/velero/schedules/{namespace}/{name}/activity", s.handleVeleroScheduleActivity)
 			r.Get("/velero/backupstoragelocations/{namespace}/{name}/backups", s.handleVeleroStoredBackups)
 			r.Get("/velero/runs/{kind}", s.handleVeleroRuns)
 			// POST: creates a DownloadRequest, which is the only supported way to
 			// read the messages behind a run's error and warning counts.
-			s.bindDynamicAction(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/messages", veleroRunArtifactActionIDs("messages"), s.resolveVeleroRunArtifactAction("messages"), s.handleVeleroRunMessages)
-			s.bindDynamicAction(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/contents", veleroRunArtifactActionIDs("contents"), s.resolveVeleroRunArtifactAction("contents"), s.handleVeleroRunContents)
-			s.bindDynamicAction(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/log", veleroRunArtifactActionIDs("log"), s.resolveVeleroRunArtifactAction("log"), s.handleVeleroRunLog)
-			s.bindDynamicAction(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/volumes", veleroRunArtifactActionIDs("volumes"), s.resolveVeleroRunArtifactAction("volumes"), s.handleVeleroRunVolumes)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/messages", veleroRunArtifactActionIDs("messages"), s.handleVeleroRunMessages)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/contents", veleroRunArtifactActionIDs("contents"), s.handleVeleroRunContents)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/log", veleroRunArtifactActionIDs("log"), s.handleVeleroRunLog)
+			s.bindActions(r, http.MethodPost, "/velero/{kind}/{namespace}/{name}/volumes", veleroRunArtifactActionIDs("volumes"), s.handleVeleroRunVolumes)
 			r.Get("/velero/{kind}/{namespace}/{name}/volume-operations", s.handleVeleroVolumeOperations)
 			// POST: creates a Backup from the schedule's template, as the caller.
 			s.bindAction(r, http.MethodPost, "/velero/schedules/{namespace}/{name}/backup", resourceactions.ActionVeleroScheduleBackup, s.bindWrite(s.handleVeleroBackupNow))
@@ -849,7 +849,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// Port forwarding
 			r.Get("/portforwards", s.handleListPortForwards)
 			s.bindAction(r, http.MethodPost, "/portforwards", resourceactions.ActionPodPortForward, s.bindWrite(s.handleStartPortForward))
-			r.Delete("/portforwards/{id}", s.handleStopPortForward)
+			s.bindAction(r, http.MethodDelete, "/portforwards/{id}", resourceactions.ActionPodPortForwardStop, s.handleStopPortForward)
 			r.Get("/portforwards/available/{type}/{namespace}/{name}", s.handleGetAvailablePorts)
 
 			// Curl a Service's HTTP endpoint server-side (direct in-cluster dial,
@@ -864,23 +864,30 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/suspend", pkgactions.ActionCronJobSuspend, s.bindWrite(s.handleSuspendCronJob))
 			s.bindAction(r, http.MethodPost, "/cronjobs/{namespace}/{name}/resume", pkgactions.ActionCronJobResume, s.bindWrite(s.handleResumeCronJob))
 
+			// Job operations
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/suspend", resourceactions.ActionJobSuspend, s.bindWrite(s.handleSuspendJob))
+			s.bindAction(r, http.MethodPost, "/jobs/{namespace}/{name}/resume", resourceactions.ActionJobResume, s.bindWrite(s.handleResumeJob))
+
+			// ExternalSecret operations
+			s.bindAction(r, http.MethodPost, "/externalsecrets/{namespace}/{name}/refresh", resourceactions.ActionExternalSecretRefresh, s.bindWrite(s.handleRefreshExternalSecret))
+
 			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
 			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
 
 			// Workload restart, scale, rollback. Writes are bound to the connection
 			// the caller names (bindWrite in connection_binding.go).
 			r.Post("/workloads/{kind}/{namespace}/{name}/actions/preview", s.bindWrite(s.handleWorkloadActionPreview))
-			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/actions/execute", s.reviewedWorkloadActionIDs(), nil, s.bindWrite(s.handleWorkloadActionExecute))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/actions/execute", s.reviewedWorkloadActionIDs(), s.bindWrite(s.handleWorkloadActionExecute))
 			r.Post("/resource-actions/{group}/{kind}/{namespace}/{name}/preview", s.bindWrite(s.handleTypedResourceActionPreview))
-			s.bindDynamicAction(r, http.MethodPost, "/resource-actions/{group}/{kind}/{namespace}/{name}/execute", s.typedReviewedActionIDs(), nil, s.bindWrite(s.handleTypedResourceActionExecute))
-			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", workloadKindActionIDs(pkgactions.VerbRestart, true), s.resolveWorkloadKindVerb(pkgactions.VerbRestart), s.bindWrite(s.handleRestartWorkload))
+			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{namespace}/{name}/execute", s.typedReviewedActionIDs(), s.bindWrite(s.handleTypedResourceActionExecute))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", workloadKindActionIDs(pkgactions.VerbRestart, true), s.bindWrite(s.handleRestartWorkload))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/pause", pkgactions.ActionDeploymentPause, s.bindWrite(s.handlePauseDeployment))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/resume", pkgactions.ActionDeploymentResume, s.bindWrite(s.handleResumeDeployment))
-			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/scale", workloadKindActionIDs(pkgactions.VerbScale, false), s.resolveWorkloadKindVerb(pkgactions.VerbScale), s.bindWrite(s.handleScaleWorkload))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/scale", workloadKindActionIDs(pkgactions.VerbScale, false), s.bindWrite(s.handleScaleWorkload))
 			r.Get("/workloads/{kind}/{namespace}/{name}/images", s.handleGetWorkloadImages)
-			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/images", workloadKindActionIDs("set-images", true), s.resolveWorkloadKindVerb("set-images"), s.bindWrite(s.handleSetWorkloadImages))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/images", workloadKindActionIDs("set-images", true), s.bindWrite(s.handleSetWorkloadImages))
 			r.Get("/workloads/{kind}/{namespace}/{name}/revisions", s.handleWorkloadRevisions)
-			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", workloadKindActionIDs("rollback", true), s.resolveWorkloadKindVerb("rollback"), s.bindWrite(s.handleRollbackWorkload))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", workloadKindActionIDs("rollback", true), s.bindWrite(s.handleRollbackWorkload))
 
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)
@@ -935,16 +942,16 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			opencost.RegisterRoutes(r, s.openCostRouteScope())
 
 			// FluxCD routes
-			s.bindDynamicAction(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/reconcile", resourceactions.FluxActionIDs("reconcile"), s.resolveFluxAction("reconcile"), s.bindWrite(s.handleFluxReconcile))
-			s.bindDynamicAction(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/sync-with-source", resourceactions.FluxActionIDs("sync-with-source"), s.resolveFluxAction("sync-with-source"), s.bindWrite(s.handleFluxSyncWithSource))
-			s.bindDynamicAction(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/suspend", resourceactions.FluxActionIDs("suspend"), s.resolveFluxAction("suspend"), s.bindWrite(s.handleFluxSuspend))
-			s.bindDynamicAction(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/resume", resourceactions.FluxActionIDs("resume"), s.resolveFluxAction("resume"), s.bindWrite(s.handleFluxResume))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/reconcile", resourceactions.FluxActionIDs("reconcile"), s.bindWrite(s.handleFluxReconcile))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/sync-with-source", resourceactions.FluxActionIDs("sync-with-source"), s.bindWrite(s.handleFluxSyncWithSource))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/suspend", resourceactions.FluxActionIDs("suspend"), s.bindWrite(s.handleFluxSuspend))
+			s.bindActions(r, http.MethodPost, "/flux/{kind}/{namespace}/{name}/resume", resourceactions.FluxActionIDs("resume"), s.bindWrite(s.handleFluxResume))
 
 			// Argo Rollouts progressive-delivery control plane. Rollback and
 			// revision history are served by the /workloads routes above.
 			r.Get("/rollouts/{namespace}/{name}/capabilities", s.handleRolloutCapabilities)
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
-			s.bindDynamicAction(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", rolloutOperationActionIDs(), s.resolveRolloutAction, s.bindWrite(s.handleRolloutOperation))
+			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", rolloutOperationActionIDs(), s.bindWrite(s.handleRolloutOperation))
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)

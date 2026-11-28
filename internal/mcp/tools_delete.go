@@ -14,7 +14,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -93,9 +92,6 @@ type deleteDependentCounts struct {
 const veleroBackupDeleteGuidance = "Deleting a Velero Backup object does not delete the backup: its files stay in object storage, its volume snapshots stay with the provider, and Velero's backup sync recreates the object. To delete the backup, apply a DeleteBackupRequest in the same namespace (apiVersion velero.io/v1, spec.backupName set to this backup; Velero adds the labels), as `velero backup delete` does."
 
 func handleDeleteResource(ctx context.Context, req *mcp.CallToolRequest, input deleteResourceInput) (_ *mcp.CallToolResult, _ any, retErr error) {
-	if _, err := resolveCatalogActionID(resourceactions.ActionResourceDelete); err != nil {
-		return nil, nil, err
-	}
 	ctx, cancel := context.WithTimeout(ctx, deleteCallTimeout)
 	defer cancel()
 	deleteAttempted := false

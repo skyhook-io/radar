@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -13,7 +14,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 128
+	const wantTotal = 132
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -39,6 +40,8 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		pkgactions.FamilyPodEvict:           1,
 		FamilyWorkloadRollback:              3,
 		FamilyWorkloadImages:                4,
+		FamilyJobSuspend:                    2,
+		FamilyExternalSecrets:               1,
 		FamilyRolloutDelivery:               5,
 		FamilyArgoWorkflows:                 2,
 		FamilyArgoCD:                        7,
@@ -46,7 +49,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		FamilyCNPG:                          23,
 		FamilyVelero:                        12,
 		FamilyNode:                          5,
-		FamilyPodSession:                    6,
+		FamilyPodSession:                    7,
 		FamilyGenericResource:               4,
 		FamilyHelm:                          6,
 		FamilyCAPI:                          1,
@@ -83,45 +86,69 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 			t.Errorf("ReviewedCapability advertises %q which is not in pkg/resourceactions trusted specs", id)
 		}
 	}
+
+	// FluxActionIDs must stay derived from pkg/gitops's authoritative kind table.
+	fluxKinds := gitops.FluxKinds()
+	if got := FluxActionIDs("reconcile"); len(got) != len(fluxKinds) {
+		t.Errorf("FluxActionIDs(reconcile) count = %d, want %d", len(got), len(fluxKinds))
+	}
+	if got := FluxActionIDs("sync-with-source"); len(got) != len(fluxKinds)-1 {
+		t.Errorf("FluxActionIDs(sync-with-source) count = %d, want %d", len(got), len(fluxKinds)-1)
+	}
 }
 
-func TestCatalogSubresourcePermissionsAndHTTPBinding(t *testing.T) {
+func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 	reg := NewDefaultRegistry()
 
-	// Verify exact subresource representation on real contracts.
-	for _, tc := range []struct {
-		id              pkgactions.ActionID
-		wantSubresource string
-	}{
-		{ActionRolloutAbort, "rollouts/status"},
-		{ActionCNPGClusterSwitchover, "clusters/status"},
-		{ActionNodeDrain, "pods/eviction"},
-		{ActionPodExec, "pods/exec"},
-		{ActionPodDebug, "pods/ephemeralcontainers"},
-		{ActionPodPortForward, "pods/portforward"},
-	} {
-		entry, ok := reg.LookupByID(tc.id)
-		if !ok {
-			t.Fatalf("missing catalog entry %q", tc.id)
-		}
-		found := false
-		for _, p := range entry.Spec.DirectPermissions {
-			if p.ResourceWithSubresource() == tc.wantSubresource {
-				found = true
-				break
+	// Reviewed workload actions retain their typed, checked permission metadata
+	// from pkg/resourceactions; non-reviewed catalog entries carry no speculative
+	// catalog-only permission lists (their exact requirements live in native helpers).
+	for _, e := range reg.Entries() {
+		if e.Spec.Reviewable {
+			if len(e.Spec.DirectPermissions) == 0 || len(e.Spec.PreviewPermissions) == 0 || len(e.Spec.ExecutePermissions) == 0 {
+				t.Errorf("reviewed entry %q lost typed permission metadata: %+v", e.Spec.ID, e.Spec)
 			}
+			continue
 		}
-		if !found {
-			t.Errorf("%q DirectPermissions %+v missing subresource %q", tc.id, entry.Spec.DirectPermissions, tc.wantSubresource)
+		if len(e.Spec.DirectPermissions) != 0 || len(e.Spec.PreviewPermissions) != 0 || len(e.Spec.ExecutePermissions) != 0 {
+			t.Errorf("non-reviewed catalog entry %q should not carry speculative permission lists: %+v", e.Spec.ID, e.Spec)
 		}
 	}
 
-	// Verify BindHTTPHandler preserves ServeHTTP and exposes its RouteBinding.
+	// Port-forward stop is registered as its own lifecycle operation alongside start.
+	if _, ok := reg.LookupByID(ActionPodPortForwardStop); !ok {
+		t.Fatalf("missing %q in default registry", ActionPodPortForwardStop)
+	}
+
+	// Job suspend/resume and ExternalSecret refresh are registered as non-reviewed
+	// group-qualified direct actions; ExternalSecret leaves GVR.Version empty for
+	// live cluster discovery across v1/v1beta1.
+	for _, id := range []pkgactions.ActionID{ActionJobSuspend, ActionJobResume, ActionExternalSecretRefresh} {
+		entry, ok := reg.LookupByID(id)
+		if !ok {
+			t.Fatalf("missing %q in default registry", id)
+		}
+		if entry.Spec.Reviewable || entry.AllowUnqualified {
+			t.Errorf("%q reviewable=%v allowUnqualified=%v, want false/false", id, entry.Spec.Reviewable, entry.AllowUnqualified)
+		}
+	}
+	esEntry, _ := reg.LookupByID(ActionExternalSecretRefresh)
+	if esEntry.GVR.Version != "" {
+		t.Errorf("%q GVR.Version = %q, want empty for live version discovery", ActionExternalSecretRefresh, esEntry.GVR.Version)
+	}
+	if _, ok := reg.ResolveUnqualified("Job", pkgactions.VerbSuspend); ok {
+		t.Error("batch/Job/suspend unexpectedly resolved unqualified")
+	}
+	if _, ok := reg.ResolveUnqualified("ExternalSecret", "refresh"); ok {
+		t.Error("external-secrets.io/ExternalSecret/refresh unexpectedly resolved unqualified")
+	}
+
+	// Verify BindHTTPHandler preserves ServeHTTP and exposes single and multi-ID RouteBindings.
 	called := false
-	h := BindHTTPHandler(reg, ActionPodExec, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	h := BindHTTPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		called = true
 		w.WriteHeader(http.StatusSwitchingProtocols)
-	}))
+	}), ActionPodExec)
 	binding, ok := UnwrapRouteBinding(h)
 	if !ok || !slices.Equal(binding.ActionIDs, []pkgactions.ActionID{ActionPodExec}) {
 		t.Fatalf("UnwrapRouteBinding = %+v, %v", binding, ok)
@@ -130,5 +157,13 @@ func TestCatalogSubresourcePermissionsAndHTTPBinding(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/pods/default/app/exec", nil))
 	if !called || rec.Code != http.StatusSwitchingProtocols {
 		t.Fatalf("ServeHTTP called=%v code=%d", called, rec.Code)
+	}
+
+	multiIDs := []pkgactions.ActionID{ActionPodPortForward, ActionPodPortForwardStop}
+	multi := BindHTTPHandler(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), multiIDs...)
+	multiIDs[0] = "mutated/after/bind"
+	multiBinding, ok := UnwrapRouteBinding(multi)
+	if !ok || !slices.Equal(multiBinding.ActionIDs, []pkgactions.ActionID{ActionPodPortForward, ActionPodPortForwardStop}) {
+		t.Fatalf("multi-ID UnwrapRouteBinding = %+v, %v", multiBinding, ok)
 	}
 }

@@ -97,7 +97,13 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	kind := chi.URLParam(r, "kind")
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	entry, ok := s.actions().ResolveUnqualified(kind, pkgactions.VerbRestart)
+	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
+	var entry resourceactions.Entry
+	var ok bool
+	switch normalizedKind {
+	case "deployments", "statefulsets", "daemonsets", "rollouts":
+		entry, ok = s.actions().ResolveUnqualified(normalizedKind, pkgactions.VerbRestart)
+	}
 	if !ok {
 		s.writeError(w, http.StatusBadRequest, k8score.ErrUnsupportedRestartKind.Error())
 		return

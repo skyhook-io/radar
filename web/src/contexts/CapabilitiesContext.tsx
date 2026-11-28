@@ -43,6 +43,8 @@ const restrictedCapabilities: Capabilities = {
     rollouts: false,
     cronJobs: false,
     createJobs: false,
+    jobs: false,
+    externalSecrets: false,
   },
   mcpEnabled: false,
   mcpExecTools: false,

@@ -35,11 +35,7 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func jsonHTTPResponse(status int, body any, headers ...[2]string) *http.Response {
+func typedJSONHTTPResponse(status int, body any, headers ...[2]string) *http.Response {
 	b, err := json.Marshal(body)
 	if err != nil {
 		panic(err)
@@ -824,20 +820,20 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 			switch {
 			case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/checkout-0":
 				if livePod == nil {
-					return jsonHTTPResponse(http.StatusNotFound, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "checkout-0").Status()), nil
+					return typedJSONHTTPResponse(http.StatusNotFound, apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "checkout-0").Status()), nil
 				}
-				return jsonHTTPResponse(http.StatusOK, livePod), nil
+				return typedJSONHTTPResponse(http.StatusOK, livePod), nil
 			case r.Method == http.MethodGet && r.URL.Path == "/apis/policy/v1/namespaces/shop/poddisruptionbudgets":
 				if pdbListErr != 0 {
-					return jsonHTTPResponse(pdbListErr, apierrors.NewForbidden(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, "", errors.New("denied")).Status()), nil
+					return typedJSONHTTPResponse(pdbListErr, apierrors.NewForbidden(schema.GroupResource{Group: "policy", Resource: "poddisruptionbudgets"}, "", errors.New("denied")).Status()), nil
 				}
-				return jsonHTTPResponse(http.StatusOK, pdbListResp), nil
+				return typedJSONHTTPResponse(http.StatusOK, pdbListResp), nil
 			case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/shop/pods/checkout-0/eviction":
 				evictPostCount.Add(1)
 				body, _ := io.ReadAll(r.Body)
 				return evictHandler(r, body)
 			default:
-				return jsonHTTPResponse(http.StatusNotFound, metav1.Status{Status: metav1.StatusFailure, Code: 404, Message: "unexpected path " + r.URL.Path}), nil
+				return typedJSONHTTPResponse(http.StatusNotFound, metav1.Status{Status: metav1.StatusFailure, Code: 404, Message: "unexpected path " + r.URL.Path}), nil
 			}
 		}),
 	}
@@ -874,7 +870,7 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 			if err := json.Unmarshal(body, &capturedEviction); err != nil {
 				return nil, err
 			}
-			return jsonHTTPResponse(http.StatusCreated, metav1.Status{Status: metav1.StatusSuccess, Code: 201}), nil
+			return typedJSONHTTPResponse(http.StatusCreated, metav1.Status{Status: metav1.StatusSuccess, Code: 201}), nil
 		}
 
 		// Background principal refused when requireUserIdentity=true.
@@ -964,7 +960,7 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		// 1. PDB denial (429 with DisruptionBudget cause + Retry-After): single POST, distinct code!
 		evictPostCount.Store(0)
 		evictHandler = func(*http.Request, []byte) (*http.Response, error) {
-			return jsonHTTPResponse(http.StatusTooManyRequests, metav1.Status{
+			return typedJSONHTTPResponse(http.StatusTooManyRequests, metav1.Status{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 				Status:   metav1.StatusFailure,
 				Reason:   metav1.StatusReasonTooManyRequests,
@@ -985,7 +981,7 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 		// 2. API throttle (429 WITHOUT DisruptionBudget cause + Retry-After): single POST, distinct code!
 		evictPostCount.Store(0)
 		evictHandler = func(*http.Request, []byte) (*http.Response, error) {
-			return jsonHTTPResponse(http.StatusTooManyRequests, metav1.Status{
+			return typedJSONHTTPResponse(http.StatusTooManyRequests, metav1.Status{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 				Status:   metav1.StatusFailure,
 				Reason:   metav1.StatusReasonTooManyRequests,
@@ -1002,7 +998,7 @@ func TestTypedPodEvictEndToEndAndEdgeCases(t *testing.T) {
 
 		// 3. Denied permission (403).
 		evictHandler = func(*http.Request, []byte) (*http.Response, error) {
-			return jsonHTTPResponse(http.StatusForbidden, apierrors.NewForbidden(schema.GroupResource{Resource: "pods/eviction"}, "checkout-0", errors.New("denied")).Status()), nil
+			return typedJSONHTTPResponse(http.StatusForbidden, apierrors.NewForbidden(schema.GroupResource{Resource: "pods/eviction"}, "checkout-0", errors.New("denied")).Status()), nil
 		}
 		code, _, _ = requestTypedAction(t, router, "core", "Pod", "shop", "checkout-0", "execute", map[string]any{
 			"action": "evict", "uid": prevEnv.Target.UID, "reviewToken": prevEnv.ReviewToken,

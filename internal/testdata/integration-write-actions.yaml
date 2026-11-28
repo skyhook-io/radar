@@ -436,3 +436,11 @@ entries:
     source: "internal/cnpg/destroy.go"
     actions:
       - "POST /api/cnpg/clusters/{namespace}/{name}/actions/{action} action=destroyInstance"
+  - group: "external-secrets.io"
+    resources: ["externalsecrets"]
+    verbs: ["get", "patch"]
+    scope: Namespaced
+    reason: "Manual ExternalSecret refresh reads the target ExternalSecret and patches its refresh annotation as the caller without reading Secret data."
+    source: "internal/server/externalsecret_refresh.go"
+    actions:
+      - "POST /api/externalsecrets/{namespace}/{name}/refresh"

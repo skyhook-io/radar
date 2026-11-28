@@ -148,12 +148,17 @@ func (s *Server) setDeploymentPaused(w http.ResponseWriter, r *http.Request, pau
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
+	if k8score.NormalizeWorkloadKind(strings.ToLower(kind)) != "deployments" {
+		s.writeError(w, http.StatusBadRequest, "only Deployments can be paused or resumed")
+		return
+	}
+
 	action := pkgactions.VerbResume
 	if paused {
 		action = pkgactions.VerbPause
 	}
-	entry, ok := s.actions().ResolveUnqualified(kind, action)
-	if !ok || entry.Spec.Target.Group != "apps" || entry.Spec.Target.Kind != "Deployment" {
+	entry, ok := s.actions().Lookup(pkgactions.ActionKey{Group: "apps", Kind: "Deployment", Action: action})
+	if !ok {
 		s.writeError(w, http.StatusBadRequest, "only Deployments can be paused or resumed")
 		return
 	}
@@ -211,7 +216,13 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	entry, ok := s.actions().ResolveUnqualified(kind, pkgactions.VerbScale)
+	normalizedKind := k8score.NormalizeWorkloadKind(kind)
+	var entry resourceactions.Entry
+	var ok bool
+	switch normalizedKind {
+	case "deployments", "statefulsets", "rollouts":
+		entry, ok = s.actions().ResolveUnqualified(normalizedKind, pkgactions.VerbScale)
+	}
 	if !ok {
 		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind))
 		return

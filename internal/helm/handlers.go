@@ -175,7 +175,7 @@ func (h *Handlers) storageNamespaces(r *http.Request) ([]string, bool, bool, []s
 }
 
 func bindHelmAction(r chi.Router, method, pattern string, id pkgactions.ActionID, handler http.HandlerFunc) {
-	r.Method(method, pattern, resourceactions.BindHTTPHandler(nil, id, handler))
+	r.Method(method, pattern, resourceactions.BindHTTPHandler(handler, id))
 }
 
 // RegisterRoutes registers Helm routes on the given router

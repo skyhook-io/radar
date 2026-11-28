@@ -136,6 +136,13 @@ func (e Entry) ResolveGVR(resolver GVRResolver) (schema.GroupVersionResource, er
 	if gvr.Group != e.Spec.Target.Group {
 		return schema.GroupVersionResource{}, fmt.Errorf("discovered group %q does not match expected group %q for %s", gvr.Group, e.Spec.Target.Group, e.Spec.Target.Kind)
 	}
+	expectedResource := e.Spec.Target.Resource
+	if expectedResource == "" {
+		expectedResource = e.GVR.Resource
+	}
+	if expectedResource != "" && gvr.Resource != expectedResource {
+		return schema.GroupVersionResource{}, fmt.Errorf("discovered resource %q does not match expected resource %q for %s/%s", gvr.Resource, expectedResource, e.Spec.Target.Group, e.Spec.Target.Kind)
+	}
 	return gvr, nil
 }
 
@@ -231,12 +238,20 @@ func (r *Registry) Register(entry Entry) error {
 	if _, exists := r.byID[entry.Spec.ID]; exists {
 		return fmt.Errorf("resourceactions: duplicate action ID %q", entry.Spec.ID)
 	}
-	r.byKey[entry.Spec.Key] = entry
-	r.byID[entry.Spec.ID] = entry
 
 	action := strings.ToLower(strings.TrimSpace(entry.Spec.Key.Action))
 	group := entry.Spec.Key.Group
-	for _, name := range entryLookupNames(entry) {
+	names := entryLookupNames(entry)
+	for _, name := range names {
+		gk := groupNameActionKey{group: group, name: name, action: action}
+		if existing, exists := r.byGroupName[gk]; exists {
+			return fmt.Errorf("resourceactions: group-qualified alias collision for (%q, %q, %q) between %q and %q", group, name, action, existing.Spec.ID, entry.Spec.ID)
+		}
+	}
+
+	r.byKey[entry.Spec.Key] = entry
+	r.byID[entry.Spec.ID] = entry
+	for _, name := range names {
 		gk := groupNameActionKey{group: group, name: name, action: action}
 		r.byGroupName[gk] = entry
 		if entry.AllowUnqualified {
@@ -281,9 +296,9 @@ func (r *Registry) Entries() []Entry {
 // An empty group matches the core API group only (never "any group").
 func (r *Registry) Resolve(group, kind, action string) (Entry, bool) {
 	gk := groupNameActionKey{
-		group:  strings.TrimSpace(group),
-		name:   strings.ToLower(strings.TrimSpace(kind)),
-		action: strings.ToLower(strings.TrimSpace(action)),
+		group:  group,
+		name:   strings.ToLower(kind),
+		action: strings.ToLower(action),
 	}
 	if gk.name == "" || gk.action == "" {
 		return Entry{}, false
@@ -298,8 +313,8 @@ func (r *Registry) Resolve(group, kind, action string) (Entry, bool) {
 // ambiguous spellings across multiple groups return false.
 func (r *Registry) ResolveUnqualified(kind, action string) (Entry, bool) {
 	uk := unqualifiedActionKey{
-		name:   strings.ToLower(strings.TrimSpace(kind)),
-		action: strings.ToLower(strings.TrimSpace(action)),
+		name:   strings.ToLower(kind),
+		action: strings.ToLower(action),
 	}
 	if uk.name == "" || uk.action == "" || r.ambiguous[uk] {
 		return Entry{}, false

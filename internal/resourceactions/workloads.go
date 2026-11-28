@@ -47,9 +47,6 @@ func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 		GVR:              gvrForTarget(spec.Target),
 		AllowUnqualified: true,
 	}
-	if spec.Target.Group == rollouts.GVR.Group && spec.Target.Kind == "Rollout" {
-		entry.Aliases = []string{"ro"}
-	}
 	switch spec.Family {
 	case pkgactions.FamilyScale:
 		entry.Direct = directScale

@@ -133,6 +133,50 @@ func TestRegistryValidationAndGroupDisambiguation(t *testing.T) {
 	if err != nil || gotGVR != wantGVR {
 		t.Fatalf("ResolveGVR = %v, %v; want %v", gotGVR, err, wantGVR)
 	}
+	// Discovered mapping with mismatched resource must be rejected when Target.Resource is specified.
+	if _, err := extEntry.ResolveGVR(func(group, kind, resource string) (schema.GroupVersionResource, bool) {
+		return schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1beta1", Resource: "otherresources"}, true
+	}); err == nil {
+		t.Error("ResolveGVR accepted mismatched resource, want error")
+	}
+
+	// Group-qualified alias collision must fail before inserting any registry entries.
+	collidingKey := pkgactions.ActionKey{Group: "external-secrets.io", Kind: "ClusterExternalSecret", Action: "refresh"}
+	if err := reg.Register(Entry{
+		Spec: pkgactions.Spec{
+			ID:     collidingKey.ID(),
+			Key:    collidingKey,
+			Target: pkgactions.TargetResource{Group: "external-secrets.io", Kind: "ClusterExternalSecret", Resource: "clusterexternalsecrets", Scope: pkgactions.ScopeCluster},
+		},
+		Aliases:          []string{"es"},
+		AllowUnqualified: true,
+	}); err == nil {
+		t.Fatal("Register allowed group-qualified alias collision, want error")
+	}
+	if _, ok := reg.Lookup(collidingKey); ok {
+		t.Error("colliding entry leaked into byKey after failed Register")
+	}
+	if _, ok := reg.LookupByID(collidingKey.ID()); ok {
+		t.Error("colliding entry leaked into byID after failed Register")
+	}
+	if _, ok := reg.Resolve("external-secrets.io", "ClusterExternalSecret", "refresh"); ok {
+		t.Error("colliding entry leaked into byGroupName after failed Register")
+	}
+	if _, ok := reg.ResolveUnqualified("ClusterExternalSecret", "refresh"); ok {
+		t.Error("colliding entry leaked into byUnqualified after failed Register")
+	}
+	if got, ok := reg.Resolve("external-secrets.io", "es", "refresh"); !ok || got.Spec.ID != extSecretKey.ID() {
+		t.Fatalf("existing alias corrupted after collision: %q, %v", got.Spec.ID, ok)
+	}
+
+	// Old kind spellings are preserved: no invented "ro" alias and no whitespace padding.
+	def := NewDefaultRegistry()
+	if _, ok := def.ResolveUnqualified("ro", pkgactions.VerbScale); ok {
+		t.Error("ResolveUnqualified unexpectedly accepted non-legacy alias 'ro'")
+	}
+	if _, ok := def.ResolveUnqualified(" Deployment ", pkgactions.VerbScale); ok {
+		t.Error("ResolveUnqualified unexpectedly accepted whitespace-padded kind")
+	}
 
 	// Ambiguous unqualified spellings across two groups are refused unqualified
 	// while remaining unambiguous with explicit group.
