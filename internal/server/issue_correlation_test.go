@@ -208,7 +208,7 @@ func correlationUser(env *authTestEnv, name string, namespaces []string, denied 
 			perms.SetCanI(verb, group, resource, "shop", allowed)
 		}
 	}
-	env.srv.permCache.Set(name, nil, perms)
+	env.srv.seedUserPerms(name, nil, perms)
 }
 
 func getResourceIssues(t *testing.T, env *authTestEnv, user, path string) (int, ResourceIssuesResponse) {

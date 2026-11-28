@@ -308,8 +308,8 @@ func TestNamespaceScopeCollectionFollowsTheCallersNamespaces(t *testing.T) {
 	fakeNamespaceAPIServer(t, http.StatusOK, http.StatusForbidden, "default", "broken")
 	useScopedTestResourceCache(t, handlerCollectionScopes, handlerCollectionNamespaces)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
-	env.srv.permCache.Set("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("carol", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
 
 	resp := env.authGet(t, "/api/cluster/namespace-scope", "alice", "")
 	defer resp.Body.Close()

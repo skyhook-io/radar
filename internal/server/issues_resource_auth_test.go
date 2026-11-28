@@ -70,7 +70,7 @@ func TestIssuesAPICompletedPodsRemainQuiet(t *testing.T) {
 			var user *auth.User
 			if mode == "proxy" {
 				user = &auth.User{Username: "batch-user"}
-				s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"batch"}})
+				s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"batch"}})
 			}
 			for range 2 {
 				w := httptest.NewRecorder()
@@ -102,7 +102,7 @@ func TestIssuesAPICompletedPodsRemainQuiet(t *testing.T) {
 // Fixture: TestMain seeds Deployment broken/stuck-app with no available replicas.
 func TestResourceIssuesFollowTheDrawersNamespaceAccess(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/broken/stuck-app?group=apps&coverage=1")
 	if w.Code != http.StatusOK {
@@ -122,7 +122,7 @@ func TestResourceIssuesFollowTheDrawersNamespaceAccess(t *testing.T) {
 		t.Fatalf("plural kind: status %d (body %s)", w.Code, w.Body.String())
 	}
 
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
 	if w := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/broken/stuck-app?group=apps"); w.Code != http.StatusForbidden {
 		t.Fatalf("no namespace access: status %d, want 403", w.Code)
 	}
@@ -132,7 +132,7 @@ func TestIssueSubjectAccessFollowsTheDrawer(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	perms.SetCanI("get", "", "secrets", "team-a", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	access := s.issueSubjectAccess(requestWithUser(http.MethodGet, "/", &auth.User{Username: "pg-user"}))
 
 	if !access(issues.Ref{Group: "apps", Kind: "Deployment", Namespace: "team-a", Name: "web"}) {
@@ -160,7 +160,7 @@ func TestIssueEvidenceAccessFollowsReadGranularity(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	perms.SetCanI("list", "", "secrets", "team-a", false)
 	perms.SetCanI("list", "", "nodes", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	access := s.issueEvidenceAccess(requestWithUser(http.MethodGet, "/", &auth.User{Username: "pg-user"}))
 
 	if !access(issues.EvidenceRead{Resource: "pods", Namespace: "team-a", Verb: "list"}) {
@@ -197,7 +197,7 @@ func TestIssuesListWithholdsSecretsTheCallerCantRead(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"vault"}}
 	perms.SetCanI("get", "", "secrets", "vault", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	secretIssue := func() bool {
 		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=vault")
@@ -295,7 +295,7 @@ func TestResourceIssuesCountNodeIssuesTheListGateDropped(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", "", "nodes", "", true)
 	perms.SetCanI("list", "", "nodes", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/Node/_/n1?coverage=1")
 	if w.Code != http.StatusOK {
@@ -339,7 +339,7 @@ func TestResourceIssuesCountWithheldWithAndWithoutTheGroupParam(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", "rbac.authorization.k8s.io", "clusterrolebindings", "", true)
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "clusterrolebindings", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	for _, path := range []string{
 		"/api/issues/resource/ClusterRoleBinding/_/dangling?coverage=1",
@@ -367,7 +367,7 @@ func TestResourceIssuesCountWithheldWithAndWithoutTheGroupParam(t *testing.T) {
 
 func TestResourceIssuesUnresolvedKindUsesPreflight(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/NewWidget/broken/new?group=widgets.example.io&coverage=1")
 	if w.Code != http.StatusOK {
 		t.Fatalf("unresolved kind: status=%d body=%s", w.Code, w.Body.String())
@@ -471,9 +471,9 @@ func TestSecretDerivedFindingsDegradeWithoutSecretAccess(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
 	perms.SetCanI("get", "", "secrets", "shop", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("pg-user", nil, perms)
+	env.srv.seedUserPerms("pg-user", nil, perms)
 
 	findings := func() (stale *issues.Issue, tls bool) {
 		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=shop")
@@ -561,7 +561,7 @@ func TestDashboardClusterScopedProblemsNeedListOnTheKind(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "clusterrolebindings", "", false)
-	env.srv.permCache.Set("pod-reader", nil, perms)
+	env.srv.seedUserPerms("pod-reader", nil, perms)
 
 	dangling := func() bool {
 		resp := env.authGet(t, "/api/dashboard", "pod-reader", "")
@@ -618,7 +618,7 @@ func TestResourceIssuesCountsWithheldTerminatingClusterCR(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", gvr.Group, gvr.Resource, "", true)
 	perms.SetCanI("list", gvr.Group, gvr.Resource, "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/ClusterWidget/_/stuck?coverage=1&group="+gvr.Group)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -686,7 +686,7 @@ func TestResourceIssuesReportAKueueQueueCheckTheCallerCannotMake(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("list", cqGVR.Group, cqGVR.Resource, "", false)
 	perms.SetCanI("get", cqGVR.Group, cqGVR.Resource, "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	for _, path := range []string{
 		"/api/issues/resource/LocalQueue/team/q?coverage=1&group=kueue.x-k8s.io",
 		"/api/issues/resource/Workload/team/w?coverage=1&group=kueue.x-k8s.io",
@@ -765,7 +765,7 @@ func TestIssuesDNSContextNeedsKubeSystemInAllowedNamespaces(t *testing.T) {
 	rules := func(allowed []string) []issuesapi.ClusterDNSRule {
 		perms := &auth.UserPermissions{AllowedNamespaces: allowed}
 		perms.SetCanI("list", "", "configmaps", "kube-system", true)
-		s.permCache.Set("pg-user", nil, perms)
+		s.seedUserPerms("pg-user", nil, perms)
 		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=shop")
 		if w.Code != http.StatusOK {
 			t.Fatalf("status %d (body %s)", w.Code, w.Body.String())

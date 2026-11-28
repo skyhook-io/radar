@@ -211,7 +211,7 @@ func TestFinalizePostContextSwitch_ClearsBothCaches(t *testing.T) {
 	// that drops either side leaves stale state attached to the new cluster.
 	s := newTestServer(t)
 	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"alpha"})
 	s.setActiveNamespaceForUser(reqAs("bob"), []string{"beta", "gamma"})
 
@@ -333,7 +333,7 @@ func TestResolveHelmNamespaces_AuthenticatedClusterWideUserDoesNotUseBackendFall
 	restoreHelmNamespaceFallbackState(t)
 
 	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 
 	got, ok := s.resolveHelmNamespaces(reqAs("alice"))
 	if !ok {
@@ -351,7 +351,7 @@ func TestResolveHelmNamespacesForScope_ClusterWideWorkloadReaderUsesPerNamespace
 	perms.SetCanI("list", "", "secrets", "default", true)
 	perms.SetCanI("list", "", "secrets", "broken", false)
 	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	got, ok := s.resolveHelmNamespacesForScope(reqAs("alice"), nil)
 	if !ok {
@@ -412,8 +412,8 @@ func TestParseNamespacesForUser_IgnoresPickKeepsRBAC(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newTestServer(t)
 	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
-	s.permCache.Set("carol", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
+	s.seedUserPerms("carol", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"broken"})
 	s.setActiveNamespaceForUser(reqAs("carol"), []string{"broken"})
 

@@ -29,7 +29,7 @@ func TestAuditSecretAuthorizationAcrossSurfacesAndCachedScopes(t *testing.T) {
 
 	cache := k8s.GetResourceCache()
 	user := "audit-reader"
-	env.srv.permCache.Set(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "kube-system"}})
+	env.srv.seedUserPerms(user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"default", "kube-system"}})
 	var priorAllowed *bp.ScanResults
 	for _, allowed := range []bool{true, false, true} {
 		perms := env.srv.permCache.Get(user, nil)
@@ -97,7 +97,7 @@ func TestAuditSecretAuthorizationAcrossSurfacesAndCachedScopes(t *testing.T) {
 
 func TestAuditOptionsHonorsNamespaceSecretGrantsForGlobalViewer(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("viewer", nil, &auth.UserPermissions{})
+	env.srv.seedUserPerms("viewer", nil, &auth.UserPermissions{})
 	perms := env.srv.permCache.Get("viewer", nil)
 	perms.SetCanI("list", "", "secrets", "", false)
 	for _, ns := range k8s.AllNamespaceNames() {
@@ -178,7 +178,7 @@ func TestAuditHTTPClusterSubjectsRequireExactGrant(t *testing.T) {
 	if !dynamic.WaitForSync(gvr, 2*time.Second) {
 		t.Fatal("sync timeout")
 	}
-	env.srv.permCache.Set("cluster-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("cluster-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 	perms := env.srv.permCache.Get("cluster-reader", nil)
 	perms.SetCanI("list", "", "secrets", "default", false)
 	for _, allowed := range []bool{true, false, true} {
@@ -218,7 +218,7 @@ func TestAuditHTTPClusterSubjectsRequireExactGrant(t *testing.T) {
 
 func TestAuditHTTPGlobalViewerSecretSubjects(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("global-viewer", nil, &auth.UserPermissions{})
+	env.srv.seedUserPerms("global-viewer", nil, &auth.UserPermissions{})
 	perms := env.srv.permCache.Get("global-viewer", nil)
 	perms.SetCanI("list", "", "secrets", "", false)
 	baseline := 0

@@ -159,7 +159,7 @@ func TestProxyAuthRayClusterPodsDenied(t *testing.T) {
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 			perms.SetCanI("get", "ray.io", "rayclusters", tc.ns, tc.root)
 			perms.SetCanI("list", "", "pods", tc.ns, tc.pods)
-			env.srv.permCache.Set("alice", nil, perms)
+			env.srv.seedUserPerms("alice", nil, perms)
 			resp := env.authGet(t, "/api/workloads/rayclusters/"+tc.ns+"/cluster/pods?ownerUID=uid", "alice", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != 403 {

@@ -579,6 +579,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.requireSameOrigin)
 		r.Use(s.refreshIntegrationProfiles)
+		r.Use(bindRequestConnection)
 		// Streaming endpoints (SSE/WebSocket) - no timeout
 		r.Get("/events/stream", s.handleSSE)
 		r.Get("/pods/{namespace}/{name}/logs/stream", s.handlePodLogsStream)
@@ -2043,7 +2044,9 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 // already up to the cache TTL old be re-cached under the SSE memo's own TTL,
 // stacking staleness — and the shared entry's connection stamping wouldn't help,
 // because the SSE memo, not the shared cache, is what a long-lived stream reads.
-// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone.
+// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone. It
+// asks the installed cluster, not the subscription's: a stream outlives a
+// switch, and its memo is keyed by the current context.
 func (s *Server) canReadUserSAR(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
 	return canReadUserSARWith(ctx, k8s.GetClient(), user, group, resource, namespace, verb)
 }
@@ -4383,7 +4386,7 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 
 	// Prime the parent UserPermissions entry once so the parallel canReadUser
 	// calls below share its SAR memo instead of racing to populate it.
-	if s.permCache.Get(user.Username, user.Groups) == nil {
+	if k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 
@@ -5495,7 +5498,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("check") == "namespaces" {
 				s.getUserNamespaces(r, nil)
 			}
-			if perms := s.permCache.Get(user.Username, user.Groups); perms != nil {
+			if perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups); perms != nil {
 				resp["noNamespaceAccess"] = readscope.NoNamespaceAccess(auth.FilterNamespacesForUser(nil, user, perms))
 			}
 		}
@@ -5512,19 +5515,9 @@ func (s *Server) getDynamicClientForRequest(r *http.Request) dynamic.Interface {
 }
 
 func (s *Server) getDynamicClientSnapshotForRequest(r *http.Request) (dynamic.Interface, string) {
-	if bound := k8s.ConnectionFrom(r.Context()); bound != nil {
-		return k8s.DynamicClientFromContext(r.Context()), k8s.TimelineClusterContext(bound.ContextName())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, contextName, err := k8s.UserDynamicClientSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return client, contextName
-	}
-	conn := k8s.Current()
-	return conn.Dynamic(), k8s.TimelineClusterContext(conn.ContextName())
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.DynamicClientFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getConfigForRequest returns an impersonated REST config when auth is enabled,
@@ -5536,60 +5529,22 @@ func (s *Server) getConfigForRequest(r *http.Request) *rest.Config {
 }
 
 func (s *Server) getConfigSnapshotForRequest(r *http.Request) (*rest.Config, string) {
-	if bound := k8s.ConnectionFrom(r.Context()); bound != nil {
-		if user := auth.UserFromContext(r.Context()); user != nil && bound.Config() != nil {
-			return k8s.UserRESTConfig(bound.Config(), user), k8s.TimelineClusterContext(bound.ContextName())
-		}
-		return bound.ConfigCopy(), k8s.TimelineClusterContext(bound.ContextName())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		cfg, contextName, err := k8s.UserConfigSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return cfg, contextName
-	}
-	conn := k8s.Current()
-	return conn.ConfigCopy(), k8s.TimelineClusterContext(conn.ContextName())
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ConfigFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getClientForRequest returns an impersonated typed client when auth is enabled,
 // or the shared client when auth is disabled. Returns nil if impersonation fails
 // (never falls back to the ServiceAccount client). Callers must handle nil.
 func (s *Server) getClientForRequest(r *http.Request) kubernetes.Interface {
-	if k8s.ConnectionFrom(r.Context()) != nil {
-		return k8s.ClientFromContext(r.Context())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, err := k8s.UserClient(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil
-		}
-		return client
-	}
-	// Typed-nil guard: k8s.GetClient returns *Clientset, and wrapping a nil
-	// pointer in kubernetes.Interface produces a non-nil interface. Callers
-	// do `if client == nil { ... }`, which would slip past and NPE on the
-	// first method call.
-	if c := k8s.GetClient(); c != nil {
-		return c
-	}
-	return nil
+	return k8s.ClientFromContext(r.Context())
 }
 
 func (s *Server) getClientSafetySnapshotForRequest(r *http.Request) (kubernetes.Interface, string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, binding, err := k8s.Current().UserClientSafetySnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, binding
-		}
-		return client, binding
-	}
-	conn := k8s.Current()
-	return conn.ClientInterface(), conn.ContextBinding()
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ClientFromContext(ctx), conn.ContextBinding()
 }
 
 func currentPermissionConnection() string {
@@ -5720,7 +5675,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// available) so the closure's canReadUser calls hit the memo. When auth is
 	// off, UserFromContext is nil and canReadUser short-circuits to allow.
 	user := auth.UserFromContext(r.Context())
-	if user != nil && s.permCache != nil && s.permCache.Get(user.Username, user.Groups) == nil {
+	if user != nil && s.permCache != nil && k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 	s.broadcaster.HandleSSE(w, r, deny, s.newSSEChangeAuthorizer(r.Context(), user))
