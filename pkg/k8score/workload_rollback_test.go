@@ -562,6 +562,16 @@ func TestPrepareDeploymentRollbackRefusesInvalidPausedTerminatingAndNoOp(t *test
 		t.Fatalf("no-op rev err = %v, want ErrTemplateUnchanged", err)
 	}
 
+	// Same pod template with different non-kept annotations must also be refused
+	// to match direct rollbackDeployment semantics.
+	annOnlyClient := newAppsClient(
+		deploymentObject(podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v2"}, nil),
+		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v1"}),
+	)
+	if _, err := NewWorkloadManager(annOnlyClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), "prod", "web", 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
+		t.Fatalf("same-template/different-annotations err = %v, want ErrTemplateUnchanged", err)
+	}
+
 	pausedClient := newAppsClient(
 		deploymentObject(podTemplateV2(), nil, func(o map[string]any) { o["spec"].(map[string]any)["paused"] = true }),
 		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil),

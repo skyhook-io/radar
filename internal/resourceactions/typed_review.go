@@ -185,18 +185,6 @@ func rollbackChangedPaths(diff k8score.DeploymentRollbackDiff) ([]string, bool) 
 	return paths, truncated
 }
 
-func rollbackDiffHasTemplateChanges(diff k8score.DeploymentRollbackDiff) bool {
-	if len(diff.ImageChanges) > 0 {
-		return true
-	}
-	for _, section := range diff.ChangedSections {
-		if section != "annotations" {
-			return true
-		}
-	}
-	return false
-}
-
 func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error) {
 	params, ok := in.Params.(pkgactions.RollbackParams)
 	if !ok {
@@ -293,7 +281,6 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 	}
 
 	beforeGen := max(live.GetGeneration(), 0)
-	templateChanged := rollbackDiffHasTemplateChanges(prepared.Diff)
 	res, err := manager.ApplyPreparedDeploymentRollback(ctx, prepared, in.ExpectedResourceVersion)
 	if err != nil {
 		switch {
@@ -325,7 +312,7 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes rollback response did not match the reviewed revision; inspect the live Deployment", "reviewed-value-not-confirmed", nil)
 	}
 	storedGen := max(res.PersistedGeneration, 0)
-	if templateChanged && beforeGen > 0 && storedGen <= beforeGen {
+	if beforeGen > 0 && storedGen <= beforeGen {
 		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the rollback without an advancing Deployment generation; inspect the live Deployment before taking further action", "unconfirmed", nil)
 	}
 

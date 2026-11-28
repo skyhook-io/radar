@@ -28,6 +28,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/pkg/jobset"
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -289,6 +290,43 @@ func TestJobSuspendAndResumeDirectHandlers(t *testing.T) {
 		}
 		if len(jobPatches(dyn)) != 0 {
 			t.Fatalf("UID mismatch produced %d patches", len(jobPatches(dyn)))
+		}
+	})
+
+	t.Run("refuses unlabeled JobSet-owned child Job with zero patches while preserving CronJob-owned Jobs", func(t *testing.T) {
+		controller := true
+		jobSetChild := testBatchJob(false)
+		jobSetChild.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: jobset.APIVersion,
+			Kind:       jobset.Kind,
+			Name:       "train",
+			UID:        "jobset-uid-1",
+			Controller: &controller,
+		}})
+		srv, dyn := jobSuspendTestServer(t, testBatchDiscovery(false), jobSetChild)
+		for _, action := range []string{"suspend", "resume"} {
+			rec := postJobSuspendAction(srv, "batch-ns", "nightly-etl", action, `{"uid":"job-uid-1"}`, nil)
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), errCodeJobJobSetManaged) || !strings.Contains(rec.Body.String(), "JobSet") {
+				t.Fatalf("JobSet child %s: status=%d body=%s", action, rec.Code, rec.Body.String())
+			}
+		}
+		if len(jobPatches(dyn)) != 0 {
+			t.Fatalf("JobSet child produced %d patches, want 0", len(jobPatches(dyn)))
+		}
+
+		// CronJob-owned Jobs remain directly suspendable.
+		cronChild := testBatchJob(false)
+		cronChild.SetOwnerReferences([]metav1.OwnerReference{{
+			APIVersion: "batch/v1",
+			Kind:       "CronJob",
+			Name:       "nightly",
+			UID:        "cronjob-uid-1",
+			Controller: &controller,
+		}})
+		srv, dyn = jobSuspendTestServer(t, testBatchDiscovery(false), cronChild)
+		rec := postJobSuspendAction(srv, "batch-ns", "nightly-etl", "suspend", `{"uid":"job-uid-1"}`, nil)
+		if rec.Code != http.StatusOK || len(jobPatches(dyn)) != 1 {
+			t.Fatalf("CronJob child suspend: status=%d patches=%d body=%s", rec.Code, len(jobPatches(dyn)), rec.Body.String())
 		}
 	})
 

@@ -8,6 +8,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
 const (
@@ -23,6 +25,20 @@ var GVK = schema.GroupVersionKind{Group: Group, Version: "v1alpha2", Kind: Kind}
 
 func Supported(obj *unstructured.Unstructured) bool {
 	return obj != nil && obj.GetAPIVersion() == APIVersion && obj.GetKind() == Kind
+}
+
+// ControllerOwner returns child's controller OwnerReference when it names a
+// JobSet in the jobset.x-k8s.io API group, or nil otherwise. Labels,
+// non-controller owner references, and foreign API groups do not match.
+func ControllerOwner(child metav1.Object) *metav1.OwnerReference {
+	if child == nil {
+		return nil
+	}
+	owner := metav1.GetControllerOf(child)
+	if owner == nil || owner.Kind != Kind || resourceid.GroupFromAPIVersion(owner.APIVersion) != Group {
+		return nil
+	}
+	return owner
 }
 
 // Controls reports whether jobSet is child's controller: same namespace, and

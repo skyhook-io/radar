@@ -139,6 +139,7 @@ describe('Job suspend/resume hooks', () => {
     expect((error as Error).message).toContain('different Job')
     expect(showApiError).not.toHaveBeenCalled()
     expect(invalidated).toContainEqual(['resource', 'jobs', 'batch-ns', 'nightly-etl'])
+    expect(jobSuspendErrorMessage({ error_code: 'job_jobset_managed' }, 409, true)).toContain('Manage the JobSet instead')
     expect(jobSuspendErrorMessage({ error_code: 'job_kueue_managed' }, 409, true)).toContain('managed by Kueue')
   })
 

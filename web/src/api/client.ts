@@ -5893,6 +5893,8 @@ export function jobSuspendErrorMessage(
       return "A different Job now has this name, so nothing was changed. Reopen it to review the current Job.";
     case "job_changed":
       return "The Job changed before the update could be applied. Refresh and try again.";
+    case "job_jobset_managed":
+      return "This Job is managed by a JobSet, which controls its suspension state. Manage the JobSet instead.";
     case "job_kueue_managed":
       return "This Job is managed by Kueue, which controls its suspension state. Manage it through Kueue instead.";
     case "job_kueue_check_incomplete":

@@ -67,9 +67,11 @@ type PodEvictionAssessment struct {
 // PodEvictionRequest configures one single-attempt policy/v1 Pod eviction.
 // UID is mandatory and always sent in DeleteOptions.Preconditions.UID.
 // When ResourceVersion is non-empty, it is sent alongside UID in
-// DeleteOptions.Preconditions.ResourceVersion so Kubernetes rejects the
-// eviction with 409 Conflict if the Pod changed (including status updates) or
-// was replaced after the caller's verified read.
+// DeleteOptions.Preconditions.ResourceVersion. Kubernetes keeps the caller's
+// UID precondition across eviction paths, whereas Kubernetes eviction storage
+// may overwrite a caller-supplied ResourceVersion precondition when evicting an
+// unhealthy Pod allowed by PDBs, so same-UID writes between read and eviction
+// are not guaranteed to return 409 Conflict across all Kubernetes paths.
 type PodEvictionRequest struct {
 	Namespace       string
 	Name            string
@@ -133,15 +135,18 @@ func AssessPodEviction(pod corev1.Pod, pdbs []policyv1.PodDisruptionBudget) PodE
 	}
 
 	assessment.Allowed = true
-	if controller.Kind == "DaemonSet" {
+	switch controller.Kind {
+	case "DaemonSet":
 		assessment.RecreatedOnSameNode = true
 		if pod.Spec.NodeName != "" {
-			assessment.Reason = fmt.Sprintf("managed by DaemonSet %s; the DaemonSet controller will recreate a replacement pod on node %s", controller.Name, pod.Spec.NodeName)
+			assessment.Reason = fmt.Sprintf("managed by DaemonSet %s; eviction asks Kubernetes to terminate this pod and the DaemonSet controller manages replacement on node %s", controller.Name, pod.Spec.NodeName)
 		} else {
-			assessment.Reason = fmt.Sprintf("managed by DaemonSet %s; the DaemonSet controller will recreate a replacement pod on its node", controller.Name)
+			assessment.Reason = fmt.Sprintf("managed by DaemonSet %s; eviction asks Kubernetes to terminate this pod and the DaemonSet controller manages replacement on its node", controller.Name)
 		}
-	} else {
-		assessment.Reason = fmt.Sprintf("managed by %s %s; eviction asks Kubernetes to terminate this pod so its controller can create a replacement", controller.Kind, controller.Name)
+	case "Job":
+		assessment.Reason = fmt.Sprintf("managed by Job %s; eviction asks Kubernetes to terminate this pod, its controller determines what happens next, and eviction can cause the Job to fail", controller.Name)
+	default:
+		assessment.Reason = fmt.Sprintf("managed by %s %s; eviction asks Kubernetes to terminate this pod and its controller determines what happens next", controller.Kind, controller.Name)
 	}
 
 	if bypassesPDB(pod) {

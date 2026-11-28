@@ -280,11 +280,9 @@ func (m *WorkloadManager) PrepareDeploymentRollback(ctx context.Context, namespa
 		return nil, err
 	}
 	liveTemplate, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
-	liveNonKept := nonKeptDeploymentAnnotations(deployment.GetAnnotations())
-	targetNonKept := nonKeptDeploymentAnnotations(targetRS.GetAnnotations())
 	if same, err := podTemplatesEqual(liveTemplate, targetTemplate, true); err != nil {
 		return nil, fmt.Errorf("failed to compare revision %d with the current template: %w", revision, err)
-	} else if same && maps.Equal(liveNonKept, targetNonKept) {
+	} else if same {
 		return nil, fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
 	}
 

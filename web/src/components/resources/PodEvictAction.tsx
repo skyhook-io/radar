@@ -338,7 +338,7 @@ export function PodEvictAction({
       invalidatePodQueries()
       showApiSuccess(
         'Eviction accepted',
-        `${draft.namespace}/${draft.name} was accepted for eviction. Replacement readiness is tracked in the resource view.`,
+        `Kubernetes accepted eviction for ${draft.namespace}/${draft.name}. Termination and any controller follow-up are tracked separately in the resource view.`,
       )
       if (mounted.current && sameConnection()) {
         setAccepted(true)
@@ -385,6 +385,7 @@ export function PodEvictAction({
 
   const controller = preview?.change.controller
   const isDaemonSet = controller?.kind === 'DaemonSet'
+  const isJob = controller?.kind === 'Job'
   const disruption = preview?.change.disruption
   const pdbList = disruption?.podDisruptionBudgets ?? []
   const pdbSummary = pdbList.join(', ') + (disruption?.truncated ? ' (and more)' : '')
@@ -392,6 +393,11 @@ export function PodEvictAction({
   const warnings: string[] = []
   const notes: string[] = []
   if (preview && !accepted) {
+    if (isJob) {
+      warnings.push(
+        'This Pod is managed by a Job. Eviction can cause the Job to fail instead of replacing the Pod.',
+      )
+    }
     if (disruption?.mayBlock) {
       warnings.push(
         `Matching PodDisruptionBudget${pdbList.length === 1 ? '' : 's'} (${pdbSummary}) currently allow no disruptions, so Kubernetes may refuse this eviction.`,
@@ -408,14 +414,14 @@ export function PodEvictAction({
     if (preview.change.nodeName) {
       notes.push(
         isDaemonSet
-          ? `Currently scheduled on node ${preview.change.nodeName}; the DaemonSet controller will recreate a replacement on the same node.`
+          ? `Currently scheduled on node ${preview.change.nodeName}; the DaemonSet controller manages replacement on the same node.`
           : `Currently scheduled on node ${preview.change.nodeName}.`,
       )
     }
   }
 
   const effectText = accepted ? (
-    'Kubernetes accepted the eviction request for this Pod. Watch the resource view for Pod termination and controller replacement readiness.'
+    'Kubernetes accepted the eviction request for this Pod. API acceptance is separate from Pod termination, replacement, or completion; watch the resource view for what the controller does next.'
   ) : changedConnection ? (
     'The cluster connection changed since this dialog opened. Reopen the Pod to review eviction again.'
   ) : previewLoading ? (
@@ -424,10 +430,10 @@ export function PodEvictAction({
     <>
       Ask Kubernetes to evict Pod <span className="font-mono">{namespace}/{name}</span> managed by{' '}
       <span className="font-medium text-theme-text-primary">{controller.kind}</span>{' '}
-      <span className="font-mono">{controller.name}</span>. Eviction can cause temporary disruption while the controller creates a replacement Pod.
+      <span className="font-mono">{controller.name}</span>. Eviction can interrupt the workload, and its controller determines what happens next.
     </>
   ) : (
-    `Review eviction for Pod ${namespace}/${name}. Eviction can cause temporary disruption while its controller creates a replacement Pod.`
+    `Review eviction for Pod ${namespace}/${name}. Eviction can interrupt the workload, and its controller determines what happens next.`
   )
 
   const showConfirmButton = !accepted && !changedConnection && !isBlocked
@@ -480,7 +486,7 @@ export function PodEvictAction({
         guard={
           isUnknown ? (
             <div className="space-y-2">
-              <p>Inspect the live Pod before taking another action. Repeating an eviction blindly can target a Pod already being replaced.</p>
+              <p>Inspect the live Pod before taking another action. Repeating an eviction blindly can disrupt a Pod whose controller is already handling termination.</p>
               <button
                 type="button"
                 className="btn-secondary rounded-lg px-3 py-1.5 text-sm"
@@ -504,7 +510,7 @@ export function PodEvictAction({
           <AlertBanner
             variant="success"
             title="Eviction accepted"
-            message={`Kubernetes accepted eviction for ${namespace}/${name}. Check the resource view for replacement readiness.`}
+            message={`Kubernetes accepted eviction for ${namespace}/${name}. Check the resource view for Pod termination and what the controller does next.`}
           />
         )}
         {!accepted && !isUnknown && !isReplaced && isStale && !changedConnection && (

@@ -187,7 +187,9 @@ describe('PodEvictAction', () => {
     expect(bodyText).toContain('ReplicaSet')
     expect(bodyText).toContain('checkout-6f8b9c7d5')
     expect(bodyText).toContain('checkout-pdb')
-    expect(bodyText).toContain('temporary disruption')
+    expect(bodyText).toContain('interrupt the workload')
+    expect(bodyText).toContain('controller determines what happens next')
+    expect(bodyText).not.toContain('Job to fail')
     expect(document.body.innerHTML).not.toContain(REVIEW_TOKEN)
 
     // Confirm button in dialog is the second "Evict Pod" button (after launcher).
@@ -384,5 +386,40 @@ describe('PodEvictAction', () => {
 
     expect(document.body.textContent).toContain('Pod is already gone')
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['resources', 'pods'] })
+  })
+
+  it('keeps Job-owned Pods evictable and warns that eviction can cause the Job to fail', async () => {
+    const jobPod: PodEvictTarget = {
+      ...basePod,
+      metadata: {
+        ...basePod.metadata,
+        name: 'nightly-etl-xyz',
+        uid: 'pod-uid-job',
+        ownerReferences: [{ kind: 'Job', name: 'nightly-etl', controller: true }],
+      },
+    }
+    const fetchMock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify(makePreview({
+      target: {
+        group: '',
+        kind: 'Pod',
+        namespace: 'shop',
+        name: 'nightly-etl-xyz',
+        uid: 'pod-uid-job',
+        resourceVersion: '1300',
+      },
+      change: {
+        controller: { kind: 'Job', name: 'nightly-etl' },
+        nodeName: 'node-b',
+      },
+    })), { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderEvict(jobPod, true, new QueryClient())
+    act(() => buttonsByText('Evict Pod')[0].click())
+    await flush()
+
+    const bodyText = document.body.textContent ?? ''
+    expect(bodyText).toContain('Eviction can cause the Job to fail')
+    expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(false)
   })
 })

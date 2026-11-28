@@ -552,64 +552,23 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 		}
 	})
 
-	t.Run("annotation-only rollback allowed and already-current template+annotations refused unchanged", func(t *testing.T) {
+	t.Run("same-template revision refused even when non-kept annotations differ", func(t *testing.T) {
 		dep := makeRollbackDeployment("deploy-uid-ann", "20", 5, "shop/checkout:v1", map[string]any{"kubernetes.io/change-cause": "v2"})
 		rs1 := makeRollbackRS("checkout-rev1", "rs-uid-1", "deploy-uid-ann", "1", "shop/checkout:v1", map[string]any{"kubernetes.io/change-cause": "v1"})
 		// Match Deployment's exact pod template so only non-kept annotations differ.
 		rs1.Object["spec"].(map[string]any)["template"] = runtime.DeepCopyJSON(dep.Object["spec"].(map[string]any)["template"].(map[string]any))
 		router, dyn, _ := typedReviewRouter(t, auth.Config{}, nil, nil, dep, rs1)
 
-		dyn.PrependReactor("patch", "deployments", func(action clienttesting.Action) (bool, runtime.Object, error) {
-			pa := action.(clienttesting.PatchAction)
-			var ops []map[string]any
-			_ = json.Unmarshal(pa.GetPatch(), &ops)
-			stored := dep.DeepCopy()
-			for _, op := range ops {
-				switch op["path"] {
-				case "/spec/template":
-					stored.Object["spec"].(map[string]any)["template"] = op["value"]
-				case "/metadata/annotations":
-					stored.Object["metadata"].(map[string]any)["annotations"] = op["value"]
-				}
-			}
-			stored.SetResourceVersion("21")
-			// Annotation-only patch does not increment spec generation in Kubernetes.
-			return true, stored, nil
-		})
-
-		code, rawPrev, _ := requestTypedAction(t, router, "apps", "Deployment", "shop", "checkout", "preview",
-			map[string]any{"action": "rollback", "parameters": map[string]any{"revision": 1}},
-		)
-		if code != http.StatusOK {
-			t.Fatalf("annotation-only preview = %d %s", code, rawPrev)
-		}
-		prevEnv, prevChangeAny, err := pkgactions.DecodeTypedReviewPreview(rawPrev)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.Contains(prevChangeAny.(pkgactions.DeploymentRollbackPreviewChange).ChangedPaths, `metadata.annotations["kubernetes.io/change-cause"]`) {
-			t.Fatalf("expected annotation path in %+v", prevChangeAny)
-		}
-		code, rawExec, _ := requestTypedAction(t, router, "apps", "Deployment", "shop", "checkout", "execute", map[string]any{
-			"action":      "rollback",
-			"parameters":  map[string]any{"revision": 1},
-			"uid":         prevEnv.Target.UID,
-			"reviewToken": prevEnv.ReviewToken,
-		})
-		if code != http.StatusOK {
-			t.Fatalf("annotation-only execute = %d %s", code, rawExec)
-		}
-
-		// When both template and non-kept annotations match, rollback is refused as unchanged.
-		depSame := makeRollbackDeployment("deploy-uid-same", "20", 5, "shop/checkout:v1", map[string]any{"kubernetes.io/change-cause": "v1"})
-		rsSame := makeRollbackRS("checkout-rev1", "rs-uid-1", "deploy-uid-same", "1", "shop/checkout:v1", map[string]any{"kubernetes.io/change-cause": "v1"})
-		rsSame.Object["spec"].(map[string]any)["template"] = runtime.DeepCopyJSON(depSame.Object["spec"].(map[string]any)["template"].(map[string]any))
-		routerSame, _, _ := typedReviewRouter(t, auth.Config{}, nil, nil, depSame, rsSame)
-		code, _, out := requestTypedAction(t, routerSame, "apps", "Deployment", "shop", "checkout", "preview",
+		code, _, out := requestTypedAction(t, router, "apps", "Deployment", "shop", "checkout", "preview",
 			map[string]any{"action": "rollback", "parameters": map[string]any{"revision": 1}},
 		)
 		if code != http.StatusConflict || out["error_code"] != pkgactions.ErrCodeActionUnchanged {
-			t.Fatalf("already-current rollback = %d %v, want 409 %s", code, out, pkgactions.ErrCodeActionUnchanged)
+			t.Fatalf("same-template/different-annotations rollback = %d %v, want 409 %s", code, out, pkgactions.ErrCodeActionUnchanged)
+		}
+		for _, a := range dyn.Actions() {
+			if a.GetVerb() == "patch" {
+				t.Fatalf("same-template rollback must not send a patch")
+			}
 		}
 	})
 }

@@ -116,40 +116,42 @@ export interface PodEvictResult {
 
 // --- Discriminated unions (discriminated solely by `actionId`) ---
 
-/**
- * Token-free projection of a typed review preview containing only the portable
- * action facts (`actionId`, `target`, `change`). Used by Hub Web, which holds
- * its own approval token and never receives the cluster `reviewToken`.
- */
-export interface TypedReviewDetailsEnvelope<ID extends TypedReviewedActionID, Change> {
+interface TypedReviewDetailsEnvelope<ID extends TypedReviewedActionID, Change> {
   actionId: ID
   target: ReviewedActionTarget
   change: Change
 }
 
-export type DeploymentRollbackDetails = TypedReviewDetailsEnvelope<
+type DeploymentRollbackDetails = TypedReviewDetailsEnvelope<
   'apps/Deployment/rollback',
   DeploymentRollbackPreviewChange
 >
 
-export type CronJobTriggerDetails = TypedReviewDetailsEnvelope<
+type CronJobTriggerDetails = TypedReviewDetailsEnvelope<
   'batch/CronJob/trigger',
   CronJobTriggerPreviewChange
 >
 
-export type PodEvictDetails = TypedReviewDetailsEnvelope<
+type PodEvictDetails = TypedReviewDetailsEnvelope<
   'core/Pod/evict',
   PodEvictPreviewChange
 >
 
+/**
+ * Token-free projection of a typed review preview containing only the portable
+ * action facts (`actionId`, `target`, `change`). Used by Hub Web, which holds
+ * its own approval token and never receives the cluster `reviewToken`.
+ */
 export type TypedReviewDetails =
   | DeploymentRollbackDetails
   | CronJobTriggerDetails
   | PodEvictDetails
 
-export interface TypedReviewPreviewEnvelope<ID extends TypedReviewedActionID, Change>
-  extends TypedReviewDetailsEnvelope<ID, Change> {
+export interface TypedReviewPreviewEnvelope<ID extends TypedReviewedActionID, Change> {
+  actionId: ID
+  target: ReviewedActionTarget
   reviewToken: string
+  change: Change
 }
 
 export type DeploymentRollbackPreview = TypedReviewPreviewEnvelope<
