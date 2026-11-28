@@ -54,11 +54,11 @@ func typedReviewRouter(t *testing.T, authCfg auth.Config, cfg *rest.Config, type
 	t.Helper()
 	t.Cleanup(k8s.SnapshotTestConnection())
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Group: "apps", Version: "v1", Resource: "deployments"}:  "DeploymentList",
-		{Group: "apps", Version: "v1", Resource: "replicasets"}:  "ReplicaSetList",
-		{Group: "batch", Version: "v1", Resource: "cronjobs"}:    "CronJobList",
-		{Group: "batch", Version: "v1", Resource: "jobs"}:        "JobList",
-		{Group: "", Version: "v1", Resource: "pods"}:             "PodList",
+		{Group: "apps", Version: "v1", Resource: "deployments"}: "DeploymentList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}: "ReplicaSetList",
+		{Group: "batch", Version: "v1", Resource: "cronjobs"}:   "CronJobList",
+		{Group: "batch", Version: "v1", Resource: "jobs"}:       "JobList",
+		{Group: "", Version: "v1", Resource: "pods"}:            "PodList",
 	}, objs...)
 	connID, err := k8s.InstallTestServingConnectionWithClients("typed-review-test", cfg, typedClient, dyn, appsDiscovery())
 	if err != nil {

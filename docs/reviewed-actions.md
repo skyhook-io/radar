@@ -116,7 +116,7 @@ curl -X POST http://localhost:9280/api/resource-actions/core/Pod/shop/checkout-0
   - Pod eviction reads and verifies the live Pod, then submits a single `policy/v1` eviction POST (`MaxRetries(0)`) with both the mandatory Pod `uid` and the latest verified Pod `resourceVersion` in `deleteOptions.preconditions`. Kubernetes keeps the caller's `uid` precondition across eviction paths (rejecting a replaced Pod with `409 workload_changed`), whereas Kubernetes eviction storage can overwrite a caller-supplied `resourceVersion` precondition when evicting an unhealthy Pod allowed by a PDB, so same-UID writes between Radar's read and the eviction are not guaranteed to return `409` on every path. Node drain retains its existing separate eviction loop.
   - CronJob trigger validates the live CronJob and creates the named Job once; on ambiguous transport/5xx errors it performs at most one read-only provenance lookup (`batch/v1` Job `get`).
 
-### Stable Error Codes (`pkg/resourceactions`)
+### Stable Error Codes
 
 | Status | `error_code` | Meaning |
 |---|---|---|
