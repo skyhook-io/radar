@@ -138,7 +138,7 @@ func driftTracker(cache *ResourceCache) *argoDriftTracker {
 // skips exactly the kinds handled here (isCuratedCRDKind) so there is no
 // double-report, while leaving sibling kinds (e.g. Argo Rollout) to the generic
 // path.
-func DetectGitOpsProblems(dynamicCache *DynamicResourceCache, discovery *ResourceDiscovery, namespace string) []Detection {
+func DetectGitOpsProblems(cache *ResourceCache, dynamicCache *DynamicResourceCache, discovery *ResourceDiscovery, namespace string) []Detection {
 	if dynamicCache == nil || discovery == nil {
 		return nil
 	}
@@ -160,7 +160,6 @@ func DetectGitOpsProblems(dynamicCache *DynamicResourceCache, discovery *Resourc
 	// the typed listers (controller pods, argocd-cm) the stale detector needs.
 	// nil in unit tests that only stand up the dynamic cache — every consumer
 	// here degrades gracefully.
-	cache := GetResourceCache()
 	argoApps := list("Application", argoGroup)
 
 	var problems []Detection

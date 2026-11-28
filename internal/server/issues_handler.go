@@ -84,7 +84,8 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -289,7 +290,8 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -332,7 +334,7 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		CorrelationStatus: read.correlationStatus[correlateID],
 	}
 	if kind == "CronJob" && (group == "batch" || group == "") && namespace != "" && s.canRead(r, "", "events", namespace, "list") {
-		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(namespace, name)
+		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(conn, namespace, name)
 	}
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)

@@ -77,7 +77,7 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	if kind == "secrets" || kind == "secret" {
 		exactGroup = ""
 	}
-	resourceGroup, resource := k8s.ExactNamespaceAccessResource(kind, exactGroup)
+	resourceGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(r.Context()).Discovery(), kind, exactGroup)
 	if resource == "" {
 		return listAuthorization{namespaces: namespaces}, nil
 	}
@@ -166,7 +166,7 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 				return permissionFailure(checked, fmt.Sprintf("no access to %s in namespace %q", gvr.Resource, namespace))
 			}
 		}
-		if gvr, ok := k8s.ExactAccessCRDGVR(kind, group); ok && k8s.RequiresExactNamespaceAccess(gvr) {
+		if gvr, ok := k8s.ExactAccessCRDGVR(k8s.BoundOrCurrent(r.Context()).Discovery(), kind, group); ok && k8s.RequiresExactNamespaceAccess(gvr) {
 			if allowed, checked := s.canReadDecision(r, gvr.Group, gvr.Resource, namespace, "get"); !allowed {
 				return permissionFailure(checked, fmt.Sprintf("no access to %s in namespace %q", kind, namespace))
 			}
