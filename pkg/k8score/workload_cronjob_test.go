@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -228,6 +229,17 @@ func TestTriggerIndexedCronJobGivenNameLeavesRoomForTheIndex(t *testing.T) {
 	}
 }
 
+func assignCreatedJobUID(client *dynamicfake.FakeDynamicClient, uid string) {
+	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		ca := a.(clienttesting.CreateAction)
+		obj := ca.GetObject().(*unstructured.Unstructured)
+		if obj.GetUID() == "" {
+			obj.SetUID(types.UID(uid))
+		}
+		return false, nil, nil
+	})
+}
+
 func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testing.T) {
 	client := newBatchClientWithJobSpec(strings.Repeat("a", 49)+".bc", map[string]any{
 		"completionMode": "Indexed",
@@ -248,8 +260,8 @@ func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testin
 	if first.JobName != second.JobName || first.Digest != second.Digest {
 		t.Fatalf("prepare must be deterministic: first=(%q,%q) second=(%q,%q)", first.JobName, first.Digest, second.JobName, second.Digest)
 	}
-	if first.Job.GetName() != first.JobName || first.Job.GetGenerateName() != "" {
-		t.Fatalf("prepared job must carry fixed name=%q, got name=%q generateName=%q", first.JobName, first.Job.GetName(), first.Job.GetGenerateName())
+	if first.job.GetName() != first.JobName || first.job.GetGenerateName() != "" {
+		t.Fatalf("prepared job must carry fixed name=%q, got name=%q generateName=%q", first.JobName, first.job.GetName(), first.job.GetGenerateName())
 	}
 	if strings.Contains(first.JobName, ".") {
 		t.Fatalf("indexed preselected name %q must not contain '.'", first.JobName)
@@ -257,22 +269,21 @@ func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testin
 	if errs := validation.IsDNS1123Label(fmt.Sprintf("%s-%d", first.JobName, 999)); len(errs) > 0 {
 		t.Fatalf("widest pod hostname for %q is invalid: %v", first.JobName, errs)
 	}
-	if first.Job.GetAnnotations()[CronJobSubmissionAnnotation] != "sub-12345678" {
-		t.Fatalf("missing submission annotation: %v", first.Job.GetAnnotations())
+	if got := first.job.GetAnnotations()[cronJobProvenanceAnnotation]; got != "sub-12345678:"+first.Digest {
+		t.Fatalf("provenance annotation = %q, want %q", got, "sub-12345678:"+first.Digest)
 	}
-	if first.Job.GetLabels()["app"] != "report" {
-		t.Fatalf("missing template label: %v", first.Job.GetLabels())
-	}
-	if !first.Atomicity.NamedCreateAtomic || first.Atomicity.SourceCheckAtomicWithCreate || first.Atomicity.Summary == "" {
-		t.Fatalf("unexpected atomicity descriptor: %+v", first.Atomicity)
+	if first.job.GetLabels()["app"] != "report" {
+		t.Fatalf("missing template label: %v", first.job.GetLabels())
 	}
 
 	wire, err := json.Marshal(first)
 	if err != nil {
 		t.Fatalf("marshal prepared trigger: %v", err)
 	}
-	if strings.Contains(string(wire), "report:v1") || strings.Contains(string(wire), "containers") {
-		t.Fatalf("serialized prepared trigger must not expose raw template data: %s", wire)
+	for _, forbidden := range []string{"report:v1", "containers", cronJobProvenanceAnnotation, "atomicity"} {
+		if strings.Contains(string(wire), forbidden) {
+			t.Fatalf("serialized prepared trigger must not expose %q: %s", forbidden, wire)
+		}
 	}
 }
 
@@ -306,6 +317,7 @@ func TestPrepareCronJobTriggerRejectsInvalidInputAndTerminatingSource(t *testing
 
 func TestCreatePreparedCronJobJobBindsSourceAndDispatchesExactPayload(t *testing.T) {
 	client := newBatchClient("report")
+	assignCreatedJobUID(client, "job-uid-created")
 	cj, err := client.Resource(cronJobsGVR).Namespace("prod").Get(context.Background(), "report", metav1.GetOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -329,19 +341,19 @@ func TestCreatePreparedCronJobJobBindsSourceAndDispatchesExactPayload(t *testing
 	if _, err := client.Resource(cronJobsGVR).Namespace("prod").Update(context.Background(), cj, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{ExpectedSourceResourceVersion: "10"}); !errors.Is(err, ErrCronJobChanged) {
+	if _, err := m.CreatePreparedCronJobJob(context.Background(), prepared, "10"); !errors.Is(err, ErrCronJobChanged) {
 		t.Fatalf("expected ErrCronJobChanged when exact RV pinned, got %v", err)
 	}
 
-	res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+	res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 	if err != nil {
 		t.Fatalf("CreatePreparedCronJobJob: %v", err)
 	}
-	if !res.Created || res.Recovered || res.JobName != "report-reviewed-1" || res.Submission != "sub-abcdef01" {
+	if !res.Created || res.Recovered || res.JobName != "report-reviewed-1" || res.UID != "job-uid-created" || res.Submission != "sub-abcdef01" {
 		t.Fatalf("unexpected result: %+v", res)
 	}
 	job := createdJob(t, client)
-	if job.GetName() != "report-reviewed-1" || job.GetAnnotations()[CronJobSubmissionAnnotation] != "sub-abcdef01" {
+	if job.GetName() != "report-reviewed-1" || job.GetAnnotations()[cronJobProvenanceAnnotation] != "sub-abcdef01:"+prepared.Digest {
 		t.Fatalf("unexpected created job metadata: name=%q ann=%v", job.GetName(), job.GetAnnotations())
 	}
 }
@@ -377,7 +389,7 @@ func TestCreatePreparedCronJobJobRejectsStaleTemplateAndUIDChange(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+			_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 			if !errors.Is(err, ErrCronJobChanged) {
 				t.Fatalf("err = %v, want ErrCronJobChanged", err)
 			}
@@ -398,13 +410,13 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		existing := prepared.Job.DeepCopy()
+		existing := prepared.job.DeepCopy()
 		existing.SetUID("job-uid-1")
 		if _, err := client.Resource(jobsGVR).Namespace("prod").Create(context.Background(), existing, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
 		}
 
-		res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+		res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 		if err != nil {
 			t.Fatalf("recovery failed: %v", err)
 		}
@@ -420,7 +432,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 		if err != nil {
 			t.Fatal(err)
 		}
-		existing := prepared.Job.DeepCopy()
+		existing := prepared.job.DeepCopy()
 		existing.SetUID("job-uid-2")
 		if _, err := client.Resource(jobsGVR).Namespace("prod").Create(context.Background(), existing, metav1.CreateOptions{}); err != nil {
 			t.Fatal(err)
@@ -429,12 +441,45 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 		_ = unstructured.SetNestedSlice(cj.Object, []any{map[string]any{"name": "app", "image": "report:v2"}}, "spec", "jobTemplate", "spec", "template", "spec", "containers")
 		_, _ = client.Resource(cronJobsGVR).Namespace("prod").Update(context.Background(), cj, metav1.UpdateOptions{})
 
-		res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+		res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 		if err != nil {
 			t.Fatalf("stale-source recovery failed: %v", err)
 		}
 		if res.Created || !res.Recovered || res.UID != "job-uid-2" {
 			t.Fatalf("want Recovered=true Created=false UID=job-uid-2, got %+v", res)
+		}
+	})
+
+	t.Run("repeated marker for a different template is refused", func(t *testing.T) {
+		client := newBatchClient("report")
+		m := NewWorkloadManager(client, batchDiscovery())
+		opts := PrepareCronJobTriggerOptions{Submission: "sub-reused001"}
+		v1Prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		existing := v1Prepared.job.DeepCopy()
+		existing.SetUID("job-uid-v1")
+		if _, err := client.Resource(jobsGVR).Namespace("prod").Create(context.Background(), existing, metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+
+		// CronJob template changes to v2; preparing with the same submission token
+		// derives the same JobName but a different payload digest.
+		cj, _ := client.Resource(cronJobsGVR).Namespace("prod").Get(context.Background(), "report", metav1.GetOptions{})
+		_ = unstructured.SetNestedSlice(cj.Object, []any{map[string]any{"name": "app", "image": "report:v2"}}, "spec", "jobTemplate", "spec", "template", "spec", "containers")
+		_, _ = client.Resource(cronJobsGVR).Namespace("prod").Update(context.Background(), cj, metav1.UpdateOptions{})
+
+		v2Prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if v2Prepared.JobName != v1Prepared.JobName || v2Prepared.Digest == v1Prepared.Digest {
+			t.Fatalf("want same deterministic name with distinct digest: v1=(%q,%q) v2=(%q,%q)", v1Prepared.JobName, v1Prepared.Digest, v2Prepared.JobName, v2Prepared.Digest)
+		}
+
+		if _, err := m.CreatePreparedCronJobJob(context.Background(), v2Prepared, ""); !errors.Is(err, ErrJobNameOccupied) {
+			t.Fatalf("repeated marker for different template err = %v, want ErrJobNameOccupied", err)
 		}
 	})
 
@@ -447,7 +492,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 				name: "different submission",
 				mutate: func(j *unstructured.Unstructured) {
 					ann := j.GetAnnotations()
-					ann[CronJobSubmissionAnnotation] = "sub-other9999"
+					ann[cronJobProvenanceAnnotation] = "sub-other9999:deadbeef"
 					j.SetAnnotations(ann)
 				},
 			},
@@ -476,13 +521,14 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 				if err != nil {
 					t.Fatal(err)
 				}
-				occupant := prepared.Job.DeepCopy()
+				occupant := prepared.job.DeepCopy()
+				occupant.SetUID("job-uid-occupant")
 				tc.mutate(occupant)
 				if _, err := client.Resource(jobsGVR).Namespace("prod").Create(context.Background(), occupant, metav1.CreateOptions{}); err != nil {
 					t.Fatal(err)
 				}
 
-				_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+				_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 				if !errors.Is(err, ErrJobNameOccupied) {
 					t.Fatalf("err = %v, want ErrJobNameOccupied", err)
 				}
@@ -508,40 +554,74 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "batch", Resource: "jobs"}, prepared.JobName, errors.New("denied"))
 		})
 
-		_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{})
+		_, err = m.CreatePreparedCronJobJob(context.Background(), prepared, "")
 		if !errors.Is(err, ErrCronJobProvenanceUnchecked) || !apierrors.IsForbidden(err) {
 			t.Fatalf("err = %v, want wrapped ErrCronJobProvenanceUnchecked + Forbidden", err)
 		}
 	})
 }
 
-func TestCreatePreparedCronJobJobDryRunAndTamperRejection(t *testing.T) {
+func TestCreatePreparedCronJobJobValidatesCreatedResponseAndTamperRejection(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*unstructured.Unstructured)
+	}{
+		{
+			name:   "missing created Job UID",
+			mutate: func(j *unstructured.Unstructured) { j.SetUID("") },
+		},
+		{
+			name:   "mismatched created Job name",
+			mutate: func(j *unstructured.Unstructured) { j.SetUID("job-uid-1"); j.SetName("other-job") },
+		},
+		{
+			name: "wrong source UID in ownerReferences",
+			mutate: func(j *unstructured.Unstructured) {
+				j.SetUID("job-uid-1")
+				refs := j.GetOwnerReferences()
+				refs[0].UID = "other-cj-uid"
+				j.SetOwnerReferences(refs)
+			},
+		},
+		{
+			name: "stripped provenance annotation",
+			mutate: func(j *unstructured.Unstructured) {
+				j.SetUID("job-uid-1")
+				ann := j.GetAnnotations()
+				delete(ann, cronJobProvenanceAnnotation)
+				j.SetAnnotations(ann)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newBatchClient("report")
+			m := NewWorkloadManager(client, batchDiscovery())
+			prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-verify001"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
+				created := a.(clienttesting.CreateAction).GetObject().(*unstructured.Unstructured).DeepCopy()
+				tc.mutate(created)
+				return true, created, nil
+			})
+			if _, err := m.CreatePreparedCronJobJob(context.Background(), prepared, ""); !errors.Is(err, ErrCronJobProvenanceUnchecked) {
+				t.Fatalf("err = %v, want ErrCronJobProvenanceUnchecked", err)
+			}
+		})
+	}
+
+	// Mutating prepared.job after prepare must fail validation against Digest.
 	client := newBatchClient("report")
-	var sawDryRun []string
-	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
-		ca := a.(clienttesting.CreateActionImpl)
-		sawDryRun = ca.CreateOptions.DryRun
-		return false, nil, nil
-	})
 	m := NewWorkloadManager(client, batchDiscovery())
-	prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-dryrun001"})
+	prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-tamper001"})
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	res, err := m.CreatePreparedCronJobJob(context.Background(), prepared, CronJobTriggerDispatchOptions{DryRun: true})
-	if err != nil {
-		t.Fatalf("DryRun dispatch failed: %v", err)
-	}
-	if len(sawDryRun) != 1 || sawDryRun[0] != metav1.DryRunAll || !res.Created || res.UID != "" {
-		t.Fatalf("unexpected dry-run result: dryRun=%v res=%+v", sawDryRun, res)
-	}
-
-	// Mutating prepared.Job after prepare must fail validation against Digest.
 	tampered := *prepared
-	tampered.Job = prepared.Job.DeepCopy()
-	_ = unstructured.SetNestedField(tampered.Job.Object, int64(99), "spec", "backoffLimit")
-	if _, err := m.CreatePreparedCronJobJob(context.Background(), &tampered, CronJobTriggerDispatchOptions{SkipSourceReverify: true}); err == nil {
+	tampered.job = prepared.job.DeepCopy()
+	_ = unstructured.SetNestedField(tampered.job.Object, int64(99), "spec", "backoffLimit")
+	if _, err := m.CreatePreparedCronJobJob(context.Background(), &tampered, ""); err == nil {
 		t.Fatal("expected tampered prepared job payload to fail validation")
 	}
 }

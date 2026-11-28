@@ -7,10 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -25,6 +25,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
+const maxRollbackDiffItems = 16
+
 var (
 	ErrInvalidRollbackRevision   = errors.New("rollback revision must be a positive integer")
 	ErrRollbackRevisionNotFound  = errors.New("rollback revision not found")
@@ -38,15 +40,8 @@ var (
 type RollbackAdmissionOutcome string
 
 const (
-	// RollbackAdmissionExact means the persisted Deployment template and
-	// restored annotations match the reviewed target exactly.
-	RollbackAdmissionExact RollbackAdmissionOutcome = "exact"
-	// RollbackAdmissionMutated means Kubernetes persisted a template change,
-	// but admission modified the template or restored annotations relative to
-	// the reviewed target.
-	RollbackAdmissionMutated RollbackAdmissionOutcome = "mutated"
-	// RollbackAdmissionNotStored means admission reverted the template so the
-	// persisted Deployment still matches the pre-rollback template.
+	RollbackAdmissionExact     RollbackAdmissionOutcome = "exact"
+	RollbackAdmissionMutated   RollbackAdmissionOutcome = "mutated"
 	RollbackAdmissionNotStored RollbackAdmissionOutcome = "not_stored"
 )
 
@@ -61,108 +56,66 @@ type DeploymentRollbackTarget struct {
 }
 
 // DeploymentRollbackRevisionRef pins the exact owned ReplicaSet and template
-// digest selected for rollback.
+// digest selected for rollback without exposing arbitrary annotation values.
 type DeploymentRollbackRevisionRef struct {
-	Number                    int64     `json:"number"`
-	ReplicaSetName            string    `json:"replicaSetName"`
-	ReplicaSetUID             types.UID `json:"replicaSetUID"`
-	ReplicaSetResourceVersion string    `json:"replicaSetResourceVersion,omitempty"`
-	PodHash                   string    `json:"podHash,omitempty"`
-	CreatedAt                 time.Time `json:"createdAt,omitempty"`
-	ChangeCause               string    `json:"changeCause,omitempty"`
-	TemplateDigest            string    `json:"templateDigest"`
+	Number         int64     `json:"number"`
+	ReplicaSetName string    `json:"replicaSetName"`
+	ReplicaSetUID  types.UID `json:"replicaSetUID"`
+	PodHash        string    `json:"podHash,omitempty"`
+	TemplateDigest string    `json:"templateDigest"`
 }
 
-// DeploymentRollbackContainerChange describes one redacted container change.
-type DeploymentRollbackContainerChange struct {
-	Type        string `json:"type"`
-	Name        string `json:"name"`
-	Change      string `json:"change"` // "added", "removed", "updated"
-	BeforeImage string `json:"beforeImage,omitempty"`
-	AfterImage  string `json:"afterImage,omitempty"`
+// DeploymentRollbackImageChange describes one container image transition.
+type DeploymentRollbackImageChange struct {
+	Container string `json:"container"`
+	Before    string `json:"before,omitempty"`
+	After     string `json:"after,omitempty"`
 }
 
-// DeploymentRollbackDiff holds redacted, operator-facing rollback changes
-// without exposing raw Pod templates or secret/env values.
+// DeploymentRollbackDiff holds a bounded, redacted summary of rollback changes
+// without exposing raw Pod templates or annotation/env values.
 type DeploymentRollbackDiff struct {
-	ContainerChanges   []DeploymentRollbackContainerChange `json:"containerChanges,omitempty"`
-	ChangedSections    []string                            `json:"changedSections,omitempty"`
-	EnvKeysAdded       []string                            `json:"envKeysAdded,omitempty"`
-	EnvKeysRemoved     []string                            `json:"envKeysRemoved,omitempty"`
-	EnvKeysChanged     []string                            `json:"envKeysChanged,omitempty"`
-	VolumesAdded       []string                            `json:"volumesAdded,omitempty"`
-	VolumesRemoved     []string                            `json:"volumesRemoved,omitempty"`
-	VolumesChanged     []string                            `json:"volumesChanged,omitempty"`
-	AnnotationsAdded   []string                            `json:"annotationsAdded,omitempty"`
-	AnnotationsRemoved []string                            `json:"annotationsRemoved,omitempty"`
-	AnnotationsChanged []string                            `json:"annotationsChanged,omitempty"`
-}
-
-// DeploymentRollbackSummary is the safe UI summary for a Deployment rollback.
-type DeploymentRollbackSummary struct {
-	FromRevision     int64                  `json:"fromRevision,omitempty"`
-	ToRevision       int64                  `json:"toRevision"`
-	TargetReplicaSet string                 `json:"targetReplicaSet"`
-	TargetPodHash    string                 `json:"targetPodHash,omitempty"`
-	ChangeCause      string                 `json:"changeCause,omitempty"`
-	Diff             DeploymentRollbackDiff `json:"diff"`
+	ChangedSections       []string                        `json:"changedSections,omitempty"`
+	ImageChanges          []DeploymentRollbackImageChange `json:"imageChanges,omitempty"`
+	ChangedAnnotationKeys []string                        `json:"changedAnnotationKeys,omitempty"`
 }
 
 // PreparedDeploymentRollback pins both the live Deployment and the exact owned
-// ReplicaSet revision used for preview. Raw template and annotation maps are
-// excluded from JSON serialization so raw templates never cross an API contract.
+// ReplicaSet revision used for preview. Raw templates and annotation values
+// stay private.
 type PreparedDeploymentRollback struct {
-	Target              DeploymentRollbackTarget      `json:"target"`
-	Revision            DeploymentRollbackRevisionRef `json:"revision"`
-	Summary             DeploymentRollbackSummary     `json:"summary"`
-	Digest              string                        `json:"digest"`
-	DigestMaterial      []byte                        `json:"-"`
-	TargetTemplate      map[string]any                `json:"-"`
-	RestoredAnnotations map[string]string             `json:"-"`
+	Target   DeploymentRollbackTarget      `json:"target"`
+	Revision DeploymentRollbackRevisionRef `json:"revision"`
+	Diff     DeploymentRollbackDiff        `json:"diff"`
+	Digest   string                        `json:"digest"`
+
+	targetTemplate      map[string]any
+	restoredAnnotations map[string]string
 }
 
-// DeploymentRollbackDispatchOptions controls version preconditions and dry-run.
-type DeploymentRollbackDispatchOptions struct {
-	// ExpectedResourceVersion optionally requires an exact Deployment
-	// resourceVersion. When empty, status-only resourceVersion churn is
-	// re-checked and retried (bounded) while any UID, live-template, pause,
-	// terminating, or target-revision change is refused.
-	ExpectedResourceVersion string
-	// DryRun sends the conditional JSON patch with server dry-run.
-	DryRun bool
-}
-
-// DeploymentRollbackResult reports the persisted outcome of a reviewed rollback.
+// DeploymentRollbackResult reports the persisted outcome of one reviewed rollback.
 type DeploymentRollbackResult struct {
 	Target                   DeploymentRollbackTarget      `json:"target"`
 	Revision                 DeploymentRollbackRevisionRef `json:"revision"`
-	Summary                  DeploymentRollbackSummary     `json:"summary"`
 	PersistedResourceVersion string                        `json:"persistedResourceVersion,omitempty"`
 	PersistedGeneration      int64                         `json:"persistedGeneration,omitempty"`
-	Changed                  bool                          `json:"changed"`
-	StoredMatchesRequested   bool                          `json:"storedMatchesRequested"`
 	AdmissionOutcome         RollbackAdmissionOutcome      `json:"admissionOutcome"`
 	AdmissionDiff            *DeploymentRollbackDiff       `json:"admissionDiff,omitempty"`
 }
 
-// selectDeploymentRevisionReplicaSet finds the ReplicaSet owned by deploymentUID
-// matching revision.
 func selectDeploymentRevisionReplicaSet(rsList []unstructured.Unstructured, deploymentUID types.UID, revision int64) *unstructured.Unstructured {
 	for i := range rsList {
 		rs := &rsList[i]
 		if !ownedBy(rs, deploymentUID) {
 			continue
 		}
-		revNum, err := strconv.ParseInt(rs.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64)
-		if err == nil && revNum == revision {
+		if revNum, err := strconv.ParseInt(rs.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64); err == nil && revNum == revision {
 			return rs
 		}
 	}
 	return nil
 }
 
-// extractDeploymentRollbackTemplate copies targetRS's spec.template and strips
-// the controller-managed pod-template-hash label.
 func extractDeploymentRollbackTemplate(targetRS *unstructured.Unstructured, revision int64) (map[string]any, error) {
 	rawTemplate, found, err := unstructured.NestedMap(targetRS.Object, "spec", "template")
 	if err != nil || !found {
@@ -180,8 +133,6 @@ func extractDeploymentRollbackTemplate(targetRS *unstructured.Unstructured, revi
 	return template, nil
 }
 
-// mergeDeploymentRollbackAnnotations preserves Deployment controller bookkeeping
-// annotations from live and restores every other annotation from targetRS.
 func mergeDeploymentRollbackAnnotations(live, targetRS *unstructured.Unstructured) map[string]string {
 	annotations := map[string]string{}
 	for k, v := range live.GetAnnotations() {
@@ -225,15 +176,9 @@ func buildDeploymentRollbackPatch(resourceVersion string, pinUID types.UID, temp
 }
 
 func canonicalPodTemplateDigest(template map[string]any) (string, error) {
-	var typed corev1.PodTemplateSpec
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(template, &typed); err != nil {
+	typed, err := normalizePodTemplate(template, true)
+	if err != nil {
 		return "", err
-	}
-	if len(typed.Labels) > 0 {
-		delete(typed.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		if len(typed.Labels) == 0 {
-			typed.Labels = nil
-		}
 	}
 	b, err := json.Marshal(typed)
 	if err != nil {
@@ -256,20 +201,16 @@ type deploymentRollbackDigestEnvelope struct {
 	RestoredTargetNonKept  map[string]string `json:"restoredTargetNonKept"`
 }
 
-func deploymentRollbackDigest(
-	deployment, targetRS *unstructured.Unstructured,
-	revision int64,
-	liveTemplate, targetTemplate map[string]any,
-) (templateDigest string, material []byte, digest string, err error) {
+func deploymentRollbackDigest(deployment, targetRS *unstructured.Unstructured, revision int64, liveTemplate, targetTemplate map[string]any) (templateDigest, digest string, err error) {
 	liveDigest, err := canonicalPodTemplateDigest(liveTemplate)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("hash live pod template: %w", err)
+		return "", "", fmt.Errorf("hash live pod template: %w", err)
 	}
 	templateDigest, err = canonicalPodTemplateDigest(targetTemplate)
 	if err != nil {
-		return "", nil, "", fmt.Errorf("hash target pod template: %w", err)
+		return "", "", fmt.Errorf("hash target pod template: %w", err)
 	}
-	material, err = json.Marshal(deploymentRollbackDigestEnvelope{
+	material, err := json.Marshal(deploymentRollbackDigestEnvelope{
 		Namespace:              deployment.GetNamespace(),
 		Name:                   deployment.GetName(),
 		UID:                    deployment.GetUID(),
@@ -282,29 +223,51 @@ func deploymentRollbackDigest(
 		RestoredTargetNonKept:  nonKeptDeploymentAnnotations(targetRS.GetAnnotations()),
 	})
 	if err != nil {
-		return "", nil, "", fmt.Errorf("marshal deployment rollback digest material: %w", err)
+		return "", "", fmt.Errorf("marshal deployment rollback digest: %w", err)
 	}
 	sum := sha256.Sum256(material)
-	return templateDigest, material, hex.EncodeToString(sum[:]), nil
+	return templateDigest, hex.EncodeToString(sum[:]), nil
 }
 
-func buildPreparedDeploymentRollback(deployment, targetRS *unstructured.Unstructured, revision int64) (*PreparedDeploymentRollback, error) {
+func checkDeploymentRollbackPreconditions(deployment *unstructured.Unstructured) error {
 	if deployment == nil {
-		return nil, fmt.Errorf("deployment is required")
-	}
-	if revision < 1 {
-		return nil, fmt.Errorf("%w: got %d", ErrInvalidRollbackRevision, revision)
+		return fmt.Errorf("deployment is required")
 	}
 	namespace, name := deployment.GetNamespace(), deployment.GetName()
 	if !deployment.GetDeletionTimestamp().IsZero() {
-		return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadTerminating)
+		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadTerminating)
 	}
 	if deployment.GetUID() == "" {
-		return nil, fmt.Errorf("Deployment %s/%s has no metadata.uid", namespace, name)
+		return fmt.Errorf("Deployment %s/%s has no metadata.uid", namespace, name)
 	}
 	if paused, _, _ := unstructured.NestedBool(deployment.Object, "spec", "paused"); paused {
-		return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
+		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
 	}
+	return nil
+}
+
+// PrepareDeploymentRollback reads the live Deployment and its owned ReplicaSet
+// for the explicit revision, pinning both and computing a bounded, redacted diff.
+func (m *WorkloadManager) PrepareDeploymentRollback(ctx context.Context, namespace, name string, revision int64) (*PreparedDeploymentRollback, error) {
+	if revision < 1 {
+		return nil, fmt.Errorf("%w: got %d", ErrInvalidRollbackRevision, revision)
+	}
+	deployGVR, err := m.requireWorkloadGVR("deployments")
+	if err != nil {
+		return nil, err
+	}
+	deployment, err := m.dynClient.Resource(deployGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get deployment: %w", err)
+	}
+	if err := checkDeploymentRollbackPreconditions(deployment); err != nil {
+		return nil, err
+	}
+	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	targetRS := selectDeploymentRevisionReplicaSet(rsList, deployment.GetUID(), revision)
 	if targetRS == nil {
 		return nil, fmt.Errorf("%w: revision %d of Deployment %s/%s", ErrRollbackRevisionNotFound, revision, namespace, name)
 	}
@@ -323,226 +286,124 @@ func buildPreparedDeploymentRollback(deployment, targetRS *unstructured.Unstruct
 		return nil, fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
 	}
 
-	restoredAnnotations := mergeDeploymentRollbackAnnotations(deployment, targetRS)
-	templateDigest, material, digest, err := deploymentRollbackDigest(deployment, targetRS, revision, liveTemplate, targetTemplate)
+	templateDigest, digest, err := deploymentRollbackDigest(deployment, targetRS, revision, liveTemplate, targetTemplate)
 	if err != nil {
 		return nil, err
 	}
-
 	currentRev, _ := strconv.ParseInt(deployment.GetAnnotations()["deployment.kubernetes.io/revision"], 10, 64)
-	diff := summarizeDeploymentRollbackDiff(
-		liveTemplate,
-		targetTemplate,
-		nonKeptDeploymentAnnotations(deployment.GetAnnotations()),
-		nonKeptDeploymentAnnotations(targetRS.GetAnnotations()),
-	)
-
-	target := DeploymentRollbackTarget{
-		Namespace:       namespace,
-		Name:            name,
-		UID:             deployment.GetUID(),
-		ResourceVersion: deployment.GetResourceVersion(),
-		Generation:      deployment.GetGeneration(),
-		CurrentRevision: currentRev,
-	}
-	revRef := DeploymentRollbackRevisionRef{
-		Number:                    revision,
-		ReplicaSetName:            targetRS.GetName(),
-		ReplicaSetUID:             targetRS.GetUID(),
-		ReplicaSetResourceVersion: targetRS.GetResourceVersion(),
-		PodHash:                   targetRS.GetLabels()[appsv1.DefaultDeploymentUniqueLabelKey],
-		CreatedAt:                 targetRS.GetCreationTimestamp().Time,
-		ChangeCause:               targetRS.GetAnnotations()["kubernetes.io/change-cause"],
-		TemplateDigest:            templateDigest,
-	}
-	summary := DeploymentRollbackSummary{
-		FromRevision:     currentRev,
-		ToRevision:       revision,
-		TargetReplicaSet: revRef.ReplicaSetName,
-		TargetPodHash:    revRef.PodHash,
-		ChangeCause:      revRef.ChangeCause,
-		Diff:             diff,
-	}
 
 	return &PreparedDeploymentRollback{
-		Target:              target,
-		Revision:            revRef,
-		Summary:             summary,
+		Target: DeploymentRollbackTarget{
+			Namespace:       namespace,
+			Name:            name,
+			UID:             deployment.GetUID(),
+			ResourceVersion: deployment.GetResourceVersion(),
+			Generation:      deployment.GetGeneration(),
+			CurrentRevision: currentRev,
+		},
+		Revision: DeploymentRollbackRevisionRef{
+			Number:         revision,
+			ReplicaSetName: targetRS.GetName(),
+			ReplicaSetUID:  targetRS.GetUID(),
+			PodHash:        targetRS.GetLabels()[appsv1.DefaultDeploymentUniqueLabelKey],
+			TemplateDigest: templateDigest,
+		},
+		Diff: summarizeDeploymentRollbackDiff(
+			liveTemplate,
+			targetTemplate,
+			nonKeptDeploymentAnnotations(deployment.GetAnnotations()),
+			nonKeptDeploymentAnnotations(targetRS.GetAnnotations()),
+		),
 		Digest:              digest,
-		DigestMaterial:      material,
-		TargetTemplate:      targetTemplate,
-		RestoredAnnotations: restoredAnnotations,
+		targetTemplate:      targetTemplate,
+		restoredAnnotations: mergeDeploymentRollbackAnnotations(deployment, targetRS),
 	}, nil
 }
 
-// PrepareDeploymentRollback reads the live Deployment and its owned ReplicaSet
-// for the explicit revision, pinning both and computing redacted summary and
-// digest material for review.
-func (m *WorkloadManager) PrepareDeploymentRollback(ctx context.Context, namespace, name string, revision int64) (*PreparedDeploymentRollback, error) {
-	if revision < 1 {
-		return nil, fmt.Errorf("%w: got %d", ErrInvalidRollbackRevision, revision)
-	}
-	if m.dynClient == nil {
-		return nil, fmt.Errorf("dynamic client not initialized")
-	}
-	deployGVR, ok, err := m.workloadGVR("deployments")
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("deployments resource not found")
-	}
-	deployment, err := m.dynClient.Resource(deployGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get deployment: %w", err)
-	}
-	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
-	if err != nil {
-		return nil, err
-	}
-	targetRS := selectDeploymentRevisionReplicaSet(rsList, deployment.GetUID(), revision)
-	return buildPreparedDeploymentRollback(deployment, targetRS, revision)
-}
-
 func validatePreparedDeploymentRollback(prepared *PreparedDeploymentRollback) error {
-	if prepared == nil {
-		return fmt.Errorf("prepared deployment rollback is required")
+	if prepared == nil || prepared.Target.Namespace == "" || prepared.Target.Name == "" || prepared.Target.UID == "" ||
+		prepared.Revision.Number < 1 || prepared.Revision.ReplicaSetName == "" || prepared.Revision.ReplicaSetUID == "" ||
+		prepared.Revision.TemplateDigest == "" || prepared.Digest == "" || prepared.targetTemplate == nil {
+		return fmt.Errorf("prepared deployment rollback identity, revision, digest, and target template are required")
 	}
-	if prepared.Target.Namespace == "" || prepared.Target.Name == "" || prepared.Target.UID == "" {
-		return fmt.Errorf("prepared deployment target identity (namespace, name, uid) is required")
-	}
-	if prepared.Revision.Number < 1 || prepared.Revision.ReplicaSetName == "" || prepared.Revision.ReplicaSetUID == "" || prepared.Revision.TemplateDigest == "" {
-		return fmt.Errorf("prepared rollback revision identity and template digest are required")
-	}
-	if prepared.Digest == "" || prepared.TargetTemplate == nil {
-		return fmt.Errorf("prepared rollback digest and target template are required")
-	}
-	actualTemplateDigest, err := canonicalPodTemplateDigest(prepared.TargetTemplate)
-	if err != nil {
-		return fmt.Errorf("invalid prepared target template: %w", err)
-	}
-	if actualTemplateDigest != prepared.Revision.TemplateDigest {
+	actualTemplateDigest, err := canonicalPodTemplateDigest(prepared.targetTemplate)
+	if err != nil || actualTemplateDigest != prepared.Revision.TemplateDigest {
 		return fmt.Errorf("prepared target template does not match revision template digest")
 	}
 	return nil
 }
 
 // ApplyPreparedDeploymentRollback re-verifies the live Deployment and pinned
-// owned ReplicaSet, applies a conditional JSON Patch bound to UID and
-// resourceVersion, and classifies the persisted admission outcome.
-func (m *WorkloadManager) ApplyPreparedDeploymentRollback(ctx context.Context, prepared *PreparedDeploymentRollback, opts DeploymentRollbackDispatchOptions) (*DeploymentRollbackResult, error) {
+// owned ReplicaSet, dispatches one conditional JSON Patch bound to UID and
+// resourceVersion without retrying, and classifies the persisted outcome.
+// A Kubernetes conflict requires a fresh review; a lost response never triggers
+// another mutation.
+func (m *WorkloadManager) ApplyPreparedDeploymentRollback(ctx context.Context, prepared *PreparedDeploymentRollback, expectedResourceVersion string) (*DeploymentRollbackResult, error) {
 	if err := validatePreparedDeploymentRollback(prepared); err != nil {
 		return nil, err
 	}
-	if m.dynClient == nil {
-		return nil, fmt.Errorf("dynamic client not initialized")
-	}
-	deployGVR, ok, err := m.workloadGVR("deployments")
+	deployGVR, err := m.requireWorkloadGVR("deployments")
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("deployments resource not found")
 	}
 
 	namespace, name := prepared.Target.Namespace, prepared.Target.Name
 	deploys := m.dynClient.Resource(deployGVR).Namespace(namespace)
 
-	maxAttempts := 4
-	if opts.ExpectedResourceVersion != "" || opts.DryRun {
-		maxAttempts = 1
+	live, err := deploys.Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get deployment: %w", err)
+	}
+	if live.GetUID() != prepared.Target.UID {
+		return nil, fmt.Errorf("Deployment %s/%s UID changed: %w", namespace, name, ErrDeploymentRollbackChanged)
+	}
+	if err := checkDeploymentRollbackPreconditions(live); err != nil {
+		return nil, err
+	}
+	if expectedResourceVersion != "" && live.GetResourceVersion() != expectedResourceVersion {
+		return nil, fmt.Errorf("Deployment %s/%s resourceVersion changed: %w", namespace, name, ErrDeploymentRollbackChanged)
 	}
 
-	for attempt := 1; ; attempt++ {
-		live, err := deploys.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return nil, fmt.Errorf("failed to get deployment: %w", err)
-		}
-		if live.GetUID() != prepared.Target.UID {
-			return nil, fmt.Errorf("Deployment %s/%s UID changed: %w", namespace, name, ErrDeploymentRollbackChanged)
-		}
-		if !live.GetDeletionTimestamp().IsZero() {
-			return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadTerminating)
-		}
-		if paused, _, _ := unstructured.NestedBool(live.Object, "spec", "paused"); paused {
-			return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
-		}
-		if opts.ExpectedResourceVersion != "" && live.GetResourceVersion() != opts.ExpectedResourceVersion {
-			return nil, fmt.Errorf("Deployment %s/%s resourceVersion changed: %w", namespace, name, ErrDeploymentRollbackChanged)
-		}
-
-		rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
-		if err != nil {
-			return nil, err
-		}
-		targetRS := selectDeploymentRevisionReplicaSet(rsList, live.GetUID(), prepared.Revision.Number)
-		if targetRS == nil {
-			return nil, fmt.Errorf("revision %d of Deployment %s/%s is no longer present: %w", prepared.Revision.Number, namespace, name, ErrRollbackRevisionChanged)
-		}
-		if targetRS.GetUID() != prepared.Revision.ReplicaSetUID || targetRS.GetName() != prepared.Revision.ReplicaSetName {
-			return nil, fmt.Errorf("revision %d ReplicaSet was replaced: %w", prepared.Revision.Number, ErrRollbackRevisionChanged)
-		}
-
-		liveTargetTemplate, err := extractDeploymentRollbackTemplate(targetRS, prepared.Revision.Number)
-		if err != nil {
-			return nil, err
-		}
-		liveTargetDigest, err := canonicalPodTemplateDigest(liveTargetTemplate)
-		if err != nil {
-			return nil, fmt.Errorf("hash live revision template: %w", err)
-		}
-		if liveTargetDigest != prepared.Revision.TemplateDigest {
-			return nil, fmt.Errorf("revision %d template contents changed: %w", prepared.Revision.Number, ErrRollbackRevisionChanged)
-		}
-
-		rebuilt, err := buildPreparedDeploymentRollback(live, targetRS, prepared.Revision.Number)
-		if err != nil {
-			return nil, err
-		}
-		if rebuilt.Digest != prepared.Digest {
-			if !mapsEqual(nonKeptDeploymentAnnotations(targetRS.GetAnnotations()), nonKeptDeploymentAnnotations(prepared.RestoredAnnotations)) {
-				return nil, fmt.Errorf("revision %d annotations changed: %w", prepared.Revision.Number, ErrRollbackRevisionChanged)
-			}
-			return nil, fmt.Errorf("Deployment %s/%s changed after review: %w", namespace, name, ErrDeploymentRollbackChanged)
-		}
-
-		liveVersion := live.GetResourceVersion()
-		patch, err := buildDeploymentRollbackPatch(liveVersion, prepared.Target.UID, prepared.TargetTemplate, rebuilt.RestoredAnnotations)
-		if err != nil {
-			return nil, err
-		}
-
-		patchOpts := metav1.PatchOptions{}
-		if opts.DryRun {
-			patchOpts.DryRun = []string{metav1.DryRunAll}
-		}
-		updated, err := deploys.Patch(ctx, name, types.JSONPatchType, patch, patchOpts)
-		if apierrors.IsConflict(err) {
-			latest, readErr := deploys.Get(ctx, name, metav1.GetOptions{})
-			if readErr != nil {
-				return nil, fmt.Errorf("failed to re-read deployment after conflict: %w", readErr)
-			}
-			if latest.GetUID() != prepared.Target.UID {
-				return nil, fmt.Errorf("Deployment %s/%s UID changed: %w", namespace, name, ErrDeploymentRollbackChanged)
-			}
-			if latest.GetResourceVersion() == liveVersion {
-				return nil, rollbackPatchError("Deployment", namespace, name, err)
-			}
-			if opts.ExpectedResourceVersion != "" || opts.DryRun || attempt == maxAttempts {
-				return nil, fmt.Errorf("Deployment %s/%s resourceVersion changed: %w", namespace, name, ErrDeploymentRollbackChanged)
-			}
-			continue
-		}
-		if err != nil {
-			if workloadrestart.IsImmutableUID(err) || isUIDTestFailure(err) {
-				return nil, fmt.Errorf("Deployment %s/%s UID changed: %w", namespace, name, ErrDeploymentRollbackChanged)
-			}
-			return nil, rollbackPatchError("Deployment", namespace, name, err)
-		}
-
-		liveTemplate, _, _ := unstructured.NestedMap(live.Object, "spec", "template")
-		return classifyRollbackAdmission(prepared, liveTemplate, updated, opts.DryRun)
+	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
+	if err != nil {
+		return nil, err
 	}
+	targetRS := selectDeploymentRevisionReplicaSet(rsList, live.GetUID(), prepared.Revision.Number)
+	if targetRS == nil || targetRS.GetUID() != prepared.Revision.ReplicaSetUID || targetRS.GetName() != prepared.Revision.ReplicaSetName {
+		return nil, fmt.Errorf("revision %d ReplicaSet changed or missing: %w", prepared.Revision.Number, ErrRollbackRevisionChanged)
+	}
+
+	liveTargetTemplate, err := extractDeploymentRollbackTemplate(targetRS, prepared.Revision.Number)
+	if err != nil {
+		return nil, err
+	}
+	liveTemplate, _, _ := unstructured.NestedMap(live.Object, "spec", "template")
+	liveTargetDigest, liveDigest, err := deploymentRollbackDigest(live, targetRS, prepared.Revision.Number, liveTemplate, liveTargetTemplate)
+	if err != nil {
+		return nil, err
+	}
+	if liveDigest != prepared.Digest {
+		if liveTargetDigest != prepared.Revision.TemplateDigest ||
+			!maps.Equal(nonKeptDeploymentAnnotations(targetRS.GetAnnotations()), nonKeptDeploymentAnnotations(prepared.restoredAnnotations)) {
+			return nil, fmt.Errorf("revision %d contents changed: %w", prepared.Revision.Number, ErrRollbackRevisionChanged)
+		}
+		return nil, fmt.Errorf("Deployment %s/%s changed after review: %w", namespace, name, ErrDeploymentRollbackChanged)
+	}
+
+	restoredAnnotations := mergeDeploymentRollbackAnnotations(live, targetRS)
+	patch, err := buildDeploymentRollbackPatch(live.GetResourceVersion(), prepared.Target.UID, prepared.targetTemplate, restoredAnnotations)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := deploys.Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{})
+	if err != nil {
+		if apierrors.IsConflict(err) || workloadrestart.IsImmutableUID(err) || isUIDTestFailure(err) {
+			return nil, fmt.Errorf("Deployment %s/%s changed: %w: %w", namespace, name, ErrDeploymentRollbackChanged, err)
+		}
+		return nil, rollbackPatchError("Deployment", namespace, name, err)
+	}
+
+	return classifyRollbackAdmission(prepared, liveTemplate, updated)
 }
 
 func isUIDTestFailure(err error) bool {
@@ -553,27 +414,21 @@ func isUIDTestFailure(err error) bool {
 	return strings.Contains(msg, "/metadata/uid") && (strings.Contains(msg, "test") || strings.Contains(msg, "does not match"))
 }
 
-func classifyRollbackAdmission(
-	prepared *PreparedDeploymentRollback,
-	liveTemplate map[string]any,
-	updated *unstructured.Unstructured,
-	dryRun bool,
-) (*DeploymentRollbackResult, error) {
+func classifyRollbackAdmission(prepared *PreparedDeploymentRollback, liveTemplate map[string]any, updated *unstructured.Unstructured) (*DeploymentRollbackResult, error) {
 	result := &DeploymentRollbackResult{
 		Target:   prepared.Target,
 		Revision: prepared.Revision,
-		Summary:  prepared.Summary,
 	}
-	if updated == nil {
-		return result, fmt.Errorf("deployment rollback returned no object")
-	}
-	if !dryRun {
-		result.PersistedResourceVersion = updated.GetResourceVersion()
-		result.PersistedGeneration = updated.GetGeneration()
+	if updated == nil || updated.GetUID() != prepared.Target.UID || updated.GetNamespace() != prepared.Target.Namespace || updated.GetName() != prepared.Target.Name {
+		result.AdmissionOutcome = RollbackAdmissionNotStored
+		return result, fmt.Errorf("deployment rollback returned unexpected target object: %w", ErrRollbackNotStored)
 	}
 
+	result.PersistedResourceVersion = updated.GetResourceVersion()
+	result.PersistedGeneration = updated.GetGeneration()
+
 	storedTemplate, _, _ := unstructured.NestedMap(updated.Object, "spec", "template")
-	storedMatchesRequested, err := podTemplatesEqual(storedTemplate, prepared.TargetTemplate, true)
+	storedMatchesRequested, err := podTemplatesEqual(storedTemplate, prepared.targetTemplate, true)
 	if err != nil {
 		return result, fmt.Errorf("compare persisted template with requested rollback: %w", err)
 	}
@@ -582,316 +437,112 @@ func classifyRollbackAdmission(
 		return result, fmt.Errorf("compare persisted template with prior template: %w", err)
 	}
 
+	expectedNonKept := nonKeptDeploymentAnnotations(prepared.restoredAnnotations)
+	storedNonKept := nonKeptDeploymentAnnotations(updated.GetAnnotations())
+
 	if storedStillLive && !storedMatchesRequested {
-		result.Changed = false
-		result.StoredMatchesRequested = false
 		result.AdmissionOutcome = RollbackAdmissionNotStored
-		diff := summarizeDeploymentRollbackDiff(
-			prepared.TargetTemplate,
-			storedTemplate,
-			nonKeptDeploymentAnnotations(prepared.RestoredAnnotations),
-			nonKeptDeploymentAnnotations(updated.GetAnnotations()),
-		)
+		diff := summarizeDeploymentRollbackDiff(prepared.targetTemplate, storedTemplate, expectedNonKept, storedNonKept)
 		result.AdmissionDiff = &diff
 		return result, ErrRollbackNotStored
 	}
-
-	expectedNonKept := nonKeptDeploymentAnnotations(prepared.RestoredAnnotations)
-	storedNonKept := nonKeptDeploymentAnnotations(updated.GetAnnotations())
-	annotationsMatch := mapsEqual(expectedNonKept, storedNonKept)
-
-	result.Changed = true
-	if storedMatchesRequested && annotationsMatch {
-		result.StoredMatchesRequested = true
+	if storedMatchesRequested && maps.Equal(expectedNonKept, storedNonKept) {
 		result.AdmissionOutcome = RollbackAdmissionExact
 		return result, nil
 	}
 
-	result.StoredMatchesRequested = false
 	result.AdmissionOutcome = RollbackAdmissionMutated
-	diff := summarizeDeploymentRollbackDiff(prepared.TargetTemplate, storedTemplate, expectedNonKept, storedNonKept)
+	diff := summarizeDeploymentRollbackDiff(prepared.targetTemplate, storedTemplate, expectedNonKept, storedNonKept)
 	result.AdmissionDiff = &diff
 	return result, nil
 }
 
-func mapsEqual(a, b map[string]string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
-	}
-	return true
-}
-
 func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeAnn, afterAnn map[string]string) DeploymentRollbackDiff {
 	var diff DeploymentRollbackDiff
-	sections := map[string]bool{}
+	var sections []string
 
-	annAdded, annRemoved, annChanged := diffStringMapKeys(beforeAnn, afterAnn)
-	diff.AnnotationsAdded = annAdded
-	diff.AnnotationsRemoved = annRemoved
-	diff.AnnotationsChanged = annChanged
-	if len(annAdded) > 0 || len(annRemoved) > 0 || len(annChanged) > 0 {
-		sections["annotations"] = true
+	if keys := changedMapKeys(beforeAnn, afterAnn); len(keys) > 0 {
+		diff.ChangedAnnotationKeys = capSlice(keys, maxRollbackDiffItems)
+		sections = append(sections, "annotations")
 	}
 
-	var before, after corev1.PodTemplateSpec
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(beforeMap, &before); err != nil {
-		sections["template"] = true
-		diff.ChangedSections = sortedTrueKeys(sections)
+	before, errBefore := normalizePodTemplate(beforeMap, true)
+	after, errAfter := normalizePodTemplate(afterMap, true)
+	if errBefore != nil || errAfter != nil {
+		diff.ChangedSections = capSlice(append(sections, "template"), maxRollbackDiffItems)
 		return diff
 	}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(afterMap, &after); err != nil {
-		sections["template"] = true
-		diff.ChangedSections = sortedTrueKeys(sections)
-		return diff
-	}
-	delete(before.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-	delete(after.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 
-	if !mapsEqual(before.Labels, after.Labels) {
-		sections["podLabels"] = true
+	addIf := func(cond bool, section string) {
+		if cond {
+			sections = append(sections, section)
+		}
 	}
-	if !mapsEqual(before.Annotations, after.Annotations) {
-		sections["podAnnotations"] = true
-	}
-
-	containerChanges, envAdded, envRemoved, envChanged, containerSections := diffContainerSets(
-		before.Spec.Containers, after.Spec.Containers, containerTypeRegular,
-	)
-	initChanges, initEnvAdded, initEnvRemoved, initEnvChanged, initSections := diffContainerSets(
-		before.Spec.InitContainers, after.Spec.InitContainers, containerTypeInit,
-	)
-	diff.ContainerChanges = append(containerChanges, initChanges...)
-	diff.EnvKeysAdded = append(envAdded, initEnvAdded...)
-	diff.EnvKeysRemoved = append(envRemoved, initEnvRemoved...)
-	diff.EnvKeysChanged = append(envChanged, initEnvChanged...)
-	sort.Strings(diff.EnvKeysAdded)
-	sort.Strings(diff.EnvKeysRemoved)
-	sort.Strings(diff.EnvKeysChanged)
-	for s := range containerSections {
-		sections[s] = true
-	}
-	for s := range initSections {
-		sections[s] = true
-	}
-
-	volAdded, volRemoved, volChanged := diffVolumes(before.Spec.Volumes, after.Spec.Volumes)
-	diff.VolumesAdded = volAdded
-	diff.VolumesRemoved = volRemoved
-	diff.VolumesChanged = volChanged
-	if len(volAdded) > 0 || len(volRemoved) > 0 || len(volChanged) > 0 {
-		sections["volumes"] = true
-	}
-
-	if before.Spec.ServiceAccountName != after.Spec.ServiceAccountName ||
-		!apiequality.Semantic.DeepEqual(before.Spec.AutomountServiceAccountToken, after.Spec.AutomountServiceAccountToken) {
-		sections["serviceAccount"] = true
-	}
-	if !apiequality.Semantic.DeepEqual(before.Spec.SecurityContext, after.Spec.SecurityContext) {
-		sections["securityContext"] = true
-	}
-	if !apiequality.Semantic.DeepEqual(before.Spec.NodeSelector, after.Spec.NodeSelector) ||
+	addIf(!maps.Equal(before.Labels, after.Labels), "podLabels")
+	addIf(!maps.Equal(before.Annotations, after.Annotations), "podAnnotations")
+	addIf(!apiequality.Semantic.DeepEqual(before.Spec.Containers, after.Spec.Containers), "containers")
+	addIf(!apiequality.Semantic.DeepEqual(before.Spec.InitContainers, after.Spec.InitContainers), "initContainers")
+	addIf(!apiequality.Semantic.DeepEqual(before.Spec.Volumes, after.Spec.Volumes), "volumes")
+	addIf(before.Spec.ServiceAccountName != after.Spec.ServiceAccountName ||
+		!apiequality.Semantic.DeepEqual(before.Spec.AutomountServiceAccountToken, after.Spec.AutomountServiceAccountToken), "serviceAccount")
+	addIf(!apiequality.Semantic.DeepEqual(before.Spec.SecurityContext, after.Spec.SecurityContext), "securityContext")
+	addIf(!apiequality.Semantic.DeepEqual(before.Spec.NodeSelector, after.Spec.NodeSelector) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.Affinity, after.Spec.Affinity) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.Tolerations, after.Spec.Tolerations) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.TopologySpreadConstraints, after.Spec.TopologySpreadConstraints) ||
-		before.Spec.PriorityClassName != after.Spec.PriorityClassName {
-		sections["scheduling"] = true
-	}
-	if len(sections) == 0 && !apiequality.Semantic.DeepEqual(before, after) {
-		sections["podSpec"] = true
-	}
+		before.Spec.PriorityClassName != after.Spec.PriorityClassName, "scheduling")
+	addIf(len(sections) == 0 && !apiequality.Semantic.DeepEqual(before, after), "podSpec")
 
-	diff.ChangedSections = sortedTrueKeys(sections)
+	sort.Strings(sections)
+	diff.ChangedSections = capSlice(sections, maxRollbackDiffItems)
+	diff.ImageChanges = capSlice(diffContainerImages(before.Spec, after.Spec), maxRollbackDiffItems)
 	return diff
 }
 
-func diffContainerSets(before, after []corev1.Container, cType string) (
-	changes []DeploymentRollbackContainerChange,
-	envAdded, envRemoved, envChanged []string,
-	sections map[string]bool,
-) {
-	sections = map[string]bool{}
-	beforeByName := make(map[string]corev1.Container, len(before))
-	for _, c := range before {
-		beforeByName[c.Name] = c
+func collectContainerImages(spec corev1.PodSpec) map[string]string {
+	imgs := make(map[string]string, len(spec.Containers)+len(spec.InitContainers))
+	for _, c := range spec.Containers {
+		imgs[c.Name] = c.Image
 	}
-	afterByName := make(map[string]corev1.Container, len(after))
-	for _, c := range after {
-		afterByName[c.Name] = c
+	for _, c := range spec.InitContainers {
+		imgs[c.Name] = c.Image
 	}
-
-	namesSet := make(map[string]struct{}, len(before)+len(after))
-	for _, c := range before {
-		namesSet[c.Name] = struct{}{}
-	}
-	for _, c := range after {
-		namesSet[c.Name] = struct{}{}
-	}
-	names := make([]string, 0, len(namesSet))
-	for n := range namesSet {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-
-	sectionKey := "containers"
-	if cType == containerTypeInit {
-		sectionKey = "initContainers"
-	}
-
-	for _, name := range names {
-		bc, inBefore := beforeByName[name]
-		ac, inAfter := afterByName[name]
-		switch {
-		case !inBefore && inAfter:
-			sections[sectionKey] = true
-			changes = append(changes, DeploymentRollbackContainerChange{
-				Type:       cType,
-				Name:       name,
-				Change:     "added",
-				AfterImage: ac.Image,
-			})
-			for _, e := range ac.Env {
-				envAdded = append(envAdded, name+":"+e.Name)
-			}
-			if len(ac.Env) > 0 {
-				sections["env"] = true
-			}
-		case inBefore && !inAfter:
-			sections[sectionKey] = true
-			changes = append(changes, DeploymentRollbackContainerChange{
-				Type:        cType,
-				Name:        name,
-				Change:      "removed",
-				BeforeImage: bc.Image,
-			})
-			for _, e := range bc.Env {
-				envRemoved = append(envRemoved, name+":"+e.Name)
-			}
-			if len(bc.Env) > 0 {
-				sections["env"] = true
-			}
-		case !apiequality.Semantic.DeepEqual(bc, ac):
-			sections[sectionKey] = true
-			changes = append(changes, DeploymentRollbackContainerChange{
-				Type:        cType,
-				Name:        name,
-				Change:      "updated",
-				BeforeImage: bc.Image,
-				AfterImage:  ac.Image,
-			})
-			ea, er, ec := diffEnvVars(name, bc.Env, ac.Env)
-			envAdded = append(envAdded, ea...)
-			envRemoved = append(envRemoved, er...)
-			envChanged = append(envChanged, ec...)
-			if len(ea) > 0 || len(er) > 0 || len(ec) > 0 || !apiequality.Semantic.DeepEqual(bc.EnvFrom, ac.EnvFrom) {
-				sections["env"] = true
-			}
-			if !apiequality.Semantic.DeepEqual(bc.Resources, ac.Resources) {
-				sections["resources"] = true
-			}
-			if !apiequality.Semantic.DeepEqual(bc.LivenessProbe, ac.LivenessProbe) ||
-				!apiequality.Semantic.DeepEqual(bc.ReadinessProbe, ac.ReadinessProbe) ||
-				!apiequality.Semantic.DeepEqual(bc.StartupProbe, ac.StartupProbe) {
-				sections["probes"] = true
-			}
-			if !apiequality.Semantic.DeepEqual(bc.SecurityContext, ac.SecurityContext) {
-				sections["securityContext"] = true
-			}
-			if !apiequality.Semantic.DeepEqual(bc.VolumeMounts, ac.VolumeMounts) {
-				sections["volumes"] = true
-			}
-		}
-	}
-	return changes, envAdded, envRemoved, envChanged, sections
+	return imgs
 }
 
-func diffEnvVars(container string, before, after []corev1.EnvVar) (added, removed, changed []string) {
-	beforeMap := make(map[string]corev1.EnvVar, len(before))
-	for _, e := range before {
-		beforeMap[e.Name] = e
+func diffContainerImages(before, after corev1.PodSpec) []DeploymentRollbackImageChange {
+	beforeImg := collectContainerImages(before)
+	afterImg := collectContainerImages(after)
+	var changes []DeploymentRollbackImageChange
+	for _, name := range changedMapKeys(beforeImg, afterImg) {
+		changes = append(changes, DeploymentRollbackImageChange{
+			Container: name,
+			Before:    beforeImg[name],
+			After:     afterImg[name],
+		})
 	}
-	afterMap := make(map[string]corev1.EnvVar, len(after))
-	for _, e := range after {
-		afterMap[e.Name] = e
-	}
-	for k, ae := range afterMap {
-		be, ok := beforeMap[k]
-		if !ok {
-			added = append(added, container+":"+k)
-		} else if !apiequality.Semantic.DeepEqual(be, ae) {
-			changed = append(changed, container+":"+k)
-		}
-	}
-	for k := range beforeMap {
-		if _, ok := afterMap[k]; !ok {
-			removed = append(removed, container+":"+k)
-		}
-	}
-	return added, removed, changed
+	return changes
 }
 
-func diffVolumes(before, after []corev1.Volume) (added, removed, changed []string) {
-	beforeMap := make(map[string]corev1.Volume, len(before))
-	for _, v := range before {
-		beforeMap[v.Name] = v
-	}
-	afterMap := make(map[string]corev1.Volume, len(after))
-	for _, v := range after {
-		afterMap[v.Name] = v
-	}
-	for k, av := range afterMap {
-		bv, ok := beforeMap[k]
-		if !ok {
-			added = append(added, k)
-		} else if !apiequality.Semantic.DeepEqual(bv, av) {
-			changed = append(changed, k)
-		}
-	}
-	for k := range beforeMap {
-		if _, ok := afterMap[k]; !ok {
-			removed = append(removed, k)
-		}
-	}
-	sort.Strings(added)
-	sort.Strings(removed)
-	sort.Strings(changed)
-	return added, removed, changed
-}
-
-func diffStringMapKeys(before, after map[string]string) (added, removed, changed []string) {
+func changedMapKeys(before, after map[string]string) []string {
+	var keys []string
 	for k, av := range after {
-		bv, ok := before[k]
-		if !ok {
-			added = append(added, k)
-		} else if bv != av {
-			changed = append(changed, k)
+		if bv, ok := before[k]; !ok || bv != av {
+			keys = append(keys, k)
 		}
 	}
 	for k := range before {
 		if _, ok := after[k]; !ok {
-			removed = append(removed, k)
+			keys = append(keys, k)
 		}
 	}
-	sort.Strings(added)
-	sort.Strings(removed)
-	sort.Strings(changed)
-	return added, removed, changed
+	sort.Strings(keys)
+	return keys
 }
 
-func sortedTrueKeys(m map[string]bool) []string {
-	if len(m) == 0 {
-		return nil
+func capSlice[T any](s []T, limit int) []T {
+	if len(s) > limit {
+		return s[:limit]
 	}
-	out := make([]string, 0, len(m))
-	for k, v := range m {
-		if v {
-			out = append(out, k)
-		}
-	}
-	sort.Strings(out)
-	return out
+	return s
 }

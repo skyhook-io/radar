@@ -1,12 +1,12 @@
 package k8score
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 
@@ -153,7 +153,7 @@ func TestPlanPodEvictionIsReadOnlyAndHandlesPDBVisibility(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PlanPodEviction: %v", err)
 		}
-		if !plan.Allowed || !plan.PDBsEvaluated || !plan.PDBMayBlock || plan.BlockingPDB != "shop/web-pdb" {
+		if !plan.Allowed || !plan.PDBChecked || !plan.PDBMayBlock || plan.BlockingPDB != "shop/web-pdb" {
 			t.Fatalf("unexpected plan: %+v", plan)
 		}
 		if len(plan.MatchingPDBs) != 1 || plan.MatchingPDBs[0] != "shop/web-pdb" {
@@ -178,7 +178,7 @@ func TestPlanPodEvictionIsReadOnlyAndHandlesPDBVisibility(t *testing.T) {
 		if err != nil {
 			t.Fatalf("PlanPodEviction: %v", err)
 		}
-		if !plan.Allowed || plan.PDBsEvaluated || plan.PDBError == "" || plan.PDBChecked {
+		if !plan.Allowed || plan.PDBChecked || plan.PDBError == "" {
 			t.Fatalf("unevaluated PDBs must be explicitly reported: %+v", plan)
 		}
 	})
@@ -202,7 +202,7 @@ func TestPlanPodEvictionIsReadOnlyAndHandlesPDBVisibility(t *testing.T) {
 	})
 }
 
-func TestEvictPodOnceValidatesMandatoryUIDAndNeverRetriesOrFallsBackToDelete(t *testing.T) {
+func TestEvictPodOnceValidatesMandatoryUIDAndPreservesAPIErrors(t *testing.T) {
 	t.Run("requires mandatory Pod UID before any API call", func(t *testing.T) {
 		client := fake.NewSimpleClientset()
 		_, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
@@ -232,17 +232,9 @@ func TestEvictPodOnceValidatesMandatoryUIDAndNeverRetriesOrFallsBackToDelete(t *
 			},
 		},
 	}
-	multiPDB := &apierrors.StatusError{
-		ErrStatus: metav1.Status{
-			Status:  metav1.StatusFailure,
-			Code:    http.StatusInternalServerError,
-			Reason:  metav1.StatusReasonInternalError,
-			Message: "This pod has more than one PodDisruptionBudget, which the eviction subresource does not support.",
-		},
-	}
 	apiThrottle := apierrors.NewTooManyRequests("Too many requests, please try again later.", 3)
 	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "pods"}, "web-1")
-	uidMismatch := apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, "web-1", errors.New("the UID in the precondition (uid-old) does not match the UID in record (uid-new)"))
+	uidMismatch := apierrors.NewConflict(schema.GroupResource{Resource: "pods"}, "web-1", errors.New("UID mismatch"))
 	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "web-1", errors.New("cannot create pods/eviction"))
 	unauth := apierrors.NewUnauthorized("token expired")
 	rejected := apierrors.NewInvalid(schema.GroupKind{Kind: "Eviction"}, "web-1", nil)
@@ -250,23 +242,101 @@ func TestEvictPodOnceValidatesMandatoryUIDAndNeverRetriesOrFallsBackToDelete(t *
 	transportErr := io.ErrUnexpectedEOF
 
 	cases := []struct {
-		name        string
-		apiErr      error
-		wantOutcome PodEvictionOutcome
-		wantErr     error
-		wantRetry   int32
+		name   string
+		apiErr error
+		check  func(t *testing.T, res *PodEvictionResult, err error)
 	}{
-		{name: "accepted", apiErr: nil, wantOutcome: PodEvictionAccepted},
-		{name: "PDB denial 429", apiErr: pdbDenied, wantOutcome: PodEvictionBlockedByPDB, wantErr: ErrPodEvictionPDBDenied, wantRetry: 5},
-		{name: "multiple PDB denial 500", apiErr: multiPDB, wantOutcome: PodEvictionBlockedByPDB, wantErr: ErrPodEvictionPDBDenied},
-		{name: "API server throttle 429", apiErr: apiThrottle, wantOutcome: PodEvictionThrottled, wantErr: ErrPodEvictionThrottled, wantRetry: 3},
-		{name: "disappeared pod 404", apiErr: notFound, wantOutcome: PodEvictionNotFound, wantErr: ErrPodEvictionNotFound},
-		{name: "UID precondition conflict 409", apiErr: uidMismatch, wantOutcome: PodEvictionPreconditionFailed, wantErr: ErrPodEvictionPreconditionFailed},
-		{name: "caller RBAC forbidden 403", apiErr: forbidden, wantOutcome: PodEvictionPermissionDenied, wantErr: ErrPodEvictionPermissionDenied},
-		{name: "caller unauthorized 401", apiErr: unauth, wantOutcome: PodEvictionPermissionDenied, wantErr: ErrPodEvictionPermissionDenied},
-		{name: "explicit API rejection 422", apiErr: rejected, wantOutcome: PodEvictionRejected, wantErr: ErrPodEvictionRejected},
-		{name: "503 ambiguous server outcome", apiErr: unavailable, wantOutcome: PodEvictionUnknownOutcome, wantErr: ErrPodEvictionUnknownOutcome},
-		{name: "transport EOF unknown outcome", apiErr: transportErr, wantOutcome: PodEvictionUnknownOutcome, wantErr: ErrPodEvictionUnknownOutcome},
+		{
+			name: "accepted",
+			check: func(t *testing.T, res *PodEvictionResult, err error) {
+				if err != nil || res == nil || !res.Accepted {
+					t.Fatalf("want accepted result, got res=%+v err=%v", res, err)
+				}
+			},
+		},
+		{
+			name:   "PDB denial 429 carries DisruptionBudget cause",
+			apiErr: pdbDenied,
+			check: func(t *testing.T, res *PodEvictionResult, err error) {
+				delay, ok := apierrors.SuggestsClientDelay(err)
+				if res != nil || !errors.Is(err, ErrPodEvictionPDBDenied) || !apierrors.IsTooManyRequests(err) || !ok || delay != 5 {
+					t.Fatalf("got res=%+v err=%v delay=(%d,%v)", res, err, delay, ok)
+				}
+			},
+		},
+		{
+			name:   "API server throttle 429 is not guessed as PDB denial",
+			apiErr: apiThrottle,
+			check: func(t *testing.T, res *PodEvictionResult, err error) {
+				delay, ok := apierrors.SuggestsClientDelay(err)
+				if res != nil || errors.Is(err, ErrPodEvictionPDBDenied) || !apierrors.IsTooManyRequests(err) || !ok || delay != 3 {
+					t.Fatalf("got res=%+v err=%v delay=(%d,%v)", res, err, delay, ok)
+				}
+			},
+		},
+		{
+			name:   "disappeared pod 404",
+			apiErr: notFound,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsNotFound(err) {
+					t.Fatalf("want NotFound, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "UID precondition conflict 409",
+			apiErr: uidMismatch,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsConflict(err) {
+					t.Fatalf("want Conflict, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "caller RBAC forbidden 403",
+			apiErr: forbidden,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsForbidden(err) {
+					t.Fatalf("want Forbidden, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "caller unauthorized 401",
+			apiErr: unauth,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsUnauthorized(err) {
+					t.Fatalf("want Unauthorized, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "explicit API rejection 422",
+			apiErr: rejected,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsInvalid(err) {
+					t.Fatalf("want Invalid, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "503 ambiguous server outcome",
+			apiErr: unavailable,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !apierrors.IsServiceUnavailable(err) {
+					t.Fatalf("want ServiceUnavailable, got %v", err)
+				}
+			},
+		},
+		{
+			name:   "transport EOF unknown outcome",
+			apiErr: transportErr,
+			check: func(t *testing.T, _ *PodEvictionResult, err error) {
+				if !errors.Is(err, io.ErrUnexpectedEOF) {
+					t.Fatalf("want ErrUnexpectedEOF, got %v", err)
+				}
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -283,33 +353,14 @@ func TestEvictPodOnceValidatesMandatoryUIDAndNeverRetriesOrFallsBackToDelete(t *
 				return true, nil, tc.apiErr
 			})
 
-			gp := int64(30)
 			res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
-				Namespace:          "shop",
-				Name:               "web-1",
-				UID:                "uid-1",
-				GracePeriodSeconds: &gp,
+				Namespace: "shop",
+				Name:      "web-1",
+				UID:       "uid-1",
 			})
-			if tc.wantErr == nil {
-				if err != nil {
-					t.Fatalf("unexpected error: %v", err)
-				}
-				if !res.Accepted {
-					t.Fatalf("expected Accepted=true, got %+v", res)
-				}
-			} else {
-				if !errors.Is(err, tc.wantErr) {
-					t.Fatalf("err = %v, want %v", err, tc.wantErr)
-				}
-				if res == nil || res.Accepted {
-					t.Fatalf("expected non-nil Accepted=false result, got %+v", res)
-				}
-			}
-			if res.Outcome != tc.wantOutcome || res.RetryAfterSeconds != tc.wantRetry {
-				t.Fatalf("result = %+v, want outcome=%q retryAfter=%d", res, tc.wantOutcome, tc.wantRetry)
-			}
+			tc.check(t, res, err)
 			if attempts != 1 {
-				t.Fatalf("attempts = %d, single-pod eviction must execute exactly once without retries", attempts)
+				t.Fatalf("attempts = %d, single-pod eviction must execute once without retries", attempts)
 			}
 			for _, a := range client.Actions() {
 				if a.GetVerb() == "delete" {
@@ -320,168 +371,223 @@ func TestEvictPodOnceValidatesMandatoryUIDAndNeverRetriesOrFallsBackToDelete(t *
 				seenEviction.DeleteOptions.Preconditions.UID == nil || *seenEviction.DeleteOptions.Preconditions.UID != "uid-1" {
 				t.Fatalf("eviction request missing mandatory UID precondition: %+v", seenEviction)
 			}
-			if seenEviction.DeleteOptions.GracePeriodSeconds == nil || *seenEviction.DeleteOptions.GracePeriodSeconds != 30 {
-				t.Fatalf("eviction request missing gracePeriodSeconds=30: %+v", seenEviction.DeleteOptions)
+			if seenEviction.DeleteOptions.GracePeriodSeconds != nil || len(seenEviction.DeleteOptions.DryRun) != 0 {
+				t.Fatalf("v1 reviewed eviction must not set gracePeriodSeconds or dryRun: %+v", seenEviction.DeleteOptions)
 			}
 		})
 	}
 }
 
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
-
-func jsonStatusResponse(code int, status metav1.Status) *http.Response {
-	body, _ := json.Marshal(status)
-	return &http.Response{
-		StatusCode: code,
-		Header:     http.Header{"Content-Type": []string{"application/json"}},
-		Body:       io.NopCloser(bytes.NewReader(body)),
+func writeJSONStatus(w http.ResponseWriter, code int, retryAfter string, status metav1.Status) {
+	w.Header().Set("Content-Type", "application/json")
+	if retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
 	}
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(status)
 }
 
-// Real client-go HTTP wire test verifies the exact policy/v1 wire payload,
-// UID reuse rejection (409 Conflict), and non-retried unknown transport failure.
-func TestEvictPodOnceWireRequestUIDReuseAndTransportUnknownOutcome(t *testing.T) {
-	var (
-		mu             sync.Mutex
-		currentUID     = types.UID("pod-uid-old")
-		dropConnection bool
-		requests       int
-		lastMethod     string
-		lastPath       string
-		lastBody       policyv1.Eviction
+// Loopback HTTP test exercises the real client-go policy REST pipeline to prove
+// MaxRetries(0) issues exactly one HTTP POST on 429 + Retry-After (both PDB
+// denial and API throttling), enforces the UID precondition on the wire, and
+// never retries after an abruptly closed connection.
+func TestEvictPodOnceLoopbackSinglePostOn429RetryAfterAndUIDPrecondition(t *testing.T) {
+	type responseMode int
+	const (
+		modeNormal responseMode = iota
+		modePDB429
+		modeThrottle429
+		modeDropConnection
 	)
 
-	transport := roundTripperFunc(func(r *http.Request) (*http.Response, error) {
+	var (
+		mu         sync.Mutex
+		mode       = modePDB429
+		currentUID = types.UID("pod-uid-recreated")
+		requests   int
+		lastMethod string
+		lastPath   string
+		lastBody   policyv1.Eviction
+	)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		requests++
 		lastMethod = r.Method
 		lastPath = r.URL.Path
-		drop := dropConnection
+		m := mode
 		liveUID := currentUID
 		mu.Unlock()
 
-		if drop {
-			return nil, io.ErrUnexpectedEOF
+		if m == modeDropConnection {
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					_ = conn.Close()
+					return
+				}
+			}
+			return
 		}
 
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			return nil, err
-		}
 		var ev policyv1.Eviction
-		if err := json.Unmarshal(raw, &ev); err != nil {
-			return jsonStatusResponse(http.StatusBadRequest, metav1.Status{
+		if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+			writeJSONStatus(w, http.StatusBadRequest, "", metav1.Status{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 				Status:   metav1.StatusFailure,
 				Code:     http.StatusBadRequest,
 				Reason:   metav1.StatusReasonBadRequest,
 				Message:  err.Error(),
-			}), nil
+			})
+			return
 		}
 		mu.Lock()
 		lastBody = ev
 		mu.Unlock()
 
+		switch m {
+		case modePDB429:
+			writeJSONStatus(w, http.StatusTooManyRequests, "1", metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Code:     http.StatusTooManyRequests,
+				Reason:   metav1.StatusReasonTooManyRequests,
+				Message:  "Cannot evict pod as it would violate the pod's disruption budget.",
+				Details: &metav1.StatusDetails{
+					RetryAfterSeconds: 1,
+					Causes: []metav1.StatusCause{{
+						Type:    "DisruptionBudget",
+						Message: "The disruption budget web-pdb needs 1 healthy pods and has 1 currently",
+					}},
+				},
+			})
+			return
+		case modeThrottle429:
+			writeJSONStatus(w, http.StatusTooManyRequests, "1", metav1.Status{
+				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+				Status:   metav1.StatusFailure,
+				Code:     http.StatusTooManyRequests,
+				Reason:   metav1.StatusReasonTooManyRequests,
+				Message:  "Too many requests, please try again later.",
+				Details:  &metav1.StatusDetails{RetryAfterSeconds: 1},
+			})
+			return
+		}
+
 		if ev.DeleteOptions == nil || ev.DeleteOptions.Preconditions == nil || ev.DeleteOptions.Preconditions.UID == nil {
-			return jsonStatusResponse(http.StatusBadRequest, metav1.Status{
+			writeJSONStatus(w, http.StatusBadRequest, "", metav1.Status{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 				Status:   metav1.StatusFailure,
 				Code:     http.StatusBadRequest,
 				Reason:   metav1.StatusReasonBadRequest,
 				Message:  "missing UID precondition",
-			}), nil
+			})
+			return
 		}
 		if *ev.DeleteOptions.Preconditions.UID != liveUID {
-			return jsonStatusResponse(http.StatusConflict, metav1.Status{
+			writeJSONStatus(w, http.StatusConflict, "", metav1.Status{
 				TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 				Status:   metav1.StatusFailure,
 				Code:     http.StatusConflict,
 				Reason:   metav1.StatusReasonConflict,
 				Message:  "the UID in the precondition does not match the UID in record",
-			}), nil
+			})
+			return
 		}
 
-		return jsonStatusResponse(http.StatusCreated, metav1.Status{
+		writeJSONStatus(w, http.StatusCreated, "", metav1.Status{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
 			Status:   metav1.StatusSuccess,
 			Code:     http.StatusCreated,
-		}), nil
-	})
+		})
+	}))
+	defer srv.Close()
 
 	client, err := kubernetes.NewForConfig(&rest.Config{
-		Host:          "https://apiserver.local",
-		Transport:     transport,
+		Host:          srv.URL,
 		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
 	})
 	if err != nil {
 		t.Fatalf("kubernetes.NewForConfig: %v", err)
 	}
 
-	// Simulate pod name reuse: the original pod was replaced by a new pod with the same name.
-	mu.Lock()
-	currentUID = "pod-uid-recreated"
-	mu.Unlock()
-
-	gp := int64(15)
-	res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
-		Namespace:          "shop",
-		Name:               "web-0",
-		UID:                "pod-uid-old",
-		GracePeriodSeconds: &gp,
-		DryRun:             true,
+	// 1. 429 PDB denial with Retry-After header must issue exactly ONE HTTP POST.
+	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+		Namespace: "shop",
+		Name:      "web-0",
+		UID:       "pod-uid-old",
 	})
-	if !errors.Is(err, ErrPodEvictionPreconditionFailed) || !apierrors.IsConflict(err) {
-		t.Fatalf("reused name with stale UID must return ErrPodEvictionPreconditionFailed (409), got %v", err)
+	if !errors.Is(err, ErrPodEvictionPDBDenied) || !apierrors.IsTooManyRequests(err) {
+		t.Fatalf("PDB 429 err = %v, want wrapped ErrPodEvictionPDBDenied + TooManyRequests", err)
 	}
-	if res == nil || res.Outcome != PodEvictionPreconditionFailed || res.Accepted {
-		t.Fatalf("unexpected result on UID mismatch: %+v", res)
-	}
-
 	mu.Lock()
-	gotMethod, gotPath, gotBody, gotRequests := lastMethod, lastPath, lastBody, requests
+	gotRequests, gotMethod, gotPath, gotBody := requests, lastMethod, lastPath, lastBody
+	requests = 0
+	mode = modeThrottle429
 	mu.Unlock()
 	if gotRequests != 1 || gotMethod != http.MethodPost || gotPath != "/api/v1/namespaces/shop/pods/web-0/eviction" {
-		t.Fatalf("unexpected wire request: count=%d %s %s", gotRequests, gotMethod, gotPath)
+		t.Fatalf("429 PDB denial wire request: count=%d %s %s", gotRequests, gotMethod, gotPath)
 	}
-	if gotBody.APIVersion != "policy/v1" || gotBody.Kind != "Eviction" || gotBody.Name != "web-0" || gotBody.Namespace != "shop" {
-		t.Fatalf("unexpected eviction envelope: %+v", gotBody)
-	}
-	if gotBody.DeleteOptions == nil || gotBody.DeleteOptions.Preconditions == nil ||
-		gotBody.DeleteOptions.Preconditions.UID == nil || *gotBody.DeleteOptions.Preconditions.UID != "pod-uid-old" ||
-		gotBody.DeleteOptions.GracePeriodSeconds == nil || *gotBody.DeleteOptions.GracePeriodSeconds != 15 ||
-		len(gotBody.DeleteOptions.DryRun) != 1 || gotBody.DeleteOptions.DryRun[0] != metav1.DryRunAll {
-		t.Fatalf("unexpected wire deleteOptions: %+v", gotBody.DeleteOptions)
+	if gotBody.APIVersion != "policy/v1" || gotBody.Kind != "Eviction" || gotBody.Name != "web-0" || gotBody.Namespace != "shop" ||
+		gotBody.DeleteOptions == nil || gotBody.DeleteOptions.Preconditions == nil ||
+		gotBody.DeleteOptions.Preconditions.UID == nil || *gotBody.DeleteOptions.Preconditions.UID != "pod-uid-old" {
+		t.Fatalf("unexpected wire eviction payload: %+v", gotBody)
 	}
 
-	// Evicting with the current recreated UID succeeds on the wire.
-	res, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+	// 2. 429 API throttle with Retry-After header must also issue ONE HTTP POST and NOT be classified as PDB denial.
+	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+		Namespace: "shop",
+		Name:      "web-0",
+		UID:       "pod-uid-old",
+	})
+	if !apierrors.IsTooManyRequests(err) || errors.Is(err, ErrPodEvictionPDBDenied) {
+		t.Fatalf("throttle 429 err = %v, want TooManyRequests without ErrPodEvictionPDBDenied", err)
+	}
+	mu.Lock()
+	gotRequests = requests
+	requests = 0
+	mode = modeNormal
+	mu.Unlock()
+	if gotRequests != 1 {
+		t.Fatalf("429 throttle issued %d HTTP POSTs, want 1", gotRequests)
+	}
+
+	// 3. Stale UID on reused Pod name returns 409 Conflict.
+	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+		Namespace: "shop",
+		Name:      "web-0",
+		UID:       "pod-uid-old",
+	})
+	if !apierrors.IsConflict(err) {
+		t.Fatalf("stale UID err = %v, want 409 Conflict", err)
+	}
+
+	// 4. Matching UID succeeds.
+	res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
 		Namespace: "shop",
 		Name:      "web-0",
 		UID:       "pod-uid-recreated",
 	})
-	if err != nil || !res.Accepted || res.Outcome != PodEvictionAccepted {
+	if err != nil || res == nil || !res.Accepted {
 		t.Fatalf("matching UID eviction failed: res=%+v err=%v", res, err)
 	}
 
-	// Abrupt transport drop yields unknown outcome and is never retried.
+	// 5. Abruptly closed connection returns transport error and never retries.
 	mu.Lock()
-	dropConnection = true
-	beforeDrop := requests
+	requests = 0
+	mode = modeDropConnection
 	mu.Unlock()
-	res, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
+	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
 		Namespace: "shop",
 		Name:      "web-0",
 		UID:       "pod-uid-recreated",
 	})
-	if !errors.Is(err, ErrPodEvictionUnknownOutcome) || res == nil || res.Outcome != PodEvictionUnknownOutcome || res.Accepted {
-		t.Fatalf("transport drop must return ErrPodEvictionUnknownOutcome, got res=%+v err=%v", res, err)
+	if err == nil {
+		t.Fatalf("dropped connection must return an error")
 	}
 	mu.Lock()
-	afterDrop := requests
+	gotRequests = requests
 	mu.Unlock()
-	if afterDrop-beforeDrop != 1 {
-		t.Fatalf("transport drop issued %d requests, must never retry", afterDrop-beforeDrop)
+	if gotRequests != 1 {
+		t.Fatalf("dropped connection issued %d HTTP POSTs, want 1", gotRequests)
 	}
 }

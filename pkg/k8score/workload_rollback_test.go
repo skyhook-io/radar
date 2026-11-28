@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -486,11 +487,11 @@ func TestPrepareDeploymentRollbackPinsTargetRevisionAndRedactsSummary(t *testing
 		deploymentObject(tplV2, map[string]any{
 			"deployment.kubernetes.io/revision":                "2",
 			"kubectl.kubernetes.io/last-applied-configuration": "{}",
-			"kubernetes.io/change-cause":                       "deploy v2",
+			"kubernetes.io/change-cause":                       "deploy v2 secret-change-cause",
 			"added-after-v1":                                   "secret-note-do-not-leak",
 		}, nil),
 		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), map[string]any{
-			"kubernetes.io/change-cause": "deploy v1",
+			"kubernetes.io/change-cause": "deploy v1 private-cause",
 		}),
 		deploymentReplicaSetWithUID("web-h2", "rs-uid-2", "2", "h2", tplV2, nil),
 	)
@@ -507,31 +508,38 @@ func TestPrepareDeploymentRollbackPinsTargetRevisionAndRedactsSummary(t *testing
 	if prepared.Revision.Number != 1 || prepared.Revision.ReplicaSetName != "web-h1" || prepared.Revision.ReplicaSetUID != "rs-uid-1" || prepared.Revision.TemplateDigest == "" {
 		t.Fatalf("unexpected revision pin: %+v", prepared.Revision)
 	}
-	if prepared.Digest == "" || len(prepared.DigestMaterial) == 0 {
-		t.Fatalf("digest material must be populated")
+	if prepared.Digest == "" {
+		t.Fatalf("digest must be populated")
 	}
-	if prepared.Summary.FromRevision != 2 || prepared.Summary.ToRevision != 1 || prepared.Summary.ChangeCause != "deploy v1" {
-		t.Fatalf("unexpected summary header: %+v", prepared.Summary)
+	wantImages := []DeploymentRollbackImageChange{
+		{Container: "app", Before: "web:v2", After: "web:v1"},
+		{Container: "proxy", Before: "envoy:v1"},
 	}
-	if len(prepared.Summary.Diff.ContainerChanges) != 2 {
-		t.Fatalf("want 2 container changes (app updated, proxy removed), got %+v", prepared.Summary.Diff.ContainerChanges)
+	if !reflect.DeepEqual(prepared.Diff.ImageChanges, wantImages) {
+		t.Fatalf("image changes = %+v, want %+v", prepared.Diff.ImageChanges, wantImages)
 	}
-	if !reflect.DeepEqual(prepared.Summary.Diff.EnvKeysRemoved, []string{"app:API_TOKEN", "app:FEATURE"}) {
-		t.Fatalf("unexpected removed env keys: %v", prepared.Summary.Diff.EnvKeysRemoved)
+	if !reflect.DeepEqual(prepared.Diff.ChangedAnnotationKeys, []string{"added-after-v1", "kubernetes.io/change-cause"}) {
+		t.Fatalf("changed annotation keys = %v", prepared.Diff.ChangedAnnotationKeys)
 	}
-	if !reflect.DeepEqual(prepared.Summary.Diff.VolumesRemoved, []string{"cache"}) {
-		t.Fatalf("unexpected removed volumes: %v", prepared.Summary.Diff.VolumesRemoved)
-	}
-	if !reflect.DeepEqual(prepared.Summary.Diff.AnnotationsRemoved, []string{"added-after-v1"}) ||
-		!reflect.DeepEqual(prepared.Summary.Diff.AnnotationsChanged, []string{"kubernetes.io/change-cause"}) {
-		t.Fatalf("unexpected annotation diff: %+v", prepared.Summary.Diff)
+	if len(prepared.Diff.ChangedSections) == 0 {
+		t.Fatalf("expected non-empty changedSections")
 	}
 
 	wire, err := json.Marshal(prepared)
 	if err != nil {
 		t.Fatalf("marshal prepared rollback: %v", err)
 	}
-	for _, forbidden := range []string{"super-secret-value-999", "secret-note-do-not-leak", "targetTemplate", "restoredAnnotations", "emptyDir", "mountPath"} {
+	for _, forbidden := range []string{
+		"super-secret-value-999",
+		"secret-note-do-not-leak",
+		"deploy v1 private-cause",
+		"deploy v2 secret-change-cause",
+		"API_TOKEN",
+		"targetTemplate",
+		"restoredAnnotations",
+		"emptyDir",
+		"mountPath",
+	} {
 		if strings.Contains(string(wire), forbidden) {
 			t.Fatalf("serialized prepared rollback leaked %q: %s", forbidden, wire)
 		}
@@ -590,13 +598,11 @@ func TestApplyPreparedDeploymentRollbackExactConditionalPatchAndVersionChecks(t 
 		t.Fatalf("PrepareDeploymentRollback: %v", err)
 	}
 
-	res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{
-		ExpectedResourceVersion: "42",
-	})
+	res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "42")
 	if err != nil {
 		t.Fatalf("ApplyPreparedDeploymentRollback: %v", err)
 	}
-	if !res.Changed || !res.StoredMatchesRequested || res.AdmissionOutcome != RollbackAdmissionExact || res.AdmissionDiff != nil {
+	if res.AdmissionOutcome != RollbackAdmissionExact || res.AdmissionDiff != nil {
 		t.Fatalf("unexpected rollback result: %+v", res)
 	}
 
@@ -696,7 +702,7 @@ func TestApplyPreparedDeploymentRollbackRejectsRevisionReplacementOrAlteredConte
 			}
 			tc.mutate(t, client)
 
-			_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{})
+			_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
 			if !errors.Is(err, ErrRollbackRevisionChanged) {
 				t.Fatalf("err = %v, want ErrRollbackRevisionChanged", err)
 			}
@@ -707,8 +713,8 @@ func TestApplyPreparedDeploymentRollbackRejectsRevisionReplacementOrAlteredConte
 	}
 }
 
-func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testing.T) {
-	t.Run("retries status-only conflict when ExpectedResourceVersion is empty", func(t *testing.T) {
+func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t *testing.T) {
+	t.Run("accepts status-only RV bump before single patch when exact RV is not pinned", func(t *testing.T) {
 		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
@@ -716,26 +722,16 @@ func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testi
 		if err != nil {
 			t.Fatal(err)
 		}
+		dep.SetResourceVersion("43")
+		_, _ = client.Resource(deploymentsGVR).Namespace("prod").Update(context.Background(), dep, metav1.UpdateOptions{})
 
-		attempts := 0
-		client.PrependReactor("patch", "deployments", func(a clienttesting.Action) (bool, runtime.Object, error) {
-			attempts++
-			if attempts == 1 {
-				bumped := dep.DeepCopy()
-				bumped.SetResourceVersion("43")
-				_ = client.Tracker().Update(deploymentsGVR, bumped, "prod")
-				return true, nil, apierrors.NewConflict(deploymentsGVR.GroupResource(), "web", errors.New("status churn"))
-			}
-			return false, nil, nil
-		})
-
-		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{})
-		if err != nil || attempts != 2 || res.AdmissionOutcome != RollbackAdmissionExact {
-			t.Fatalf("attempts=%d res=%+v err=%v", attempts, res, err)
+		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
+		if err != nil || res.AdmissionOutcome != RollbackAdmissionExact || len(patchActions(client)) != 1 {
+			t.Fatalf("res=%+v err=%v patches=%d", res, err, len(patchActions(client)))
 		}
 	})
 
-	t.Run("refuses RV mismatch when ExpectedResourceVersion is set", func(t *testing.T) {
+	t.Run("refuses RV mismatch when expectedResourceVersion is set", func(t *testing.T) {
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
@@ -746,13 +742,13 @@ func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testi
 		dep.SetResourceVersion("43")
 		_, _ = client.Resource(deploymentsGVR).Namespace("prod").Update(context.Background(), dep, metav1.UpdateOptions{})
 
-		_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{ExpectedResourceVersion: "42"})
+		_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "42")
 		if !errors.Is(err, ErrDeploymentRollbackChanged) || len(patchActions(client)) != 0 {
 			t.Fatalf("want ErrDeploymentRollbackChanged and 0 patches, got err=%v patches=%d", err, len(patchActions(client)))
 		}
 	})
 
-	t.Run("does not misclassify admission Conflict on unchanged RV", func(t *testing.T) {
+	t.Run("Kubernetes conflict on patch fails without retrying", func(t *testing.T) {
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
@@ -761,11 +757,28 @@ func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testi
 			t.Fatal(err)
 		}
 		client.PrependReactor("patch", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
-			return true, nil, apierrors.NewConflict(deploymentsGVR.GroupResource(), "web", errors.New("admission conflict"))
+			return true, nil, apierrors.NewConflict(deploymentsGVR.GroupResource(), "web", errors.New("object modified"))
 		})
-		_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{})
-		if errors.Is(err, ErrDeploymentRollbackChanged) || !apierrors.IsConflict(err) || len(patchActions(client)) != 1 {
-			t.Fatalf("want single attempt returning admission Conflict, got err=%v patches=%d", err, len(patchActions(client)))
+		_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
+		if !errors.Is(err, ErrDeploymentRollbackChanged) || !apierrors.IsConflict(err) || len(patchActions(client)) != 1 {
+			t.Fatalf("want single attempt returning conflict+changed, got err=%v patches=%d", err, len(patchActions(client)))
+		}
+	})
+
+	t.Run("lost response never triggers a second patch", func(t *testing.T) {
+		dep := deploymentObject(podTemplateV2(), nil, nil)
+		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
+		m := NewWorkloadManager(client, appsDiscovery())
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		client.PrependReactor("patch", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, io.ErrUnexpectedEOF
+		})
+		_, err = m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
+		if !errors.Is(err, io.ErrUnexpectedEOF) || len(patchActions(client)) != 1 {
+			t.Fatalf("want single patch returning EOF, got err=%v patches=%d", err, len(patchActions(client)))
 		}
 	})
 
@@ -782,7 +795,7 @@ func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testi
 		edited := dep.DeepCopy()
 		_ = unstructured.SetNestedSlice(edited.Object, []any{map[string]any{"name": "app", "image": "web:v3"}}, "spec", "template", "spec", "containers")
 		_, _ = client.Resource(deploymentsGVR).Namespace("prod").Update(context.Background(), edited, metav1.UpdateOptions{})
-		if _, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{}); !errors.Is(err, ErrDeploymentRollbackChanged) {
+		if _, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, ""); !errors.Is(err, ErrDeploymentRollbackChanged) {
 			t.Fatalf("live template drift err = %v, want ErrDeploymentRollbackChanged", err)
 		}
 
@@ -791,7 +804,7 @@ func TestApplyPreparedDeploymentRollbackHandlesConflictChurnAndStrictRV(t *testi
 		client.PrependReactor("patch", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
 			return true, nil, errors.New("testing value /metadata/uid failed: test failed")
 		})
-		if _, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{}); !errors.Is(err, ErrDeploymentRollbackChanged) {
+		if _, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, ""); !errors.Is(err, ErrDeploymentRollbackChanged) {
 			t.Fatalf("UID test failure err = %v, want ErrDeploymentRollbackChanged", err)
 		}
 	})
@@ -822,17 +835,18 @@ func TestApplyPreparedDeploymentRollbackPersistedAdmissionOutcomes(t *testing.T)
 			return true, mutated, nil
 		})
 
-		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{})
+		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
 		if err != nil {
 			t.Fatalf("mutated persisted rollback should not fail: %v", err)
 		}
-		if !res.Changed || res.StoredMatchesRequested || res.AdmissionOutcome != RollbackAdmissionMutated {
+		if res.AdmissionOutcome != RollbackAdmissionMutated {
 			t.Fatalf("unexpected outcome: %+v", res)
 		}
 		if res.PersistedResourceVersion != "44" || res.PersistedGeneration != 3 {
 			t.Fatalf("missing persisted metadata: %+v", res)
 		}
-		if res.AdmissionDiff == nil || len(res.AdmissionDiff.ContainerChanges) != 1 || res.AdmissionDiff.ContainerChanges[0].Name != "istio-proxy" || res.AdmissionDiff.ContainerChanges[0].Change != "added" {
+		wantInjected := []DeploymentRollbackImageChange{{Container: "istio-proxy", After: "istio/proxyv2:1.24"}}
+		if res.AdmissionDiff == nil || !reflect.DeepEqual(res.AdmissionDiff.ImageChanges, wantInjected) {
 			t.Fatalf("want redacted admission diff naming injected sidecar, got %+v", res.AdmissionDiff)
 		}
 	})
@@ -852,12 +866,34 @@ func TestApplyPreparedDeploymentRollbackPersistedAdmissionOutcomes(t *testing.T)
 			return true, reverted, nil
 		})
 
-		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, DeploymentRollbackDispatchOptions{})
+		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
 		if !errors.Is(err, ErrRollbackNotStored) {
 			t.Fatalf("err = %v, want ErrRollbackNotStored", err)
 		}
-		if res == nil || res.Changed || res.StoredMatchesRequested || res.AdmissionOutcome != RollbackAdmissionNotStored || res.AdmissionDiff == nil {
+		if res == nil || res.AdmissionOutcome != RollbackAdmissionNotStored || res.AdmissionDiff == nil {
 			t.Fatalf("unexpected result on reverted rollback: %+v", res)
+		}
+	})
+
+	t.Run("mismatched persisted target UID is refused as ErrRollbackNotStored", func(t *testing.T) {
+		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
+		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
+		m := NewWorkloadManager(client, appsDiscovery())
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		client.PrependReactor("patch", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			wrong := dep.DeepCopy()
+			wrong.SetUID("dep-uid-other")
+			_ = unstructured.SetNestedMap(wrong.Object, podTemplateV1(), "spec", "template")
+			return true, wrong, nil
+		})
+
+		res, err := m.ApplyPreparedDeploymentRollback(context.Background(), prepared, "")
+		if !errors.Is(err, ErrRollbackNotStored) || res == nil || res.AdmissionOutcome != RollbackAdmissionNotStored {
+			t.Fatalf("want ErrRollbackNotStored on UID mismatch, got res=%+v err=%v", res, err)
 		}
 	})
 }

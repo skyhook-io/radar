@@ -299,6 +299,20 @@ func stripServerManagedFields(obj *unstructured.Unstructured) {
 	}
 }
 
+func (m *WorkloadManager) requireWorkloadGVR(kind string) (schema.GroupVersionResource, error) {
+	if m.dynClient == nil {
+		return schema.GroupVersionResource{}, fmt.Errorf("dynamic client not initialized")
+	}
+	gvr, ok, err := m.workloadGVR(kind)
+	if err != nil {
+		return schema.GroupVersionResource{}, err
+	}
+	if !ok {
+		return schema.GroupVersionResource{}, fmt.Errorf("%s resource not found", kind)
+	}
+	return gvr, nil
+}
+
 // workloadGVR resolves a kind a workload action reads or writes (Deployment,
 // ReplicaSet, ControllerRevision, Job, ...). Discovery answers when it knows the
 // kind; while it is still loading, which on a slow cluster can outlast a switch
@@ -776,14 +790,6 @@ func indexSuffixLength(jobSpec map[string]any) int {
 		completions = 1
 	}
 	return len(strconv.FormatInt(completions-1, 10)) + 1
-}
-
-// manualJobGenerateName keeps "-manual-" whole within the 58 characters the
-// API server keeps of a generateName before appending its 5 random ones, less
-// the room an Indexed Job's Pod hostnames need. Those hostnames are DNS
-// labels, so an Indexed Job's name has no dots.
-func manualJobGenerateName(cronJobName string, indexRoom int) string {
-	return manualJobNamePrefix(cronJobName, indexRoom, 5)
 }
 
 // TriggerCronJobNamed creates a Job from a CronJob. An empty jobName lets the
@@ -1604,21 +1610,32 @@ func ownedBy(obj *unstructured.Unstructured, uid types.UID) bool {
 	return false
 }
 
+func normalizePodTemplate(template map[string]any, ignoreDeploymentHash bool) (corev1.PodTemplateSpec, error) {
+	var typed corev1.PodTemplateSpec
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(template, &typed); err != nil {
+		return corev1.PodTemplateSpec{}, err
+	}
+	if ignoreDeploymentHash && len(typed.Labels) > 0 {
+		delete(typed.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+		if len(typed.Labels) == 0 {
+			typed.Labels = nil
+		}
+	}
+	return typed, nil
+}
+
 // podTemplatesEqual compares templates as typed objects, the way the controllers
 // and kubectl do, so equivalent quantities and absent-vs-empty fields are not
 // mistaken for a difference. ignoreDeploymentHash drops pod-template-hash, which
 // is Deployment controller bookkeeping and means nothing to other workloads.
 func podTemplatesEqual(a, b map[string]any, ignoreDeploymentHash bool) (bool, error) {
-	var ta, tb corev1.PodTemplateSpec
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(a, &ta); err != nil {
+	ta, err := normalizePodTemplate(a, ignoreDeploymentHash)
+	if err != nil {
 		return false, err
 	}
-	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(b, &tb); err != nil {
+	tb, err := normalizePodTemplate(b, ignoreDeploymentHash)
+	if err != nil {
 		return false, err
-	}
-	if ignoreDeploymentHash {
-		delete(ta.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
-		delete(tb.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
 	}
 	return apiequality.Semantic.DeepEqual(ta, tb), nil
 }
