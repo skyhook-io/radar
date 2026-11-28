@@ -123,6 +123,9 @@ type ResourceChange = k8score.ResourceChange
 // status, pod workload lookup, timeline integration).
 type ResourceCache struct {
 	observers resourceObservers
+	// owner is the connection that built this cache; detectors read its
+	// discovery and dynamic cache so one scan never mixes two clusters.
+	owner *Connection
 	*k8score.ResourceCache
 	lastClusterInfo     atomic.Pointer[clusterInfoObservation]
 	apiDiscoveryPending atomic.Bool
@@ -395,6 +398,15 @@ type connectionCache struct {
 	recreates  recreateStash
 }
 
+// connection is the connection that built c, or the installed one for a cache
+// built without one.
+func (c *ResourceCache) connection() *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return Current()
+}
+
 func newConnectionCache() *connectionCache {
 	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
 }
@@ -480,6 +492,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		}
 
 		wrapped := &ResourceCache{
+			owner:                       conn,
 			permissionResult:            clonePermissionCheckResult(permResult),
 			secretsEnabled:              scopes["secrets"].Enabled,
 			argoDrift:                   newArgoDriftTracker(),
