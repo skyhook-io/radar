@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/skyhook-io/radar/pkg/jobset"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,7 @@ var (
 	batchV1JobsGVR = schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 
 	ErrJobTerminal             = errors.New("job has already completed or failed")
+	ErrJobJobSetManaged        = errors.New("job is managed by a JobSet")
 	ErrJobKueueManaged         = errors.New("job is managed by Kueue")
 	ErrJobKueueCheckIncomplete = errors.New("cannot verify whether Kueue manages this job")
 	ErrJobUIDMismatch          = errors.New("job UID does not match the target")
@@ -91,8 +93,9 @@ type JobSuspendResult struct {
 }
 
 // CheckJobSuspendable checks local, read-only Job guards (identity, deletion,
-// terminal conditions, and the Kueue queue label). Full Kueue verification for
-// unlabelled Jobs also requires checking same-namespace owned Workloads.
+// terminal conditions, JobSet controller ownership, and the Kueue queue label).
+// Full Kueue verification for unlabelled Jobs also requires checking
+// same-namespace owned Workloads.
 func CheckJobSuspendable(job *unstructured.Unstructured) error {
 	if job == nil {
 		return errors.New("job is required")
@@ -102,6 +105,9 @@ func CheckJobSuspendable(job *unstructured.Unstructured) error {
 	}
 	if reason, terminal := jobTerminalState(job); terminal {
 		return fmt.Errorf("Job %s/%s (%s): %w", job.GetNamespace(), job.GetName(), reason, ErrJobTerminal)
+	}
+	if owner := jobset.ControllerOwner(job); owner != nil {
+		return fmt.Errorf("Job %s/%s is controlled by JobSet %s: %w", job.GetNamespace(), job.GetName(), owner.Name, ErrJobJobSetManaged)
 	}
 	if _, ok := job.GetLabels()[KueueQueueNameLabel]; ok {
 		return fmt.Errorf("Job %s/%s carries %s: %w", job.GetNamespace(), job.GetName(), KueueQueueNameLabel, ErrJobKueueManaged)

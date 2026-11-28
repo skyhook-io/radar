@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -272,7 +273,7 @@ func TestWriteWorkloadRollbackErrorCode(t *testing.T) {
 		err      error
 		wantCode string
 	}{
-		{"paused", fmt.Errorf("Deployment ns/web: %w", k8score.ErrWorkloadPaused), errCodeWorkloadPaused},
+		{"paused", fmt.Errorf("Deployment ns/web: %w", k8score.ErrWorkloadPaused), pkgactions.ErrCodeWorkloadPaused},
 		{"already at the revision", fmt.Errorf("revision 2 of Deployment ns/web: %w", rollouts.ErrTemplateUnchanged), ""},
 	}
 	for _, tc := range tests {

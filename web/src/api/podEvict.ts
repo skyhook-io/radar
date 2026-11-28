@@ -44,8 +44,15 @@ export async function previewPodEvict(
     headers: { 'Content-Type': 'application/json', ...connectionHeaders(connection) },
     body: JSON.stringify({ action: 'evict' }),
   })
-  if (!isTypedReviewPreview(raw) || raw.actionId !== POD_EVICT_ACTION_ID) {
-    throw new ApiError('Radar returned an invalid Pod eviction preview.', 502)
+  if (
+    !isTypedReviewPreview(raw) ||
+    raw.actionId !== POD_EVICT_ACTION_ID ||
+    raw.target.group !== '' ||
+    raw.target.kind !== 'Pod' ||
+    raw.target.namespace !== namespace ||
+    raw.target.name !== podName
+  ) {
+    throw new ApiError('Radar returned an invalid or mismatched Pod eviction preview.', 502)
   }
   return raw
 }
@@ -69,9 +76,18 @@ export async function executePodEvict(
       reviewToken: request.reviewToken,
     }),
   })
-  if (!isTypedReviewExecuteResult(raw) || raw.actionId !== POD_EVICT_ACTION_ID) {
+  if (
+    !isTypedReviewExecuteResult(raw) ||
+    raw.actionId !== POD_EVICT_ACTION_ID ||
+    raw.target.group !== '' ||
+    raw.target.kind !== 'Pod' ||
+    raw.target.namespace !== namespace ||
+    raw.target.name !== podName ||
+    raw.target.uid !== request.uid ||
+    raw.result.accepted !== true
+  ) {
     throw new ApiError(
-      'Radar did not confirm whether Kubernetes accepted the eviction. Inspect the live Pod before taking further action.',
+      'Radar did not confirm whether Kubernetes accepted the eviction for this Pod. Inspect the live Pod before taking further action.',
       502,
       { error_code: 'workload_action_unconfirmed' },
     )

@@ -20,6 +20,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
+
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
 func TestReviewedResourceQuantities(t *testing.T) {
@@ -145,7 +147,7 @@ func TestReviewedContainerResourcesRoute(t *testing.T) {
 				t.Fatal("extra field in patch", string(patch))
 			}
 			code, replay := requestWorkloadAction(t, router, "Deployment", "execute", in)
-			if code != 409 || replay["error_code"] != errCodeWorkloadChanged || writes(dyn) != 1 {
+			if code != 409 || replay["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 1 {
 				t.Fatal(code, replay, dyn.Actions())
 			}
 		})
@@ -169,7 +171,7 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 		{"pod budget", nil, func(o *unstructured.Unstructured) {
 			_ = unstructured.SetNestedField(o.Object, "2Gi", "spec", "template", "spec", "resources", "requests", "memory")
 		}, 409, "resource_pod_budget"},
-		{"paused", nil, func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, true, "spec", "paused") }, 409, errCodeWorkloadPaused},
+		{"paused", nil, func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, true, "spec", "paused") }, 409, pkgactions.ErrCodeWorkloadPaused},
 		{"null limit", map[string]any{"limit": nil, "request": "256Mi"}, nil, 400, ""},
 		{"null container", map[string]any{"container": nil}, nil, 400, ""},
 		{"bad resource", map[string]any{"resource": "gpu"}, nil, 400, ""},
@@ -237,7 +239,7 @@ func TestReviewedResourceBindingAndAdmission(t *testing.T) {
 	in["uid"], in["reviewToken"] = preview["uid"], preview["reviewToken"]
 	delete(params, "request")
 	code, v := requestWorkloadAction(t, router, "Deployment", "execute", in)
-	if code != 409 || v["error_code"] != errCodeWorkloadChanged || writes(dyn) != 0 {
+	if code != 409 || v["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 0 {
 		t.Fatal(code, v)
 	}
 	params["request"] = "128Mi"
@@ -368,7 +370,7 @@ func TestReviewedResourceDriftPrecedesPlanning(t *testing.T) {
 				t.Fatal(err)
 			}
 			code, v := requestWorkloadAction(t, router, "Deployment", "execute", in)
-			if code != 409 || v["error_code"] != errCodeWorkloadChanged || writes(dyn) != 0 {
+			if code != 409 || v["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
 		})

@@ -18,6 +18,23 @@ const (
 	MaxEvictDisruptionBudgets = 16
 )
 
+// Stable wire error_code values emitted by Radar's reviewed action endpoints
+// and consumed by Radar Hub's typed-review client.
+const (
+	ErrCodeWorkloadChanged          = "workload_changed"
+	ErrCodeWorkloadTerminating      = "workload_terminating"
+	ErrCodeWorkloadNotFound         = "workload_not_found"
+	ErrCodeWorkloadPaused           = "workload_paused"
+	ErrCodeActionUnchanged          = "workload_action_unchanged"
+	ErrCodeActionNotStored          = "workload_action_not_stored"
+	ErrCodeActionUnconfirmed        = "workload_action_unconfirmed"
+	ErrCodeRollbackRevisionNotFound = "rollback_revision_not_found"
+	ErrCodeJobNameOccupied          = "job_name_occupied"
+	ErrCodePodEvictNotApplicable    = "pod_evict_not_applicable"
+	ErrCodePodEvictionPDBBlocked    = "pod_eviction_pdb_blocked"
+	ErrCodePodEvictionThrottled     = "pod_eviction_throttled"
+)
+
 // ReviewedTarget identifies the verified original Kubernetes object as observed
 // prior to mutation for a typed reviewed action preview or execute call.
 // Group is the canonical API group ("" for the core API group).

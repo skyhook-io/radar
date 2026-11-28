@@ -185,18 +185,6 @@ func rollbackChangedPaths(diff k8score.DeploymentRollbackDiff) ([]string, bool) 
 	return paths, truncated
 }
 
-func rollbackDiffHasTemplateChanges(diff k8score.DeploymentRollbackDiff) bool {
-	if len(diff.ImageChanges) > 0 {
-		return true
-	}
-	for _, section := range diff.ChangedSections {
-		if section != "annotations" {
-			return true
-		}
-	}
-	return false
-}
-
 func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error) {
 	params, ok := in.Params.(pkgactions.RollbackParams)
 	if !ok {
@@ -207,7 +195,7 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 	}
 	gvr, err := entry.ResolveGVR(in.ResolveGVR)
 	if err != nil {
-		return TypedReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
+		return TypedReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
 	}
 
 	live, err := in.Client.Resource(gvr).Namespace(in.Namespace).Get(ctx, in.Name, metav1.GetOptions{})
@@ -218,10 +206,10 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a Deployment without the requested identity or version", "no-write", nil)
 	}
 	if in.Execute && string(live.GetUID()) != in.UID {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the Deployment was replaced since preview; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the Deployment was replaced since preview; refresh the preview before acting", "no-write", nil)
 	}
 	if !live.GetDeletionTimestamp().IsZero() {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", nil)
 	}
 
 	manager := k8score.NewWorkloadManager(in.Client, nil)
@@ -231,22 +219,22 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 		case errors.Is(err, k8score.ErrInvalidRollbackRevision):
 			return TypedReviewedOutcome{}, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
 		case errors.Is(err, k8score.ErrWorkloadTerminating):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", err)
 		case errors.Is(err, k8score.ErrWorkloadPaused):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadPaused, "the Deployment is paused and cannot be rolled back", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, "the Deployment is paused and cannot be rolled back", "no-write", err)
 		case errors.Is(err, k8score.ErrRollbackRevisionNotFound):
 			if in.Execute {
-				return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the selected rollback revision is no longer available; refresh the preview", "no-write", err)
+				return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the selected rollback revision is no longer available; refresh the preview", "no-write", err)
 			}
-			return TypedReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeRollbackRevisionNotFound, err.Error(), "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeRollbackRevisionNotFound, err.Error(), "no-write", err)
 		case errors.Is(err, rollouts.ErrTemplateUnchanged):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionUnchanged, "the Deployment already matches the selected revision; no write was sent", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the Deployment already matches the selected revision; no write was sent", "no-write", err)
 		default:
 			return TypedReviewedOutcome{}, classifyKubernetesError(err, false)
 		}
 	}
 	if prepared.Target.UID != live.GetUID() {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the Deployment changed while preparing rollback; refresh the preview", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the Deployment changed while preparing rollback; refresh the preview", "no-write", nil)
 	}
 
 	changedPaths, truncated := rollbackChangedPaths(prepared.Diff)
@@ -289,11 +277,10 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 	}
 
 	if target.UID != in.UID || reviewToken != in.ReviewToken || (in.ExpectedResourceVersion != "" && target.ResourceVersion != in.ExpectedResourceVersion) {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the Deployment or rollback revision changed since preview; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the Deployment or rollback revision changed since preview; refresh the preview before acting", "no-write", nil)
 	}
 
 	beforeGen := max(live.GetGeneration(), 0)
-	templateChanged := rollbackDiffHasTemplateChanges(prepared.Diff)
 	res, err := manager.ApplyPreparedDeploymentRollback(ctx, prepared, in.ExpectedResourceVersion)
 	if err != nil {
 		switch {
@@ -302,31 +289,31 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 			if apierrors.IsConflict(err) || workloadrestart.IsImmutableUID(err) {
 				outcome = "rejected"
 			}
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the Deployment or rollback revision changed; refresh the preview before acting", outcome, err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the Deployment or rollback revision changed; refresh the preview before acting", outcome, err)
 		case errors.Is(err, k8score.ErrWorkloadPaused):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadPaused, "the Deployment is paused and cannot be rolled back", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, "the Deployment is paused and cannot be rolled back", "no-write", err)
 		case errors.Is(err, k8score.ErrWorkloadTerminating):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the Deployment is being deleted", "no-write", err)
 		case errors.Is(err, k8score.ErrRollbackNotStored):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes accepted the rollback request but did not store the reviewed template; inspect the live Deployment", "reviewed-value-not-confirmed", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes accepted the rollback request but did not store the reviewed template; inspect the live Deployment", "reviewed-value-not-confirmed", err)
 		default:
 			return TypedReviewedOutcome{}, classifyKubernetesError(err, true)
 		}
 	}
 
 	if res == nil || res.AdmissionOutcome != k8score.RollbackAdmissionExact {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes admission altered or did not store the reviewed rollback template and annotations; inspect the live Deployment", "reviewed-value-not-confirmed", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes admission altered or did not store the reviewed rollback template and annotations; inspect the live Deployment", "reviewed-value-not-confirmed", nil)
 	}
 	if res.Target.UID != live.GetUID() ||
 		res.Revision.Number != change.Revision ||
 		res.Revision.ReplicaSetName != change.ReplicaSetName ||
 		string(res.Revision.ReplicaSetUID) != change.ReplicaSetUID ||
 		"sha256:"+res.Revision.TemplateDigest != change.TemplateDigest {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes rollback response did not match the reviewed revision; inspect the live Deployment", "reviewed-value-not-confirmed", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes rollback response did not match the reviewed revision; inspect the live Deployment", "reviewed-value-not-confirmed", nil)
 	}
 	storedGen := max(res.PersistedGeneration, 0)
-	if templateChanged && beforeGen > 0 && storedGen <= beforeGen {
-		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned the rollback without an advancing Deployment generation; inspect the live Deployment before taking further action", "unconfirmed", nil)
+	if beforeGen > 0 && storedGen <= beforeGen {
+		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the rollback without an advancing Deployment generation; inspect the live Deployment before taking further action", "unconfirmed", nil)
 	}
 
 	wireRes, err := pkgactions.NewTypedReviewExecuteResult(entry.Spec.ID, target, pkgactions.DeploymentRollbackResult{
@@ -338,7 +325,7 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 		Generation:      storedGen,
 	})
 	if err != nil {
-		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned an incomplete rollback receipt; inspect the live Deployment", "unconfirmed", err)
+		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned an incomplete rollback receipt; inspect the live Deployment", "unconfirmed", err)
 	}
 	return TypedReviewedOutcome{Result: &wireRes, AuditOutcome: "stored"}, nil
 }
@@ -359,7 +346,7 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 	}
 	gvr, err := entry.ResolveGVR(in.ResolveGVR)
 	if err != nil {
-		return TypedReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
+		return TypedReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
 	}
 
 	live, err := in.Client.Resource(gvr).Namespace(in.Namespace).Get(ctx, in.Name, metav1.GetOptions{})
@@ -370,10 +357,10 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a CronJob without the requested identity or version", "no-write", nil)
 	}
 	if in.Execute && string(live.GetUID()) != in.UID {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the CronJob was replaced since preview; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the CronJob was replaced since preview; refresh the preview before acting", "no-write", nil)
 	}
 	if !live.GetDeletionTimestamp().IsZero() {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", nil)
 	}
 
 	var jobName string
@@ -387,9 +374,9 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 		seed, err := k8score.BuildCronJobTrigger(live, k8score.PrepareCronJobTriggerOptions{})
 		if err != nil {
 			if errors.Is(err, k8score.ErrWorkloadTerminating) {
-				return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
+				return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
 			}
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, err.Error(), "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
 		}
 		jobName = seed.JobName
 	}
@@ -404,9 +391,9 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 		case errors.Is(err, k8score.ErrInvalidJobName):
 			return TypedReviewedOutcome{}, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
 		case errors.Is(err, k8score.ErrWorkloadTerminating):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
 		default:
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, err.Error(), "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
 		}
 	}
 
@@ -446,7 +433,7 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 	}
 
 	if target.UID != in.UID || reviewToken != in.ReviewToken || (in.ExpectedResourceVersion != "" && target.ResourceVersion != in.ExpectedResourceVersion) {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the CronJob or Job name differs from the reviewed action; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the CronJob or Job name differs from the reviewed action; refresh the preview before acting", "no-write", nil)
 	}
 
 	manager := k8score.NewWorkloadManager(in.Client, nil)
@@ -454,13 +441,13 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 	if err != nil {
 		switch {
 		case errors.Is(err, k8score.ErrJobNameOccupied):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeJobNameOccupied, fmt.Sprintf("Job %s/%s already exists from another source; generate a fresh preview to choose a new Job name", in.Namespace, prepared.JobName), "rejected", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeJobNameOccupied, fmt.Sprintf("Job %s/%s already exists from another source; generate a fresh preview to choose a new Job name", in.Namespace, prepared.JobName), "rejected", err)
 		case errors.Is(err, k8score.ErrCronJobChanged):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the CronJob changed before Job creation; refresh the preview before acting", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the CronJob changed before Job creation; refresh the preview before acting", "no-write", err)
 		case errors.Is(err, k8score.ErrWorkloadTerminating):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
 		case errors.Is(err, k8score.ErrCronJobProvenanceUnchecked):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes created or returned a Job whose provenance does not match the reviewed trigger; inspect the live Job", "reviewed-value-not-confirmed", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes created or returned a Job whose provenance does not match the reviewed trigger; inspect the live Job", "reviewed-value-not-confirmed", err)
 		case isDefinitiveClientAPIError(err):
 			return TypedReviewedOutcome{}, classifyKubernetesError(err, true)
 		default:
@@ -470,7 +457,7 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 			if lookupErr == nil && found && recovered != nil {
 				res = recovered
 			} else if errors.Is(lookupErr, k8score.ErrJobNameOccupied) {
-				return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeJobNameOccupied, fmt.Sprintf("Job %s/%s is occupied by an unrelated Job; inspect the namespace before retrying", in.Namespace, prepared.JobName), "rejected", lookupErr)
+				return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeJobNameOccupied, fmt.Sprintf("Job %s/%s is occupied by an unrelated Job; inspect the namespace before retrying", in.Namespace, prepared.JobName), "rejected", lookupErr)
 			} else {
 				return TypedReviewedOutcome{}, classifyKubernetesError(err, true)
 			}
@@ -478,7 +465,7 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 	}
 
 	if res == nil || res.Namespace != target.Namespace || res.JobName != change.JobName || res.UID == "" || string(res.UID) == target.UID || res.Submission != prepared.Submission {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes did not return a confirmed child Job matching the reviewed trigger; inspect the namespace", "reviewed-value-not-confirmed", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes did not return a confirmed child Job matching the reviewed trigger; inspect the namespace", "reviewed-value-not-confirmed", nil)
 	}
 
 	wireRes, err := pkgactions.NewTypedReviewExecuteResult(entry.Spec.ID, target, pkgactions.CronJobTriggerResult{
@@ -488,7 +475,7 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 		PayloadDigest: change.PayloadDigest,
 	})
 	if err != nil {
-		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned an invalid Job creation receipt; inspect the namespace", "unconfirmed", err)
+		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned an invalid Job creation receipt; inspect the namespace", "unconfirmed", err)
 	}
 	auditOutcome := "stored"
 	if res.Recovered {
@@ -523,9 +510,9 @@ func buildPodDisruptionContext(namespace string, assessment k8score.PodEvictionA
 
 func podEvictionRefusalError(assessment k8score.PodEvictionAssessment) *Error {
 	if assessment.RefusalCode == k8score.PodEvictionRefusalTerminating {
-		return newError(http.StatusConflict, ErrCodeWorkloadTerminating, assessment.Reason, "no-write", nil)
+		return newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, assessment.Reason, "no-write", nil)
 	}
-	return newError(http.StatusConflict, ErrCodePodEvictNotApplicable, assessment.Reason, "no-write", nil)
+	return newError(http.StatusConflict, pkgactions.ErrCodePodEvictNotApplicable, assessment.Reason, "no-write", nil)
 }
 
 func reviewPodEvict(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error) {
@@ -541,7 +528,7 @@ func reviewPodEvict(ctx context.Context, entry Entry, in TypedReviewInput) (Type
 			if in.Execute {
 				msg = "the pod is already gone"
 			}
-			return TypedReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, msg, "no-write", err)
+			return TypedReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, msg, "no-write", err)
 		}
 		return TypedReviewedOutcome{}, classifyKubernetesError(err, false)
 	}
@@ -549,7 +536,7 @@ func reviewPodEvict(ctx context.Context, entry Entry, in TypedReviewInput) (Type
 		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a Pod without the requested identity or version", "no-write", nil)
 	}
 	if in.Execute && string(pod.UID) != in.UID {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the pod was replaced since preview; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the pod was replaced since preview; refresh the preview before acting", "no-write", nil)
 	}
 
 	assessment := k8score.AssessPodEviction(*pod, nil)
@@ -607,38 +594,39 @@ func reviewPodEvict(ctx context.Context, entry Entry, in TypedReviewInput) (Type
 	}
 
 	if reviewToken != in.ReviewToken || (in.ExpectedResourceVersion != "" && target.ResourceVersion != in.ExpectedResourceVersion) {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the pod changed since preview; refresh the preview before acting", "no-write", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the pod changed since preview; refresh the preview before acting", "no-write", nil)
 	}
 
 	evictRes, err := k8score.EvictPodOnce(ctx, in.TypedClient, k8score.PodEvictionRequest{
-		Namespace: in.Namespace,
-		Name:      in.Name,
-		UID:       pod.UID,
+		Namespace:       in.Namespace,
+		Name:            in.Name,
+		UID:             pod.UID,
+		ResourceVersion: pod.ResourceVersion,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, k8score.ErrPodEvictionPDBDenied):
-			return TypedReviewedOutcome{}, newError(http.StatusTooManyRequests, ErrCodePodEvictionPDBBlocked, "Kubernetes temporarily refused eviction because of a PodDisruptionBudget: "+err.Error(), "rejected", err)
+			return TypedReviewedOutcome{}, newError(http.StatusTooManyRequests, pkgactions.ErrCodePodEvictionPDBBlocked, "Kubernetes temporarily refused eviction because of a PodDisruptionBudget: "+err.Error(), "rejected", err)
 		case apierrors.IsTooManyRequests(err):
-			return TypedReviewedOutcome{}, newError(http.StatusTooManyRequests, ErrCodePodEvictionThrottled, "Kubernetes temporarily throttled the eviction request; the pod was not evicted: "+err.Error(), "rejected", err)
+			return TypedReviewedOutcome{}, newError(http.StatusTooManyRequests, pkgactions.ErrCodePodEvictionThrottled, "Kubernetes temporarily throttled the eviction request; the pod was not evicted: "+err.Error(), "rejected", err)
 		case apierrors.IsNotFound(err):
-			return TypedReviewedOutcome{}, newError(http.StatusNotFound, ErrCodeWorkloadNotFound, "the pod is already gone", "rejected", err)
+			return TypedReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, "the pod is already gone", "rejected", err)
 		case apierrors.IsConflict(err) || workloadrestart.IsImmutableUID(err):
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, ErrCodeWorkloadChanged, "the pod was replaced before eviction could apply; refresh the preview before acting", "rejected", err)
+			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the pod changed or was replaced before eviction could apply; refresh the preview before acting", "rejected", err)
 		default:
 			return TypedReviewedOutcome{}, classifyKubernetesError(err, true)
 		}
 	}
 
 	if evictRes == nil || !evictRes.Accepted || evictRes.UID != pod.UID {
-		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes did not confirm pod eviction acceptance; inspect the live pod before taking further action", "unconfirmed", nil)
+		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes did not confirm pod eviction acceptance; inspect the live pod before taking further action", "unconfirmed", nil)
 	}
 
 	wireRes, err := pkgactions.NewTypedReviewExecuteResult(entry.Spec.ID, target, pkgactions.PodEvictResult{
 		Accepted: true,
 	})
 	if err != nil {
-		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned an invalid eviction receipt; inspect the live pod", "unconfirmed", err)
+		return TypedReviewedOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned an invalid eviction receipt; inspect the live pod", "unconfirmed", err)
 	}
 	return TypedReviewedOutcome{Result: &wireRes, AuditOutcome: "accepted"}, nil
 }

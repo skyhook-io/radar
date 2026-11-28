@@ -69,18 +69,18 @@ func reviewDeploymentContainerResources(_ Entry, _ *unstructured.Unstructured, i
 				if err == nil && stored.GetUID() == live.GetUID() {
 					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", view.Field, actual, stored.GetResourceVersion())
 				}
-				return "", newError(http.StatusConflict, ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
 			}
 			if stored.GetResourceVersion() == "" || stored.GetResourceVersion() == view.ResourceVersion {
-				return "", newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned no new resource version. Inspect the live Deployment before taking further action", "unconfirmed", nil)
+				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned no new resource version. Inspect the live Deployment before taking further action", "unconfirmed", nil)
 			}
 			if !change.preservesSpec(live, stored) {
-				return "", newError(http.StatusConflict, ErrCodeActionNotStored, "Kubernetes also changed other Deployment settings. Inspect the stored Pod template and rollout before taking further action", "reviewed-value-not-confirmed", nil)
+				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes also changed other Deployment settings. Inspect the stored Pod template and rollout before taking further action", "reviewed-value-not-confirmed", nil)
 			}
 			beforeGen := max(live.GetGeneration(), 0)
 			storedGen := max(stored.GetGeneration(), 0)
 			if beforeGen > 0 && storedGen <= beforeGen {
-				return "", newError(http.StatusBadGateway, ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
+				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
 			}
 			view.Generation = storedGen
 			view.ResourceVersion = stored.GetResourceVersion()
@@ -151,7 +151,7 @@ func (c containerResourceChange) plan(obj *unstructured.Unstructured, before pkg
 		return before, "", err
 	}
 	if paused {
-		return before, "", newError(http.StatusConflict, ErrCodeWorkloadPaused, "the Deployment is paused. Resume it before changing container resources", "no-write", nil)
+		return before, "", newError(http.StatusConflict, pkgactions.ErrCodeWorkloadPaused, "the Deployment is paused. Resume it before changing container resources", "no-write", nil)
 	}
 	for _, name := range []string{"requests", "limits"} {
 		_, found, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "spec", "resources", name, c.Resource)
