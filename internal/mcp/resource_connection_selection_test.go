@@ -22,6 +22,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	ktesting "k8s.io/client-go/testing"
 )
 
 func TestResourceSelectionRejectsCapturedCacheAfterConnectionChange(t *testing.T) {
@@ -101,11 +102,13 @@ func TestBoundMCPToolReadsOnlyBoundConnection(t *testing.T) {
 	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
 
 	widgetGVR := schema.GroupVersionResource{Group: "example.test", Version: "v1", Resource: "widgets"}
-	listKinds := map[schema.GroupVersionResource]string{widgetGVR: "WidgetList"}
-	resources := []k8s.APIResource{{
-		Group: widgetGVR.Group, Version: widgetGVR.Version, Name: widgetGVR.Resource, Kind: "Widget",
-		Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"},
-	}}
+	clusterWidgetGVR := schema.GroupVersionResource{Group: "example.test", Version: "v1", Resource: "clusterwidgets"}
+	podMetricsGVR := schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
+	listKinds := map[schema.GroupVersionResource]string{
+		widgetGVR:        "WidgetList",
+		clusterWidgetGVR: "ClusterWidgetList",
+		podMetricsGVR:    "PodMetricsList",
+	}
 	makeWidget := func(name string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{
 			"apiVersion": "example.test/v1",
@@ -113,10 +116,50 @@ func TestBoundMCPToolReadsOnlyBoundConnection(t *testing.T) {
 			"metadata":   map[string]any{"name": name, "namespace": "default"},
 		}}
 	}
-	installCluster := func(ctxName, podName, widgetName string) *k8s.Connection {
+	makeClusterWidget := func(name, ns string) *unstructured.Unstructured {
+		meta := map[string]any{"name": name}
+		if ns != "" {
+			meta["namespace"] = ns
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "example.test/v1",
+			"kind":       "ClusterWidget",
+			"metadata":   meta,
+		}}
+	}
+	makePodMetrics := func(name, cpu string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "metrics.k8s.io/v1beta1",
+			"kind":       "PodMetrics",
+			"metadata":   map[string]any{"name": name, "namespace": "default"},
+			"containers": []any{map[string]any{"name": "app", "usage": map[string]any{"cpu": cpu, "memory": "10Mi"}}},
+		}}
+	}
+	installCluster := func(ctxName, podName, widgetName, clusterWidgetName, podACPU string, clusterWidgetNamespaced bool) *k8s.Connection {
 		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: podName, Namespace: "default"}}
-		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, makeWidget(widgetName))
+		cwNS := ""
+		if clusterWidgetNamespaced {
+			cwNS = "default"
+		}
+		resources := []k8s.APIResource{
+			{
+				Group: widgetGVR.Group, Version: widgetGVR.Version, Name: widgetGVR.Resource, Kind: "Widget",
+				Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"},
+			},
+			{
+				Group: clusterWidgetGVR.Group, Version: clusterWidgetGVR.Version, Name: clusterWidgetGVR.Resource, Kind: "ClusterWidget",
+				Namespaced: clusterWidgetNamespaced, Verbs: metav1.Verbs{"get", "list", "watch"},
+			},
+			{
+				Group: podMetricsGVR.Group, Version: podMetricsGVR.Version, Name: podMetricsGVR.Resource, Kind: "PodMetrics",
+				Namespaced: true, Verbs: metav1.Verbs{"get", "list"},
+			},
+		}
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, makeWidget(widgetName), makeClusterWidget(clusterWidgetName, cwNS))
+		if _, err := dyn.Resource(podMetricsGVR).Namespace("default").Create(context.Background(), makePodMetrics("pod-a", podACPU), metav1.CreateOptions{}); err != nil {
+			t.Fatal(err)
+		}
 		k8s.InstallTestConnection(ctxName, nil, nil, dyn)
 		if err := k8s.InitTestResourceCache(fake.NewClientset(ns, pod)); err != nil {
 			t.Fatal(err)
@@ -125,19 +168,14 @@ func TestBoundMCPToolReadsOnlyBoundConnection(t *testing.T) {
 			t.Fatal(err)
 		}
 		conn := k8s.Current()
-		t.Cleanup(func() {
-			if rc := conn.ResourceCache(); rc != nil {
-				rc.Stop()
-			}
-			if dc := conn.DynamicResourceCache(); dc != nil {
-				dc.Stop()
-			}
-		})
+		t.Cleanup(func() { k8s.CloseTestConnectionCaches(conn) })
 		return conn
 	}
 
-	connA := installCluster("cluster-a", "pod-a", "widget-a")
-	connB := installCluster("cluster-b", "pod-b", "widget-b")
+	// ClusterWidget is cluster-scoped on A and namespaced on installed B so
+	// installed-discovery ClassifyKindScope disagrees with A's discovery.
+	connA := installCluster("cluster-a", "pod-a", "widget-a", "cwidget-a", "111m", false)
+	connB := installCluster("cluster-b", "pod-b", "widget-b", "cwidget-b", "999m", true)
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-b"})
 
 	if connA == connB || connA.ResourceCache() == connB.ResourceCache() || connA.DynamicResourceCache() == connB.DynamicResourceCache() {
@@ -162,6 +200,11 @@ func TestBoundMCPToolReadsOnlyBoundConnection(t *testing.T) {
 	if text := extractText(t, getRes); !strings.Contains(text, `"pod-a"`) {
 		t.Fatalf("get pod-a bound to A = %s, want pod-a", text)
 	}
+	extras := map[string]any{}
+	attachResourceExtras(ctx, connA.ResourceCache(), extras, map[string]bool{"metrics": true}, "pods", "", "default", "pod-a", "", "")
+	if metrics, ok := extras["metrics"].(*k8s.PodMetrics); !ok || len(metrics.Containers) != 1 || metrics.Containers[0].Usage.CPU != "111m" {
+		t.Fatalf("pod-a metrics bound to A = %#v (err=%v), want A's metrics (111m), not B's (999m)", extras["metrics"], extras["metricsError"])
+	}
 	if _, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "pods", Namespace: "default", Name: "pod-b"}); err == nil || !strings.HasPrefix(err.Error(), "object_not_found:") {
 		t.Fatalf("get pod-b bound to A = %v, want object_not_found", err)
 	}
@@ -184,5 +227,88 @@ func TestBoundMCPToolReadsOnlyBoundConnection(t *testing.T) {
 	}
 	if _, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "widgets", Group: "example.test", Namespace: "default", Name: "widget-b"}); err == nil || !strings.HasPrefix(err.Error(), "object_not_found:") {
 		t.Fatalf("get widget-b bound to A = %v, want object_not_found", err)
+	}
+
+	cwListRes, _, err := handleListResources(ctx, nil, listResourcesInput{Kind: "clusterwidgets", Group: "example.test"})
+	if err != nil {
+		t.Fatalf("list clusterwidgets bound to A: %v", err)
+	}
+	cwListText := extractText(t, cwListRes)
+	if !strings.Contains(cwListText, `"cwidget-a"`) || strings.Contains(cwListText, `"cwidget-b"`) {
+		t.Fatalf("list clusterwidgets bound to A = %s, want only cwidget-a", cwListText)
+	}
+
+	// Empty namespace succeeds only when scope comes from A's discovery (cluster-scoped),
+	// not installed B's discovery (namespaced, which would require a namespace).
+	cwGetRes, _, err := handleGetResource(ctx, nil, getResourceInput{Kind: "clusterwidgets", Group: "example.test", Name: "cwidget-a"})
+	if err != nil {
+		t.Fatalf("get cwidget-a bound to A: %v", err)
+	}
+	if text := extractText(t, cwGetRes); !strings.Contains(text, `"cwidget-a"`) {
+		t.Fatalf("get cwidget-a bound to A = %s, want cwidget-a", text)
+	}
+
+	// Cluster-scoped SAR must also follow A's discovery rather than installed B's.
+	userCtx := pkgauth.ContextWithUser(ctx, &pkgauth.User{Username: "bound-cluster-reader"})
+	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"default"}}
+	perms.SetCanI("get", "example.test", "clusterwidgets", "", false)
+	k8s.PermissionCacheFor(userCtx, getPermCache()).Set("bound-cluster-reader", nil, perms)
+	if _, _, err := handleGetResource(userCtx, nil, getResourceInput{Kind: "clusterwidgets", Group: "example.test", Name: "cwidget-a"}); err == nil || !strings.HasPrefix(err.Error(), "user_forbidden:") {
+		t.Fatalf("get cwidget-a denied on A = %v, want user_forbidden", err)
+	}
+}
+
+func TestBoundMCPToolRejectsRetiredBoundCachesMidRead(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	oldStatus := k8s.GetConnectionStatus()
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
+
+	crdGVR := schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version: "v1", Resource: "customresourcedefinitions"}
+	listKinds := map[schema.GroupVersionResource]string{crdGVR: "CustomResourceDefinitionList"}
+	resources := []k8s.APIResource{{
+		Group: crdGVR.Group, Version: crdGVR.Version, Name: crdGVR.Resource, Kind: "CustomResourceDefinition",
+		Namespaced: false, Verbs: metav1.Verbs{"get", "list", "watch"},
+	}}
+
+	dynA := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
+	k8s.InstallTestConnection("cluster-a", nil, nil, dynA)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}})); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynA, resources); err != nil {
+		t.Fatal(err)
+	}
+	connA := k8s.Current()
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(connA) })
+
+	dynA.PrependReactor("get", "customresourcedefinitions", func(ktesting.Action) (bool, runtime.Object, error) {
+		k8s.CloseTestConnectionCaches(connA)
+		return false, nil, nil
+	})
+
+	dynB := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds)
+	k8s.InstallTestConnection("cluster-b", nil, nil, dynB)
+	if err := k8s.InitTestResourceCache(fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}})); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynB, resources); err != nil {
+		t.Fatal(err)
+	}
+	connB := k8s.Current()
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(connB) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-b"})
+
+	ctx := k8s.WithConnection(context.Background(), connA)
+	_, _, err := handleGetResource(ctx, nil, getResourceInput{
+		Kind:    "customresourcedefinitions",
+		Group:   "apiextensions.k8s.io",
+		Name:    "missing.example.test",
+		Context: "none",
+	})
+	if err == nil || !strings.HasPrefix(err.Error(), "connection_changed:") || isObjectNotFound(err) {
+		t.Fatalf("retiring bound connection A mid-read = %v, want connection_changed (not object_not_found)", err)
+	}
+	if connB.ResourceCache() == nil || connB.DynamicResourceCache() == nil {
+		t.Fatal("retiring connection A unexpectedly detached installed connection B's caches")
 	}
 }

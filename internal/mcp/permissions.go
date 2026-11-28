@@ -387,7 +387,7 @@ func canReadClusterScopedKind(ctx context.Context, kind, group, verb string) boo
 }
 
 func canReadClusterScopedKindDecision(ctx context.Context, kind, group, verb string) (bool, bool) {
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(kind, group)
 	if !clusterScoped {
 		return true, true
 	}

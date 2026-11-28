@@ -507,7 +507,7 @@ func planResourceInventory(ctx context.Context, kind, group string, namespaces [
 		return nil, nil, errNotConnected()
 	}
 	result := cache.PermissionResult()
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	facts := readplan.Typed(cache, result, gvr.Resource, namespaces, clusterScoped)
 	inventory := readplan.ForInventory(facts, namespaces, explicit, clusterScoped)
 	plan := &typedRead{resource: gvr.Resource, wholeKindReady: inventory.WholeKindReady, read: inventory.Namespaces, all: inventory.All}
@@ -780,7 +780,7 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 			if namespace != "" {
 				target = []string{namespace}
 			}
-			clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+			clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 			facts := readplan.Dynamic(dynamicCache, gvr, target, clusterScoped)
 			for _, part := range facts.Partitions {
 				switch part.Verdict.Code {
@@ -816,7 +816,7 @@ func checkDynamicResourceReadFrom(ctx context.Context, kind, group, namespace, v
 	if namespace != "" {
 		target = []string{namespace}
 	}
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	facts := readplan.Dynamic(dynamicCache, gvr, target, clusterScoped)
 	for _, part := range facts.Partitions {
 		if part.Verdict.State != readplan.Readable {
@@ -1039,11 +1039,12 @@ func resourceKindName(kind, group string) string {
 // callers reach this after establishing that the namespace is readable.
 func resourceGetError(ctx context.Context, err error, kind, namespace, name string) error {
 	if isObjectNotFound(err) {
-		if gvr, ok := dynamicReadGVR(k8s.BoundOrCurrent(ctx), kind, ""); ok {
+		conn := k8s.BoundOrCurrent(ctx)
+		if gvr, ok := dynamicReadGVR(conn, kind, ""); ok {
 			kind = gvr.Resource
 		}
 		msg := fmt.Sprintf("No %s named %q exist in the cluster.", kind, name)
-		if clusterScoped, _, _ := k8s.ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
+		if clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, ""); !clusterScoped && namespace != "" {
 			msg = fmt.Sprintf("No %s named %q exist in namespace %q.", kind, name, namespace)
 		}
 		return &readError{code: readreason.ObjectNotFound, err: errors.New(msg), next: notFoundNext(ctx, kind, namespace, name)}

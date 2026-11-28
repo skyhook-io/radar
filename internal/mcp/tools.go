@@ -993,7 +993,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
 	}
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if clusterScoped {
 		granted, checked := canReadClusterScopedKindDecision(ctx, kind, group, "list")
 		if !granted {
@@ -1142,7 +1142,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	refreshDiscoveryForKind(conn, kind, group)
 	namespace := input.Namespace
 	name := input.Name
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if clusterScoped {
 		granted, checked := canReadClusterScopedKindDecision(ctx, kind, group, "get")
 		if !granted {
@@ -1595,7 +1595,7 @@ func attachResourceExtras(ctx context.Context, cache *k8s.ResourceCache, result 
 
 	if includes["metrics"] {
 		if isPodKind(kind) {
-			if metrics, err := k8s.GetPodMetrics(ctx, namespace, name); err == nil {
+			if metrics, err := k8s.BoundOrCurrent(ctx).GetPodMetrics(ctx, namespace, name); err == nil {
 				result["metrics"] = metrics
 			} else {
 				log.Printf("[mcp] Failed to get pod metrics for %s/%s: %v", namespace, name, err)
@@ -1721,6 +1721,8 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		limit = min(input.Limit, 50)
 	}
 
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	var collection changesCollection
 	if input.Kind != "" {
 		var err error
@@ -1748,6 +1750,9 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		collection = changesCollection{hints: []string{fmt.Sprintf("Changes to %s are cluster-scoped, and get_changes reads history only in the namespaces you can see, so they are not listed here.", collection.clusterScoped)}}
 	}
 	if allowed != nil && len(allowed) == 0 && len(clusterGroups) == 0 {
+		if input.Kind != "" && currentReadCache(conn) != started {
+			return nil, nil, errConnectionChanged()
+		}
 		// Wrap the empty result so capped + uncapped + denied agree on wire shape.
 		hints := collection.hints
 		if since := collection.sinceHint(nil); since != "" {
@@ -1847,6 +1852,9 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	// change. A name= query is one object's history and stays as rows.
 	if input.Name == "" {
 		resp.Changes, resp.Created = meaningfulchanges.CompactCreates(resp.Changes)
+	}
+	if input.Kind != "" && currentReadCache(conn) != started {
+		return nil, nil, errConnectionChanged()
 	}
 	return toJSONResult(resp)
 }
@@ -3273,7 +3281,7 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 	// metrics.k8s.io/nodes access gets a 403 here and the field is left empty.
 	if includeNodes {
 		if client := k8s.ClientFromContext(ctx); client != nil {
-			metricsPath, metricsAvailable := k8s.MetricsAPIPath("nodes")
+			metricsPath, metricsAvailable := conn.MetricsAPIPath("nodes")
 			if metricsAvailable {
 				data, err := client.CoreV1().RESTClient().Get().
 					AbsPath(metricsPath).

@@ -132,9 +132,10 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"SnapshotCaches", "ReadableCacheForKind",
 		"UserClient", "UserDynamicClient", "UserConfig",
 	}
-	allowedGetterFuncs := map[string]map[string]string{
+	allowedGetterFuncs := map[string]map[string][]string{
 		"mcp": {
-			"getPermCache": "process-wide fallback permission cache keys unbound reads by installed client generation",
+			// Process-wide fallback permission cache keys unbound reads by installed client generation.
+			"getPermCache": {"Current"},
 		},
 	}
 	installedWrappers := []string{
@@ -144,9 +145,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	switch pkg.Name {
 	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
 		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
-		"servicehttp", "reachability":
+		"servicehttp", "reachability", "mcp":
 		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
-	case "helm", "prometheus", "argocd", "traffic", "mcp":
+	case "helm", "prometheus", "argocd", "traffic":
 		bannedGetters = installedGetters
 	case "opencost":
 		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
@@ -158,7 +159,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" || !slices.Contains(bannedGetters, fn.Name()) {
 				return
 			}
-			if _, ok := allowed[enclosing]; ok {
+			if slices.Contains(allowed[enclosing], fn.Name()) {
 				return
 			}
 			t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)

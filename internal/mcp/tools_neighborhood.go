@@ -69,7 +69,7 @@ func handleGetNeighborhood(ctx context.Context, req *mcp.CallToolRequest, input 
 		if !allowPseudoKindTuplesMCP(ctx, pseudoTuples, fallthroughAllow) {
 			return nil, nil, fmt.Errorf("forbidden: %s requires explicit cluster-scoped RBAC", input.Kind)
 		}
-	} else if clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(input.Kind, input.Group); clusterScoped {
+	} else if clusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(input.Kind, input.Group); clusterScoped {
 		if !canReadClusterScopedKind(ctx, gvrResource, gvrGroup, "get") {
 			return nil, nil, fmt.Errorf("forbidden: %s requires explicit cluster-scoped RBAC", input.Kind)
 		}
@@ -236,7 +236,7 @@ func canReadNeighborhoodNodeMCP(ctx context.Context, n *topology.Node) bool {
 				group = resourceid.GroupFromAPIVersion(v)
 			}
 		}
-		clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(string(n.Kind), group)
+		clusterScoped, gvrGroup, gvrResource := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(string(n.Kind), group)
 		if !clusterScoped {
 			return true
 		}

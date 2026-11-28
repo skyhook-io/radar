@@ -135,6 +135,9 @@ func changesKindCollection(ctx context.Context, kind, namespace string, since ti
 	if clusterScoped {
 		out.clusterScoped = label
 	}
+	if currentReadCache(conn) != started {
+		return changesCollection{}, errConnectionChanged()
+	}
 	return out, nil
 }
 

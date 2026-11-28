@@ -546,7 +546,8 @@ func jsonPath(path []string) string {
 }
 
 func resolveMutationGVR(ctx context.Context, kind, group string) (schema.GroupVersionResource, bool, error) {
-	if disc := k8s.BoundOrCurrent(ctx).Discovery(); disc != nil {
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
+	if disc != nil {
 		if group != "" {
 			if ar, ok := disc.GetResourceWithGroup(kind, group); ok {
 				return schema.GroupVersionResource{Group: ar.Group, Version: ar.Version, Resource: ar.Name}, ar.Namespaced, nil
@@ -557,12 +558,12 @@ func resolveMutationGVR(ctx context.Context, kind, group string) (schema.GroupVe
 	}
 
 	if gvr, ok := k8s.BuiltinGVR(kind, group); ok {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := disc.ClassifyKindScope(kind, group)
 		return gvr, !clusterScoped, nil
 	}
 	if group == "" {
 		if gvr, ok := k8s.BuiltinGVRAnyGroup(kind); ok {
-			clusterScoped, _, _ := k8s.ClassifyKindScope(kind, gvr.Group)
+			clusterScoped, _, _ := disc.ClassifyKindScope(kind, gvr.Group)
 			return gvr, !clusterScoped, nil
 		}
 	}
