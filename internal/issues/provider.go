@@ -35,6 +35,7 @@ type coreDNSAccess struct {
 
 // CacheProvider adapts one connection's caches to the Provider interface.
 type CacheProvider struct {
+	conn      *k8s.Connection
 	cache     *k8s.ResourceCache
 	dynamic   *k8s.DynamicResourceCache
 	discovery *k8s.ResourceDiscovery
@@ -45,18 +46,15 @@ type CacheProvider struct {
 	detectScope        *k8s.DetectScope
 }
 
-// NewCacheProvider returns a Provider over the live radar caches, or
+// NewCacheProviderFor returns a Provider over conn's caches, or
 // nil if the typed cache isn't ready (cluster connection still pending).
-func NewCacheProvider() *CacheProvider {
-	return NewCacheProviderFor(k8s.Current())
-}
-
 func NewCacheProviderFor(conn *k8s.Connection) *CacheProvider {
 	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
 	return &CacheProvider{
+		conn:        conn,
 		cache:       cache,
 		dynamic:     conn.DynamicResourceCache(),
 		discovery:   conn.Discovery(),
@@ -87,7 +85,7 @@ func (p *CacheProvider) DetectProblems(namespaces []string) []k8s.Detection {
 }
 
 func (p *CacheProvider) NodeCertificateReport(name string) *k8s.NodeCertificateReport {
-	if p.cache != k8s.GetResourceCache() {
+	if p.cache != p.conn.ResourceCache() {
 		return nil
 	}
 	return k8s.NodeCertificateReportFor(p.cache, p.detectScope, name)
@@ -425,7 +423,7 @@ func (p *CacheProvider) PodsDependingOnSecretProducer(group, kind, namespace, na
 	if p == nil || p.cache == nil || namespace == "" || name == "" {
 		return "", nil
 	}
-	u, err := p.cache.GetDynamicWithGroup(context.Background(), kind, namespace, name, group)
+	u, err := p.cache.GetDynamicWithGroup(k8s.WithConnection(context.Background(), p.conn), kind, namespace, name, group)
 	if err != nil || u == nil {
 		return "", nil
 	}
@@ -528,7 +526,7 @@ func (p *CacheProvider) clusterDNSSignals(namespaces []string, access coreDNSAcc
 		add(p.coreDNSDeploymentRolloutSignal())
 	}
 	if access.configMaps {
-		add(observedCoreDNSConfigMapChangeSignal())
+		add(p.observedCoreDNSConfigMapChangeSignal())
 	}
 	for _, s := range p.namespaceDNSSymptomSignals(namespaces) {
 		add(s)
@@ -620,7 +618,7 @@ func dnsSymptomNamespace(namespace string) bool {
 	}
 }
 
-func observedCoreDNSConfigMapChangeSignal() string {
+func (p *CacheProvider) observedCoreDNSConfigMapChangeSignal() string {
 	store := timeline.GetStore()
 	if store == nil {
 		return ""
@@ -630,7 +628,7 @@ func observedCoreDNSConfigMapChangeSignal() string {
 		Kinds:          []string{"ConfigMap"},
 		Since:          time.Now().Add(-clusterDNSContextRecentWindow),
 		Limit:          20,
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(p.conn.ContextName()),
 	})
 	if err != nil {
 		return ""

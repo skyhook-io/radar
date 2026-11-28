@@ -447,7 +447,7 @@ func TestBuildIssueIndexDoesNotCountClusterIncidentOnNamespacedRun(t *testing.T)
 		}
 	}
 	ref := issuesapi.Ref{Group: "kueue.x-k8s.io", Kind: "Workload", Namespace: "team", Name: "waiting"}
-	p := issues.NewCacheProvider()
+	p := issues.NewCacheProviderFor(k8s.Current())
 	allow := func(issues.Ref) bool { return true }
 	allowEvidence := func(issues.EvidenceRead) bool { return true }
 	for _, namespaces := range [][]string{nil, {"team"}} {

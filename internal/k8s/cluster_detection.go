@@ -155,24 +155,42 @@ func (cache *ResourceCache) LastClusterInfo() (ClusterInfo, time.Time) {
 	return ClusterInfo{}, time.Time{}
 }
 
+// ServerVersionFor returns the Kubernetes server version for conn. For the
+// installed connection it shares the per-context memo in GetServerVersion; for
+// a superseded bound connection it asks that connection's own client directly.
+func ServerVersionFor(conn *Connection) string {
+	if conn == nil {
+		return ""
+	}
+	if conn == Current() {
+		return GetServerVersion()
+	}
+	if client := conn.Client(); client != nil {
+		if v, err := client.Discovery().ServerVersion(); err == nil {
+			return v.GitVersion
+		}
+	}
+	return ""
+}
+
 // GetClusterInfo returns detected cluster information
 func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
-	conn := Current()
+	conn := BoundOrCurrent(ctx)
 	initialCache := conn.ResourceCache()
-	platform, _ := GetClusterPlatform(ctx)
+	platform, _ := getClusterPlatform(ctx, conn)
 
 	info := &ClusterInfo{
-		Context:   GetContextName(),
-		Cluster:   GetClusterName(),
+		Context:   conn.ContextName(),
+		Cluster:   conn.ClusterName(),
 		Platform:  platform,
 		InCluster: IsInCluster(),
 	}
 
 	// Get version info (cached — only fetched once per context)
-	info.KubernetesVersion = GetServerVersion()
+	info.KubernetesVersion = ServerVersionFor(conn)
 
 	// Get counts from cache (listers may be nil when RBAC restricts access)
-	cache := GetResourceCache()
+	cache := initialCache
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			if nodes, err := nodeLister.List(labels.Everything()); err == nil {
@@ -192,10 +210,10 @@ func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 	}
 
 	// Get CRD discovery status
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache != nil {
 		info.CRDDiscoveryStatus = string(dynamicCache.GetDiscoveryStatus())
-	} else if cache.CustomResourcesPending() {
+	} else if cache.customResourcesPending(dynamicCache) {
 		info.CRDDiscoveryStatus = string(k8score.CRDDiscoveryInProgress)
 	}
 
@@ -211,12 +229,16 @@ func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 
 // GetClusterPlatform attempts to detect the Kubernetes platform/provider
 func GetClusterPlatform(ctx context.Context) (string, error) {
-	if IsNKP(ctx) {
+	return getClusterPlatform(ctx, BoundOrCurrent(ctx))
+}
+
+func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
+	if isNKP(ctx, conn) {
 		return "nkp", nil
 	}
 
 	var node *corev1.Node
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, err := nodeLister.List(labels.Everything())
@@ -233,22 +255,22 @@ func GetClusterPlatform(ctx context.Context) (string, error) {
 	}
 
 	// Fallback to direct API if cache unavailable
-	if client := GetClient(); node == nil && client != nil {
+	if client := conn.Client(); node == nil && client != nil {
 		nodeList, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1})
 		if err != nil || len(nodeList.Items) == 0 {
-			return detectPlatformFallback(ctx)
+			return detectPlatformFallback(ctx, conn)
 		}
 		node = &nodeList.Items[0]
 	}
 
 	if node == nil {
-		return detectPlatformFallback(ctx)
+		return detectPlatformFallback(ctx, conn)
 	}
 
 	platform := k8score.DetectNodePlatform(*node)
 	if platform != "unknown" {
 		if platform == "gke" {
-			if isAutopilot, _ := IsGKEAutopilot(ctx); isAutopilot {
+			if isAutopilot, _ := isGKEAutopilot(ctx, conn); isAutopilot {
 				return "gke-autopilot", nil
 			}
 		}
@@ -265,7 +287,11 @@ func GetClusterPlatform(ctx context.Context) (string, error) {
 // cluster, with a short limit so cluster info never waits on a slow
 // namespace read.
 func IsNKP(ctx context.Context) bool {
-	if cache := GetResourceCache(); cache != nil {
+	return isNKP(ctx, BoundOrCurrent(ctx))
+}
+
+func isNKP(ctx context.Context, conn *Connection) bool {
+	if cache := conn.ResourceCache(); cache != nil {
 		if nsLister := cache.Namespaces(); nsLister != nil {
 			if nsList, err := nsLister.List(labels.Everything()); err == nil && len(nsList) > 0 {
 				for _, ns := range nsList {
@@ -277,15 +303,19 @@ func IsNKP(ctx context.Context) bool {
 			}
 		}
 	}
-	nkpAPIMu.Lock()
-	if nkpAPIChecked {
-		answer := nkpAPIAnswer
+	useMemo := conn == Current()
+	var generation uint64
+	if useMemo {
+		nkpAPIMu.Lock()
+		if nkpAPIChecked {
+			answer := nkpAPIAnswer
+			nkpAPIMu.Unlock()
+			return answer
+		}
+		generation = nkpAPIGeneration
 		nkpAPIMu.Unlock()
-		return answer
 	}
-	generation := nkpAPIGeneration
-	nkpAPIMu.Unlock()
-	client := GetClient()
+	client := conn.Client()
 	if client == nil {
 		return false
 	}
@@ -294,6 +324,9 @@ func IsNKP(ctx context.Context) bool {
 	_, err := client.CoreV1().Namespaces().Get(lookupCtx, k8score.NKPNamespace, metav1.GetOptions{})
 	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) {
 		return false
+	}
+	if !useMemo {
+		return err == nil
 	}
 	nkpAPIMu.Lock()
 	defer nkpAPIMu.Unlock()
@@ -315,8 +348,12 @@ func InvalidatePlatformCache() {
 
 // IsGKEAutopilot detects if the cluster is GKE Autopilot
 func IsGKEAutopilot(ctx context.Context) (bool, error) {
+	return isGKEAutopilot(ctx, BoundOrCurrent(ctx))
+}
+
+func isGKEAutopilot(ctx context.Context, conn *Connection) (bool, error) {
 	var nodes []corev1.Node
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, err := nodeLister.List(labels.Everything())
@@ -328,7 +365,7 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 		}
 	}
 
-	if client := GetClient(); len(nodes) == 0 && client != nil {
+	if client := conn.Client(); len(nodes) == 0 && client != nil {
 		nodeList, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1})
 		if err == nil && len(nodeList.Items) > 0 {
 			nodes = nodeList.Items
@@ -346,7 +383,7 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 	}
 
 	// Check pod annotations for Autopilot
-	isAutopilot, found := checkAutopilotViaAnnotations(ctx)
+	isAutopilot, found := checkAutopilotViaAnnotations(ctx, conn)
 	if found {
 		return isAutopilot, nil
 	}
@@ -354,9 +391,9 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
+func checkAutopilotViaAnnotations(ctx context.Context, conn *Connection) (bool, bool) {
 	var pods []corev1.Pod
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if podLister := cache.Pods(); podLister != nil {
 			podList, err := podLister.Pods("kube-system").List(labels.Everything())
@@ -371,7 +408,7 @@ func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
 		}
 	}
 
-	if client := GetClient(); len(pods) == 0 && client != nil {
+	if client := conn.Client(); len(pods) == 0 && client != nil {
 		podList, err := client.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{Limit: 10})
 		if err == nil {
 			pods = podList.Items
@@ -389,12 +426,12 @@ func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
 	return false, len(pods) > 0
 }
 
-func detectPlatformFallback(ctx context.Context) (string, error) {
-	isAutopilot, found := checkAutopilotViaAnnotations(ctx)
+func detectPlatformFallback(ctx context.Context, conn *Connection) (string, error) {
+	isAutopilot, found := checkAutopilotViaAnnotations(ctx, conn)
 	if found && isAutopilot {
 		return "gke-autopilot", nil
 	}
-	if platform := k8score.DetectPlatformFromVersion(GetServerVersion()); platform != "unknown" {
+	if platform := k8score.DetectPlatformFromVersion(ServerVersionFor(conn)); platform != "unknown" {
 		return platform, nil
 	}
 	return "unknown", nil

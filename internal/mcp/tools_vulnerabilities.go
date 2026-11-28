@@ -123,7 +123,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 		key := group + "/" + kind
 		allowed, seen := wide[key]
 		if !seen {
-			gvrGroup, resource := k8s.LookupResourceGVR(kind, group)
+			gvrGroup, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group)
 			allowed = resource != "" && canReadInNamespace(ctx, gvrGroup, resource, "", "get")
 			wide[key] = allowed
 		}
@@ -138,7 +138,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 func hideVulnerabilitiesWithoutTrivy(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)
-		if method != "tools/list" || err != nil || vulnerabilities.Served() {
+		if method != "tools/list" || err != nil || vulnerabilities.Served(ctx) {
 			return res, err
 		}
 		if list, ok := res.(*mcp.ListToolsResult); ok {

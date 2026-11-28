@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/skyhook-io/radar/internal/issues"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 )
 
@@ -30,7 +31,7 @@ func (s *Server) cnpgIssueRows(r *http.Request, namespaces []string) []issues.Is
 	if readscope.NoNamespaceAccess(namespaces) {
 		return nil
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		return nil
 	}

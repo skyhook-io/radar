@@ -660,6 +660,12 @@ func (c *ResourceCache) CustomResourcesPending() bool {
 	return c.customResourcesPending(GetDynamicResourceCache())
 }
 
+// CustomResourcesPendingWith reports the typed-only window using the caller's
+// captured dynamic cache rather than the installed connection's.
+func (c *ResourceCache) CustomResourcesPendingWith(dynamicCache *DynamicResourceCache) bool {
+	return c.customResourcesPending(dynamicCache)
+}
+
 func (c *ResourceCache) customResourcesPending(dynamicCache *DynamicResourceCache) bool {
 	return c != nil && c.apiDiscoveryPending.Load() && dynamicCache == nil
 }
@@ -687,7 +693,12 @@ func GetSyncingResourceCache() *ResourceCache {
 // run concurrently with promotion and reset, so loading the two pointers
 // separately could observe promotion half-applied (both set, or neither).
 func SnapshotCaches() (promoted, syncing *ResourceCache) {
-	conn := Current()
+	return Current().SnapshotCaches()
+}
+
+// SnapshotCaches returns this connection's promoted cache and mid-sync handle
+// as one consistent read under its lifecycle lock.
+func (conn *Connection) SnapshotCaches() (promoted, syncing *ResourceCache) {
 	if conn == nil {
 		return nil, nil
 	}
@@ -704,7 +715,12 @@ func SnapshotCaches() (promoted, syncing *ResourceCache) {
 // handle yet (probing, or disconnected) — callers respond "not ready".
 // key is an informer key (lowercase plural, e.g. "pods").
 func ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
-	promoted, syncing := SnapshotCaches()
+	return Current().ReadableCacheForKind(key)
+}
+
+// ReadableCacheForKind is ReadableCacheForKind on this connection's caches.
+func (conn *Connection) ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
+	promoted, syncing := conn.SnapshotCaches()
 	if promoted != nil {
 		return promoted, promoted.KindReadinessFor(key)
 	}
@@ -1569,7 +1585,7 @@ func (c *ResourceCache) getTypedAsUnstructured(ctx context.Context, gvr schema.G
 }
 
 func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := BoundOrCurrent(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1578,7 +1594,7 @@ func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVers
 }
 
 func (c *ResourceCache) typedDirectList(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := BoundOrCurrent(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1641,12 +1657,13 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 		}
 	}
 
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := BoundOrCurrent(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, err
 	}
 
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
@@ -1665,19 +1682,19 @@ func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespac
 // dynamic kind straight from the API server, never through an informer. It
 // resolves the GVR the same way ListDynamicWithGroup does.
 func (c *ResourceCache) ListDirectSelectedWithGroup(ctx context.Context, kind, namespace, group, labelSelector string, limit int64) ([]*unstructured.Unstructured, bool, error) {
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := BoundOrCurrent(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, false, err
 	}
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, false, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
 	return dynamicCache.ListDirectSelected(ctx, gvr, namespace, labelSelector, limit)
 }
 
-func resolveDynamicGVR(kind, group string) (schema.GroupVersionResource, error) {
-	discovery := GetResourceDiscovery()
+func resolveDynamicGVR(discovery *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, error) {
 	if discovery == nil {
 		return schema.GroupVersionResource{}, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)
 	}

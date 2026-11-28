@@ -952,6 +952,18 @@ func InitTestReplayClients(client dynamic.Interface, catalog discovery.Discovery
 	return InitDynamicResourceCache(nil)
 }
 
+// InstallTestConnection installs a fresh Connection with empty cache slots
+// without retiring the previous connection, so tests can bind a request to one
+// connection and install another with distinct caches while the first stays live.
+func InstallTestConnection(name string, cfg *rest.Config, client *kubernetes.Clientset, dyn dynamic.Interface) *Connection {
+	clientMu.Lock()
+	contextName = name
+	next := installedConnectionLocked(cfg, &sharedKubernetesClients{clientset: client, dynamic: dyn})
+	installedConn.Store(next)
+	clientMu.Unlock()
+	return next
+}
+
 // InstallTestServingConnection installs a named connection's config, dynamic
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.

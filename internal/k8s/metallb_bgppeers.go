@@ -18,7 +18,7 @@ func MetalLBBGPPeerGVR(kind, group string) (schema.GroupVersionResource, bool) {
 	if group != "" && !metalLB {
 		return schema.GroupVersionResource{}, false
 	}
-	gvr, err := resolveDynamicGVR(kind, group)
+	gvr, err := resolveDynamicGVR(GetResourceDiscovery(), kind, group)
 	if err != nil {
 		if metalLB && (strings.EqualFold(kind, "BGPPeer") || strings.EqualFold(kind, "bgppeers")) {
 			// Not discovered yet: authorize the read rather than skip the check.

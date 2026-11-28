@@ -36,7 +36,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	parsed := search.Parse(q)
 	parsed.NSFilter = append(parsed.NSFilter, parseNamespaces(r.URL.Query())...)
 
-	provider := search.NewCacheProvider()
+	provider := search.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

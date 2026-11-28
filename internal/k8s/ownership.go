@@ -15,27 +15,63 @@ import (
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
-// ownershipSource reads ownership from the caches current when a session
-// begins. A session pins them, so a context switch that replaces them fails
-// its ValidateCaches instead of mixing two clusters' answers.
-var ownershipSource = cachesource.New(func() cachesource.Caches {
+func connectionOwnershipCaches(conn *Connection) cachesource.Caches {
 	var c cachesource.Caches
-	if rc := GetResourceCache(); rc != nil {
+	if rc := conn.ResourceCache(); rc != nil {
 		c.Typed = rc.ResourceCache
 	}
-	if dc := GetDynamicResourceCache(); dc != nil {
+	if dc := conn.DynamicResourceCache(); dc != nil {
 		c.Dynamic = dc.DynamicResourceCache
 	}
-	if rd := GetResourceDiscovery(); rd != nil {
+	if rd := conn.Discovery(); rd != nil {
 		c.Discovery = rd.ResourceDiscovery
 	}
 	return c
-})
+}
+
+func (c *Connection) ownershipSource() *cachesource.Source {
+	if c == nil {
+		return nil
+	}
+	c.ownershipOnce.Do(func() {
+		c.ownership = cachesource.New(func() cachesource.Caches {
+			return connectionOwnershipCaches(c)
+		})
+	})
+	return c.ownership
+}
+
+// ownershipSource reads ownership from the installed connection's caches.
+// Tests replace it directly to supply synthetic caches; production callers
+// resolve a per-connection source through ownershipSourceFor.
+var (
+	defaultOwnershipSource = cachesource.New(func() cachesource.Caches {
+		return connectionOwnershipCaches(Current())
+	})
+	ownershipSource = defaultOwnershipSource
+)
+
+func ownershipSourceFor(conn *Connection) ownership.Source {
+	if ownershipSource != defaultOwnershipSource {
+		return ownershipSource
+	}
+	if conn != nil {
+		return conn.ownershipSource()
+	}
+	return ownershipSource
+}
 
 // BeginOwnershipRead binds a request's captured cache to an ownership session.
 // The caller must validate the session before publishing its derived answer.
 func BeginOwnershipRead(cache *ResourceCache) (ownership.ReadSession, error) {
-	session, err := ownershipSource.Begin()
+	return BeginOwnershipReadFor(Current(), cache)
+}
+
+// BeginOwnershipReadFor binds a request's captured cache on conn to an
+// ownership session. The caller must validate the session before publishing
+// its derived answer.
+func BeginOwnershipReadFor(conn *Connection, cache *ResourceCache) (ownership.ReadSession, error) {
+	session, err := ownershipSourceFor(conn).Begin()
 	if err != nil {
 		return nil, err
 	}
@@ -53,8 +89,8 @@ func BeginOwnershipRead(cache *ResourceCache) (ownership.ReadSession, error) {
 // history move to OlderRevisions, read from the answer's own caches so that
 // a context switch refuses them with it. Caches replaced or not ready leave
 // the answer unavailable.
-func AnswerOwnership(rel *topology.Relationships, fetched ownership.Observation, owner metav1.Object, access func(*ownership.Catalog) ownership.Access) {
-	answerOwnership(ownershipSource, topology.ApplyOwnership, splitHistory(fetched.Ref, owner, nil), rel, fetched, access)
+func AnswerOwnership(conn *Connection, rel *topology.Relationships, fetched ownership.Observation, owner metav1.Object, access func(*ownership.Catalog) ownership.Access) {
+	answerOwnership(ownershipSourceFor(conn), topology.ApplyOwnership, splitHistory(fetched.Ref, owner, nil), rel, fetched, access)
 }
 
 // splitHistory moves the ReplicaSets among rel's Children that only keep
@@ -88,17 +124,17 @@ func splitHistory(subject resourceid.Ref, owner metav1.Object, access ownership.
 // resource context reads. It searches for no children and builds no member
 // list: the manager answer reads the recorder index along the controller
 // chain and, for a claim its lists don't confirm, that manager's list state.
-func AnswerOwner(rel *topology.Relationships, fetched ownership.Observation, access func(*ownership.Catalog) ownership.Access) {
-	answerOwnership(ownershipSource, topology.ApplyOwner, nil, rel, fetched, access)
+func AnswerOwner(conn *Connection, rel *topology.Relationships, fetched ownership.Observation, access func(*ownership.Catalog) ownership.Access) {
+	answerOwnership(ownershipSourceFor(conn), topology.ApplyOwner, nil, rel, fetched, access)
 }
 
 // AnswerLiveManager reads the live target's metadata while ancestors and
 // recorded membership retain their cache provenance. The view still checks
 // access and refuses an object replaced since the live read; unavailable is
 // then the reason code, and the answer nil.
-func AnswerLiveManager(fetched ownership.Observation, access func(*ownership.Catalog) ownership.Access) (answer *topology.ManagerAnswer, unavailable string) {
+func AnswerLiveManager(conn *Connection, fetched ownership.Observation, access func(*ownership.Catalog) ownership.Access) (answer *topology.ManagerAnswer, unavailable string) {
 	rel := &topology.Relationships{}
-	answerOwnership(liveOwnershipSource{Source: ownershipSource, fetched: fetched}, topology.ApplyOwner, nil, rel, fetched, access)
+	answerOwnership(liveOwnershipSource{Source: ownershipSourceFor(conn), fetched: fetched}, topology.ApplyOwner, nil, rel, fetched, access)
 	switch {
 	case rel.Ownership == nil:
 		return nil, "unavailable"
@@ -166,8 +202,8 @@ func answerOwnership(source ownership.Source, apply func(*topology.Relationships
 // with one ownership view whose searches both share. When the caches aren't
 // ready or are replaced mid-answer, the relationships are nil and the extras
 // say why (topology.UnansweredRelationships).
-func AnswerRelationships(cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
-	return answerRelationships(cache, obj, access, traverse, false)
+func AnswerRelationships(conn *Connection, cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
+	return answerRelationships(conn, cache, obj, access, traverse, false)
 }
 
 // AnswerResourceContextRelationships shares the relation session and access
@@ -176,16 +212,16 @@ func AnswerRelationships(cache *ResourceCache, obj runtime.Object, access, trave
 // gate. The relation families read obj's kind in its namespace as that gate
 // did, so a caller who reads obj by namespace access, without a get grant on
 // its kind, still gets its relationships; ownership reads obj as access does.
-func AnswerResourceContextRelationships(cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
-	return answerRelationships(cache, obj, access, traverse, true)
+func AnswerResourceContextRelationships(conn *Connection, cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
+	return answerRelationships(conn, cache, obj, access, traverse, true)
 }
 
-func answerRelationships(cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access, contextOnly bool) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
+func answerRelationships(conn *Connection, cache *ResourceCache, obj runtime.Object, access, traverse func(*ownership.Catalog) ownership.Access, contextOnly bool) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
 	unanswered := func(reason readreason.Code) (*topology.Relationships, map[string]relations.Coverage, *topology.RelationshipExtras) {
 		extras := topology.UnansweredRelationships(reason)
 		return nil, extras.Coverage, extras
 	}
-	session, err := BeginOwnershipRead(cache)
+	session, err := BeginOwnershipReadFor(conn, cache)
 	if err != nil || len(session.Catalog().DependentKinds()) == 0 {
 		// Not connected, or discovery hasn't answered yet, as while Radar
 		// starts.
@@ -295,8 +331,8 @@ type AgentOwnership struct {
 
 // NewAgentOwnership reads for the caller access describes once the
 // session's catalog is known.
-func NewAgentOwnership(access func(*ownership.Catalog) ownership.Access) *AgentOwnership {
-	return &AgentOwnership{source: ownershipSource, access: access}
+func NewAgentOwnership(conn *Connection, access func(*ownership.Catalog) ownership.Access) *AgentOwnership {
+	return &AgentOwnership{source: ownershipSourceFor(conn), access: access}
 }
 
 // Of is the controller chain of obj, read from the caches as ref, as the

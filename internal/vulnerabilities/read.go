@@ -74,8 +74,8 @@ type Request struct {
 
 // Served is whether the connected cluster serves the report kind the rollup
 // reads: false without Trivy Operator, or before discovery has run.
-func Served() bool {
-	discovery := k8s.GetResourceDiscovery()
+func Served(ctx context.Context) bool {
+	discovery := k8s.BoundOrCurrent(ctx).Discovery()
 	if discovery == nil {
 		return false
 	}
@@ -86,7 +86,8 @@ func Served() bool {
 // Read rolls up the reports the caller may read, joined with what runs in
 // those namespaces.
 func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response, error) {
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(ctx)
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return Response{}, ErrNotReady
 	}
@@ -94,7 +95,7 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	if !ok {
 		return Response{}, ErrNotInstalled
 	}
-	dynamic := k8s.GetDynamicResourceCache()
+	dynamic := conn.DynamicResourceCache()
 	if dynamic == nil || cache == nil {
 		return Response{}, ErrNotReady
 	}
@@ -359,7 +360,7 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	if err != nil {
 		return Response{}, err
 	}
-	if cache != k8s.GetResourceCache() || dynamic != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery() {
+	if cache != conn.ResourceCache() || dynamic != conn.DynamicResourceCache() || discovery != conn.Discovery() {
 		return Response{}, ErrConnectionChanged
 	}
 	// Gaps are built with every namespace named; a list read caps them.

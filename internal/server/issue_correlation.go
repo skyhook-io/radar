@@ -36,7 +36,7 @@ func (s *Server) correlationAccess(r *http.Request, helmReleases []helm.HelmRele
 		return access
 	}
 	access.Check = func(kind, group, namespace string) issuecorrelation.Decision {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := k8s.BoundOrCurrent(ctx).Discovery().ResolveChangeGVR(kind, group)
 		if !ok {
 			return issuecorrelation.CheckFailed
 		}

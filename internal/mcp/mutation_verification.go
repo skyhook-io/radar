@@ -754,7 +754,7 @@ func relatedIssuesForObject(ctx context.Context, obj *unstructured.Unstructured)
 	if obj == nil {
 		return nil
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil
 	}

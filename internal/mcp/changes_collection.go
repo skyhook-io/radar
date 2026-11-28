@@ -56,7 +56,7 @@ func (c changesCollection) sinceHint(history *issuesapi.HistoryCoverage) string 
 func changesKindCollection(ctx context.Context, kind, namespace string, since time.Duration) (changesCollection, error) {
 	var out changesCollection
 	started := currentReadCache()
-	kind = meaningfulchanges.CanonicalKind(kind)
+	kind = meaningfulchanges.CanonicalKind(ctx, kind)
 	ids := kindIdentities(kind)
 	if len(ids) == 0 {
 		refreshDiscoveryForKind(strings.ToLower(kind), "")
@@ -255,7 +255,7 @@ const collectionStartSlack = time.Minute
 // readableClusterScopedGroups returns the API groups of kind's cluster-scoped
 // resources the caller may list.
 func readableClusterScopedGroups(ctx context.Context, kind string) []string {
-	kind = meaningfulchanges.CanonicalKind(kind)
+	kind = meaningfulchanges.CanonicalKind(ctx, kind)
 	var ids []k8score.APIResource
 	// Built-in cluster-scoped kinds resolve without discovery, whose typed
 	// informers keep recording while it fails.

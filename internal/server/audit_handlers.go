@@ -65,7 +65,11 @@ func auditKey(cache *k8s.ResourceCache, namespaces []string, opts *audit.RunOpti
 		Namespaces []string
 		Options    *audit.RunOptions
 	}{selected, opts})
-	return auditResultKey{cache, k8s.GetDynamicResourceCache(), string(encoded)}
+	dynamic := k8s.GetDynamicResourceCache()
+	if opts != nil && opts.Connection != nil {
+		dynamic = opts.Connection.DynamicResourceCache()
+	}
+	return auditResultKey{cache, dynamic, string(encoded)}
 }
 
 func invalidateAuditCache() {

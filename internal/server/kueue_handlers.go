@@ -161,7 +161,7 @@ type kueueReferenceChecker struct{ checker *requestScopedChecker }
 func (c kueueReferenceChecker) CanRead(ctx context.Context, group, kind, namespace string) bool {
 	// A Workload can reference optional Kueue CRDs that this cluster does not serve.
 	// Unlike the topology caller, this projection cannot assume every ref is known.
-	if _, resource := k8s.LookupResourceGVR(kind, group); resource == "" {
+	if _, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group); resource == "" {
 		return false
 	}
 	return c.checker.CanRead(ctx, group, kind, namespace)

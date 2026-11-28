@@ -18,7 +18,7 @@ func TrivyReportGVR(kind, group string) (schema.GroupVersionResource, bool) {
 	if group != "" && !trivyGroup {
 		return schema.GroupVersionResource{}, false
 	}
-	gvr, err := resolveDynamicGVR(kind, group)
+	gvr, err := resolveDynamicGVR(GetResourceDiscovery(), kind, group)
 	if err != nil {
 		if trivyGroup {
 			// Discovery doesn't know the kind yet, but a refresh could land

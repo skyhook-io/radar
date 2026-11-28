@@ -137,7 +137,7 @@ func (s *Server) handleTraceInCluster(w http.ResponseWriter, r *http.Request) {
 		Cache:             k8s.GetResourceCache(),
 		Dynamic:           k8s.GetDynamicResourceCache(),
 		Discovery:         k8s.GetResourceDiscovery(),
-		Issues:            issues.NewCacheProvider(),
+		Issues:            issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context())),
 		Client:            k8s.ClientFromContext(r.Context()),
 		AllowedNamespaces: namespaces,
 		IssueAccess: trace.IssueAccess{

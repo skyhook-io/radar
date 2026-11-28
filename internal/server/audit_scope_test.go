@@ -210,7 +210,7 @@ func TestAuditHTTPClusterSubjectsRequireExactGrant(t *testing.T) {
 		}
 	}
 	full := audit.RunFromCache(k8s.GetResourceCache(), nil, nil)
-	scoped := audit.RunFromCache(k8s.GetResourceCache(), nil, &audit.RunOptions{Scope: audit.ResolveReadScope(nil, nil, func(string, string, string) bool { return true })})
+	scoped := audit.RunFromCache(k8s.GetResourceCache(), nil, &audit.RunOptions{Scope: audit.ResolveReadScope(k8s.GetDynamicResourceCache(), nil, nil, func(string, string, string) bool { return true })})
 	if !reflect.DeepEqual(full.CheckCounts, scoped.CheckCounts) || !reflect.DeepEqual(full.Summary, scoped.Summary) {
 		t.Fatal("full dynamic access changed")
 	}

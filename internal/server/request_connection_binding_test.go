@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,15 +10,24 @@ import (
 	"testing"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 func TestBoundReadKeepsConnectionAAuthorizationAcrossSwitch(t *testing.T) {
@@ -199,5 +209,201 @@ func TestCanListNodePoolsUsesBoundConnectionPermissionCache(t *testing.T) {
 				t.Fatalf("canListNodePools(bound to A) = %v, want %v (from A's permission cache, not B's %v)", got, tc.allowOnA, tc.allowOnB)
 			}
 		})
+	}
+}
+
+func TestBoundDeletionPreviewReadsOnlyBoundConnectionDependents(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	oldStatus := k8s.GetConnectionStatus()
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
+
+	const rootUID = types.UID("dep-shared-uid")
+	controllerTrue := true
+	depMeta := metav1.ObjectMeta{Name: "web", Namespace: "default", UID: rootUID}
+	ownerRef := metav1.OwnerReference{
+		APIVersion: "apps/v1",
+		Kind:       "Deployment",
+		Name:       "web",
+		UID:        rootUID,
+		Controller: &controllerTrue,
+	}
+	nsObj := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	depObj := &appsv1.Deployment{ObjectMeta: depMeta}
+	rsA := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs-a", Namespace: "default", UID: "rs-a-uid", OwnerReferences: []metav1.OwnerReference{ownerRef}}}
+	rsB := &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{Name: "rs-b", Namespace: "default", UID: "rs-b-uid", OwnerReferences: []metav1.OwnerReference{ownerRef}}}
+
+	depUnstructured := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1",
+		"kind":       "Deployment",
+		"metadata":   map[string]any{"name": "web", "namespace": "default", "uid": string(rootUID)},
+	}}
+	gvr := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	listKinds := map[schema.GroupVersionResource]string{gvr: "DeploymentList"}
+	resources := []k8s.APIResource{
+		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch", "delete"}},
+		{Group: "apps", Version: "v1", Kind: "ReplicaSet", Name: "replicasets", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch", "delete"}},
+	}
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var enteredOnce, releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+
+	dynA := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, depUnstructured.DeepCopy())
+	dynA.PrependReactor("get", "deployments", func(_ clienttesting.Action) (bool, runtime.Object, error) {
+		enteredOnce.Do(func() { close(entered) })
+		<-release
+		return true, depUnstructured.DeepCopy(), nil
+	})
+	dynB := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), listKinds, depUnstructured.DeepCopy())
+
+	k8s.InstallTestConnection("cluster-a", nil, nil, dynA)
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(nsObj.DeepCopy(), depObj.DeepCopy(), rsA)); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynA, resources); err != nil {
+		t.Fatal(err)
+	}
+	connA := k8s.Current()
+	t.Cleanup(func() {
+		if rc := connA.ResourceCache(); rc != nil {
+			rc.Stop()
+		}
+		if dc := connA.DynamicResourceCache(); dc != nil {
+			dc.Stop()
+		}
+	})
+	k8s.RetireServingConnection()
+	if !k8s.AdmitStartup(context.Background(), connA, k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-a"}) {
+		t.Fatal("admit connection A")
+	}
+
+	srv := New(Config{DevMode: true})
+	t.Cleanup(srv.Stop)
+
+	rec := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		req := httptest.NewRequest(http.MethodGet, "/api/resources/deployments/default/web/cascade-preview", nil)
+		srv.Handler().ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-entered:
+	case <-done:
+		t.Fatalf("preview finished before connection A's root GET ran: status=%d body=%s", rec.Code, rec.Body.String())
+	case <-time.After(10 * time.Second):
+		t.Fatal("connection A never received the root GET")
+	}
+
+	k8s.InstallTestConnection("cluster-b", nil, nil, dynB)
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(nsObj.DeepCopy(), depObj.DeepCopy(), rsB)); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynB, resources); err != nil {
+		t.Fatal(err)
+	}
+	connB := k8s.Current()
+	t.Cleanup(func() {
+		if rc := connB.ResourceCache(); rc != nil {
+			rc.Stop()
+		}
+		if dc := connB.DynamicResourceCache(); dc != nil {
+			dc.Stop()
+		}
+	})
+	if connA == connB || connA.ResourceCache() == connB.ResourceCache() {
+		t.Fatal("connection B did not install a distinct cache")
+	}
+
+	unblock()
+	<-done
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var preview topology.CascadeDeletePreview
+	if err := json.Unmarshal(rec.Body.Bytes(), &preview); err != nil {
+		t.Fatalf("decode preview: %v", err)
+	}
+	if !preview.RootResolved || preview.UnavailableReason != "" {
+		t.Fatalf("preview not resolved: %+v", preview)
+	}
+	if len(preview.Dependents) != 1 || preview.Dependents[0].Kind != "ReplicaSet" || preview.Dependents[0].Name != "rs-a" {
+		t.Fatalf("dependents = %+v, want only connection A's rs-a", preview.Dependents)
+	}
+}
+
+func TestBoundIssuesReadUsesBoundConnectionCache(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	oldStatus := k8s.GetConnectionStatus()
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
+
+	crashingPod := func(name string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default", UID: types.UID(name + "-uid")},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:         "app",
+					RestartCount: 5,
+					State:        corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff", Message: "back-off restarting failed container"}},
+				}},
+			},
+		}
+	}
+
+	k8s.InstallTestConnection("cluster-a", nil, nil, nil)
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(crashingPod("pod-a"))); err != nil {
+		t.Fatal(err)
+	}
+	connA := k8s.Current()
+	t.Cleanup(func() {
+		if rc := connA.ResourceCache(); rc != nil {
+			rc.Stop()
+		}
+	})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-a"})
+
+	k8s.InstallTestConnection("cluster-b", nil, nil, nil)
+	if err := k8s.InitTestResourceCache(kubefake.NewClientset(crashingPod("pod-b"))); err != nil {
+		t.Fatal(err)
+	}
+	connB := k8s.Current()
+	t.Cleanup(func() {
+		if rc := connB.ResourceCache(); rc != nil {
+			rc.Stop()
+		}
+	})
+
+	srv := New(Config{DevMode: true})
+	t.Cleanup(srv.Stop)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/issues", nil)
+	req = req.WithContext(k8s.WithConnection(req.Context(), connA))
+	rec := httptest.NewRecorder()
+	srv.handleIssues(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Issues []issues.Issue `json:"issues"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode issues: %v", err)
+	}
+	var sawA, sawB bool
+	for _, iss := range resp.Issues {
+		if iss.Name == "pod-a" {
+			sawA = true
+		}
+		if iss.Name == "pod-b" {
+			sawB = true
+		}
+	}
+	if !sawA || sawB {
+		t.Fatalf("issues = %+v, want only pod-a from bound connection A (sawA=%v sawB=%v)", resp.Issues, sawA, sawB)
 	}
 }

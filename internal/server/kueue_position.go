@@ -37,7 +37,7 @@ type KueuePositionResponse struct {
 // authentication the read runs as Radar's identity and never exceeds it.
 func (s *Server) handleKueuePosition(w http.ResponseWriter, r *http.Request) {
 	operation := k8s.OperationContext()
-	binding := kueuevisibility.CurrentBinding()
+	binding := k8s.Current().ContextBinding()
 	if !s.requireConnected(w) {
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) handleKueuePosition(w http.ResponseWriter, r *http.Request) {
 			response.Position = kueuevisibility.Positions.Read(r.Context(), req)
 		}
 	}
-	if !unchanged || operation.Err() != nil || cache != k8s.GetResourceCache() || discovery != k8s.GetResourceDiscovery() || binding != kueuevisibility.CurrentBinding() {
+	if !unchanged || operation.Err() != nil || cache != k8s.GetResourceCache() || discovery != k8s.GetResourceDiscovery() || binding != k8s.Current().ContextBinding() {
 		s.writeErrorCode(w, http.StatusConflict, string(readreason.ConnectionChanged), "Cluster connection changed; retry")
 		return
 	}

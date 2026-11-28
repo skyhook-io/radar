@@ -1328,7 +1328,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			// Treat every other source as incomplete instead of attaching a
 			// same-kind resource's history or claiming that no changes occurred.
 			recentChangesCoverageLimited = true
-		} else if !k8s.ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
+		} else if !k8s.BoundOrCurrent(ctx).Discovery().ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
 			// Authorize the source before querying so neither the coverage bit nor
 			// saturation becomes a side channel for unreadable history.
 			recentChangesCoverageLimited = true
@@ -1460,8 +1460,9 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	scheduling := schedulinginsight.ForResource(obj, tier)
 	kueuevisibility.Attach(ctx, scheduling, obj)
 
+	conn := k8s.BoundOrCurrent(ctx)
 	opts := resourcecontext.Options{
-		RelatedFindings: issues.CachedStrimziEvidence(obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
 		Reflections:     k8s.ReflectionLookup{Cache: cache},
 		Tier:            tier,
 		AccessChecker:   newMCPRequestScopedChecker(ctx),
@@ -1479,7 +1480,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 		ContainerCompletionSplit: resourcecontextrefs.ContainerCompletionSplitFromShape(
 			k8s.FindContainerCompletionSplitForObject(cache, obj, time.Now()),
 		),
-		ServiceBackends:    k8s.ServiceBackendLookup{Cache: cache},
+		ServiceBackends:    k8s.ServiceBackendLookup{Cache: cache, Discovery: conn.Discovery()},
 		TemplateDivergence: mcpTemplateDivergence(ctx, obj),
 		ExpandRelationship: expandRelationship,
 	}
@@ -1499,7 +1500,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 
 	access := func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }
 	traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(cache, obj, access, traverse)
+	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
 		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
@@ -1508,14 +1509,14 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 		return (namespace == "" || checkNamespaceAccess(ctx, namespace)) && canReadInNamespace(ctx, group, resource, namespace, verb)
 	})
 	if children == nil {
-		children = k8s.OperatorChildrenForObject(obj, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+		children = k8s.OperatorChildrenForObject(conn, obj, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 	}
 	if children != nil {
 		opts.Children = children.Context
 		opts.ChildrenUnavailable = children.Unavailable != ""
 	}
 	opts.Ownership = func(rel *topology.Relationships, fetched ownership.Observation) {
-		k8s.AnswerOwner(rel, fetched, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+		k8s.AnswerOwner(conn, rel, fetched, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 	}
 
 	return resourcecontext.Build(ctx, obj, opts)
@@ -3471,7 +3472,7 @@ func countResources(cache *k8s.ResourceCache, namespace string, d *mcpDashboard,
 }
 
 func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesInput) (*mcp.CallToolResult, any, error) {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -3695,7 +3696,7 @@ func mcpSearchKindAccess(ctx context.Context, gate func([]string, string, string
 }
 
 func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInput) (*mcp.CallToolResult, any, error) {
-	provider := search.NewCacheProvider()
+	provider := search.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}

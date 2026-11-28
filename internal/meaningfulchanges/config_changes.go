@@ -19,7 +19,7 @@ const (
 )
 
 func annotateRunningPreviousValue(ctx context.Context, changes []issuesapi.RecentChange, podsByNamespace map[string][]*corev1.Pod, viewer Viewer) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	for namespace, pods := range podsByNamespace {
 		candidates := map[string]bool{}
 		for _, change := range changes {
@@ -35,7 +35,7 @@ func annotateRunningPreviousValue(ctx context.Context, changes []issuesapi.Recen
 			if pod.DeletionTimestamp != nil {
 				continue
 			}
-			for _, ref := range DirectConfigReferences(pod) {
+			for _, ref := range DirectConfigReferences(cache, pod) {
 				if candidates[resourceKey(ref.Kind, namespace, ref.Name)] {
 					readers = append(readers, pod)
 					byName[pod.Name] = pod
