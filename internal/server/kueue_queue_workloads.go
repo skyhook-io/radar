@@ -864,7 +864,7 @@ func (s *Server) kueueListAccess(r *http.Request, cache *k8s.ResourceCache, budg
 		}
 		// Read the entry each time: a check earlier in this request may have
 		// created it.
-		perms := s.permCache.Get(user.Username, user.Groups)
+		perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 		if perms == nil {
 			return false, false
 		}

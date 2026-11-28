@@ -10,6 +10,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
@@ -31,6 +32,7 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	)
 
 	server.AddReceivingMiddleware(recoverMiddleware)
+	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
 	// Repair recognisable argument-name mistakes before schema validation, and
 	// report the accepted argument names when validation still fails. Every tool
@@ -43,6 +45,12 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	registerResources(server)
 
 	return server
+}
+
+func bindConnectionMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+		return next(k8s.CaptureConnection(ctx), method, req)
+	}
 }
 
 // privateCacheScope marks every cacheable result (server/discover, the list

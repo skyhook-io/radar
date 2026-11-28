@@ -41,7 +41,7 @@ func TestSearchDoesNotWaitOnAColdTopologyBuild(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{}
 	perms.SetCanI("get", "", "configmaps", "default", true)
-	env.srv.permCache.Set("search-cold", nil, perms)
+	env.srv.seedUserPerms("search-cold", nil, perms)
 	time.AfterFunc(20*time.Second, unblock)
 
 	start := time.Now()

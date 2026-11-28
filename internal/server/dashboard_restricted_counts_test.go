@@ -90,7 +90,7 @@ func TestDashboardAuthUserNamespaceCountWithoutRadarNamespaceLister(t *testing.T
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta", "delta"}}
 	perms.SetCanI("list", "", "nodes", "", true)
 	perms.SetCanI("list", "", "namespaces", "", true)
-	env.srv.permCache.Set("ns-reader", nil, perms)
+	env.srv.seedUserPerms("ns-reader", nil, perms)
 
 	for _, query := range []string{"", "?namespaces=alpha"} {
 		counts := decodeDashboard(t, env.authGet(t, "/api/dashboard"+query, "ns-reader", "")).ResourceCounts
@@ -120,7 +120,7 @@ func TestDashboardNamespaceCountWithoutAnyPodCollection(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("ns-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
+	env.srv.seedUserPerms("ns-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 
 	// The user's allowance says nothing about what Radar collects.
 	counts := decodeDashboard(t, env.authGet(t, "/api/dashboard", "ns-reader", "")).ResourceCounts
@@ -137,7 +137,7 @@ func TestDashboardAuthUserWhoCanListSeesExactCounts(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "nodes", "", true)
 	perms.SetCanI("list", "", "namespaces", "", true)
-	env.srv.permCache.Set("admin", nil, perms)
+	env.srv.seedUserPerms("admin", nil, perms)
 
 	counts := decodeDashboard(t, env.authGet(t, "/api/dashboard", "admin", "")).ResourceCounts
 	if counts.Namespaces == 0 {

@@ -100,8 +100,8 @@ metadata:
 	devA := &pkgauth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	admin := &pkgauth.UserPermissions{}
 	admin.SetCanI("list", "", "secrets", "", true)
-	getPermCache().Set("dev-a", nil, devA)
-	getPermCache().Set("admin", nil, admin)
+	seedTestPermCache("dev-a", nil, devA)
+	seedTestPermCache("admin", nil, admin)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("dev-a", nil, devA)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("admin", nil, admin)
 	t.Cleanup(getPermCache().Invalidate)

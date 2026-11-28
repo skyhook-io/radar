@@ -115,10 +115,7 @@ func ServedGVR(group, kind string) (schema.GroupVersionResource, bool) {
 // connection's, so a bound write resolves on the cluster it was admitted to,
 // else the installed connection's.
 func ServedGVRFor(ctx context.Context) func(group, kind string) (schema.GroupVersionResource, bool) {
-	if c := ConnectionFrom(ctx); c != nil {
-		return c.ServedGVR
-	}
-	return ServedGVR
+	return BoundOrCurrent(ctx).ServedGVR
 }
 
 // ServedGVR is the package ServedGVR for this connection's discovery.

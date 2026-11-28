@@ -2494,7 +2494,7 @@ func TestListNamesRadarCloudOwnerOnlyForDenials(t *testing.T) {
 		for ns, ok := range canI {
 			perms.SetCanI("list", "", "secrets", ns, ok)
 		}
-		getPermCache().Set(name, groups, perms)
+		seedTestPermCache(name, groups, perms)
 		return pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name, Groups: groups})
 	}
 

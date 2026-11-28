@@ -497,7 +497,7 @@ func TestWorkloadAttachmentsFromFamiliesRespectAccessAndNamespace(t *testing.T) 
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("list", "*", "*", "", false)
 	perms.SetCanI("list", "", "secrets", "alpha", false)
-	env.srv.permCache.Set("history", nil, perms)
+	env.srv.seedUserPerms("history", nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "history"}))
 	key := resourceid.NewRef("apps", "Deployment", "alpha", "app")

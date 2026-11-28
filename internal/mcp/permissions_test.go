@@ -11,15 +11,29 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
+func seedTestPermCache(username string, groups []string, perms *pkgauth.UserPermissions) {
+	getPermCache().Set(username, groups, perms)
+	if bound := k8s.PermissionCacheFor(k8s.CaptureConnection(context.Background()), getPermCache()); bound != getPermCache() {
+		bound.Set(username, groups, perms)
+	}
+}
+
+func invalidateTestPermCache() {
+	getPermCache().Invalidate()
+	if bound := k8s.PermissionCacheFor(k8s.CaptureConnection(context.Background()), getPermCache()); bound != getPermCache() {
+		bound.Invalidate()
+	}
+}
+
 // withTestUserPerms primes the MCP perm cache for `username` with `allowed`
 // (nil = cluster-admin pass-through, [] = no access). Returns a context that
 // has the user attached. Resets the cache on cleanup so tests don't bleed.
 func withTestUserPerms(t *testing.T, username string, groups []string, allowed []string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: groups})
-	getPermCache().Set(username, groups, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
+	seedTestPermCache(username, groups, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
 	t.Cleanup(func() {
-		getPermCache().Invalidate()
+		invalidateTestPermCache()
 	})
 	return ctx
 }

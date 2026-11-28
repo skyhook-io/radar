@@ -65,7 +65,7 @@ func TestJava4ShellWorksWithoutTrivyAndChecksPodAccess(t *testing.T) {
 	perms.SetCanI("list", "", "pods", "other", false)
 	perms.SetCanI("list", "", "nodes", "", false)
 	perms.SetCanI("list", "apps", "deployments", "legacy", false)
-	env.srv.permCache.Set("alice", nil, perms)
+	env.srv.seedUserPerms("alice", nil, perms)
 	path := "/api/vulnerabilities/java4shell?namespaces=legacy,other"
 	res := env.authGet(t, path, "alice", "")
 	body := readBody(t, res)
@@ -132,7 +132,7 @@ func TestJava4ShellScopesToOwnedPodsAndRequiresWorkloadRead(t *testing.T) {
 	perms.SetCanI("list", "", "pods", ns, true)
 	perms.SetCanI("list", "", "nodes", "", false)
 	perms.SetCanI("get", "apps", "deployments", ns, true)
-	env.srv.permCache.Set("alice", nil, perms)
+	env.srv.seedUserPerms("alice", nil, perms)
 	path := "/api/vulnerabilities/java4shell?workloadKind=Deployment&workloadNamespace=" + ns + "&workloadName=java"
 	resp := env.authGet(t, path, "alice", "")
 	body := readBody(t, resp)
@@ -189,7 +189,7 @@ func TestJava4ShellRegistryAccessFollowsImageInspection(t *testing.T) {
 			perms.SetCanI("get", "", "secrets/allowed", "team", tc.getSecret)
 			perms.SetCanI("get", "", "secrets/forbidden", "team", false)
 			perms.SetCanI("create", "", "pods/exec", "team", tc.exec)
-			s.permCache.Set(tc.name, nil, perms)
+			s.seedUserPerms(tc.name, nil, perms)
 			r := requestWithUser(http.MethodGet, "/", &auth.User{Username: tc.name})
 			access := s.java4ShellRegistryAccess(r, k8s.GetResourceCache(), pod)
 			var names []string
@@ -257,7 +257,7 @@ func TestJava4ShellCustomWorkloadUsesExactAccess(t *testing.T) {
 	} {
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 		perms.SetCanI("list", gvr.Group, gvr.Resource, "team", tc.allowed)
-		s.permCache.Set(tc.user, nil, perms)
+		s.seedUserPerms(tc.user, nil, perms)
 		r := requestWithUser(http.MethodGet, "/", &auth.User{Username: tc.user})
 		got := s.java4ShellWorkload(r, k8s.GetResourceCache(), pod)
 		if got != tc.want {

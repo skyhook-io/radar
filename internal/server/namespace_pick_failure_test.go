@@ -251,7 +251,7 @@ func TestNamespaceScope_RevokedAccessDropsPick(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 	fakeNamespaceAPIServer(t, http.StatusOK, http.StatusForbidden, "default", "broken")
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	env.srv.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	aliceReq := requestWithUser("GET", "/api/cluster/namespace-scope", &auth.User{Username: "alice"})
 	env.srv.setActiveNamespaceForUser(aliceReq, []string{"default"})
 

@@ -118,7 +118,7 @@ func TestAPIResourcesObservationUsesAuthenticatedViewerScope(t *testing.T) {
 	}
 	env := newAuthTestServer(t)
 	for _, namespaces := range [][]string{{"team-a"}, {}} {
-		env.srv.permCache.Set("viewer", nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
+		env.srv.seedUserPerms("viewer", nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 		var resources []apiResourceResponse
 		assertOK(t, env.authGet(t, "/api/api-resources", "viewer", ""), &resources)
 		var observation *k8score.DynamicResourceObservation
@@ -169,7 +169,7 @@ func TestAPIResourcesDefinitionNamesRequireObservedReadableCRDs(t *testing.T) {
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	permissions.SetCanI("list", crdGVR.Group, crdGVR.Resource, "", true)
 	permissions.SetCanI("get", crdGVR.Group, crdGVR.Resource, "", true)
-	env.srv.permCache.Set("viewer", nil, permissions)
+	env.srv.seedUserPerms("viewer", nil, permissions)
 	before := len(dyn.Actions())
 	var coldResources []apiResourceResponse
 	assertOK(t, env.authGet(t, "/api/api-resources", "viewer", ""), &coldResources)
@@ -195,7 +195,7 @@ func TestAPIResourcesDefinitionNamesRequireObservedReadableCRDs(t *testing.T) {
 		permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 		permissions.SetCanI("list", crdGVR.Group, crdGVR.Resource, "", access.list)
 		permissions.SetCanI("get", crdGVR.Group, crdGVR.Resource, "", access.get)
-		env.srv.permCache.Set("viewer", nil, permissions)
+		env.srv.seedUserPerms("viewer", nil, permissions)
 		before := len(dyn.Actions())
 		var resources []apiResourceResponse
 		assertOK(t, env.authGet(t, "/api/api-resources", "viewer", ""), &resources)
@@ -255,7 +255,7 @@ func TestAPIResourcesRejectsDiscoveryReplacedDuringAssembly(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("viewer", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	env.srv.seedUserPerms("viewer", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	response := env.authGet(t, "/api/api-resources", "viewer", "")
 	defer response.Body.Close()
 	if !replaced.Load() {

@@ -37,7 +37,7 @@ func TestHandleCNPGRestoreCapability(t *testing.T) {
 		srv := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"db"}}
 		perms.SetCanI("create", cnpgsvc.Group, "clusters", "db", allowed)
-		srv.permCache.Set("alice", nil, perms)
+		srv.seedUserPerms("alice", nil, perms)
 		r := httptest.NewRequest(http.MethodGet, "/api/cnpg/restore/capability?namespace=db", nil)
 		r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "alice"}))
 		w := httptest.NewRecorder()

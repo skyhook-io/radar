@@ -31,7 +31,7 @@ func (s *Server) callerReadsAllNamespaces(r *http.Request) bool {
 	if user == nil || s.permCache == nil {
 		return true
 	}
-	perms := s.permCache.Get(user.Username, user.Groups)
+	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	return perms != nil && perms.AllowedNamespaces == nil
 }
 
