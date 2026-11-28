@@ -60,7 +60,7 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	}
 	limit = min(limit, maxVulnerabilityRows)
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -68,14 +68,14 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
 	}
-	requested, inPin := clampToNamespacePin(requested)
+	requested, inPin := clampToNamespacePin(ctx, requested)
 	if !inPin {
 		return nil, nil, readErrorf(readreason.OutsideNamespacePin, "namespace %q is outside the namespace Radar is scoped to", input.Namespace)
 	}
 	namespaces, checkFailed := filterNamespacesForUserWithStatus(ctx, requested)
 	// Gateways and routes are read across the caller's whole ceiling: a
 	// shared Gateway sits outside the namespace asked about.
-	routeCeiling, _ := clampToNamespacePin(nil)
+	routeCeiling, _ := clampToNamespacePin(ctx, nil)
 	routeNamespaces, routeCheckFailed := filterNamespacesForUserWithStatus(ctx, routeCeiling)
 	kindRBAC := mcpSearchKindRBAC(ctx)
 	// The inventory of what runs is a Pod list, as get_runtime_versions reads

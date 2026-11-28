@@ -397,7 +397,7 @@ func costSummaryView(ctx context.Context, set connectionruntime.Set, input getCo
 		// is healthy and simply has no rows in the caller's namespaces.
 		if scopedEmptyResult(summary.Reason, summary.NamespaceScope) {
 			resp.Remediation = costScopeEmptyRemediation
-			resp.Guidance = costGuidance(summary.NamespaceScope, strings.TrimSpace(input.Namespace))
+			resp.Guidance = costGuidance(ctx, summary.NamespaceScope, strings.TrimSpace(input.Namespace))
 		} else {
 			resp.Remediation = costRemediation(summary.Reason)
 		}
@@ -435,7 +435,7 @@ func costSummaryView(ctx context.Context, set connectionruntime.Set, input getCo
 			UsageUnavailable:  row.UsageUnavailable,
 		})
 	}
-	resp.Guidance = append(costGuidance(summary.NamespaceScope, strings.TrimSpace(input.Namespace)), costEfficiencyExplainer)
+	resp.Guidance = append(costGuidance(ctx, summary.NamespaceScope, strings.TrimSpace(input.Namespace)), costEfficiencyExplainer)
 	if partial := partialUsageGuidance(summary.Namespaces); partial != "" && !summary.EfficiencyUnavailable {
 		resp.Guidance = append(resp.Guidance, strings.TrimSpace(partial))
 	}
@@ -852,7 +852,7 @@ func costTrendView(ctx context.Context, set connectionruntime.Set, input getCost
 		resp.Range = trend.Range
 	}
 	resp.NamespaceScope = allowed
-	resp.Guidance = costTrendGuidance(allowed, strings.TrimSpace(input.Namespace))
+	resp.Guidance = costTrendGuidance(ctx, allowed, strings.TrimSpace(input.Namespace))
 	if !trend.Available {
 		if scopedEmptyResult(trend.Reason, allowed) {
 			resp.Remediation = costScopeEmptyRemediation
@@ -1123,16 +1123,16 @@ func costRemediation(reason string) string {
 // — reporting an explicit namespace filter as a permission limit would have an
 // agent tell the user their access is restricted when they simply asked for one
 // namespace.
-func costGuidance(scope []string, requestedNamespace string) []string {
-	return withScopeGuidance(costRateExplainer, scope, requestedNamespace)
+func costGuidance(ctx context.Context, scope []string, requestedNamespace string) []string {
+	return withScopeGuidance(ctx, costRateExplainer, scope, requestedNamespace)
 }
 
 // costTrendGuidance leaves out the monthly projection: trend carries no totals.
-func costTrendGuidance(scope []string, requestedNamespace string) []string {
-	return withScopeGuidance(costHourlyExplainer, scope, requestedNamespace)
+func costTrendGuidance(ctx context.Context, scope []string, requestedNamespace string) []string {
+	return withScopeGuidance(ctx, costHourlyExplainer, scope, requestedNamespace)
 }
 
-func withScopeGuidance(rate string, scope []string, requestedNamespace string) []string {
+func withScopeGuidance(ctx context.Context, rate string, scope []string, requestedNamespace string) []string {
 	if len(scope) == 0 {
 		return []string{rate}
 	}
@@ -1141,7 +1141,7 @@ func withScopeGuidance(rate string, scope []string, requestedNamespace string) [
 	}
 	// The pin is checked before RBAC: both narrow the scope identically, and
 	// only the pin is knowable from configuration rather than from the answer.
-	if pinned, ok := NamespacePinned(); ok {
+	if pinned, ok := NamespacePinned(ctx); ok {
 		return []string{rate, fmt.Sprintf(costPinnedViewFmt, pinned)}
 	}
 	return []string{rate, fmt.Sprintf(costPartialViewFmt, len(scope))}

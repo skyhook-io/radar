@@ -332,7 +332,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -351,7 +351,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, workloadSelectorMCPError(ctx, err, kind, input.Namespace, input.Name)
 	}
 	if len(pods) == 0 {
-		empty := describeMCPWorkloadLogEmpty(ctx, kind, input.Namespace, input.Name)
+		empty := describeMCPWorkloadLogEmpty(ctx, cache, kind, input.Namespace, input.Name)
 		response := map[string]any{
 			"workload": fmt.Sprintf("%s/%s/%s", kind, input.Namespace, input.Name),
 			"pods":     0,
@@ -454,12 +454,12 @@ type mcpWorkloadLogEmptyMetadata struct {
 	Command string
 }
 
-func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkloadLogEmpty(ctx context.Context, cache *k8s.ResourceCache, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	switch kind {
 	case "jobs":
-		return describeMCPJobLogEmpty(namespace, name)
+		return describeMCPJobLogEmpty(cache, namespace, name)
 	case "workflows":
-		return describeMCPWorkflowLogEmpty(ctx, namespace, name)
+		return describeMCPWorkflowLogEmpty(ctx, cache, namespace, name)
 	default:
 		return mcpWorkloadLogEmptyMetadata{
 			Reason:  "no-pods",
@@ -468,13 +468,12 @@ func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name stri
 	}
 }
 
-func describeMCPJobLogEmpty(namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPJobLogEmpty(cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No pods found for this Job yet. Check scheduling, admission, or controller events.",
 		Command: "kubectl logs job/" + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		return metadata
 	}
@@ -495,13 +494,12 @@ func applyMCPTerminalJobEmptyState(metadata *mcpWorkloadLogEmptyMetadata, job *b
 	metadata.Command = "kubectl describe job/" + name + " -n " + namespace
 }
 
-func describeMCPWorkflowLogEmpty(ctx context.Context, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No Workflow pods found yet. Check scheduling, admission, or controller events.",
 		Command: "argo logs " + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil {
 		return metadata
 	}
@@ -551,7 +549,7 @@ const schedulingBlockerReadBudget = 250 * time.Millisecond
 // block pod creation entirely, so there are no Pending pods to key on, and the
 // FailedCreate event names the controller rather than a Pod.
 func schedulingBlockerWarnings(ctx context.Context, kind, namespace, name string) []string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}

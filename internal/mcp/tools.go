@@ -851,7 +851,7 @@ type issuesInput struct {
 // Tool handlers
 
 func handleGetDashboard(ctx context.Context, req *mcp.CallToolRequest, input dashboardInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -984,10 +984,11 @@ type topResourcesResponseMCP struct {
 }
 
 func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input listResourcesInput) (*mcp.CallToolResult, any, error) {
-	started := currentReadCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
-	refreshDiscoveryForKind(kind, group)
+	refreshDiscoveryForKind(conn, kind, group)
 	var requested []string
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
@@ -1066,7 +1067,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 			err = errKindLoading(plan.resource)
 		}
 	}
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 	if err == k8s.ErrUnknownKind {
@@ -1112,7 +1113,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		summarycontext.AttachToTypedList(results, objs, builder)
 	}
 
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 	return listResult(ctx, kind, results, listCoverageFor(clusterScoped, target, read, readAll, gaps.gaps(ctx, resourceapi.MCPSetLimit, clusterScoped)))
@@ -1134,10 +1135,11 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			return nil, nil, fmt.Errorf("relationship needs resourceContext; drop context=none")
 		}
 	}
-	started := currentReadCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	started := currentReadCache(conn)
 	kind := resourceKindName(strings.ToLower(input.Kind), input.Group)
 	group := input.Group
-	refreshDiscoveryForKind(kind, group)
+	refreshDiscoveryForKind(conn, kind, group)
 	namespace := input.Namespace
 	name := input.Name
 	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
@@ -1150,7 +1152,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if namespace == "" {
 			builtinGVR, builtin := k8s.BuiltinGVRAnyGroup(kind)
 			builtin = builtin && (group == "" || group == builtinGVR.Group)
-			discovery := k8s.GetResourceDiscovery()
+			discovery := conn.Discovery()
 			known := builtin
 			if !builtin && discovery != nil {
 				if group != "" {
@@ -1163,7 +1165,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 				if discovery == nil {
 					return nil, nil, errDynamicUnavailable(kind, fmt.Errorf("%w: resource discovery", k8s.ErrDynamicNotReady))
 				}
-				return nil, nil, errKindUnknown(kind, group, nil)
+				return nil, nil, errKindUnknown(conn, kind, group, nil)
 			}
 			return nil, nil, &readError{code: readreason.NamespaceRequired, err: fmt.Errorf("%s live in namespaces, so get_resource needs one.", upperFirst(kind)),
 				next: fmt.Sprintf("Call get_resource again with namespace set. If you don't know it, call search with query %q to find it.", "kind:"+kind+" "+name)}
@@ -1182,7 +1184,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if !clusterScoped {
 		namespaces = []string{namespace}
 	}
-	cache := currentReadCache()
+	cache := currentReadCache(conn)
 	if cache != started {
 		return nil, nil, errConnectionChanged()
 	}
@@ -1197,7 +1199,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	if loaded == nil {
 		var err error
 		cache, plan, err = planResourceInventory(ctx, kind, group, namespaces, true)
-		if !resourceReadCacheIsCurrent(started) {
+		if !resourceReadCacheIsCurrent(conn, started) {
 			return nil, nil, errConnectionChanged()
 		}
 		if err != nil {
@@ -1237,7 +1239,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		} else {
 			obj, err = k8s.FetchResource(cache, kind, namespace, name)
 		}
-		if !resourceReadCacheIsCurrent(cache) {
+		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
 		}
 		if err == k8s.ErrUnknownKind {
@@ -1293,7 +1295,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 	var resourceCtx *resourcecontext.ResourceContext
 	var warnings []string
 	if !skipContext {
-		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.GetResourceCache(), rawObj), issueSummary, nil, input.Relationship)
+		resourceCtx = buildMCPResourceContextWithOperatorChildren(ctx, rawObj, kind, namespace, name, tier, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, rawObj), issueSummary, nil, input.Relationship)
 
 		// State-derived advisory warnings (deletionTimestamp, external manager,
 		// terminating namespace, workload health-condition history, PVC stuck
@@ -1328,7 +1330,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			// Treat every other source as incomplete instead of attaching a
 			// same-kind resource's history or claiming that no changes occurred.
 			recentChangesCoverageLimited = true
-		} else if !k8s.BoundOrCurrent(ctx).Discovery().ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
+		} else if !conn.Discovery().ChangeReadAllowed(gvk.Kind, gvk.GroupVersion().String(), namespace, mcpChangeAuthorizer(ctx)) {
 			// Authorize the source before querying so neither the coverage bit nor
 			// saturation becomes a side channel for unreadable history.
 			recentChangesCoverageLimited = true
@@ -1344,7 +1346,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		}
 	}
 
-	if !resourceReadCacheIsCurrent(cache) {
+	if !resourceReadCacheIsCurrent(conn, cache) {
 		return nil, nil, errConnectionChanged()
 	}
 
@@ -1400,10 +1402,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 			return nil, nil, fmt.Errorf("failed to read resource metadata: %w", err)
 		}
 		attachResourceExtras(ctx, cache, result, includes, canonicalKind, canonicalGroup, namespace, name, objectMeta.GetUID(), types.UID(objectMeta.GetAnnotations()[corev1.MirrorPodAnnotationKey]))
-		// The drain plan, metrics and revisions resolve the cluster client when
-		// they run, so a switch during them would pair this cluster's resource
-		// with the next cluster's extras.
-		if !resourceReadCacheIsCurrent(cache) {
+		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
 		}
 	}
@@ -1431,7 +1430,7 @@ func buildMCPResourceContext(ctx context.Context, obj runtime.Object, kind, name
 		namespace,
 		name,
 		tier,
-		k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.GetResourceCache(), obj),
+		k8s.FindStaleSecretEnvChecksForObject(ctx, k8s.BoundOrCurrent(ctx).ResourceCache(), obj),
 		issueSummary,
 		nil,
 		"",
@@ -1446,7 +1445,8 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	if obj == nil {
 		return nil
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 
 	gvk := obj.GetObjectKind().GroupVersionKind()
 	canonicalKind := gvk.Kind
@@ -1460,7 +1460,6 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	scheduling := schedulinginsight.ForResource(obj, tier)
 	kueuevisibility.Attach(ctx, scheduling, obj)
 
-	conn := k8s.BoundOrCurrent(ctx)
 	opts := resourcecontext.Options{
 		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, issueRelatedResourceAccess(ctx), func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) }),
 		Reflections:     k8s.ReflectionLookup{Cache: cache},
@@ -1488,8 +1487,8 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	// Wired unconditionally: a nil index is exactly the case that needs to
 	// report WHY it is nil.
 	opts.PolicyReports = mcpPolicyReportLookupAdapter{
-		idx:    k8s.GetPolicyReportIndex(),
-		status: k8s.GetPolicyReportStatus(),
+		idx:    conn.PolicyReportIndex(),
+		status: conn.PolicyReportStatus(),
 		// canReadInNamespace is this package's mirror of Server.canRead, so the
 		// MCP surface authorizes report families against the same table and the
 		// same scope rule the UI does.
@@ -1503,7 +1502,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
-		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
+		opts.DynamicProv = k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery())
 	}
 	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || checkNamespaceAccess(ctx, namespace)) && canReadInNamespace(ctx, group, resource, namespace, verb)
@@ -1722,7 +1721,6 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		limit = min(input.Limit, 50)
 	}
 
-	started := currentReadCache()
 	var collection changesCollection
 	if input.Kind != "" {
 		var err error
@@ -1750,9 +1748,6 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 		collection = changesCollection{hints: []string{fmt.Sprintf("Changes to %s are cluster-scoped, and get_changes reads history only in the namespaces you can see, so they are not listed here.", collection.clusterScoped)}}
 	}
 	if allowed != nil && len(allowed) == 0 && len(clusterGroups) == 0 {
-		if input.Kind != "" && currentReadCache() != started {
-			return nil, nil, errConnectionChanged()
-		}
 		// Wrap the empty result so capped + uncapped + denied agree on wire shape.
 		hints := collection.hints
 		if since := collection.sinceHint(nil); since != "" {
@@ -1853,9 +1848,6 @@ func handleGetChanges(ctx context.Context, req *mcp.CallToolRequest, input getCh
 	if input.Name == "" {
 		resp.Changes, resp.Created = meaningfulchanges.CompactCreates(resp.Changes)
 	}
-	if input.Kind != "" && currentReadCache() != started {
-		return nil, nil, errConnectionChanged()
-	}
 	return toJSONResult(resp)
 }
 
@@ -1918,7 +1910,8 @@ func handleGetTopology(ctx context.Context, req *mcp.CallToolRequest, input topo
 		opts.ViewMode = topology.ViewModeTraffic
 	}
 
-	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	conn := k8s.BoundOrCurrent(ctx)
+	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to build topology: %w", err)
@@ -2279,7 +2272,7 @@ func resolveEventTypeFilter(t string) (string, error) {
 }
 
 func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input eventsInput) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -2476,7 +2469,7 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 		return nil, nil, fmt.Errorf("invalid grep regex: %w", err)
 	}
 
-	warnings := computePodLogsWarnings(input.Namespace, input.Name, opts.Container, input.Previous, rawLines)
+	warnings := computePodLogsWarnings(ctx, input.Namespace, input.Name, opts.Container, input.Previous, rawLines)
 	var narrowHint string
 	// Heuristic: if we received tailLines or more raw lines, the kubectl
 	// stream was likely capped (there may be older lines we didn't fetch).
@@ -2509,8 +2502,8 @@ func handleGetPodLogs(ctx context.Context, req *mcp.CallToolRequest, input podLo
 //
 // Best-effort — if the pod can't be fetched, return no warnings rather than
 // failing the logs call (the caller already has whatever logs we returned).
-func computePodLogsWarnings(namespace, name, container string, previous bool, rawLines int) []string {
-	cache := k8s.GetResourceCache()
+func computePodLogsWarnings(ctx context.Context, namespace, name, container string, previous bool, rawLines int) []string {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -2628,7 +2621,7 @@ type podLogsResponseMCP struct {
 }
 
 func handleListNamespaces(ctx context.Context, req *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -2920,10 +2913,11 @@ func dashboardRequestTotals(pods []*corev1.Pod) (cpuMillis, memBytes int64) {
 }
 
 func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace string, includeNodes bool, includeNamespaces bool) mcpDashboard {
+	conn := k8s.BoundOrCurrent(ctx)
 	d := mcpDashboard{
 		ResourceCounts: make(map[string]int),
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		d.Visibility = k8s.BuildVisibilitySummary(result, namespace)
 	}
 
@@ -3048,7 +3042,7 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 		seenProblem[p.Kind+"/"+p.Namespace+"/"+p.Name+"/"+p.Reason] = true
 	}
 	missingRefs := k8s.DetectMissingRefs(cache, namespace)
-	missingRefs = append(missingRefs, k8s.DetectMissingWebhookRefs(cache, k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace)...)
+	missingRefs = append(missingRefs, k8s.DetectMissingWebhookRefs(cache, conn.DynamicResourceCache(), conn.Discovery(), namespace)...)
 	for _, p := range missingRefs {
 		if seenProblem[p.Kind+"/"+p.Namespace+"/"+p.Name+"/"+p.Reason] {
 			continue
@@ -3070,7 +3064,7 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 	}
 
 	// CAPI problems (Cluster API resources)
-	for _, p := range k8s.DetectCAPIProblems(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace) {
+	for _, p := range k8s.DetectCAPIProblems(conn.DynamicResourceCache(), conn.Discovery(), namespace) {
 		allProblems = append(allProblems, mcpProblem{
 			Kind:       p.Kind,
 			Namespace:  p.Namespace,
@@ -3337,7 +3331,7 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 		if namespace != "" {
 			opts.Namespaces = []string{namespace}
 		}
-		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(cache)).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 		if topo, err := builder.Build(opts); err == nil {
 			d.TopologyNodes = len(topo.Nodes)
 			d.TopologyEdges = len(topo.Edges)
@@ -3361,7 +3355,7 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 			Since:          now.Add(-1 * time.Hour),
 			Limit:          20,
 			FilterPreset:   "workloads",
-			ClusterContext: k8s.ActiveClusterContext(),
+			ClusterContext: k8s.TimelineClusterContext(conn.ContextName()),
 		}
 		if namespace != "" {
 			queryOpts.Namespaces = []string{namespace}
@@ -3472,7 +3466,8 @@ func countResources(cache *k8s.ResourceCache, namespace string, d *mcpDashboard,
 }
 
 func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesInput) (*mcp.CallToolResult, any, error) {
-	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
+	conn := k8s.BoundOrCurrent(ctx)
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -3580,7 +3575,7 @@ func handleIssuesTool(ctx context.Context, _ *mcp.CallToolRequest, input issuesI
 		}
 		resp.NarrowHint += resp.ClusterContext.DNSConfig.Hint
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		if visibility := k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(allowedNamespaces)); visibility != nil {
 			resp.Visibility = visibility
 		}
@@ -3696,7 +3691,8 @@ func mcpSearchKindAccess(ctx context.Context, gate func([]string, string, string
 }
 
 func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInput) (*mcp.CallToolResult, any, error) {
-	provider := search.NewCacheProviderFor(k8s.BoundOrCurrent(ctx))
+	conn := k8s.BoundOrCurrent(ctx)
+	provider := search.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -3734,7 +3730,7 @@ func handleSearch(ctx context.Context, req *mcp.CallToolRequest, input searchInp
 	}
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := conn.NamespaceScopeTarget()
 		pin = &target
 	}
 	opts.Selection = search.SelectNamespaces(provider, parsed, readscope.NamespaceAccess{Namespaces: ceiling, Checked: !namespaceCheckFailed}, pin)
