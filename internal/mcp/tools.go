@@ -853,6 +853,9 @@ type issuesInput struct {
 func handleGetDashboard(ctx context.Context, req *mcp.CallToolRequest, input dashboardInput) (*mcp.CallToolResult, any, error) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
+		if !k8s.StillBound(ctx) {
+			return nil, nil, errConnectionChanged()
+		}
 		return nil, nil, errNotConnected()
 	}
 
@@ -2282,6 +2285,9 @@ func resolveEventTypeFilter(t string) (string, error) {
 func handleGetEvents(ctx context.Context, req *mcp.CallToolRequest, input eventsInput) (*mcp.CallToolResult, any, error) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
+		if !k8s.StillBound(ctx) {
+			return nil, nil, errConnectionChanged()
+		}
 		return nil, nil, errNotConnected()
 	}
 
@@ -2631,6 +2637,9 @@ type podLogsResponseMCP struct {
 func handleListNamespaces(ctx context.Context, req *mcp.CallToolRequest, input struct{}) (*mcp.CallToolResult, any, error) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
+		if !k8s.StillBound(ctx) {
+			return nil, nil, errConnectionChanged()
+		}
 		return nil, nil, errNotConnected()
 	}
 
