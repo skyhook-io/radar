@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -21,6 +22,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -115,6 +117,8 @@ func workloadSourceAPIResources() []k8s.APIResource {
 		{Group: "", Version: "v1", Name: "namespaces", Kind: "Namespace", Namespaced: false, Verbs: verbs},
 		{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: verbs},
 		{Group: "apps", Version: "v1", Name: "replicasets", Kind: "ReplicaSet", Namespaced: true, Verbs: verbs},
+		{Group: "batch", Version: "v1", Name: "jobs", Kind: "Job", Namespaced: true, Verbs: verbs},
+		{Group: "batch", Version: "v1", Name: "cronjobs", Kind: "CronJob", Namespaced: true, Verbs: verbs},
 		{Group: "argoproj.io", Version: "v1alpha1", Name: "applications", Kind: "Application", Namespaced: true, IsCRD: true, Verbs: verbs},
 		{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Name: "kustomizations", Kind: "Kustomization", Namespaced: true, IsCRD: true, Verbs: verbs},
 		{Group: "helm.toolkit.fluxcd.io", Version: "v2", Name: "helmreleases", Kind: "HelmRelease", Namespaced: true, IsCRD: true, Verbs: verbs},
@@ -182,15 +186,32 @@ func initWorkloadSourceCaches(t *testing.T, typedObjs []runtime.Object, dynObjs 
 	})
 }
 
-func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSecrets ...string) (*appsv1.Deployment, *corev1.Pod) {
+func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSecrets ...string) (*appsv1.Deployment, *appsv1.ReplicaSet, *corev1.Pod) {
+	isController := true
+	depUID := k8stypes.UID("dep-uid-" + ns + "-" + name)
+	rsUID := k8stypes.UID("rs-uid-" + ns + "-" + name)
 	dep := &appsv1.Deployment{
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: ns,
 			Name:      name,
-			UID:       k8stypes.UID("dep-uid-" + ns + "-" + name),
+			UID:       depUID,
 		},
 		Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+		},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      name + "-rs",
+			UID:       rsUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       name,
+				UID:        depUID,
+				Controller: &isController,
+			}},
 		},
 	}
 	var refs []corev1.LocalObjectReference
@@ -203,6 +224,13 @@ func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSec
 			Name:      name + "-abcde",
 			UID:       k8stypes.UID("pod-uid-" + ns + "-" + name),
 			Labels:    map[string]string{"app": name},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       rs.Name,
+				UID:        rsUID,
+				Controller: &isController,
+			}},
 		},
 		Spec: corev1.PodSpec{
 			NodeName:         nodeName,
@@ -219,7 +247,7 @@ func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSec
 			}},
 		},
 	}
-	return dep, pod
+	return dep, rs, pod
 }
 
 func newUnauthWorkloadSourceRouter(s *Server) chi.Router {
@@ -235,7 +263,7 @@ func TestWorkloadSource_AuthOffHappyPathAndArgoSingleSource(t *testing.T) {
 		"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	})
 
-	dep, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "node-1")
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "node-1")
 	node := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
 		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
@@ -276,7 +304,7 @@ func TestWorkloadSource_AuthOffHappyPathAndArgoSingleSource(t *testing.T) {
 	}
 
 	initWorkloadSourceCaches(t,
-		append(testNamespaces("prod", "argocd"), dep, pod, node),
+		append(testNamespaces("prod", "argocd"), dep, rs, pod, node),
 		[]runtime.Object{argoApp},
 		argoAppGVR,
 	)
@@ -353,10 +381,10 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 	})
 	enforceAuth.Store(true)
 
-	dep, pod := makeTestDeploymentAndPod("team", "api", host+"/acme/private-api:v2", "docker-pullable://"+digestRef, "node-1", "regcred")
+	dep, rs, pod := makeTestDeploymentAndPod("team", "api", host+"/acme/private-api:v2", "docker-pullable://"+digestRef, "node-1", "regcred")
 	secret := makeDockerConfigSecret("team", "regcred", host, wantUser, wantPass)
 	initWorkloadSourceCaches(t,
-		append(testNamespaces("team"), dep, pod, secret),
+		append(testNamespaces("team"), dep, rs, pod, secret),
 		nil,
 	)
 
@@ -417,11 +445,127 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 		gotAllowed.Images[0].Source.Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
 		t.Fatalf("alice with secret images = %+v, want read revision", gotAllowed.Images)
 	}
+	// 4. Different signed-in user (bob) without `get` on pull secret or `create pods/exec`
+	// must NOT receive alice's cached private read through handleWorkloadSource / DefaultSourceReader.
+	bob := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	bob.SetCanI("get", "apps", "deployments", "team", true)
+	bob.SetCanI("list", "", "pods", "team", true)
+	bob.SetCanI("get", "", "pods", "team", true)
+	bob.SetCanI("create", "", "pods/exec", "team", false)
+	bob.SetCanI("get", "", "secrets/regcred", "team", false)
+	bob.SetCanI("list", "", "nodes", "", false)
+	env.srv.seedUserPerms("bob", nil, bob)
+
+	resp = env.authGet(t, "/api/workloads/deployments/team/api/source", "bob", "")
+	body = readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("bob after alice cached private read: status = %d, body = %s", resp.StatusCode, body)
+	}
+	var gotBob WorkloadSourceResponse
+	if err := json.Unmarshal([]byte(body), &gotBob); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(gotBob.Images) != 1 || gotBob.Images[0].Unknown == nil || gotBob.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
+		t.Fatalf("bob after alice cached private read = %+v, want registry_auth_required", gotBob.Images)
+	}
+	if gotBob.Images[0].Source.Repository != nil || gotBob.Images[0].Source.Revision != nil {
+		t.Fatalf("bob leaked alice's cached private image source: %+v", gotBob.Images[0].Source)
+	}
+}
+
+type staticTestKeychain struct {
+	auth authn.Authenticator
+}
+
+func (k staticTestKeychain) Resolve(authn.Resource) (authn.Authenticator, error) {
+	return k.auth, nil
+}
+
+func TestWorkloadSource_AmbientRadarCredentialIsolation(t *testing.T) {
+	const wantUser, wantPass = "radar-ambient", "amb-s3cr3t"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":"+wantPass))
+
+	var enforceAuth atomic.Bool
+	host := newWorkloadSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if enforceAuth.Load() && r.Header.Get("Authorization") != wantAuth {
+				w.Header().Set("WWW-Authenticate", `Basic realm="ambient"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	digestRef := pushTestOCIImage(t, host, "acme/ambient-api", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/ambient-api",
+		"org.opencontainers.image.revision": "abababababababababababababababababababab",
+	})
+	enforceAuth.Store(true)
+
+	prevKC := images.SetTestSourceRadarKeychain(staticTestKeychain{
+		auth: &authn.Basic{Username: wantUser, Password: wantPass},
+	})
+	t.Cleanup(func() { images.SetTestSourceRadarKeychain(prevKC) })
+
+	// Pod has NO imagePullSecrets; only ambient "radar" credentials can pull it.
+	dep, rs, pod := makeTestDeploymentAndPod("team", "ambient", host+"/acme/ambient-api:v1", "docker-pullable://"+digestRef, "node-1")
+	initWorkloadSourceCaches(t, append(testNamespaces("team"), dep, rs, pod), nil)
+
+	env := newAuthTestServer(t)
+
+	// 1. Exec holder has `create pods/exec` -> succeeds via ambient "radar" credential and caches it.
+	execUser := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	execUser.SetCanI("get", "apps", "deployments", "team", true)
+	execUser.SetCanI("list", "", "pods", "team", true)
+	execUser.SetCanI("get", "", "pods", "team", true)
+	execUser.SetCanI("create", "", "pods/exec", "team", true)
+	execUser.SetCanI("list", "", "nodes", "", false)
+	env.srv.seedUserPerms("exec-holder", nil, execUser)
+
+	resp := env.authGet(t, "/api/workloads/deployments/team/ambient/source", "exec-holder", "")
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("exec-holder: status = %d, body = %s", resp.StatusCode, body)
+	}
+	var gotExec WorkloadSourceResponse
+	if err := json.Unmarshal([]byte(body), &gotExec); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(gotExec.Images) != 1 || gotExec.Images[0].Unknown != nil ||
+		gotExec.Images[0].Source.Revision == nil ||
+		gotExec.Images[0].Source.Revision.Value != "abababababababababababababababababababab" {
+		t.Fatalf("exec-holder images = %+v, want ambient credential read", gotExec.Images)
+	}
+
+	// 2. Viewer without `create pods/exec` must NOT receive exec-holder's cached "radar" read.
+	viewer := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	viewer.SetCanI("get", "apps", "deployments", "team", true)
+	viewer.SetCanI("list", "", "pods", "team", true)
+	viewer.SetCanI("get", "", "pods", "team", true)
+	viewer.SetCanI("create", "", "pods/exec", "team", false)
+	viewer.SetCanI("list", "", "nodes", "", false)
+	env.srv.seedUserPerms("viewer", nil, viewer)
+
+	resp = env.authGet(t, "/api/workloads/deployments/team/ambient/source", "viewer", "")
+	body = readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("viewer: status = %d, body = %s", resp.StatusCode, body)
+	}
+	var gotViewer WorkloadSourceResponse
+	if err := json.Unmarshal([]byte(body), &gotViewer); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(gotViewer.Images) != 1 || gotViewer.Images[0].Unknown == nil || gotViewer.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
+		t.Fatalf("viewer images = %+v, want registry_auth_required", gotViewer.Images)
+	}
+	if gotViewer.Images[0].Source.Repository != nil || gotViewer.Images[0].Source.Revision != nil {
+		t.Fatalf("viewer leaked ambient radar cached source: %+v", gotViewer.Images[0].Source)
+	}
 }
 
 func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	t.Run("Argo multi-source positional pairing", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "payments", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "payments", "unused:v1", "", "")
 		argoApp := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "argoproj.io/v1alpha1",
@@ -455,7 +599,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 				},
 			},
 		}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep), []runtime.Object{argoApp}, argoAppGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep, rs), []runtime.Object{argoApp}, argoAppGVR)
 
 		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
 		rec := httptest.NewRecorder()
@@ -485,7 +629,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	})
 
 	t.Run("Flux Kustomization with GitRepository", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "web", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "web", "unused:v1", "", "")
 		ks := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
@@ -523,7 +667,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 				},
 			},
 		}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep), []runtime.Object{ks, gitRepo}, fluxKustGVR, fluxGitRepoGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{ks, gitRepo}, fluxKustGVR, fluxGitRepoGVR)
 
 		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
 		rec := httptest.NewRecorder()
@@ -547,7 +691,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	})
 
 	t.Run("Flux HelmRelease", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "billing", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "billing", "unused:v1", "", "")
 		hr := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "helm.toolkit.fluxcd.io/v2",
@@ -592,7 +736,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 				"spec":       map[string]any{"url": "https://charts.example.com/internal"},
 			},
 		}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep), []runtime.Object{hr, helmRepo}, fluxHelmRelGVR, fluxHelmRepoGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{hr, helmRepo}, fluxHelmRelGVR, fluxHelmRepoGVR)
 
 		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
 		rec := httptest.NewRecorder()
@@ -615,7 +759,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	})
 
 	t.Run("Ambiguous manager", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "shared-api", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "shared-api", "unused:v1", "", "")
 		appA := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "argoproj.io/v1alpha1",
@@ -632,7 +776,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 		appB := appA.DeepCopy()
 		appB.SetName("app-b")
 		appB.SetUID("argo-b")
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep), []runtime.Object{appA, appB}, argoAppGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep, rs), []runtime.Object{appA, appB}, argoAppGVR)
 
 		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
 		rec := httptest.NewRecorder()
@@ -650,7 +794,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	})
 
 	t.Run("Manager in unreadable namespace", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "tracked-api", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "tracked-api", "unused:v1", "", "")
 		dep.Annotations = map[string]string{
 			"argocd.argoproj.io/tracking-id": "argocd_api-prod:apps/Deployment:prod/tracked-api",
 		}
@@ -673,7 +817,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 				},
 			},
 		}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep), []runtime.Object{argoApp}, argoAppGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep, rs), []runtime.Object{argoApp}, argoAppGVR)
 
 		env := newAuthTestServer(t)
 		// User can read prod, but NOT argocd.
@@ -702,7 +846,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 	})
 
 	t.Run("Flux cross-namespace source denied omits repoURL", func(t *testing.T) {
-		dep, _ := makeTestDeploymentAndPod("prod", "cross-ns-web", "unused:v1", "", "")
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "cross-ns-web", "unused:v1", "", "")
 		ks := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
@@ -728,7 +872,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 				"spec":       map[string]any{"url": "https://github.com/acme/private-fleet.git"},
 			},
 		}
-		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep), []runtime.Object{ks, gitRepo}, fluxGitRepoGVR)
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{ks, gitRepo}, fluxGitRepoGVR)
 
 		env := newAuthTestServer(t)
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
@@ -760,9 +904,9 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 }
 
 func TestWorkloadSource_UnknownKindAndSharedWithoutAuth(t *testing.T) {
-	dep, pod := makeTestDeploymentAndPod("default", "web", "example.com/web:v1", "", "", "regcred")
+	dep, rs, pod := makeTestDeploymentAndPod("default", "web", "example.com/web:v1", "", "", "regcred")
 	secret := makeDockerConfigSecret("default", "regcred", "example.com", "u", "p")
-	initWorkloadSourceCaches(t, append(testNamespaces("default"), dep, pod, secret), nil)
+	initWorkloadSourceCaches(t, append(testNamespaces("default"), dep, rs, pod, secret), nil)
 
 	// Shared without authentication: auth off on 0.0.0.0 listener.
 	s := &Server{listenAddress: "0.0.0.0"}
@@ -807,5 +951,222 @@ func TestWorkloadSource_UnknownKindAndSharedWithoutAuth(t *testing.T) {
 	}
 	if got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownNoManager {
 		t.Fatalf("deploymentUnknown = %+v, want no_manager", got.DeploymentUnknown)
+	}
+}
+
+func TestWorkloadSource_OwnershipExcludesSiblingAndBarePod(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	ownDigest := pushTestOCIImage(t, host, "acme/api", "own", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api",
+		"org.opencontainers.image.revision": "1111111111111111111111111111111111111111",
+	})
+	siblingDigest := pushTestOCIImage(t, host, "acme/canary", "sib", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/canary",
+		"org.opencontainers.image.revision": "2222222222222222222222222222222222222222",
+	})
+	bareDigest := pushTestOCIImage(t, host, "acme/debug", "bare", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/debug",
+		"org.opencontainers.image.revision": "3333333333333333333333333333333333333333",
+	})
+
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:own", ownDigest, "node-1")
+
+	// Sibling Deployment sharing the exact same `app: api` label.
+	sibDep, sibRS, sibPod := makeTestDeploymentAndPod("prod", "api-canary", host+"/acme/canary:sib", siblingDigest, "node-1")
+	sibPod.Labels = map[string]string{"app": "api", "track": "canary"}
+
+	// Bare Pod with no ownerReferences sharing `app: api` label.
+	barePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api-debug-bare",
+			UID:       "bare-pod-uid",
+			Labels:    map[string]string{"app": "api"},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   "node-1",
+			Containers: []corev1.Container{{Name: "app", Image: host + "/acme/debug:bare"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "app",
+				Image:   host + "/acme/debug:bare",
+				ImageID: bareDigest,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod, sibDep, sibRS, sibPod, barePod), nil)
+
+	router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Images) != 1 || got.Images[0].Pods != 1 ||
+		got.Images[0].Source.Revision == nil ||
+		got.Images[0].Source.Revision.Value != "1111111111111111111111111111111111111111" {
+		t.Fatalf("expected only owned Pod image (1 pod, rev 1111...), got %+v", got.Images)
+	}
+}
+
+func TestWorkloadSource_CompletedJobAndCronJob(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	jobDigest := pushTestOCIImage(t, host, "acme/migrate", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/migrate",
+		"org.opencontainers.image.revision": "4444444444444444444444444444444444444444",
+	})
+	cronDigest := pushTestOCIImage(t, host, "acme/nightly", "v2", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/nightly",
+		"org.opencontainers.image.revision": "5555555555555555555555555555555555555555",
+	})
+
+	isController := true
+	// Standalone completed Job.
+	job := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "batch", Name: "db-migrate", UID: "job-uid-1"},
+	}
+	jobPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "batch",
+			Name:      "db-migrate-pod",
+			UID:       "job-pod-uid-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       job.Name,
+				UID:        job.UID,
+				Controller: &isController,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   "node-1",
+			Containers: []corev1.Container{{Name: "migrate", Image: host + "/acme/migrate:v1"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "migrate",
+				Image:   host + "/acme/migrate:v1",
+				ImageID: jobDigest,
+				State:   corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+			}},
+		},
+	}
+
+	// CronJob -> Job -> completed Pod.
+	cronJob := &batchv1.CronJob{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "batch", Name: "nightly-report", UID: "cj-uid-1"},
+	}
+	cjJob := &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "batch",
+			Name:      "nightly-report-28800",
+			UID:       "cj-job-uid-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "CronJob",
+				Name:       cronJob.Name,
+				UID:        cronJob.UID,
+				Controller: &isController,
+			}},
+		},
+	}
+	cjPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "batch",
+			Name:      "nightly-report-28800-xyz",
+			UID:       "cj-pod-uid-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "batch/v1",
+				Kind:       "Job",
+				Name:       cjJob.Name,
+				UID:        cjJob.UID,
+				Controller: &isController,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:   "node-1",
+			Containers: []corev1.Container{{Name: "report", Image: host + "/acme/nightly:v2"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodSucceeded,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "report",
+				Image:   host + "/acme/nightly:v2",
+				ImageID: cronDigest,
+				State:   corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+			}},
+		},
+	}
+
+	initWorkloadSourceCaches(t, append(testNamespaces("batch"), job, jobPod, cronJob, cjJob, cjPod), nil)
+	router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+
+	// 1. Completed Job returns its image source.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/jobs/batch/db-migrate/source", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("completed job status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var gotJob WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotJob); err != nil {
+		t.Fatal(err)
+	}
+	if gotJob.Workload != resourceid.NewRef("batch", "Job", "batch", "db-migrate") {
+		t.Fatalf("job workload ref = %+v", gotJob.Workload)
+	}
+	if len(gotJob.Images) != 1 || gotJob.Images[0].Source.Revision == nil ||
+		gotJob.Images[0].Source.Revision.Value != "4444444444444444444444444444444444444444" {
+		t.Fatalf("completed job images = %+v, want rev 4444...", gotJob.Images)
+	}
+
+	// 2. CronJob resolves through its Jobs to their completed Pods.
+	rec = httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/cronjobs/batch/nightly-report/source", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cronjob status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var gotCJ WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &gotCJ); err != nil {
+		t.Fatal(err)
+	}
+	if gotCJ.Workload != resourceid.NewRef("batch", "CronJob", "batch", "nightly-report") {
+		t.Fatalf("cronjob workload ref = %+v", gotCJ.Workload)
+	}
+	if len(gotCJ.Images) != 1 || gotCJ.Images[0].Source.Revision == nil ||
+		gotCJ.Images[0].Source.Revision.Value != "5555555555555555555555555555555555555555" {
+		t.Fatalf("cronjob images = %+v, want rev 5555...", gotCJ.Images)
+	}
+}
+
+func TestWorkloadSource_OwnershipUnavailableReason(t *testing.T) {
+	// Typed cache only — no dynamic resource cache initialized, so
+	// BeginOwnershipReadFor returns an error -> deploymentUnknown.reason == manager_unavailable.
+	k8s.ResetTestDynamicState()
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "solo", "unused:v1", "", "")
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+	router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/solo/source", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Deployment != nil || got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
+		t.Fatalf("deployment = (%+v, %+v), want manager_unavailable", got.Deployment, got.DeploymentUnknown)
 	}
 }

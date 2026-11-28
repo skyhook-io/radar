@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -13,11 +14,34 @@ import (
 
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
+
+// workloadSourceTargets extends workloadReadTargets with CronJob, which
+// k8s.WorkloadPods resolves by controller ownership through its Jobs.
+var workloadSourceTargets = map[string]workloadReadTarget{
+	"replicaset":   {group: "apps", resource: "replicasets"},
+	"replicasets":  {group: "apps", resource: "replicasets"},
+	"deployment":   {group: "apps", resource: "deployments"},
+	"deployments":  {group: "apps", resource: "deployments"},
+	"statefulset":  {group: "apps", resource: "statefulsets"},
+	"statefulsets": {group: "apps", resource: "statefulsets"},
+	"daemonset":    {group: "apps", resource: "daemonsets"},
+	"daemonsets":   {group: "apps", resource: "daemonsets"},
+	"job":          {group: "batch", resource: "jobs"},
+	"jobs":         {group: "batch", resource: "jobs"},
+	"cronjob":      {group: "batch", resource: "cronjobs"},
+	"cronjobs":     {group: "batch", resource: "cronjobs"},
+	"workflow":     {group: "argoproj.io", resource: "workflows"},
+	"workflows":    {group: "argoproj.io", resource: "workflows"},
+	"rollout":      {group: "argoproj.io", resource: "rollouts"},
+	"rollouts":     {group: "argoproj.io", resource: "rollouts"},
+}
 
 // WorkloadSourceResponse is the wire shape for
 // GET /api/workloads/{kind}/{namespace}/{name}/source.
@@ -29,18 +53,41 @@ type WorkloadSourceResponse struct {
 	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
 }
 
-// handleWorkloadSource returns the running container images' source evidence
+func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, kind, namespace string) (workloadReadTarget, bool) {
+	target, ok := workloadSourceTargets[kind]
+	if !ok {
+		s.writeError(w, http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, cronjobs, and workflows are supported")
+		return workloadReadTarget{}, false
+	}
+	if readscope.NoNamespaceAccess(s.getUserNamespaces(r, []string{namespace})) {
+		s.writeError(w, http.StatusForbidden, "no access to namespace "+namespace)
+		return workloadReadTarget{}, false
+	}
+	if !s.canRead(r, target.group, target.resource, namespace, "get") {
+		s.writeError(w, http.StatusForbidden, "no access to "+target.resource+" in namespace "+namespace)
+		return workloadReadTarget{}, false
+	}
+	if !s.canRead(r, "", "pods", namespace, "list") {
+		s.writeError(w, http.StatusForbidden, "no access to pods in namespace "+namespace)
+		return workloadReadTarget{}, false
+	}
+	return target, true
+}
+
+// handleWorkloadSource returns the workload's container images' source evidence
 // (provenance, OCI labels, DD_GIT_* env) together with the workload's GitOps
 // manager deployment source.
 //
 // Authorization mirrors /workloads/{kind}/{namespace}/{name}/pods (namespace
-// access, workload get, list pods) plus image inspection's `get pods` check.
-// Registry credentials come from s.registryAccess (same rules as Java4Shell
-// and image inspection, including shared unauthenticated listeners receiving
-// no ambient Radar credentials). Node platform lookups require `list nodes`;
-// otherwise images fall back to linux/amd64 with platformAssumed=true. The
-// deployment block reads strictly from the connection-bound informer cache via
-// the REST ownership view (s.ownershipAccess) and verifies exact `get` access
+// access, workload get, list pods; plus CronJob) and image inspection's
+// `get pods` check. Pod discovery uses ownership-based k8s.WorkloadPods so
+// sibling workloads and bare Pods sharing labels are excluded. Registry
+// credentials come from s.registryAccess (same rules as Java4Shell and image
+// inspection, including shared unauthenticated listeners receiving no ambient
+// Radar credentials). Node platform lookups require `list nodes`; otherwise
+// images fall back to linux/amd64 with platformAssumed=true. The deployment
+// block reads strictly from the connection-bound informer cache via the REST
+// ownership view (s.ownershipAccess) and verifies exact `get` access
 // (s.agentOwnershipAccess) on the manager and any Flux sources.
 func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
@@ -51,7 +98,8 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	if !s.authorizeWorkloadPodRead(w, r, kind, namespace) {
+	target, ok := s.authorizeWorkloadSourceRead(w, r, kind, namespace)
+	if !ok {
 		return
 	}
 	if allowed, checked := s.imagePodReadDecision(r, namespace); !allowed {
@@ -73,14 +121,31 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return conn.ResourceCache() == cache
 	}
 
-	pods, werr := s.getWorkloadPods(r.Context(), kind, namespace, name)
-	if werr != nil {
-		s.writeWorkloadError(w, werr)
+	pods, err := k8s.WorkloadPods(r.Context(), cache, kind, namespace, name)
+	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		switch {
+		case errors.Is(err, k8s.ErrWorkloadNotFound), errors.Is(err, k8s.ErrUnknownDynamicKind):
+			s.writeErrorCode(w, http.StatusNotFound, string(readreason.ObjectNotFound), "Workload not found")
+		case errors.Is(err, k8s.ErrWorkloadCacheWarming):
+			s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Workload ownership is still loading. Try again shortly")
+		case errors.Is(err, k8s.ErrWorkloadAccessDenied):
+			s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.RadarForbidden), "Radar cannot read the resources that establish workload ownership")
+		default:
+			log.Printf("[workload-source] Failed to read Pods for %s %s/%s: %v", kind, namespace, name, err)
+			s.writeErrorCode(w, http.StatusInternalServerError, string(readreason.ReadError), "Radar could not read this workload's Pods")
+		}
+		return
+	}
+	if !current() {
+		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
 		return
 	}
 
-	target := workloadReadTargets[kind]
-	workloadRef := resourceid.NewRef(target.group, k8s.CanonicalWorkloadKind(kind), namespace, name)
+	canonicalKind := k8s.CanonicalWorkloadKind(kind)
+	workloadRef := resourceid.NewRef(target.group, canonicalKind, namespace, name)
 
 	deployment, deploymentUnknown, connChanged := s.resolveWorkloadDeployment(r, conn, cache, workloadRef)
 	if connChanged || !current() {
@@ -110,9 +175,15 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	imgSources := images.DefaultSourceReader().Read(r.Context(), images.SourceRequest{
-		Pods:     pods,
-		Platform: platformFor,
+	inCluster := k8s.IsInCluster()
+	includeCompleted := canonicalKind == "Job" || canonicalKind == "CronJob" || canonicalKind == "Workflow"
+	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
+
+	imgSources := images.DefaultSourceReader(inCluster).Read(r.Context(), images.SourceRequest{
+		Pods:                pods,
+		Platform:            platformFor,
+		IncludeCompleted:    includeCompleted,
+		StrictAddressPolicy: strictPolicy,
 		Access: func(pod *corev1.Pod) images.RegistryAccess {
 			if !current() {
 				return images.RegistryAccess{}
@@ -152,7 +223,7 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 		return nil, nil, true
 	}
 	if err != nil || len(session.Catalog().DependentKinds()) == 0 {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerAmbiguous}, false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnavailable}, false
 	}
 
 	catalog := session.Catalog()
