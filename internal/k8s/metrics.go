@@ -31,7 +31,11 @@ func (c *Connection) resolveMetricsGVR(resource string) (schema.GroupVersionReso
 }
 
 func MetricsAPIPath(resource string) (string, bool) {
-	gvr, ok := ResolveMetricsGVR(resource)
+	return Current().MetricsAPIPath(resource)
+}
+
+func (c *Connection) MetricsAPIPath(resource string) (string, bool) {
+	gvr, ok := c.resolveMetricsGVR(resource)
 	if !ok {
 		return "", false
 	}
@@ -40,11 +44,16 @@ func MetricsAPIPath(resource string) (string, bool) {
 
 // GetPodMetrics fetches metrics for a specific pod from the metrics.k8s.io API.
 func GetPodMetrics(ctx context.Context, namespace, name string) (*PodMetrics, error) {
-	client := GetDynamicClient()
+	return Current().GetPodMetrics(ctx, namespace, name)
+}
+
+// GetPodMetrics fetches metrics for a specific pod from the metrics.k8s.io API on this connection.
+func (c *Connection) GetPodMetrics(ctx context.Context, namespace, name string) (*PodMetrics, error) {
+	client := c.Dynamic()
 	if client == nil {
 		return nil, fmt.Errorf("dynamic client not initialized")
 	}
-	gvr, ok := ResolveMetricsGVR("pods")
+	gvr, ok := c.resolveMetricsGVR("pods")
 	if !ok {
 		return nil, k8score.ErrMetricsAPINotDiscovered
 	}
@@ -53,11 +62,16 @@ func GetPodMetrics(ctx context.Context, namespace, name string) (*PodMetrics, er
 
 // GetNodeMetrics fetches metrics for a specific node from the metrics.k8s.io API.
 func GetNodeMetrics(ctx context.Context, name string) (*NodeMetrics, error) {
-	client := GetDynamicClient()
+	return Current().GetNodeMetrics(ctx, name)
+}
+
+// GetNodeMetrics fetches metrics for a specific node from the metrics.k8s.io API on this connection.
+func (c *Connection) GetNodeMetrics(ctx context.Context, name string) (*NodeMetrics, error) {
+	client := c.Dynamic()
 	if client == nil {
 		return nil, fmt.Errorf("dynamic client not initialized")
 	}
-	gvr, ok := ResolveMetricsGVR("nodes")
+	gvr, ok := c.resolveMetricsGVR("nodes")
 	if !ok {
 		return nil, k8score.ErrMetricsAPINotDiscovered
 	}
