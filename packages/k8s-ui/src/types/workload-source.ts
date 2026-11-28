@@ -1,0 +1,114 @@
+import type { RadarUpgradeRequirement } from './fetch-error'
+
+export type ImageSourceOrigin =
+  | 'provenance'
+  | 'oci-label'
+  | 'label-schema'
+  | 'pod-env'
+  | 'image-env'
+  | 'image-tag'
+
+export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout'
+
+export interface ImageSourceFact {
+  value: string
+  from: ImageSourceOrigin
+  suspect?: ImageSourceSuspect
+}
+
+export interface ImageSourceAlternative extends ImageSourceFact {
+  field: 'repository' | 'revision'
+}
+
+export interface ImageSourceEvidence {
+  repository?: ImageSourceFact
+  revision?: ImageSourceFact
+  revisionCandidate?: ImageSourceFact
+  alternatives?: ImageSourceAlternative[]
+}
+
+export type ImageSourceContainerKind = 'container' | 'sidecar' | 'init' | 'ephemeral'
+
+export type ImageProvenanceStatus =
+  | 'read'
+  | 'none'
+  | 'no_index'
+  | 'unreadable'
+  | 'not_checked'
+
+export type ImageSourceUnknownReason =
+  | 'no_source_metadata'
+  | 'registry_auth_required'
+  | 'registry_blocked'
+  | 'registry_unavailable'
+  | 'rate_limited'
+  | 'image_not_found'
+  | 'image_identity_unknown'
+  | 'budget_exhausted'
+
+export interface ImageSourceUnknown {
+  reason: ImageSourceUnknownReason | (string & {})
+}
+
+export interface WorkloadImageSource {
+  container: string
+  kind: ImageSourceContainerKind
+  image: string
+  digest?: string
+  platform?: string
+  platformAssumed?: boolean
+  pods: number
+  source: ImageSourceEvidence
+  provenance: ImageProvenanceStatus
+  unknown?: ImageSourceUnknown
+}
+
+export interface WorkloadSourceRef {
+  group: string
+  kind: string
+  namespace: string
+  name: string
+}
+
+export type DeploymentTool = 'argocd' | 'flux' | 'helm'
+
+export interface DeploymentSourceEntry {
+  repoURL?: string
+  path?: string
+  chart?: string
+  ref?: string
+  revision?: string
+  targetRevision?: string
+}
+
+export interface WorkloadDeploymentSource {
+  scope: 'manager'
+  manager: WorkloadSourceRef
+  tool: DeploymentTool | (string & {})
+  sources: DeploymentSourceEntry[]
+  syncedAt?: string
+}
+
+export type DeploymentUnknownReason =
+  | 'no_manager'
+  | 'manager_ambiguous'
+  | 'manager_unreadable'
+  | 'manager_unsupported'
+
+export interface WorkloadDeploymentUnknown {
+  reason: DeploymentUnknownReason | (string & {})
+}
+
+export interface WorkloadSourceResponse {
+  workload: WorkloadSourceRef
+  observedAt: string
+  images: WorkloadImageSource[]
+  deployment?: WorkloadDeploymentSource
+  deploymentUnknown?: WorkloadDeploymentUnknown
+}
+
+export type WorkloadSourceState =
+  | { status: 'loading' }
+  | { status: 'error'; message: string; onRetry?: () => void }
+  | { status: 'unsupported'; upgrade?: RadarUpgradeRequirement }
+  | { status: 'ready'; data: WorkloadSourceResponse }

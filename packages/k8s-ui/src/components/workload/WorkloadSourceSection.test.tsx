@@ -1,0 +1,485 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { WorkloadImageSource, WorkloadSourceResponse, WorkloadSourceState } from '../../types/workload-source'
+import { WorkloadSourceSection } from './WorkloadSourceSection'
+import { WorkloadView } from './WorkloadView'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+function makeResponse(overrides: Partial<WorkloadSourceResponse> = {}): WorkloadSourceResponse {
+  return {
+    workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+    observedAt: '2026-11-29T00:00:00Z',
+    images: [],
+    deploymentUnknown: { reason: 'no_manager' },
+    ...overrides,
+  }
+}
+
+function makeImage(overrides: Partial<WorkloadImageSource> = {}): WorkloadImageSource {
+  return {
+    container: 'web',
+    kind: 'container',
+    image: 'ghcr.io/skyhook-io/web:v1',
+    digest: 'ghcr.io/skyhook-io/web@sha256:1111111111111111111111111111111111111111111111111111111111111111',
+    pods: 2,
+    source: {},
+    provenance: 'read',
+    ...overrides,
+  }
+}
+
+describe('WorkloadSourceSection', () => {
+  let host: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+
+  beforeEach(() => {
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    root = createRoot(host)
+  })
+
+  afterEach(() => {
+    act(() => root.unmount())
+    host.remove()
+  })
+
+  it('renders nothing when state prop is omitted', () => {
+    expect(renderToStaticMarkup(<WorkloadSourceSection />)).toBe('')
+  })
+
+  it('renders a theme-tokenized loading skeleton', () => {
+    const html = renderToStaticMarkup(<WorkloadSourceSection state={{ status: 'loading' }} />)
+    expect(html).toContain('aria-busy="true"')
+    expect(html).toContain('bg-theme-elevated')
+  })
+
+  it('renders an error line with Retry button when onRetry is provided', () => {
+    const onRetry = vi.fn()
+    act(() => {
+      root.render(
+        <WorkloadSourceSection state={{ status: 'error', message: 'Forbidden', onRetry }} />,
+      )
+    })
+    expect(host.textContent).toContain('Forbidden')
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Retry')
+    expect(retry).toBeDefined()
+    act(() => retry!.click())
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders a newer-Radar note when unsupported', () => {
+    const html = renderToStaticMarkup(
+      <WorkloadSourceSection
+        state={{
+          status: 'unsupported',
+          upgrade: { feature: 'Workload source', currentVersion: 'v1.20.0' },
+        }}
+      />,
+    )
+    expect(html).toContain('Workload source')
+    expect(html).toContain('newer Radar')
+    expect(html).toContain('v1.20')
+  })
+
+  it('renders provenance row with GitHub repo and commit links', () => {
+    const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+    const data = makeResponse({
+      images: [
+        makeImage({
+          source: {
+            repository: { value: 'https://github.com/skyhook-io/radar', from: 'provenance' },
+            revision: { value: sha, from: 'provenance' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+
+    const links = [...host.querySelectorAll('a')]
+    expect(links.map((a) => a.getAttribute('href'))).toEqual([
+      'https://github.com/skyhook-io/radar',
+      `https://github.com/skyhook-io/radar/commit/${sha}`,
+    ])
+    expect(host.textContent).toContain('skyhook-io/radar')
+    expect(host.textContent).toContain('a1b2c3d')
+    expect(host.textContent).toContain('build provenance')
+  })
+
+  it('renders repo + commit unknown when only a repository label exists', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          source: {
+            repository: { value: 'https://github.com/skyhook-io/radar', from: 'oci-label' },
+          },
+        }),
+      ],
+    })
+    const html = renderToStaticMarkup(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    expect(html).toContain('skyhook-io/radar')
+    expect(html).toContain('commit unknown')
+    expect(html).toContain('image label')
+  })
+
+  it('renders plain-word origins for label-schema, DD_GIT_* env, and unverified image-tag candidates', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'legacy',
+          digest: 'sha256:aaa',
+          source: {
+            repository: { value: 'https://github.com/acme/legacy', from: 'label-schema' },
+            revision: { value: 'deadbeef1234', from: 'label-schema' },
+          },
+        }),
+        makeImage({
+          container: 'worker',
+          digest: 'sha256:bbb',
+          source: {
+            repository: { value: 'https://github.com/acme/worker', from: 'pod-env' },
+            revision: { value: 'cafebabe5678', from: 'image-env' },
+          },
+        }),
+        makeImage({
+          container: 'tagged',
+          digest: 'sha256:ccc',
+          source: {
+            revisionCandidate: { value: 'feedface99', from: 'image-tag' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.textContent).toContain('image label (label-schema)')
+    expect(host.textContent).toContain('DD_GIT_* variable')
+    expect(host.textContent).toContain('feedfac')
+    expect(host.textContent).toContain('tag looks like a commit (unverified)')
+    // Unverified tag candidate must never be linked as a confirmed commit.
+    expect(host.querySelector('a[href*="feedface99"]')).toBeNull()
+  })
+
+  it('renders suspect warnings visibly for inherited labels and dirty checkouts', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'inherited',
+          digest: 'sha256:111',
+          source: {
+            repository: {
+              value: 'https://github.com/chainguard-images/images',
+              from: 'oci-label',
+              suspect: 'may_be_inherited',
+            },
+            revision: {
+              value: '1234567890abcdef',
+              from: 'oci-label',
+              suspect: 'may_be_inherited',
+            },
+          },
+        }),
+        makeImage({
+          container: 'dirty',
+          digest: 'sha256:222',
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'provenance' },
+            revision: {
+              value: 'abcdef1234567890',
+              from: 'provenance',
+              suspect: 'dirty_checkout',
+            },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.textContent).toContain('This label may come from the base image')
+    expect(host.textContent).toContain('Built from a modified checkout')
+  })
+
+  it('renders alternatives inside a Collapse disclosure (not native <details>)', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'provenance' },
+            revision: { value: '1111111111111111111111111111111111111111', from: 'provenance' },
+            alternatives: [
+              {
+                field: 'repository',
+                value: 'https://github.com/base/image',
+                from: 'oci-label',
+                suspect: 'may_be_inherited',
+              },
+            ],
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.querySelector('details')).toBeNull()
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-expanded]')
+    expect(trigger).not.toBeNull()
+    expect(trigger!.getAttribute('aria-expanded')).toBe('false')
+    expect(trigger!.textContent).toContain('Other values seen (1)')
+
+    act(() => trigger!.click())
+    expect(trigger!.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('base/image')
+    expect(host.textContent).toContain('image label')
+  })
+
+  it('shows pod counts when the same container runs two digests (rollout skew) and orders sidecars/init lighter after main containers', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'istio-proxy',
+          kind: 'sidecar',
+          digest: 'sha256:sidecar',
+          pods: 4,
+          source: { repository: { value: 'https://github.com/istio/istio', from: 'oci-label' } },
+        }),
+        makeImage({
+          container: 'migrate',
+          kind: 'init',
+          digest: 'sha256:init',
+          pods: 1,
+          source: { repository: { value: 'https://github.com/acme/migrations', from: 'oci-label' } },
+        }),
+        makeImage({
+          container: 'web',
+          kind: 'container',
+          digest: 'sha256:new',
+          pods: 3,
+          source: {
+            repository: { value: 'https://github.com/acme/web', from: 'provenance' },
+            revision: { value: 'aaaaaaa1111111', from: 'provenance' },
+          },
+        }),
+        makeImage({
+          container: 'web',
+          kind: 'container',
+          digest: 'sha256:old',
+          pods: 1,
+          source: {
+            repository: { value: 'https://github.com/acme/web', from: 'provenance' },
+            revision: { value: 'bbbbbbb2222222', from: 'provenance' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-container-kind]')]
+    expect(rows.map((r) => r.getAttribute('data-container-kind'))).toEqual([
+      'container',
+      'container',
+      'sidecar',
+      'init',
+    ])
+    expect(rows[0].textContent).toContain('3 pods')
+    expect(rows[1].textContent).toContain('1 pod')
+    expect(rows[2].className).toContain('opacity-75')
+    expect(rows[2].textContent).toContain('sidecar')
+    expect(rows[3].className).toContain('opacity-75')
+    expect(rows[3].textContent).toContain('init')
+  })
+
+  it.each([
+    ['no_source_metadata', "doesn't say which commit it was built from", 'docs/workload-source.md'],
+    ['registry_auth_required', "can't read this private image's metadata", '#authorization-and-private-registry-credentials'],
+    ['rate_limited', 'rate-limited', null],
+    ['registry_unavailable', "Couldn't reach the image registry", null],
+    ['registry_blocked', 'blocked this registry address', '#authorization-and-private-registry-credentials'],
+    ['budget_exhausted', 'timed out', null],
+    ['image_not_found', "wasn't found in the registry", null],
+    ['image_identity_unknown', 'Waiting for the container runtime to report an image digest', null],
+  ] as const)('renders honest copy for unknown reason %s', (reason, expectedText, expectedHrefPart) => {
+    const data = makeResponse({
+      images: [makeImage({ unknown: { reason } })],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.textContent).toContain(expectedText)
+    const link = host.querySelector('a')
+    if (expectedHrefPart) {
+      expect(link?.getAttribute('href')).toContain(expectedHrefPart)
+      expect(link?.textContent).toContain('Learn more')
+    } else {
+      expect(link).toBeNull()
+    }
+  })
+
+  it('renders Deployed by line for Argo CD, Flux, and Helm and labels synced revision', () => {
+    const argoSha = '0123456789abcdef0123456789abcdef01234567'
+    const argoData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments' },
+        tool: 'argocd',
+        sources: [
+          {
+            repoURL: 'https://github.com/acme/gitops',
+            path: 'apps/payments',
+            revision: argoSha,
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: argoData }} />)
+    })
+    expect(host.textContent).toContain('Argo CD Application payments')
+    expect(host.textContent).toContain('acme/gitops/apps/payments')
+    expect(host.textContent).toContain('0123456')
+    expect(host.textContent).toContain('synced revision')
+    expect(host.querySelector(`a[href="https://github.com/acme/gitops/commit/${argoSha}"]`)).not.toBeNull()
+
+    const fluxData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'cluster' },
+        tool: 'flux',
+        sources: [
+          {
+            repoURL: 'https://gitlab.com/acme/fleet',
+            path: './clusters/prod',
+            revision: 'fedcba9876543210',
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: fluxData }} />)
+    })
+    expect(host.textContent).toContain('Flux Kustomization cluster')
+    expect(host.textContent).toContain('acme/fleet/clusters/prod')
+    expect(host.textContent).toContain('fedcba9')
+    expect(host.querySelector('a[href="https://gitlab.com/acme/fleet/-/commit/fedcba9876543210"]')).not.toBeNull()
+
+    const helmData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'helm.toolkit.fluxcd.io', kind: 'HelmRelease', namespace: 'shop', name: 'redis' },
+        tool: 'helm',
+        sources: [{ chart: 'redis', revision: '18.1.0' }],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: helmData }} />)
+    })
+    expect(host.textContent).toContain('Helm HelmRelease redis')
+    expect(host.textContent).toContain('redis@18.1.0')
+    expect(host.textContent).toContain('synced revision')
+  })
+
+  it('omits Deployed by line for no_manager and shows muted copy for other deploymentUnknown reasons', () => {
+    const noManagerHtml = renderToStaticMarkup(
+      <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager' } }) }} />,
+    )
+    expect(noManagerHtml).not.toContain('Deployed by')
+    expect(noManagerHtml).not.toContain('synced revision')
+
+    for (const [reason, snippet] of [
+      ['manager_ambiguous', 'ambiguous GitOps manager'],
+      ['manager_unreadable', 'current permissions'],
+      ['manager_unsupported', "doesn't expose a synced revision"],
+    ] as const) {
+      act(() => {
+        root.render(
+          <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason } }) }} />,
+        )
+      })
+      expect(host.textContent).toContain(snippet)
+    }
+  })
+})
+
+describe('WorkloadView workloadSource integration', () => {
+  const readyState: WorkloadSourceState = {
+    status: 'ready',
+    data: makeResponse({
+      images: [
+        makeImage({
+          source: {
+            repository: { value: 'https://github.com/skyhook-io/radar', from: 'provenance' },
+            revision: { value: 'abcdef1234567890', from: 'provenance' },
+          },
+        }),
+      ],
+    }),
+  }
+
+  const deployment = {
+    apiVersion: 'apps/v1',
+    kind: 'Deployment',
+    metadata: { name: 'web', namespace: 'shop' },
+    spec: { replicas: 1, template: { spec: { containers: [{ name: 'web', image: 'ghcr.io/skyhook-io/web:v1' }] } } },
+    status: { readyReplicas: 1, replicas: 1 },
+  }
+
+  const job = {
+    apiVersion: 'batch/v1',
+    kind: 'Job',
+    metadata: { name: 'migrate', namespace: 'shop' },
+    spec: { template: { spec: { containers: [{ name: 'migrate', image: 'ghcr.io/skyhook-io/web:v1' }] } } },
+    status: { active: 1 },
+  }
+
+  const cronJob = {
+    apiVersion: 'batch/v1',
+    kind: 'CronJob',
+    metadata: { name: 'nightly', namespace: 'shop' },
+    spec: { schedule: '0 * * * *', jobTemplate: { spec: { template: { spec: { containers: [{ name: 'job', image: 'ghcr.io/skyhook-io/web:v1' }] } } } } },
+    status: {},
+  }
+
+  it('renders nothing when workloadSource is omitted and renders in expanded + drawer Deployment views when provided', () => {
+    const withoutProp = renderToStaticMarkup(
+      <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} onBack={() => {}} />,
+    )
+    expect(withoutProp).not.toContain('skyhook-io/radar')
+
+    const expandedHtml = renderToStaticMarkup(
+      <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(expandedHtml).toContain('skyhook-io/radar')
+    expect(expandedHtml).toContain('abcdef1')
+
+    const drawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(drawerHtml).toContain('skyhook-io/radar')
+    expect(drawerHtml).toContain('abcdef1')
+  })
+
+  it('renders in Job overview next to Images and renders nothing for CronJob', () => {
+    const jobHtml = renderToStaticMarkup(
+      <WorkloadView kind="jobs" group="batch" namespace="shop" name="migrate" resource={job} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(jobHtml).toContain('skyhook-io/radar')
+    expect(jobHtml).toContain('abcdef1')
+
+    const cronHtml = renderToStaticMarkup(
+      <WorkloadView kind="cronjobs" group="batch" namespace="shop" name="nightly" resource={cronJob} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(cronHtml).not.toContain('skyhook-io/radar')
+  })
+})
