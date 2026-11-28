@@ -943,7 +943,7 @@ func handleTopResources(ctx context.Context, _ *mcp.CallToolRequest, input topRe
 		}
 	}
 
-	resp := k8s.BuildTopMetrics(opts)
+	resp := k8s.BuildTopMetrics(k8s.BoundOrCurrent(ctx), opts)
 	// Two narrowHint conditions can fire together:
 	//   1. results at/above the limit suggest the cap was reached
 	//   2. some resources were skipped because metrics-server hasn't
@@ -1009,7 +1009,7 @@ func handleListResources(ctx context.Context, req *mcp.CallToolRequest, input li
 		}
 	}
 	readable := target.namespaces
-	if exactGroup, resource := k8s.ExactNamespaceAccessResource(kind, group); resource != "" && !clusterScoped {
+	if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" && !clusterScoped {
 		var secretGaps gapSet
 		var err error
 		if readable, secretGaps, err = narrowByExactAccess(ctx, readable, exactGroup, resource, "list"); err != nil {
@@ -1173,7 +1173,7 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		if _, err := resolveReadTargetFrom(ctx, started, []string{namespace}); err != nil {
 			return nil, nil, err
 		}
-		if exactGroup, resource := k8s.ExactNamespaceAccessResource(kind, group); resource != "" {
+		if exactGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(ctx).Discovery(), kind, group); resource != "" {
 			granted, checked := canReadInNamespaceDecision(ctx, exactGroup, resource, namespace, "get")
 			if !granted {
 				return nil, nil, resourcePermissionError(ctx, checked, "get", exactGroup, resource, namespace)
@@ -1504,7 +1504,7 @@ func buildMCPResourceContextWithOperatorChildren(ctx context.Context, obj runtim
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
 		opts.DynamicProv = k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery())
 	}
-	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
+	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(conn, obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || checkNamespaceAccess(ctx, namespace)) && canReadInNamespace(ctx, group, resource, namespace, verb)
 	})
 	if children == nil {

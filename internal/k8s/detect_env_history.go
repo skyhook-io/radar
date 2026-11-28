@@ -99,7 +99,7 @@ func FindRemovedServiceEnvChecksForObject(ctx context.Context, cache *ResourceCa
 		Since:          time.Now().Add(-envHistoryLookback),
 		Sources:        []timeline.EventSource{timeline.SourceInformer},
 		EventTypes:     []timeline.EventType{timeline.EventTypeUpdate},
-		ClusterContext: ActiveClusterContext(),
+		ClusterContext: TimelineClusterContext(cache.connection().ContextName()),
 		Limit:          1000,
 	})
 	var uid string
@@ -331,7 +331,7 @@ func detectStaleSecretEnv(cache *ResourceCache, namespace string, now time.Time)
 	if len(secretEnvPods) == 0 {
 		return nil
 	}
-	events := querySecretDataHistory(context.Background(), namespace, secretEnvPods, staleSecretEnvHistorySince(secretEnvPods, now))
+	events := querySecretDataHistory(WithConnection(context.Background(), cache.connection()), namespace, secretEnvPods, staleSecretEnvHistorySince(secretEnvPods, now))
 	checks := findStaleSecretEnvChecks(cache, secretEnvPods, events)
 	changes := latestPodEnvSourceChanges(events, nil)
 	checksByPod := make(map[string][]StaleSecretEnvCheck)
@@ -566,8 +566,8 @@ func staleSecretEnvSubjectCreatedAt(cache *ResourceCache, pod *corev1.Pod, group
 			return obj.CreationTimestamp.Time
 		}
 	case group == "argoproj.io" && kind == "Rollout":
-		dynamicCache := GetDynamicResourceCache()
-		discovery := GetResourceDiscovery()
+		dynamicCache := cache.connection().DynamicResourceCache()
+		discovery := cache.connection().Discovery()
 		if dynamicCache == nil || discovery == nil {
 			break
 		}
@@ -1003,7 +1003,7 @@ func querySecretDataHistory(ctx context.Context, namespace string, pods []*corev
 		Since:          since,
 		Sources:        []timeline.EventSource{timeline.SourceInformer},
 		EventTypes:     []timeline.EventType{timeline.EventTypeUpdate},
-		ClusterContext: ActiveClusterContext(),
+		ClusterContext: TimelineClusterContext(BoundOrCurrent(ctx).ContextName()),
 		IncludeManaged: true,
 		Limit:          maxSecretDataHistoryEvents,
 	}

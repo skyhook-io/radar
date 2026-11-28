@@ -164,11 +164,11 @@ func (p *CacheProvider) DetectGitOpsProblems(namespaces []string) []k8s.Detectio
 		return nil
 	}
 	if len(namespaces) == 0 {
-		return k8s.DetectGitOpsProblems(p.dynamic, p.discovery, "")
+		return k8s.DetectGitOpsProblems(p.cache, p.dynamic, p.discovery, "")
 	}
 	perNs := make([][]k8s.Detection, 0, len(namespaces))
 	for _, ns := range namespaces {
-		perNs = append(perNs, k8s.DetectGitOpsProblems(p.dynamic, p.discovery, ns))
+		perNs = append(perNs, k8s.DetectGitOpsProblems(p.cache, p.dynamic, p.discovery, ns))
 	}
 	return flattenNamespacedProblems(perNs)
 }

@@ -137,12 +137,16 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			"getPermCache": "process-wide fallback permission cache keys unbound reads by installed client generation",
 		},
 	}
+	installedWrappers := []string{
+		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+	}
 	var bannedGetters []string
 	switch pkg.Name {
 	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
 		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
-		"servicehttp", "reachability",
-		"helm", "prometheus", "argocd", "traffic", "mcp":
+		"servicehttp", "reachability":
+		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
+	case "helm", "prometheus", "argocd", "traffic", "mcp":
 		bannedGetters = installedGetters
 	case "opencost":
 		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}

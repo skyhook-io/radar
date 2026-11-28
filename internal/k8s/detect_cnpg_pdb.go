@@ -227,7 +227,7 @@ type cnpgPDBContext struct {
 // collectCNPGPDBContext reads the budgets in namespace ("" for all) itself.
 func collectCNPGPDBContext(cache *ResourceCache, namespace string) cnpgPDBContext {
 	ctx := cnpgPDBContext{clusters: map[string]*unstructured.Unstructured{}, pods: map[string][]*corev1.Pod{}, pdbs: map[string][]*policyv1.PodDisruptionBudget{}, node: func(string) *corev1.Node { return nil }}
-	dynamic := GetDynamicResourceCache()
+	dynamic := cache.connection().DynamicResourceCache()
 	if dynamic == nil || cache == nil || cache.PodDisruptionBudgets() == nil {
 		return ctx
 	}

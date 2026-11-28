@@ -13,12 +13,12 @@ import (
 // Operator's reports. Read paths authorize these per kind, like Secrets: being
 // able to see a namespace doesn't mean being allowed to read its scan
 // findings, and an ExposedSecretReport carries the matched secret itself.
-func TrivyReportGVR(kind, group string) (schema.GroupVersionResource, bool) {
+func TrivyReportGVR(disc *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, bool) {
 	trivyGroup := strings.EqualFold(group, aicontext.TrivyGroup)
 	if group != "" && !trivyGroup {
 		return schema.GroupVersionResource{}, false
 	}
-	gvr, err := resolveDynamicGVR(GetResourceDiscovery(), kind, group)
+	gvr, err := resolveDynamicGVR(disc, kind, group)
 	if err != nil {
 		if trivyGroup {
 			// Discovery doesn't know the kind yet, but a refresh could land
