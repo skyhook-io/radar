@@ -19,7 +19,9 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"helm.sh/helm/v3/pkg/storage/driver"
 )
 
@@ -172,6 +174,10 @@ func (h *Handlers) storageNamespaces(r *http.Request) ([]string, bool, bool, []s
 	return namespaces, ok, true, nil
 }
 
+func bindHelmAction(r chi.Router, method, pattern string, id pkgactions.ActionID, handler http.HandlerFunc) {
+	r.Method(method, pattern, resourceactions.BindHTTPHandler(nil, id, handler))
+}
+
 // RegisterRoutes registers Helm routes on the given router
 func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Route("/helm", func(r chi.Router) {
@@ -184,8 +190,8 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/releases", h.handleListReleases)
 		r.Get("/inventory", h.handleInventory)
 		r.Get("/inventory/{namespace}/{name}", h.handleObservedRelease)
-		r.Post("/releases", h.bind(h.handleInstall))
-		r.Post("/releases/install-stream", h.bind(h.handleInstallStream))
+		bindHelmAction(r, http.MethodPost, "/releases", resourceactions.ActionHelmInstall, h.bind(h.handleInstall))
+		bindHelmAction(r, http.MethodPost, "/releases/install-stream", resourceactions.ActionHelmInstall, h.bind(h.handleInstallStream))
 		r.Get("/releases/{namespace}/{name}", h.handleGetRelease)
 		r.Get("/releases/{namespace}/{name}/manifest", h.handleGetManifest)
 		r.Get("/releases/{namespace}/{name}/values/diff", h.handleGetValuesDiff)
@@ -199,18 +205,18 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/releases/{namespace}/{name}/source", h.handleSourceStatus)
 		r.Get("/releases/{namespace}/{name}/source/versions", h.handleSourceVersions)
 		r.Get("/upgrade-check", h.handleBatchUpgradeCheck)
-		// Actions (write operations)
-		r.Post("/releases/{namespace}/{name}/rollback", h.bind(h.handleRollback))
-		r.Post("/releases/{namespace}/{name}/rollback-stream", h.bind(h.handleRollbackStream))
-		r.Post("/releases/{namespace}/{name}/upgrade", h.bind(h.handleUpgrade))
-		r.Post("/releases/{namespace}/{name}/upgrade-stream", h.bind(h.handleUpgradeStream))
-		r.Post("/releases/{namespace}/{name}/source/upgrade", h.bind(h.handleUpgrade))
-		r.Post("/releases/{namespace}/{name}/source/upgrade-stream", h.bind(h.handleUpgradeStream))
+		// Actions (write operations, with streaming and source-upgrade transport aliases)
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback", resourceactions.ActionHelmRollback, h.bind(h.handleRollback))
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback-stream", resourceactions.ActionHelmRollback, h.bind(h.handleRollbackStream))
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade", resourceactions.ActionHelmUpgrade, h.bind(h.handleUpgrade))
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade-stream", resourceactions.ActionHelmUpgrade, h.bind(h.handleUpgradeStream))
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade", resourceactions.ActionHelmUpgrade, h.bind(h.handleUpgrade))
+		bindHelmAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade-stream", resourceactions.ActionHelmUpgrade, h.bind(h.handleUpgradeStream))
 		r.Post("/releases/{namespace}/{name}/source/preview", h.handlePreviewValues)
 		r.Post("/releases/{namespace}/{name}/values/preview", h.handlePreviewValues)
-		r.Put("/releases/{namespace}/{name}/values", h.bind(h.handleApplyValues))
-		r.Put("/releases/{namespace}/{name}/source", h.bind(h.handleSetSource))
-		r.Delete("/releases/{namespace}/{name}", h.bind(h.handleUninstall))
+		bindHelmAction(r, http.MethodPut, "/releases/{namespace}/{name}/values", resourceactions.ActionHelmApplyValues, h.bind(h.handleApplyValues))
+		bindHelmAction(r, http.MethodPut, "/releases/{namespace}/{name}/source", resourceactions.ActionHelmSetSource, h.bind(h.handleSetSource))
+		bindHelmAction(r, http.MethodDelete, "/releases/{namespace}/{name}", resourceactions.ActionHelmUninstall, h.bind(h.handleUninstall))
 
 		// Chart browser (local repositories)
 		r.Get("/repositories", h.handleListRepositories)
