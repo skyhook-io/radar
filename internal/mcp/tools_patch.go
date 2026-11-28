@@ -16,6 +16,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 )
 
 type patchResourceInput struct {
@@ -36,6 +37,9 @@ type jsonPatchOperation struct {
 }
 
 func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input patchResourceInput) (*mcp.CallToolResult, any, error) {
+	if _, err := resolveCatalogActionID(resourceactions.ActionResourcePatch); err != nil {
+		return nil, nil, err
+	}
 	kind := strings.TrimSpace(input.Kind)
 	name := strings.TrimSpace(input.Name)
 	namespace := strings.TrimSpace(input.Namespace)

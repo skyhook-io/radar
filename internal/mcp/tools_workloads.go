@@ -58,12 +58,17 @@ type manageRolloutInput struct {
 	Name      string `json:"name" jsonschema:"rollout name"`
 }
 
-var rolloutActions = map[string]func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error){
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
+type rolloutActionBinding struct {
+	ActionID pkgactions.ActionID
+	Run      func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error)
+}
+
+var rolloutActions = map[string]rolloutActionBinding{
+	"abort":        {ActionID: resourceactions.ActionRolloutAbort, Run: rollouts.Abort},
+	"retry":        {ActionID: resourceactions.ActionRolloutRetry, Run: rollouts.Retry},
+	"promote":      {ActionID: resourceactions.ActionRolloutPromote, Run: rollouts.Promote},
+	"promote-full": {ActionID: resourceactions.ActionRolloutPromoteFull, Run: rollouts.PromoteFull},
+	"skip-step":    {ActionID: resourceactions.ActionRolloutSkipStep, Run: rollouts.SkipCurrentStep},
 }
 
 type manageCronJobInput struct {
@@ -181,6 +186,9 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if input.Revision == nil {
 			return nil, nil, fmt.Errorf("revision is required for rollback action (list valid numbers with get_resource include=revisions)")
 		}
+		if _, ok := resourceactions.Default().ResolveUnqualified(kind, "rollback"); !ok {
+			return nil, nil, fmt.Errorf("rollback is not supported for %s", kind)
+		}
 		resp, err := rollbackResult(kind, input.Namespace, input.Name, *input.Revision,
 			k8s.RollbackWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Revision, dynClient))
 		if err != nil {
@@ -274,8 +282,11 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
+	if _, err := resolveCatalogActionID(op.ActionID); err != nil {
+		return nil, nil, err
+	}
 
-	result, err := op(ctx, dynClient, input.Namespace, input.Name)
+	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 	}
@@ -307,6 +318,14 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if input.JobName != "" && action != "trigger" {
 		return nil, nil, fmt.Errorf("job_name applies only to action=trigger, not %q", input.Action)
 	}
+	actionID, ok := cronJobActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+	}
+	entry, err := resolveCatalogActionID(actionID)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	switch action {
 	case "trigger":
@@ -321,11 +340,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		})
 
 	case "suspend":
-		if _, err := resourceactions.Default().ExecuteDirect(ctx, pkgactions.ActionKey{
-			Group:  "batch",
-			Kind:   "CronJob",
-			Action: pkgactions.VerbSuspend,
-		}, resourceactions.DirectRequest{
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
 			Client:    dynClient,
 			Namespace: input.Namespace,
 			Name:      input.Name,
@@ -339,11 +354,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		})
 
 	case "resume":
-		if _, err := resourceactions.Default().ExecuteDirect(ctx, pkgactions.ActionKey{
-			Group:  "batch",
-			Kind:   "CronJob",
-			Action: pkgactions.VerbResume,
-		}, resourceactions.DirectRequest{
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
 			Client:    dynClient,
 			Namespace: input.Namespace,
 			Name:      input.Name,
@@ -869,7 +880,16 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
+	action := strings.ToLower(input.Action)
+	actionID, ok := nodeActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
+	}
+	if _, err := resolveCatalogActionID(actionID); err != nil {
+		return nil, nil, err
+	}
+
+	switch action {
 	case "cordon":
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)

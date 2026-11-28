@@ -23,6 +23,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/reachability"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	collector "github.com/skyhook-io/radar/internal/runtimeevidence"
 	"github.com/skyhook-io/radar/internal/trace"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
@@ -1231,6 +1232,9 @@ func handleNetworkTraceDiagnose(ctx context.Context, input diagnoseInput, kind s
 	}
 	var inClusterTests []reachability.InClusterTestResult
 	if input.InCluster {
+		if _, err := resolveCatalogActionID(resourceactions.ActionTraceProbeInCluster); err != nil {
+			return nil, nil, err
+		}
 		var byTarget map[string][]probe.Result
 		inClusterTests, byTarget = reachability.RunInClusterTests(ctx, tr, input.Namespace)
 		// Fold the live results back in: an in-cluster pass upgrades the route to

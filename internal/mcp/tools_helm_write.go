@@ -224,6 +224,11 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	if err := in.validate(); err != nil {
 		return nil, nil, err
 	}
+	if actionID, ok := helmActionIDs[in.Action]; ok {
+		if _, err := resolveCatalogActionID(actionID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := requireConnected(); err != nil {
 		return nil, nil, err
 	}

@@ -23,8 +23,11 @@ func TestRolloutActionsAllowlist(t *testing.T) {
 
 	got := make([]string, 0, len(rolloutActions))
 	for action, op := range rolloutActions {
-		if op == nil {
+		if op.Run == nil {
 			t.Errorf("action %q has a nil operation", action)
+		}
+		if op.ActionID == "" {
+			t.Errorf("action %q has an empty ActionID", action)
 		}
 		got = append(got, action)
 	}
