@@ -956,10 +956,16 @@ func InitTestReplayClients(client dynamic.Interface, catalog discovery.Discovery
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.
 func InstallTestServingConnection(name string, cfg *rest.Config, dyn dynamic.Interface, disc discovery.DiscoveryInterface) (string, error) {
+	return InstallTestServingConnectionWithClients(name, cfg, nil, dyn, disc)
+}
+
+// InstallTestServingConnectionWithClients installs a named connection's config,
+// typed clientset, dynamic client, and discovery and admits it.
+func InstallTestServingConnectionWithClients(name string, cfg *rest.Config, client *kubernetes.Clientset, dyn dynamic.Interface, disc discovery.DiscoveryInterface) (string, error) {
 	RetireServingConnection()
 	clientMu.Lock()
 	contextName = name
-	installedConn.Store(installedConnectionLocked(cfg, &sharedKubernetesClients{dynamic: dyn}))
+	installedConn.Store(installedConnectionLocked(cfg, &sharedKubernetesClients{clientset: client, dynamic: dyn}))
 	clientMu.Unlock()
 	if _, err := SetTestResourceDiscovery(disc); err != nil {
 		return "", err

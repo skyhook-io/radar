@@ -27,9 +27,20 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 
 	// Confirm non-reviewable catalog entries exist in Default() but are excluded
 	// from ReviewedCapability().
-	trigger, ok := reg.LookupByID(ActionCronJobTrigger)
-	if !ok || trigger.Spec.Reviewable {
-		t.Fatalf("expected non-reviewable %q in default registry, got %+v, %v", ActionCronJobTrigger, trigger.Spec, ok)
+	nodeDrain, ok := reg.LookupByID(ActionNodeDrain)
+	if !ok || nodeDrain.Spec.Reviewable {
+		t.Fatalf("expected non-reviewable %q in default registry, got %+v, %v", ActionNodeDrain, nodeDrain.Spec, ok)
+	}
+	// Confirm promoted entries retain their direct catalog IDs and gain typed review.
+	for _, id := range []pkgactions.ActionID{
+		pkgactions.ActionDeploymentRollback,
+		pkgactions.ActionCronJobTrigger,
+		pkgactions.ActionPodEvict,
+	} {
+		entry, ok := reg.LookupByID(id)
+		if !ok || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped || entry.TypedReview == nil {
+			t.Fatalf("expected typed reviewable %q in default registry, got %+v (ok=%v)", id, entry.Spec, ok)
+		}
 	}
 
 	cap := reg.ReviewedCapability()
@@ -41,6 +52,7 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 		pkgactions.ActionDeploymentPause,
 		pkgactions.ActionDeploymentRestart,
 		pkgactions.ActionDeploymentResume,
+		pkgactions.ActionDeploymentRollback,
 		pkgactions.ActionDeploymentScale,
 		pkgactions.ActionStatefulSetRestart,
 		pkgactions.ActionStatefulSetScale,
@@ -48,6 +60,8 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 		pkgactions.ActionRolloutScale,
 		pkgactions.ActionCronJobResume,
 		pkgactions.ActionCronJobSuspend,
+		pkgactions.ActionCronJobTrigger,
+		pkgactions.ActionPodEvict,
 	}
 	slices.Sort(want)
 	if !slices.Equal(cap.Actions, want) {

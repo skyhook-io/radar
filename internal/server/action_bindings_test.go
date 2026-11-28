@@ -21,7 +21,8 @@ import (
 // local Radar settings/config, local session/desktop management).
 var nonActionAPIRoutes = map[string]string{
 	// Read-only / preview POST queries.
-	"POST /api/workloads/{kind}/{namespace}/{name}/actions/preview": "query: reviewed workload preview (read-only)",
+	"POST /api/workloads/{kind}/{namespace}/{name}/actions/preview":          "query: reviewed workload preview (read-only)",
+	"POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/preview":   "query: typed reviewed resource action preview (read-only)",
 	"POST /api/cnpg/clusters/{namespace}/{name}/protection/preview": "query: CNPG archiving preview (read-only)",
 	"POST /api/gitops/write-evidence":                               "query: GitOps write-evidence lookup (read-only)",
 	"POST /api/nodes/{name}/drain-plan":                             "query: node drain plan estimate (read-only)",
@@ -156,6 +157,24 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 	}
 	if !seenNonAction["GET /api/local-terminal"] {
 		t.Fatal("GET /api/local-terminal was not observed as an explicit local session upgrade exception")
+	}
+
+	// 2b. Scalar and typed reviewed execute routes must have strictly disjoint
+	// ActionIDs whose union matches the live ReviewedCapability projection.
+	scalarExec := boundRoutes["POST /api/workloads/{kind}/{namespace}/{name}/actions/execute"]
+	typedExec := boundRoutes["POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute"]
+	if len(scalarExec.ActionIDs) != 11 || len(typedExec.ActionIDs) != 3 {
+		t.Fatalf("scalar=%v typed=%v, want 11 scalar and 3 typed reviewed actions", scalarExec.ActionIDs, typedExec.ActionIDs)
+	}
+	for _, id := range typedExec.ActionIDs {
+		if slices.Contains(scalarExec.ActionIDs, id) {
+			t.Errorf("typed reviewed route action %q overlaps legacy scalar reviewed route", id)
+		}
+	}
+	combined := append(slices.Clone(scalarExec.ActionIDs), typedExec.ActionIDs...)
+	slices.Sort(combined)
+	if want := reg.ReviewedCapability().Actions; !slices.Equal(combined, want) {
+		t.Fatalf("union of reviewed route bindings = %v, want ReviewedCapability %v", combined, want)
 	}
 
 	// 3. Mounted Helm transport aliases must bind to the same logical ActionIDs.

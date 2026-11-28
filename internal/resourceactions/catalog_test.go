@@ -13,7 +13,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 127
+	const wantTotal = 128
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -30,25 +30,27 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	}
 
 	wantFamilies := map[pkgactions.Family]int{
-		pkgactions.FamilyScale:           3,
-		pkgactions.FamilyDeploymentPause: 2,
-		pkgactions.FamilyCronJobSuspend:  2,
-		pkgactions.FamilyRestart:         4,
-		FamilyWorkloadRollback:           4,
-		FamilyWorkloadImages:             4,
-		FamilyCronJobTrigger:             1,
-		FamilyRolloutDelivery:            5,
-		FamilyArgoWorkflows:              2,
-		FamilyArgoCD:                     7,
-		FamilyFluxCD:                     31,
-		FamilyCNPG:                       23,
-		FamilyVelero:                     12,
-		FamilyNode:                       5,
-		FamilyPodSession:                 6,
-		FamilyGenericResource:            4,
-		FamilyHelm:                       6,
-		FamilyCAPI:                       1,
-		FamilyOperationalProbes:          5,
+		pkgactions.FamilyScale:              3,
+		pkgactions.FamilyDeploymentPause:    2,
+		pkgactions.FamilyCronJobSuspend:     2,
+		pkgactions.FamilyRestart:            4,
+		pkgactions.FamilyDeploymentRollback: 1,
+		pkgactions.FamilyCronJobTrigger:     1,
+		pkgactions.FamilyPodEvict:           1,
+		FamilyWorkloadRollback:              3,
+		FamilyWorkloadImages:                4,
+		FamilyRolloutDelivery:               5,
+		FamilyArgoWorkflows:                 2,
+		FamilyArgoCD:                        7,
+		FamilyFluxCD:                        31,
+		FamilyCNPG:                          23,
+		FamilyVelero:                        12,
+		FamilyNode:                          5,
+		FamilyPodSession:                    6,
+		FamilyGenericResource:               4,
+		FamilyHelm:                          6,
+		FamilyCAPI:                          1,
+		FamilyOperationalProbes:             5,
 	}
 	for fam, want := range wantFamilies {
 		if got := byFamily[fam]; got != want {
@@ -59,11 +61,22 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		t.Errorf("family count = %d, want %d (%v)", len(byFamily), len(wantFamilies), byFamily)
 	}
 
-	// Registering the full catalog must NOT change the live reviewed capability
-	// projection: only the 11 reviewable workload entries are projected.
+	// Only entries with live callable review implementations are advertised:
+	// 11 scalar workload actions + 3 typed reviewed actions = 14 total, with
+	// strictly disjoint scalar and typed route sets.
 	cap := reg.ReviewedCapability()
-	if len(cap.Actions) != 11 {
-		t.Fatalf("ReviewedCapability().Actions count = %d, want 11 (%v)", len(cap.Actions), cap.Actions)
+	if len(cap.Actions) != 14 {
+		t.Fatalf("ReviewedCapability().Actions count = %d, want 14 (%v)", len(cap.Actions), cap.Actions)
+	}
+	scalarIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteScalar)
+	typedIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteTyped)
+	if len(scalarIDs) != 11 || len(typedIDs) != 3 {
+		t.Fatalf("scalar=%d (%v) typed=%d (%v), want 11 and 3", len(scalarIDs), scalarIDs, len(typedIDs), typedIDs)
+	}
+	for _, id := range typedIDs {
+		if slices.Contains(scalarIDs, id) {
+			t.Errorf("typed action %q overlaps scalar route IDs", id)
+		}
 	}
 	for _, id := range cap.Actions {
 		if _, ok := pkgactions.LookupByID(id); !ok {

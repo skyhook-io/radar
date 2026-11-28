@@ -18,9 +18,12 @@ const (
 	MaxEvictDisruptionBudgets = 16
 )
 
-// ReviewedTarget identifies the verified original Kubernetes object observed
-// for a typed reviewed action preview or execute call.
+// ReviewedTarget identifies the verified original Kubernetes object as observed
+// prior to mutation for a typed reviewed action preview or execute call.
 // Group is the canonical API group ("" for the core API group).
+// On execute responses, ResourceVersion and Generation retain the pre-write
+// reviewed source; any post-write stored version lives on the action-specific
+// result payload (for example DeploymentRollbackResult).
 type ReviewedTarget struct {
 	Group           string `json:"group"`
 	Kind            string `json:"kind"`
@@ -43,8 +46,8 @@ type TypedReviewPreview struct {
 
 // TypedReviewExecuteResult is the wire response envelope for
 // POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute.
-// Target remains the verified original object; ActionID is the sole
-// discriminator for the concrete payload in Result.
+// Target remains the verified original pre-write source object; ActionID is the
+// sole discriminator for the concrete payload in Result.
 type TypedReviewExecuteResult struct {
 	ActionID ActionID        `json:"actionId"`
 	Target   ReviewedTarget  `json:"target"`
@@ -52,8 +55,11 @@ type TypedReviewExecuteResult struct {
 }
 
 // DeploymentRollbackPreviewChange holds the bounded, display-safe preview facts
-// for apps/Deployment/rollback. No raw templates, annotation values, Secret
-// data, or environment values are carried.
+// for apps/Deployment/rollback. Revision identifies the selected historical
+// revision to restore. ChangedPaths contains bounded, redacted field paths with
+// no raw templates, annotation values, Secret data, or environment values;
+// ChangedPathsTruncated is true when additional changed paths were omitted
+// beyond MaxRollbackChangedPaths.
 type DeploymentRollbackPreviewChange struct {
 	Revision              int64    `json:"revision"`
 	ReplicaSetName        string   `json:"replicaSetName"`
@@ -63,8 +69,10 @@ type DeploymentRollbackPreviewChange struct {
 	ChangedPathsTruncated bool     `json:"changedPathsTruncated,omitempty"`
 }
 
-// DeploymentRollbackResult confirms the admitted template digest and stored
-// resourceVersion/generation on the original Deployment.
+// DeploymentRollbackResult confirms the admitted template digest and post-write
+// stored resourceVersion and generation on the original Deployment. Revision
+// identifies the selected historical revision that was restored; Kubernetes
+// assigns the new active revision number separately.
 type DeploymentRollbackResult struct {
 	Revision        int64  `json:"revision"`
 	ReplicaSetName  string `json:"replicaSetName"`
@@ -90,7 +98,7 @@ type CronJobTriggerResult struct {
 	PayloadDigest string `json:"payloadDigest"`
 }
 
-// PodControllerRef identifies the controlling owner of a Pod, when present.
+// PodControllerRef is a display label identifying the Pod's managing controller.
 type PodControllerRef struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -98,24 +106,31 @@ type PodControllerRef struct {
 
 // PodDisruptionContext summarizes matching PodDisruptionBudgets observed at
 // preview time without promising execute-time admission.
+// A nil Disruption on PodEvictPreviewChange means PDB status was not checked or
+// unavailable (never zero matching budgets). When non-nil, PodDisruptionBudgets
+// is non-nil (empty slice means checked with zero matching budgets), holds plain
+// PDB names in the Pod's namespace bounded by MaxEvictDisruptionBudgets, and
+// MayBlock reports whether at least one matching PDB currently allows zero
+// disruptions.
 type PodDisruptionContext struct {
-	PodDisruptionBudgets []string `json:"podDisruptionBudgets,omitempty"`
-	DisruptionsAllowed   *int32   `json:"disruptionsAllowed,omitempty"`
+	PodDisruptionBudgets []string `json:"podDisruptionBudgets"`
+	Truncated            bool     `json:"truncated,omitempty"`
+	MayBlock             bool     `json:"mayBlock,omitempty"`
 }
 
-// PodEvictPreviewChange holds the controller identity and optional scheduling
-// and disruption context for core/Pod/evict.
+// PodEvictPreviewChange holds the required managing controller identity and
+// optional scheduling and disruption context for core/Pod/evict.
+// NodeName is omitted when the Pod is not yet assigned to a node.
 type PodEvictPreviewChange struct {
-	Controller *PodControllerRef     `json:"controller,omitempty"`
+	Controller PodControllerRef      `json:"controller"`
 	NodeName   string                `json:"nodeName,omitempty"`
 	Disruption *PodDisruptionContext `json:"disruption,omitempty"`
 }
 
 // PodEvictResult confirms explicit Kubernetes acceptance of the UID-bound
-// eviction request for the target Pod.
+// eviction request for the verified target Pod in the envelope Target.
 type PodEvictResult struct {
-	PodUID   string `json:"podUID"`
-	Accepted bool   `json:"accepted"`
+	Accepted bool `json:"accepted"`
 }
 
 // ValidateDigest checks that value is a canonical lowercase "sha256:<64-hex>" digest.
@@ -231,12 +246,16 @@ func validateTriggerResult(target ReviewedTarget, r CronJobTriggerResult) error 
 }
 
 func validateEvictPreviewChange(c PodEvictPreviewChange) error {
-	if c.Controller != nil {
-		if strings.TrimSpace(c.Controller.Kind) == "" || strings.TrimSpace(c.Controller.Name) == "" {
-			return errors.New("evict preview controller requires kind and name")
-		}
+	if strings.TrimSpace(c.Controller.Kind) == "" || strings.TrimSpace(c.Controller.Name) == "" {
+		return errors.New("evict preview requires controller kind and name")
+	}
+	if c.NodeName != "" && strings.TrimSpace(c.NodeName) == "" {
+		return errors.New("evict preview nodeName must not be whitespace")
 	}
 	if c.Disruption != nil {
+		if c.Disruption.PodDisruptionBudgets == nil {
+			return errors.New("evict preview disruption requires podDisruptionBudgets array (use [] for zero matches)")
+		}
 		if len(c.Disruption.PodDisruptionBudgets) > MaxEvictDisruptionBudgets {
 			return fmt.Errorf("evict preview podDisruptionBudgets exceeds bound %d", MaxEvictDisruptionBudgets)
 		}
@@ -245,17 +264,11 @@ func validateEvictPreviewChange(c PodEvictPreviewChange) error {
 				return errors.New("evict preview podDisruptionBudgets must not contain empty entries")
 			}
 		}
-		if c.Disruption.DisruptionsAllowed != nil && *c.Disruption.DisruptionsAllowed < 0 {
-			return errors.New("evict preview disruptionsAllowed must be non-negative")
-		}
 	}
 	return nil
 }
 
-func validateEvictResult(target ReviewedTarget, r PodEvictResult) error {
-	if r.PodUID != target.UID {
-		return errors.New("evict result podUID must match target uid")
-	}
+func validateEvictResult(_ ReviewedTarget, r PodEvictResult) error {
 	if !r.Accepted {
 		return errors.New("evict result accepted must be true on success")
 	}

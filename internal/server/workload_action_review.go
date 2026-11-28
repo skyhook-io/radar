@@ -13,6 +13,7 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 	"k8s.io/apimachinery/pkg/util/validation"
 	kjson "sigs.k8s.io/json"
 )
@@ -49,18 +50,23 @@ func (s *Server) handleWorkloadActionExecute(w http.ResponseWriter, r *http.Requ
 	s.workloadAction(w, r, true)
 }
 
-// Both endpoints use the captured connection and caller's live Kubernetes
-// identity. Preview issues only GET. Execute applies one reviewed field using
-// the UID and current resourceVersion at the API server, with no blind retry.
-func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute bool) {
-	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
+func (s *Server) handleTypedResourceActionPreview(w http.ResponseWriter, r *http.Request) {
+	s.typedResourceAction(w, r, false)
+}
+
+func (s *Server) handleTypedResourceActionExecute(w http.ResponseWriter, r *http.Request) {
+	s.typedResourceAction(w, r, true)
+}
+
+func (s *Server) parseReviewedActionRequest(w http.ResponseWriter, r *http.Request) (ns, name string, in workloadActionInput, ok bool) {
+	ns, name = chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
 	if len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
 		s.writeError(w, http.StatusBadRequest, "a valid namespace and resource name are required")
-		return
+		return "", "", workloadActionInput{}, false
 	}
 	if failure := outsideNamespacePin(ns); failure != nil {
 		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
-		return
+		return "", "", workloadActionInput{}, false
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
 	if err != nil {
@@ -70,12 +76,51 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute 
 		} else {
 			s.writeError(w, http.StatusBadRequest, "could not read request body")
 		}
-		return
+		return "", "", workloadActionInput{}, false
 	}
-	var in workloadActionInput
 	fieldErrors, err := kjson.UnmarshalStrict(data, &in)
 	if err != nil || len(fieldErrors) > 0 {
 		s.writeError(w, http.StatusBadRequest, "invalid workload action: "+errors.Join(append(fieldErrors, err)...).Error())
+		return "", "", workloadActionInput{}, false
+	}
+	return ns, name, in, true
+}
+
+func (s *Server) enforceReviewedUserIdentity(w http.ResponseWriter, r *http.Request, requireUser bool) bool {
+	if !requireUser {
+		return true
+	}
+	user := auth.UserFromContext(r.Context())
+	if !s.authConfig.Enabled() || user == nil || strings.TrimSpace(user.Username) == "" || user.System || pkgauth.IsReservedPrincipal(user.Username) || pkgauth.IsBackgroundUsername(user.Username) || (pkgauth.UserTokenMode() && user.Token == "") {
+		s.writeErrorCode(w, http.StatusForbidden, "workload_action_user_required", "this reviewed change requires an authenticated Kubernetes user")
+		return false
+	}
+	return true
+}
+
+func (s *Server) writeReviewedActionError(w http.ResponseWriter, err error, audit *auth.AuditActionDetails) {
+	var actionErr *resourceactions.Error
+	if errors.As(err, &actionErr) {
+		if actionErr.AuditOutcome != "" {
+			audit.Outcome = actionErr.AuditOutcome
+		}
+		if actionErr.Code != "" {
+			s.writeErrorCode(w, actionErr.Status, actionErr.Code, actionErr.Message)
+		} else {
+			s.writeError(w, actionErr.Status, actionErr.Message)
+		}
+		return
+	}
+	audit.Outcome = "rejected"
+	s.writeError(w, http.StatusInternalServerError, err.Error())
+}
+
+// Both endpoints use the captured connection and caller's live Kubernetes
+// identity. Preview issues only GET. Execute applies one reviewed field using
+// the UID and current resourceVersion at the API server, with no blind retry.
+func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute bool) {
+	ns, name, in, ok := s.parseReviewedActionRequest(w, r)
+	if !ok {
 		return
 	}
 	now := time.Now()
@@ -92,12 +137,8 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute 
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if in.RequireUserIdentity {
-		user := auth.UserFromContext(r.Context())
-		if !s.authConfig.Enabled() || user == nil || strings.TrimSpace(user.Username) == "" || user.System || pkgauth.IsReservedPrincipal(user.Username) || pkgauth.IsBackgroundUsername(user.Username) || (pkgauth.UserTokenMode() && user.Token == "") {
-			s.writeErrorCode(w, http.StatusForbidden, "workload_action_user_required", "this reviewed change requires an authenticated Kubernetes user")
-			return
-		}
+	if !s.enforceReviewedUserIdentity(w, r, in.RequireUserIdentity) {
+		return
 	}
 	client := s.getDynamicClientForRequest(r)
 	if client == nil {
@@ -126,22 +167,86 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute 
 
 	outcome, err := s.actions().RunReviewed(r.Context(), entry, params, req)
 	if err != nil {
-		var actionErr *resourceactions.Error
-		if errors.As(err, &actionErr) {
-			if actionErr.AuditOutcome != "" {
-				audit.Outcome = actionErr.AuditOutcome
-			}
-			if actionErr.Code != "" {
-				s.writeErrorCode(w, actionErr.Status, actionErr.Code, actionErr.Message)
-			} else {
-				s.writeError(w, actionErr.Status, actionErr.Message)
-			}
-			return
-		}
-		audit.Outcome = "rejected"
-		s.writeError(w, http.StatusInternalServerError, err.Error())
+		s.writeReviewedActionError(w, err, &audit)
 		return
 	}
 	audit.Outcome = outcome.AuditOutcome
 	s.writeJSON(w, outcome.View)
+}
+
+// typedResourceAction serves POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}
+// using the same connection binding, namespace enforcement, request-local
+// Kubernetes identity, body limits, strict JSON decode, and audit rules as
+// workloadAction. Only registered typed reviewed actions are served here.
+func (s *Server) typedResourceAction(w http.ResponseWriter, r *http.Request, execute bool) {
+	rawGroup := chi.URLParam(r, "group")
+	if rawGroup == "" || strings.TrimSpace(rawGroup) != rawGroup {
+		s.writeError(w, http.StatusBadRequest, "target API group is required")
+		return
+	}
+	ns, name, in, ok := s.parseReviewedActionRequest(w, r)
+	if !ok {
+		return
+	}
+	group := resourceid.NormalizeGroup(rawGroup)
+	now := time.Now()
+	req := resourceactions.ReviewedRequest{
+		Group:     group,
+		HasGroup:  true,
+		Kind:      chi.URLParam(r, "kind"),
+		Namespace: ns,
+		Name:      name,
+		Envelope:  in.ReviewRequest,
+		Execute:   execute,
+		Now:       now,
+	}
+	entry, params, err := s.actions().ResolveTypedReviewed(req)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !s.enforceReviewedUserIdentity(w, r, in.RequireUserIdentity) {
+		return
+	}
+	dynClient := s.getDynamicClientForRequest(r)
+	typedClient := s.getClientForRequest(r)
+	if entry.Spec.Family == pkgactions.FamilyPodEvict {
+		if typedClient == nil {
+			s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "cluster client unavailable")
+			return
+		}
+	} else if dynClient == nil {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "cluster client unavailable")
+		return
+	}
+	audit := auth.AuditActionDetails{
+		Action:      entry.Spec.Key.Action,
+		Kind:        entry.Spec.Target.Kind,
+		Group:       entry.GVR.Group,
+		Namespace:   ns,
+		Name:        name,
+		SelectedUID: in.UID,
+		Source:      "reviewed-action",
+		Outcome:     "no-write",
+	}
+	if execute {
+		defer func() { auth.AuditLogAction(r, audit) }()
+	}
+	if connectionIdentityPublished() {
+		req.ConnectionID = k8s.ConnectionFrom(r.Context()).ID()
+	}
+	req.Client = dynClient
+	req.TypedClient = typedClient
+
+	outcome, err := s.actions().RunTypedReviewed(r.Context(), entry, params, req)
+	if err != nil {
+		s.writeReviewedActionError(w, err, &audit)
+		return
+	}
+	audit.Outcome = outcome.AuditOutcome
+	if execute {
+		s.writeJSON(w, outcome.Result)
+		return
+	}
+	s.writeJSON(w, outcome.Preview)
 }

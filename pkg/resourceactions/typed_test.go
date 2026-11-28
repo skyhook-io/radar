@@ -111,17 +111,15 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		UID:             "pod-uid-3",
 		ResourceVersion: "1205",
 	}
-	allowed := int32(1)
 	evictPreview, err := NewTypedReviewPreview(
 		ActionPodEvict,
 		evictTarget,
 		strings.Repeat("3", 64),
 		PodEvictPreviewChange{
-			Controller: &PodControllerRef{Kind: "ReplicaSet", Name: "checkout-6f8b9c7d5"},
+			Controller: PodControllerRef{Kind: "ReplicaSet", Name: "checkout-6f8b9c7d5"},
 			NodeName:   "ip-10-0-1-42.ec2.internal",
 			Disruption: &PodDisruptionContext{
 				PodDisruptionBudgets: []string{"checkout-pdb"},
-				DisruptionsAllowed:   &allowed,
 			},
 		},
 	)
@@ -132,7 +130,6 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		ActionPodEvict,
 		evictTarget,
 		PodEvictResult{
-			PodUID:   "pod-uid-3",
 			Accepted: true,
 		},
 	)
@@ -199,9 +196,12 @@ func TestTypedReviewFixtureAgreement(t *testing.T) {
 					t.Fatalf("trigger preview/result mismatch: %+v vs %+v", c, r)
 				}
 			case ActionPodEvict:
-				_ = prevChange.(PodEvictPreviewChange)
+				c := prevChange.(PodEvictPreviewChange)
+				if c.Controller.Kind == "" || c.Controller.Name == "" {
+					t.Fatalf("evict preview missing required controller: %+v", c)
+				}
 				r := execRes.(PodEvictResult)
-				if !r.Accepted || r.PodUID != execEnv.Target.UID {
+				if !r.Accepted {
 					t.Fatalf("evict result invalid: %+v", r)
 				}
 			default:
@@ -298,9 +298,36 @@ func TestTypedReviewRejectsInvalidEnvelopesAndPayloads(t *testing.T) {
 		t.Error("DecodeTypedReviewPreview accepted scalar actionId")
 	}
 
-	// Evict result with accepted:false rejected.
+	// Evict result with accepted:false or legacy duplicate podUID rejected.
 	if _, _, err := DecodeTypedReviewExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"accepted":false`, 1))); err == nil {
 		t.Error("DecodeTypedReviewExecuteResult accepted evict accepted=false")
+	}
+	if _, _, err := DecodeTypedReviewExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"podUID":"pod-uid-3","accepted":true`, 1))); err == nil {
+		t.Error("DecodeTypedReviewExecuteResult accepted legacy podUID on PodEvictResult")
+	}
+
+	// Evict preview without required controller or with nil podDisruptionBudgets or blank nodeName rejected.
+	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{}); err == nil {
+		t.Error("NewTypedReviewPreview accepted evict preview without controller")
+	}
+	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
+		NodeName:   "   ",
+	}); err == nil {
+		t.Error("NewTypedReviewPreview accepted evict preview with whitespace nodeName")
+	}
+	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
+		Disruption: &PodDisruptionContext{},
+	}); err == nil {
+		t.Error("NewTypedReviewPreview accepted evict preview with nil podDisruptionBudgets")
+	}
+	// Checked zero matching PDBs is valid when explicitly represented as empty slice.
+	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
+		Disruption: &PodDisruptionContext{PodDisruptionBudgets: []string{}},
+	}); err != nil {
+		t.Errorf("NewTypedReviewPreview rejected checked zero-PDB disruption context: %v", err)
 	}
 
 	// Mismatched Go concrete type rejected by constructors.

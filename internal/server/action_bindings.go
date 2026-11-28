@@ -28,7 +28,11 @@ func (s *Server) bindDynamicAction(
 }
 
 func (s *Server) reviewedWorkloadActionIDs() []pkgactions.ActionID {
-	return s.actions().ReviewedCapability().Actions
+	return s.actions().ReviewedActionIDs(pkgactions.ReviewRouteScalar)
+}
+
+func (s *Server) typedReviewedActionIDs() []pkgactions.ActionID {
+	return s.actions().ReviewedActionIDs(pkgactions.ReviewRouteTyped)
 }
 
 func workloadKindActionIDs(verb string, includeDaemonSet bool) []pkgactions.ActionID {

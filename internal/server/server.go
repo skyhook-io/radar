@@ -871,6 +871,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// the caller names (bindWrite in connection_binding.go).
 			r.Post("/workloads/{kind}/{namespace}/{name}/actions/preview", s.bindWrite(s.handleWorkloadActionPreview))
 			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/actions/execute", s.reviewedWorkloadActionIDs(), nil, s.bindWrite(s.handleWorkloadActionExecute))
+			r.Post("/resource-actions/{group}/{kind}/{namespace}/{name}/preview", s.bindWrite(s.handleTypedResourceActionPreview))
+			s.bindDynamicAction(r, http.MethodPost, "/resource-actions/{group}/{kind}/{namespace}/{name}/execute", s.typedReviewedActionIDs(), nil, s.bindWrite(s.handleTypedResourceActionExecute))
 			s.bindDynamicAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", workloadKindActionIDs(pkgactions.VerbRestart, true), s.resolveWorkloadKindVerb(pkgactions.VerbRestart), s.bindWrite(s.handleRestartWorkload))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/pause", pkgactions.ActionDeploymentPause, s.bindWrite(s.handlePauseDeployment))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/resume", pkgactions.ActionDeploymentResume, s.bindWrite(s.handleResumeDeployment))

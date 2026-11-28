@@ -27,6 +27,9 @@ const nativeRestartDisplayField = `spec.template.metadata.annotations["kubectl.k
 
 func registerReviewedWorkloadFamilies(r *Registry) error {
 	for _, spec := range pkgactions.Specs() {
+		if spec.ReviewRoute != pkgactions.ReviewRouteScalar {
+			continue
+		}
 		entry, err := buildWorkloadEntry(spec)
 		if err != nil {
 			return err

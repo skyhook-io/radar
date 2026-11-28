@@ -17,7 +17,12 @@ export interface ReviewedActionsCapability {
   actions: string[]
 }
 
-/** Verified original Kubernetes object observed for a typed reviewed action. */
+/**
+ * Verified original Kubernetes object as observed prior to mutation for a typed
+ * reviewed action. On execute responses, `resourceVersion` and `generation`
+ * retain the pre-write reviewed source while nested mutation results (such as
+ * `DeploymentRollbackResult`) carry their post-write stored version.
+ */
 export interface ReviewedActionTarget {
   /** Canonical Kubernetes API group ("" for the core API group). */
   group: string
@@ -42,11 +47,14 @@ export interface CronJobTriggerExecuteParams {
 // --- Action-specific preview changes ---
 
 export interface DeploymentRollbackPreviewChange {
+  /** Selected historical revision number to restore. */
   revision: number
   replicaSetName: string
   replicaSetUID: string
   templateDigest: string
+  /** Bounded, redacted field paths with no literal configuration/env/annotation values. */
   changedPaths: string[]
+  /** True when additional changed paths were omitted beyond the wire bound. */
   changedPathsTruncated?: boolean
 }
 
@@ -55,18 +63,28 @@ export interface CronJobTriggerPreviewChange {
   payloadDigest: string
 }
 
+/** Display label identifying the Pod's managing controller. */
 export interface PodControllerRef {
   kind: string
   name: string
 }
 
+/**
+ * Matching PodDisruptionBudgets observed at preview time without promising
+ * execute-time admission. Absence of `disruption` on `PodEvictPreviewChange`
+ * means PDB status was not checked or unavailable (never zero matching budgets).
+ */
 export interface PodDisruptionContext {
-  podDisruptionBudgets?: string[]
-  disruptionsAllowed?: number
+  /** Plain PDB names in the Pod's namespace; `[]` means checked with zero matches. */
+  podDisruptionBudgets: string[]
+  truncated?: boolean
+  /** Observational hint that at least one matching PDB currently allows zero disruptions. */
+  mayBlock?: boolean
 }
 
 export interface PodEvictPreviewChange {
-  controller?: PodControllerRef
+  controller: PodControllerRef
+  /** Omitted when the Pod is not yet scheduled onto a node. */
   nodeName?: string
   disruption?: PodDisruptionContext
 }
@@ -74,11 +92,14 @@ export interface PodEvictPreviewChange {
 // --- Action-specific execute results ---
 
 export interface DeploymentRollbackResult {
+  /** Selected historical revision restored; Kubernetes assigns the active revision separately. */
   revision: number
   replicaSetName: string
   replicaSetUID: string
   templateDigest: string
+  /** Post-write stored resourceVersion on the Deployment. */
   resourceVersion: string
+  /** Post-write stored generation on the Deployment. */
   generation: number
 }
 
@@ -90,7 +111,6 @@ export interface CronJobTriggerResult {
 }
 
 export interface PodEvictResult {
-  podUID: string
   accepted: true
 }
 
@@ -149,17 +169,35 @@ export type TypedReviewExecuteResult =
   | CronJobTriggerExecuteResult
   | PodEvictExecuteResult
 
-// --- Runtime guards ---
+// --- Runtime guards (parsed-object validation aligned with pkg/resourceactions) ---
 
 const SHA256_DIGEST_RE = /^sha256:[0-9a-f]{64}$/
 const REVIEW_TOKEN_RE = /^[0-9a-fA-F]{64}$/
+const DNS1123_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
+const MAX_TRIGGER_JOB_NAME_LENGTH = 63
+const MAX_ROLLBACK_CHANGED_PATHS = 32
+const MAX_EVICT_DISRUPTION_BUDGETS = 16
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function hasOnlyKeys(obj: Record<string, unknown>, allowed: ReadonlySet<string>): boolean {
+  for (const key of Object.keys(obj)) {
+    if (!allowed.has(key)) return false
+  }
+  return true
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
+}
+
+function isValidJobName(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > MAX_TRIGGER_JOB_NAME_LENGTH) {
+    return false
+  }
+  return value.split('.').every((label) => DNS1123_LABEL_RE.test(label))
 }
 
 function isPositiveSafeInteger(value: unknown): value is number {
@@ -174,12 +212,24 @@ function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => isNonEmptyString(item))
 }
 
+const TARGET_KEYS = new Set(['group', 'kind', 'namespace', 'name', 'uid', 'resourceVersion', 'generation'])
+const PREVIEW_ENVELOPE_KEYS = new Set(['actionId', 'target', 'reviewToken', 'change'])
+const EXECUTE_ENVELOPE_KEYS = new Set(['actionId', 'target', 'result'])
+const ROLLBACK_PREVIEW_KEYS = new Set(['revision', 'replicaSetName', 'replicaSetUID', 'templateDigest', 'changedPaths', 'changedPathsTruncated'])
+const ROLLBACK_RESULT_KEYS = new Set(['revision', 'replicaSetName', 'replicaSetUID', 'templateDigest', 'resourceVersion', 'generation'])
+const TRIGGER_PREVIEW_KEYS = new Set(['jobName', 'payloadDigest'])
+const TRIGGER_RESULT_KEYS = new Set(['jobNamespace', 'jobName', 'jobUID', 'payloadDigest'])
+const EVICT_PREVIEW_KEYS = new Set(['controller', 'nodeName', 'disruption'])
+const EVICT_CONTROLLER_KEYS = new Set(['kind', 'name'])
+const EVICT_DISRUPTION_KEYS = new Set(['podDisruptionBudgets', 'truncated', 'mayBlock'])
+const EVICT_RESULT_KEYS = new Set(['accepted'])
+
 function isReviewedActionTarget(
   value: unknown,
   expectedGroup: string,
   expectedKind: string,
 ): value is ReviewedActionTarget {
-  if (!isRecord(value)) return false
+  if (!isRecord(value) || !hasOnlyKeys(value, TARGET_KEYS)) return false
   if (value.group !== expectedGroup || value.kind !== expectedKind) return false
   if (
     !isNonEmptyString(value.namespace) ||
@@ -208,14 +258,13 @@ function expectedGroupKind(actionId: TypedReviewedActionID): [string, string] {
 
 export function isTypedReviewedActionID(value: unknown): value is TypedReviewedActionID {
   return (
-    value === 'apps/Deployment/rollback' ||
-    value === 'batch/CronJob/trigger' ||
-    value === 'core/Pod/evict'
+    typeof value === 'string' &&
+    (TYPED_REVIEWED_ACTION_IDS as readonly string[]).includes(value)
   )
 }
 
 export function isTypedReviewPreview(value: unknown): value is TypedReviewPreview {
-  if (!isRecord(value) || !isTypedReviewedActionID(value.actionId)) return false
+  if (!isRecord(value) || !hasOnlyKeys(value, PREVIEW_ENVELOPE_KEYS) || !isTypedReviewedActionID(value.actionId)) return false
   const [group, kind] = expectedGroupKind(value.actionId)
   if (!isReviewedActionTarget(value.target, group, kind)) return false
   if (typeof value.reviewToken !== 'string' || !REVIEW_TOKEN_RE.test(value.reviewToken)) return false
@@ -225,6 +274,7 @@ export function isTypedReviewPreview(value: unknown): value is TypedReviewPrevie
   switch (value.actionId) {
     case 'apps/Deployment/rollback':
       return (
+        hasOnlyKeys(c, ROLLBACK_PREVIEW_KEYS) &&
         isPositiveSafeInteger(c.revision) &&
         isNonEmptyString(c.replicaSetName) &&
         isNonEmptyString(c.replicaSetUID) &&
@@ -232,30 +282,39 @@ export function isTypedReviewPreview(value: unknown): value is TypedReviewPrevie
         SHA256_DIGEST_RE.test(c.templateDigest) &&
         isStringArray(c.changedPaths) &&
         c.changedPaths.length > 0 &&
+        c.changedPaths.length <= MAX_ROLLBACK_CHANGED_PATHS &&
         (c.changedPathsTruncated === undefined || typeof c.changedPathsTruncated === 'boolean')
       )
     case 'batch/CronJob/trigger':
       return (
-        isNonEmptyString(c.jobName) &&
+        hasOnlyKeys(c, TRIGGER_PREVIEW_KEYS) &&
+        isValidJobName(c.jobName) &&
         typeof c.payloadDigest === 'string' &&
         SHA256_DIGEST_RE.test(c.payloadDigest)
       )
     case 'core/Pod/evict': {
-      if (c.controller !== undefined) {
-        if (!isRecord(c.controller) || !isNonEmptyString(c.controller.kind) || !isNonEmptyString(c.controller.name)) {
-          return false
-        }
+      if (!hasOnlyKeys(c, EVICT_PREVIEW_KEYS)) return false
+      if (
+        !isRecord(c.controller) ||
+        !hasOnlyKeys(c.controller, EVICT_CONTROLLER_KEYS) ||
+        !isNonEmptyString(c.controller.kind) ||
+        !isNonEmptyString(c.controller.name)
+      ) {
+        return false
       }
       if (c.nodeName !== undefined && !isNonEmptyString(c.nodeName)) return false
       if (c.disruption !== undefined) {
-        if (!isRecord(c.disruption)) return false
-        if (c.disruption.podDisruptionBudgets !== undefined && !isStringArray(c.disruption.podDisruptionBudgets)) {
+        if (!isRecord(c.disruption) || !hasOnlyKeys(c.disruption, EVICT_DISRUPTION_KEYS)) return false
+        if (
+          !isStringArray(c.disruption.podDisruptionBudgets) ||
+          c.disruption.podDisruptionBudgets.length > MAX_EVICT_DISRUPTION_BUDGETS
+        ) {
           return false
         }
-        if (
-          c.disruption.disruptionsAllowed !== undefined &&
-          !isNonNegativeSafeInteger(c.disruption.disruptionsAllowed)
-        ) {
+        if (c.disruption.truncated !== undefined && typeof c.disruption.truncated !== 'boolean') {
+          return false
+        }
+        if (c.disruption.mayBlock !== undefined && typeof c.disruption.mayBlock !== 'boolean') {
           return false
         }
       }
@@ -265,7 +324,7 @@ export function isTypedReviewPreview(value: unknown): value is TypedReviewPrevie
 }
 
 export function isTypedReviewExecuteResult(value: unknown): value is TypedReviewExecuteResult {
-  if (!isRecord(value) || !isTypedReviewedActionID(value.actionId)) return false
+  if (!isRecord(value) || !hasOnlyKeys(value, EXECUTE_ENVELOPE_KEYS) || !isTypedReviewedActionID(value.actionId)) return false
   const [group, kind] = expectedGroupKind(value.actionId)
   if (!isReviewedActionTarget(value.target, group, kind)) return false
   if (!isRecord(value.result)) return false
@@ -274,6 +333,7 @@ export function isTypedReviewExecuteResult(value: unknown): value is TypedReview
   switch (value.actionId) {
     case 'apps/Deployment/rollback':
       return (
+        hasOnlyKeys(r, ROLLBACK_RESULT_KEYS) &&
         isPositiveSafeInteger(r.revision) &&
         isNonEmptyString(r.replicaSetName) &&
         isNonEmptyString(r.replicaSetUID) &&
@@ -284,14 +344,15 @@ export function isTypedReviewExecuteResult(value: unknown): value is TypedReview
       )
     case 'batch/CronJob/trigger':
       return (
+        hasOnlyKeys(r, TRIGGER_RESULT_KEYS) &&
         r.jobNamespace === value.target.namespace &&
-        isNonEmptyString(r.jobName) &&
+        isValidJobName(r.jobName) &&
         isNonEmptyString(r.jobUID) &&
         r.jobUID !== value.target.uid &&
         typeof r.payloadDigest === 'string' &&
         SHA256_DIGEST_RE.test(r.payloadDigest)
       )
     case 'core/Pod/evict':
-      return r.podUID === value.target.uid && r.accepted === true
+      return hasOnlyKeys(r, EVICT_RESULT_KEYS) && r.accepted === true
   }
 }

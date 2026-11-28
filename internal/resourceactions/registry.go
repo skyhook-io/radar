@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -77,6 +78,35 @@ type PreparedReview struct {
 // ReviewHandler prepares a reviewed action against a fetched live object.
 type ReviewHandler func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error)
 
+// TypedReviewInput carries the validated inputs and caller clients needed to
+// preview or execute a typed reviewed action.
+type TypedReviewInput struct {
+	Client                  dynamic.Interface
+	TypedClient             kubernetes.Interface
+	ResolveGVR              GVRResolver
+	ConnectionID            string
+	Namespace               string
+	Name                    string
+	Execute                 bool
+	Now                     time.Time
+	Params                  any
+	UID                     string
+	ReviewToken             string
+	ExpectedResourceVersion string
+}
+
+// TypedReviewedOutcome carries the typed preview or execute envelope and audit outcome.
+type TypedReviewedOutcome struct {
+	Entry        Entry
+	Preview      *pkgactions.TypedReviewPreview
+	Result       *pkgactions.TypedReviewExecuteResult
+	AuditOutcome string
+}
+
+// TypedReviewHandler executes preview (in.Execute=false) or execute (in.Execute=true)
+// for a typed reviewed action served by /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}.
+type TypedReviewHandler func(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error)
+
 // Entry binds one canonical ActionKey to its target resource, lookup aliases,
 // and execution/review handlers.
 type Entry struct {
@@ -86,6 +116,7 @@ type Entry struct {
 	AllowUnqualified bool
 	Direct           DirectExecutor
 	Review           ReviewHandler
+	TypedReview      TypedReviewHandler
 }
 
 // ResolveGVR returns the live GroupVersionResource for e. Entries with a fixed
@@ -182,8 +213,17 @@ func (r *Registry) Register(entry Entry) error {
 	} else if entry.Spec.ID != expectedID {
 		return fmt.Errorf("resourceactions: action ID %q does not match key %+v (%q)", entry.Spec.ID, entry.Spec.Key, expectedID)
 	}
-	if entry.Review != nil && !entry.Spec.Reviewable {
+	if entry.Review != nil && entry.TypedReview != nil {
+		return fmt.Errorf("resourceactions: action %q cannot register both scalar and typed review handlers", entry.Spec.ID)
+	}
+	if (entry.Review != nil || entry.TypedReview != nil) && !entry.Spec.Reviewable {
 		return fmt.Errorf("resourceactions: action %q registers a review handler but Spec.Reviewable is false", entry.Spec.ID)
+	}
+	if entry.Review != nil && entry.Spec.ReviewRoute != "" && entry.Spec.ReviewRoute != pkgactions.ReviewRouteScalar {
+		return fmt.Errorf("resourceactions: scalar review handler for %q requires ReviewRouteScalar, got %q", entry.Spec.ID, entry.Spec.ReviewRoute)
+	}
+	if entry.TypedReview != nil && entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped {
+		return fmt.Errorf("resourceactions: typed review handler for %q requires ReviewRouteTyped, got %q", entry.Spec.ID, entry.Spec.ReviewRoute)
 	}
 	if _, exists := r.byKey[entry.Spec.Key]; exists {
 		return fmt.Errorf("resourceactions: duplicate action key %+v", entry.Spec.Key)
@@ -269,11 +309,12 @@ func (r *Registry) ResolveUnqualified(kind, action string) (Entry, bool) {
 }
 
 // ReviewedCapability projects live review-capable registrations into the
-// capability descriptor advertised on /api/capabilities.
+// capability descriptor advertised on /api/capabilities. Only entries with an
+// actual registered callable review implementation are advertised.
 func (r *Registry) ReviewedCapability() pkgactions.ReviewedActionsCapability {
 	actions := make([]pkgactions.ActionID, 0, len(r.byID))
 	for _, entry := range r.byID {
-		if entry.Spec.Reviewable && entry.Review != nil {
+		if entry.Spec.Reviewable && (entry.Review != nil || entry.TypedReview != nil) {
 			actions = append(actions, entry.Spec.ID)
 		}
 	}
@@ -282,6 +323,29 @@ func (r *Registry) ReviewedCapability() pkgactions.ReviewedActionsCapability {
 		ContractVersion: pkgactions.ContractVersion,
 		Actions:         actions,
 	}
+}
+
+// ReviewedActionIDs returns the sorted live callable ActionIDs served by route.
+// Scalar and typed route sets are strictly disjoint.
+func (r *Registry) ReviewedActionIDs(route pkgactions.ReviewRoute) []pkgactions.ActionID {
+	actions := make([]pkgactions.ActionID, 0, len(r.byID))
+	for _, entry := range r.byID {
+		if !entry.Spec.Reviewable {
+			continue
+		}
+		switch route {
+		case pkgactions.ReviewRouteScalar:
+			if entry.Review != nil && (entry.Spec.ReviewRoute == pkgactions.ReviewRouteScalar || entry.Spec.ReviewRoute == "") {
+				actions = append(actions, entry.Spec.ID)
+			}
+		case pkgactions.ReviewRouteTyped:
+			if entry.TypedReview != nil && entry.Spec.ReviewRoute == pkgactions.ReviewRouteTyped {
+				actions = append(actions, entry.Spec.ID)
+			}
+		}
+	}
+	slices.Sort(actions)
+	return actions
 }
 
 // ExecuteDirect runs the direct executor registered for key using req.Client.
@@ -316,6 +380,9 @@ func Default() *Registry {
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
 	if err := registerReviewedWorkloadFamilies(r); err != nil {
+		panic(err)
+	}
+	if err := registerTypedReviewedActions(r); err != nil {
 		panic(err)
 	}
 	if err := registerExistingCatalog(r); err != nil {

@@ -26,7 +26,7 @@ var (
 	nonIntegrationRouteFamilies = []string{
 		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
 		"desktop", "diagnose", "github", "helm", "integrations", "nodes", "opencost", "pods",
-		"portforwards", "prometheus", "resources", "settings", "trace", "traffic", "usage-data",
+		"portforwards", "prometheus", "resource-actions", "resources", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
 	}
 	// Routes that write no cluster objects.

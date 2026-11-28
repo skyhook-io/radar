@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
@@ -23,14 +24,19 @@ import (
 
 // Error codes returned by the reviewed action lifecycle.
 const (
-	ErrCodeWorkloadChanged      = "workload_changed"
-	ErrCodeWorkloadTerminating  = "workload_terminating"
-	ErrCodeWorkloadNotFound     = "workload_not_found"
-	ErrCodeWorkloadPaused       = "workload_paused"
-	ErrCodeRestartNotApplicable = "restart_not_applicable"
-	ErrCodeActionUnchanged      = "workload_action_unchanged"
-	ErrCodeActionNotStored      = "workload_action_not_stored"
-	ErrCodeActionUnconfirmed    = "workload_action_unconfirmed"
+	ErrCodeWorkloadChanged          = "workload_changed"
+	ErrCodeWorkloadTerminating      = "workload_terminating"
+	ErrCodeWorkloadNotFound         = "workload_not_found"
+	ErrCodeWorkloadPaused           = "workload_paused"
+	ErrCodeRestartNotApplicable     = "restart_not_applicable"
+	ErrCodeActionUnchanged          = "workload_action_unchanged"
+	ErrCodeActionNotStored          = "workload_action_not_stored"
+	ErrCodeActionUnconfirmed        = "workload_action_unconfirmed"
+	ErrCodeRollbackRevisionNotFound = "rollback_revision_not_found"
+	ErrCodeJobNameOccupied          = "job_name_occupied"
+	ErrCodePodEvictNotApplicable    = "pod_evict_not_applicable"
+	ErrCodePodEvictionPDBBlocked    = "pod_eviction_pdb_blocked"
+	ErrCodePodEvictionThrottled     = "pod_eviction_throttled"
 )
 
 // ErrUnsupportedAction reports that an action key is not registered or not reviewable.
@@ -64,6 +70,7 @@ func newError(status int, code, message, auditOutcome string, cause error) *Erro
 // and injected cluster client and connection identity.
 type ReviewedRequest struct {
 	Client       dynamic.Interface
+	TypedClient  kubernetes.Interface
 	ResolveGVR   GVRResolver
 	ConnectionID string
 	Kind         string
@@ -102,7 +109,7 @@ func (r *Registry) ResolveReviewed(req ReviewedRequest) (Entry, any, error) {
 	} else {
 		entry, ok = r.ResolveUnqualified(req.Kind, req.Envelope.Action)
 	}
-	if !ok || !entry.Spec.Reviewable || entry.Review == nil {
+	if !ok || !entry.Spec.Reviewable || entry.Review == nil || (entry.Spec.ReviewRoute != "" && entry.Spec.ReviewRoute != pkgactions.ReviewRouteScalar) {
 		msg := fmt.Sprintf("action %q is not supported on %q", req.Envelope.Action, req.Kind)
 		return Entry{}, nil, newError(http.StatusBadRequest, "", msg, "no-write", ErrUnsupportedAction)
 	}
@@ -111,6 +118,90 @@ func (r *Registry) ResolveReviewed(req ReviewedRequest) (Entry, any, error) {
 		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
 	}
 	return entry, params, nil
+}
+
+// ResolveTypedReviewed validates the request envelope, resolves an exact
+// group-qualified typed reviewed entry, and decodes its typed parameters without
+// touching Kubernetes.
+func (r *Registry) ResolveTypedReviewed(req ReviewedRequest) (Entry, any, error) {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if !req.HasGroup {
+		return Entry{}, nil, newError(http.StatusBadRequest, "", "explicit API group is required", "no-write", ErrUnsupportedAction)
+	}
+	if err := pkgactions.ValidateReviewPreconditions(req.Envelope, req.Execute); err != nil {
+		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
+	}
+	entry, ok := r.Lookup(pkgactions.ActionKey{
+		Group:  req.Group,
+		Kind:   req.Kind,
+		Action: req.Envelope.Action,
+	})
+	if !ok || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped || entry.TypedReview == nil {
+		groupLabel := req.Group
+		if groupLabel == "" {
+			groupLabel = "core"
+		}
+		msg := fmt.Sprintf("action %q is not supported on %s/%s", req.Envelope.Action, groupLabel, req.Kind)
+		return Entry{}, nil, newError(http.StatusBadRequest, "", msg, "no-write", ErrUnsupportedAction)
+	}
+	params, err := pkgactions.DecodeReviewedParameters(entry.Spec, req.Envelope.Parameters, req.Execute, now)
+	if err != nil {
+		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
+	}
+	return entry, params, nil
+}
+
+// RunTypedReviewed runs preview (req.Execute=false) or execute (req.Execute=true)
+// for a resolved typed reviewed entry using the caller's request-local clients.
+func (r *Registry) RunTypedReviewed(ctx context.Context, entry Entry, params any, req ReviewedRequest) (TypedReviewedOutcome, error) {
+	now := req.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if entry.TypedReview == nil || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped {
+		return TypedReviewedOutcome{}, newError(http.StatusBadRequest, "", fmt.Sprintf("action %q does not support typed review", entry.Spec.ID), "no-write", ErrUnsupportedAction)
+	}
+	outcome, err := entry.TypedReview(ctx, entry, TypedReviewInput{
+		Client:                  req.Client,
+		TypedClient:             req.TypedClient,
+		ResolveGVR:              req.ResolveGVR,
+		ConnectionID:            req.ConnectionID,
+		Namespace:               req.Namespace,
+		Name:                    req.Name,
+		Execute:                 req.Execute,
+		Now:                     now,
+		Params:                  params,
+		UID:                     req.Envelope.UID,
+		ReviewToken:             req.Envelope.ReviewToken,
+		ExpectedResourceVersion: string(req.Envelope.ExpectedResourceVersion),
+	})
+	if err != nil {
+		var actionErr *Error
+		if errors.As(err, &actionErr) {
+			return TypedReviewedOutcome{}, actionErr
+		}
+		return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
+	}
+	outcome.Entry = entry
+	if req.Execute {
+		if outcome.Result == nil || outcome.Result.ActionID != entry.Spec.ID {
+			return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", "typed execute handler returned an invalid result envelope", "unconfirmed", nil)
+		}
+		if outcome.AuditOutcome == "" {
+			outcome.AuditOutcome = "stored"
+		}
+	} else {
+		if outcome.Preview == nil || outcome.Preview.ActionID != entry.Spec.ID {
+			return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", "typed preview handler returned an invalid preview envelope", "no-write", nil)
+		}
+		if outcome.AuditOutcome == "" {
+			outcome.AuditOutcome = "no-write"
+		}
+	}
+	return outcome, nil
 }
 
 // RunReviewed runs preview (req.Execute=false) or execute (req.Execute=true)

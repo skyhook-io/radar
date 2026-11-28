@@ -29,7 +29,7 @@ function summarizePreview(p: TypedReviewPreview): string {
     case 'batch/CronJob/trigger':
       return `job:${p.change.jobName}:${p.change.payloadDigest}`
     case 'core/Pod/evict':
-      return `pod:${p.change.controller?.kind ?? 'none'}/${p.change.controller?.name ?? 'none'}:${p.change.disruption?.disruptionsAllowed ?? 'unknown'}`
+      return `pod:${p.change.controller.kind}/${p.change.controller.name}:${p.change.disruption?.podDisruptionBudgets.join(',') ?? 'unknown'}`
   }
 }
 
@@ -40,7 +40,7 @@ function summarizeExecute(r: TypedReviewExecuteResult): string {
     case 'batch/CronJob/trigger':
       return `job:${r.result.jobNamespace}/${r.result.jobName}:${r.result.jobUID}`
     case 'core/Pod/evict':
-      return `evicted:${r.result.podUID}:${String(r.result.accepted)}`
+      return `evicted:${r.target.uid}:${String(r.result.accepted)}`
   }
 }
 
@@ -92,18 +92,26 @@ describe('typed reviewed action wire fixtures (Go <-> TS agreement)', () => {
 
     expect(preview.target.group).toBe('')
     expect(preview.target.generation).toBeUndefined()
-    expect(summarizePreview(preview)).toBe('pod:ReplicaSet/checkout-6f8b9c7d5:1')
+    expect(summarizePreview(preview)).toBe('pod:ReplicaSet/checkout-6f8b9c7d5:checkout-pdb')
     expect(summarizeExecute(execute)).toBe('evicted:pod-uid-3:true')
   })
 
-  it('rejects scalar action IDs, mismatched targets, and invalid receipts', () => {
+  it('rejects scalar action IDs, missing Pod controller, extra keys, and invalid receipts', () => {
     const rollbackPreview = structuredClone(fixtures.rollback.preview) as Record<string, unknown>
     rollbackPreview.actionId = 'apps/Deployment/scale'
     expect(isTypedReviewPreview(rollbackPreview)).toBe(false)
 
+    const evictPreview = structuredClone(fixtures.evict.preview) as { change: Record<string, unknown> }
+    delete evictPreview.change.controller
+    expect(isTypedReviewPreview(evictPreview)).toBe(false)
+
     const evictExec = structuredClone(fixtures.evict.execute) as { result: Record<string, unknown> }
     evictExec.result.accepted = false
     expect(isTypedReviewExecuteResult(evictExec)).toBe(false)
+
+    const evictExecLegacyUID = structuredClone(fixtures.evict.execute) as { result: Record<string, unknown> }
+    evictExecLegacyUID.result.podUID = 'pod-uid-3'
+    expect(isTypedReviewExecuteResult(evictExecLegacyUID)).toBe(false)
 
     const triggerExec = structuredClone(fixtures.trigger.execute) as {
       target: { uid: string }
@@ -111,5 +119,11 @@ describe('typed reviewed action wire fixtures (Go <-> TS agreement)', () => {
     }
     triggerExec.result.jobUID = triggerExec.target.uid
     expect(isTypedReviewExecuteResult(triggerExec)).toBe(false)
+
+    const triggerExecBadName = structuredClone(fixtures.trigger.execute) as {
+      result: Record<string, unknown>
+    }
+    triggerExecBadName.result.jobName = 'UpperCase_Invalid'
+    expect(isTypedReviewExecuteResult(triggerExecBadName)).toBe(false)
   })
 })

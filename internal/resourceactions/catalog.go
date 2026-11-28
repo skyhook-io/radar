@@ -15,7 +15,7 @@ import (
 const (
 	FamilyWorkloadRollback   pkgactions.Family = "workload-rollback"
 	FamilyWorkloadImages     pkgactions.Family = "workload-images"
-	FamilyCronJobTrigger     pkgactions.Family = "cronjob-trigger"
+	FamilyCronJobTrigger     pkgactions.Family = pkgactions.FamilyCronJobTrigger
 	FamilyRolloutDelivery    pkgactions.Family = "rollout-delivery"
 	FamilyArgoWorkflows      pkgactions.Family = "argo-workflows"
 	FamilyArgoCD             pkgactions.Family = "argocd"
@@ -34,8 +34,11 @@ const (
 // exposed across Radar HTTP routes and MCP tools.
 // Reviewed workload ActionIDs live in pkg/resourceactions.
 const (
-	// Workload rollback & image updates + CronJob trigger.
-	ActionDeploymentRollback  pkgactions.ActionID = "apps/Deployment/rollback"
+	// Workload rollback & image updates + CronJob trigger + Pod evict.
+	// ActionDeploymentRollback, ActionCronJobTrigger, and ActionPodEvict are
+	// promoted to typed reviewed specs in pkg/resourceactions and aliased here
+	// for existing direct HTTP and MCP callers.
+	ActionDeploymentRollback  pkgactions.ActionID = pkgactions.ActionDeploymentRollback
 	ActionStatefulSetRollback pkgactions.ActionID = "apps/StatefulSet/rollback"
 	ActionDaemonSetRollback   pkgactions.ActionID = "apps/DaemonSet/rollback"
 	ActionRolloutRollback     pkgactions.ActionID = "argoproj.io/Rollout/rollback"
@@ -45,7 +48,8 @@ const (
 	ActionDaemonSetSetImages   pkgactions.ActionID = "apps/DaemonSet/set-images"
 	ActionRolloutSetImages     pkgactions.ActionID = "argoproj.io/Rollout/set-images"
 
-	ActionCronJobTrigger pkgactions.ActionID = "batch/CronJob/trigger"
+	ActionCronJobTrigger pkgactions.ActionID = pkgactions.ActionCronJobTrigger
+	ActionPodEvict       pkgactions.ActionID = pkgactions.ActionPodEvict
 
 	// Argo Rollouts progressive delivery.
 	ActionRolloutAbort       pkgactions.ActionID = "argoproj.io/Rollout/abort"
@@ -217,7 +221,6 @@ func registerExistingCatalog(r *Registry) error {
 	deployTarget := builtinCatalogTarget("Deployment")
 	stsTarget := builtinCatalogTarget("StatefulSet")
 	dsTarget := builtinCatalogTarget("DaemonSet")
-	cronTarget := builtinCatalogTarget("CronJob")
 	nodeTarget := builtinCatalogTarget("Node")
 	podTarget := builtinCatalogTarget("Pod")
 	svcTarget := builtinCatalogTarget("Service")
@@ -245,12 +248,7 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := pkgactions.TargetResource{Group: "cloud.radar.skyhook.io", Kind: "Install", Resource: "installs", Scope: pkgactions.ScopeCluster}
 
 	entries := []Entry{
-		// Workload rollback (4).
-		catalogEntry(FamilyWorkloadRollback, deployTarget, "rollback", []pkgactions.Permission{
-			{Group: "apps", Resource: "deployments", Verb: "get"},
-			{Group: "apps", Resource: "deployments", Verb: "patch"},
-			{Group: "apps", Resource: "replicasets", Verb: "list"},
-		}, true),
+		// Workload rollback (3 direct-only; Deployment rollback is promoted in registerTypedReviewedActions).
 		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback", []pkgactions.Permission{
 			{Group: "apps", Resource: "statefulsets", Verb: "get"},
 			{Group: "apps", Resource: "statefulsets", Verb: "patch"},
@@ -284,12 +282,6 @@ func registerExistingCatalog(r *Registry) error {
 			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
 			{Group: "argoproj.io", Resource: "rollouts", Verb: "patch"},
 		}, true, "ro"),
-
-		// CronJob trigger (1).
-		catalogEntry(FamilyCronJobTrigger, cronTarget, "trigger", []pkgactions.Permission{
-			{Group: "batch", Resource: "cronjobs", Verb: "get"},
-			{Group: "batch", Resource: "jobs", Verb: "create"},
-		}, true),
 
 		// Argo Rollouts progressive delivery (5).
 		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "abort", []pkgactions.Permission{
