@@ -14,7 +14,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
 	collector "github.com/skyhook-io/radar/internal/runtimeevidence"
 	"github.com/skyhook-io/radar/pkg/auth"
 	evidence "github.com/skyhook-io/radar/pkg/runtimeevidence"
@@ -48,9 +47,6 @@ func runtimeEvidenceAllowed(ctx context.Context) bool {
 }
 
 func handleRuntimeEvidence(ctx context.Context, _ *mcpsdk.CallToolRequest, input RuntimeEvidenceInput) (*mcpsdk.CallToolResult, any, error) {
-	if _, err := resolveCatalogActionID(resourceactions.ActionApplicationEvidence); err != nil {
-		return nil, nil, err
-	}
 	if !runtimeEvidenceAllowed(ctx) {
 		return nil, nil, fmt.Errorf("runtime evidence collection is available only to local unauthenticated operators; hosted, authenticated and in-cluster use is unsupported")
 	}

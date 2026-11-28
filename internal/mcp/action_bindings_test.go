@@ -2,7 +2,10 @@ package mcp
 
 import (
 	"context"
+	"go/ast"
+	"go/types"
 	"slices"
+	"strings"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -14,6 +17,19 @@ import (
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
+
+// exprCases extracts every non-default case expression string from sw.
+func exprCases(t *testing.T, sw *ast.SwitchStmt) []string {
+	t.Helper()
+	var out []string
+	for _, stmt := range sw.Body.List {
+		clause := stmt.(*ast.CaseClause)
+		for _, expr := range clause.List {
+			out = append(out, types.ExprString(expr))
+		}
+	}
+	return out
+}
 
 func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T) {
 	prevExec := execToolsEnabled.Swap(true)
@@ -89,19 +105,20 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		}
 	}
 
-	// 3. Cross-check every verb in actual handler switch statements and tables
-	//    against the live bindings so a new verb cannot slip past binding.
+	// 3. Cross-check actual handler switches and dispatch tables against the
+	//    live bindings so a new verb cannot slip past binding.
 
 	// manage_workload verbs from actual AST switch.
 	workloadFn := parseHandler(t, "tools_workloads.go", "handleManageWorkload")
 	workloadCases := stringCases(t, findSwitch(t, workloadFn.Body, "strings.ToLower(input.Action)"))
 	workloadKinds := map[string][]string{
-		"restart":  {"deployment", "statefulset", "daemonset", "rollout"},
-		"scale":    {"deployment", "statefulset", "rollout"},
-		"rollback": {"deployment", "statefulset", "daemonset", "rollout"},
-		"pause":    {"deployment"},
-		"resume":   {"deployment"},
+		"restart":  {"deployments", "statefulsets", "daemonsets", "rollouts"},
+		"scale":    {"deployments", "statefulsets", "rollouts"},
+		"rollback": {"deployments", "statefulsets", "daemonsets", "rollouts"},
+		"pause":    {"deployments"},
+		"resume":   {"deployments"},
 	}
+	var wantWorkloadIDs []pkgactions.ActionID
 	for verb := range workloadCases {
 		kinds, ok := workloadKinds[verb]
 		if !ok {
@@ -109,76 +126,100 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 			continue
 		}
 		for _, kind := range kinds {
-			entry, ok := boundTools["manage_workload"].Resolve(map[string]any{"kind": kind, "action": verb})
-			if !ok || !slices.Contains(boundTools["manage_workload"].ActionIDs, entry.Spec.ID) {
-				t.Errorf("manage_workload Resolve(kind=%s, action=%s) = %q (ok=%v)", kind, verb, entry.Spec.ID, ok)
+			entry, ok := catalog.ResolveUnqualified(kind, verb)
+			if !ok {
+				t.Errorf("catalog missing manage_workload (%s, %s)", kind, verb)
+				continue
 			}
+			wantWorkloadIDs = append(wantWorkloadIDs, entry.Spec.ID)
 		}
+	}
+	slices.Sort(wantWorkloadIDs)
+	if !slices.Equal(boundTools["manage_workload"].ActionIDs, wantWorkloadIDs) {
+		t.Errorf("manage_workload ActionIDs = %v, want %v", boundTools["manage_workload"].ActionIDs, wantWorkloadIDs)
 	}
 
 	// manage_rollout verbs from shared rolloutActions table.
-	for verb, op := range rolloutActions {
-		entry, ok := boundTools["manage_rollout"].Resolve(map[string]any{"action": verb})
-		if !ok || entry.Spec.ID != op.ActionID {
-			t.Errorf("manage_rollout Resolve(action=%s) = %q (ok=%v), want %q", verb, entry.Spec.ID, ok, op.ActionID)
-		}
+	wantRolloutIDs := make([]pkgactions.ActionID, 0, len(rolloutActions))
+	for _, op := range rolloutActions {
+		wantRolloutIDs = append(wantRolloutIDs, op.ActionID)
+	}
+	slices.Sort(wantRolloutIDs)
+	if !slices.Equal(boundTools["manage_rollout"].ActionIDs, wantRolloutIDs) {
+		t.Errorf("manage_rollout ActionIDs = %v, want %v", boundTools["manage_rollout"].ActionIDs, wantRolloutIDs)
 	}
 
-	// manage_cronjob verbs from actual AST switch.
+	// manage_cronjob dispatches directly on actionID from cronJobActionIDs.
 	cronFn := parseHandler(t, "tools_workloads.go", "handleManageCronJob")
-	for verb := range stringCases(t, findSwitch(t, cronFn.Body, "action")) {
-		entry, ok := boundTools["manage_cronjob"].Resolve(map[string]any{"action": verb})
-		if !ok || entry.Spec.ID != cronJobActionIDs[verb] {
-			t.Errorf("manage_cronjob Resolve(action=%s) = %q (ok=%v), want %q", verb, entry.Spec.ID, ok, cronJobActionIDs[verb])
-		}
+	cronCases := exprCases(t, findSwitch(t, cronFn.Body, "actionID"))
+	if len(cronCases) != len(cronJobActionIDs) {
+		t.Errorf("handleManageCronJob switch actionID has %d cases (%v), want %d matching cronJobActionIDs", len(cronCases), cronCases, len(cronJobActionIDs))
+	}
+	if !slices.Equal(boundTools["manage_cronjob"].ActionIDs, sortedActionIDsFromMap(cronJobActionIDs)) {
+		t.Errorf("manage_cronjob ActionIDs = %v, want %v", boundTools["manage_cronjob"].ActionIDs, sortedActionIDsFromMap(cronJobActionIDs))
 	}
 
-	// manage_node verbs from actual AST switch.
+	// manage_node dispatches directly on actionID from nodeActionIDs.
 	nodeFn := parseHandler(t, "tools_workloads.go", "handleManageNode")
-	for verb := range stringCases(t, findSwitch(t, nodeFn.Body, "action")) {
-		entry, ok := boundTools["manage_node"].Resolve(map[string]any{"action": verb})
-		if !ok || entry.Spec.ID != nodeActionIDs[verb] {
-			t.Errorf("manage_node Resolve(action=%s) = %q (ok=%v), want %q", verb, entry.Spec.ID, ok, nodeActionIDs[verb])
-		}
+	nodeCases := exprCases(t, findSwitch(t, nodeFn.Body, "actionID"))
+	if len(nodeCases) != len(nodeActionIDs) {
+		t.Errorf("handleManageNode switch actionID has %d cases (%v), want %d matching nodeActionIDs", len(nodeCases), nodeCases, len(nodeActionIDs))
+	}
+	if !slices.Equal(boundTools["manage_node"].ActionIDs, sortedActionIDsFromMap(nodeActionIDs)) {
+		t.Errorf("manage_node ActionIDs = %v, want %v", boundTools["manage_node"].ActionIDs, sortedActionIDsFromMap(nodeActionIDs))
 	}
 
 	// manage_gitops Argo CD + Flux verbs from actual AST switch.
 	gitopsFn := parseHandler(t, "tools_gitops.go", "handleManageGitOps")
+	var wantGitOpsIDs []pkgactions.ActionID
 	for tool, clause := range stringCases(t, findSwitch(t, gitopsFn.Body, "tool")) {
 		for verb := range stringCases(t, findSwitch(t, clause, "action")) {
 			switch tool {
 			case "argocd":
-				entry, ok := boundTools["manage_gitops"].Resolve(map[string]any{"tool": "argocd", "action": verb})
-				if !ok || entry.Spec.ID != argoCDActionIDs[verb] {
-					t.Errorf("manage_gitops argocd Resolve(action=%s) = %q (ok=%v), want %q", verb, entry.Spec.ID, ok, argoCDActionIDs[verb])
+				id, ok := argoCDActionIDs[verb]
+				if !ok {
+					t.Errorf("manage_gitops argocd verb %q missing from argoCDActionIDs", verb)
+					continue
 				}
+				wantGitOpsIDs = append(wantGitOpsIDs, id)
 			case "fluxcd":
-				kinds := []string{"kustomization", "helmrelease", "gitrepository", "ocirepository", "helmrepository", "helmchart", "bucket"}
-				if verb != "sync-with-source" {
-					kinds = append(kinds, "alert")
+				ids := resourceactions.FluxActionIDs(verb)
+				if len(ids) == 0 {
+					t.Errorf("manage_gitops fluxcd verb %q resolved no FluxActionIDs", verb)
+					continue
 				}
-				for _, kind := range kinds {
-					entry, ok := boundTools["manage_gitops"].Resolve(map[string]any{"tool": "fluxcd", "kind": kind, "action": verb})
-					if !ok || !slices.Contains(boundTools["manage_gitops"].ActionIDs, entry.Spec.ID) {
-						t.Errorf("manage_gitops fluxcd Resolve(kind=%s, action=%s) = %q (ok=%v)", kind, verb, entry.Spec.ID, ok)
-					}
-				}
+				wantGitOpsIDs = append(wantGitOpsIDs, ids...)
 			default:
 				t.Errorf("unclassified manage_gitops tool %q", tool)
 			}
 		}
 	}
-
-	// manage_helm verbs from actual AST switch in manageHelmInput.validate.
-	helmFn := parseHandler(t, "tools_helm_write.go", "validate")
-	for verb := range stringCases(t, findSwitch(t, helmFn.Body, "in.Action")) {
-		entry, ok := boundTools["manage_helm"].Resolve(map[string]any{"action": verb})
-		if !ok || entry.Spec.ID != helmActionIDs[verb] {
-			t.Errorf("manage_helm Resolve(action=%s) = %q (ok=%v), want %q", verb, entry.Spec.ID, ok, helmActionIDs[verb])
-		}
+	slices.Sort(wantGitOpsIDs)
+	if !slices.Equal(boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs) {
+		t.Errorf("manage_gitops ActionIDs = %v, want %v", boundTools["manage_gitops"].ActionIDs, wantGitOpsIDs)
 	}
 
-	// Single-action tools & diagnose conditional operational probe.
+	// manage_helm verbs from actual AST switch in manageHelmInput.validate and dispatch switch in manageHelm.
+	helmValidateFn := parseHandler(t, "tools_helm_write.go", "validate")
+	helmValidateVerbs := stringCases(t, findSwitch(t, helmValidateFn.Body, "in.Action"))
+	if len(helmValidateVerbs) != len(helmActionIDs) {
+		t.Errorf("manageHelmInput.validate has %d verbs, want %d matching helmActionIDs", len(helmValidateVerbs), len(helmActionIDs))
+	}
+	for verb := range helmValidateVerbs {
+		if _, ok := helmActionIDs[verb]; !ok {
+			t.Errorf("manage_helm verb %q missing from helmActionIDs", verb)
+		}
+	}
+	helmDispatchFn := parseHandler(t, "tools_helm_write.go", "manageHelm")
+	helmDispatchCases := exprCases(t, findSwitch(t, helmDispatchFn.Body, "helmActionIDs[in.Action]"))
+	if len(helmDispatchCases) != len(helmActionIDs) {
+		t.Errorf("manageHelm dispatch switch has %d cases (%v), want %d matching helmActionIDs", len(helmDispatchCases), helmDispatchCases, len(helmActionIDs))
+	}
+	if !slices.Equal(boundTools["manage_helm"].ActionIDs, sortedActionIDsFromMap(helmActionIDs)) {
+		t.Errorf("manage_helm ActionIDs = %v, want %v", boundTools["manage_helm"].ActionIDs, sortedActionIDsFromMap(helmActionIDs))
+	}
+
+	// Single-action tools and write-mode diagnose binding.
 	for tool, wantID := range map[string]pkgactions.ActionID{
 		"apply_resource":               resourceactions.ActionResourceApply,
 		"patch_resource":               resourceactions.ActionResourcePatch,
@@ -186,23 +227,17 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		"exec_pod":                     resourceactions.ActionPodExec,
 		"curl_service":                 resourceactions.ActionServiceCurl,
 		"collect_application_evidence": resourceactions.ActionApplicationEvidence,
+		"diagnose":                     resourceactions.ActionTraceProbeInCluster,
 	} {
-		entry, ok := boundTools[tool].Resolve(nil)
-		if !ok || entry.Spec.ID != wantID {
-			t.Errorf("%s Resolve() = %q (ok=%v), want %q", tool, entry.Spec.ID, ok, wantID)
+		if !slices.Equal(boundTools[tool].ActionIDs, []pkgactions.ActionID{wantID}) {
+			t.Errorf("%s ActionIDs = %v, want [%s]", tool, boundTools[tool].ActionIDs, wantID)
 		}
-	}
-	if _, ok := boundTools["diagnose"].Resolve(map[string]any{"in_cluster": false}); ok {
-		t.Error("diagnose Resolve(in_cluster=false) unexpectedly matched a write action")
-	}
-	if entry, ok := boundTools["diagnose"].Resolve(map[string]any{"in_cluster": true}); !ok || entry.Spec.ID != resourceactions.ActionTraceProbeInCluster {
-		t.Errorf("diagnose Resolve(in_cluster=true) = %q (ok=%v), want %q", entry.Spec.ID, ok, resourceactions.ActionTraceProbeInCluster)
 	}
 }
 
 func TestMCPLiveDispatchBoundVerbs(t *testing.T) {
-	// Live dispatch smoke check for bound CronJob trigger and Rollout abort via
-	// fake dynamic client (no loopback needed).
+	// Live dispatch smoke check for bound CronJob trigger and error-order
+	// preservation via fake dynamic client (no loopback needed).
 	cronGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 	jobGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
 	cj := &unstructured.Unstructured{Object: map[string]any{
@@ -228,10 +263,29 @@ func TestMCPLiveDispatchBoundVerbs(t *testing.T) {
 		t.Fatalf("expected triggered Job in fake tracker: %v", err)
 	}
 
-	// Verify FluxCD bound dispatch rejects unsupported action before touching cluster.
+	// Error order preserved: job_name on non-trigger fails before unknown-action check.
+	if _, _, err := handleManageCronJob(ctx, nil, manageCronJobInput{
+		Action: "bogus", Namespace: "prod", Name: "nightly", JobName: "custom",
+	}); err == nil || !strings.Contains(err.Error(), "job_name applies only to action=trigger") {
+		t.Errorf("handleManageCronJob bogus+job_name err = %v, want job_name error", err)
+	}
+	if _, _, err := handleManageCronJob(ctx, nil, manageCronJobInput{
+		Action: "bogus", Namespace: "prod", Name: "nightly",
+	}); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Errorf("handleManageCronJob bogus err = %v, want unknown action error", err)
+	}
+
+	// Verify FluxCD rejects unsupported action before touching cluster.
 	if _, _, err := handleManageGitOps(ctx, nil, manageGitOpsInput{
 		Tool: "fluxcd", Kind: "kustomization", Action: "unknown", Namespace: "prod", Name: "app",
-	}); err == nil {
-		t.Error("handleManageGitOps accepted unknown Flux action")
+	}); err == nil || !strings.Contains(err.Error(), "unknown FluxCD action") {
+		t.Errorf("handleManageGitOps unknown Flux action err = %v, want unknown FluxCD action", err)
+	}
+
+	// Verify Rollout rejects unsupported action.
+	if _, _, err := handleManageRollout(ctx, nil, manageRolloutInput{
+		Action: "bogus", Namespace: "prod", Name: "web",
+	}); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Errorf("handleManageRollout bogus err = %v, want unknown action", err)
 	}
 }

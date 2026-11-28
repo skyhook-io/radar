@@ -9,7 +9,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/gitops"
 )
 
@@ -57,11 +56,6 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 
 	switch tool {
 	case "argocd":
-		if actionID, ok := argoCDActionIDs[action]; ok {
-			if _, resolveErr := resolveCatalogActionID(actionID); resolveErr != nil {
-				return nil, nil, resolveErr
-			}
-		}
 		switch action {
 		case "sync":
 			result, err = gitops.SyncArgoApp(ctx, dynClient, input.Namespace, input.Name, gitops.ArgoSyncOptions{
@@ -102,11 +96,6 @@ func handleManageGitOps(ctx context.Context, req *mcp.CallToolRequest, input man
 			return nil, nil, resolveErr
 		}
 		entry = entry.Served(k8s.ServedGVRFor(ctx))
-		if action == "reconcile" || action == "suspend" || action == "resume" || (action == "sync-with-source" && entry.Kind != "Alert") {
-			if _, ok := resourceactions.Default().Resolve(entry.GVR.Group, entry.Kind, action); !ok {
-				return nil, nil, fmt.Errorf("action %q is not registered for Flux %s", action, entry.Kind)
-			}
-		}
 
 		switch action {
 		case "reconcile":

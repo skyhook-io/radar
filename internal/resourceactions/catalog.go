@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -13,21 +14,21 @@ import (
 
 // Catalog families for all callable current Radar cluster actions.
 const (
-	FamilyWorkloadRollback   pkgactions.Family = "workload-rollback"
-	FamilyWorkloadImages     pkgactions.Family = "workload-images"
-	FamilyCronJobTrigger     pkgactions.Family = "cronjob-trigger"
-	FamilyRolloutDelivery    pkgactions.Family = "rollout-delivery"
-	FamilyArgoWorkflows      pkgactions.Family = "argo-workflows"
-	FamilyArgoCD             pkgactions.Family = "argocd"
-	FamilyFluxCD             pkgactions.Family = "fluxcd"
-	FamilyCNPG               pkgactions.Family = "cnpg"
-	FamilyVelero             pkgactions.Family = "velero"
-	FamilyNode               pkgactions.Family = "node"
-	FamilyPodSession         pkgactions.Family = "pod-session"
-	FamilyGenericResource    pkgactions.Family = "generic-resource"
-	FamilyHelm               pkgactions.Family = "helm"
-	FamilyCAPI               pkgactions.Family = "capi"
-	FamilyOperationalProbes  pkgactions.Family = "operational-probes"
+	FamilyWorkloadRollback  pkgactions.Family = "workload-rollback"
+	FamilyWorkloadImages    pkgactions.Family = "workload-images"
+	FamilyCronJobTrigger    pkgactions.Family = "cronjob-trigger"
+	FamilyRolloutDelivery   pkgactions.Family = "rollout-delivery"
+	FamilyArgoWorkflows     pkgactions.Family = "argo-workflows"
+	FamilyArgoCD            pkgactions.Family = "argocd"
+	FamilyFluxCD            pkgactions.Family = "fluxcd"
+	FamilyCNPG              pkgactions.Family = "cnpg"
+	FamilyVelero            pkgactions.Family = "velero"
+	FamilyNode              pkgactions.Family = "node"
+	FamilyPodSession        pkgactions.Family = "pod-session"
+	FamilyGenericResource   pkgactions.Family = "generic-resource"
+	FamilyHelm              pkgactions.Family = "helm"
+	FamilyCAPI              pkgactions.Family = "capi"
+	FamilyOperationalProbes pkgactions.Family = "operational-probes"
 )
 
 // Stable ActionIDs for all callable non-reviewed cluster actions currently
@@ -122,6 +123,7 @@ const (
 	ActionPodSaveFile          pkgactions.ActionID = "core/Pod/save-file"
 	ActionPodRevealEnvironment pkgactions.ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       pkgactions.ActionID = "core/Pod/port-forward"
+	ActionPodPortForwardStop   pkgactions.ActionID = "core/Pod/port-forward-stop"
 
 	// Generic Kubernetes resource mutations.
 	ActionResourceApply  pkgactions.ActionID = "k8s/Resource/apply"
@@ -141,38 +143,27 @@ const (
 	ActionCAPIClusterConnect pkgactions.ActionID = "cluster.x-k8s.io/Cluster/connect"
 
 	// Operational probes, service curl, runtime evidence, self-upgrade, and cloud install.
-	ActionTraceProbeInCluster      pkgactions.ActionID = "network.radar.skyhook.io/Trace/probe-in-cluster"
-	ActionServiceCurl              pkgactions.ActionID = "core/Service/curl"
-	ActionApplicationEvidence      pkgactions.ActionID = "runtime.radar.skyhook.io/ApplicationEvidence/collect"
-	ActionAgentSelfUpgrade         pkgactions.ActionID = "apps/Deployment/self-upgrade"
-	ActionCloudInstallStart        pkgactions.ActionID = "cloud.radar.skyhook.io/Install/start"
+	ActionTraceProbeInCluster pkgactions.ActionID = "network.radar.skyhook.io/Trace/probe-in-cluster"
+	ActionServiceCurl         pkgactions.ActionID = "core/Service/curl"
+	ActionApplicationEvidence pkgactions.ActionID = "runtime.radar.skyhook.io/ApplicationEvidence/collect"
+	ActionAgentSelfUpgrade    pkgactions.ActionID = "apps/Deployment/self-upgrade"
+	ActionCloudInstallStart   pkgactions.ActionID = "cloud.radar.skyhook.io/Install/start"
 )
 
-type fluxCatalogTarget struct {
-	target         pkgactions.TargetResource
-	syncWithSource bool
-}
-
-var fluxCatalogTargets = []fluxCatalogTarget{
-	{target: pkgactions.TargetResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "GitRepository", Resource: "gitrepositories", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "OCIRepository", Resource: "ocirepositories", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "HelmRepository", Resource: "helmrepositories", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "HelmChart", Resource: "helmcharts", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "source.toolkit.fluxcd.io", Version: "v1", Kind: "Bucket", Resource: "buckets", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "kustomize.toolkit.fluxcd.io", Version: "v1", Kind: "Kustomization", Resource: "kustomizations", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "helm.toolkit.fluxcd.io", Version: "v2", Kind: "HelmRelease", Resource: "helmreleases", Scope: pkgactions.ScopeNamespaced}, syncWithSource: true},
-	{target: pkgactions.TargetResource{Group: "notification.toolkit.fluxcd.io", Version: "v1beta3", Kind: "Alert", Resource: "alerts", Scope: pkgactions.ScopeNamespaced}, syncWithSource: false},
+func fluxSupportsSyncWithSource(fk gitops.FluxKindEntry) bool {
+	return fk.Kind != "Alert"
 }
 
 // FluxActionIDs returns all registered FluxCD catalog ActionIDs for a given verb
-// ("reconcile", "sync-with-source", "suspend", or "resume").
+// ("reconcile", "sync-with-source", "suspend", or "resume"), derived from
+// pkg/gitops's authoritative Flux kind table.
 func FluxActionIDs(verb string) []pkgactions.ActionID {
 	var out []pkgactions.ActionID
-	for _, ft := range fluxCatalogTargets {
-		if verb == "sync-with-source" && !ft.syncWithSource {
+	for _, fk := range gitops.FluxKinds() {
+		if verb == "sync-with-source" && !fluxSupportsSyncWithSource(fk) {
 			continue
 		}
-		out = append(out, pkgactions.ActionKey{Group: ft.target.Group, Kind: ft.target.Kind, Action: verb}.ID())
+		out = append(out, pkgactions.ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Action: verb}.ID())
 	}
 	slices.Sort(out)
 	return out
@@ -196,16 +187,19 @@ func builtinCatalogTarget(kind string) pkgactions.TargetResource {
 	}
 }
 
-func catalogEntry(family pkgactions.Family, target pkgactions.TargetResource, action string, perms []pkgactions.Permission, allowUnqualified bool, aliases ...string) Entry {
+// catalogEntry constructs a non-reviewed catalog registration. Authorization
+// requirements for these operations remain owned by their live native handlers
+// and exact requirement helpers rather than duplicated into speculative
+// catalog-only permission lists.
+func catalogEntry(family pkgactions.Family, target pkgactions.TargetResource, action string, allowUnqualified bool, aliases ...string) Entry {
 	key := pkgactions.ActionKey{Group: target.Group, Kind: target.Kind, Action: action}
 	return Entry{
 		Spec: pkgactions.Spec{
-			ID:                key.ID(),
-			Key:               key,
-			Family:            family,
-			Target:            target,
-			Reviewable:        false,
-			DirectPermissions: perms,
+			ID:         key.ID(),
+			Key:        key,
+			Family:     family,
+			Target:     target,
+			Reviewable: false,
 		},
 		GVR:              gvrForTarget(target),
 		Aliases:          aliases,
@@ -246,192 +240,139 @@ func registerExistingCatalog(r *Registry) error {
 
 	entries := []Entry{
 		// Workload rollback (4).
-		catalogEntry(FamilyWorkloadRollback, deployTarget, "rollback", []pkgactions.Permission{
-			{Group: "apps", Resource: "deployments", Verb: "get"},
-			{Group: "apps", Resource: "deployments", Verb: "patch"},
-			{Group: "apps", Resource: "replicasets", Verb: "list"},
-		}, true),
-		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback", []pkgactions.Permission{
-			{Group: "apps", Resource: "statefulsets", Verb: "get"},
-			{Group: "apps", Resource: "statefulsets", Verb: "patch"},
-			{Group: "apps", Resource: "controllerrevisions", Verb: "list"},
-		}, true),
-		catalogEntry(FamilyWorkloadRollback, dsTarget, "rollback", []pkgactions.Permission{
-			{Group: "apps", Resource: "daemonsets", Verb: "get"},
-			{Group: "apps", Resource: "daemonsets", Verb: "patch"},
-			{Group: "apps", Resource: "controllerrevisions", Verb: "list"},
-		}, true),
-		catalogEntry(FamilyWorkloadRollback, rolloutTarget, "rollback", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "patch"},
-			{Group: "apps", Resource: "replicasets", Verb: "list"},
-		}, true, "ro"),
+		catalogEntry(FamilyWorkloadRollback, deployTarget, "rollback", true),
+		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback", true),
+		catalogEntry(FamilyWorkloadRollback, dsTarget, "rollback", true),
+		catalogEntry(FamilyWorkloadRollback, rolloutTarget, "rollback", true),
 
 		// Workload set-images (4).
-		catalogEntry(FamilyWorkloadImages, deployTarget, "set-images", []pkgactions.Permission{
-			{Group: "apps", Resource: "deployments", Verb: "get"},
-			{Group: "apps", Resource: "deployments", Verb: "patch"},
-		}, true),
-		catalogEntry(FamilyWorkloadImages, stsTarget, "set-images", []pkgactions.Permission{
-			{Group: "apps", Resource: "statefulsets", Verb: "get"},
-			{Group: "apps", Resource: "statefulsets", Verb: "patch"},
-		}, true),
-		catalogEntry(FamilyWorkloadImages, dsTarget, "set-images", []pkgactions.Permission{
-			{Group: "apps", Resource: "daemonsets", Verb: "get"},
-			{Group: "apps", Resource: "daemonsets", Verb: "patch"},
-		}, true),
-		catalogEntry(FamilyWorkloadImages, rolloutTarget, "set-images", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "patch"},
-		}, true, "ro"),
+		catalogEntry(FamilyWorkloadImages, deployTarget, "set-images", true),
+		catalogEntry(FamilyWorkloadImages, stsTarget, "set-images", true),
+		catalogEntry(FamilyWorkloadImages, dsTarget, "set-images", true),
+		catalogEntry(FamilyWorkloadImages, rolloutTarget, "set-images", true),
 
 		// CronJob trigger (1).
-		catalogEntry(FamilyCronJobTrigger, cronTarget, "trigger", []pkgactions.Permission{
-			{Group: "batch", Resource: "cronjobs", Verb: "get"},
-			{Group: "batch", Resource: "jobs", Verb: "create"},
-		}, true),
+		catalogEntry(FamilyCronJobTrigger, cronTarget, "trigger", true),
 
 		// Argo Rollouts progressive delivery (5).
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "abort", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"},
-		}, true, "ro"),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "retry", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"},
-		}, true, "ro"),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"},
-		}, true, "ro"),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote-full", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"},
-		}, true, "ro"),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "skip-step", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "rollouts", Verb: "get"},
-			{Group: "argoproj.io", Resource: "rollouts", Subresource: "status", Verb: "patch"},
-		}, true, "ro"),
+		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "abort", true),
+		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "retry", true),
+		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote", true),
+		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote-full", true),
+		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "skip-step", true),
 
 		// Argo Workflows (2).
-		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "workflows", Verb: "get"},
-			{Group: "argoproj.io", Resource: "workflows", Verb: "patch"},
-		}, false),
-		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit", []pkgactions.Permission{
-			{Group: "argoproj.io", Resource: "workflowtemplates", Verb: "get"},
-			{Group: "argoproj.io", Resource: "workflows", Verb: "create"},
-		}, false),
+		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop", false),
+		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit", false),
 
 		// Argo CD (7).
-		catalogEntry(FamilyArgoCD, argoAppTarget, "sync", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "validate-resource", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "refresh", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "rollback", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "terminate", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "suspend", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
-		catalogEntry(FamilyArgoCD, argoAppTarget, "resume", []pkgactions.Permission{{Group: "argoproj.io", Resource: "applications", Verb: "get"}, {Group: "argoproj.io", Resource: "applications", Verb: "patch"}}, false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "sync", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "validate-resource", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "refresh", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "rollback", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "terminate", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "suspend", false),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "resume", false),
 
 		// CNPG Cluster actions (15) + restore-validation (1).
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "backup", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "backups", Verb: "create"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "switchover", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Subresource: "status", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restart", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restartInstance", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Subresource: "status", Verb: "patch"}, {Group: "", Resource: "pods", Verb: "delete"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "reload", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "fence", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "unfence", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "hibernate", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "rehydrate", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "cancelBackend", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "", Resource: "pods", Subresource: "exec", Verb: "create"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "terminateBackend", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "", Resource: "pods", Subresource: "exec", Verb: "create"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "destroyInstance", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}, {Group: "", Resource: "pods", Verb: "delete"}, {Group: "", Resource: "persistentvolumeclaims", Verb: "delete"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "setMaintenance", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "unsetMaintenance", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "configureArchiving", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restore-validation", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "clusters", Verb: "patch"}}, false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "backup", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "switchover", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restart", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restartInstance", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "reload", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "fence", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "unfence", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "hibernate", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "rehydrate", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "cancelBackend", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "terminateBackend", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "destroyInstance", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "setMaintenance", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "unsetMaintenance", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "configureArchiving", false),
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restore-validation", false),
 
 		// CNPG ScheduledBackup actions (5).
-		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "suspend", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "resume", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "run", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "backups", Verb: "create"}}, false),
-		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "setSchedule", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "repairMethod", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "scheduledbackups", Verb: "patch"}}, false),
+		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "suspend", false),
+		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "resume", false),
+		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "run", false),
+		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "setSchedule", false),
+		catalogEntry(FamilyCNPG, cnpgScheduleTarget, "repairMethod", false),
 
 		// CNPG Pooler actions (2).
-		catalogEntry(FamilyCNPG, cnpgPoolerTarget, "pause", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "poolers", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "poolers", Verb: "patch"}}, false),
-		catalogEntry(FamilyCNPG, cnpgPoolerTarget, "resume", []pkgactions.Permission{{Group: "postgresql.cnpg.io", Resource: "poolers", Verb: "get"}, {Group: "postgresql.cnpg.io", Resource: "poolers", Verb: "patch"}}, false),
+		catalogEntry(FamilyCNPG, cnpgPoolerTarget, "pause", false),
+		catalogEntry(FamilyCNPG, cnpgPoolerTarget, "resume", false),
 
 		// Velero Schedule, Backup, and Restore actions (12).
-		catalogEntry(FamilyVelero, veleroScheduleTarget, "backup", []pkgactions.Permission{{Group: "velero.io", Resource: "schedules", Verb: "get"}, {Group: "velero.io", Resource: "backups", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroScheduleTarget, "pause", []pkgactions.Permission{{Group: "velero.io", Resource: "schedules", Verb: "get"}, {Group: "velero.io", Resource: "schedules", Verb: "patch"}}, false),
-		catalogEntry(FamilyVelero, veleroScheduleTarget, "resume", []pkgactions.Permission{{Group: "velero.io", Resource: "schedules", Verb: "get"}, {Group: "velero.io", Resource: "schedules", Verb: "patch"}}, false),
-		catalogEntry(FamilyVelero, veleroBackupTarget, "delete", []pkgactions.Permission{{Group: "velero.io", Resource: "backups", Verb: "get"}, {Group: "velero.io", Resource: "deletebackuprequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroBackupTarget, "messages", []pkgactions.Permission{{Group: "velero.io", Resource: "backups", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroBackupTarget, "contents", []pkgactions.Permission{{Group: "velero.io", Resource: "backups", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroBackupTarget, "log", []pkgactions.Permission{{Group: "velero.io", Resource: "backups", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroBackupTarget, "volumes", []pkgactions.Permission{{Group: "velero.io", Resource: "backups", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroRestoreTarget, "messages", []pkgactions.Permission{{Group: "velero.io", Resource: "restores", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroRestoreTarget, "contents", []pkgactions.Permission{{Group: "velero.io", Resource: "restores", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroRestoreTarget, "log", []pkgactions.Permission{{Group: "velero.io", Resource: "restores", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
-		catalogEntry(FamilyVelero, veleroRestoreTarget, "volumes", []pkgactions.Permission{{Group: "velero.io", Resource: "restores", Verb: "get"}, {Group: "velero.io", Resource: "downloadrequests", Verb: "create"}}, false),
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "backup", false),
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "pause", false),
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "resume", false),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "delete", false),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "messages", false),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "contents", false),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "log", false),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "volumes", false),
+		catalogEntry(FamilyVelero, veleroRestoreTarget, "messages", false),
+		catalogEntry(FamilyVelero, veleroRestoreTarget, "contents", false),
+		catalogEntry(FamilyVelero, veleroRestoreTarget, "log", false),
+		catalogEntry(FamilyVelero, veleroRestoreTarget, "volumes", false),
 
 		// Node operations (5).
-		catalogEntry(FamilyNode, nodeTarget, "cordon", []pkgactions.Permission{{Group: "", Resource: "nodes", Verb: "patch"}}, true),
-		catalogEntry(FamilyNode, nodeTarget, "uncordon", []pkgactions.Permission{{Group: "", Resource: "nodes", Verb: "patch"}}, true),
-		catalogEntry(FamilyNode, nodeTarget, "drain", []pkgactions.Permission{{Group: "", Resource: "nodes", Verb: "patch"}, {Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"}}, true),
-		catalogEntry(FamilyNode, nodeTarget, "debug", []pkgactions.Permission{{Group: "", Resource: "pods", Verb: "create"}}, true),
-		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup", []pkgactions.Permission{{Group: "", Resource: "pods", Verb: "delete"}}, true),
+		catalogEntry(FamilyNode, nodeTarget, "cordon", true),
+		catalogEntry(FamilyNode, nodeTarget, "uncordon", true),
+		catalogEntry(FamilyNode, nodeTarget, "drain", true),
+		catalogEntry(FamilyNode, nodeTarget, "debug", true),
+		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup", true),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (6).
-		catalogEntry(FamilyPodSession, podTarget, "exec", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "exec", Verb: "create"}}, true),
-		catalogEntry(FamilyPodSession, podTarget, "debug", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "ephemeralcontainers", Verb: "update"}}, true),
-		catalogEntry(FamilyPodSession, podTarget, "upload-file", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "exec", Verb: "create"}}, true),
-		catalogEntry(FamilyPodSession, podTarget, "save-file", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "exec", Verb: "create"}}, true),
-		catalogEntry(FamilyPodSession, podTarget, "reveal-environment", []pkgactions.Permission{{Group: "", Resource: "pods", Verb: "get"}, {Group: "", Resource: "secrets", Verb: "get"}}, true),
-		catalogEntry(FamilyPodSession, podTarget, "port-forward", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "portforward", Verb: "create"}}, true),
+		// Pod interactive, debug, file, env, and port-forward sessions (7).
+		catalogEntry(FamilyPodSession, podTarget, "exec", true),
+		catalogEntry(FamilyPodSession, podTarget, "debug", true),
+		catalogEntry(FamilyPodSession, podTarget, "upload-file", true),
+		catalogEntry(FamilyPodSession, podTarget, "save-file", true),
+		catalogEntry(FamilyPodSession, podTarget, "reveal-environment", true),
+		catalogEntry(FamilyPodSession, podTarget, "port-forward", true),
+		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop", true),
 
 		// Generic Kubernetes resource mutations (4).
-		catalogEntry(FamilyGenericResource, genericTarget, "apply", nil, false),
-		catalogEntry(FamilyGenericResource, genericTarget, "update", nil, false),
-		catalogEntry(FamilyGenericResource, genericTarget, "patch", nil, false),
-		catalogEntry(FamilyGenericResource, genericTarget, "delete", nil, false),
+		catalogEntry(FamilyGenericResource, genericTarget, "apply", false),
+		catalogEntry(FamilyGenericResource, genericTarget, "update", false),
+		catalogEntry(FamilyGenericResource, genericTarget, "patch", false),
+		catalogEntry(FamilyGenericResource, genericTarget, "delete", false),
 
 		// Native Helm release operations (6).
-		catalogEntry(FamilyHelm, helmTarget, "install", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "create"}}, false),
-		catalogEntry(FamilyHelm, helmTarget, "upgrade", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "create"}}, false),
-		catalogEntry(FamilyHelm, helmTarget, "rollback", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "create"}}, false),
-		catalogEntry(FamilyHelm, helmTarget, "uninstall", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "delete"}}, false),
-		catalogEntry(FamilyHelm, helmTarget, "apply-values", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "create"}}, false),
-		catalogEntry(FamilyHelm, helmTarget, "set-source", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "patch"}}, false),
+		catalogEntry(FamilyHelm, helmTarget, "install", false),
+		catalogEntry(FamilyHelm, helmTarget, "upgrade", false),
+		catalogEntry(FamilyHelm, helmTarget, "rollback", false),
+		catalogEntry(FamilyHelm, helmTarget, "uninstall", false),
+		catalogEntry(FamilyHelm, helmTarget, "apply-values", false),
+		catalogEntry(FamilyHelm, helmTarget, "set-source", false),
 
 		// Cluster API session connect (1).
-		catalogEntry(FamilyCAPI, capiTarget, "connect", []pkgactions.Permission{{Group: "cluster.x-k8s.io", Resource: "clusters", Verb: "get"}, {Group: "", Resource: "secrets", Verb: "get"}}, false),
+		catalogEntry(FamilyCAPI, capiTarget, "connect", false),
 
 		// Operational probes, service curl, runtime evidence, self-upgrade, cloud install (5).
-		catalogEntry(FamilyOperationalProbes, traceTarget, "probe-in-cluster", []pkgactions.Permission{{Group: "", Resource: "pods", Verb: "create"}}, false),
-		catalogEntry(FamilyOperationalProbes, svcTarget, "curl", []pkgactions.Permission{{Group: "", Resource: "services", Verb: "get"}}, false),
-		catalogEntry(FamilyOperationalProbes, appEvidenceTarget, "collect", []pkgactions.Permission{{Group: "", Resource: "pods", Subresource: "portforward", Verb: "create"}}, false),
-		catalogEntry(FamilyOperationalProbes, deployTarget, "self-upgrade", []pkgactions.Permission{{Group: "apps", Resource: "deployments", Verb: "patch"}}, false),
-		catalogEntry(FamilyOperationalProbes, cloudInstallTarget, "start", []pkgactions.Permission{{Group: "", Resource: "secrets", Verb: "create"}}, false),
+		catalogEntry(FamilyOperationalProbes, traceTarget, "probe-in-cluster", false),
+		catalogEntry(FamilyOperationalProbes, svcTarget, "curl", false),
+		catalogEntry(FamilyOperationalProbes, appEvidenceTarget, "collect", false),
+		catalogEntry(FamilyOperationalProbes, deployTarget, "self-upgrade", false),
+		catalogEntry(FamilyOperationalProbes, cloudInstallTarget, "start", false),
 	}
 
-	// FluxCD actions across all 8 Flux kinds (31).
-	for _, ft := range fluxCatalogTargets {
+	// FluxCD actions across all Flux kinds in pkg/gitops (31).
+	for _, fk := range gitops.FluxKinds() {
+		target := pkgactions.TargetResource{
+			Group:    fk.GVR.Group,
+			Version:  fk.GVR.Version,
+			Kind:     fk.Kind,
+			Resource: fk.GVR.Resource,
+			Scope:    pkgactions.ScopeNamespaced,
+		}
 		verbs := []string{"reconcile", "suspend", "resume"}
-		if ft.syncWithSource {
+		if fluxSupportsSyncWithSource(fk) {
 			verbs = append(verbs, "sync-with-source")
 		}
 		for _, verb := range verbs {
-			entries = append(entries, catalogEntry(
-				FamilyFluxCD,
-				ft.target,
-				verb,
-				[]pkgactions.Permission{
-					{Group: ft.target.Group, Resource: ft.target.Resource, Verb: "get"},
-					{Group: ft.target.Group, Resource: ft.target.Resource, Verb: "patch"},
-				},
-				true,
-			))
+			entries = append(entries, catalogEntry(FamilyFluxCD, target, verb, true))
 		}
 	}
 

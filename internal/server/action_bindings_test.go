@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -34,16 +34,15 @@ var nonActionAPIRoutes = map[string]string{
 	"POST /api/prometheus/rightsizing/scan":                         "query: Prometheus rightsizing scan start (read-only)",
 	"DELETE /api/prometheus/rightsizing/scan/{scanId}":              "local-management: cancel/clear in-memory rightsizing scan",
 
-	// Local session upgrades and local tunnel/connection/context controls.
-	"GET /api/local-terminal":           "local-management: local host shell WebSocket upgrade (non-cluster)",
-	"DELETE /api/portforwards/{id}":     "local-management: stop local host port-forward tunnel",
-	"POST /api/contexts/{name}":         "local-management: switch active local kubeconfig context",
-	"POST /api/cluster/namespace":       "local-management: switch active UI/session namespace filter",
-	"POST /api/connection/retry":        "local-management: retry local cluster connection",
-	"POST /api/prometheus/connect":      "local-management: reconnect Prometheus metrics client",
+	// Local session upgrades and local connection/context controls.
+	"GET /api/local-terminal":                "local-management: local host shell WebSocket upgrade (non-cluster)",
+	"POST /api/contexts/{name}":              "local-management: switch active local kubeconfig context",
+	"POST /api/cluster/namespace":            "local-management: switch active UI/session namespace filter",
+	"POST /api/connection/retry":             "local-management: retry local cluster connection",
+	"POST /api/prometheus/connect":           "local-management: reconnect Prometheus metrics client",
 	"POST /api/agent/metrics-source/refresh": "local-management: refresh Hub metrics source selection",
-	"POST /api/traffic/source":          "local-management: select active traffic data source",
-	"POST /api/traffic/connect":         "local-management: connect traffic data source",
+	"POST /api/traffic/source":               "local-management: select active traffic data source",
+	"POST /api/traffic/connect":              "local-management: connect traffic data source",
 
 	// Local Helm chart repository / OCI source configuration (non-cluster).
 	"POST /api/helm/repositories":               "settings: add local Helm chart repository",
@@ -52,11 +51,11 @@ var nonActionAPIRoutes = map[string]string{
 	"DELETE /api/helm/oci-sources":              "settings: remove local Helm OCI chart source",
 
 	// Local AI investigation run lifecycle & consent.
-	"POST /api/diagnose/runs":             "local-management: start local AI investigation run",
-	"POST /api/diagnose/runs/{id}/turns":  "local-management: send follow-up turn to local AI run",
-	"POST /api/diagnose/runs/{id}/stop":   "local-management: stop local AI investigation run",
-	"POST /api/diagnose/history/clear":    "local-management: clear local AI investigation history",
-	"POST /api/diagnose/consent":          "settings: persist local AI investigation consent",
+	"POST /api/diagnose/runs":            "local-management: start local AI investigation run",
+	"POST /api/diagnose/runs/{id}/turns": "local-management: send follow-up turn to local AI run",
+	"POST /api/diagnose/runs/{id}/stop":  "local-management: stop local AI investigation run",
+	"POST /api/diagnose/history/clear":   "local-management: clear local AI investigation history",
+	"POST /api/diagnose/consent":         "settings: persist local AI investigation consent",
 
 	// Local Cloud Connect driver state (start itself is bound as a cluster action).
 	"POST /api/cloud/install/prepare": "local-management: render/preflight Cloud Connect chart (read-only)",
@@ -64,23 +63,23 @@ var nonActionAPIRoutes = map[string]string{
 	"POST /api/cloud/install/dismiss": "local-management: dismiss local Cloud Connect prompt",
 
 	// Local settings, startup config, integration config, usage data, UI state.
-	"PUT /api/settings":                        "settings: persist user UI settings",
-	"PUT /api/settings/audit":                  "settings: persist cluster audit settings",
-	"PUT /api/config":                          "settings: persist startup config",
-	"PUT /api/integrations/prometheus":         "settings: persist Prometheus URL setting",
-	"PUT /api/integrations/cost":               "settings: persist cost source setting",
-	"PUT /api/integrations/argocd":             "settings: persist Argo CD integration config",
-	"PUT /api/integrations/connections":        "settings: persist local integration connection",
-	"POST /api/integrations/openobserve/setup": "settings: configure local OpenObserve connection",
-	"DELETE /api/integrations/openobserve":     "settings: remove local OpenObserve connections",
+	"PUT /api/settings":                           "settings: persist user UI settings",
+	"PUT /api/settings/audit":                     "settings: persist cluster audit settings",
+	"PUT /api/config":                             "settings: persist startup config",
+	"PUT /api/integrations/prometheus":            "settings: persist Prometheus URL setting",
+	"PUT /api/integrations/cost":                  "settings: persist cost source setting",
+	"PUT /api/integrations/argocd":                "settings: persist Argo CD integration config",
+	"PUT /api/integrations/connections":           "settings: persist local integration connection",
+	"POST /api/integrations/openobserve/setup":    "settings: configure local OpenObserve connection",
+	"DELETE /api/integrations/openobserve":        "settings: remove local OpenObserve connections",
 	"DELETE /api/integrations/openobserve/cluster": "settings: remove cluster OpenObserve mapping",
-	"PUT /api/usage-data":                      "settings: persist opt-in usage telemetry preference",
-	"POST /api/usage-data/event":               "local-management: record local usage counter",
-	"POST /api/usage-data/prompt-shown":        "local-management: record local usage prompt dismissal",
-	"POST /api/version-check/browser":          "local-management: browser-side version check state",
-	"POST /api/github/star":                    "local-management: trigger GitHub star helper",
-	"POST /api/github/dismiss":                 "local-management: dismiss GitHub star banner",
-	"POST /api/whats-new/seen":                 "local-management: record seen release notes version",
+	"PUT /api/usage-data":                         "settings: persist opt-in usage telemetry preference",
+	"POST /api/usage-data/event":                  "local-management: record local usage counter",
+	"POST /api/usage-data/prompt-shown":           "local-management: record local usage prompt dismissal",
+	"POST /api/version-check/browser":             "local-management: browser-side version check state",
+	"POST /api/github/star":                       "local-management: trigger GitHub star helper",
+	"POST /api/github/dismiss":                    "local-management: dismiss GitHub star banner",
+	"POST /api/whats-new/seen":                    "local-management: record seen release notes version",
 
 	// Desktop OS helpers.
 	"POST /api/desktop/open-url":     "local-management: desktop open external URL",
@@ -149,29 +148,35 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		}
 	}
 
-	// 2. Explicit GET session upgrades coverage.
-	execBinding, ok := boundRoutes["GET /api/pods/{namespace}/{name}/exec"]
-	if !ok || !slices.Equal(execBinding.ActionIDs, []pkgactions.ActionID{resourceactions.ActionPodExec}) {
-		t.Fatalf("GET /api/pods/{namespace}/{name}/exec binding = %+v (ok=%v), want [%s]", execBinding.ActionIDs, ok, resourceactions.ActionPodExec)
+	// 2. Explicit GET session upgrades and port-forward lifecycle bindings.
+	for route, wantID := range map[string]pkgactions.ActionID{
+		"GET /api/pods/{namespace}/{name}/exec": resourceactions.ActionPodExec,
+		"POST /api/portforwards":                resourceactions.ActionPodPortForward,
+		"DELETE /api/portforwards/{id}":         resourceactions.ActionPodPortForwardStop,
+	} {
+		b, ok := boundRoutes[route]
+		if !ok || !slices.Equal(b.ActionIDs, []pkgactions.ActionID{wantID}) {
+			t.Errorf("route %q binding = %v (ok=%v), want [%s]", route, b.ActionIDs, ok, wantID)
+		}
 	}
 	if !seenNonAction["GET /api/local-terminal"] {
 		t.Fatal("GET /api/local-terminal was not observed as an explicit local session upgrade exception")
 	}
 
-	// 3. Mounted Helm transport aliases must bind to the same logical ActionIDs.
+	// 3. Mounted Helm transport aliases and CAPI connect bindings.
 	for route, wantID := range map[string]pkgactions.ActionID{
-		"POST /api/helm/releases":                                        resourceactions.ActionHelmInstall,
-		"POST /api/helm/releases/install-stream":                         resourceactions.ActionHelmInstall,
-		"POST /api/helm/releases/{namespace}/{name}/upgrade":             resourceactions.ActionHelmUpgrade,
-		"POST /api/helm/releases/{namespace}/{name}/upgrade-stream":      resourceactions.ActionHelmUpgrade,
-		"POST /api/helm/releases/{namespace}/{name}/source/upgrade":      resourceactions.ActionHelmUpgrade,
+		"POST /api/helm/releases":                                          resourceactions.ActionHelmInstall,
+		"POST /api/helm/releases/install-stream":                           resourceactions.ActionHelmInstall,
+		"POST /api/helm/releases/{namespace}/{name}/upgrade":               resourceactions.ActionHelmUpgrade,
+		"POST /api/helm/releases/{namespace}/{name}/upgrade-stream":        resourceactions.ActionHelmUpgrade,
+		"POST /api/helm/releases/{namespace}/{name}/source/upgrade":        resourceactions.ActionHelmUpgrade,
 		"POST /api/helm/releases/{namespace}/{name}/source/upgrade-stream": resourceactions.ActionHelmUpgrade,
-		"POST /api/helm/releases/{namespace}/{name}/rollback":            resourceactions.ActionHelmRollback,
-		"POST /api/helm/releases/{namespace}/{name}/rollback-stream":     resourceactions.ActionHelmRollback,
-		"PUT /api/helm/releases/{namespace}/{name}/values":               resourceactions.ActionHelmApplyValues,
-		"PUT /api/helm/releases/{namespace}/{name}/source":               resourceactions.ActionHelmSetSource,
-		"DELETE /api/helm/releases/{namespace}/{name}":                   resourceactions.ActionHelmUninstall,
-		"POST /api/capi/clusters/{ns}/{name}/connect":                    resourceactions.ActionCAPIClusterConnect,
+		"POST /api/helm/releases/{namespace}/{name}/rollback":              resourceactions.ActionHelmRollback,
+		"POST /api/helm/releases/{namespace}/{name}/rollback-stream":       resourceactions.ActionHelmRollback,
+		"PUT /api/helm/releases/{namespace}/{name}/values":                 resourceactions.ActionHelmApplyValues,
+		"PUT /api/helm/releases/{namespace}/{name}/source":                 resourceactions.ActionHelmSetSource,
+		"DELETE /api/helm/releases/{namespace}/{name}":                     resourceactions.ActionHelmUninstall,
+		"POST /api/capi/clusters/{ns}/{name}/connect":                      resourceactions.ActionCAPIClusterConnect,
 	} {
 		b, ok := boundRoutes[route]
 		if !ok || !slices.Equal(b.ActionIDs, []pkgactions.ActionID{wantID}) {
@@ -189,103 +194,181 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		}
 	}
 
-	// 5. Exercise dynamic RouteBinding.Resolve callbacks against real chi URL params.
-	withChiParams := func(params map[string]string) *http.Request {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/", nil)
-		rctx := chi.NewRouteContext()
-		for k, v := range params {
-			rctx.URLParams.Add(k, v)
+	// 5. Verify exact multi-ID sets and arity derived from actual provider dispatch tables.
+	expectSet := func(route string, want []pkgactions.ActionID) {
+		t.Helper()
+		b, ok := boundRoutes[route]
+		if !ok {
+			t.Errorf("missing bound route %q", route)
+			return
 		}
-		return req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
-	}
-
-	// Workloads restart / scale / images / rollback.
-	for route, kindParams := range map[string]map[string]pkgactions.ActionID{
-		"POST /api/workloads/{kind}/{namespace}/{name}/restart": {
-			"deployments":  pkgactions.ActionDeploymentRestart,
-			"statefulsets": pkgactions.ActionStatefulSetRestart,
-			"daemonsets":   pkgactions.ActionDaemonSetRestart,
-			"rollouts":     pkgactions.ActionRolloutRestart,
-		},
-		"POST /api/workloads/{kind}/{namespace}/{name}/scale": {
-			"deployments":  pkgactions.ActionDeploymentScale,
-			"statefulsets": pkgactions.ActionStatefulSetScale,
-			"rollouts":     pkgactions.ActionRolloutScale,
-		},
-		"POST /api/workloads/{kind}/{namespace}/{name}/images": {
-			"deployments":  resourceactions.ActionDeploymentSetImages,
-			"statefulsets": resourceactions.ActionStatefulSetSetImages,
-			"daemonsets":   resourceactions.ActionDaemonSetSetImages,
-			"rollouts":     resourceactions.ActionRolloutSetImages,
-		},
-		"POST /api/workloads/{kind}/{namespace}/{name}/rollback": {
-			"deployments":  resourceactions.ActionDeploymentRollback,
-			"statefulsets": resourceactions.ActionStatefulSetRollback,
-			"daemonsets":   resourceactions.ActionDaemonSetRollback,
-			"rollouts":     resourceactions.ActionRolloutRollback,
-		},
-	} {
-		b := boundRoutes[route]
-		for kind, wantID := range kindParams {
-			got, ok := b.Resolve(withChiParams(map[string]string{"kind": kind}))
-			if !ok || got.Spec.ID != wantID {
-				t.Errorf("%s Resolve(kind=%s) = %q (ok=%v), want %q", route, kind, got.Spec.ID, ok, wantID)
-			}
+		got := slices.Clone(b.ActionIDs)
+		wantSorted := slices.Clone(want)
+		slices.Sort(got)
+		slices.Sort(wantSorted)
+		if !slices.Equal(got, wantSorted) {
+			t.Errorf("route %q ActionIDs = %v, want %v", route, got, wantSorted)
 		}
 	}
 
-	// Rollout operations, CNPG actions, Velero run artifacts, Flux verbs.
-	rolloutB := boundRoutes["POST /api/rollouts/{namespace}/{name}/{action}"]
+	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/actions/execute", reg.ReviewedCapability().Actions)
+	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/restart", []pkgactions.ActionID{
+		pkgactions.ActionDeploymentRestart,
+		pkgactions.ActionStatefulSetRestart,
+		pkgactions.ActionDaemonSetRestart,
+		pkgactions.ActionRolloutRestart,
+	})
+	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/scale", []pkgactions.ActionID{
+		pkgactions.ActionDeploymentScale,
+		pkgactions.ActionStatefulSetScale,
+		pkgactions.ActionRolloutScale,
+	})
+	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/images", []pkgactions.ActionID{
+		resourceactions.ActionDeploymentSetImages,
+		resourceactions.ActionStatefulSetSetImages,
+		resourceactions.ActionDaemonSetSetImages,
+		resourceactions.ActionRolloutSetImages,
+	})
+	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/rollback", []pkgactions.ActionID{
+		resourceactions.ActionDeploymentRollback,
+		resourceactions.ActionStatefulSetRollback,
+		resourceactions.ActionDaemonSetRollback,
+		resourceactions.ActionRolloutRollback,
+	})
+
+	rolloutWant := make([]pkgactions.ActionID, 0, len(rolloutOperations))
 	for action := range rolloutOperations {
-		got, ok := rolloutB.Resolve(withChiParams(map[string]string{"action": action}))
-		if !ok || got.Spec.Key.Action != action {
-			t.Errorf("rollout Resolve(action=%s) = %q, %v", action, got.Spec.ID, ok)
-		}
+		rolloutWant = append(rolloutWant, pkgactions.ActionKey{Group: "argoproj.io", Kind: "Rollout", Action: action}.ID())
 	}
-	cnpgClusterB := boundRoutes["POST /api/cnpg/clusters/{namespace}/{name}/actions/{action}"]
+	expectSet("POST /api/rollouts/{namespace}/{name}/{action}", rolloutWant)
+
+	cnpgClusterWant := make([]pkgactions.ActionID, 0, len(cnpgsvc.ClusterActions()))
 	for _, action := range cnpgsvc.ClusterActions() {
-		got, ok := cnpgClusterB.Resolve(withChiParams(map[string]string{"action": action}))
-		if !ok || got.Spec.Key.Action != action {
-			t.Errorf("cnpg cluster Resolve(action=%s) = %q, %v", action, got.Spec.ID, ok)
-		}
+		cnpgClusterWant = append(cnpgClusterWant, pkgactions.ActionKey{Group: "postgresql.cnpg.io", Kind: "Cluster", Action: action}.ID())
 	}
-	cnpgSchedB := boundRoutes["POST /api/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}"]
+	expectSet("POST /api/cnpg/clusters/{namespace}/{name}/actions/{action}", cnpgClusterWant)
+
+	cnpgSchedWant := make([]pkgactions.ActionID, 0, len(cnpgsvc.ScheduleActions()))
 	for _, action := range cnpgsvc.ScheduleActions() {
-		got, ok := cnpgSchedB.Resolve(withChiParams(map[string]string{"action": action}))
-		if !ok || got.Spec.Key.Action != action {
-			t.Errorf("cnpg schedule Resolve(action=%s) = %q, %v", action, got.Spec.ID, ok)
-		}
+		cnpgSchedWant = append(cnpgSchedWant, pkgactions.ActionKey{Group: "postgresql.cnpg.io", Kind: "ScheduledBackup", Action: action}.ID())
 	}
-	cnpgPoolerB := boundRoutes["POST /api/cnpg/poolers/{namespace}/{name}/actions/{action}"]
+	expectSet("POST /api/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", cnpgSchedWant)
+
+	cnpgPoolerWant := make([]pkgactions.ActionID, 0, len(poolerActions))
 	for _, action := range poolerActions {
-		got, ok := cnpgPoolerB.Resolve(withChiParams(map[string]string{"action": action}))
-		if !ok || got.Spec.Key.Action != action {
-			t.Errorf("cnpg pooler Resolve(action=%s) = %q, %v", action, got.Spec.ID, ok)
-		}
+		cnpgPoolerWant = append(cnpgPoolerWant, pkgactions.ActionKey{Group: "postgresql.cnpg.io", Kind: "Pooler", Action: action}.ID())
 	}
+	expectSet("POST /api/cnpg/poolers/{namespace}/{name}/actions/{action}", cnpgPoolerWant)
+
 	for _, verb := range []string{"messages", "contents", "log", "volumes"} {
-		veleroB := boundRoutes["POST /api/velero/{kind}/{namespace}/{name}/"+verb]
-		for _, kind := range []string{"backups", "restores"} {
-			if got, ok := veleroB.Resolve(withChiParams(map[string]string{"kind": kind})); !ok || got.Spec.Key.Action != verb {
-				t.Errorf("velero %s Resolve(kind=%s) = %q, %v", verb, kind, got.Spec.ID, ok)
-			}
+		want := make([]pkgactions.ActionID, 0, len(veleroRunKinds))
+		for _, kind := range veleroRunKinds {
+			want = append(want, pkgactions.ActionKey{Group: veleroGroup, Kind: kind, Action: verb}.ID())
 		}
+		expectSet("POST /api/velero/{kind}/{namespace}/{name}/"+verb, want)
 	}
 	for _, verb := range []string{"reconcile", "sync-with-source", "suspend", "resume"} {
-		fluxB := boundRoutes["POST /api/flux/{kind}/{namespace}/{name}/"+verb]
-		kinds := []string{"kustomization", "helmrelease", "gitrepository", "ocirepository", "helmrepository", "helmchart", "bucket"}
-		if verb != "sync-with-source" {
-			kinds = append(kinds, "alert")
+		expectSet("POST /api/flux/{kind}/{namespace}/{name}/"+verb, resourceactions.FluxActionIDs(verb))
+	}
+}
+
+func TestBoundHTTPHandlersPreserveNativeBehaviorAndKindSpellings(t *testing.T) {
+	router, dyn := reviewedRestartRouter(t, reviewedDeployment())
+	previousStatus := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(previousStatus) })
+
+	// 1. Native Velero handler rejects singular kind spellings ("backup", "restore").
+	for _, kind := range []string{"backup", "restore"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/velero/"+kind+"/velero/nightly/messages", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/velero/%s/.../messages status = %d, want 400 (body %s)", kind, w.Code, w.Body.String())
 		}
-		for _, kind := range kinds {
-			if got, ok := fluxB.Resolve(withChiParams(map[string]string{"kind": kind})); !ok || got.Spec.Key.Action != verb {
-				t.Errorf("flux %s Resolve(kind=%s) = %q, %v", verb, kind, got.Spec.ID, ok)
-			}
+	}
+
+	// 2. Native Rollout handler rejects unknown action with 400.
+	{
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/rollouts/prod/web/bogus", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/rollouts/.../bogus status = %d, want 400 (body %s)", w.Code, w.Body.String())
 		}
-		if verb == "sync-with-source" {
-			if got, ok := fluxB.Resolve(withChiParams(map[string]string{"kind": "alert"})); ok {
-				t.Errorf("flux sync-with-source Resolve(kind=alert) unexpectedly matched %q", got.Spec.ID)
-			}
+	}
+
+	// 3. Manual workload routes preserve their old accepted kind spellings (rejecting short aliases like "deploy", "ro").
+	for _, tc := range []struct {
+		path string
+		body string
+	}{
+		{"/api/workloads/deploy/prod/web/pause", ""},
+		{"/api/workloads/deploy/prod/web/restart", ""},
+		{"/api/workloads/ro/prod/web/restart", ""},
+		{"/api/workloads/deploy/prod/web/scale", `{"replicas":2}`},
+		{"/api/workloads/ro/prod/web/scale", `{"replicas":2}`},
+		{"/api/workloads/ro/prod/web/actions/preview", `{"action":"scale","parameters":{"replicas":2}}`},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST %s status = %d, want 400 (body %s)", tc.path, w.Code, w.Body.String())
+		}
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("rejected requests reached Kubernetes: %v", dyn.Actions())
+	}
+
+	// 4. Reviewed workload endpoint preserves BuiltinForName aliases (e.g. "deploy").
+	{
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/deploy/prod/web/actions/preview", strings.NewReader(`{"action":"pause"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Errorf("POST /api/workloads/deploy/.../actions/preview status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+	}
+
+	// 5. Bound DELETE /api/portforwards/{id} preserves native handle ownership and close behavior.
+	{
+		req := httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/portforwards/nonexistent-session", nil)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("DELETE missing portforward status = %d, want 404 (body %s)", w.Code, w.Body.String())
+		}
+
+		stopCh := make(chan struct{})
+		const sessionID = "test-bound-pf-session"
+		pfManager.mu.Lock()
+		pfManager.sessions[sessionID] = &PortForwardSession{ID: sessionID, stopCh: stopCh}
+		pfManager.mu.Unlock()
+		t.Cleanup(func() {
+			pfManager.mu.Lock()
+			delete(pfManager.sessions, sessionID)
+			pfManager.mu.Unlock()
+		})
+
+		req = httptest.NewRequest(http.MethodDelete, "http://127.0.0.1/api/portforwards/"+sessionID, nil)
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("DELETE active portforward status = %d, want 200 (body %s)", w.Code, w.Body.String())
+		}
+		select {
+		case <-stopCh:
+		default:
+			t.Fatal("expected DELETE /api/portforwards/{id} to close session stopCh")
+		}
+		pfManager.mu.Lock()
+		_, stillPresent := pfManager.sessions[sessionID]
+		pfManager.mu.Unlock()
+		if stillPresent {
+			t.Fatal("expected DELETE /api/portforwards/{id} to remove session from pfManager")
 		}
 	}
 }

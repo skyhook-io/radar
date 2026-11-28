@@ -15,7 +15,6 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
 )
 
 type applyResourceInput struct {
@@ -35,9 +34,6 @@ type applyMutationTarget struct {
 }
 
 func handleApplyResource(ctx context.Context, req *mcp.CallToolRequest, input applyResourceInput) (*mcp.CallToolResult, any, error) {
-	if _, err := resolveCatalogActionID(resourceactions.ActionResourceApply); err != nil {
-		return nil, nil, err
-	}
 	yamlContent := strings.TrimSpace(input.YAML)
 	if yamlContent == "" {
 		return nil, nil, fmt.Errorf("yaml is required")

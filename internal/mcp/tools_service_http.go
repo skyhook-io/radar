@@ -37,9 +37,6 @@ type curlServiceInput struct {
 }
 
 func handleCurlService(ctx context.Context, _ *mcp.CallToolRequest, in curlServiceInput) (*mcp.CallToolResult, any, error) {
-	if _, err := resolveCatalogActionID(resourceactions.ActionServiceCurl); err != nil {
-		return nil, nil, err
-	}
 	r := (&http.Request{Method: http.MethodPost, URL: &url.URL{Path: "/mcp"}}).WithContext(ctx)
 	audit := auth.AuditActionDetails{Action: "curl_service", Kind: "Service", Namespace: in.Namespace, Name: in.Name, Source: "mcp", Outcome: "failed"}
 	defer func() { auth.AuditLogAction(r, audit) }()

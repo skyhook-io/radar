@@ -186,9 +186,6 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if input.Revision == nil {
 			return nil, nil, fmt.Errorf("revision is required for rollback action (list valid numbers with get_resource include=revisions)")
 		}
-		if _, ok := resourceactions.Default().ResolveUnqualified(kind, "rollback"); !ok {
-			return nil, nil, fmt.Errorf("rollback is not supported for %s", kind)
-		}
 		resp, err := rollbackResult(kind, input.Namespace, input.Name, *input.Revision,
 			k8s.RollbackWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Revision, dynClient))
 		if err != nil {
@@ -282,9 +279,6 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
-	if _, err := resolveCatalogActionID(op.ActionID); err != nil {
-		return nil, nil, err
-	}
 
 	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
@@ -322,13 +316,9 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 	}
-	entry, err := resolveCatalogActionID(actionID)
-	if err != nil {
-		return nil, nil, err
-	}
 
-	switch action {
-	case "trigger":
+	switch actionID {
+	case resourceactions.ActionCronJobTrigger:
 		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, input.JobName, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("trigger failed: %w", err)
@@ -339,8 +329,9 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"jobName": job.GetName(),
 		})
 
-	case "suspend":
-		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+	case pkgactions.ActionCronJobSuspend:
+		key, _ := pkgactions.ParseActionID(actionID)
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, key, resourceactions.DirectRequest{
 			Client:    dynClient,
 			Namespace: input.Namespace,
 			Name:      input.Name,
@@ -353,8 +344,9 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"message": fmt.Sprintf("Suspended CronJob %s/%s", input.Namespace, input.Name),
 		})
 
-	case "resume":
-		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+	case pkgactions.ActionCronJobResume:
+		key, _ := pkgactions.ParseActionID(actionID)
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, key, resourceactions.DirectRequest{
 			Client:    dynClient,
 			Namespace: input.Namespace,
 			Name:      input.Name,
@@ -885,12 +877,9 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
 	}
-	if _, err := resolveCatalogActionID(actionID); err != nil {
-		return nil, nil, err
-	}
 
-	switch action {
-	case "cordon":
+	switch actionID {
+	case resourceactions.ActionNodeCordon:
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)
 		}
@@ -899,7 +888,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s cordoned (marked unschedulable)", input.Name),
 		})
 
-	case "uncordon":
+	case resourceactions.ActionNodeUncordon:
 		if err := k8s.UncordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("uncordon failed: %w", err)
 		}
@@ -908,7 +897,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s uncordoned (marked schedulable)", input.Name),
 		})
 
-	case "drain":
+	case resourceactions.ActionNodeDrain:
 		// Default deleteEmptyDirData to true (most pods use emptyDir for tmp/caches)
 		deleteLocal := true
 		if input.DeleteEmptyDirData != nil {

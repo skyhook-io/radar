@@ -89,9 +89,6 @@ func registerExecTools(server *mcp.Server, paramRegistry *toolParamRegistry, ann
 }
 
 func handleExecPod(ctx context.Context, req *mcp.CallToolRequest, input execPodInput) (*mcp.CallToolResult, any, error) {
-	if _, err := resolveCatalogActionID(resourceactions.ActionPodExec); err != nil {
-		return nil, nil, err
-	}
 	start := time.Now()
 	delegated := false
 	defer func() {
