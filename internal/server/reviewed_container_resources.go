@@ -20,7 +20,7 @@ type containerResourceChange struct {
 	containerResourcePair
 }
 
-func resolveContainerResources(in workloadActionInput) (*containerResourceChange, error) {
+func resolveContainerResources(in containerResourcesActionParameters) (*containerResourceChange, error) {
 	dimension := string(in.Resource)
 	if len(validation.IsDNS1123Label(string(in.Container))) != 0 || (dimension != "cpu" && dimension != "memory") || (in.Request == "" && in.Limit == "") {
 		return nil, errors.New("setContainerResources requires a regular container name, resource cpu or memory, and a request or limit")

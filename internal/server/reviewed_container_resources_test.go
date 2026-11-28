@@ -125,10 +125,11 @@ func TestReviewedContainerResourcesRoute(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedResourceDeployment()
 			router, dyn := resourceActionRouter(t, obj, nil)
-			in := map[string]any{"action": "setContainerResources", "resource": tc.dimension, "container": "api"}
-			maps.Copy(in, tc.args)
+			params := map[string]any{"resource": tc.dimension, "container": "api"}
+			maps.Copy(params, tc.args)
+			in := map[string]any{"action": "setContainerResources", "parameters": params}
 			code, v := requestWorkloadAction(t, router, "Deployment", "preview", in)
-			if code != 200 || !reflect.DeepEqual(v["before"], tc.before) || !reflect.DeepEqual(v["after"], tc.after) || v["container"] != in["container"] || v["resource"] != tc.dimension || v["field"] != fmt.Sprintf("spec.template.spec.containers[name=%q].resources", in["container"]) || writes(dyn) != 0 {
+			if code != 200 || !reflect.DeepEqual(v["before"], tc.before) || !reflect.DeepEqual(v["after"], tc.after) || v["container"] != params["container"] || v["resource"] != tc.dimension || v["field"] != fmt.Sprintf("spec.template.spec.containers[name=%q].resources", params["container"]) || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
 			in["uid"], in["reviewToken"], in["expectedResourceVersion"] = v["uid"], v["reviewToken"], v["resourceVersion"]
@@ -137,7 +138,7 @@ func TestReviewedContainerResourcesRoute(t *testing.T) {
 				t.Fatal(code, receipt, dyn.Actions())
 			}
 			patch := dyn.Actions()[len(dyn.Actions())-1].(clienttesting.PatchAction).GetPatch()
-			if strings.Contains(string(patch), "proxy") || strings.Contains(string(patch), "image") || (in["request"] == nil && strings.Contains(string(patch), "\"requests\"")) || (in["limit"] == nil && strings.Contains(string(patch), "\"limits\"")) {
+			if strings.Contains(string(patch), "proxy") || strings.Contains(string(patch), "image") || (params["request"] == nil && strings.Contains(string(patch), "\"requests\"")) || (params["limit"] == nil && strings.Contains(string(patch), "\"limits\"")) {
 				t.Fatal("extra field in patch", string(patch))
 			}
 			code, replay := requestWorkloadAction(t, router, "Deployment", "execute", in)
@@ -169,7 +170,7 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 		{"null limit", map[string]any{"limit": nil, "request": "256Mi"}, nil, 400, ""},
 		{"null container", map[string]any{"container": nil}, nil, 400, ""},
 		{"bad resource", map[string]any{"resource": "gpu"}, nil, 400, ""},
-		{"field smuggled into scale", map[string]any{"action": "scale", "replicas": int64(2)}, nil, 400, ""},
+		{"extra parameter key", map[string]any{"extra": "value"}, nil, 400, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedResourceDeployment()
@@ -177,14 +178,29 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 				tc.mutate(obj)
 			}
 			router, dyn := resourceActionRouter(t, obj, nil)
-			in := map[string]any{"action": "setContainerResources", "container": "api", "resource": "memory", "limit": "512Mi"}
-			maps.Copy(in, tc.input)
+			params := map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}
+			maps.Copy(params, tc.input)
+			in := map[string]any{"action": "setContainerResources", "parameters": params}
 			code, v := requestWorkloadAction(t, router, "Deployment", "preview", in)
 			if code != tc.code || (tc.reason != "" && v["error_code"] != tc.reason) || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
 		})
 	}
+	t.Run("strict parameter decoding", func(t *testing.T) {
+		router, dyn := resourceActionRouter(t, reviewedResourceDeployment(), nil)
+		for _, raw := range []string{
+			`{"action":"setContainerResources","container":"api","resource":"memory","limit":"512Mi"}`,
+			`{"action":"setContainerResources","parameters":null}`,
+			`{"action":"setContainerResources","parameters":{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}}`,
+			`{"action":"scale","parameters":{"replicas":2,"limit":"512Mi"}}`,
+		} {
+			code, v := requestWorkloadAction(t, router, "Deployment", "preview", raw)
+			if code != 400 || writes(dyn) != 0 {
+				t.Fatalf("%s: %d %v", raw, code, v)
+			}
+		}
+	})
 }
 
 func TestReviewedResourceBindingAndAdmission(t *testing.T) {
@@ -197,18 +213,19 @@ func TestReviewedResourceBindingAndAdmission(t *testing.T) {
 		}
 		container["image"] = "rewritten:2"
 	})
-	in := map[string]any{"action": "setContainerResources", "container": "api", "resource": "memory", "request": "128Mi", "limit": "512Mi"}
+	params := map[string]any{"container": "api", "resource": "memory", "request": "128Mi", "limit": "512Mi"}
+	in := map[string]any{"action": "setContainerResources", "parameters": params}
 	code, preview := requestWorkloadAction(t, router, "Deployment", "preview", in)
 	if code != 200 {
 		t.Fatal(preview)
 	}
 	in["uid"], in["reviewToken"] = preview["uid"], preview["reviewToken"]
-	delete(in, "request")
+	delete(params, "request")
 	code, v := requestWorkloadAction(t, router, "Deployment", "execute", in)
 	if code != 409 || v["error_code"] != errCodeWorkloadChanged || writes(dyn) != 0 {
 		t.Fatal(code, v)
 	}
-	in["request"] = "128Mi"
+	params["request"] = "128Mi"
 	code, v = requestWorkloadAction(t, router, "Deployment", "execute", in)
 	if code != 409 || v["error_code"] != "workload_action_not_stored" || writes(dyn) != 1 {
 		t.Fatal(code, v, dyn.Actions())
@@ -232,7 +249,7 @@ func TestReviewedResourceSchedulingEffects(t *testing.T) {
 			_ = unstructured.SetNestedField(obj.Object, tc.replicas, "spec", "replicas")
 			_ = unstructured.SetNestedField(obj.Object, tc.strategy, "spec", "strategy", "type")
 			router, dyn := resourceActionRouter(t, obj, nil)
-			code, view := requestWorkloadAction(t, router, "Deployment", "preview", map[string]any{"action": "setContainerResources", "container": "api", "resource": "cpu", "request": tc.request})
+			code, view := requestWorkloadAction(t, router, "Deployment", "preview", map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "cpu", "request": tc.request}})
 			if code != 200 || writes(dyn) != 0 {
 				t.Fatal(code, view)
 			}
@@ -270,7 +287,7 @@ func TestReviewedResourceAdmissionReceipt(t *testing.T) {
 				}
 				tc.admit(stored, c)
 			})
-			input := map[string]any{"action": "setContainerResources", "container": "api", "resource": "memory", "limit": "512Mi"}
+			input := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
 			code, v := requestWorkloadAction(t, router, "Deployment", "preview", input)
 			if code != 200 {
 				t.Fatal(code, v)
@@ -329,7 +346,7 @@ func TestReviewedResourceDriftPrecedesPlanning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedResourceDeployment()
 			router, dyn := resourceActionRouter(t, obj, nil)
-			in := map[string]any{"action": "setContainerResources", "container": "api", "resource": "memory", "limit": "512Mi"}
+			in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
 			code, p := requestWorkloadAction(t, router, "Deployment", "preview", in)
 			if code != 200 {
 				t.Fatal(code, p)
@@ -364,7 +381,7 @@ func TestReviewedResourceInheritedRequest(t *testing.T) {
 	c["name"] = cn
 	_ = unstructured.SetNestedField(c, "9223372036854775807", "resources", "limits", "memory")
 	router, dyn := resourceActionRouter(t, obj, nil)
-	in := map[string]any{"action": "setContainerResources", "container": cn, "resource": "memory", "request": "32Mi", "limit": "2Gi"}
+	in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": cn, "resource": "memory", "request": "32Mi", "limit": "2Gi"}}
 	code, p := requestWorkloadAction(t, router, "Deployment", "preview", in)
 	if code != 200 || writes(dyn) != 0 {
 		t.Fatal(code, p)

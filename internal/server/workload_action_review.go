@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -47,19 +48,32 @@ func (v *optionalWorkloadVersion) UnmarshalJSON(data []byte) error {
 }
 
 type workloadActionInput struct {
-	Container               workloadResourceValue   `json:"container,omitempty"`
-	Resource                workloadResourceValue   `json:"resource,omitempty"`
-	Request                 workloadResourceValue   `json:"request,omitempty"`
-	Limit                   workloadResourceValue   `json:"limit,omitempty"`
 	Action                  string                  `json:"action"`
-	Replicas                *int32                  `json:"replicas,omitempty"`
-	LabelKey                string                  `json:"labelKey,omitempty"`
-	LabelValue              *string                 `json:"labelValue,omitempty"`
+	Parameters              json.RawMessage         `json:"parameters,omitempty"`
 	UID                     string                  `json:"uid,omitempty"`
 	ReviewToken             string                  `json:"reviewToken,omitempty"`
 	ExpectedResourceVersion optionalWorkloadVersion `json:"expectedResourceVersion,omitempty"`
-	RestartAt               string                  `json:"restartAt,omitempty"`
 	RequireUserIdentity     bool                    `json:"requireUserIdentity,omitempty"`
+}
+
+type scaleActionParameters struct {
+	Replicas *int32 `json:"replicas"`
+}
+
+type labelActionParameters struct {
+	LabelKey   string  `json:"labelKey"`
+	LabelValue *string `json:"labelValue"`
+}
+
+type containerResourcesActionParameters struct {
+	Container workloadResourceValue `json:"container"`
+	Resource  workloadResourceValue `json:"resource"`
+	Request   workloadResourceValue `json:"request,omitempty"`
+	Limit     workloadResourceValue `json:"limit,omitempty"`
+}
+
+type restartExecuteParameters struct {
+	RestartAt string `json:"restartAt"`
 }
 
 type workloadActionView struct {
@@ -92,6 +106,18 @@ type workloadActionField struct {
 	effect    string
 }
 
+func decodeWorkloadActionParameters(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("parameters must be a JSON object")
+	}
+	fieldErrors, err := kjson.UnmarshalStrict(trimmed, dst)
+	if err != nil || len(fieldErrors) > 0 {
+		return fmt.Errorf("invalid parameters: %s", errors.Join(append(fieldErrors, err)...))
+	}
+	return nil
+}
+
 func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, now time.Time) (workloadActionField, error) {
 	var field workloadActionField
 	b, ok := resourceid.BuiltinForName(kind)
@@ -107,54 +133,57 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 		if strings.TrimSpace(in.UID) == "" || err != nil || len(digest) != sha256.Size {
 			return field, errors.New("execution requires the uid and reviewToken returned by preview")
 		}
-	} else if in.UID != "" || in.ReviewToken != "" || in.RestartAt != "" || in.ExpectedResourceVersion != "" {
-		return field, errors.New("preview accepts only the action and its arguments")
-	}
-	if in.Action != "scale" && in.Replicas != nil {
-		return field, errors.New("replicas is only valid for scale")
-	}
-	if in.Action != "setPodTemplateLabel" && in.Action != "setServiceSelectorLabel" && (in.LabelKey != "" || in.LabelValue != nil) {
-		return field, errors.New("labelKey and labelValue are only valid for label changes")
-	}
-	if in.Action != "restart" && in.RestartAt != "" {
-		return field, errors.New("restartAt is only valid for restart")
-	}
-	if in.Action != "setContainerResources" && (in.Container != "" || in.Resource != "" || in.Request != "" || in.Limit != "") {
-		return field, errors.New("container, resource, request and limit are only valid for setContainerResources")
+	} else if in.UID != "" || in.ReviewToken != "" || in.ExpectedResourceVersion != "" {
+		return field, errors.New("preview accepts only the action and its parameters")
 	}
 	switch {
 	case in.Action == "setContainerResources" && field.kind == "Deployment":
-		change, err := resolveContainerResources(in)
+		var params containerResourcesActionParameters
+		if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+			return field, err
+		}
+		change, err := resolveContainerResources(params)
 		if err != nil {
 			return field, err
 		}
 		field.resources = change
 	case in.Action == "setPodTemplateLabel" && field.kind == "Deployment", in.Action == "setServiceSelectorLabel" && field.kind == "Service":
-		if len(validation.IsQualifiedName(in.LabelKey)) != 0 || in.LabelValue == nil || len(validation.IsValidLabelValue(*in.LabelValue)) != 0 {
+		var params labelActionParameters
+		if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+			return field, err
+		}
+		if len(validation.IsQualifiedName(params.LabelKey)) != 0 || params.LabelValue == nil || len(validation.IsValidLabelValue(*params.LabelValue)) != 0 {
 			return field, errors.New("the action requires a valid Kubernetes labelKey and labelValue")
 		}
 		if field.kind == "Deployment" {
-			if in.LabelKey == "pod-template-hash" {
+			if params.LabelKey == "pod-template-hash" {
 				return field, errors.New("pod-template-hash is assigned by the Deployment controller")
 			}
-			field.path = []string{"spec", "template", "metadata", "labels", in.LabelKey}
+			field.path = []string{"spec", "template", "metadata", "labels", params.LabelKey}
 			field.effect = "Changing the Pod template starts a Deployment rollout. Wait for the new Pods to become Ready before changing a Service selector."
 		} else {
-			field.path = []string{"spec", "selector", in.LabelKey}
+			field.path = []string{"spec", "selector", params.LabelKey}
 			field.effect = "The EndpointSlice controller reconciles Service backends to the new selector. Check published endpoints after the change."
 		}
-		field.after = *in.LabelValue
+		field.after = *params.LabelValue
 	case in.Action == "scale" && (field.kind == "Deployment" || field.kind == "StatefulSet" || field.kind == "Rollout"):
-		if in.Replicas == nil || *in.Replicas < 0 || *in.Replicas > 10000 {
+		var params scaleActionParameters
+		if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+			return field, err
+		}
+		if params.Replicas == nil || *params.Replicas < 0 || *params.Replicas > 10000 {
 			return field, errors.New("scale requires replicas between 0 and 10000")
 		}
 		field.path = []string{"spec", "replicas"}
-		field.after = int64(*in.Replicas)
+		field.after = int64(*params.Replicas)
 		field.effect = "The workload controller reconciles the requested replica count."
-		if *in.Replicas == 0 {
+		if *params.Replicas == 0 {
 			field.effect = "The workload controller scales this workload to zero Pods."
 		}
 	case (in.Action == "pause" || in.Action == "resume") && field.kind == "Deployment":
+		if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, fmt.Errorf("action %q does not accept parameters", in.Action)
+		}
 		field.path = []string{"spec", "paused"}
 		field.after = in.Action == "pause"
 		field.effect = "The Deployment controller resumes processing pending rollout changes."
@@ -162,6 +191,9 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 			field.effect = "New Deployment rollout changes wait until the Deployment is resumed. Existing Pods keep running."
 		}
 	case (in.Action == "suspend" || in.Action == "resume") && field.kind == "CronJob":
+		if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, fmt.Errorf("action %q does not accept parameters", in.Action)
+		}
 		field.path = []string{"spec", "suspend"}
 		field.after = in.Action == "suspend"
 		field.effect = "Scheduled Jobs can run again. Kubernetes may start missed Jobs according to the CronJob deadline."
@@ -177,13 +209,19 @@ func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, no
 		}
 		marker := now.UTC().Format(layout)
 		if execute {
-			t, err := time.Parse(layout, in.RestartAt)
+			var params restartExecuteParameters
+			if err := decodeWorkloadActionParameters(in.Parameters, &params); err != nil {
+				return field, err
+			}
+			t, err := time.Parse(layout, params.RestartAt)
 			// Different Radar replicas can serve preview and execute. Keep a
 			// minute for ordinary clock skew without accepting scheduled restarts.
-			if err != nil || t.UTC().Format(layout) != in.RestartAt || t.After(now.Add(time.Minute)) {
+			if err != nil || t.UTC().Format(layout) != params.RestartAt || t.After(now.Add(time.Minute)) {
 				return field, errors.New("restartAt must be the UTC restart marker returned by preview")
 			}
-			marker = in.RestartAt
+			marker = params.RestartAt
+		} else if len(bytes.TrimSpace(in.Parameters)) != 0 {
+			return field, errors.New("restart preview does not accept parameters")
 		}
 		field.after = marker
 		field.effect = "The workload controller rolls Pods using its configured update strategy."
@@ -414,7 +452,7 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, kind str
 		return
 	}
 	if in.Action == "setServiceSelectorLabel" && view.Before != view.After {
-		impact, err := previewServiceRouting(r.Context(), client, obj, in.LabelKey, *in.LabelValue)
+		impact, err := previewServiceRouting(r.Context(), client, obj, field.path[len(field.path)-1], field.after.(string))
 		if err != nil {
 			s.writeRoutingError(w, err)
 			return
@@ -427,7 +465,7 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, kind str
 		view.ReviewToken = impact.bindReview(view.ReviewToken)
 	}
 	if in.Action == "setPodTemplateLabel" && view.Before != view.After {
-		impact, err := previewDeploymentServices(r.Context(), client, obj, in.LabelKey, *in.LabelValue, view.ReviewToken)
+		impact, err := previewDeploymentServices(r.Context(), client, obj, field.path[len(field.path)-1], field.after.(string), view.ReviewToken)
 		if err != nil {
 			s.writeRoutingError(w, err)
 			return
@@ -512,7 +550,7 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, kind str
 		if expected == nil {
 			expected = map[string]string{}
 		}
-		expected[in.LabelKey] = *in.LabelValue
+		expected[field.path[len(field.path)-1]] = field.after.(string)
 		actualLabels, _, storedErr := unstructured.NestedStringMap(stored.Object, parentPath...)
 		if readErr != nil || storedErr != nil || !maps.Equal(expected, actualLabels) {
 			audit.Outcome = "reviewed-value-not-confirmed"

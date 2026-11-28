@@ -51,13 +51,9 @@ func routingSlice(name string) *unstructured.Unstructured {
 	}}
 }
 
-func requestServiceAction(t *testing.T, router http.Handler, route string, q map[string]any) (int, map[string]any) {
+func requestServiceActionRaw(t *testing.T, router http.Handler, route, body string) (int, map[string]any) {
 	t.Helper()
-	body, err := json.Marshal(q)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/services/prod/web/actions/"+route, strings.NewReader(string(body)))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/services/prod/web/actions/"+route, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)
@@ -68,10 +64,19 @@ func requestServiceAction(t *testing.T, router http.Handler, route string, q map
 	return w.Code, out
 }
 
+func requestServiceAction(t *testing.T, router http.Handler, route string, q map[string]any) (int, map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requestServiceActionRaw(t, router, route, string(body))
+}
+
 func TestReviewedRoutingServiceChange(t *testing.T) {
 	stable := routingPod("stable", "stable", true)
 	router, dyn := reviewedRestartRouter(t, routingService(), stable, routingPod("canary", "canary", true), routingPod("unready", "stable", false), routingSlice("v4"), routingSlice("v6"))
-	body := map[string]any{"action": "setServiceSelectorLabel", "labelKey": "track", "labelValue": "stable"}
+	body := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
 	code, review := requestServiceAction(t, router, "preview", body)
 	if code != 200 || review["field"] != `spec.selector["track"]` || review["before"] != nil || review["after"] != "stable" || writes(dyn) != 0 {
 		t.Fatal(code, review)
@@ -157,7 +162,7 @@ func TestReviewedRoutingReadGuards(t *testing.T) {
 			if tc.list != nil {
 				dyn.PrependReactor("list", tc.kind, tc.list)
 			}
-			code, out := requestServiceAction(t, router, "preview", map[string]any{"action": "setServiceSelectorLabel", "labelKey": "track", "labelValue": "stable"})
+			code, out := requestServiceAction(t, router, "preview", map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}})
 			if code != tc.code || out["error_code"] != tc.reason || writes(dyn) != 0 {
 				t.Fatal(code, out, dyn.Actions())
 			}
@@ -170,12 +175,29 @@ func TestReviewedRoutingDeploymentLabel(t *testing.T) {
 	obj.Object["spec"] = map[string]any{"selector": map[string]any{"matchExpressions": []any{map[string]any{"key": "app", "operator": "In", "values": []any{"api"}}}}, "template": map[string]any{"metadata": map[string]any{"labels": map[string]any{"app": "api"}}}}
 	router, dyn := reviewedRestartRouter(t, obj, routingService())
 	for _, key := range []string{"pod-template-hash", "bad key", "app"} {
-		code, _ := requestWorkloadAction(t, router, "Deployment", "preview", map[string]any{"action": "setPodTemplateLabel", "labelKey": key, "labelValue": "wrong"})
+		code, _ := requestWorkloadAction(t, router, "Deployment", "preview", map[string]any{"action": "setPodTemplateLabel", "parameters": map[string]any{"labelKey": key, "labelValue": "wrong"}})
 		if code < 400 || writes(dyn) != 0 {
 			t.Fatal(key, code)
 		}
 	}
-	q := map[string]any{"action": "setPodTemplateLabel", "labelKey": "routing.example.com/track", "labelValue": ""}
+	for _, raw := range []string{
+		`{"action":"setPodTemplateLabel","labelKey":"track","labelValue":"stable"}`,
+		`{"action":"setPodTemplateLabel","parameters":null}`,
+		`{"action":"setPodTemplateLabel","parameters":{"labelKey":"track","labelValue":null}}`,
+		`{"action":"setPodTemplateLabel","parameters":{"labelKey":"track"}}`,
+		`{"action":"setPodTemplateLabel","parameters":{"labelKey":"track","labelValue":"stable","extra":true}}`,
+		`{"action":"setPodTemplateLabel","parameters":{"labelKey":"track","labelKey":"other","labelValue":"stable"}}`,
+		`{"action":"setPodTemplateLabel","parameters":{"replicas":2}}`,
+	} {
+		code, out := requestWorkloadAction(t, router, "Deployment", "preview", raw)
+		if code != 400 || writes(dyn) != 0 {
+			t.Fatalf("%s: %d %v", raw, code, out)
+		}
+	}
+	if code, out := requestServiceActionRaw(t, router, "preview", `{"action":"setServiceSelectorLabel","parameters":{"labelKey":"track","labelValue":"a","labelValue":"b"}}`); code != 400 || writes(dyn) != 0 {
+		t.Fatalf("duplicate service labelValue: %d %v", code, out)
+	}
+	q := map[string]any{"action": "setPodTemplateLabel", "parameters": map[string]any{"labelKey": "routing.example.com/track", "labelValue": ""}}
 	code, view := requestWorkloadAction(t, router, "Deployment", "preview", q)
 	if code != 200 || view["field"] != `spec.template.metadata.labels["routing.example.com/track"]` || view["before"] != nil || view["after"] != "" {
 		t.Fatal(code, view)
@@ -206,7 +228,7 @@ func TestReviewedRoutingServicePortAndReadinessGuards(t *testing.T) {
 			svc := routingService()
 			_ = unstructured.SetNestedField(svc.Object, true, "spec", "publishNotReadyAddresses")
 			router, dyn := reviewedRestartRouter(t, svc, pod, routingSlice("v4"))
-			body := map[string]any{"action": "setServiceSelectorLabel", "labelKey": "track", "labelValue": "stable"}
+			body := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
 			code, resp := requestServiceAction(t, router, "preview", body)
 			if code != 409 || resp["error_code"] != tc.code || writes(dyn) != 0 {
 				t.Fatal(code, resp)
@@ -230,7 +252,7 @@ func TestReviewedRoutingProtectsServiceDuringDeploymentRollout(t *testing.T) {
 		objects = append(objects, extra)
 	}
 	router, dyn := reviewedRestartRouter(t, objects...)
-	q := map[string]any{"action": "setPodTemplateLabel", "labelKey": "track", "labelValue": "canary"}
+	q := map[string]any{"action": "setPodTemplateLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "canary"}}
 	code, out := requestWorkloadAction(t, router, "Deployment", "preview", q)
 	if code != 409 || out["error_code"] != "routing_deployment_would_drop_services" || !strings.Contains(out["error"].(string), "web") || writes(dyn) != 0 {
 		t.Fatal(code, out)
@@ -252,7 +274,7 @@ func TestReviewedRoutingProtectsServiceDuringDeploymentRollout(t *testing.T) {
 
 func TestReviewedRoutingTargetIsCheckedBeforeEvidence(t *testing.T) {
 	router, dyn := reviewedRestartRouter(t, routingService(), routingPod("stable", "stable", true), routingSlice("v4"))
-	q := map[string]any{"action": "setServiceSelectorLabel", "labelKey": "track", "labelValue": "stable"}
+	q := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
 	code, review := requestServiceAction(t, router, "preview", q)
 	if code != 200 {
 		t.Fatal(code, review)
@@ -274,7 +296,7 @@ func TestReviewedRoutingPublicationDriftAndSelectorAdmission(t *testing.T) {
 			rs := routingSlice("v4")
 			canary := routingPod("canary", "canary", true)
 			router, dyn := reviewedRestartRouter(t, svc, routingPod("stable", "stable", true), canary, rs)
-			q := map[string]any{"action": "setServiceSelectorLabel", "labelKey": "track", "labelValue": "stable"}
+			q := map[string]any{"action": "setServiceSelectorLabel", "parameters": map[string]any{"labelKey": "track", "labelValue": "stable"}}
 			code, review := requestServiceAction(t, router, "preview", q)
 			if code != 200 {
 				t.Fatal(code, review)
