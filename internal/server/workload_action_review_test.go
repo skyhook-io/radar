@@ -71,7 +71,7 @@ func TestWorkloadActionReviewAndExecute(t *testing.T) {
 			router, dyn := reviewedRestartRouter(t, obj)
 			input := map[string]any{"action": tc.act}
 			if tc.replicas != nil {
-				input["replicas"] = *tc.replicas
+				input["parameters"] = map[string]any{"replicas": *tc.replicas}
 			}
 			status, view := requestWorkloadAction(t, router, tc.kind, "preview", input)
 			if status != 200 || view["field"] != tc.field || view["kind"] != tc.kind || view["name"] != "web" || view["namespace"] != "prod" || view["uid"] != "uid-1" || view["resourceVersion"] != "7" || view["before"] != tc.before || len(dyn.Actions()) != 1 || dyn.Actions()[0].GetVerb() != "get" {
@@ -85,7 +85,7 @@ func TestWorkloadActionReviewAndExecute(t *testing.T) {
 				if _, err := time.Parse(time.RFC3339Nano, at); err != nil {
 					t.Fatal(at)
 				}
-				input["restartAt"] = at
+				input["parameters"] = map[string]any{"restartAt": at}
 			} else if view["after"] != tc.after {
 				t.Fatal(view)
 			}
@@ -110,16 +110,65 @@ func TestWorkloadActionReviewAndExecute(t *testing.T) {
 
 func TestWorkloadActionStrictRequest(t *testing.T) {
 	router, dyn := reviewedRestartRouter(t, reviewedDeployment())
-	for _, body := range []string{`{}`, `null`, `{"action":"scale"}`, `{"action":"scale","replicas":null}`, `{"action":"scale","replicas":-1}`, `{"action":"scale","replicas":10001}`, `{"action":"scale","replicas":"3"}`, `{"action":"scale","replicas":1,"replicas":2}`, `{"action":"pause","uid":"x"}`, `{"action":"pause","replicas":1}`, `{"action":"pause","args":{}}`, `{"action":"pause"}{}`, `{"action":"delete"}`} {
+	token := strings.Repeat("ab", 32)
+	validAt := time.Now().UTC().Format(time.RFC3339Nano)
+	for _, body := range []string{
+		`{}`,
+		`null`,
+		`{"action":"scale"}`,
+		`{"action":"scale","replicas":5}`,
+		`{"action":"scale","parameters":null}`,
+		`{"action":"scale","parameters":[]}`,
+		`{"action":"scale","parameters":{}}`,
+		`{"action":"scale","parameters":{"replicas":null}}`,
+		`{"action":"scale","parameters":{"replicas":-1}}`,
+		`{"action":"scale","parameters":{"replicas":10001}}`,
+		`{"action":"scale","parameters":{"replicas":"3"}}`,
+		`{"action":"scale","parameters":{"replicas":1,"replicas":2}}`,
+		`{"action":"scale","parameters":{"replicas":1,"extra":true}}`,
+		`{"action":"scale","parameters":{"Replicas":1}}`,
+		`{"action":"scale","parameters":{"restartAt":"` + validAt + `"}}`,
+		`{"action":"scale","parameters":{"replicas":1},"parameters":{"replicas":2}}`,
+		`{"action":"pause","uid":"x"}`,
+		`{"action":"pause","reviewToken":"` + token + `"}`,
+		`{"action":"pause","expectedResourceVersion":"7"}`,
+		`{"action":"pause","replicas":1}`,
+		`{"action":"pause","parameters":{}}`,
+		`{"action":"pause","parameters":null}`,
+		`{"action":"pause","parameters":{"replicas":1}}`,
+		`{"action":"pause","args":{}}`,
+		`{"action":"pause"}{}`,
+		`{"action":"restart","parameters":{}}`,
+		`{"action":"restart","parameters":null}`,
+		`{"action":"restart","parameters":{"restartAt":"` + validAt + `"}}`,
+		`{"action":"restart","restartAt":"` + validAt + `"}`,
+		`{"action":"delete"}`,
+	} {
 		if status, out := requestWorkloadAction(t, router, "Deployment", "preview", body); status != 400 {
-			t.Errorf("%s: %d %v", body, status, out)
+			t.Errorf("preview %s: %d %v", body, status, out)
 		}
 	}
 	if status, out := requestWorkloadAction(t, router, "Deployment", "preview", strings.Repeat(" ", 3000)); status != 413 {
 		t.Errorf("oversize: %d %v", status, out)
 	}
-	if status, out := requestWorkloadAction(t, router, "Deployment", "execute", `{"action":"pause"}`); status != 400 {
-		t.Errorf("without preview: %d %v", status, out)
+	for _, body := range []string{
+		`{"action":"pause"}`,
+		`{"action":"pause","parameters":{},"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"pause","parameters":null,"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"scale","replicas":2,"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"scale","parameters":null,"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","restartAt":"` + validAt + `","uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":null,"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":{},"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":{"restartAt":null},"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":{"restartAt":"` + validAt + `","extra":true},"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":{"restartAt":"` + validAt + `","restartAt":"` + validAt + `"},"uid":"uid-1","reviewToken":"` + token + `"}`,
+		`{"action":"restart","parameters":{"replicas":2},"uid":"uid-1","reviewToken":"` + token + `"}`,
+	} {
+		if status, out := requestWorkloadAction(t, router, "Deployment", "execute", body); status != 400 {
+			t.Errorf("execute %s: %d %v", body, status, out)
+		}
 	}
 	if len(dyn.Actions()) != 0 {
 		t.Fatal(dyn.Actions())
@@ -144,13 +193,13 @@ func TestWorkloadActionReviewDrift(t *testing.T) {
 		{"new owner", func(o *unstructured.Unstructured, _ map[string]any) {
 			o.SetOwnerReferences([]metav1.OwnerReference{{Name: "controller", UID: "owner-2"}})
 		}, 409},
-		{"arguments changed", func(_ *unstructured.Unstructured, q map[string]any) { q["replicas"] = 4 }, 409},
+		{"arguments changed", func(_ *unstructured.Unstructured, q map[string]any) { q["parameters"] = map[string]any{"replicas": 4} }, 409},
 		{"uid changed", func(_ *unstructured.Unstructured, q map[string]any) { q["uid"] = "different" }, 409},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedDeployment()
 			router, dyn := reviewedRestartRouter(t, obj)
-			body := map[string]any{"action": "scale", "replicas": 2}
+			body := map[string]any{"action": "scale", "parameters": map[string]any{"replicas": 2}}
 			status, view := requestWorkloadAction(t, router, "Deployment", "preview", body)
 			if status != 200 {
 				t.Fatal(status, view)
@@ -356,7 +405,7 @@ func TestWorkloadActionRestartAlreadyStored(t *testing.T) {
 	if code != 200 {
 		t.Fatal(code, review)
 	}
-	body := map[string]any{"action": "restart", "restartAt": review["after"], "uid": review["uid"], "reviewToken": review["reviewToken"], "expectedResourceVersion": review["resourceVersion"]}
+	body := map[string]any{"action": "restart", "parameters": map[string]any{"restartAt": review["after"]}, "uid": review["uid"], "reviewToken": review["reviewToken"], "expectedResourceVersion": review["resourceVersion"]}
 	code, receipt := requestWorkloadAction(t, router, "Deployment", "execute", body)
 	if code != 200 {
 		t.Fatal(code, receipt)
@@ -370,11 +419,11 @@ func TestWorkloadActionRestartAlreadyStored(t *testing.T) {
 func TestWorkloadActionRestartClockSkew(t *testing.T) {
 	now := time.Now().UTC()
 	in := workloadActionInput{Action: "restart", UID: "uid-1", ReviewToken: strings.Repeat("ab", 32)}
-	in.RestartAt = now.Add(time.Second).Format(time.RFC3339Nano)
+	in.Parameters = json.RawMessage(`{"restartAt":"` + now.Add(time.Second).Format(time.RFC3339Nano) + `"}`)
 	if _, err := resolveWorkloadAction("Deployment", in, true, now); err != nil {
 		t.Fatal(err)
 	}
-	in.RestartAt = now.Add(time.Hour).Format(time.RFC3339Nano)
+	in.Parameters = json.RawMessage(`{"restartAt":"` + now.Add(time.Hour).Format(time.RFC3339Nano) + `"}`)
 	if _, err := resolveWorkloadAction("Deployment", in, true, now); err == nil {
 		t.Fatal("accepted a scheduled restart")
 	}
