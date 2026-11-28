@@ -64,16 +64,16 @@ func ParseActionID(id ActionID) (ActionKey, bool) {
 type Family string
 
 const (
-	FamilyScale                      Family = "scale"
-	FamilyDeploymentPause            Family = "deployment-pause"
-	FamilyCronJobSuspend             Family = "cronjob-suspend"
-	FamilyRestart                    Family = "restart"
-	FamilyDeploymentPodTemplateLabel Family = "deployment-pod-template-label"
-	FamilyServiceSelectorLabel       Family = "service-selector-label"
+	FamilyScale                        Family = "scale"
+	FamilyDeploymentPause              Family = "deployment-pause"
+	FamilyCronJobSuspend               Family = "cronjob-suspend"
+	FamilyRestart                      Family = "restart"
+	FamilyDeploymentPodTemplateLabel   Family = "deployment-pod-template-label"
+	FamilyServiceSelectorLabel         Family = "service-selector-label"
 	FamilyDeploymentContainerResources Family = "deployment-container-resources"
-	FamilyDeploymentRollback         Family = "deployment-rollback"
-	FamilyCronJobTrigger             Family = "cronjob-trigger"
-	FamilyPodEvict                   Family = "pod-evict"
+	FamilyDeploymentRollback           Family = "deployment-rollback"
+	FamilyCronJobTrigger               Family = "cronjob-trigger"
+	FamilyPodEvict                     Family = "pod-evict"
 )
 
 // Action verbs used across workload, routing, sizing, schedule, and pod families.
