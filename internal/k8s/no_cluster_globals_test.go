@@ -304,6 +304,7 @@ func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast
 		"SnapshotCaches",
 		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "ResolveMetricsGVR", "GetMetricsHistory",
 		"GetPolicyReportIndex", "GetPolicyReportStatus", "GetKyvernoStatus",
+		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
 	)
 	allowed := map[string]bool{
 		"(*Server).refreshAIEngine":                  true, // Long-lived AI run manager callback has no request context.

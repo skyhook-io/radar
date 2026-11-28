@@ -609,7 +609,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if stable {
 		k8s.CaptureClusterReads(func() {
 			latest := k8s.GetConnectionStatus()
-			current = operation.Err() == nil && cache == conn.ResourceCache() && status.Context == latest.Context
+			current = operation.Err() == nil && k8s.IsInstalled(conn) && cache == conn.ResourceCache() && status.Context == latest.Context
 			status = latest
 		})
 	}

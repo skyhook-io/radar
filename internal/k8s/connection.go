@@ -61,6 +61,12 @@ func (c *Connection) Integrations() io.Closer {
 	return nil
 }
 
+// IsInstalled reports whether c is the installed connection. Unlike
+// StillBound it holds before the first admission, while Radar starts.
+func IsInstalled(c *Connection) bool {
+	return c != nil && Current() == c
+}
+
 // Current returns the installed connection, or nil before the first install.
 // A caller that needs more than one of its clients or fields takes it once, so
 // they all come from the same install.
