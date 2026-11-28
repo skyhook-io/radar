@@ -875,10 +875,10 @@ function DetailsPanel({
                       : protocolLabel(edgeData.flow?.l7Protocol && protocolName(edgeData.flow.l7Protocol), protocolName(edgeData.protocol))}
                   </div>
                 </div>
-                {(!isRateBased || edgeData.connections > 0) && (
-                  // A rate-based source reports no request rate for traffic with no
-                  // HTTP, and "0/s" beside a data figure in megabytes reads as "no
-                  // traffic" rather than "not measured".
+                {(edgeData.connections > 0 || (!isRateBased && !(edgeData.flow && (edgeData.flow.bytesSent > 0 || edgeData.flow.bytesRecv > 0)))) && (
+                  // Rate-based sources and bytes-only sources (like Caretta) report
+                  // no count here; showing "0" beside megabytes of Data reads as no
+                  // traffic rather than unmeasured count.
                   <div className="p-2 rounded bg-theme-elevated">
                     <div className="text-theme-text-tertiary">{isRateBased ? 'Request Rate' : 'Connections'}</div>
                     <div className="text-theme-text-primary font-medium">
@@ -1405,10 +1405,9 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       const errorLabel = hasErrors
         ? ` · ${isRateBased ? `${formatRate(errorRateOf(flow))} err/s` : `${formatConnections(flow.errorCount ?? 0)} err`}`
         : ''
-      // A source that measures rates has no count for an edge with no requests on
-      // it — a plain TCP conversation, or one whose direction is unknown. Printing
-      // "0/s" there reads as no traffic, on an edge that may be carrying megabytes.
-      const bytesOnly = isRateBased && !flow.connections
+      // Sources that measure only bytes on TCP edges (Istio TCP, Beyla TCP,
+      // Caretta) report connections=0; draw throughput rather than "0".
+      const bytesOnly = !flow.connections && (isRateBased || trafficSource === 'caretta')
       const countLabel = bytesOnly ? '' : connStr
       const throughput = bytesOnly ? throughputLabel(flow, windowSeconds) : ''
       const edgeLabel = [throughput || l7Label + countLabel, latencyLabel, errorLabel]
@@ -1604,7 +1603,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: 'addon-group',
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || trafficSource === 'caretta') && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,
@@ -1638,7 +1637,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: targetId,
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || trafficSource === 'caretta') && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,

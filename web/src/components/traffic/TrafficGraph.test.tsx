@@ -243,6 +243,15 @@ describe('TrafficGraph edge labels for traffic measured only in bytes', () => {
     expect(httpLabel).toBe('HTTP · 1.9/s')
   })
 
+  it('labels Caretta bytes-only edges with throughput and omits Connections: 0 in details', async () => {
+    await act(async () => root.render(<TrafficGraph flows={[tcpOnly]} trafficSource="caretta" onLayoutUnavailable={vi.fn()} windowSeconds={60} />))
+    const edge = container.querySelector<HTMLButtonElement>('[data-edge="demo/httpbin->demo/curl:0"]')!
+    expect(edge.textContent).toBe('TCP · 2.4 KB/s')
+    act(() => edge.click())
+    expect(container.textContent).toContain('Data')
+    expect(container.textContent).not.toContain('Connections')
+  })
+
   it('claims no throughput for an older Radar whose byte sum can mix TCP and UDP', async () => {
     const legacyTcp = { ...incoming, bytesByProtocol: undefined, bytesSent: 300, bytesRecv: 0 }
     const legacyUdp = { ...incoming, protocol: 'udp', bytesByProtocol: undefined, bytesSent: 600, bytesRecv: 0 }
