@@ -1,6 +1,7 @@
 package imagesource
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -55,9 +56,9 @@ func TestResolve(t *testing.T) {
 			want: Evidence{
 				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
 				Revision:   &Fact{Value: shaB, Origin: OriginProvenance},
-				Alternatives: []Fact{
-					{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-					{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
 				},
 			},
 		},
@@ -219,7 +220,7 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
-			name: "image env outranks pod env and disagreeing pod env becomes non-suspect alternative",
+			name: "pod env outranks image env and disagreeing image env becomes alternative",
 			in: Inputs{
 				ImageEnv: []string{
 					"DD_GIT_REPOSITORY_URL=https://github.com/acme/from-image",
@@ -231,11 +232,11 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/acme/from-image", Origin: OriginImageEnv},
-				Revision:   &Fact{Value: "1111111", Origin: OriginImageEnv},
-				Alternatives: []Fact{
-					{Value: "https://github.com/acme/from-pod", Origin: OriginPodEnv},
-					{Value: "2222222", Origin: OriginPodEnv},
+				Repository: &Fact{Value: "https://github.com/acme/from-pod", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: "2222222", Origin: OriginPodEnv},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/from-image", Origin: OriginImageEnv}},
+					{Field: FieldRevision, Fact: Fact{Value: "1111111", Origin: OriginImageEnv}},
 				},
 			},
 		},
@@ -256,6 +257,20 @@ func TestResolve(t *testing.T) {
 			want: Evidence{
 				RevisionCandidate: &Fact{Value: "3f2a1bc", Origin: OriginImageTag},
 			},
+		},
+		{
+			name: "all-digit date tag produces no candidate",
+			in: Inputs{
+				Tag: "20261129",
+			},
+			want: Evidence{},
+		},
+		{
+			name: "all-digit sha-prefixed tag produces no candidate",
+			in: Inputs{
+				Tag: "sha-20261129",
+			},
+			want: Evidence{},
 		},
 		{
 			name: "semver tag produces no candidate",
@@ -329,11 +344,11 @@ func TestResolve(t *testing.T) {
 			want: Evidence{
 				Repository: &Fact{Value: "https://github.com/acme/prov", Origin: OriginProvenance},
 				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
-				Alternatives: []Fact{
-					{Value: "https://github.com/acme/oci", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-					{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-					{Value: "https://github.com/acme/schema", Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited},
-					{Value: shaC, Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/oci", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/schema", Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaC, Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited}},
 				},
 			},
 		},
@@ -408,5 +423,24 @@ func TestLooksLikeCommit(t *testing.T) {
 		if got := LooksLikeCommit(tc.in); got != tc.want {
 			t.Errorf("LooksLikeCommit(%q) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestAlternativeJSON(t *testing.T) {
+	alt := Alternative{
+		Field: FieldRepository,
+		Fact: Fact{
+			Value:   "https://github.com/chainguard-images/images",
+			Origin:  OriginOCILabel,
+			Suspect: SuspectMayBeInherited,
+		},
+	}
+	b, err := json.Marshal(alt)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	want := `{"field":"repository","value":"https://github.com/chainguard-images/images","from":"oci-label","suspect":"may_be_inherited"}`
+	if string(b) != want {
+		t.Fatalf("json = %s, want %s", b, want)
 	}
 }

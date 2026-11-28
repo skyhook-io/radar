@@ -14,9 +14,14 @@ const (
 	OriginProvenance  Origin = "provenance"
 	OriginOCILabel    Origin = "oci-label"
 	OriginLabelSchema Origin = "label-schema"
-	OriginImageEnv    Origin = "image-env"
 	OriginPodEnv      Origin = "pod-env"
+	OriginImageEnv    Origin = "image-env"
 	OriginImageTag    Origin = "image-tag"
+)
+
+const (
+	FieldRepository = "repository"
+	FieldRevision   = "revision"
 )
 
 const (
@@ -47,12 +52,19 @@ type Fact struct {
 	Suspect string `json:"suspect,omitempty"`
 }
 
+// Alternative is a lower-precedence value that disagreed with the selected Fact
+// for Field ("repository" or "revision").
+type Alternative struct {
+	Field string `json:"field"`
+	Fact
+}
+
 // Evidence is the resolved source repository and commit evidence for one container image.
 type Evidence struct {
-	Repository        *Fact  `json:"repository,omitempty"`
-	Revision          *Fact  `json:"revision,omitempty"`
-	RevisionCandidate *Fact  `json:"revisionCandidate,omitempty"`
-	Alternatives      []Fact `json:"alternatives,omitempty"`
+	Repository        *Fact         `json:"repository,omitempty"`
+	Revision          *Fact         `json:"revision,omitempty"`
+	RevisionCandidate *Fact         `json:"revisionCandidate,omitempty"`
+	Alternatives      []Alternative `json:"alternatives,omitempty"`
 }
 
 // Provenance holds the VCS source and revision extracted from a BuildKit SLSA attestation.
@@ -80,6 +92,8 @@ type originCandidate struct {
 }
 
 // Resolve combines provenance, labels, environment variables, and image tag into Evidence.
+// Precedence is provenance > oci-label > label-schema > pod-env > image-env; image-tag is
+// only emitted as RevisionCandidate when no revision was resolved.
 func Resolve(in Inputs) Evidence {
 	var provRepo, provRev string
 	var provDirty bool
@@ -126,8 +140,8 @@ func Resolve(in Inputs) Evidence {
 		{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty},
 		{origin: OriginOCILabel, repo: ociRepo, rev: ociRev},
 		{origin: OriginLabelSchema, repo: schemaRepo, rev: schemaRev},
-		{origin: OriginImageEnv, repo: imgEnvRepo, rev: imgEnvRev},
 		{origin: OriginPodEnv, repo: podEnvRepo, rev: podEnvRev},
+		{origin: OriginImageEnv, repo: imgEnvRepo, rev: imgEnvRev},
 	}
 
 	var ev Evidence
@@ -146,7 +160,7 @@ func Resolve(in Inputs) Evidence {
 			if ev.Repository == nil {
 				ev.Repository = &f
 			} else if !reposEqual(ev.Repository.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
-				ev.Alternatives = append(ev.Alternatives, f)
+				ev.Alternatives = append(ev.Alternatives, Alternative{Field: FieldRepository, Fact: f})
 			}
 		}
 
@@ -163,7 +177,7 @@ func Resolve(in Inputs) Evidence {
 			if ev.Revision == nil {
 				ev.Revision = &f
 			} else if !revisionsAgree(ev.Revision.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
-				ev.Alternatives = append(ev.Alternatives, f)
+				ev.Alternatives = append(ev.Alternatives, Alternative{Field: FieldRevision, Fact: f})
 			}
 		}
 	}
@@ -247,10 +261,19 @@ func parseTagCandidate(tag string) (string, bool) {
 	}
 	lower := strings.ToLower(tag)
 	candidate := strings.TrimPrefix(lower, "sha-")
-	if !LooksLikeCommit(candidate) {
+	if !LooksLikeCommit(candidate) || !hasHexLetter(candidate) {
 		return "", false
 	}
 	return candidate, true
+}
+
+func hasHexLetter(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F') {
+			return true
+		}
+	}
+	return false
 }
 
 func parseImageEnv(entries []string) (repo, rev string) {
