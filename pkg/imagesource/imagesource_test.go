@@ -1,0 +1,412 @@
+package imagesource
+
+import (
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolve(t *testing.T) {
+	baseTime := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	shaC := "cccccccccccccccccccccccccccccccccccccccc"
+	shaD := "dddddddddddddddddddddddddddddddddddddddd"
+	shaE := "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+
+	tests := []struct {
+		name string
+		in   Inputs
+		want Evidence
+	}{
+		{
+			name: "zero inputs",
+			in:   Inputs{},
+			want: Evidence{},
+		},
+		{
+			name: "oci labels both without provenance",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/api.git",
+					"org.opencontainers.image.revision": "ABCDEF1234567",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1234567", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "inherited base labels overridden by provenance",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/chainguard-images/images",
+					"org.opencontainers.image.revision": shaA,
+				},
+				Provenance: &Provenance{
+					Source:   "https://github.com/acme/api",
+					Revision: shaB,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaB, Origin: OriginProvenance},
+				Alternatives: []Fact{
+					{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+					{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				},
+			},
+		},
+		{
+			name: "same value across origins is dropped (case-insensitive repo and short SHA)",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/Acme/API.git",
+					"org.opencontainers.image.revision": shaB[:7],
+				},
+				Provenance: &Provenance{
+					Source:   "https://github.com/acme/api",
+					Revision: shaB,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaB, Origin: OriginProvenance},
+			},
+		},
+		{
+			name: "created label 2 days older than config created marks labels suspect",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/api",
+					"org.opencontainers.image.revision": "abcdef1",
+					"org.opencontainers.image.created":  baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "created label within 1 hour is not suspect",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/api",
+					"org.opencontainers.image.revision": "abcdef1",
+					"org.opencontainers.image.created":  baseTime.Add(-time.Hour).Format(time.RFC3339),
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "created label stale does not mark pod-env suspect",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/api",
+					"DD_GIT_COMMIT_SHA":     "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginPodEnv},
+			},
+		},
+		{
+			name: "base.name exact owner/repo match on same forge (ghcr.io <-> github.com) marks suspect",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.base.name": "ghcr.io/acme/go-base:1.22@sha256:1234",
+					"org.opencontainers.image.source":    "https://github.com/acme/go-base",
+					"org.opencontainers.image.revision":  "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "base.name exact subgroup/repo match on gitlab registry marks suspect",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.base.name": "registry.gitlab.com/org/sub/base:v2",
+					"org.opencontainers.image.source":    "https://gitlab.com/org/sub/base",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://gitlab.com/org/sub/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "base.name conservative: same forge owner-only mismatch is not suspect",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.base.name": "ghcr.io/chainguard-images/static:latest",
+					"org.opencontainers.image.source":    "https://github.com/chainguard-images/images",
+					"org.opencontainers.image.revision":  "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "base.name conservative: different forge is not suspect",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.base.name": "docker.io/acme/api:latest",
+					"org.opencontainers.image.source":    "https://github.com/acme/api",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "label-schema only",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.label-schema.vcs-url": "git@github.com:acme/legacy.git",
+					"org.label-schema.vcs-ref": "1234abc",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/legacy", Origin: OriginLabelSchema},
+				Revision:   &Fact{Value: "1234abc", Origin: OriginLabelSchema},
+			},
+		},
+		{
+			name: "image env DD_GIT_* only (last duplicate entry wins)",
+			in: Inputs{
+				ImageEnv: []string{
+					"DD_GIT_REPOSITORY_URL=https://github.com/acme/base",
+					"DD_GIT_REPOSITORY_URL=https://github.com/acme/api",
+					"DD_GIT_COMMIT_SHA=deadbee",
+					"OTHER=value",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginImageEnv},
+				Revision:   &Fact{Value: "deadbee", Origin: OriginImageEnv},
+			},
+		},
+		{
+			name: "pod env DD_GIT_* only",
+			in: Inputs{
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/api",
+					"DD_GIT_COMMIT_SHA":     "feed123",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: "feed123", Origin: OriginPodEnv},
+			},
+		},
+		{
+			name: "image env outranks pod env and disagreeing pod env becomes non-suspect alternative",
+			in: Inputs{
+				ImageEnv: []string{
+					"DD_GIT_REPOSITORY_URL=https://github.com/acme/from-image",
+					"DD_GIT_COMMIT_SHA=1111111",
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/from-pod",
+					"DD_GIT_COMMIT_SHA":     "2222222",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/from-image", Origin: OriginImageEnv},
+				Revision:   &Fact{Value: "1111111", Origin: OriginImageEnv},
+				Alternatives: []Fact{
+					{Value: "https://github.com/acme/from-pod", Origin: OriginPodEnv},
+					{Value: "2222222", Origin: OriginPodEnv},
+				},
+			},
+		},
+		{
+			name: "tag sha-3f2a1bc becomes revision candidate when no revision found",
+			in: Inputs{
+				Tag: "sha-3f2a1bc",
+			},
+			want: Evidence{
+				RevisionCandidate: &Fact{Value: "3f2a1bc", Origin: OriginImageTag},
+			},
+		},
+		{
+			name: "bare hex tag becomes revision candidate",
+			in: Inputs{
+				Tag: "3F2A1BC",
+			},
+			want: Evidence{
+				RevisionCandidate: &Fact{Value: "3f2a1bc", Origin: OriginImageTag},
+			},
+		},
+		{
+			name: "semver tag produces no candidate",
+			in: Inputs{
+				Tag: "v1.2.3",
+			},
+			want: Evidence{},
+		},
+		{
+			name: "tag ignored when labels already provide revision",
+			in: Inputs{
+				Tag: "sha-3f2a1bc",
+				Labels: map[string]string{
+					"org.opencontainers.image.revision": "abcdef1",
+				},
+			},
+			want: Evidence{
+				Revision: &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "mixed per-field origins: provenance repo + oci revision",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source: "https://github.com/acme/api",
+				},
+				Labels: map[string]string{
+					"org.opencontainers.image.revision": "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "dirty provenance revision sets dirty_checkout suspect",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source:   "https://github.com/acme/api",
+					Revision: shaA + "-dirty",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaA, Origin: OriginProvenance, Suspect: SuspectDirtyCheckout},
+			},
+		},
+		{
+			name: "alternatives bounded at 4",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source:   "https://github.com/acme/prov",
+					Revision: shaA,
+				},
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/oci",
+					"org.opencontainers.image.revision": shaB,
+					"org.label-schema.vcs-url":          "https://github.com/acme/schema",
+					"org.label-schema.vcs-ref":          shaC,
+				},
+				ImageEnv: []string{
+					"DD_GIT_REPOSITORY_URL=https://github.com/acme/imgenv",
+					"DD_GIT_COMMIT_SHA=" + shaD,
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/podenv",
+					"DD_GIT_COMMIT_SHA":     shaE,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/prov", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
+				Alternatives: []Fact{
+					{Value: "https://github.com/acme/oci", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+					{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+					{Value: "https://github.com/acme/schema", Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited},
+					{Value: shaC, Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited},
+				},
+			},
+		},
+		{
+			name: "unsafe or oversized values are dropped rather than truncated",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/" + strings.Repeat("a", 520),
+					"org.opencontainers.image.revision": "abcdef1\n",
+				},
+				Tag: "sha-abcdef1\x00",
+			},
+			want: Evidence{},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := Resolve(tc.in)
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("Resolve() =\n%#v\nwant:\n%#v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResolve_RadarRealCase(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "radar-provenance-v1.intoto.json"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	prov, err := ParseProvenanceStatement(raw, "sha256:6a0c6c3e4896d75e65b9668e2cc20e231cec6cb8634d42db3af076ae1c84c1bd")
+	if err != nil {
+		t.Fatalf("ParseProvenanceStatement() error = %v", err)
+	}
+
+	got := Resolve(Inputs{
+		Labels: map[string]string{
+			"org.opencontainers.image.source": "https://github.com/skyhook-io/radar",
+		},
+		Provenance: prov,
+		Tag:        "1.22.1",
+	})
+
+	want := Evidence{
+		Repository: &Fact{Value: "https://github.com/skyhook-io/radar", Origin: OriginProvenance},
+		Revision:   &Fact{Value: "fcfc5a7ea5eb4e0aea98f0f8f8724af43e2baf71", Origin: OriginProvenance},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Resolve() =\n%#v\nwant:\n%#v", got, want)
+	}
+}
+
+func TestLooksLikeCommit(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"abcdef1", true},
+		{"ABCDEF1", true},
+		{"fcfc5a7ea5eb4e0aea98f0f8f8724af43e2baf71", true},
+		{"1234567", true},
+		{"abcdef", false}, // 6 chars
+		{"fcfc5a7ea5eb4e0aea98f0f8f8724af43e2baf71a", false}, // 41 chars
+		{"sha-abcdef1", false},
+		{"abcdefg", false},
+		{"v1.2.3", false},
+		{"", false},
+		{"abcdef1\n", false},
+	}
+	for _, tc := range tests {
+		if got := LooksLikeCommit(tc.in); got != tc.want {
+			t.Errorf("LooksLikeCommit(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}

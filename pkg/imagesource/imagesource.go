@@ -1,0 +1,318 @@
+package imagesource
+
+import (
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Origin identifies where a repository or revision fact came from, most trusted first.
+type Origin string
+
+const (
+	OriginProvenance  Origin = "provenance"
+	OriginOCILabel    Origin = "oci-label"
+	OriginLabelSchema Origin = "label-schema"
+	OriginImageEnv    Origin = "image-env"
+	OriginPodEnv      Origin = "pod-env"
+	OriginImageTag    Origin = "image-tag"
+)
+
+const (
+	SuspectMayBeInherited = "may_be_inherited"
+	SuspectDirtyCheckout  = "dirty_checkout"
+)
+
+const (
+	maxValueBytes   = 512
+	maxAlternatives = 4
+
+	labelOCISource   = "org.opencontainers.image.source"
+	labelOCIRevision = "org.opencontainers.image.revision"
+	labelOCICreated  = "org.opencontainers.image.created"
+	labelOCIBaseName = "org.opencontainers.image.base.name"
+
+	labelSchemaVCSURL = "org.label-schema.vcs-url"
+	labelSchemaVCSRef = "org.label-schema.vcs-ref"
+
+	envDDGitRepoURL   = "DD_GIT_REPOSITORY_URL"
+	envDDGitCommitSHA = "DD_GIT_COMMIT_SHA"
+)
+
+// Fact is a single observed repository or revision value together with its origin.
+type Fact struct {
+	Value   string `json:"value"`
+	Origin  Origin `json:"from"`
+	Suspect string `json:"suspect,omitempty"`
+}
+
+// Evidence is the resolved source repository and commit evidence for one container image.
+type Evidence struct {
+	Repository        *Fact  `json:"repository,omitempty"`
+	Revision          *Fact  `json:"revision,omitempty"`
+	RevisionCandidate *Fact  `json:"revisionCandidate,omitempty"`
+	Alternatives      []Fact `json:"alternatives,omitempty"`
+}
+
+// Provenance holds the VCS source and revision extracted from a BuildKit SLSA attestation.
+type Provenance struct {
+	Source   string
+	Revision string
+	Dirty    bool
+}
+
+// Inputs gathers all metadata Radar observed for a single running container image.
+type Inputs struct {
+	Labels        map[string]string
+	ImageEnv      []string
+	PodEnv        map[string]string
+	Tag           string
+	ConfigCreated time.Time
+	Provenance    *Provenance
+}
+
+type originCandidate struct {
+	origin Origin
+	repo   string
+	rev    string
+	dirty  bool
+}
+
+// Resolve combines provenance, labels, environment variables, and image tag into Evidence.
+func Resolve(in Inputs) Evidence {
+	var provRepo, provRev string
+	var provDirty bool
+	if in.Provenance != nil {
+		if norm, ok := NormalizeRepositoryURL(in.Provenance.Source); ok {
+			provRepo = norm
+		}
+		if sha, dirty, ok := parseProvenanceRevision(in.Provenance.Revision); ok {
+			provRev = sha
+			provDirty = dirty || in.Provenance.Dirty
+		}
+	}
+
+	var ociRepo, ociRev string
+	if in.Labels != nil {
+		if norm, ok := NormalizeRepositoryURL(in.Labels[labelOCISource]); ok {
+			ociRepo = norm
+		}
+		if sha, ok := parseCommitRevision(in.Labels[labelOCIRevision]); ok {
+			ociRev = sha
+		}
+	}
+
+	var schemaRepo, schemaRev string
+	if in.Labels != nil {
+		if norm, ok := NormalizeRepositoryURL(in.Labels[labelSchemaVCSURL]); ok {
+			schemaRepo = norm
+		}
+		if sha, ok := parseCommitRevision(in.Labels[labelSchemaVCSRef]); ok {
+			schemaRev = sha
+		}
+	}
+
+	imgEnvRepo, imgEnvRev := parseImageEnv(in.ImageEnv)
+	podEnvRepo, podEnvRev := parseEnvMap(in.PodEnv)
+
+	createdStale := isCreatedLabelStale(in.Labels, in.ConfigCreated)
+	baseName := ""
+	if in.Labels != nil {
+		baseName = in.Labels[labelOCIBaseName]
+	}
+
+	candidates := []originCandidate{
+		{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty},
+		{origin: OriginOCILabel, repo: ociRepo, rev: ociRev},
+		{origin: OriginLabelSchema, repo: schemaRepo, rev: schemaRev},
+		{origin: OriginImageEnv, repo: imgEnvRepo, rev: imgEnvRev},
+		{origin: OriginPodEnv, repo: podEnvRepo, rev: podEnvRev},
+	}
+
+	var ev Evidence
+	for _, c := range candidates {
+		canInherit := c.origin == OriginOCILabel || c.origin == OriginLabelSchema || c.origin == OriginImageEnv
+		baseMatch := canInherit && c.repo != "" && repoMatchesBaseImage(c.repo, baseName)
+
+		if c.repo != "" {
+			suspect := ""
+			if canInherit {
+				if (provRepo != "" && !reposEqual(c.repo, provRepo)) || createdStale || baseMatch {
+					suspect = SuspectMayBeInherited
+				}
+			}
+			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect}
+			if ev.Repository == nil {
+				ev.Repository = &f
+			} else if !reposEqual(ev.Repository.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
+				ev.Alternatives = append(ev.Alternatives, f)
+			}
+		}
+
+		if c.rev != "" {
+			suspect := ""
+			if c.origin == OriginProvenance && c.dirty {
+				suspect = SuspectDirtyCheckout
+			} else if canInherit {
+				if (provRev != "" && !revisionsAgree(c.rev, provRev)) || createdStale || baseMatch {
+					suspect = SuspectMayBeInherited
+				}
+			}
+			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect}
+			if ev.Revision == nil {
+				ev.Revision = &f
+			} else if !revisionsAgree(ev.Revision.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
+				ev.Alternatives = append(ev.Alternatives, f)
+			}
+		}
+	}
+
+	if ev.Revision == nil {
+		if sha, ok := parseTagCandidate(in.Tag); ok {
+			ev.RevisionCandidate = &Fact{
+				Value:  sha,
+				Origin: OriginImageTag,
+			}
+		}
+	}
+
+	return ev
+}
+
+// LooksLikeCommit reports whether s is a 7-to-40 character hexadecimal commit SHA.
+func LooksLikeCommit(s string) bool {
+	if len(s) < 7 || len(s) > 40 {
+		return false
+	}
+	return isHex(s)
+}
+
+func isHex(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isLower := c >= 'a' && c <= 'f'
+		isUpper := c >= 'A' && c <= 'F'
+		if !isDigit && !isLower && !isUpper {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafeValue(s string) bool {
+	if s == "" || len(s) > maxValueBytes || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func parseCommitRevision(raw string) (string, bool) {
+	if !isSafeValue(raw) {
+		return "", false
+	}
+	if LooksLikeCommit(raw) || (len(raw) == 64 && isHex(raw)) {
+		return strings.ToLower(raw), true
+	}
+	return "", false
+}
+
+func parseProvenanceRevision(raw string) (sha string, dirty bool, ok bool) {
+	if !isSafeValue(raw) {
+		return "", false, false
+	}
+	lower := strings.ToLower(raw)
+	if trimmed, found := strings.CutSuffix(lower, "-dirty"); found {
+		dirty = true
+		lower = trimmed
+	}
+	if (len(lower) == 40 || len(lower) == 64) && isHex(lower) {
+		return lower, dirty, true
+	}
+	return "", false, false
+}
+
+func parseTagCandidate(tag string) (string, bool) {
+	if !isSafeValue(tag) {
+		return "", false
+	}
+	lower := strings.ToLower(tag)
+	candidate := strings.TrimPrefix(lower, "sha-")
+	if !LooksLikeCommit(candidate) {
+		return "", false
+	}
+	return candidate, true
+}
+
+func parseImageEnv(entries []string) (repo, rev string) {
+	// Later entries override earlier ones, matching container runtime ENV precedence.
+	var rawRepo, rawRev string
+	for _, entry := range entries {
+		k, v, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch k {
+		case envDDGitRepoURL:
+			rawRepo = v
+		case envDDGitCommitSHA:
+			rawRev = v
+		}
+	}
+	if norm, ok := NormalizeRepositoryURL(rawRepo); ok {
+		repo = norm
+	}
+	if sha, ok := parseCommitRevision(rawRev); ok {
+		rev = sha
+	}
+	return repo, rev
+}
+
+func parseEnvMap(env map[string]string) (repo, rev string) {
+	if env == nil {
+		return "", ""
+	}
+	if norm, ok := NormalizeRepositoryURL(env[envDDGitRepoURL]); ok {
+		repo = norm
+	}
+	if sha, ok := parseCommitRevision(env[envDDGitCommitSHA]); ok {
+		rev = sha
+	}
+	return repo, rev
+}
+
+func isCreatedLabelStale(labels map[string]string, configCreated time.Time) bool {
+	if labels == nil || configCreated.IsZero() {
+		return false
+	}
+	raw := labels[labelOCICreated]
+	if !isSafeValue(raw) {
+		return false
+	}
+	created, err := time.Parse(time.RFC3339, raw)
+	if err != nil {
+		return false
+	}
+	return configCreated.Sub(created) > time.Hour
+}
+
+func reposEqual(a, b string) bool {
+	return strings.EqualFold(a, b)
+}
+
+func revisionsAgree(a, b string) bool {
+	if a == b {
+		return true
+	}
+	// Short SHAs in labels commonly abbreviate a full 40-char provenance SHA.
+	return strings.HasPrefix(a, b) || strings.HasPrefix(b, a)
+}
