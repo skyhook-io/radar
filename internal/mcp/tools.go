@@ -3369,6 +3369,11 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 			queryOpts.Namespaces = []string{namespace}
 		}
 		changes, err := store.Query(ctx, queryOpts)
+		if err == nil && conn.ResourceCache() != cache {
+			// The timeline store is process-wide; once this call's connection
+			// retired, an empty answer would be the next cluster's, not this one's.
+			err = errors.New("the cluster connection changed while recent changes were read; retry")
+		}
 		if err != nil {
 			log.Printf("[mcp] Failed to query timeline for dashboard changes: %v", err)
 			d.RecentChangesError = err.Error()
