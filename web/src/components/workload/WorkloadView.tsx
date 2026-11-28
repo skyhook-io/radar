@@ -113,6 +113,7 @@ import { RightsizingStrip } from '../resource/RightsizingStrip'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
+import { PodEvictAction, type PodEvictTarget } from '../resources/PodEvictAction'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
@@ -343,7 +344,7 @@ function useActionsBarProps(
   group: string | undefined,
   cascadeEnabled: boolean,
   nodeUID: string,
-  pod?: PodDebugTarget,
+  pod?: PodDebugTarget & PodEvictTarget,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -353,7 +354,7 @@ function useActionsBarProps(
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, workloadWrites, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, canEvictPod, workloadWrites, workloadWritesPending } = nsCaps
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
   // Live forward when local+RBAC; otherwise (in-cluster/Cloud) still surface the
@@ -457,6 +458,7 @@ function useActionsBarProps(
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
+    podEvictAction: pod && <PodEvictAction key={`evict-${pod.metadata.uid}`} pod={pod} canEvict={canEvictPod} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',

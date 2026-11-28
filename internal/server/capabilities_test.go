@@ -132,3 +132,28 @@ func TestPodDebugHiddenInCloudMode(t *testing.T) {
 		t.Fatal("hosted view offered the direct debug action")
 	}
 }
+
+func TestMergeNamespaceCapabilitiesPodEvict(t *testing.T) {
+	// Clean namespace grant enables PodEvict in that namespace.
+	caps := &k8s.Capabilities{PodEvict: false}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{PodEvict: true})
+	if !caps.PodEvict {
+		t.Fatal("clean namespace grant should enable PodEvict")
+	}
+
+	// Clean namespace deny overrides a global PodEvict grant.
+	caps = &k8s.Capabilities{PodEvict: true}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{})
+	if caps.PodEvict {
+		t.Fatal("clean namespace deny should override global PodEvict grant")
+	}
+
+	// Errored namespace check preserves an existing global PodEvict grant.
+	caps = &k8s.Capabilities{PodEvict: true}
+	mergeNamespaceCapabilities(caps, &k8s.NamespaceCapabilities{
+		Errors: k8s.NamespaceCapabilityErrors{PodEvict: true},
+	})
+	if !caps.PodEvict {
+		t.Fatal("errored namespace check should preserve global PodEvict grant")
+	}
+}

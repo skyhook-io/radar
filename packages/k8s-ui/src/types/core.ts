@@ -1,6 +1,7 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ReviewedActionsCapability } from './reviewed-actions'
 
 // Topology types matching the Go backend
 
@@ -130,6 +131,8 @@ export interface Capabilities {
   podExecUID?: boolean
   podDebugImage?: string
   podDebug?: boolean
+  /** Can create pods/eviction in the active namespace. Absent from older Radars; treat absence as not allowed. */
+  podEvict?: boolean
   exec: boolean           // Terminal feature (pods/exec)
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
   /** Shell family where a hand-off command runs; absent from older Radars. */
@@ -159,6 +162,8 @@ export interface Capabilities {
   // Optional because Radar Hub can embed a newer frontend against an older
   // in-cluster Radar agent. Features require an explicit server advertisement.
   features?: FeatureCapabilities
+  /** Live review-capable action IDs and contract version advertised by Radar. Absent from older Radars. */
+  reviewedActions?: ReviewedActionsCapability
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)

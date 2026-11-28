@@ -47,6 +47,7 @@ export function actionErrorCode<C extends string = ActionErrorCode>(err: unknown
   const refusal = err.data?.error_code
   if (refusal === 'context_changed') return 'context_changed'
   if (refusal === 'cluster_unavailable') return 'unavailable'
+  if (refusal === 'workload_action_unconfirmed') return 'outcome_unknown'
   return AMBIGUOUS_STATUSES.has(err.status) ? 'outcome_unknown' : undefined
 }
 

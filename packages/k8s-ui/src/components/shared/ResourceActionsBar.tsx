@@ -97,6 +97,7 @@ interface ResourceActionsBarProps {
 
   podDebugAction?: React.ReactNode
   renderPodDebug?: (pod: any) => React.ReactNode
+  podEvictAction?: React.ReactNode
 
   // Port forward render prop (injected by platform)
   renderPortForward?: (props: { type: 'pod' | 'service'; namespace: string; name: string; className?: string }) => React.ReactNode
@@ -258,7 +259,7 @@ export function ResourceActionsBar({
   onUncordonNode, isUncordoningNode,
   onDrainNode, isDrainingNode,
   onPlanDrain, onPlanDrainReset, drainPlan, isPlanningDrain, drainPlanError, drainPlanUpgrade,
-  renderPodDebug, podDebugAction,
+  renderPodDebug, podDebugAction, podEvictAction,
 }: ResourceActionsBarProps) {
   const kind = resource.kind.toLowerCase()
   const isFluxAction = FLUX_ACTION_KINDS.has(kind) && getGitOpsTool(kind, apiVersionToGroup(data?.apiVersion)) === 'flux'
@@ -473,6 +474,7 @@ export function ResourceActionsBar({
               className: '!px-3 !py-1.5 !text-xs',
             })
           )}
+          {podEvictAction}
         </>
       )}
 

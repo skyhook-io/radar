@@ -169,6 +169,10 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
   return useMemo(() => ({
     canOpenEphemeralTerminal: !error && nsCaps?.podExecUID === true,
     podDebugImage: nsCaps?.podDebug ? nsCaps.podDebugImage : undefined,
+    // Additive hint: absent on older Radars and while a concrete namespace check is pending.
+    canEvictPod: namespace
+      ? Boolean(!isPending && !error && nsCaps?.podEvict === true)
+      : globalCaps.podEvict === true,
     canExec: nsCaps?.exec ?? globalCaps.exec,
     canViewLogs: nsCaps?.logs ?? globalCaps.logs,
     canPortForward: nsCaps?.portForward ?? globalCaps.portForward,
@@ -177,5 +181,5 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
     workloadWritesPending: Boolean(namespace && isPending),
     helmWriteUnknown: namespaceUnknown,
     logsUnknown: namespaceUnknown,
-  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, isPending, namespace, nsCaps, namespaceUnknown])
+  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.podEvict, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, isPending, namespace, nsCaps, namespaceUnknown])
 }

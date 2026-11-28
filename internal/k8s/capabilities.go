@@ -127,6 +127,7 @@ type Capabilities struct {
 	PodExecUID             bool                     `json:"podExecUID,omitempty"`
 	PodDebugImage          string                   `json:"podDebugImage,omitempty"`
 	PodDebug               bool                     `json:"podDebug,omitempty"` // Scoped to the requested namespace.
+	PodEvict               bool                     `json:"podEvict,omitempty"` // Can create pods/eviction (scoped to the requested namespace when queried)
 	LocalTerminal          bool                     `json:"localTerminal"`      // Local terminal available (not in-cluster, not disabled)
 	LocalShell             string                   `json:"localShell"`         // Shell family where a hand-off command runs: "powershell" on Windows, else "posix"
 	Logs                   bool                     `json:"logs"`               // Can get pods/log (log viewer)
@@ -352,6 +353,7 @@ func MergeWorkloadWrites(global *WorkloadWritePermissions, namespaced WorkloadWr
 
 type NamespaceCapabilityErrors struct {
 	PodDebug       bool
+	PodEvict       bool
 	Exec           bool
 	Logs           bool
 	PortForward    bool
@@ -362,12 +364,21 @@ type NamespaceCapabilityErrors struct {
 // NamespaceCapabilities holds the effective capabilities for a specific namespace.
 type NamespaceCapabilities struct {
 	PodDebug       bool                      `json:"podDebug"`
+	PodEvict       bool                      `json:"podEvict,omitempty"`
 	Exec           bool                      `json:"exec"`
 	Logs           bool                      `json:"logs"`
 	PortForward    bool                      `json:"portForward"`
 	HelmWrite      bool                      `json:"helmWrite"` // Helm writes a release as a Secret in its namespace
 	WorkloadWrites WorkloadWritePermissions  `json:"workloadWrites"`
 	Errors         NamespaceCapabilityErrors `json:"-"`
+}
+
+func podEvictPermissionCheck() (group, resource, verb string) {
+	if spec, ok := resourceactions.LookupByID(resourceactions.ActionPodEvict); ok && len(spec.DirectPermissions) > 0 {
+		p := spec.DirectPermissions[0]
+		return p.Group, p.ResourceWithSubresource(), p.Verb
+	}
+	return "", "pods/eviction", "create"
 }
 
 // DeploymentInfo describes how / where this Radar binary is running.
@@ -549,8 +560,10 @@ func CheckCapabilities(ctx context.Context) (*Capabilities, error) {
 	}
 
 	caps := &Capabilities{}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks := []capCheck{
 		{resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
+		{group: evictGroup, resource: evictResource, verb: evictVerb, result: &caps.PodEvict, namespaceFallback: true},
 		{resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
 		{resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
 		{resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
@@ -694,7 +707,9 @@ func CheckNamespaceCapabilities(ctx context.Context, namespace string) (*Namespa
 			capCheck{resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
 		)
 	}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks = append(checks,
+		capCheck{group: evictGroup, resource: evictResource, verb: evictVerb, result: &result.PodEvict, apiError: &result.Errors.PodEvict},
 		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
 		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
 	)
@@ -828,8 +843,10 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 	}
 
 	caps := &Capabilities{}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks := []capCheck{
 		{resource: "pods/exec", verb: "create", result: &caps.Exec, namespaceFallback: true},
+		{group: evictGroup, resource: evictResource, verb: evictVerb, result: &caps.PodEvict, namespaceFallback: true},
 		{resource: "pods/log", verb: "get", result: &caps.Logs, namespaceFallback: true},
 		{resource: "pods/portforward", verb: "create", result: &caps.PortForward, namespaceFallback: true},
 		{resource: "secrets", verb: "list", result: &caps.Secrets, namespaceFallback: true},
@@ -946,7 +963,9 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 			capCheck{resource: "pods/ephemeralcontainers", verb: "update", result: &result.PodDebug, apiError: &result.Errors.PodDebug},
 		)
 	}
+	evictGroup, evictResource, evictVerb := podEvictPermissionCheck()
 	checks = append(checks,
+		capCheck{group: evictGroup, resource: evictResource, verb: evictVerb, result: &result.PodEvict, apiError: &result.Errors.PodEvict},
 		capCheck{resource: "pods/log", verb: "get", result: &result.Logs, apiError: &result.Errors.Logs},
 		capCheck{resource: "pods/portforward", verb: "create", result: &result.PortForward, apiError: &result.Errors.PortForward},
 	)
