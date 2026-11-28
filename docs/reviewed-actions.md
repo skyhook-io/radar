@@ -129,7 +129,7 @@ curl -X POST http://localhost:9280/api/resource-actions/core/Pod/shop/checkout-0
 - **Deployment label (`setPodTemplateLabel`):** Checks the full Deployment selector, rejects paused Deployments and `pod-template-hash`, and lists namespace Services as the caller to report `deploymentServiceImpact` (`existingServiceSelectors`, `newServiceSelectors`). Radar refuses rollouts that would drop Pods from a currently matching Service (`409 routing_deployment_would_drop_services` with `affectedServices.count` and up to 10 sorted `names`) and rechecks at execute. Wait for new Pods to become Ready before changing a Service selector.
 - **Service selector (`setServiceSelectorLabel`):** Only applies to non-ExternalName Services with an existing selector. Lists matching Pods and EndpointSlices as the caller (refusing incomplete lists above 500 matching objects or Services with >64 ports) and returns pre-write `routingImpact` (`publishedReadyPods`, `publishedOtherEndpointEntries`, `currentReadyPods`, `proposedReadyPods`, `addedReadyPods`, `removedReadyPods`, `namedTargetPorts`, `publishNotReadyAddresses`, `verifyEndpointSlices`). Radar refuses selectors matching zero Ready Pods (`409 routing_no_ready_pods`) or unresolved named target ports/protocols (`409 routing_action_not_applicable`), and invalidates the review if backing Pod or EndpointSlice membership changes (`409 routing_review_changed`). Pod and EndpointSlice membership can still change after the final evidence read. After execute, inspect `routingImpact.verifyEndpointSlices` to verify asynchronous EndpointSlice publication.
 
-### Stable Error Codes (`pkg/resourceactions`) and Routing Refusals
+### Stable Error Codes
 
 | Status | `error_code` | Meaning |
 |---|---|---|
