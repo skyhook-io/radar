@@ -18,7 +18,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
@@ -56,19 +55,6 @@ type manageRolloutInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: abort (revert traffic to stable now), retry (clear an abort), promote (advance one step), promote-full (skip all remaining steps/pauses/analysis), or skip-step (advance exactly one canary step)"`
 	Namespace string `json:"namespace" jsonschema:"rollout namespace"`
 	Name      string `json:"name" jsonschema:"rollout name"`
-}
-
-type rolloutActionBinding struct {
-	ActionID pkgactions.ActionID
-	Run      func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error)
-}
-
-var rolloutActions = map[string]rolloutActionBinding{
-	"abort":        {ActionID: resourceactions.ActionRolloutAbort, Run: rollouts.Abort},
-	"retry":        {ActionID: resourceactions.ActionRolloutRetry, Run: rollouts.Retry},
-	"promote":      {ActionID: resourceactions.ActionRolloutPromote, Run: rollouts.Promote},
-	"promote-full": {ActionID: resourceactions.ActionRolloutPromoteFull, Run: rollouts.PromoteFull},
-	"skip-step":    {ActionID: resourceactions.ActionRolloutSkipStep, Run: rollouts.SkipCurrentStep},
 }
 
 type manageCronJobInput struct {
@@ -275,7 +261,7 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	}
 
 	action := strings.ToLower(strings.TrimSpace(input.Action))
-	op, ok := rolloutActions[action]
+	op, ok := rollouts.LookupOperation(action)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}

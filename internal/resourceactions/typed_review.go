@@ -43,7 +43,6 @@ func registerTypedReviewedActions(r *Registry) error {
 func buildTypedReviewedEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
 		Spec: spec,
-		GVR:  gvrForTarget(spec.Target),
 	}
 	switch spec.Family {
 	case pkgactions.FamilyDeploymentRollback:

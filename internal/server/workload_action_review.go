@@ -148,7 +148,7 @@ func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute 
 	audit := auth.AuditActionDetails{
 		Action:      entry.Spec.Key.Action,
 		Kind:        entry.Spec.Target.Kind,
-		Group:       entry.GVR.Group,
+		Group:       entry.Spec.Target.Group,
 		Namespace:   ns,
 		Name:        name,
 		SelectedUID: in.UID,
@@ -222,7 +222,7 @@ func (s *Server) typedResourceAction(w http.ResponseWriter, r *http.Request, exe
 	audit := auth.AuditActionDetails{
 		Action:      entry.Spec.Key.Action,
 		Kind:        entry.Spec.Target.Kind,
-		Group:       entry.GVR.Group,
+		Group:       entry.Spec.Target.Group,
 		Namespace:   ns,
 		Name:        name,
 		SelectedUID: in.UID,

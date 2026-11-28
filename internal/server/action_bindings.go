@@ -27,28 +27,6 @@ func (s *Server) typedReviewedActionIDs() []pkgactions.ActionID {
 	return s.actions().ReviewedActionIDs(pkgactions.ReviewRouteTyped)
 }
 
-func workloadKindActionIDs(verb string, includeDaemonSet bool) []pkgactions.ActionID {
-	ids := []pkgactions.ActionID{
-		pkgactions.ActionKey{Group: "apps", Kind: "Deployment", Action: verb}.ID(),
-		pkgactions.ActionKey{Group: "apps", Kind: "StatefulSet", Action: verb}.ID(),
-		pkgactions.ActionKey{Group: "argoproj.io", Kind: "Rollout", Action: verb}.ID(),
-	}
-	if includeDaemonSet {
-		ids = append(ids, pkgactions.ActionKey{Group: "apps", Kind: "DaemonSet", Action: verb}.ID())
-	}
-	slices.Sort(ids)
-	return ids
-}
-
-func rolloutOperationActionIDs() []pkgactions.ActionID {
-	ids := make([]pkgactions.ActionID, 0, len(rolloutOperations))
-	for action := range rolloutOperations {
-		ids = append(ids, pkgactions.ActionKey{Group: "argoproj.io", Kind: "Rollout", Action: action}.ID())
-	}
-	slices.Sort(ids)
-	return ids
-}
-
 func cnpgClusterActionIDs() []pkgactions.ActionID {
 	actions := cnpgsvc.ClusterActions()
 	ids := make([]pkgactions.ActionID, 0, len(actions))

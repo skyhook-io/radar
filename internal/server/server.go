@@ -880,14 +880,14 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/actions/execute", s.reviewedWorkloadActionIDs(), s.bindWrite(s.handleWorkloadActionExecute))
 			r.Post("/resource-actions/{group}/{kind}/{namespace}/{name}/preview", s.bindWrite(s.handleTypedResourceActionPreview))
 			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{namespace}/{name}/execute", s.typedReviewedActionIDs(), s.bindWrite(s.handleTypedResourceActionExecute))
-			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", workloadKindActionIDs(pkgactions.VerbRestart, true), s.bindWrite(s.handleRestartWorkload))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", s.actions().FamilyActionIDs(pkgactions.FamilyRestart), s.bindWrite(s.handleRestartWorkload))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/pause", pkgactions.ActionDeploymentPause, s.bindWrite(s.handlePauseDeployment))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/resume", pkgactions.ActionDeploymentResume, s.bindWrite(s.handleResumeDeployment))
-			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/scale", workloadKindActionIDs(pkgactions.VerbScale, false), s.bindWrite(s.handleScaleWorkload))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/scale", s.actions().FamilyActionIDs(pkgactions.FamilyScale), s.bindWrite(s.handleScaleWorkload))
 			r.Get("/workloads/{kind}/{namespace}/{name}/images", s.handleGetWorkloadImages)
-			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/images", workloadKindActionIDs("set-images", true), s.bindWrite(s.handleSetWorkloadImages))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/images", s.actions().FamilyActionIDs(resourceactions.FamilyWorkloadImages), s.bindWrite(s.handleSetWorkloadImages))
 			r.Get("/workloads/{kind}/{namespace}/{name}/revisions", s.handleWorkloadRevisions)
-			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", workloadKindActionIDs("rollback", true), s.bindWrite(s.handleRollbackWorkload))
+			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", s.actions().FamilyActionIDs(pkgactions.FamilyDeploymentRollback, resourceactions.FamilyWorkloadRollback), s.bindWrite(s.handleRollbackWorkload))
 
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)
@@ -951,7 +951,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			// revision history are served by the /workloads routes above.
 			r.Get("/rollouts/{namespace}/{name}/capabilities", s.handleRolloutCapabilities)
 			r.Get("/rollouts/{namespace}/{name}/analysisruns", s.handleRolloutAnalysisRuns)
-			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", rolloutOperationActionIDs(), s.bindWrite(s.handleRolloutOperation))
+			s.bindActions(r, http.MethodPost, "/rollouts/{namespace}/{name}/{action}", s.actions().FamilyActionIDs(resourceactions.FamilyRolloutDelivery), s.bindWrite(s.handleRolloutOperation))
 
 			// ArgoCD routes
 			r.Get("/argo/destinations", s.handleArgoDestinations)

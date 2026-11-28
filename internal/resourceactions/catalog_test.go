@@ -95,6 +95,17 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	if got := FluxActionIDs("sync-with-source"); len(got) != len(fluxKinds)-1 {
 		t.Errorf("FluxActionIDs(sync-with-source) count = %d, want %d", len(got), len(fluxKinds)-1)
 	}
+
+	wantRolloutIDs := []pkgactions.ActionID{
+		"argoproj.io/Rollout/abort",
+		"argoproj.io/Rollout/promote",
+		"argoproj.io/Rollout/promote-full",
+		"argoproj.io/Rollout/retry",
+		"argoproj.io/Rollout/skip-step",
+	}
+	if got := reg.FamilyActionIDs(FamilyRolloutDelivery); !slices.Equal(got, wantRolloutIDs) {
+		t.Errorf("FamilyActionIDs(FamilyRolloutDelivery) = %v, want %v", got, wantRolloutIDs)
+	}
 }
 
 func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
@@ -121,7 +132,7 @@ func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 	}
 
 	// Job suspend/resume and ExternalSecret refresh are registered as non-reviewed
-	// group-qualified direct actions; ExternalSecret leaves GVR.Version empty for
+	// group-qualified direct actions; ExternalSecret leaves Spec.Target.Version empty for
 	// live cluster discovery across v1/v1beta1.
 	for _, id := range []pkgactions.ActionID{ActionJobSuspend, ActionJobResume, ActionExternalSecretRefresh} {
 		entry, ok := reg.LookupByID(id)
@@ -133,8 +144,8 @@ func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 		}
 	}
 	esEntry, _ := reg.LookupByID(ActionExternalSecretRefresh)
-	if esEntry.GVR.Version != "" {
-		t.Errorf("%q GVR.Version = %q, want empty for live version discovery", ActionExternalSecretRefresh, esEntry.GVR.Version)
+	if esEntry.Spec.Target.Version != "" {
+		t.Errorf("%q Spec.Target.Version = %q, want empty for live version discovery", ActionExternalSecretRefresh, esEntry.Spec.Target.Version)
 	}
 	if _, ok := reg.ResolveUnqualified("Job", pkgactions.VerbSuspend); ok {
 		t.Error("batch/Job/suspend unexpectedly resolved unqualified")
