@@ -3228,7 +3228,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		read := topology.ResourceWithRelationships{Resource: resource}
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
-			read.RelatedFindings = issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 			read.HPADiagnosis = hpaDiagnosisFor(resource)
 		}
 		if readCache() != cache {
@@ -3466,7 +3466,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
 	response := topology.ResourceWithRelationships{
-		RelatedFindings: issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
 		HPADiagnosis:    hpaDiagnosisFor(resource),
@@ -4041,6 +4041,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		Limit:     parseLimit(q.Get("limit")),
 	})
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	if opts.Kind == k8s.TopMetricsKindNodes {
 		if !s.canRead(r, "", "nodes", "", "list") {
 			s.writeJSON(w, k8s.TopMetricsResponse{
@@ -4050,7 +4051,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 
@@ -4065,7 +4066,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if readscope.NoNamespaceAccess(namespaces) {
@@ -4073,12 +4074,12 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if namespaces == nil {
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	s.writeError(w, http.StatusBadRequest, "namespace is required when access is limited to multiple namespaces")
@@ -4369,8 +4370,9 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 	}
 	resolved := make([]resolution, len(events))
 	distinct := make(map[key]struct{})
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	for i, e := range events {
-		g, res, clusterScoped, ok := k8s.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
+		g, res, clusterScoped, ok := disc.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
 		// Cluster-scoped kinds authorize at namespace "": the event row may carry
 		// a namespace (a K8s Event about a Node stores the Event's own namespace),
 		// and a namespaced SAR is strictly broader than the cluster-scoped read.
@@ -4444,9 +4446,10 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 		return events
 	}
 	authz := s.changeAuthorizerForCtx(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	out := events[:0]
 	for _, e := range events {
-		if k8s.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
+		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
 			out = append(out, e)
 		}
 	}
@@ -6356,9 +6359,10 @@ func (s *Server) filterDropsByRBAC(r *http.Request, drops []timeline.DropRecord)
 	if auth.UserFromContext(r.Context()) == nil {
 		return drops
 	}
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	out := drops[:0]
 	for _, d := range drops {
-		group, resource, clusterScoped, ok := k8s.ResolveChangeGVR(d.Kind, "")
+		group, resource, clusterScoped, ok := disc.ResolveChangeGVR(d.Kind, "")
 		if !ok {
 			continue // unresolved kind → fail closed
 		}
@@ -6393,8 +6397,9 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 	var allow func(kind, apiVersion, namespace string) bool
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
 		authz := s.changeAuthorizerForCtx(r.Context())
+		disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 		allow = func(kind, apiVersion, namespace string) bool {
-			return k8s.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+			return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
 		}
 	}
 	response := timeline.GetDiagnosis(kind, namespace, name, k8s.ActiveClusterContext(), allow)

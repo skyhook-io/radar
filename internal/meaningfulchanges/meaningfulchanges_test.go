@@ -1543,7 +1543,7 @@ func TestPrioritizeIssueChangesWarnsOnlyForFetchSaturation(t *testing.T) {
 }
 
 func TestFromEventClassifiesApplicationConfigurationBeforeFieldDisplayCap(t *testing.T) {
-	change := fromEvent(timeline.TimelineEvent{
+	change := fromEvent(nil, timeline.TimelineEvent{
 		Source: timeline.SourceInformer, Kind: "Deployment", Namespace: "shop", Name: "frontend",
 		EventType: timeline.EventTypeUpdate,
 		Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{
@@ -1566,7 +1566,7 @@ func TestFromEventClassifiesApplicationConfigurationBeforeFieldDisplayCap(t *tes
 }
 
 func TestFromEventDoesNotDemoteTruncatedRealSpecChangeAsGenerationOnly(t *testing.T) {
-	change := fromEvent(timeline.TimelineEvent{
+	change := fromEvent(nil, timeline.TimelineEvent{
 		Source: timeline.SourceInformer, Kind: "Widget", Namespace: "shop", Name: "example",
 		EventType: timeline.EventTypeUpdate,
 		Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{

@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/ownership/cachesource"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -34,7 +35,11 @@ type Connection struct {
 	metricsMu                                sync.Mutex
 	metricsHistory                           atomic.Pointer[MetricsHistoryStore]
 	metricsClosed                            bool
+	ownershipOnce                            sync.Once
+	ownership                                *cachesource.Source
 	integrations                             atomic.Pointer[integrationSlot]
+	serverVersionMemo                        serverVersionMemo
+	nkpAPIMemo                               nkpAPIMemo
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.
@@ -66,8 +71,10 @@ func Current() *Connection {
 // BoundOrCurrent returns the request's connection, falling back to the installed
 // connection for callers that have not bound one.
 func BoundOrCurrent(ctx context.Context) *Connection {
-	if a, bound := ctx.Value(connectionKey{}).(Admission); bound {
-		return a.conn
+	if ctx != nil {
+		if a, bound := ctx.Value(connectionKey{}).(Admission); bound {
+			return a.conn
+		}
 	}
 	return Current()
 }

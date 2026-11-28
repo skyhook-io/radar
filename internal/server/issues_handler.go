@@ -43,8 +43,9 @@ func (s *Server) recentChangeReadFilter(ctx context.Context) func(issuesapi.Rece
 		return nil
 	}
 	authz := s.changeAuthorizerForCtx(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	return func(c issuesapi.RecentChange) bool {
-		return k8s.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authz)
+		return disc.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authz)
 	}
 }
 
@@ -83,7 +84,8 @@ func (s *Server) handleIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -288,7 +290,8 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(r.Context())
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -330,7 +333,7 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 		CorrelationStatus: read.correlationStatus[correlateID],
 	}
 	if kind == "CronJob" && (group == "batch" || group == "") && namespace != "" && s.canRead(r, "", "events", namespace, "list") {
-		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(namespace, name)
+		resp.SchedulingReport = k8s.GetCronJobSchedulingEvidence(conn, namespace, name)
 	}
 	if kind == "Node" && group == "" && namespace == "" && s.canRead(r, "", "nodes", "", "list") {
 		resp.NodeCertificateReport = provider.NodeCertificateReport(name)
@@ -530,7 +533,7 @@ func (s *Server) clusterScopedSubjectIssuesWithheld(r *http.Request, provider is
 	if namespace != "" || auth.UserFromContext(r.Context()) == nil {
 		return 0
 	}
-	resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+	resolvedGroup, resource, clusterScoped, ok := k8s.BoundOrCurrent(r.Context()).Discovery().ResolveChangeGVR(kind, group)
 	if !ok || !clusterScoped || s.issueClusterScopedAccess(r)(kind, resolvedGroup) {
 		return 0
 	}
@@ -573,7 +576,7 @@ func (s *Server) clusterScopedSubjectIssuesWithheld(r *http.Request, provider is
 // kind to read: a typed informer, or a dynamic one synced for its namespace.
 func resourceIssuesCoverage(kind, group, namespace string) string {
 	if cache := k8s.GetResourceCache(); cache != nil {
-		if g, resource, _, ok := k8s.ResolveChangeGVR(kind, group); ok {
+		if g, resource, _, ok := k8s.GetResourceDiscovery().ResolveChangeGVR(kind, group); ok {
 			if b, builtin := resourceid.BuiltinForKind(kind); builtin && b.Group == g {
 				if synced, known := cache.InformerSynced(resource); known {
 					switch {

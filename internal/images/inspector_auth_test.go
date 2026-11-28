@@ -18,6 +18,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 type imageRegistryTransport struct {
@@ -57,9 +59,9 @@ func TestImageInspectorCredentialIsolation(t *testing.T) {
 		wantUser, password string
 		succeeds           bool
 	}{
-		{"Pod secrets only", getPodKeychain("team", imageTestPod(), false, func(string) bool { return true }), "pod-user", "test-password", true},
-		{"no Pod secrets", getPodKeychain("team", &corev1.Pod{}, false, func(string) bool { return true }), "", "", false},
-		{"missing Pod secrets", getPodKeychain("team", &corev1.Pod{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "missing"}}}}, false, func(string) bool { return true }), "", "", false},
+		{"Pod secrets only", getPodKeychain(k8s.GetResourceCache(), "team", imageTestPod(), false, func(string) bool { return true }), "pod-user", "test-password", true},
+		{"no Pod secrets", getPodKeychain(k8s.GetResourceCache(), "team", &corev1.Pod{}, false, func(string) bool { return true }), "", "", false},
+		{"missing Pod secrets", getPodKeychain(k8s.GetResourceCache(), "team", &corev1.Pod{Spec: corev1.PodSpec{ImagePullSecrets: []corev1.LocalObjectReference{{Name: "missing"}}}}, false, func(string) bool { return true }), "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			google.Keychain = rejectingImageKeychain{t}
@@ -111,7 +113,7 @@ func (k imageAnonymousKeychain) Resolve(authn.Resource) (authn.Authenticator, er
 func TestImagePodKeychainResolvesOnce(t *testing.T) {
 	imageTestCache(t, imageTestSecret("team", "pod-secret", "gcr.io", "pod-user"))
 	var checks atomic.Int32
-	keychain := getPodKeychain("team", imageTestPod(), false, func(secret string) bool {
+	keychain := getPodKeychain(k8s.GetResourceCache(), "team", imageTestPod(), false, func(secret string) bool {
 		if secret != "pod-secret" {
 			t.Errorf("unexpected Secret %s", secret)
 		}

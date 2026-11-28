@@ -309,8 +309,9 @@ func (s *Server) java4ShellRegistryAccess(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) java4ShellWorkload(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) resourceid.Ref {
 	fallback := resourceid.NewRef("", "Pod", pod.Namespace, pod.Name)
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	allowed := func(kind, group string) bool {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := disc.ResolveChangeGVR(kind, group)
 		return ok && !clusterScoped && resolvedGroup == group && r.Context().Err() == nil &&
 			s.canRead(r, resolvedGroup, resource, pod.Namespace, "list")
 	}

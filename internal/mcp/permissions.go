@@ -78,8 +78,9 @@ func recentChangeReadFilter(ctx context.Context) func(issuesapi.RecentChange) bo
 		}
 		return all || authz(group, resource, namespace)
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	return func(c issuesapi.RecentChange) bool {
-		return c.Source == issuecorrelation.HelmChangeSource || k8s.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authorize)
+		return c.Source == issuecorrelation.HelmChangeSource || disc.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authorize)
 	}
 }
 
@@ -109,9 +110,10 @@ func filterTimelineEventsRBAC(ctx context.Context, events []timeline.TimelineEve
 		return events
 	}
 	authz := mcpChangeAuthorizer(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	out := events[:0]
 	for _, e := range events {
-		if k8s.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
+		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
 			out = append(out, e)
 		}
 	}

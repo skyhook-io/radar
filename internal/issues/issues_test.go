@@ -3474,7 +3474,7 @@ func TestPodsDependingOnSecretProducerSealedSecret(t *testing.T) {
 		t.Fatalf("watch sealedsecrets: %v", err)
 	}
 
-	name, pods := NewCacheProvider().PodsDependingOnSecretProducer("bitnami.com", "SealedSecret", "shop", "app-secret")
+	name, pods := NewCacheProviderFor(k8s.Current()).PodsDependingOnSecretProducer("bitnami.com", "SealedSecret", "shop", "app-secret")
 	if name != "app-secret" {
 		t.Fatalf("resolver used the template name instead of the SealedSecret's own name: %q", name)
 	}

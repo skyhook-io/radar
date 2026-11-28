@@ -200,7 +200,7 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 	var manager *topology.ManagerAnswer
 	var unavailable string
 	if fetched, ok := k8s.OwnershipObservation(target); ok {
-		manager, unavailable = k8s.AnswerLiveManager(fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+		manager, unavailable = k8s.AnswerLiveManager(k8s.BoundOrCurrent(r.Context()), fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 	}
 	var owner *topology.ResourceRef
 	switch {

@@ -17,7 +17,10 @@ import (
 )
 
 func TestNoClusterGlobals(t *testing.T) {
-	for _, dir := range []string{".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server"} {
+	for _, dir := range []string{
+		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server",
+		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
+	} {
 		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
 	}
 }
@@ -122,10 +125,35 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	if pkg.Name == "k8s" {
 		checkConnectionMethodGetters(t, fset, files, checked, info)
 	}
-	if slices.Contains([]string{"helm", "prometheus", "argocd", "opencost", "traffic"}, pkg.Name) {
+	installedGetters := []string{
+		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
+		"GetClient", "GetClientInterface", "GetConfig", "Current",
+		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
+		"UserClient", "UserDynamicClient", "UserConfig",
+	}
+	installedWrappers := []string{
+		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
+		"GetPolicyReportIndex", "GetPolicyReportStatus",
+		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
+	}
+	var bannedGetters []string
+	switch pkg.Name {
+	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
+		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
+		"servicehttp", "reachability":
+		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
+	case "helm", "prometheus", "argocd", "traffic":
+		bannedGetters = installedGetters
+	case "opencost":
+		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
+	}
+	if len(bannedGetters) > 0 {
 		for ident, obj := range info.Uses {
-			if obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
-				slices.Contains([]string{"GetResourceCache", "GetDynamicResourceCache"}, obj.Name()) {
+			fn, isFunc := obj.(*types.Func)
+			if isFunc && fn.Signature().Recv() == nil &&
+				obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
+				slices.Contains(bannedGetters, obj.Name()) {
 				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
 			}
 		}

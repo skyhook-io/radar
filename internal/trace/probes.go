@@ -140,7 +140,7 @@ func runProbes(ctx context.Context, t *Trace, opts Options, client kubernetes.In
 	wg.Wait()
 	// A sidecar proxy in Radar's own pod can accept a connection before the
 	// backend does; record it on the results, as for a probe Job.
-	mesh, known := selfPodMesh()
+	mesh, known := selfPodMesh(ctx)
 	t.radarUnmeshed = known && mesh == ""
 	if mesh != "" {
 		for _, hops := range [][]Hop{t.Downstream, t.Upstreams} {
@@ -306,9 +306,9 @@ func unmeshed(results []probe.Result) []probe.Result {
 // in the cache by the chart's downward-API env. known is false when Radar
 // isn't a pod or its pod isn't in the cache (a namespace-scoped install that
 // doesn't cover its own namespace).
-func selfPodMesh() (mesh string, known bool) {
+func selfPodMesh(ctx context.Context) (mesh string, known bool) {
 	name, namespace := os.Getenv("MY_POD_NAME"), os.Getenv("MY_POD_NAMESPACE")
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if name == "" || namespace == "" || cache == nil || cache.Pods() == nil {
 		return "", false
 	}

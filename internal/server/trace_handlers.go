@@ -76,7 +76,7 @@ func (s *Server) handleTrace(w http.ResponseWriter, r *http.Request) {
 		Cache:     k8s.GetResourceCache(),
 		Dynamic:   k8s.GetDynamicResourceCache(),
 		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Issues:    issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context())),
 		IssueAccess: trace.IssueAccess{
 			CanReadClusterScoped: s.issueClusterScopedAccess(r),
 			CanReadRelated:       s.issueRelatedResourceAccess(r),

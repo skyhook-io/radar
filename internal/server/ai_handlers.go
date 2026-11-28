@@ -493,7 +493,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		"resourceContext": rc,
 	}
 	if node, ok := obj.(*corev1.Node); ok && s.canRead(r, "", "nodes", "", "list") {
-		if provider := issues.NewCacheProvider(); provider != nil {
+		if provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context())); provider != nil {
 			if report := provider.NodeCertificateReport(node.Name); report != nil && report.UID == string(node.UID) {
 				response["nodeCertificateReport"] = report
 			}
@@ -574,6 +574,7 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	if obj == nil {
 		return nil
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	cache := k8s.GetResourceCache()
 
 	// Canonical kind from the resource's own TypeMeta (set at fetch). Pascal
@@ -588,14 +589,14 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	}
 	canonicalGroup := gvk.Group
 
-	issueSum := computeIssueSummaryForResource(cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), canonicalGroup, canonicalKind, namespace, name)
+	issueSum := computeIssueSummaryForResource(conn, cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), canonicalGroup, canonicalKind, namespace, name)
 	auditSum := s.computeAuditSummaryForResource(r, cache, canonicalGroup, canonicalKind, namespace, name)
 
 	scheduling := schedulinginsight.ForResource(obj, resourcecontext.TierBasic)
 	kueuevisibility.Attach(r.Context(), scheduling, obj)
 
 	opts := resourcecontext.Options{
-		RelatedFindings: issues.CachedStrimziEvidence(obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(conn, obj, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }),
 		Reflections:     k8s.ReflectionLookup{Cache: cache},
 		Tier:            resourcecontext.TierBasic,
 		AccessChecker:   s.newRequestScopedChecker(r),
@@ -613,8 +614,8 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 		ContainerCompletionSplit: resourcecontextrefs.ContainerCompletionSplitFromShape(
 			k8s.FindContainerCompletionSplitForObject(cache, obj, time.Now()),
 		),
-		ServiceBackends: k8s.ServiceBackendLookup{Cache: cache},
-		TemplateDivergence: issues.NewCacheProvider().TemplateDivergence(obj, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), func(verb, group, resource, namespace string) bool {
+		ServiceBackends: k8s.ServiceBackendLookup{Cache: cache, Discovery: conn.Discovery()},
+		TemplateDivergence: issues.NewCacheProviderFor(conn).TemplateDivergence(obj, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), func(verb, group, resource, namespace string) bool {
 			return s.canRead(r, group, resource, namespace, verb)
 		}),
 	}
@@ -635,20 +636,20 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 
 	access := func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }
 	traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(cache, obj, access, traverse)
+	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
 		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
 	}
-	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
+	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(conn, obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || len(s.getUserNamespaces(r, []string{namespace})) > 0) && s.canRead(r, group, resource, namespace, verb)
 	})
-	if children := k8s.OperatorChildrenForObject(obj, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }); children != nil {
+	if children := k8s.OperatorChildrenForObject(conn, obj, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) }); children != nil {
 		opts.Children = children.Context
 		opts.ChildrenUnavailable = children.Unavailable != ""
 	}
 	opts.Ownership = func(rel *topology.Relationships, fetched ownership.Observation) {
-		k8s.AnswerOwner(rel, fetched, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
+		k8s.AnswerOwner(conn, rel, fetched, func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
 	}
 
 	return resourcecontext.Build(r.Context(), obj, opts)
@@ -671,19 +672,19 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 // summary silently collapses to nil.
 //
 // Returns nil when no issues match — Build then omits the IssueSummary field.
-func computeIssueSummaryForResource(cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string) *resourcecontext.IssueSummary {
-	sum, _ := computeIssueSummaryAndRows(cache, canReadClusterScoped, canReadRelated, canReadSubject, canReadEvidence, group, kind, namespace, name, false)
+func computeIssueSummaryForResource(conn *k8s.Connection, cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string) *resourcecontext.IssueSummary {
+	sum, _ := computeIssueSummaryAndRows(conn, cache, canReadClusterScoped, canReadRelated, canReadSubject, canReadEvidence, group, kind, namespace, name, false)
 	return sum
 }
 
 // computeIssueSummaryAndRows additionally returns the matched rows sorted by
 // (severity desc, reason asc) — the diagnose health frame shows the actual
 // lines, not just the rollup.
-func computeIssueSummaryAndRows(cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string, includeFacts bool) (*resourcecontext.IssueSummary, []issues.Issue) {
+func computeIssueSummaryAndRows(conn *k8s.Connection, cache *k8s.ResourceCache, canReadClusterScoped func(kind, group string) bool, canReadRelated func(issues.Ref) bool, canReadSubject func(issues.Ref) bool, canReadEvidence func(issues.EvidenceRead) bool, group, kind, namespace, name string, includeFacts bool) (*resourcecontext.IssueSummary, []issues.Issue) {
 	if cache == nil {
 		return nil, nil
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		return nil, nil
 	}
