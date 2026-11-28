@@ -783,15 +783,7 @@ func indexSuffixLength(jobSpec map[string]any) int {
 // the room an Indexed Job's Pod hostnames need. Those hostnames are DNS
 // labels, so an Indexed Job's name has no dots.
 func manualJobGenerateName(cronJobName string, indexRoom int) string {
-	const suffix = "-manual-"
-	maxBase := validation.LabelValueMaxLength - 5 - indexRoom
-	if indexRoom > 0 {
-		cronJobName = strings.ReplaceAll(cronJobName, ".", "-")
-	}
-	if len(cronJobName)+len(suffix) > maxBase {
-		cronJobName = strings.TrimRight(cronJobName[:maxBase-len(suffix)], "-.")
-	}
-	return cronJobName + suffix
+	return manualJobNamePrefix(cronJobName, indexRoom, 5)
 }
 
 // TriggerCronJobNamed creates a Job from a CronJob. An empty jobName lets the
@@ -819,60 +811,9 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 		return nil, fmt.Errorf("failed to get cronjob: %w", err)
 	}
 
-	jobTemplate, found, err := unstructured.NestedMap(cronJob.Object, "spec", "jobTemplate")
+	job, _, err := buildCronJobJob(cronJob, namespace, name, jobName, "")
 	if err != nil {
-		return nil, fmt.Errorf("failed to get job template from cronjob %s/%s: %w", namespace, name, err)
-	}
-	if !found {
-		return nil, fmt.Errorf("cronjob %s/%s has no spec.jobTemplate", namespace, name)
-	}
-	jobSpec, _, _ := unstructured.NestedMap(jobTemplate, "spec")
-	indexRoom := indexSuffixLength(jobSpec)
-	if indexRoom > 0 && strings.Contains(jobName, ".") {
-		return nil, fmt.Errorf("%w %q: an Indexed Job's name becomes its Pods' hostnames, which cannot contain '.'", ErrInvalidJobName, jobName)
-	}
-	if maxLen := validation.LabelValueMaxLength - indexRoom; indexRoom > 0 && len(jobName) > maxLen {
-		return nil, fmt.Errorf("%w %q: must be no more than %d characters, so the Pods' hostnames <job>-<index> fit 63", ErrInvalidJobName, jobName, maxLen)
-	}
-
-	job := &unstructured.Unstructured{
-		Object: map[string]any{
-			"apiVersion": "batch/v1",
-			"kind":       "Job",
-			"metadata": map[string]any{
-				"namespace": namespace,
-				"annotations": map[string]any{
-					"cronjob.kubernetes.io/instantiate": "manual",
-				},
-				"ownerReferences": []any{
-					map[string]any{
-						"apiVersion":         cronJob.GetAPIVersion(),
-						"kind":               cronJob.GetKind(),
-						"name":               cronJob.GetName(),
-						"uid":                string(cronJob.GetUID()),
-						"controller":         true,
-						"blockOwnerDeletion": true,
-					},
-				},
-			},
-		},
-	}
-
-	if jobName != "" {
-		job.SetName(jobName)
-	} else {
-		job.SetGenerateName(manualJobGenerateName(name, indexRoom))
-	}
-
-	if spec, found, _ := unstructured.NestedMap(jobTemplate, "spec"); found {
-		if err := unstructured.SetNestedMap(job.Object, spec, "spec"); err != nil {
-			return nil, fmt.Errorf("failed to set job spec: %w", err)
-		}
-	}
-	if labels, found, _ := unstructured.NestedStringMap(jobTemplate, "metadata", "labels"); found {
-		if err := unstructured.SetNestedStringMap(job.Object, labels, "metadata", "labels"); err != nil {
-			return nil, fmt.Errorf("failed to set job labels: %w", err)
-		}
+		return nil, err
 	}
 
 	jobGVR, ok, err := m.workloadGVR("jobs")
