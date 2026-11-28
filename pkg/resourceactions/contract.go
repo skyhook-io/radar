@@ -64,22 +64,28 @@ func ParseActionID(id ActionID) (ActionKey, bool) {
 type Family string
 
 const (
-	FamilyScale           Family = "scale"
-	FamilyDeploymentPause Family = "deployment-pause"
-	FamilyCronJobSuspend  Family = "cronjob-suspend"
-	FamilyRestart         Family = "restart"
+	FamilyScale              Family = "scale"
+	FamilyDeploymentPause    Family = "deployment-pause"
+	FamilyCronJobSuspend     Family = "cronjob-suspend"
+	FamilyRestart            Family = "restart"
+	FamilyDeploymentRollback Family = "deployment-rollback"
+	FamilyCronJobTrigger     Family = "cronjob-trigger"
+	FamilyPodEvict           Family = "pod-evict"
 )
 
-// Action verbs used across workload and schedule families.
+// Action verbs used across workload, schedule, and pod families.
 const (
-	VerbScale   = "scale"
-	VerbPause   = "pause"
-	VerbResume  = "resume"
-	VerbSuspend = "suspend"
-	VerbRestart = "restart"
+	VerbScale    = "scale"
+	VerbPause    = "pause"
+	VerbResume   = "resume"
+	VerbSuspend  = "suspend"
+	VerbRestart  = "restart"
+	VerbRollback = "rollback"
+	VerbTrigger  = "trigger"
+	VerbEvict    = "evict"
 )
 
-// Stable concrete ActionIDs for the reviewed workload families.
+// Stable concrete ActionIDs for the reviewed action families.
 const (
 	ActionDeploymentScale  ActionID = "apps/Deployment/scale"
 	ActionStatefulSetScale ActionID = "apps/StatefulSet/scale"
@@ -95,6 +101,23 @@ const (
 	ActionStatefulSetRestart ActionID = "apps/StatefulSet/restart"
 	ActionDaemonSetRestart   ActionID = "apps/DaemonSet/restart"
 	ActionRolloutRestart     ActionID = "argoproj.io/Rollout/restart"
+
+	ActionDeploymentRollback ActionID = "apps/Deployment/rollback"
+	ActionCronJobTrigger     ActionID = "batch/CronJob/trigger"
+	ActionPodEvict           ActionID = "core/Pod/evict"
+)
+
+// ReviewRoute identifies which Radar HTTP review endpoint pair serves a
+// reviewable action.
+type ReviewRoute string
+
+const (
+	// ReviewRouteScalar is the established scalar workload review route pair:
+	// POST /api/workloads/{kind}/{namespace}/{name}/actions/{preview|execute}.
+	ReviewRouteScalar ReviewRoute = "scalar"
+	// ReviewRouteTyped is the group-qualified typed action review route pair:
+	// POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}.
+	ReviewRouteTyped ReviewRoute = "typed"
 )
 
 // Scope describes whether a resource action targets a namespaced or cluster-scoped object.
@@ -154,6 +177,7 @@ type Spec struct {
 	Family             Family
 	Target             TargetResource
 	Reviewable         bool
+	ReviewRoute        ReviewRoute
 	DirectPermissions  []Permission
 	PreviewPermissions []Permission
 	ExecutePermissions []Permission
@@ -171,6 +195,7 @@ var (
 	targetStatefulSet = builtinTarget("StatefulSet")
 	targetDaemonSet   = builtinTarget("DaemonSet")
 	targetCronJob     = builtinTarget("CronJob")
+	targetPod         = builtinTarget("Pod")
 	targetRollout     = TargetResource{
 		Group:    rolloutGroup,
 		Version:  rolloutVersion,
@@ -206,6 +231,7 @@ func patchOnlySpec(family Family, target TargetResource, action string) Spec {
 		Family:             family,
 		Target:             target,
 		Reviewable:         true,
+		ReviewRoute:        ReviewRouteScalar,
 		DirectPermissions:  []Permission{{Group: target.Group, Resource: target.Resource, Verb: "patch"}},
 		PreviewPermissions: []Permission{{Group: target.Group, Resource: target.Resource, Verb: "get"}},
 		ExecutePermissions: []Permission{
@@ -226,6 +252,77 @@ func restartSpec(target TargetResource, directNeedsGet bool) Spec {
 	return spec
 }
 
+func deploymentRollbackSpec() Spec {
+	key := ActionKey{Group: targetDeployment.Group, Kind: targetDeployment.Kind, Action: VerbRollback}
+	return Spec{
+		ID:          key.ID(),
+		Key:         key,
+		Family:      FamilyDeploymentRollback,
+		Target:      targetDeployment,
+		Reviewable:  true,
+		ReviewRoute: ReviewRouteTyped,
+		DirectPermissions: []Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
+			{Group: "apps", Resource: "deployments", Verb: "patch"},
+			{Group: "apps", Resource: "replicasets", Verb: "list"},
+		},
+		PreviewPermissions: []Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
+			{Group: "apps", Resource: "replicasets", Verb: "list"},
+		},
+		ExecutePermissions: []Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
+			{Group: "apps", Resource: "replicasets", Verb: "list"},
+			{Group: "apps", Resource: "deployments", Verb: "patch"},
+		},
+	}
+}
+
+func cronJobTriggerSpec() Spec {
+	key := ActionKey{Group: targetCronJob.Group, Kind: targetCronJob.Kind, Action: VerbTrigger}
+	return Spec{
+		ID:          key.ID(),
+		Key:         key,
+		Family:      FamilyCronJobTrigger,
+		Target:      targetCronJob,
+		Reviewable:  true,
+		ReviewRoute: ReviewRouteTyped,
+		DirectPermissions: []Permission{
+			{Group: "batch", Resource: "cronjobs", Verb: "get"},
+			{Group: "batch", Resource: "jobs", Verb: "create"},
+		},
+		PreviewPermissions: []Permission{
+			{Group: "batch", Resource: "cronjobs", Verb: "get"},
+		},
+		ExecutePermissions: []Permission{
+			{Group: "batch", Resource: "cronjobs", Verb: "get"},
+			{Group: "batch", Resource: "jobs", Verb: "create"},
+		},
+	}
+}
+
+func podEvictSpec() Spec {
+	key := ActionKey{Group: targetPod.Group, Kind: targetPod.Kind, Action: VerbEvict}
+	return Spec{
+		ID:          key.ID(),
+		Key:         key,
+		Family:      FamilyPodEvict,
+		Target:      targetPod,
+		Reviewable:  true,
+		ReviewRoute: ReviewRouteTyped,
+		DirectPermissions: []Permission{
+			{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"},
+		},
+		PreviewPermissions: []Permission{
+			{Group: "", Resource: "pods", Verb: "get"},
+		},
+		ExecutePermissions: []Permission{
+			{Group: "", Resource: "pods", Verb: "get"},
+			{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"},
+		},
+	}
+}
+
 var (
 	trustedSpecs = func() []Spec {
 		specs := []Spec{
@@ -243,6 +340,10 @@ var (
 			restartSpec(targetStatefulSet, false),
 			restartSpec(targetDaemonSet, false),
 			restartSpec(targetRollout, true),
+
+			deploymentRollbackSpec(),
+			cronJobTriggerSpec(),
+			podEvictSpec(),
 		}
 		slices.SortFunc(specs, func(a, b Spec) int {
 			return strings.Compare(string(a.ID), string(b.ID))
@@ -299,4 +400,11 @@ func LookupByID(id ActionID) (Spec, bool) {
 		return Spec{}, false
 	}
 	return cloneSpec(s), true
+}
+
+// UsesTypedReviewRoute reports whether id is a trusted reviewable action
+// served by the group-qualified typed route (/api/resource-actions/...).
+func UsesTypedReviewRoute(id ActionID) bool {
+	s, ok := specsByID[id]
+	return ok && s.Reviewable && s.ReviewRoute == ReviewRouteTyped
 }

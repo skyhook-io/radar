@@ -18,6 +18,9 @@ const (
 	MinScaleReplicas int32 = 0
 	// MaxScaleReplicas is the upper bound enforced by manual HTTP and reviewed scale.
 	MaxScaleReplicas int32 = 10000
+	// MaxTriggerJobNameLength matches the Kubernetes label-value limit because
+	// Kubernetes copies a Job's name into the job-name label on its Pods.
+	MaxTriggerJobNameLength = 63
 	// RestartClockSkew allows modest clock skew across Radar replicas serving
 	// preview and execute without accepting scheduled future restarts.
 	RestartClockSkew = time.Minute
@@ -37,6 +40,17 @@ type ScaleParams struct {
 // RestartExecuteParams are the validated parameters for a reviewed restart execution.
 type RestartExecuteParams struct {
 	RestartAt string `json:"restartAt"`
+}
+
+// RollbackParams are the validated parameters for a reviewed Deployment rollback.
+type RollbackParams struct {
+	Revision int64 `json:"revision"`
+}
+
+// CronJobTriggerExecuteParams are the validated parameters for a reviewed
+// CronJob trigger execution, echoing the exact Job name selected at preview.
+type CronJobTriggerExecuteParams struct {
+	JobName string `json:"jobName"`
 }
 
 // NoParams marks an action or stage that takes no parameters.
@@ -83,13 +97,17 @@ type ReviewView struct {
 // DecodeStrictObject decodes a JSON object strictly (rejecting null, non-objects,
 // unknown fields, duplicate keys, case-mismatched fields, and trailing tokens).
 func DecodeStrictObject(raw json.RawMessage, dst any) error {
+	return decodeStrictJSONObject(raw, "parameters", dst)
+}
+
+func decodeStrictJSONObject(raw json.RawMessage, label string, dst any) error {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
-		return errors.New("parameters must be a JSON object")
+		return fmt.Errorf("%s must be a JSON object", label)
 	}
 	fieldErrors, err := kjson.UnmarshalStrict(trimmed, dst)
 	if err != nil || len(fieldErrors) > 0 {
-		return fmt.Errorf("invalid parameters: %s", errors.Join(append(fieldErrors, err)...))
+		return fmt.Errorf("invalid %s: %s", label, errors.Join(append(fieldErrors, err)...))
 	}
 	return nil
 }
@@ -155,6 +173,73 @@ func DecodeRestartExecuteParams(raw json.RawMessage, target TargetResource, now 
 	return ValidateRestartAt(wire.RestartAt, target, now)
 }
 
+// ValidateRollbackRevision validates an explicit positive rollback revision.
+// Nil, zero, and negative values are rejected.
+func ValidateRollbackRevision(revision *int64) (RollbackParams, error) {
+	if revision == nil || *revision <= 0 {
+		return RollbackParams{}, errors.New("rollback requires an explicit positive revision")
+	}
+	return RollbackParams{Revision: *revision}, nil
+}
+
+// DecodeRollbackParams strictly decodes and validates {"revision": <n>} JSON.
+func DecodeRollbackParams(raw json.RawMessage) (RollbackParams, error) {
+	var wire struct {
+		Revision *int64 `json:"revision"`
+	}
+	if err := DecodeStrictObject(raw, &wire); err != nil {
+		return RollbackParams{}, err
+	}
+	return ValidateRollbackRevision(wire.Revision)
+}
+
+func isValidDNS1123Subdomain(name string) bool {
+	if len(name) == 0 || len(name) > MaxTriggerJobNameLength {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if len(label) == 0 {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			isLower := c >= 'a' && c <= 'z'
+			isDigit := c >= '0' && c <= '9'
+			if isLower || isDigit {
+				continue
+			}
+			if c == '-' && i > 0 && i < len(label)-1 {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// ValidateTriggerJobName validates the exact Kubernetes Job name selected at
+// preview and echoed on trigger execute.
+func ValidateTriggerJobName(jobName string) (CronJobTriggerExecuteParams, error) {
+	if !isValidDNS1123Subdomain(jobName) {
+		return CronJobTriggerExecuteParams{}, fmt.Errorf("jobName must be a valid Kubernetes Job name (DNS-1123 subdomain, max %d characters)", MaxTriggerJobNameLength)
+	}
+	return CronJobTriggerExecuteParams{JobName: jobName}, nil
+}
+
+// DecodeCronJobTriggerExecuteParams strictly decodes and validates {"jobName": "<name>"} JSON.
+func DecodeCronJobTriggerExecuteParams(raw json.RawMessage) (CronJobTriggerExecuteParams, error) {
+	var wire struct {
+		JobName *string `json:"jobName"`
+	}
+	if err := DecodeStrictObject(raw, &wire); err != nil {
+		return CronJobTriggerExecuteParams{}, err
+	}
+	if wire.JobName == nil {
+		return CronJobTriggerExecuteParams{}, errors.New("trigger execute requires the exact jobName returned by preview")
+	}
+	return ValidateTriggerJobName(*wire.JobName)
+}
+
 // ValidateReviewPreconditions checks preview-vs-execute envelope invariants.
 func ValidateReviewPreconditions(req ReviewRequest, execute bool) error {
 	if execute {
@@ -186,6 +271,21 @@ func DecodeReviewedParameters(spec Spec, raw json.RawMessage, execute bool, now 
 			return DecodeRestartExecuteParams(raw, spec.Target, now)
 		}
 		if err := RequireNoParams(raw, "restart preview does not accept parameters"); err != nil {
+			return nil, err
+		}
+		return NoParams{}, nil
+	case FamilyDeploymentRollback:
+		return DecodeRollbackParams(raw)
+	case FamilyCronJobTrigger:
+		if execute {
+			return DecodeCronJobTriggerExecuteParams(raw)
+		}
+		if err := RequireNoParams(raw, "trigger preview does not accept parameters"); err != nil {
+			return nil, err
+		}
+		return NoParams{}, nil
+	case FamilyPodEvict:
+		if err := RequireNoParams(raw, "evict does not accept parameters"); err != nil {
 			return nil, err
 		}
 		return NoParams{}, nil
