@@ -60,6 +60,7 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/internal/updater"
@@ -130,6 +131,7 @@ type Server struct {
 	cloudConnectCfg     CloudConnectConfig
 	cloudInstall        *cloudInstallManager
 	applicationEvidence *applicationEvidenceAPI
+	actionRegistry      *resourceactions.Registry
 	// podFileWriteSlots bounds pod file uploads in flight across all users.
 	podFileWriteSlots     chan struct{}
 	podFileWriteSlotsOnce sync.Once
@@ -294,6 +296,7 @@ func New(cfg Config) *Server {
 		currencyManaged:         cfg.OpenCostManaged,
 		authConfig:              cfg.AuthConfig,
 		cloudConnectCfg:         cfg.CloudConnect,
+		actionRegistry:          resourceactions.Default(),
 		topoMemo:                topology.NewMemoizer(5 * time.Second),
 		gitopsIssuesMemo:        newGitopsIssuesMemo(5 * time.Second),
 		rbacMemo:                rbac.NewMemoizer(5 * time.Second),
@@ -1684,6 +1687,8 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	caps.Features = advertisedFeatures()
 	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
 	caps.Features.PodFileUpload = !cloudMode()
+	reviewedActions := s.actions().ReviewedCapability()
+	caps.ReviewedActions = &reviewedActions
 	caps.AuthEnabled = s.authConfig.Enabled()
 	caps.ConfigManagement = s.configManagement()
 	status, _ := s.localTerminalUnavailable(r)

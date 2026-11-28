@@ -23,6 +23,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceactions"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -141,9 +142,10 @@ type Capabilities struct {
 	MCPHTTPTools           bool                     `json:"mcpHttpTools"`
 	MCPApplicationEvidence bool                     `json:"mcpApplicationEvidence"`
 	MCPEnabled             bool                     `json:"mcpEnabled"`              // MCP server is running
-	Deployment             DeploymentInfo           `json:"deployment"`              // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
-	Features               FeatureCapabilities      `json:"features"`                // Versioned server features that newer embedded frontends must negotiate
-	AuthEnabled            bool                     `json:"authEnabled,omitempty"`   // Auth is enabled on the server
+	Deployment             DeploymentInfo                             `json:"deployment"`                // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
+	Features               FeatureCapabilities                        `json:"features"`                  // Versioned server features that newer embedded frontends must negotiate
+	ReviewedActions        *resourceactions.ReviewedActionsCapability `json:"reviewedActions,omitempty"` // Live review-capable action IDs and contract version computed from registered actions
+	AuthEnabled            bool                                       `json:"authEnabled,omitempty"`     // Auth is enabled on the server
 	Username               string                   `json:"username,omitempty"`      // Authenticated username (when auth enabled)
 	Resources              *ResourcePermissions     `json:"resources,omitempty"`     // Per-resource-type permissions
 	Visibility             *VisibilitySummary       `json:"visibility,omitempty"`    // Present when resource visibility is limited enough to make diagnostics incomplete

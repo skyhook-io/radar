@@ -5,6 +5,17 @@ When `GET /api/capabilities` reports `features.reviewedWorkloadActions: true`, c
 - `POST /api/workloads/{kind}/{namespace}/{name}/actions/preview`
 - `POST /api/workloads/{kind}/{namespace}/{name}/actions/execute`
 
+## Capability Discovery
+
+`GET /api/capabilities` publishes both the legacy feature flag and the live reviewed-action catalog projection:
+
+- `features.reviewedWorkloadActions` (`bool`): remains `true` for existing clients.
+- `reviewedActions` (`object`): computed from Radar's live review-capable registrations:
+  - `contractVersion` (`int`): current wire contract version (`1`).
+  - `actions` (`string[]`): sorted list of supported concrete action IDs formatted as `<group>/<Kind>/<action>` (for example, `apps/Deployment/scale`, `argoproj.io/Rollout/restart`, `batch/CronJob/suspend`; `"core"` represents the core API group).
+
+Clients such as Radar Hub intersect `reviewedActions` with their own trusted action definitions and policy, and fall back to `features.reviewedWorkloadActions` only for older Radar builds that omit `reviewedActions`.
+
 Requests bind to the active cluster connection, respect `--namespace-scope`, cap bodies at 2048 bytes (`413`), and decode JSON strictly (`400` on unknown or duplicate keys, trailing tokens, `null` `parameters`, or unsupported fields). For in-cluster permissions, see [In-Cluster RBAC](in-cluster.md#rbac) and [Reviewed workload access](in-cluster.md#reviewed-workload-actions).
 
 ## Request Envelope
@@ -20,12 +31,12 @@ Requests bind to the active cluster connection, respect `--namespace-scope`, cap
 
 ## Supported Actions
 
-| Action | Target kinds | Preview `parameters` | Execute `parameters` | Field |
-|---|---|---|---|---|
-| `scale` | `Deployment`, `StatefulSet`, `Rollout` (`argoproj.io`) | `{"replicas": <0..10000>}` | `{"replicas": <0..10000>}` | `spec.replicas` |
-| `pause` / `resume` | `Deployment` | omit | omit | `spec.paused` |
-| `suspend` / `resume` | `CronJob` | omit | omit | `spec.suspend` |
-| `restart` | `Deployment`, `StatefulSet`, `DaemonSet`, `Rollout` (`argoproj.io`) | omit | `{"restartAt": "<preview.after>"}` | `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` (`spec.restartAt` on `Rollout`) |
+| Action | Target kinds | Action IDs | Preview `parameters` | Execute `parameters` | Field |
+|---|---|---|---|---|---|
+| `scale` | `Deployment`, `StatefulSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale` | `{"replicas": <0..10000>}` | `{"replicas": <0..10000>}` | `spec.replicas` |
+| `pause` / `resume` | `Deployment` | `apps/Deployment/pause`, `apps/Deployment/resume` | omit | omit | `spec.paused` |
+| `suspend` / `resume` | `CronJob` | `batch/CronJob/suspend`, `batch/CronJob/resume` | omit | omit | `spec.suspend` |
+| `restart` | `Deployment`, `StatefulSet`, `DaemonSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart` | omit | `{"restartAt": "<preview.after>"}` | `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` (`spec.restartAt` on `Rollout`) |
 
 No-argument stages (`pause`, `resume`, `suspend`, and `restart` preview) reject any `parameters` field (including `{}` and `null`).
 

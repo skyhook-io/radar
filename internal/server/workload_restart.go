@@ -15,8 +15,9 @@ import (
 	kjson "sigs.k8s.io/json"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
@@ -96,10 +97,8 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 	kind := chi.URLParam(r, "kind")
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	switch normalizedKind {
-	case "deployments", "statefulsets", "daemonsets", "rollouts":
-	default:
+	entry, ok := s.actions().ResolveUnqualified(kind, pkgactions.VerbRestart)
+	if !ok {
 		s.writeError(w, http.StatusBadRequest, k8score.ErrUnsupportedRestartKind.Error())
 		return
 	}
@@ -114,19 +113,27 @@ func (s *Server) handleRestartWorkload(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	var result workloadrestart.Result
+	var preconditions *workloadrestart.Preconditions
 	if review.UID != "" {
-		result, err = k8score.NewWorkloadManager(client, nil).RestartReviewedWorkload(r.Context(), kind, namespace, name, review)
-		if err != nil {
+		preconditions = &review
+	}
+	directRes, err := s.actions().ExecuteDirect(r.Context(), entry.Spec.Key, resourceactions.DirectRequest{
+		Client:    client,
+		Namespace: namespace,
+		Name:      name,
+		Params:    resourceactions.DirectRestartParams{Preconditions: preconditions},
+	})
+	var result workloadrestart.Result
+	if directRes.Restart != nil {
+		result = *directRes.Restart
+	}
+	if err != nil {
+		if preconditions != nil {
 			s.writeReviewedRestartError(w, kind, namespace, name, result, err)
-			return
+		} else {
+			s.writeUnconditionalRestartError(w, entry.Spec.Target.Resource, namespace, name, err)
 		}
-	} else {
-		result, err = k8s.RestartWorkloadWithClient(r.Context(), kind, namespace, name, client)
-		if err != nil {
-			s.writeUnconditionalRestartError(w, normalizedKind, namespace, name, err)
-			return
-		}
+		return
 	}
 	s.writeJSON(w, struct {
 		Message string `json:"message"`

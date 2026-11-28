@@ -21,8 +21,10 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -119,8 +121,16 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	switch strings.ToLower(input.Action) {
 	case "restart":
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, pkgactions.VerbRestart)
+		if !ok {
+			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
+		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+		}); err != nil {
 			return nil, nil, restartFailure(err)
 		}
 		resp := map[string]any{
@@ -140,14 +150,27 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if kind == "daemonsets" {
 			return nil, nil, fmt.Errorf("scaling is not supported for DaemonSets (only Deployments and StatefulSets)")
 		}
-		if err := k8s.ScaleWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Replicas, dynClient); err != nil {
+		params, err := pkgactions.ValidateScaleReplicas(input.Replicas, pkgactions.MCPScaleBounds)
+		if err != nil {
+			return nil, nil, err
+		}
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, pkgactions.VerbScale)
+		if !ok {
+			return nil, nil, fmt.Errorf("scaling is not supported for %s", kind)
+		}
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    params,
+		}); err != nil {
 			return nil, nil, fmt.Errorf("scale failed: %w", err)
 		}
 		return toJSONResult(map[string]any{
 			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
 			"status":   "ok",
-			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, *input.Replicas),
-			"replicas": *input.Replicas,
+			"message":  fmt.Sprintf("Scaled %s %s/%s to %d replicas", kind, input.Namespace, input.Name, params.Replicas),
+			"replicas": params.Replicas,
 		})
 
 	case "rollback":
@@ -163,11 +186,17 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	case "pause", "resume":
 		action := strings.ToLower(input.Action)
-		if kind != "deployments" {
+		entry, ok := resourceactions.Default().ResolveUnqualified(kind, action)
+		if !ok || entry.Spec.Target.Group != "apps" || entry.Spec.Target.Kind != "Deployment" {
 			return nil, nil, fmt.Errorf("%s is only supported for Deployments", action)
 		}
 		paused := action == "pause"
-		if err := k8s.SetDeploymentPausedWithClient(ctx, input.Namespace, input.Name, paused, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, entry.Spec.Key, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 		}
 		return toJSONResult(deploymentPausedResult(input.Namespace, input.Name, paused))
@@ -288,7 +317,16 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		})
 
 	case "suspend":
-		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, true, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, pkgactions.ActionKey{
+			Group:  "batch",
+			Kind:   "CronJob",
+			Action: pkgactions.VerbSuspend,
+		}, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("suspend failed: %w", err)
 		}
 		return toJSONResult(map[string]string{
@@ -297,7 +335,16 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		})
 
 	case "resume":
-		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, false, dynClient); err != nil {
+		if _, err := resourceactions.Default().ExecuteDirect(ctx, pkgactions.ActionKey{
+			Group:  "batch",
+			Kind:   "CronJob",
+			Action: pkgactions.VerbResume,
+		}, resourceactions.DirectRequest{
+			Client:    dynClient,
+			Namespace: input.Namespace,
+			Name:      input.Name,
+			Params:    pkgactions.NoParams{},
+		}); err != nil {
 			return nil, nil, fmt.Errorf("resume failed: %w", err)
 		}
 		return toJSONResult(map[string]string{

@@ -12,7 +12,9 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -83,30 +85,15 @@ func (s *Server) handleTriggerCronJob(w http.ResponseWriter, r *http.Request) {
 
 // handleSuspendCronJob suspends a CronJob
 func (s *Server) handleSuspendCronJob(w http.ResponseWriter, r *http.Request) {
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, true, client)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]string{"message": "CronJob suspended"})
+	s.setCronJobSuspended(w, r, pkgactions.VerbSuspend, "CronJob suspended")
 }
 
 // handleResumeCronJob resumes a suspended CronJob
 func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
+	s.setCronJobSuspended(w, r, pkgactions.VerbResume, "CronJob resumed")
+}
+
+func (s *Server) setCronJobSuspended(w http.ResponseWriter, r *http.Request, action, message string) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
@@ -116,9 +103,18 @@ func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 		return
 	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, false, client)
+	_, err := s.actions().ExecuteDirect(r.Context(), pkgactions.ActionKey{
+		Group:  "batch",
+		Kind:   "CronJob",
+		Action: action,
+	}, resourceactions.DirectRequest{
+		Client:    client,
+		Namespace: namespace,
+		Name:      name,
+		Params:    pkgactions.NoParams{},
+	})
 	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
+		if apierrors.IsNotFound(err) || strings.Contains(err.Error(), "not found") {
 			s.writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
@@ -126,7 +122,7 @@ func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, map[string]string{"message": "CronJob resumed"})
+	s.writeJSON(w, map[string]string{"message": message})
 }
 
 // handlePauseDeployment holds a Deployment's pod template changes without rolling them out.
@@ -152,7 +148,12 @@ func (s *Server) setDeploymentPaused(w http.ResponseWriter, r *http.Request, pau
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	if k8score.NormalizeWorkloadKind(strings.ToLower(kind)) != "deployments" {
+	action := pkgactions.VerbResume
+	if paused {
+		action = pkgactions.VerbPause
+	}
+	entry, ok := s.actions().ResolveUnqualified(kind, action)
+	if !ok || entry.Spec.Target.Group != "apps" || entry.Spec.Target.Kind != "Deployment" {
 		s.writeError(w, http.StatusBadRequest, "only Deployments can be paused or resumed")
 		return
 	}
@@ -163,7 +164,12 @@ func (s *Server) setDeploymentPaused(w http.ResponseWriter, r *http.Request, pau
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 		return
 	}
-	if err := k8s.SetDeploymentPausedWithClient(r.Context(), namespace, name, paused, client); err != nil {
+	if _, err := s.actions().ExecuteDirect(r.Context(), entry.Spec.Key, resourceactions.DirectRequest{
+		Client:    client,
+		Namespace: namespace,
+		Name:      name,
+		Params:    pkgactions.NoParams{},
+	}); err != nil {
 		switch {
 		case apierrors.IsNotFound(err):
 			s.writeError(w, http.StatusNotFound, err.Error())
@@ -183,28 +189,31 @@ func (s *Server) setDeploymentPaused(w http.ResponseWriter, r *http.Request, pau
 	s.writeJSON(w, map[string]string{"message": message})
 }
 
-// handleScaleWorkload scales a Deployment or StatefulSet to a new replica count
+// handleScaleWorkload scales a Deployment, StatefulSet, or Rollout to a new replica count.
 func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 	kind := chi.URLParam(r, "kind")
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	// Parse request body
-	var req struct {
-		Replicas int32 `json:"replicas"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
+	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			s.writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+			return
+		}
 		s.writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-
-	// Validate replica count
-	if req.Replicas < 0 {
-		s.writeError(w, http.StatusBadRequest, "replicas cannot be negative")
+	params, err := pkgactions.DecodeScaleParams(body, pkgactions.ManualScaleBounds)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.Replicas > 10000 {
-		s.writeError(w, http.StatusBadRequest, "replicas cannot exceed 10000")
+
+	entry, ok := s.actions().ResolveUnqualified(kind, pkgactions.VerbScale)
+	if !ok {
+		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind))
 		return
 	}
 
@@ -214,18 +223,18 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 		return
 	}
-	err := k8s.ScaleWorkloadWithClient(r.Context(), kind, namespace, name, req.Replicas, client)
-	if err != nil {
+	if _, err := s.actions().ExecuteDirect(r.Context(), entry.Spec.Key, resourceactions.DirectRequest{
+		Client:    client,
+		Namespace: namespace,
+		Name:      name,
+		Params:    params,
+	}); err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
 			s.writeError(w, http.StatusNotFound, err.Error())
 			return
 		}
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, err.Error())
-			return
-		}
-		if strings.Contains(err.Error(), "not supported") {
-			s.writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		log.Printf("[scale] Failed to scale %s/%s: %v", namespace, name, err)
@@ -235,7 +244,7 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 
 	s.writeJSON(w, map[string]any{
 		"message":  "Workload scaled",
-		"replicas": req.Replicas,
+		"replicas": params.Replicas,
 	})
 }
 
