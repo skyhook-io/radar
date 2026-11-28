@@ -353,6 +353,51 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
+			name: "non-suspect pod-env outranks suspect inherited oci-label (stale created) and keeps suspect in alternatives",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/chainguard-images/images",
+					"org.opencontainers.image.revision": shaA,
+					"org.opencontainers.image.created":  baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/api",
+					"DD_GIT_COMMIT_SHA":     shaB,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: shaB, Origin: OriginPodEnv},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+				},
+			},
+		},
+		{
+			name: "non-suspect pod-env outranks suspect oci-label matching base.name",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.base.name": "ghcr.io/acme/go-base:1.22",
+					"org.opencontainers.image.source":    "https://github.com/acme/go-base",
+					"org.opencontainers.image.revision":  shaA,
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/app",
+					"DD_GIT_COMMIT_SHA":     shaB,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/app", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: shaB, Origin: OriginPodEnv},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+				},
+			},
+		},
+		{
 			name: "unsafe or oversized values are dropped rather than truncated",
 			in: Inputs{
 				Labels: map[string]string{

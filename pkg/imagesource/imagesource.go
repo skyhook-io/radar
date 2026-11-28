@@ -157,11 +157,7 @@ func Resolve(in Inputs) Evidence {
 				}
 			}
 			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect}
-			if ev.Repository == nil {
-				ev.Repository = &f
-			} else if !reposEqual(ev.Repository.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
-				ev.Alternatives = append(ev.Alternatives, Alternative{Field: FieldRepository, Fact: f})
-			}
+			ev.applyFact(FieldRepository, f, reposEqual)
 		}
 
 		if c.rev != "" {
@@ -174,11 +170,7 @@ func Resolve(in Inputs) Evidence {
 				}
 			}
 			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect}
-			if ev.Revision == nil {
-				ev.Revision = &f
-			} else if !revisionsAgree(ev.Revision.Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
-				ev.Alternatives = append(ev.Alternatives, Alternative{Field: FieldRevision, Fact: f})
-			}
+			ev.applyFact(FieldRevision, f, revisionsAgree)
 		}
 	}
 
@@ -192,6 +184,40 @@ func Resolve(in Inputs) Evidence {
 	}
 
 	return ev
+}
+
+func (ev *Evidence) applyFact(field string, f Fact, same func(a, b string) bool) {
+	slot := &ev.Repository
+	if field == FieldRevision {
+		slot = &ev.Revision
+	}
+	if *slot == nil {
+		*slot = &f
+		return
+	}
+	// A non-suspect pod-env fact (operator-set on the Pod spec, never inherited
+	// across FROM) outranks an inheritable fact flagged may_be_inherited; keep
+	// the displaced suspect fact in alternatives so the disagreement stays visible.
+	if f.Origin == OriginPodEnv && f.Suspect == "" && (*slot).Suspect == SuspectMayBeInherited {
+		prev := **slot
+		*slot = &f
+		// Drop any existing alternative for this field that agrees with the new winner.
+		filtered := ev.Alternatives[:0]
+		for _, alt := range ev.Alternatives {
+			if alt.Field == field && same(alt.Value, f.Value) {
+				continue
+			}
+			filtered = append(filtered, alt)
+		}
+		ev.Alternatives = filtered
+		if !same(f.Value, prev.Value) && len(ev.Alternatives) < maxAlternatives {
+			ev.Alternatives = append(ev.Alternatives, Alternative{Field: field, Fact: prev})
+		}
+		return
+	}
+	if !same((*slot).Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
+		ev.Alternatives = append(ev.Alternatives, Alternative{Field: field, Fact: f})
+	}
 }
 
 // LooksLikeCommit reports whether s is a 7-to-40 character hexadecimal commit SHA.

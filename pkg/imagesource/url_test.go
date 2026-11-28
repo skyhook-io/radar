@@ -37,16 +37,56 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			ok:   true,
 		},
 		{
-			name: "http and uppercase host normalized",
+			name: "http and uppercase host normalized keeping http scheme",
 			raw:  "HTTP://GITHUB.COM:80/Org/Repo/",
-			want: "https://github.com/Org/Repo",
+			want: "http://github.com/Org/Repo",
 			ok:   true,
 		},
 		{
-			name: "git scheme normalized",
+			name: "http with non-default port preserved",
+			raw:  "http://host:8080/a/b",
+			want: "http://host:8080/a/b",
+			ok:   true,
+		},
+		{
+			name: "git scheme normalized on public forge",
 			raw:  "git://github.com:9418/org/repo.git/",
 			want: "https://github.com/org/repo",
 			ok:   true,
+		},
+		{
+			name: "non-public scp keeps ssh display form",
+			raw:  "git@git.internal:team/service.git",
+			want: "ssh://git.internal/team/service",
+			ok:   true,
+		},
+		{
+			name: "non-public ssh drops default port 22 and keeps ssh scheme",
+			raw:  "ssh://git@git.internal:22/team/service.git",
+			want: "ssh://git.internal/team/service",
+			ok:   true,
+		},
+		{
+			name: "non-public ssh preserves custom port",
+			raw:  "ssh://git@git.internal:2222/team/service.git",
+			want: "ssh://git.internal:2222/team/service",
+			ok:   true,
+		},
+		{
+			name: "scp with angle brackets is percent-escaped",
+			raw:  "git@github.com:acme/repo<script>",
+			want: "https://github.com/acme/repo%3Cscript%3E",
+			ok:   true,
+		},
+		{
+			name: "scp encoded newline rejected",
+			raw:  "git@github.com:acme/%0aevil",
+			ok:   false,
+		},
+		{
+			name: "scp encoded path traversal rejected",
+			raw:  "git@github.com:acme/%2e%2e/other",
+			ok:   false,
 		},
 		{
 			name: "custom https port preserved",
@@ -137,6 +177,12 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			if got != tc.want || ok != tc.ok {
 				t.Errorf("NormalizeRepositoryURL(%q) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
 			}
+			if ok {
+				again, ok2 := NormalizeRepositoryURL(got)
+				if !ok2 || again != got {
+					t.Errorf("NormalizeRepositoryURL not idempotent for %q: second pass = (%q, %v)", got, again, ok2)
+				}
+			}
 		})
 	}
 }
@@ -149,15 +195,20 @@ func TestBrowseURL(t *testing.T) {
 		ok   bool
 	}{
 		{"github display", "https://github.com/Acme/API", "https://github.com/Acme/API", true},
+		{"github http upgraded to https browse", "http://github.com/Acme/API", "https://github.com/Acme/API", true},
 		{"github scp", "git@github.com:Acme/API.git", "https://github.com/Acme/API", true},
 		{"gitlab ssh with subgroup", "ssh://git@gitlab.com:22/g/sub/r.git", "https://gitlab.com/g/sub/r", true},
 		{"bitbucket scp", "git@bitbucket.org:Team/Service.git", "https://bitbucket.org/Team/Service", true},
 		{"azure devops not browsable", "https://dev.azure.com/o/p/_git/r", "", false},
 		{"self-hosted not browsable", "https://git.internal/o/r", "", false},
+		{"self-hosted scp not browsable", "git@git.internal:o/r.git", "", false},
+		{"self-hosted ssh not browsable", "ssh://git@git.internal/o/r.git", "", false},
 		{"github lookalike rejected", "https://github.com.evil.com/o/r", "", false},
 		{"github non-default port rejected", "https://github.com:8443/o/r", "", false},
 		{"github org only rejected", "https://github.com/Acme", "", false},
 		{"github extra path segments rejected", "https://github.com/Acme/API/tree/main", "", false},
+		{"gitlab tree url with dash segment rejected", "https://gitlab.com/org/repo/-/tree/main/svc", "", false},
+		{"gitlab subgroup blob url with dash segment rejected", "https://gitlab.com/org/sub/repo/-/blob/main/README.md", "", false},
 	}
 
 	for _, tc := range tests {
@@ -216,6 +267,12 @@ func TestCommitURL(t *testing.T) {
 			name: "dirty suffix rejected by CommitURL",
 			repo: "https://github.com/skyhook-io/radar",
 			rev:  sha40 + "-dirty",
+			ok:   false,
+		},
+		{
+			name: "gitlab tree path with dash segment rejected by CommitURL",
+			repo: "https://gitlab.com/org/repo/-/tree/main",
+			rev:  sha40,
 			ok:   false,
 		},
 	}

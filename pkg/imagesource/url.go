@@ -2,13 +2,18 @@ package imagesource
 
 import (
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
 
 // NormalizeRepositoryURL converts http(s), ssh, git, and SCP repository URLs into
-// a redacted display form ("https://host/path") with userinfo, query, fragment,
-// trailing slashes, and ".git" stripped. Path case is preserved.
+// a redacted display form with userinfo, query, fragment, trailing slashes, and
+// ".git" stripped. Path case is preserved.
+//
+// Input http:// stays http:// (preserving non-default ports). SCP and ssh://
+// URLs are rewritten to https:// only for github.com, gitlab.com, and
+// bitbucket.org; other hosts keep an ssh://host/path display form.
 func NormalizeRepositoryURL(raw string) (string, bool) {
 	if !isSafeValue(raw) {
 		return "", false
@@ -17,48 +22,73 @@ func NormalizeRepositoryURL(raw string) (string, bool) {
 		return "", false
 	}
 
-	var host, port, escapedPath string
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil {
-			return "", false
-		}
-		scheme := strings.ToLower(u.Scheme)
-		switch scheme {
-		case "https", "http", "ssh", "git":
-		default:
-			return "", false
-		}
-
-		host = strings.ToLower(u.Hostname())
-		if !isValidHost(host) {
-			return "", false
-		}
-
-		if p := u.Port(); p != "" {
-			num, err := strconv.ParseUint(p, 10, 16)
-			if err != nil || num == 0 {
-				return "", false
-			}
-			// SSH and git ports do not apply to the https display URL; drop them along with default HTTP(S) ports.
-			if (scheme == "https" && num != 443) || (scheme == "http" && num != 80) {
-				port = strconv.FormatUint(num, 10)
-			}
-		}
-
-		if !isSafePath(u.Path) {
-			return "", false
-		}
-		escapedPath = u.EscapedPath()
-	} else {
+	toParse := raw
+	if !strings.Contains(raw, "://") {
 		var ok bool
-		host, escapedPath, ok = parseSCPRepo(raw)
+		toParse, ok = scpToSSHURL(raw)
 		if !ok {
 			return "", false
 		}
 	}
 
-	cleanedPath, ok := cleanRepoPath(escapedPath)
+	u, err := url.Parse(toParse)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	switch scheme {
+	case "https", "http", "ssh", "git":
+	default:
+		return "", false
+	}
+
+	host := strings.ToLower(u.Hostname())
+	if !isValidHost(host) {
+		return "", false
+	}
+
+	publicForge := isPublicForge(host)
+	var outScheme string
+	var defaultPort uint64
+	switch scheme {
+	case "https":
+		outScheme = "https"
+		defaultPort = 443
+	case "http":
+		outScheme = "http"
+		defaultPort = 80
+	case "ssh":
+		if publicForge {
+			outScheme = "https"
+		} else {
+			outScheme = "ssh"
+			defaultPort = 22
+		}
+	case "git":
+		if publicForge {
+			outScheme = "https"
+		} else {
+			outScheme = "git"
+			defaultPort = 9418
+		}
+	}
+
+	var port string
+	if p := u.Port(); p != "" {
+		num, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || num == 0 {
+			return "", false
+		}
+		// Drop ports when rewriting ssh/git to https, and drop each scheme's default port.
+		if defaultPort != 0 && num != defaultPort {
+			port = strconv.FormatUint(num, 10)
+		}
+	}
+
+	if !isSafePath(u.Path) {
+		return "", false
+	}
+	cleanedPath, ok := cleanRepoPath(u.EscapedPath())
 	if !ok {
 		return "", false
 	}
@@ -71,7 +101,7 @@ func NormalizeRepositoryURL(raw string) (string, bool) {
 		hostPart += ":" + port
 	}
 
-	display := "https://" + hostPart + "/" + cleanedPath
+	display := outScheme + "://" + hostPart + "/" + cleanedPath
 	if !isSafeValue(display) {
 		return "", false
 	}
@@ -88,6 +118,9 @@ func BrowseURL(display string) (string, bool) {
 	if err != nil || u.Port() != "" {
 		return "", false
 	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", false
+	}
 	host := strings.ToLower(u.Hostname())
 	path := strings.TrimPrefix(u.EscapedPath(), "/")
 	segs := strings.Split(path, "/")
@@ -98,13 +131,13 @@ func BrowseURL(display string) (string, bool) {
 			return "", false
 		}
 	case "gitlab.com":
-		if len(segs) < 2 {
+		if len(segs) < 2 || slices.Contains(segs, "-") {
 			return "", false
 		}
 	default:
 		return "", false
 	}
-	return norm, true
+	return "https://" + host + "/" + path, true
 }
 
 // CommitURL returns a commit browse URL for github.com, gitlab.com, or bitbucket.org.
@@ -133,32 +166,33 @@ func CommitURL(display, revision string) (string, bool) {
 	}
 }
 
-func parseSCPRepo(raw string) (host, path string, ok bool) {
+func isPublicForge(host string) bool {
+	return host == "github.com" || host == "gitlab.com" || host == "bitbucket.org"
+}
+
+func scpToSSHURL(raw string) (string, bool) {
 	atIdx := strings.IndexByte(raw, '@')
 	if atIdx <= 0 {
-		return "", "", false
+		return "", false
 	}
 	user := raw[:atIdx]
 	if strings.ContainsAny(user, ":/") {
-		return "", "", false
+		return "", false
 	}
 	rest := raw[atIdx+1:]
 	colonIdx := strings.IndexByte(rest, ':')
 	if colonIdx <= 0 {
-		return "", "", false
+		return "", false
 	}
-	host = strings.ToLower(rest[:colonIdx])
+	host := rest[:colonIdx]
 	if !isValidHost(host) {
-		return "", "", false
+		return "", false
 	}
 	rawPath := rest[colonIdx+1:]
-	if idx := strings.IndexAny(rawPath, "?#"); idx >= 0 {
-		rawPath = rawPath[:idx]
+	if rawPath == "" {
+		return "", false
 	}
-	if !isSafePath(rawPath) {
-		return "", "", false
-	}
-	return host, rawPath, true
+	return "ssh://" + host + "/" + strings.TrimLeft(rawPath, "/"), true
 }
 
 func isValidHost(host string) bool {

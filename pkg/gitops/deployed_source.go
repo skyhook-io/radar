@@ -1,7 +1,9 @@
 package gitops
 
 import (
+	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -19,25 +21,27 @@ const (
 
 	DeploymentToolArgoCD = "argocd"
 	DeploymentToolFlux   = "flux"
-	DeploymentToolHelm   = "helm"
 
 	DeploymentUnknownNoManager          = "no_manager"
 	DeploymentUnknownManagerAmbiguous   = "manager_ambiguous"
 	DeploymentUnknownManagerUnreadable  = "manager_unreadable"
 	DeploymentUnknownManagerUnsupported = "manager_unsupported"
+	DeploymentUnknownManagerUnavailable = "manager_unavailable"
 
 	maxDeploymentFieldBytes = 512
 )
 
-// Deployment describes the synced source state reported by the workload's
-// GitOps manager. Scope is always "manager": it reports what the manager
-// synced, not proof that this specific workload matches it.
+// Deployment describes the deployed source state reported by the workload's
+// GitOps manager. Scope is always "manager": it reports what the manager last
+// deployed, not proof that this specific workload matches it.
 type Deployment struct {
-	Scope    string             `json:"scope"`
-	Manager  resourceid.Ref     `json:"manager"`
-	Tool     string             `json:"tool"`
-	Sources  []DeploymentSource `json:"sources"`
-	SyncedAt string             `json:"syncedAt,omitempty"`
+	Scope          string             `json:"scope"`
+	Manager        resourceid.Ref     `json:"manager"`
+	Tool           string             `json:"tool"`
+	SyncStatus     string             `json:"syncStatus,omitempty"`
+	Sources        []DeploymentSource `json:"sources"`
+	SyncedAt       string             `json:"syncedAt,omitempty"`
+	LatestRevision string             `json:"latestRevision,omitempty"`
 }
 
 // DeploymentSource is one source entry from a GitOps manager's synced state.
@@ -73,9 +77,10 @@ type FluxSourceLookup func(ref resourceid.Ref) (*unstructured.Unstructured, bool
 // single manager Ref or a coded DeploymentUnknown reason.
 //
 // Only a single lead in state "agree", "listed", or "claimed" via a non-copied
-// Argo tracking-id annotation is accepted. Claims marked "withheld" report
-// manager_unreadable so callers denied access to the manager's namespace see
-// that directly.
+// Argo tracking-id annotation whose check is "unreadable" or "unchecked" is
+// accepted. Claims marked "withheld" report manager_unreadable; claims whose
+// named manager is "missing" report no_manager; "omitted", "remote", and
+// "unresolved" claims report manager_ambiguous.
 func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerClaimSummary) (resourceid.Ref, *DeploymentUnknown) {
 	switch state {
 	case "none":
@@ -100,7 +105,9 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 		if lead.Group == "" && lead.Kind == "HelmRelease" {
 			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported}
 		}
-		hasTrackingID := false
+		acceptedTrackingID := false
+		sawMissing := false
+		sawOther := false
 		for _, c := range claims {
 			if c.Copied {
 				continue
@@ -109,13 +116,29 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 				return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnreadable}
 			}
 			if c.Source == ClaimArgoTrackingID {
-				hasTrackingID = true
+				switch c.Check {
+				case "unreadable", "unchecked":
+					acceptedTrackingID = true
+				case "missing":
+					sawMissing = true
+				default:
+					sawOther = true
+				}
+				continue
+			}
+			if c.Check == "missing" {
+				sawMissing = true
+			} else {
+				sawOther = true
 			}
 		}
-		if !hasTrackingID || lead.Namespace == "" {
-			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
+		if acceptedTrackingID && lead.Namespace != "" {
+			return *lead, nil
 		}
-		return *lead, nil
+		if sawMissing && !sawOther {
+			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownNoManager}
+		}
+		return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 	default:
 		return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 	}
@@ -145,44 +168,89 @@ func ResolveDeployedSource(manager *unstructured.Unstructured, lookupSource Flux
 	}
 }
 
+type argoDeployedRecord struct {
+	revisions []string
+	sources   []any
+	syncedAt  string
+}
+
 func resolveArgoApplicationSource(ref resourceid.Ref, app *unstructured.Unstructured) *Deployment {
 	syncMap, _, _ := unstructured.NestedMap(app.Object, "status", "sync")
+	syncStatus := sanitizeDeploymentField(StringValue(syncMap["status"]))
 	comparedTo, _, _ := unstructured.NestedMap(syncMap, "comparedTo")
+	comparedRevs := argoSyncRevisions(syncMap)
+	comparedSources := argoSyncSources(comparedTo)
 
-	comparedSources, _, _ := unstructured.NestedSlice(comparedTo, "sources")
-	syncRevisions, _, _ := unstructured.NestedStringSlice(syncMap, "revisions")
+	histRec, hasHist := argoNewestHistoryRecord(app)
+	opRec, hasOp := argoSucceededOpRecord(app)
+
+	var deployed argoDeployedRecord
+	hasDeployed := false
+	switch {
+	case hasHist:
+		deployed = histRec
+		hasDeployed = true
+	case hasOp:
+		deployed = opRec
+		hasDeployed = true
+	}
+
+	// Minimal/older history or syncResult entries may record revision(s) without
+	// source(s). Fill sources from a matching succeeded op or a matching non-OutOfSync
+	// comparedTo, never from current spec or from a mismatched comparison.
+	if hasDeployed && len(deployed.sources) == 0 {
+		if hasOp && len(opRec.sources) > 0 && slices.Equal(opRec.revisions, deployed.revisions) {
+			deployed.sources = opRec.sources
+		} else if len(comparedSources) > 0 && slices.Equal(comparedRevs, deployed.revisions) && syncStatus != "OutOfSync" {
+			deployed.sources = comparedSources
+		}
+	}
+	if !hasDeployed && syncStatus == "Synced" && (len(comparedRevs) > 0 || len(comparedSources) > 0) {
+		deployed = argoDeployedRecord{
+			revisions: comparedRevs,
+			sources:   comparedSources,
+		}
+		hasDeployed = true
+	}
 
 	sources := []DeploymentSource{}
-	if len(comparedSources) > 0 || len(syncRevisions) > 0 {
-		n := max(len(comparedSources), len(syncRevisions))
-		for i := range n {
-			var srcMap map[string]any
-			if i < len(comparedSources) {
-				srcMap, _ = comparedSources[i].(map[string]any)
-			}
-			var rev string
-			if i < len(syncRevisions) {
-				rev = syncRevisions[i]
-			}
-			if entry, ok := argoDeploymentSource(srcMap, rev); ok {
-				sources = append(sources, entry)
-			}
-		}
-	} else {
-		comparedSource, _, _ := unstructured.NestedMap(comparedTo, "source")
-		syncRevision, _, _ := unstructured.NestedString(syncMap, "revision")
-		if entry, ok := argoDeploymentSource(comparedSource, syncRevision); ok {
-			sources = append(sources, entry)
-		}
+	if hasDeployed {
+		sources = pairArgoDeploymentSources(deployed.sources, deployed.revisions)
+	}
+
+	latestRevision := ""
+	if len(comparedRevs) > 0 && !slices.Equal(deployed.revisions, comparedRevs) {
+		latestRevision = sanitizeDeploymentField(strings.Join(comparedRevs, ", "))
 	}
 
 	return &Deployment{
-		Scope:    DeploymentScopeManager,
-		Manager:  ref,
-		Tool:     DeploymentToolArgoCD,
-		Sources:  sources,
-		SyncedAt: argoSyncedAt(app, syncMap),
+		Scope:          DeploymentScopeManager,
+		Manager:        ref,
+		Tool:           DeploymentToolArgoCD,
+		SyncStatus:     syncStatus,
+		Sources:        sources,
+		SyncedAt:       deployed.syncedAt,
+		LatestRevision: latestRevision,
 	}
+}
+
+func pairArgoDeploymentSources(rawSources []any, revisions []string) []DeploymentSource {
+	n := max(len(rawSources), len(revisions))
+	sources := make([]DeploymentSource, 0, n)
+	for i := range n {
+		var srcMap map[string]any
+		if i < len(rawSources) {
+			srcMap, _ = rawSources[i].(map[string]any)
+		}
+		var rev string
+		if i < len(revisions) {
+			rev = revisions[i]
+		}
+		if entry, ok := argoDeploymentSource(srcMap, rev); ok {
+			sources = append(sources, entry)
+		}
+	}
+	return sources
 }
 
 func argoDeploymentSource(src map[string]any, revision string) (DeploymentSource, bool) {
@@ -199,56 +267,100 @@ func argoDeploymentSource(src map[string]any, revision string) (DeploymentSource
 	return entry, true
 }
 
-func argoSyncedAt(app *unstructured.Unstructured, syncMap map[string]any) string {
-	syncRevs := argoSyncRevisions(syncMap)
-	if len(syncRevs) == 0 {
-		return ""
-	}
-
-	if op, ok, _ := unstructured.NestedMap(app.Object, "status", "operationState"); ok {
-		dryRun, _, _ := unstructured.NestedBool(op, "operation", "sync", "dryRun")
-		if StringValue(op["phase"]) == "Succeeded" && !dryRun {
-			syncResult, _, _ := unstructured.NestedMap(op, "syncResult")
-			if slices.Equal(argoSyncRevisions(syncResult), syncRevs) {
-				if ts, ok := formatRFC3339(StringValue(op["finishedAt"])); ok {
-					return ts
-				}
-			}
-		}
-	}
-
+func argoNewestHistoryRecord(app *unstructured.Unstructured) (argoDeployedRecord, bool) {
 	history, _, _ := unstructured.NestedSlice(app.Object, "status", "history")
+	var best argoDeployedRecord
 	var bestTime time.Time
 	var bestID int64 = -1
+	found := false
+
 	for _, raw := range history {
 		entry, ok := raw.(map[string]any)
 		if !ok {
 			continue
 		}
-		if !slices.Equal(argoSyncRevisions(entry), syncRevs) {
+		revs := argoSyncRevisions(entry)
+		srcs := argoSyncSources(entry)
+		if len(revs) == 0 && len(srcs) == 0 {
 			continue
 		}
-		parsed, ok := parseRFC3339(StringValue(entry["deployedAt"]))
-		if !ok {
-			continue
-		}
+		parsed, hasTime := parseRFC3339(StringValue(entry["deployedAt"]))
 		id, hasID := argoHistoryEntryID(entry)
 		if !hasID {
 			id = -1
 		}
-		if bestTime.IsZero() || parsed.After(bestTime) || (parsed.Equal(bestTime) && id > bestID) {
+		better := !found
+		if !better {
+			switch {
+			case hasTime && bestTime.IsZero():
+				better = true
+			case hasTime && !bestTime.IsZero():
+				better = parsed.After(bestTime) || (parsed.Equal(bestTime) && id > bestID)
+			case !hasTime && bestTime.IsZero():
+				better = id >= bestID
+			}
+		}
+		if better {
+			found = true
 			bestTime = parsed
 			bestID = id
+			syncedAt := ""
+			if hasTime {
+				syncedAt = parsed.UTC().Format(time.RFC3339)
+			}
+			best = argoDeployedRecord{
+				revisions: revs,
+				sources:   srcs,
+				syncedAt:  syncedAt,
+			}
 		}
 	}
-	if !bestTime.IsZero() {
-		return bestTime.UTC().Format(time.RFC3339)
+	return best, found
+}
+
+func argoSucceededOpRecord(app *unstructured.Unstructured) (argoDeployedRecord, bool) {
+	op, ok, _ := unstructured.NestedMap(app.Object, "status", "operationState")
+	if !ok {
+		return argoDeployedRecord{}, false
 	}
-	return ""
+	dryRun, _, _ := unstructured.NestedBool(op, "operation", "sync", "dryRun")
+	if StringValue(op["phase"]) != "Succeeded" || dryRun {
+		return argoDeployedRecord{}, false
+	}
+	syncResult, _, _ := unstructured.NestedMap(op, "syncResult")
+	revs := argoSyncRevisions(syncResult)
+	srcs := argoSyncSources(syncResult)
+	if len(revs) == 0 && len(srcs) == 0 {
+		return argoDeployedRecord{}, false
+	}
+	syncedAt, _ := formatRFC3339(StringValue(op["finishedAt"]))
+	return argoDeployedRecord{
+		revisions: revs,
+		sources:   srcs,
+		syncedAt:  syncedAt,
+	}, true
+}
+
+func fluxDeploymentSyncStatus(obj *unstructured.Unstructured) string {
+	st := FluxStatus(obj)
+	if st.Sync == "" || st.Sync == "Unknown" {
+		return ""
+	}
+	return st.Sync
 }
 
 func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstructured, lookupSource FluxSourceLookup) *Deployment {
+	syncStatus := fluxDeploymentSyncStatus(ks)
 	lastApplied, _, _ := unstructured.NestedString(ks.Object, "status", "lastAppliedRevision")
+	if strings.TrimSpace(lastApplied) == "" {
+		return &Deployment{
+			Scope:      DeploymentScopeManager,
+			Manager:    ref,
+			Tool:       DeploymentToolFlux,
+			SyncStatus: syncStatus,
+			Sources:    []DeploymentSource{},
+		}
+	}
 	path, _, _ := unstructured.NestedString(ks.Object, "spec", "path")
 
 	revRef, rev := parseFluxRevision(lastApplied)
@@ -279,11 +391,12 @@ func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstruc
 	}
 
 	return &Deployment{
-		Scope:    DeploymentScopeManager,
-		Manager:  ref,
-		Tool:     DeploymentToolFlux,
-		Sources:  sources,
-		SyncedAt: fluxKustomizationSyncedAt(ks, lastApplied),
+		Scope:      DeploymentScopeManager,
+		Manager:    ref,
+		Tool:       DeploymentToolFlux,
+		SyncStatus: syncStatus,
+		Sources:    sources,
+		SyncedAt:   fluxKustomizationSyncedAt(ks, lastApplied),
 	}
 }
 
@@ -304,19 +417,24 @@ func fluxKustomizationSyncedAt(ks *unstructured.Unstructured, lastApplied string
 }
 
 func resolveFluxHelmReleaseSource(ref resourceid.Ref, hr *unstructured.Unstructured, lookupSource FluxSourceLookup) *Deployment {
+	syncStatus := fluxDeploymentSyncStatus(hr)
 	deployed := FluxDeployedRelease(hr)
-
-	var chartName, rev, syncedAt string
-	if deployed != nil {
-		chartName = deployed.ChartName
-		rev = deployed.ChartVersion
-		if rev == "" {
-			rev = deployed.OCIDigest
-		}
-		if ts, ok := formatRFC3339(deployed.LastDeployed); ok {
-			syncedAt = ts
+	if deployed == nil {
+		return &Deployment{
+			Scope:      DeploymentScopeManager,
+			Manager:    ref,
+			Tool:       DeploymentToolFlux,
+			SyncStatus: syncStatus,
+			Sources:    []DeploymentSource{},
 		}
 	}
+
+	chartName := deployed.ChartName
+	rev := deployed.ChartVersion
+	if rev == "" {
+		rev = deployed.OCIDigest
+	}
+	syncedAt, _ := formatRFC3339(deployed.LastDeployed)
 
 	targetRev, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "version")
 	repoURL := resolveFluxHelmReleaseURL(hr, lookupSource)
@@ -333,11 +451,12 @@ func resolveFluxHelmReleaseSource(ref resourceid.Ref, hr *unstructured.Unstructu
 	}
 
 	return &Deployment{
-		Scope:    DeploymentScopeManager,
-		Manager:  ref,
-		Tool:     DeploymentToolFlux,
-		Sources:  sources,
-		SyncedAt: syncedAt,
+		Scope:      DeploymentScopeManager,
+		Manager:    ref,
+		Tool:       DeploymentToolFlux,
+		SyncStatus: syncStatus,
+		Sources:    sources,
+		SyncedAt:   syncedAt,
 	}
 }
 
@@ -432,12 +551,70 @@ func redactDeploymentURL(raw string) string {
 	if raw == "" {
 		return ""
 	}
-	if !strings.Contains(raw, "://") {
-		if norm, ok := imagesource.NormalizeRepositoryURL(raw); ok {
-			return sanitizeDeploymentField(norm)
+	if strings.Contains(raw, "://") {
+		safe := prom.SafeAddress(raw)
+		if safe == "<redacted>" {
+			return ""
+		}
+		return sanitizeDeploymentField(safe)
+	}
+
+	// Schemeless inputs must never go to prom.SafeAddress (url.Parse treats
+	// "user:pass@host:path" as an opaque URI and leaves credentials intact).
+	s := raw
+	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
+		s = s[:idx]
+	}
+	if s == "" {
+		return ""
+	}
+	if norm, ok := imagesource.NormalizeRepositoryURL(s); ok {
+		return sanitizeDeploymentField(norm)
+	}
+	if strings.Contains(s, "@") {
+		// Handle non-standard SCP with user[:pass]@host:path by stripping userinfo
+		// and routing through NormalizeRepositoryURL; fail closed otherwise.
+		before, after, _ := strings.Cut(s, "@")
+		if before == "" || strings.Contains(before, "/") || strings.Contains(after, "@") {
+			return ""
+		}
+		host, path, hasColon := strings.Cut(after, ":")
+		if !hasColon || host == "" || path == "" {
+			return ""
+		}
+		norm, ok := imagesource.NormalizeRepositoryURL("ssh://" + host + "/" + strings.TrimLeft(path, "/"))
+		if !ok {
+			return ""
+		}
+		return sanitizeDeploymentField(norm)
+	}
+
+	// Schemeless host[:port]/path endpoint (for example a Flux Bucket endpoint
+	// like "10.0.0.1:9000/my-bucket" or "s3.amazonaws.com/my-bucket").
+	if strings.ContainsAny(s, " \\") {
+		return ""
+	}
+	u, err := url.Parse("https://" + s)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	host := u.Hostname()
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if p := u.Port(); p != "" {
+		num, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || num == 0 {
+			return ""
+		}
+		host += ":" + strconv.FormatUint(num, 10)
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == "." || seg == ".." {
+			return ""
 		}
 	}
-	return sanitizeDeploymentField(prom.SafeAddress(raw))
+	return sanitizeDeploymentField(host + u.EscapedPath())
 }
 
 func sanitizeDeploymentField(raw string) string {

@@ -31,11 +31,46 @@ func TestSelectDeployedManager(t *testing.T) {
 		{name: "agree", state: "agree", lead: &argoLead, wantRef: argoLead},
 		{name: "listed", state: "listed", lead: &fluxLead, wantRef: fluxLead},
 		{
-			name:    "claimed by tracking-id",
+			name:    "claimed by tracking-id unreadable",
 			state:   "claimed",
 			lead:    &argoLead,
 			claims:  []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "unreadable"}},
 			wantRef: argoLead,
+		},
+		{
+			name:    "claimed by tracking-id unchecked",
+			state:   "claimed",
+			lead:    &argoLead,
+			claims:  []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "unchecked"}},
+			wantRef: argoLead,
+		},
+		{
+			name:       "claimed by tracking-id omitted is ambiguous",
+			state:      "claimed",
+			lead:       &argoLead,
+			claims:     []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "omitted"}},
+			wantReason: DeploymentUnknownManagerAmbiguous,
+		},
+		{
+			name:       "claimed by tracking-id remote is ambiguous",
+			state:      "claimed",
+			lead:       &argoLead,
+			claims:     []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "remote"}},
+			wantReason: DeploymentUnknownManagerAmbiguous,
+		},
+		{
+			name:       "claimed by tracking-id unresolved is ambiguous",
+			state:      "claimed",
+			lead:       &argoLead,
+			claims:     []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "unresolved"}},
+			wantReason: DeploymentUnknownManagerAmbiguous,
+		},
+		{
+			name:       "claimed by tracking-id missing is no_manager",
+			state:      "claimed",
+			lead:       &argoLead,
+			claims:     []ManagerClaimSummary{{Source: ClaimArgoTrackingID, Check: "missing"}},
+			wantReason: DeploymentUnknownNoManager,
 		},
 		{
 			name:       "claimed by tracking-id without namespace",
@@ -135,6 +170,11 @@ func TestResolveDeployedSource_ArgoSingleSource(t *testing.T) {
 						"id":         int64(1),
 						"revision":   "1111111111111111111111111111111111111111",
 						"deployedAt": "2026-11-28T09:00:00Z",
+						"source": map[string]any{
+							"repoURL":        "https://user:secret@github.com/acme/gitops.git?token=abc#frag",
+							"path":           "apps/api/prod",
+							"targetRevision": "main",
+						},
 					},
 				},
 			},
@@ -146,16 +186,17 @@ func TestResolveDeployedSource_ArgoSingleSource(t *testing.T) {
 		t.Fatalf("ResolveDeployedSource = (%+v, %+v), want deployment", got, unknown)
 	}
 	want := &Deployment{
-		Scope:   DeploymentScopeManager,
-		Manager: resourceid.NewRef("argoproj.io", "Application", "argocd", "api-prod"),
-		Tool:    DeploymentToolArgoCD,
+		Scope:      DeploymentScopeManager,
+		Manager:    resourceid.NewRef("argoproj.io", "Application", "argocd", "api-prod"),
+		Tool:       DeploymentToolArgoCD,
+		SyncStatus: "Synced",
 		Sources: []DeploymentSource{{
 			RepoURL:        "https://github.com/acme/gitops.git",
 			Path:           "apps/api/prod",
 			Revision:       "1111111111111111111111111111111111111111",
 			TargetRevision: "main",
 		}},
-		SyncedAt: "2026-11-28T10:00:00Z",
+		SyncedAt: "2026-11-28T09:00:00Z",
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
@@ -439,5 +480,276 @@ func TestResolveDeployedSource_UnsupportedAndNil(t *testing.T) {
 	}}
 	if _, unknown := ResolveDeployedSource(other, nil); unknown == nil || unknown.Reason != DeploymentUnknownManagerUnsupported {
 		t.Fatalf("unsupported manager unknown = %+v, want manager_unsupported", unknown)
+	}
+}
+
+func TestResolveDeployedSource_ArgoOutOfSyncAndSourceChange(t *testing.T) {
+	t.Run("OutOfSync reports deployed history revision and latestRevision from status.sync", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "api-prod"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":   "OutOfSync",
+						"revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						"comparedTo": map[string]any{
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/gitops.git",
+								"path":           "apps/api/prod",
+								"targetRevision": "main",
+							},
+						},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(1),
+							"revision":   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							"deployedAt": "2026-11-28T10:00:00Z",
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/gitops.git",
+								"path":           "apps/api/prod",
+								"targetRevision": "main",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		want := &Deployment{
+			Scope:      DeploymentScopeManager,
+			Manager:    resourceid.NewRef("argoproj.io", "Application", "argocd", "api-prod"),
+			Tool:       DeploymentToolArgoCD,
+			SyncStatus: "OutOfSync",
+			Sources: []DeploymentSource{{
+				RepoURL:        "https://github.com/acme/gitops.git",
+				Path:           "apps/api/prod",
+				Revision:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				TargetRevision: "main",
+			}},
+			SyncedAt:       "2026-11-28T10:00:00Z",
+			LatestRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("got %+v\nwant %+v", got, want)
+		}
+	})
+
+	t.Run("source path change at same revision keeps deployed path and syncedAt", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "api-prod"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":   "OutOfSync",
+						"revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+						"comparedTo": map[string]any{
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/gitops.git",
+								"path":           "apps/prod",
+								"targetRevision": "main",
+							},
+						},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(1),
+							"revision":   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							"deployedAt": "2026-11-28T10:00:00Z",
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/gitops.git",
+								"path":           "apps/staging",
+								"targetRevision": "main",
+							},
+						},
+					},
+				},
+			},
+		}
+
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.SyncStatus != "OutOfSync" || got.LatestRevision != "" || got.SyncedAt != "2026-11-28T10:00:00Z" {
+			t.Fatalf("unexpected deployment metadata = %+v", got)
+		}
+		if len(got.Sources) != 1 || got.Sources[0].Path != "apps/staging" || got.Sources[0].Revision != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+			t.Fatalf("Sources = %+v, want deployed path apps/staging", got.Sources)
+		}
+	})
+
+	t.Run("multi-source OutOfSync reports deployed history sources and latestRevision", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "payments"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":    "OutOfSync",
+						"revisions": []any{"2.5.0", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+						"comparedTo": map[string]any{
+							"sources": []any{
+								map[string]any{"repoURL": "https://charts.example.com", "chart": "payments", "targetRevision": "2.x"},
+								map[string]any{"repoURL": "https://github.com/acme/values.git", "path": "prod-v2", "targetRevision": "main"},
+							},
+						},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(4),
+							"revisions":  []any{"2.4.1", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+							"deployedAt": "2026-11-28T12:00:00Z",
+							"sources": []any{
+								map[string]any{"repoURL": "https://charts.example.com", "chart": "payments", "targetRevision": "2.4.*"},
+								map[string]any{"repoURL": "https://github.com/acme/values.git", "path": "prod", "targetRevision": "main"},
+							},
+						},
+					},
+				},
+			},
+		}
+
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.SyncStatus != "OutOfSync" || got.SyncedAt != "2026-11-28T12:00:00Z" ||
+			got.LatestRevision != "2.5.0, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+			t.Fatalf("unexpected multi-source OutOfSync deployment = %+v", got)
+		}
+		wantSources := []DeploymentSource{
+			{RepoURL: "https://charts.example.com", Chart: "payments", Revision: "2.4.1", TargetRevision: "2.4.*"},
+			{RepoURL: "https://github.com/acme/values.git", Path: "prod", Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TargetRevision: "main"},
+		}
+		if !reflect.DeepEqual(got.Sources, wantSources) {
+			t.Fatalf("Sources = %+v\nwant %+v", got.Sources, wantSources)
+		}
+	})
+}
+
+func TestResolveDeployedSource_FluxUnappliedAndSyncStatus(t *testing.T) {
+	t.Run("Flux Kustomization with no lastAppliedRevision emits empty sources and syncStatus", func(t *testing.T) {
+		ks := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+				"kind":       "Kustomization",
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "pending", "generation": int64(1)},
+				"spec": map[string]any{
+					"path":      "./clusters/prod",
+					"sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet"},
+				},
+				"status": map[string]any{
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "False", "reason": "ArtifactFailed", "observedGeneration": int64(1)},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(ks, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.Sources == nil || len(got.Sources) != 0 {
+			t.Fatalf("Sources = %#v, want empty non-nil slice", got.Sources)
+		}
+		if got.SyncStatus != "OutOfSync" || got.SyncedAt != "" {
+			t.Fatalf("SyncStatus=%q SyncedAt=%q, want OutOfSync and empty", got.SyncStatus, got.SyncedAt)
+		}
+	})
+
+	t.Run("Flux HelmRelease with no deployed history emits empty sources and syncStatus", func(t *testing.T) {
+		hr := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "helm.toolkit.fluxcd.io/v2",
+				"kind":       "HelmRelease",
+				"metadata":   map[string]any{"namespace": "apps", "name": "new-app", "generation": int64(1)},
+				"spec": map[string]any{
+					"chart": map[string]any{
+						"spec": map[string]any{"chart": "new-app", "version": "1.0.0"},
+					},
+				},
+				"status": map[string]any{
+					"conditions": []any{
+						map[string]any{"type": "Reconciling", "status": "True", "reason": "Progressing"},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(hr, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.Sources == nil || len(got.Sources) != 0 {
+			t.Fatalf("Sources = %#v, want empty non-nil slice", got.Sources)
+		}
+		if got.SyncStatus != "Reconciling" || got.SyncedAt != "" {
+			t.Fatalf("SyncStatus=%q SyncedAt=%q, want Reconciling and empty", got.SyncStatus, got.SyncedAt)
+		}
+	})
+}
+
+func TestRedactDeploymentURL(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "scp with user:pass strips credentials and keeps ssh display for non-public host",
+			raw:  "user:s3cr3t@git.internal:org/repo.git",
+			want: "ssh://git.internal/org/repo",
+		},
+		{
+			name: "scp with user:pass on github strips credentials and normalizes to https",
+			raw:  "user:s3cr3t@github.com:org/repo.git?token=topsecret#frag",
+			want: "https://github.com/org/repo",
+		},
+		{
+			name: "scheme url strips token in query and userinfo",
+			raw:  "https://tok:s3cr3t@git.internal/org/repo.git?token=abc&sig=xyz#frag",
+			want: "https://git.internal/org/repo.git",
+		},
+		{
+			name: "ip bucket endpoint preserved cleanly",
+			raw:  "10.0.0.1:9000/my-bucket",
+			want: "10.0.0.1:9000/my-bucket",
+		},
+		{
+			name: "ip bucket endpoint drops query token and fragment",
+			raw:  "10.0.0.1:9000/my-bucket?token=s3cr3t#frag",
+			want: "10.0.0.1:9000/my-bucket",
+		},
+		{
+			name: "unparseable schemeless string with at-sign fails closed to empty",
+			raw:  "user:s3cr3t@not-a-valid-scp",
+			want: "",
+		},
+		{
+			name: "unparseable scheme url fails closed to empty",
+			raw:  "https://user:s3cr3t@host:notaport/path",
+			want: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := redactDeploymentURL(tc.raw)
+			if got != tc.want {
+				t.Fatalf("redactDeploymentURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+			if got != "" && (got == "<redacted>" || (tc.raw != "" && got != tc.want)) {
+				t.Fatalf("unexpected redaction output %q", got)
+			}
+		})
 	}
 }
