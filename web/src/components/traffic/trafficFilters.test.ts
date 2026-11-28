@@ -935,3 +935,18 @@ describe('likely-overlay edges in a selection', () => {
     expect(on(record(overlay))).toBe(false)
   })
 })
+
+describe('connectionRows', () => {
+  const row = (name: string, connections: number, bytesSent: number, bytesRecv: number): AggregatedFlow => ({
+    source: { namespace: 'shop', name: 'app', kind: 'Deployment' },
+    destination: { namespace: 'data', name, kind: 'Deployment' },
+    protocol: 'tcp', port: 5432, flowCount: 1, connections, bytesSent, bytesRecv, lastSeen: '',
+  })
+
+  it('orders zero-count bytes-only edges by total bytes descending', () => {
+    const small = row('small', 0, 100, 50)
+    const large = row('large', 0, 1000, 500)
+    const medium = row('medium', 0, 400, 200)
+    expect(connectionRows([small, medium, large]).map(f => f.destination.name)).toEqual(['large', 'medium', 'small'])
+  })
+})

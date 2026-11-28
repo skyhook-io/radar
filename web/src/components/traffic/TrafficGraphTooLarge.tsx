@@ -25,6 +25,7 @@ interface TrafficGraphTooLargeProps {
   endpoints: EndpointSummary[]
   onFocus: (focus: TrafficFocus) => void
   isRateBased: boolean
+  hasVolumeCounts?: boolean
   overlayContainer?: HTMLElement | null
   flows: AggregatedFlow[]
   selection: TrafficGraphSelection | null
@@ -139,6 +140,7 @@ export function TrafficGraphTooLarge(props: TrafficGraphTooLargeProps) {
         <TrafficConnectionsTable
           flows={props.flows}
           isRateBased={isRateBased}
+          hasVolumeCounts={props.hasVolumeCounts}
           selection={props.selection}
           onSelect={props.onSelect}
           onFocus={onFocus}

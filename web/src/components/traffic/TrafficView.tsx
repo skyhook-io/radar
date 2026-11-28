@@ -582,6 +582,9 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   }, [flowsData?.aggregated])
 
   const isRateBased = isRateBasedSource(sourcesData?.active)
+  // Caretta measures byte increases rather than connection or request counts, so
+  // a count threshold would hide every Caretta edge.
+  const hasVolumeCounts = sourcesData?.active !== 'caretta'
 
   // Which L7 filters can return something, so the sidebar never offers a control
   // that matches nothing. Sources differ in what they can report: a rate-based one
@@ -627,7 +630,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
     () => keepAvailable(verdicts, l7Capabilities.availableVerdicts),
     [verdicts, l7Capabilities.availableVerdicts])
   const activeDnsPattern = l7Capabilities.hasDNSQueries ? dnsPattern : ''
-  const activeMinConnections = effectiveThreshold(minConnections, minConnectionsUnit, volumeUnit(isRateBased))
+  const activeMinConnections = hasVolumeCounts ? effectiveThreshold(minConnections, minConnectionsUnit, volumeUnit(isRateBased)) : 0
 
   const hasOverlayFlows = useMemo(() => !!flowsData?.aggregated?.some(f => f.likelyOverlay), [flowsData?.aggregated])
 
@@ -1374,6 +1377,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
         hasDNSQueries={l7Capabilities.hasDNSQueries}
         availableHTTPMethods={l7Capabilities.availableHTTPMethods}
         isRateBased={isRateBased}
+        hideVolumeFilter={!hasVolumeCounts}
         l7Protocol={l7Protocol}
         setL7Protocol={setL7Protocol}
         l7Methods={l7Methods}
@@ -1561,6 +1565,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                   endpoints={focusableEndpoints}
                   onFocus={setFocus}
                   isRateBased={isRateBased}
+                  hasVolumeCounts={hasVolumeCounts}
                   overlayContainer={graphPaneRef.current}
                   flows={focusedFlows}
                   selection={graphSelection}
@@ -1574,6 +1579,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                     <TrafficGraphUnavailable
                       flows={focusedFlows}
                       isRateBased={isRateBased}
+                      hasVolumeCounts={hasVolumeCounts}
                       selection={graphSelection}
                       onSelect={setGraphSelection}
                       onFocus={setFocus}
