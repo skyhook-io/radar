@@ -16,10 +16,10 @@ type ContainerMetrics = k8score.ContainerMetrics
 type ResourceUsage = k8score.ResourceUsage
 
 func ResolveMetricsGVR(resource string) (schema.GroupVersionResource, bool) {
-	return Current().resolveMetricsGVR(resource)
+	return Current().ResolveMetricsGVR(resource)
 }
 
-func (c *Connection) resolveMetricsGVR(resource string) (schema.GroupVersionResource, bool) {
+func (c *Connection) ResolveMetricsGVR(resource string) (schema.GroupVersionResource, bool) {
 	discovery := c.Discovery()
 	if discovery == nil {
 		return schema.GroupVersionResource{}, false
@@ -35,7 +35,7 @@ func MetricsAPIPath(resource string) (string, bool) {
 }
 
 func (c *Connection) MetricsAPIPath(resource string) (string, bool) {
-	gvr, ok := c.resolveMetricsGVR(resource)
+	gvr, ok := c.ResolveMetricsGVR(resource)
 	if !ok {
 		return "", false
 	}
@@ -53,7 +53,7 @@ func (c *Connection) GetPodMetrics(ctx context.Context, namespace, name string) 
 	if client == nil {
 		return nil, fmt.Errorf("dynamic client not initialized")
 	}
-	gvr, ok := c.resolveMetricsGVR("pods")
+	gvr, ok := c.ResolveMetricsGVR("pods")
 	if !ok {
 		return nil, k8score.ErrMetricsAPINotDiscovered
 	}
@@ -71,7 +71,7 @@ func (c *Connection) GetNodeMetrics(ctx context.Context, name string) (*NodeMetr
 	if client == nil {
 		return nil, fmt.Errorf("dynamic client not initialized")
 	}
-	gvr, ok := c.resolveMetricsGVR("nodes")
+	gvr, ok := c.ResolveMetricsGVR("nodes")
 	if !ok {
 		return nil, k8score.ErrMetricsAPINotDiscovered
 	}

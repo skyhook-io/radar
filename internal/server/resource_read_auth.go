@@ -45,11 +45,12 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 		return listAuthorization{}, nil
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Cluster-only kinds (Nodes, PVs, StorageClasses, ClusterRoles, cluster-
 	// scoped CRDs) have no namespace dimension — gate via SAR. Run BEFORE the
 	// readscope.NoNamespaceAccess check so a user with explicit cluster-scoped RBAC but
 	// no namespace access can still read those resources.
-	isClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	isClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	if isClusterScoped {
 		if allowed, checked := s.canReadDecision(r, gvrGroup, gvrResource, "", "list"); !allowed {
 			return listAuthorization{}, permissionFailure(checked, fmt.Sprintf("insufficient permissions to list %s", kind))
@@ -77,7 +78,7 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 	if kind == "secrets" || kind == "secret" {
 		exactGroup = ""
 	}
-	resourceGroup, resource := k8s.ExactNamespaceAccessResource(k8s.BoundOrCurrent(r.Context()).Discovery(), kind, exactGroup)
+	resourceGroup, resource := k8s.ExactNamespaceAccessResource(conn.Discovery(), kind, exactGroup)
 	if resource == "" {
 		return listAuthorization{namespaces: namespaces}, nil
 	}
@@ -122,18 +123,19 @@ func (s *Server) preflightResourceList(r *http.Request, kind, group string, name
 //     namespace_not_found for a caller who can see every namespace, then
 //     per-namespace get SAR for Secrets, Roles, RoleBindings, LimitRanges, Trivy reports and MetalLB BGPPeers
 func (s *Server) preflightResourceGet(r *http.Request, kind, namespace, name, group string) *resourceReadFailure {
-	return s.preflightResourceGetFrom(r, readCache(), kind, namespace, name, group)
+	return s.preflightResourceGetFrom(r, readCache(k8s.BoundOrCurrent(r.Context())), kind, namespace, name, group)
 }
 
 func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCache, kind, namespace, name, group string) (failure *resourceReadFailure) {
+	conn := k8s.BoundOrCurrent(r.Context())
 	defer func() {
-		if readCache() != cache {
+		if readCache(conn) != cache {
 			failure = readFailuref(readreason.ConnectionChanged, "%s", errReadHandlesChanged)
 		}
 	}()
 
 	isNamespacesKind := kind == "namespaces" || kind == "namespace"
-	isClusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	isClusterScoped, gvrGroup, gvrResource := conn.Discovery().ClassifyKindScope(kind, group)
 	switch {
 	case isNamespacesKind:
 		// Full Namespace object access requires explicit get-namespaces SAR.
@@ -179,7 +181,7 @@ func (s *Server) preflightResourceGetFrom(r *http.Request, cache *k8s.ResourceCa
 		// exist" — answer retryable rather than a terminal error for a deep
 		// link that resolves seconds later. Still fail closed either way: the
 		// resource is never served ungated.
-		if k8s.GetResourceDiscovery() == nil {
+		if conn.Discovery() == nil {
 			return readFailuref(readreason.ClusterConnecting, "%s is not discovered yet, please retry shortly", kind)
 		}
 		return readFailuref(readreason.KindUnknown, "cannot verify access to %q (unrecognized cluster-scoped resource)", kind)
@@ -191,7 +193,7 @@ func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceC
 	ceiling, failed := s.getUserNamespacesWithStatus(r, nil)
 	var pin *string
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		pin = &target
 	}
 	var missing []string
@@ -203,9 +205,9 @@ func (s *Server) requestNamespaceSelection(r *http.Request, cache *k8s.ResourceC
 
 // outsideNamespacePin refuses a read of one namespace Radar's --namespace-scope
 // pin excludes: its cache holds nothing there, so a miss would read as absence.
-func outsideNamespacePin(namespace string) *resourceReadFailure {
+func outsideNamespacePin(conn *k8s.Connection, namespace string) *resourceReadFailure {
 	if namespace != "" && k8s.ForceNamespaceScope {
-		pin := k8s.GetNamespaceScopeTarget()
+		pin := conn.NamespaceScopeTarget()
 		selection, _ := readscope.ResolveNamespaces([]string{namespace}, readscope.NamespaceAccess{Checked: true}, &pin, nil)
 		if len(selection.Gaps) > 0 {
 			return readFailuref(selection.Gaps[0].Code, "namespace %q is outside Radar's --namespace-scope pin", namespace)

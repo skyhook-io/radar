@@ -50,7 +50,7 @@ func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []
 // scanNamespaces (intersection of user RBAC and the query's `ns:`
 // modifier). clusterIdx is composed cluster-wide (nil filter) so
 // namespace="" issues surface. The returned closure dispatches per-hit
-// via k8s.ClassifyKindScope(kind, group). Search-level RBAC
+// via the bound connection's Discovery().ClassifyKindScope(kind, group). Search-level RBAC
 // (CanReadClusterScoped) already gated which cluster-scoped kinds the
 // user can see, so the cluster-wide index doesn't expose unauthorized
 // rows.

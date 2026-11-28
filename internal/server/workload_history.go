@@ -83,7 +83,8 @@ func (s *Server) handleWorkloadHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "no access to namespace "+namespace)
 		return
 	}
-	kind, group, ok := resolveWorkloadKind(chi.URLParam(r, "kind"), r.URL.Query().Get("group"))
+	conn := k8s.BoundOrCurrent(r.Context())
+	kind, group, ok := resolveWorkloadKind(conn, chi.URLParam(r, "kind"), r.URL.Query().Get("group"))
 	if !ok {
 		s.writeError(w, http.StatusBadRequest, "unknown resource kind "+chi.URLParam(r, "kind"))
 		return
@@ -113,7 +114,7 @@ func (s *Server) handleWorkloadHistory(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := resourceid.NewRef(group, kind, namespace, name)
-	clusterContext := k8s.ActiveClusterContext()
+	clusterContext := k8s.TimelineClusterContext(conn.ContextName())
 	live := liveWorkloadIdentity(r.Context(), chi.URLParam(r, "kind"), group, namespace, name)
 	attached := s.workloadAttachments(r, key, live.Object)
 	live.AttachedUIDs = liveAttachmentUIDs(r.Context(), attached)
@@ -376,7 +377,7 @@ func liveAttachmentUIDs(ctx context.Context, attached []resourceid.Ref) []string
 // only have recorded its ReplicaSets and Pods), so the ownership walk can't
 // rely on those rows alone to know the workload's UID.
 func liveWorkloadIdentity(ctx context.Context, resource, group, namespace, name string) liveIdentity {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return liveIdentity{}
 	}
@@ -405,8 +406,8 @@ func liveWorkloadIdentity(ctx context.Context, resource, group, namespace, name 
 
 // resolveWorkloadKind turns the route's plural resource name (or a Kind) and
 // optional group into the Kind and group timeline rows are recorded under.
-func resolveWorkloadKind(resource, group string) (kind, resolvedGroup string, ok bool) {
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+func resolveWorkloadKind(conn *k8s.Connection, resource, group string) (kind, resolvedGroup string, ok bool) {
+	if discovery := conn.Discovery(); discovery != nil {
 		if res, found := discovery.GetResourceWithGroup(resource, group); found {
 			return res.Kind, res.Group, true
 		}

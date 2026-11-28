@@ -37,12 +37,13 @@ type KueuePositionResponse struct {
 // authentication the read runs as Radar's identity and never exceeds it.
 func (s *Server) handleKueuePosition(w http.ResponseWriter, r *http.Request) {
 	operation := k8s.OperationContext()
-	binding := k8s.Current().ContextBinding()
+	conn := k8s.BoundOrCurrent(r.Context())
+	binding := conn.ContextBinding()
 	if !s.requireConnected(w) {
 		return
 	}
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
-	selection, code := s.requestNamespaceSelection(r, k8s.GetResourceCache(), []string{namespace})
+	selection, code := s.requestNamespaceSelection(r, conn.ResourceCache(), []string{namespace})
 	if code != "" {
 		s.writeReadFailure(w, "workloads", readFailuref(code, "Radar could not determine your namespace access; retry shortly"), nil)
 		return
@@ -60,8 +61,8 @@ func (s *Server) handleKueuePosition(w http.ResponseWriter, r *http.Request) {
 		s.writeErrorCode(w, http.StatusForbidden, string(readreason.UserForbidden), "no access to this Kueue Workload")
 		return
 	}
-	cache := k8s.GetResourceCache()
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	cache := conn.ResourceCache()
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if cache == nil || discovery == nil || dynamic == nil || dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Kueue discovery is not ready; retry shortly")
 		return
@@ -93,7 +94,7 @@ func (s *Server) handleKueuePosition(w http.ResponseWriter, r *http.Request) {
 			response.Position = kueuevisibility.Positions.Read(r.Context(), req)
 		}
 	}
-	if !unchanged || operation.Err() != nil || cache != k8s.GetResourceCache() || discovery != k8s.GetResourceDiscovery() || binding != k8s.Current().ContextBinding() {
+	if !unchanged || operation.Err() != nil || !k8s.StillBound(r.Context()) || cache != conn.ResourceCache() {
 		s.writeErrorCode(w, http.StatusConflict, string(readreason.ConnectionChanged), "Cluster connection changed; retry")
 		return
 	}

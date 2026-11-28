@@ -37,7 +37,7 @@ func TestReadsWhileCustomResourcesPending(t *testing.T) {
 		}) {
 			t.Errorf("missing discovery gap in %+v", body.UncheckedSources)
 		}
-		if got := resourceIssuesCoverage("Widget", "example.com", "default"); got != resourceIssuesCoverageSyncing {
+		if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "default"); got != resourceIssuesCoverageSyncing {
 			t.Errorf("Widget issue coverage = %s, want syncing", got)
 		}
 	})

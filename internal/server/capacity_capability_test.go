@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -138,7 +139,7 @@ func TestLoadCapacityNodeClassesDistinguishesPartialDiscoveryFromAbsentAPI(t *te
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			(&Server{}).loadCapacityNodeClasses(nil, discoveryView, nil, []*unstructured.Unstructured{pool}, &meta, now)
 			coverage := meta.Coverage[capacityapi.CoverageNodeClasses]
 			if coverage.Status != test.wantStatus || coverage.ReasonCode != test.wantReason {
@@ -177,7 +178,7 @@ func TestLoadCapacityNodeClaimsDistinguishesPartialDiscoveryFromAbsentAPI(t *tes
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			request := httptest.NewRequest(http.MethodGet, "/api/capacity", nil)
 			claims := (&Server{}).loadCapacityNodeClaims(request, discoveryView, nil, &meta, now)
 			if len(claims) != 0 {

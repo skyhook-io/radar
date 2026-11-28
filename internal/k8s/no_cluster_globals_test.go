@@ -115,16 +115,6 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			}
 		}
 	}
-	if pkg.Name == "server" {
-		server := checked.Scope().Lookup("Server").Type()
-		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
-			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
-		}
-		return
-	}
-	if pkg.Name == "k8s" {
-		checkConnectionMethodGetters(t, fset, files, checked, info)
-	}
 	installedGetters := []string{
 		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
 		"GetClient", "GetClientInterface", "GetConfig", "Current",
@@ -136,6 +126,17 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
 		"GetPolicyReportIndex", "GetPolicyReportStatus",
 		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
+	}
+	if pkg.Name == "server" {
+		server := checked.Scope().Lookup("Server").Type()
+		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
+			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
+		}
+		checkServerInstalledGetters(t, fset, files, info, installedGetters, installedWrappers)
+		return
+	}
+	if pkg.Name == "k8s" {
+		checkConnectionMethodGetters(t, fset, files, checked, info)
 	}
 	var bannedGetters []string
 	switch pkg.Name {
@@ -293,5 +294,71 @@ func checkConnectionMethodGetters(t *testing.T, fset *token.FileSet, files []*as
 			}
 			return true
 		})
+	}
+}
+
+func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast.File, info *types.Info, installedGetters, installedWrappers []string) {
+	t.Helper()
+	banned := append(slices.Clone(installedGetters), installedWrappers...)
+	banned = append(banned,
+		"SnapshotCaches",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "ResolveMetricsGVR", "GetMetricsHistory",
+		"GetPolicyReportIndex", "GetPolicyReportStatus", "GetKyvernoStatus",
+		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
+	)
+	allowed := map[string]bool{
+		"(*Server).refreshAIEngine":                 true, // Long-lived AI run manager callback has no request context.
+		"(*Server).handleSetActiveNamespace":        true, // Connection-lifecycle handler for namespace rescope.
+		"(*Server).canReadUserSAR":                  true, // SSE change authorizer runs SARs on the installed cluster across switches.
+		"(*Server).handleSwitchContext":             true, // Connection-lifecycle handler for context switching.
+		"(*Server).handleConnectionStatus":          true, // Connection-lifecycle handler reporting installed connection status.
+		"(*Server).handleConnectionRetry":           true, // Connection-lifecycle handler retrying the installed connection.
+		"currentPermissionConnection":               true, // Server-wide permission cache key callback has no request context.
+		"(*Server).newSSEChangeAuthorizer":          true, // Long-lived SSE stream memo keyed by the installed context name.
+		"(*SSEBroadcaster).watchDeferredSync":       true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).watchResourceChanges":    true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).broadcastTopologyUpdate": true, // SSE broadcaster worker has no request context.
+		"(*SSEBroadcaster).HandleSSE":               true, // SSE broadcaster stream handler is shared across switches.
+		"(*Server).logStartupSummaryBlock":          true, // Startup banner logged once outside any request.
+		"clusterSample":                             true, // Background usage sampler has no request context.
+		"servedIntegrations":                        true, // Background usage sampler has no request context.
+	}
+	enclosingName := func(decl ast.Decl) string {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			return "<package>"
+		}
+		if fn.Recv == nil || len(fn.Recv.List) == 0 {
+			return fn.Name.Name
+		}
+		switch expr := fn.Recv.List[0].Type.(type) {
+		case *ast.StarExpr:
+			if id, ok := expr.X.(*ast.Ident); ok {
+				return "(*" + id.Name + ")." + fn.Name.Name
+			}
+		case *ast.Ident:
+			return "(" + expr.Name + ")." + fn.Name.Name
+		}
+		return fn.Name.Name
+	}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			owner := enclosingName(decl)
+			ast.Inspect(decl, func(node ast.Node) bool {
+				ident, ok := node.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				obj := info.Uses[ident]
+				fn, ok := obj.(*types.Func)
+				if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" {
+					return true
+				}
+				if slices.Contains(banned, fn.Name()) && !allowed[owner] {
+					t.Errorf("%s: %s uses k8s.%s: read from the bound connection instead", fset.Position(ident.Pos()), owner, fn.Name())
+				}
+				return true
+			})
+		}
 	}
 }

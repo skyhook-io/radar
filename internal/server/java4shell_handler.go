@@ -72,11 +72,10 @@ func (s *Server) serveJava4Shell(w http.ResponseWriter, r *http.Request, stream 
 		workload = &ref
 		requested = []string{ns}
 	}
-	cache := readCache()
-	generation := k8s.Current().ClientGeneration()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := readCache(conn)
 	current := func() bool {
-		now := k8s.Current().ClientGeneration()
-		return generation == now && readCache() == cache
+		return readCache(conn) == cache
 	}
 	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
 		s.writeCollectionFailure(w, resource, permissionFailure(false, ""))

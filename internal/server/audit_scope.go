@@ -16,7 +16,7 @@ func (s *Server) auditOptions(r *http.Request) *audit.RunOptions {
 	namespaces := s.getUserNamespaces(r, nil)
 	secrets := namespaces
 	if secrets == nil && !s.canRead(r, "", "secrets", "", "list") {
-		candidates := k8s.AllNamespaceNames()
+		candidates := conn.AllNamespaceNames()
 		if len(candidates) == 0 {
 			candidates, _ = k8s.GetAccessibleNamespaces(r.Context())
 		}
