@@ -135,7 +135,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
 		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
 		"GetPolicyReportIndex", "GetPolicyReportStatus",
-		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "GetMetricsHistory",
+		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
 	}
 	var bannedGetters []string
 	switch pkg.Name {
