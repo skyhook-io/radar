@@ -140,7 +140,7 @@ curl -X POST http://localhost:9280/api/resource-actions/core/Pod/shop/checkout-0
 - **Sizing parameters (`setContainerResources`):** Targets one regular container and one dimension (`cpu` or `memory`), returning `container`, `resource`, and `before`/`after` pairs (`{"request": ..., "limit": ...}`, `null` when unset). CPU accepts cores and `m` down to 1m; memory accepts whole bytes and Kubernetes decimal/binary units (`500M`, `512Mi`). Supply positive plain decimal strings with at most nine fractional digits and no exponents; Radar normalizes equivalent values for review.
 - **Preconditions and outcomes:** Setting a `limit` when no live request exists requires an explicit `request` (`409 resource_request_required`). Radar also refuses missing/init containers (`resource_container_missing`), `request > limit` (`resource_request_exceeds_limit`), conflicting Pod-level budgets (`resource_pod_budget`), unsupported live quantities (`resource_quantity_unsupported`), and paused Deployments (`workload_paused`). Execute uses a strategic merge patch for the named container and confirms the rest of `spec` is preserved (`workload_action_not_stored` otherwise). Preview reads only the Deployment and does not evaluate namespace quotas or admission policies; HPAs, VPAs, or GitOps controllers may still react to or override the change.
 
-### Stable Error Codes (`pkg/resourceactions`) and Routing Refusals
+### Stable Error Codes
 
 | Status | `error_code` | Meaning |
 |---|---|---|
