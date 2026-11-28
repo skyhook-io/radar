@@ -125,7 +125,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
 		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
 		"GetPolicyReportIndex", "GetPolicyReportStatus",
-		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "GetMetricsHistory",
+		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
 	}
 	if pkg.Name == "server" {
 		server := checked.Scope().Lookup("Server").Type()
