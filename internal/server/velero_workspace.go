@@ -28,7 +28,7 @@ import (
 // --namespace-scope clamp still bounds the request, and no namespace the
 // caller did not name is ever reported as denied.
 func (s *Server) handleVeleroWorkspace(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	reader, ok := s.veleroReader(r)
@@ -47,14 +47,14 @@ func (s *Server) handleVeleroScheduleActivity(w http.ResponseWriter, r *http.Req
 		return
 	}
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	if namespace == "" || name == "" {
 		s.writeError(w, http.StatusBadRequest, "schedule namespace and name are required")
 		return
 	}
-	if s.writeIfDiscoveryPending(w) {
+	if s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	reader, ok := s.veleroReader(r)
@@ -101,10 +101,10 @@ func (s *Server) handleVeleroRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	namespace := r.URL.Query().Get("namespace")
-	if namespace != "" && s.refuseOutsideVeleroPin(w, namespace) {
+	if namespace != "" && s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
-	if s.writeIfDiscoveryPending(w) {
+	if s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	reader, ok := s.veleroReader(r)
@@ -122,8 +122,8 @@ func (s *Server) handleVeleroRuns(w http.ResponseWriter, r *http.Request) {
 // refuseOutsideVeleroPin answers 403 for a namespace Radar's --namespace-scope
 // pin excludes. A read there would find an empty cache and report absence, and
 // a write would reach past the scope Radar was started with.
-func (s *Server) refuseOutsideVeleroPin(w http.ResponseWriter, namespace string) bool {
-	if outsideNamespacePin(namespace) == nil {
+func (s *Server) refuseOutsideVeleroPin(w http.ResponseWriter, r *http.Request, namespace string) bool {
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), namespace) == nil {
 		return false
 	}
 	s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
@@ -133,6 +133,7 @@ func (s *Server) refuseOutsideVeleroPin(w http.ResponseWriter, namespace string)
 // veleroReader captures the connection once and binds every read to the
 // caller. ok=false when the cluster connection changes during capture.
 func (s *Server) veleroReader(r *http.Request) (*velerosvc.Reader, bool) {
+	conn := k8s.BoundOrCurrent(r.Context())
 	var cache *k8s.ResourceCache
 	var discovery *k8s.ResourceDiscovery
 	var dynamicCache *k8s.DynamicResourceCache
@@ -141,9 +142,9 @@ func (s *Server) veleroReader(r *http.Request) (*velerosvc.Reader, bool) {
 	var forced bool
 	captured := k8s.CaptureClusterReads(func() {
 		operation = k8s.OperationContext()
-		cache, discovery, dynamicCache = k8s.GetResourceCache(), k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
-		clusterContext = k8s.ActiveClusterContext()
-		forced, target = k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
+		clusterContext = k8s.TimelineClusterContext(conn.ContextName())
+		forced, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
 	})
 	if !captured || cache == nil {
 		return nil, false
@@ -237,7 +238,7 @@ func veleroNamespacesHeld(ctx context.Context, cache *k8s.ResourceCache, k integ
 		sort.Strings(out)
 		return out
 	}
-	if _, _, watched, ok := dynamicNamespaceWatches(k, budget); ok {
+	if _, _, watched, ok := dynamicNamespaceWatches(ctx, k, budget); ok {
 		return watched
 	}
 	return nil

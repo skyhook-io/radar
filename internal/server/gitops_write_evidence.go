@@ -166,7 +166,8 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource discovery not available")
 		return
@@ -249,7 +250,7 @@ func canonicalWriteEvidenceRef(ref writeEvidenceRef, target *unstructured.Unstru
 // Application the caller can't read is never named. Returns "" unless exactly
 // one readable Application lists the object.
 func findTrackingArgoApplication(ctx context.Context, dyn dynamic.Interface, name string, ref writeEvidenceRef) string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || name == "" {
 		return ""
 	}

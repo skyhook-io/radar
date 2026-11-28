@@ -39,13 +39,9 @@ const (
 	openObserveClusterChanged = "Radar switched to another cluster since this page loaded. Nothing was changed; reopen Settings and try again."
 )
 
-// openObserveKubeClient is the current context's client; a variable for tests.
-var openObserveKubeClient = func() kubernetes.Interface {
-	conn := k8s.Current()
-	if conn == nil {
-		return nil
-	}
-	return conn.ClientInterface()
+// openObserveKubeClient is the request connection's client; a variable for tests.
+var openObserveKubeClient = func(ctx context.Context) kubernetes.Interface {
+	return k8s.BoundOrCurrent(ctx).ClientInterface()
 }
 
 type openObserveSetupView struct {
@@ -116,8 +112,8 @@ func (s *Server) requireOpenObserveWrite(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
-func openObserveTarget(target k8s.ProfileTarget) openobserve.Target {
-	return openobserve.Target{Context: target.Context, Fingerprint: target.Fingerprint, Client: openObserveKubeClient()}
+func openObserveTarget(ctx context.Context, target k8s.ProfileTarget) openobserve.Target {
+	return openobserve.Target{Context: target.Context, Fingerprint: target.Fingerprint, Client: openObserveKubeClient(ctx)}
 }
 
 // captureClusterReads is k8s.CaptureClusterReads; tests stand in a context
@@ -129,14 +125,14 @@ var captureClusterReads = k8s.CaptureClusterReads
 // between them would pair one cluster's identity with another's client, and
 // the activator would remember the second cluster's ID under the first one's
 // fingerprint, so the first would use the second's match and metrics.
-func currentOpenObserveTarget() (k8s.ProfileTarget, openobserve.Target, error) {
+func currentOpenObserveTarget(ctx context.Context) (k8s.ProfileTarget, openobserve.Target, error) {
 	var target k8s.ProfileTarget
 	var t openobserve.Target
 	var err error
 	if !captureClusterReads(func() {
 		target, err = k8s.CurrentProfileTarget()
 		if err == nil {
-			t = openObserveTarget(target)
+			t = openObserveTarget(ctx, target)
 		}
 	}) {
 		return k8s.ProfileTarget{}, openobserve.Target{}, k8s.ErrContextConfigurationBusy
@@ -175,7 +171,7 @@ func (s *Server) openObserveView(ctx context.Context) openObserveSetupView {
 		})
 		view.Connection = c
 	}
-	_, t, err := currentOpenObserveTarget()
+	_, t, err := currentOpenObserveTarget(ctx)
 	if err != nil {
 		view.Cluster.Error = openObserveTargetError(err).Error()
 		return view
@@ -235,7 +231,7 @@ func (s *Server) handleOpenObserveSetup(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusBadRequest, "The OpenObserve setup request isn't valid.")
 		return
 	}
-	target, t, err := currentOpenObserveTarget()
+	target, t, err := currentOpenObserveTarget(r.Context())
 	if err != nil {
 		s.connectionError(w, err)
 		return
@@ -295,7 +291,7 @@ func (s *Server) handleOpenObserveRemoveCluster(w http.ResponseWriter, r *http.R
 	if !s.requireOpenObserveWrite(w, r) {
 		return
 	}
-	target, t, err := currentOpenObserveTarget()
+	target, t, err := currentOpenObserveTarget(r.Context())
 	if err != nil {
 		s.connectionError(w, err)
 		return

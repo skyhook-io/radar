@@ -238,6 +238,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 		UptimeSec:    int64(uptime.Seconds()),
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	var errs []string
 	var operation context.Context
 	var metricsStore *k8s.MetricsHistoryStore
@@ -247,12 +248,12 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	var status k8s.ConnectionStatus
 	stable := k8s.CaptureClusterReads(func() {
 		operation = k8s.OperationContext()
-		metricsStore = k8s.GetMetricsHistory()
-		cache = k8s.GetResourceCache()
+		metricsStore = conn.MetricsHistory()
+		cache = conn.ResourceCache()
 		status = k8s.GetConnectionStatus()
-		integrations = connectionruntime.SetFor(k8s.Current())
+		integrations = connectionruntime.SetFor(conn)
 		if status.State == k8s.StateConnected {
-			dynCache = k8s.GetDynamicResourceCache()
+			dynCache = conn.DynamicResourceCache()
 		} else {
 			integrations.Traffic = nil
 		}
@@ -528,7 +529,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// API Discovery — read-only stats, no refresh
 	collectClusterSection("apiDiscovery", func() {
-		discovery := k8s.GetResourceDiscovery()
+		discovery := conn.Discovery()
 		if discovery == nil {
 			return
 		}
@@ -608,7 +609,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if stable {
 		k8s.CaptureClusterReads(func() {
 			latest := k8s.GetConnectionStatus()
-			current = operation.Err() == nil && cache == k8s.GetResourceCache() && status.Context == latest.Context
+			current = operation.Err() == nil && k8s.StillBound(r.Context()) && cache == conn.ResourceCache() && status.Context == latest.Context
 			status = latest
 		})
 	}

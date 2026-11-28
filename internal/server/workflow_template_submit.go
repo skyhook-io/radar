@@ -19,6 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 var argoWorkflowTemplateGVR = schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "workflowtemplates"}
@@ -73,7 +74,7 @@ type WorkflowTemplateSubmitResponse struct {
 func (s *Server) handleWorkflowTemplateSubmit(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	if outsideNamespacePin(namespace) != nil {
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), namespace) != nil {
 		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
 		return
 	}

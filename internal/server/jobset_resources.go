@@ -68,7 +68,7 @@ func loadJobSetPods(ctx context.Context, namespace, name string) (*unstructured.
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return nil, nil, nil, &workloadError{http.StatusServiceUnavailable, "Pod cache unavailable"}
 	}

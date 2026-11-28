@@ -107,10 +107,7 @@ func (s *Server) handleOwnerAccessReview(w http.ResponseWriter, r *http.Request)
 	if !s.requireConnected(w) {
 		return
 	}
-	conn := k8s.ConnectionFrom(r.Context())
-	if conn == nil {
-		conn = k8s.Current()
-	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	client := conn.ClientInterface()
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Kubernetes connection unavailable")

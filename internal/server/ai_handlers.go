@@ -161,7 +161,8 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	group := r.URL.Query().Get("group")
 	level := parseVerbosity(r, aicontext.LevelSummary)
@@ -176,7 +177,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
-	if readCache() != started {
+	if readCache(conn) != started {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -193,7 +194,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 	}
 	namespaces = authz.namespaces
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -297,7 +298,7 @@ func (s *Server) handleAIListResources(w http.ResponseWriter, r *http.Request) {
 		// MinifyList sets TypeMeta, so attachment can resolve each row's group.
 		summarycontext.AttachToTypedList(results, objs, builder)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -320,6 +321,7 @@ func issueIndexNamespaces(namespaces []string, kind, group string) []string {
 
 // aiListDynamic handles the CRD/dynamic fallback for AI list.
 func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8s.ResourceCache, kind string, target listTarget, namespaces []string, group string, level aicontext.VerbosityLevel, skipContext bool) {
+	conn := k8s.BoundOrCurrent(r.Context())
 	list, err := readDynamicResourceList(r, cache, kind, group, namespaces, target.explicit, resourceListHardLimit)
 	if err != nil {
 		s.writeReadFailure(w, kind, err, &target)
@@ -333,7 +335,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		s.writeIncompleteAIList(w, target, list.gaps)
 		return
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -355,7 +357,7 @@ func (s *Server) aiListDynamic(w http.ResponseWriter, r *http.Request, cache *k8
 		defer cancel()
 		summarycontext.AttachToUnstructuredList(results, allItems, builder)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -396,7 +398,8 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		namespace = ""
 	}
 
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 
 	// Run the same RBAC preflight as handleGetResource — the AI endpoint
 	// returns the same resource bytes (just minified) and must gate on the
@@ -408,15 +411,15 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
-		if readCache() != started {
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
+		if readCache(conn) != started {
 			failure = readFailuref(readreason.ConnectionChanged, "%s", errReadHandlesChanged)
 		}
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -475,7 +478,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if skipContext {
-		if readCache() != cache {
+		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
@@ -484,7 +487,7 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rc := s.buildAIResourceContext(r, obj, kind, namespace, name)
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -493,13 +496,13 @@ func (s *Server) handleAIGetResource(w http.ResponseWriter, r *http.Request) {
 		"resourceContext": rc,
 	}
 	if node, ok := obj.(*corev1.Node); ok && s.canRead(r, "", "nodes", "", "list") {
-		if provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context())); provider != nil {
+		if provider := issues.NewCacheProviderFor(conn); provider != nil {
 			if report := provider.NodeCertificateReport(node.Name); report != nil && report.UID == string(node.UID) {
 				response["nodeCertificateReport"] = report
 			}
 		}
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -575,7 +578,7 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 		return nil
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 
 	// Canonical kind from the resource's own TypeMeta (set at fetch). Pascal
 	// singular — matches what the audit check runner writes into Finding.Kind,
@@ -639,7 +642,7 @@ func (s *Server) buildAIResourceContext(r *http.Request, obj runtime.Object, kin
 	opts.Relationships, _, opts.RelationshipExtras = k8s.AnswerResourceContextRelationships(conn, cache, obj, access, traverse)
 	if cache != nil {
 		opts.Provider = k8s.NewTopologyResourceProvider(cache)
-		opts.DynamicProv = k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery())
+		opts.DynamicProv = k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery())
 	}
 	opts.OpenTelemetryAutoInstrumentation, opts.OpenTelemetryAutoInstrumentationUnavailable = k8s.OpenTelemetryAutoInstrumentationForObject(obj, func(group, resource, namespace, verb string) bool {
 		return (namespace == "" || len(s.getUserNamespaces(r, []string{namespace})) > 0) && s.canRead(r, group, resource, namespace, verb)

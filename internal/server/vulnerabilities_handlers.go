@@ -169,7 +169,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 
 	namespaces, checkFailed := s.parseNamespacesForUserWithStatus(r)
 	routeNamespaces, routeCheckFailed := s.routeNamespacesForUser(r)
-	resp, err := vulnerabilities.Read(r.Context(), k8s.GetResourceCache(), vulnerabilities.Request{
+	resp, err := vulnerabilities.Read(r.Context(), k8s.BoundOrCurrent(r.Context()).ResourceCache(), vulnerabilities.Request{
 		Namespaces:           namespaces,
 		NamespaceCheckFailed: checkFailed,
 		RouteNamespaces:      routeNamespaces,
@@ -215,7 +215,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 // couldn't be worked out; the read then uses the view's namespaces.
 func (s *Server) routeNamespacesForUser(r *http.Request) (namespaces []string, failed bool) {
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		if target == "" {
 			return []string{}, false
 		}

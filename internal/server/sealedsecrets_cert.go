@@ -168,7 +168,7 @@ func (s *Server) handleSealedSecretsCert(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	certPEM, fingerprint, fetchErr := fetchSealedSecretsCert(r.Context(), client, url)
-	if operation.Err() != nil || k8s.Current() != conn || !k8s.IsConnected() {
+	if operation.Err() != nil || !k8s.StillBound(r.Context()) || !k8s.IsConnected() {
 		s.writeErrorCode(w, http.StatusConflict, string(readreason.ConnectionChanged), "Cluster connection changed; retry")
 		return
 	}

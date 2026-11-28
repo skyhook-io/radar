@@ -620,7 +620,7 @@ func listDynamicSynced(ctx context.Context, cache *k8s.ResourceCache, kind, grou
 // listDynamicSyncedWithin is listDynamicSynced bounded by budget (nil: wait
 // dynamicSyncWait for the sync).
 func listDynamicSyncedWithin(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace string, budget *syncBudget) ([]*unstructured.Unstructured, error) {
-	discovery, dynamicCache := budget.dynamicDependencies()
+	discovery, dynamicCache := budget.dynamicDependencies(ctx)
 	if discovery == nil || dynamicCache == nil {
 		if budget != nil && budget.bound {
 			return nil, k8s.ErrDynamicNotReady
@@ -684,7 +684,7 @@ func (s *Server) handlePolicyQueued(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

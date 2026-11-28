@@ -320,9 +320,10 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	withheld := ResourceIssuesWithheld{Issues: len(read.evidenceWithheld)}
 	withheld.Issues += s.clusterScopedSubjectIssuesWithheld(r, provider, read.related, group, kind, namespace, name)
+	conn := k8s.BoundOrCurrent(r.Context())
 	coverage := resourceIssuesCoverageOK
 	if !read.nativeHelm {
-		coverage = resourceIssuesCoverage(kind, group, namespace)
+		coverage = resourceIssuesCoverage(conn, kind, group, namespace)
 	}
 	resp := ResourceIssuesResponse{
 		Issues:            read.related,
@@ -339,16 +340,12 @@ func (s *Server) handleResourceIssues(w http.ResponseWriter, r *http.Request) {
 	if withheld.Issues > 0 {
 		resp.Withheld = &withheld
 	}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		var namespaces []string
 		if namespace != "" {
 			namespaces = []string{namespace}
 		}
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
-	}
-	if k8s.GetResourceCache() != read.subjectCache {
-		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
-		return
 	}
 	s.writeJSON(w, resp)
 }
@@ -371,7 +368,6 @@ type resourceIssuesRead struct {
 	unchecked        []issuesapi.UncheckedSource
 	evidenceWithheld map[string]bool
 	nativeHelm       bool
-	subjectCache     *k8s.ResourceCache
 	// correlationStatus is the envelope's correlation_status per correlated
 	// id; empty for an id that was found.
 	correlationStatus map[string]string
@@ -404,7 +400,7 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// input passes straight through the rawKind fallback when discovery can't
 	// resolve it (e.g. not yet connected).
 	kind := rawKind
-	if disc := k8s.GetResourceDiscovery(); disc != nil {
+	if disc := k8s.BoundOrCurrent(r.Context()).Discovery(); disc != nil {
 		if gvr, ok := disc.GetGVRWithGroup(rawKind, group); ok {
 			if canonical := disc.GetKindForGVR(gvr); canonical != "" {
 				kind = canonical
@@ -429,7 +425,6 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 	// the singular and plural route names are matched here.
 	nativeHelm := issues.KindFilterIncludes([]string{rawKind}, "HelmRelease", "helmreleases") && group == issues.NativeHelmGroup && namespace != ""
 
-	subjectCache, _, _ := provider.CacheIdentity()
 	evidenceWithheld := map[string]bool{}
 	var unchecked []issuesapi.UncheckedSource
 	var related []issues.Issue
@@ -460,14 +455,11 @@ func (s *Server) readResourceIssues(r *http.Request, provider *issues.CacheProvi
 		}, group, kind, namespace, name)
 	}
 	read.kind = kind
-	if k8s.GetResourceCache() != subjectCache {
-		return read, errReadHandlesChanged
-	}
 	if related == nil {
 		related = []issues.Issue{}
 	}
 	read.related, read.unchecked, read.evidenceWithheld = related, unchecked, evidenceWithheld
-	read.nativeHelm, read.subjectCache = nativeHelm, subjectCache
+	read.nativeHelm = nativeHelm
 	for _, id := range correlate {
 		status, history, err := s.correlateResourceIssue(r, related, id, helmReleases)
 		if err != nil {
@@ -572,9 +564,11 @@ func (s *Server) clusterScopedSubjectIssuesWithheld(r *http.Request, provider is
 
 // resourceIssuesCoverage reports whether the issues engine has the subject's
 // kind to read: a typed informer, or a dynamic one synced for its namespace.
-func resourceIssuesCoverage(kind, group, namespace string) string {
-	if cache := k8s.GetResourceCache(); cache != nil {
-		if g, resource, _, ok := k8s.GetResourceDiscovery().ResolveChangeGVR(kind, group); ok {
+func resourceIssuesCoverage(conn *k8s.Connection, kind, group, namespace string) string {
+	cache := conn.ResourceCache()
+	disc := conn.Discovery()
+	if cache != nil {
+		if g, resource, _, ok := disc.ResolveChangeGVR(kind, group); ok {
 			if b, builtin := resourceid.BuiltinForKind(kind); builtin && b.Group == g {
 				if synced, known := cache.InformerSynced(resource); known {
 					switch {
@@ -588,10 +582,9 @@ func resourceIssuesCoverage(kind, group, namespace string) string {
 			}
 		}
 	}
-	disc := k8s.GetResourceDiscovery()
-	dyn := k8s.GetDynamicResourceCache()
+	dyn := conn.DynamicResourceCache()
 	if disc == nil || dyn == nil {
-		if k8s.GetResourceCache().CustomResourcesPending() {
+		if cache.CustomResourcesPendingWith(dyn) {
 			return resourceIssuesCoverageSyncing
 		}
 		return resourceIssuesCoverageNotWatched

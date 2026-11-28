@@ -44,7 +44,8 @@ func canonicalDiagnoseTarget(ctx context.Context, kind, group, namespace, name s
 		canonicalKind, _ = k8s.BuiltinKindForResource(gvr.Resource)
 		canonicalGroup = gvr.Group
 	}
-	if cache := k8s.GetResourceCache(); cache != nil {
+	conn := k8s.BoundOrCurrent(ctx)
+	if cache := conn.ResourceCache(); cache != nil {
 		if obj, err := cache.GetDynamicWithGroup(ctx, canonicalKind, namespace, name, canonicalGroup); err == nil && obj != nil {
 			gvk := obj.GroupVersionKind()
 			if gvk.Kind != "" {
@@ -55,7 +56,7 @@ func canonicalDiagnoseTarget(ctx context.Context, kind, group, namespace, name s
 		}
 	}
 
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+	if discovery := conn.Discovery(); discovery != nil {
 		if canonicalGroup != "" {
 			if resource, ok := discovery.GetResourceWithGroup(canonicalKind, canonicalGroup); ok {
 				return resource.Kind, resource.Group
@@ -74,7 +75,7 @@ func canonicalDiagnoseTarget(ctx context.Context, kind, group, namespace, name s
 // direct change will be reverted on the next reconcile. Best effort: a fetch miss
 // or unknown kind yields "" (no warning), never an error to the caller.
 func (s *Server) detectManagedBy(ctx context.Context, kind, group, namespace, name string) string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return ""
 	}
@@ -86,7 +87,8 @@ func (s *Server) detectManagedBy(ctx context.Context, kind, group, namespace, na
 }
 
 func (s *Server) detectDiagnoseHealth(r *http.Request, kind, group, namespace, name string) *ai.ResourceHealthSignal {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -99,7 +101,7 @@ func (s *Server) detectDiagnoseHealth(r *http.Request, kind, group, namespace, n
 	if canonicalKind == "" {
 		canonicalKind = kind
 	}
-	issueSum, issueRows := computeIssueSummaryAndRows(k8s.BoundOrCurrent(r.Context()), cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), gvk.Group, canonicalKind, namespace, name, true)
+	issueSum, issueRows := computeIssueSummaryAndRows(conn, cache, s.issueClusterScopedAccess(r), s.issueRelatedResourceAccess(r), s.issueSubjectAccess(r), s.issueEvidenceAccess(r), gvk.Group, canonicalKind, namespace, name, true)
 	auditSum, auditRows := s.computeAuditSummaryAndRows(r, cache, gvk.Group, canonicalKind, namespace, name)
 
 	var issueCount int
@@ -532,7 +534,7 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	run, err := runs.Start(spec)
 	if err != nil {
 		if errors.Is(err, ai.ErrAtCapacity) {
-			writeInvestigationCapacity(w, runs.MaxConcurrent(), k8s.GetContextName())
+			writeInvestigationCapacity(w, runs.MaxConcurrent(), k8s.BoundOrCurrent(r.Context()).ContextName())
 			return
 		}
 		s.writeError(w, http.StatusInternalServerError, err.Error())
@@ -647,7 +649,7 @@ func (s *Server) handleDiagnoseTurn(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ai.ErrTurnInFlight):
 		s.writeError(w, http.StatusConflict, "a turn is already running")
 	case errors.Is(err, ai.ErrAtCapacity):
-		writeInvestigationCapacity(w, runs.MaxConcurrent(), k8s.GetContextName())
+		writeInvestigationCapacity(w, runs.MaxConcurrent(), k8s.BoundOrCurrent(r.Context()).ContextName())
 	case errors.Is(err, ai.ErrHistoryUnavailable):
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, ai.ErrHistoryCorrupt):

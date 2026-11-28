@@ -227,7 +227,7 @@ func TestIssuesListWithholdsSecretsTheCallerCantRead(t *testing.T) {
 }
 
 func TestResourceIssuesCoverageOfAnUnwatchedKind(t *testing.T) {
-	if got := resourceIssuesCoverage("Widget", "example.com", "pg"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "pg"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage %q, want notWatched before discovery is ready", got)
 	}
 }
@@ -243,10 +243,10 @@ func TestResourceIssuesCoverageOfAKindTheClusterDoesNotServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
-	if got := resourceIssuesCoverage("Widget", "example.com", "pg"); got != resourceIssuesCoverageUnknownKind {
+	if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "pg"); got != resourceIssuesCoverageUnknownKind {
 		t.Fatalf("coverage %q, want unknownKind for a kind discovery doesn't serve", got)
 	}
-	if got := resourceIssuesCoverage("Application", "argoproj.io", "pg"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Application", "argoproj.io", "pg"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage %q, want notWatched for a served kind with no watch", got)
 	}
 }
@@ -269,10 +269,10 @@ func TestResourceIssuesCoverageOfAKindWatchedElsewhere(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InitScopedTestResourceCache: %v", err)
 	}
-	if got := resourceIssuesCoverage("Deployment", "apps", "broken"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Deployment", "apps", "broken"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage in an unwatched namespace %q, want notWatched", got)
 	}
-	if got := resourceIssuesCoverage("Deployment", "apps", "default"); got != resourceIssuesCoverageOK {
+	if got := resourceIssuesCoverage(k8s.Current(), "Deployment", "apps", "default"); got != resourceIssuesCoverageOK {
 		t.Fatalf("coverage in the watched namespace %q, want ok", got)
 	}
 }

@@ -73,10 +73,10 @@ func collectedDynamicKinds(kinds []k8score.APIResource, observations readplan.Na
 	return out
 }
 
-// dynamicBuiltinCollection is collectedDynamicKinds over the live discovery
-// and dynamic cache; nil while either is missing.
-func dynamicBuiltinCollection() []collectedKind {
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+// dynamicBuiltinCollection is collectedDynamicKinds over the connection's
+// discovery and dynamic cache; nil while either is missing.
+func dynamicBuiltinCollection(conn *k8s.Connection) []collectedKind {
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if discovery == nil || dynamic == nil {
 		return nil
 	}

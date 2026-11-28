@@ -65,7 +65,7 @@ func auditKey(cache *k8s.ResourceCache, namespaces []string, opts *audit.RunOpti
 		Namespaces []string
 		Options    *audit.RunOptions
 	}{selected, opts})
-	dynamic := k8s.GetDynamicResourceCache()
+	var dynamic *k8s.DynamicResourceCache
 	if opts != nil && opts.Connection != nil {
 		dynamic = opts.Connection.DynamicResourceCache()
 	}
@@ -143,7 +143,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Cache not initialized")
 		return
@@ -230,7 +230,8 @@ func (s *Server) handleAuditResource(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Cache not initialized")
 		return
@@ -267,7 +268,7 @@ func (s *Server) handleAuditResource(w http.ResponseWriter, r *http.Request) {
 	if builtinKind, ok := k8s.BuiltinKindForResource(kind); ok {
 		goKind = builtinKind
 	}
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil && group != "" {
+	if discovery := conn.Discovery(); discovery != nil && group != "" {
 		if resource, ok := discovery.GetResourceWithGroup(kind, group); ok {
 			goKind = resource.Kind
 		}
