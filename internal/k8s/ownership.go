@@ -64,7 +64,7 @@ func ownershipSourceFor(conn *Connection) ownership.Source {
 // BeginOwnershipRead binds a request's captured cache to an ownership session.
 // The caller must validate the session before publishing its derived answer.
 func BeginOwnershipRead(cache *ResourceCache) (ownership.ReadSession, error) {
-	return BeginOwnershipReadFor(Current(), cache)
+	return BeginOwnershipReadFor(cache.connection(), cache)
 }
 
 // BeginOwnershipReadFor binds a request's captured cache on conn to an
