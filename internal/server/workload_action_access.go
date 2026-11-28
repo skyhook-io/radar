@@ -58,35 +58,8 @@ func (s *Server) handleReviewedActionAccessRoute(w http.ResponseWriter, r *http.
 }
 
 func resolveReviewedActionAccessEntry(reg *resourceactions.Registry, route pkgactions.ReviewRoute, group string, hasGroup bool, kind, action string) (resourceactions.Entry, bool) {
-	if reg == nil || action == "" {
-		return resourceactions.Entry{}, false
-	}
-	var (
-		entry resourceactions.Entry
-		ok    bool
-	)
-	switch route {
-	case pkgactions.ReviewRouteScalar:
-		if hasGroup {
-			entry, ok = reg.Resolve(group, kind, action)
-		} else {
-			entry, ok = reg.ResolveUnqualified(kind, action)
-		}
-		if !ok || !entry.Spec.Reviewable || entry.Review == nil || (entry.Spec.ReviewRoute != "" && entry.Spec.ReviewRoute != pkgactions.ReviewRouteScalar) {
-			return resourceactions.Entry{}, false
-		}
-	case pkgactions.ReviewRouteService:
-		if !hasGroup {
-			return resourceactions.Entry{}, false
-		}
-		entry, ok = reg.Resolve(group, kind, action)
-		if !ok || !entry.Spec.Reviewable || entry.Review == nil || entry.Spec.ReviewRoute != pkgactions.ReviewRouteService {
-			return resourceactions.Entry{}, false
-		}
-	default:
-		return resourceactions.Entry{}, false
-	}
-	if entry.Spec.Key.Action != action {
+	entry, ok := reg.ResolveReviewedEntry(route, group, hasGroup, kind, action)
+	if !ok || entry.Spec.Key.Action != action {
 		return resourceactions.Entry{}, false
 	}
 	return entry, true

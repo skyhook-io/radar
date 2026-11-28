@@ -104,6 +104,37 @@ func matchesReviewRoute(entryRoute, wantRoute pkgactions.ReviewRoute) bool {
 	return entryRoute == wantRoute
 }
 
+// ResolveReviewedEntry resolves a registered scalar or Service reviewed entry
+// for route without validating review preconditions or decoding parameters.
+// Typed reviewed actions are intentionally excluded.
+func (r *Registry) ResolveReviewedEntry(route pkgactions.ReviewRoute, group string, hasGroup bool, kind, action string) (Entry, bool) {
+	if r == nil {
+		return Entry{}, false
+	}
+	switch route {
+	case pkgactions.ReviewRouteScalar:
+	case pkgactions.ReviewRouteService:
+		if !hasGroup {
+			return Entry{}, false
+		}
+	default:
+		return Entry{}, false
+	}
+	var (
+		entry Entry
+		ok    bool
+	)
+	if hasGroup {
+		entry, ok = r.Resolve(group, kind, action)
+	} else {
+		entry, ok = r.ResolveUnqualified(kind, action)
+	}
+	if !ok || !entry.Spec.Reviewable || entry.Review == nil || !matchesReviewRoute(entry.Spec.ReviewRoute, route) {
+		return Entry{}, false
+	}
+	return entry, true
+}
+
 // ResolveReviewed validates the request envelope, resolves the registered
 // reviewable entry for req.Route (defaulting to ReviewRouteScalar), and decodes
 // its typed parameters without touching Kubernetes.
@@ -119,16 +150,8 @@ func (r *Registry) ResolveReviewed(req ReviewedRequest) (Entry, any, error) {
 	if err := pkgactions.ValidateReviewPreconditions(req.Envelope, req.Execute); err != nil {
 		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
 	}
-	var (
-		entry Entry
-		ok    bool
-	)
-	if req.HasGroup {
-		entry, ok = r.Resolve(req.Group, req.Kind, req.Envelope.Action)
-	} else {
-		entry, ok = r.ResolveUnqualified(req.Kind, req.Envelope.Action)
-	}
-	if !ok || !entry.Spec.Reviewable || entry.Review == nil || !matchesReviewRoute(entry.Spec.ReviewRoute, wantRoute) {
+	entry, ok := r.ResolveReviewedEntry(wantRoute, req.Group, req.HasGroup, req.Kind, req.Envelope.Action)
+	if !ok {
 		if wantRoute == pkgactions.ReviewRouteScalar && !req.HasGroup {
 			if svcEntry, svcOK := r.Resolve("", req.Kind, req.Envelope.Action); svcOK && svcEntry.Spec.ReviewRoute == pkgactions.ReviewRouteService {
 				return Entry{}, nil, newError(http.StatusBadRequest, "", "use the Service action endpoint for a Service selector change", "no-write", ErrUnsupportedAction)

@@ -552,3 +552,73 @@ func TestLiveResourceValueValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryResolveReviewedEntryAndPreconditions(t *testing.T) {
+	reg := NewDefaultRegistry()
+
+	if _, ok := (*Registry)(nil).ResolveReviewedEntry(pkgactions.ReviewRouteScalar, "", false, "Deployment", "scale"); ok {
+		t.Error("nil registry unexpectedly resolved reviewed entry")
+	}
+
+	// Scalar and Service routes resolve their respective reviewed entries.
+	for _, tc := range []struct {
+		route    pkgactions.ReviewRoute
+		group    string
+		hasGroup bool
+		kind     string
+		action   string
+		wantID   pkgactions.ActionID
+	}{
+		{pkgactions.ReviewRouteScalar, "", false, "deploy", "scale", pkgactions.ActionDeploymentScale},
+		{pkgactions.ReviewRouteScalar, "apps", true, "Deployment", "setContainerResources", pkgactions.ActionDeploymentSetContainerResources},
+		{pkgactions.ReviewRouteScalar, "", false, "Deployment", "setPodTemplateLabel", pkgactions.ActionDeploymentSetPodTemplateLabel},
+		{pkgactions.ReviewRouteService, "", true, "Service", "setServiceSelectorLabel", pkgactions.ActionServiceSetSelectorLabel},
+	} {
+		entry, ok := reg.ResolveReviewedEntry(tc.route, tc.group, tc.hasGroup, tc.kind, tc.action)
+		if !ok || entry.Spec.ID != tc.wantID {
+			t.Errorf("ResolveReviewedEntry(%+v) = %q, %v; want %q, true", tc, entry.Spec.ID, ok, tc.wantID)
+		}
+	}
+
+	// Route gating excludes cross-route, unqualified Service, typed, non-reviewable, and unknown routes.
+	for _, tc := range []struct {
+		route    pkgactions.ReviewRoute
+		group    string
+		hasGroup bool
+		kind     string
+		action   string
+	}{
+		{pkgactions.ReviewRouteScalar, "", false, "Service", "setServiceSelectorLabel"},
+		{pkgactions.ReviewRouteScalar, "", true, "Service", "setServiceSelectorLabel"},
+		{pkgactions.ReviewRouteService, "", false, "Service", "setServiceSelectorLabel"},
+		{pkgactions.ReviewRouteService, "apps", true, "Deployment", "scale"},
+		{pkgactions.ReviewRouteScalar, "", false, "Deployment", "rollback"},
+		{pkgactions.ReviewRouteScalar, "", false, "Pod", "evict"},
+		{pkgactions.ReviewRouteTyped, "apps", true, "Deployment", "rollback"},
+		{pkgactions.ReviewRouteTyped, "", true, "Pod", "evict"},
+		{"", "", false, "Deployment", "scale"},
+		{pkgactions.ReviewRouteScalar, "", false, "Node", "drain"},
+	} {
+		if entry, ok := reg.ResolveReviewedEntry(tc.route, tc.group, tc.hasGroup, tc.kind, tc.action); ok {
+			t.Errorf("ResolveReviewedEntry(%+v) unexpectedly matched %q", tc, entry.Spec.ID)
+		}
+	}
+
+	// ResolveReviewed retains preview-only precondition validation and the helpful Service wrong-route error.
+	if _, _, err := reg.ResolveReviewed(ReviewedRequest{
+		Route:    pkgactions.ReviewRouteScalar,
+		Kind:     "Deployment",
+		Envelope: pkgactions.ReviewRequest{Action: "pause", UID: "uid-1"},
+		Execute:  false,
+	}); err == nil || errors.Is(err, ErrUnsupportedAction) {
+		t.Fatalf("preview with uid: got err=%v, want precondition error", err)
+	}
+	if _, _, err := reg.ResolveReviewed(ReviewedRequest{
+		Route:    pkgactions.ReviewRouteScalar,
+		Kind:     "Service",
+		Envelope: pkgactions.ReviewRequest{Action: "setServiceSelectorLabel"},
+		Execute:  false,
+	}); err == nil || !errors.Is(err, ErrUnsupportedAction) || err.Error() != "use the Service action endpoint for a Service selector change" {
+		t.Fatalf("scalar route Service selector error = %v, want Service action endpoint guidance", err)
+	}
+}
