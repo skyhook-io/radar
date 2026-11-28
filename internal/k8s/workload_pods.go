@@ -70,7 +70,8 @@ func WorkloadPods(ctx context.Context, cache *ResourceCache, kind, namespace, na
 		}
 		obj, err = FetchResource(cache, kind, namespace, name)
 	} else {
-		discovery, dynamicCache := GetResourceDiscovery(), GetDynamicResourceCache()
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
 		if discovery == nil || dynamicCache == nil {
 			return nil, fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
 		}

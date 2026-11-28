@@ -131,7 +131,7 @@ func TestCronJobTimelineReadsSharedStore(t *testing.T) {
 	if err := timeline.GetStore().AppendBatch(t.Context(), []timeline.TimelineEvent{row, other}); err != nil {
 		t.Fatal(err)
 	}
-	h := readCronJobSchedulingHistory(cj.Namespace, []*batchv1.CronJob{cj}, nil, time.Now())
+	h := readCronJobSchedulingHistory(Current(), cj.Namespace, []*batchv1.CronJob{cj}, nil, time.Now())
 	if len(h.rows) != 1 || h.rows[0].ID != row.ID || h.unavailable {
 		t.Fatalf("shared query was not namespace/cluster scoped: %+v", h)
 	}
@@ -223,7 +223,7 @@ func TestCronJobRestartGapDoesNotAssertEarlierError(t *testing.T) {
 	if err := timeline.GetStore().AppendBatch(t.Context(), []timeline.TimelineEvent{old}); err != nil {
 		t.Fatal(err)
 	}
-	history := readCronJobSchedulingHistory(cj.Namespace, []*batchv1.CronJob{cj}, nil, now)
+	history := readCronJobSchedulingHistory(Current(), cj.Namespace, []*batchv1.CronJob{cj}, nil, now)
 	got := assessCronJobScheduling([]*batchv1.CronJob{cj}, nil, history, now)
 	if len(got.detections) != 0 || got.evidence[cj.UID].State != "history_incomplete" {
 		t.Fatalf("unobserved offline edit treated as impossible: %+v", got)
@@ -234,7 +234,7 @@ func TestCronJobRestartGapDoesNotAssertEarlierError(t *testing.T) {
 	if err := timeline.GetStore().AppendBatch(t.Context(), []timeline.TimelineEvent{fresh}); err != nil {
 		t.Fatal(err)
 	}
-	history = readCronJobSchedulingHistory(cj.Namespace, []*batchv1.CronJob{cj}, nil, now)
+	history = readCronJobSchedulingHistory(Current(), cj.Namespace, []*batchv1.CronJob{cj}, nil, now)
 	if got := assessCronJobScheduling([]*batchv1.CronJob{cj}, nil, history, now); len(got.detections) != 1 {
 		t.Fatalf("report observed after restart was lost: %+v", got)
 	}
@@ -264,7 +264,7 @@ func TestCronJobRoutineRunsDoNotCrowdOutUnresolvedWarning(t *testing.T) {
 	busy.UID = "busy-other-cronjob"
 	busy.Name = "busy"
 	busy.Status.LastScheduleTime = &metav1.Time{Time: now.Add(-30 * time.Second)}
-	history := readCronJobSchedulingHistory(cj.Namespace, []*batchv1.CronJob{cj, busy}, nil, now)
+	history := readCronJobSchedulingHistory(Current(), cj.Namespace, []*batchv1.CronJob{cj, busy}, nil, now)
 	if len(history.rows) != 1 {
 		t.Fatalf("decoded unrelated routine runs: %d rows", len(history.rows))
 	}

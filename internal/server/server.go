@@ -4041,6 +4041,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		Limit:     parseLimit(q.Get("limit")),
 	})
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	if opts.Kind == k8s.TopMetricsKindNodes {
 		if !s.canRead(r, "", "nodes", "", "list") {
 			s.writeJSON(w, k8s.TopMetricsResponse{
@@ -4050,7 +4051,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 
@@ -4065,7 +4066,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if readscope.NoNamespaceAccess(namespaces) {
@@ -4073,12 +4074,12 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if namespaces == nil {
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	s.writeError(w, http.StatusBadRequest, "namespace is required when access is limited to multiple namespaces")

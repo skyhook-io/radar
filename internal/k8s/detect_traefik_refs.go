@@ -723,11 +723,15 @@ func dedupeEvidenceReads(in []issuesapi.EvidenceRead) []issuesapi.EvidenceRead {
 // Ingress and Gateway certificates, so a valid one can be what clients get
 // for a host an Ingress also serves. When IngressRoutes exist but Radar can't
 // list them all, the pool's competitors are unknown.
-func addTraefikIngressRouteTLSReferences(idx *tlsServingIndex) {
-	dynamicCache := GetDynamicResourceCache()
-	discovery := GetResourceDiscovery()
+func addTraefikIngressRouteTLSReferences(cache *ResourceCache, idx *tlsServingIndex) {
+	conn := cache.connection()
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	if dynamicCache == nil || discovery == nil {
-		if GetResourceCache().CustomResourcesPending() {
+		if cache == nil {
+			cache = conn.ResourceCache()
+		}
+		if cache.CustomResourcesPendingWith(dynamicCache) {
 			idx.uncertain[traefikIngressController] = true
 		}
 		return

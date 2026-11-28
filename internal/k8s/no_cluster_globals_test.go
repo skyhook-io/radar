@@ -131,19 +131,25 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
 		"UserClient", "UserDynamicClient", "UserConfig",
 	}
+	installedWrappers := []string{
+		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+	}
 	var bannedGetters []string
 	switch pkg.Name {
 	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
 		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
-		"servicehttp", "reachability",
-		"helm", "prometheus", "argocd", "traffic":
+		"servicehttp", "reachability":
+		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
+	case "helm", "prometheus", "argocd", "traffic":
 		bannedGetters = installedGetters
 	case "opencost":
 		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
 	}
 	if len(bannedGetters) > 0 {
 		for ident, obj := range info.Uses {
-			if obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
+			fn, isFunc := obj.(*types.Func)
+			if isFunc && fn.Signature().Recv() == nil &&
+				obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
 				slices.Contains(bannedGetters, obj.Name()) {
 				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
 			}
