@@ -476,7 +476,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 
 	// Permissions — read-only from cache, no RBAC checks
 	collectClusterSection("permissions", func() {
-		caps := k8s.GetCachedCapabilities()
+		caps := conn.CachedCapabilities()
 		permResult := conn.CachedPermissionResult()
 		if caps == nil && permResult == nil {
 			return
@@ -609,7 +609,7 @@ func (s *Server) handleDiagnostics(w http.ResponseWriter, r *http.Request) {
 	if stable {
 		k8s.CaptureClusterReads(func() {
 			latest := k8s.GetConnectionStatus()
-			current = operation.Err() == nil && k8s.StillBound(r.Context()) && cache == conn.ResourceCache() && status.Context == latest.Context
+			current = operation.Err() == nil && cache == conn.ResourceCache() && status.Context == latest.Context
 			status = latest
 		})
 	}

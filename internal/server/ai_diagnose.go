@@ -531,6 +531,11 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
 		spec.Health = s.detectDiagnoseHealth(r, kind, group, namespace, name)
 	}
+	if !k8s.StillBound(r.Context()) {
+		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
+			"The cluster changed while this investigation was being prepared. Start it again on the current cluster.")
+		return
+	}
 	run, err := runs.Start(spec)
 	if err != nil {
 		if errors.Is(err, ai.ErrAtCapacity) {

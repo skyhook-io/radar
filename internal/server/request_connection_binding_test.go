@@ -589,6 +589,11 @@ func TestBoundDashboardReadStaysOnConnectionAAcrossSwitch(t *testing.T) {
 }
 
 func TestBoundResourceIssuesReadRefusesWhenConnectionCachesCloseMidRead(t *testing.T) {
+	t.Run("typed and dynamic caches", func(t *testing.T) { testBoundResourceIssuesRefusal(t, false) })
+	t.Run("dynamic cache only", func(t *testing.T) { testBoundResourceIssuesRefusal(t, true) })
+}
+
+func testBoundResourceIssuesRefusal(t *testing.T, dynamicOnly bool) {
 	t.Cleanup(k8s.SnapshotTestConnection())
 	oldStatus := k8s.GetConnectionStatus()
 	t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
@@ -632,11 +637,15 @@ func TestBoundResourceIssuesReadRefusesWhenConnectionCachesCloseMidRead(t *testi
 		},
 	}
 
-	k8s.InstallTestConnection("cluster-a", cfgA, clientA, nil)
+	dynA := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
+	k8s.InstallTestConnection("cluster-a", cfgA, clientA, dynA)
 	if err := k8s.InitTestResourceCache(kubefake.NewClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}},
 		unreadyNode,
 	)); err != nil {
+		t.Fatal(err)
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynA, nil); err != nil {
 		t.Fatal(err)
 	}
 	connA := k8s.Current()
@@ -685,7 +694,11 @@ func TestBoundResourceIssuesReadRefusesWhenConnectionCachesCloseMidRead(t *testi
 	}
 
 	// Simulate retirement closing connection A's caches mid-scan.
-	k8s.CloseTestConnectionCaches(connA)
+	if dynamicOnly {
+		k8s.CloseTestConnectionDynamicCache(connA)
+	} else {
+		k8s.CloseTestConnectionCaches(connA)
+	}
 	unblock()
 
 	res := <-done
