@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/images"
@@ -895,7 +897,6 @@ func TestGetResourceIncludeSource_ManagerSelectionParity(t *testing.T) {
 		perms.SetCanI("get", "apps", "deployments", "prod", true)
 		perms.SetCanI("list", "", "pods", "prod", true)
 		perms.SetCanI("get", "", "pods", "prod", true)
-		// User can get Applications only in argocd-a, not argocd-b.
 		perms.SetCanI("get", "argoproj.io", "applications", "argocd-a", true)
 		perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
 
@@ -1231,6 +1232,56 @@ func TestGetResourceIncludeSource_MultiRowContainerDistinguishable(t *testing.T)
 	if _, hasPlatform := rawEmpty["platform"]; hasPlatform {
 		t.Fatalf("empty platform must be omitted from JSON: %v", rawEmpty)
 	}
+	if _, hasImage := rawEmpty["image"]; hasImage {
+		t.Fatalf("empty image must be omitted from JSON: %v", rawEmpty)
+	}
+
+	// Rows without a resolved digest keep a sanitized <=256B image reference so
+	// rollout rows stay distinguishable, while digested rows still omit image.
+	longImage := "ghcr.io/acme/" + strings.Repeat("a", 242) + "é" + "tail:v1"
+	if len(longImage) <= mcpWorkloadSourceMaxImageBytes {
+		t.Fatalf("test fixture longImage must exceed %d bytes, got %d", mcpWorkloadSourceMaxImageBytes, len(longImage))
+	}
+	unresolvedProj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Workload:   resourceid.NewRef("apps", "Deployment", "prod", "rollout-unresolved"),
+		ObservedAt: "2026-11-28T12:00:00Z",
+		Images: []images.ImageSource{
+			{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/rollout:v1", Digest: "ghcr.io/acme/rollout@" + wantDigestA, Pods: 1, Provenance: images.ProvenanceNone},
+			{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/rollout:v2", Pods: 1, Provenance: images.ProvenanceNotChecked, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+			{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/rollout:v3", Pods: 1, Provenance: images.ProvenanceNotChecked, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+			{Container: "long", Kind: images.ContainerKindContainer, Image: longImage, Pods: 1, Provenance: images.ProvenanceNotChecked, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+			{Container: "bad-ctrl", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/bad:v1\ninjected", Pods: 1, Provenance: images.ProvenanceNotChecked, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+			{Container: "bad-utf8", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/bad:\xff", Pods: 1, Provenance: images.ProvenanceNotChecked, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+		},
+	})
+	rawUnresolved, err := json.Marshal(unresolvedProj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decodedUnresolved map[string]any
+	if err := json.Unmarshal(rawUnresolved, &decodedUnresolved); err != nil {
+		t.Fatal(err)
+	}
+	uRows := decodedUnresolved["images"].([]any)
+	if _, hasImage := uRows[0].(map[string]any)["image"]; hasImage {
+		t.Fatalf("digested row must omit image: %v", uRows[0])
+	}
+	if uRows[1].(map[string]any)["image"] != "ghcr.io/acme/rollout:v2" || uRows[2].(map[string]any)["image"] != "ghcr.io/acme/rollout:v3" {
+		t.Fatalf("digest-less rollout rows must keep distinct image refs: %v %v", uRows[1], uRows[2])
+	}
+	gotLong, _ := uRows[3].(map[string]any)["image"].(string)
+	if gotLong == "" || len(gotLong) > mcpWorkloadSourceMaxImageBytes || !utf8.ValidString(gotLong) {
+		t.Fatalf("long digest-less image ref = %q (len=%d validUTF8=%v), want non-empty valid UTF-8 <= %d bytes", gotLong, len(gotLong), utf8.ValidString(gotLong), mcpWorkloadSourceMaxImageBytes)
+	}
+	if len(gotLong) != 255 {
+		t.Fatalf("multi-byte rune straddling 256-byte cap should cut before rune at 255 bytes, got %d", len(gotLong))
+	}
+	if _, hasImage := uRows[4].(map[string]any)["image"]; hasImage {
+		t.Fatalf("control-char image ref must be dropped: %v", uRows[4])
+	}
+	if _, hasImage := uRows[5].(map[string]any)["image"]; hasImage {
+		t.Fatalf("invalid UTF-8 image ref must be dropped: %v", uRows[5])
+	}
 }
 
 func TestGetResourceIncludeSource_WholeFacetDeadlineAndDisconnect(t *testing.T) {
@@ -1293,6 +1344,133 @@ func TestGetResourceIncludeSource_WholeFacetDeadlineAndDisconnect(t *testing.T) 
 		}
 		if res["source"] != nil {
 			t.Fatalf("unexpected source on slow Pod SAR timeout: %+v", res["source"])
+		}
+		if msg, _ := res["sourceError"].(string); !strings.Contains(msg, "timed out") {
+			t.Fatalf("sourceError = %q, want timed out", msg)
+		}
+	})
+
+	t.Run("slow ownership SAR past facet deadline returns timeout sourceError", func(t *testing.T) {
+		dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		argoApp := makeMCPTestArgoApp("argocd", "api-app", "mcp-slow-own-argo", "prod", "api", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, []runtime.Object{argoApp})
+
+		sarCancelled := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/apis/authorization.k8s.io/v1/subjectaccessreviews" {
+				http.NotFound(w, r)
+				return
+			}
+			var review authv1.SubjectAccessReview
+			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
+				http.Error(w, "bad review", http.StatusBadRequest)
+				return
+			}
+			if review.Spec.ResourceAttributes.Group == "argoproj.io" &&
+				review.Spec.ResourceAttributes.Resource == "applications" &&
+				review.Spec.ResourceAttributes.Verb == "get" {
+				select {
+				case <-r.Context().Done():
+					select {
+					case sarCancelled <- struct{}{}:
+					default:
+					}
+					return
+				case <-time.After(3 * time.Second):
+				}
+			}
+			review.Status.Allowed = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(review)
+		}))
+		t.Cleanup(srv.Close)
+		client, err := kubernetes.NewForConfig(&rest.Config{
+			Host:          srv.URL,
+			ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+			QPS:           -1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		k8s.SetTestClient(client)
+		invalidateTestPermCache()
+		t.Cleanup(invalidateTestPermCache)
+
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"prod", "argocd"}}
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		seedTestPermCache("mcp-slow-ownership", nil, perms)
+
+		prevBudget := mcpWorkloadSourceBudget
+		mcpWorkloadSourceBudget = 80 * time.Millisecond
+		t.Cleanup(func() { mcpWorkloadSourceBudget = prevBudget })
+
+		ctx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "mcp-slow-ownership"})
+		res := map[string]any{}
+		start := time.Now()
+		attachWorkloadSource(ctx, k8s.GetResourceCache(), res, "Deployment", "apps", "prod", "api", dep.UID)
+		elapsed := time.Since(start)
+		if elapsed > time.Second {
+			t.Fatalf("slow ownership SAR took %v, expected facet deadline cutoff", elapsed)
+		}
+		if res["source"] != nil {
+			t.Fatalf("slow ownership step returned late source instead of timeout: %+v", res["source"])
+		}
+		if msg, _ := res["sourceError"].(string); !strings.Contains(msg, "timed out") {
+			t.Fatalf("sourceError = %q, want timed out", msg)
+		}
+		select {
+		case <-sarCancelled:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("expected ownership SAR context to cancel at facet deadline")
+		}
+	})
+
+	t.Run("slow dynamic workload discovery past facet deadline returns timeout sourceError", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		rolloutGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}
+		verbs := []string{"create", "delete", "get", "list", "patch", "update", "watch"}
+		apiResources := []k8s.APIResource{
+			{Group: "", Version: "v1", Name: "pods", Kind: "Pod", Namespaced: true, Verbs: verbs},
+			{Group: "", Version: "v1", Name: "namespaces", Kind: "Namespace", Namespaced: false, Verbs: verbs},
+			{Group: "apps", Version: "v1", Name: "replicasets", Kind: "ReplicaSet", Namespaced: true, Verbs: verbs},
+			{Group: "argoproj.io", Version: "v1alpha1", Name: "rollouts", Kind: "Rollout", Namespaced: true, IsCRD: true, Verbs: verbs},
+		}
+		dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+			runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{rolloutGVR: "RolloutList"},
+		)
+		release := make(chan struct{})
+		t.Cleanup(func() { close(release) })
+		dynClient.PrependReactor("list", "rollouts", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+			<-release
+			return true, &unstructured.UnstructuredList{}, nil
+		})
+		if err := k8s.InitTestDynamicResourceCache(dynClient, apiResources); err != nil {
+			t.Fatalf("InitTestDynamicResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestDynamicState)
+		ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "prod"}}
+		if err := k8s.InitTestResourceCache(fake.NewSimpleClientset(ns)); err != nil {
+			t.Fatalf("InitTestResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestState)
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+
+		prevBudget := mcpWorkloadSourceBudget
+		mcpWorkloadSourceBudget = 80 * time.Millisecond
+		t.Cleanup(func() { mcpWorkloadSourceBudget = prevBudget })
+
+		res := map[string]any{}
+		start := time.Now()
+		attachWorkloadSource(t.Context(), k8s.GetResourceCache(), res, "Rollout", "argoproj.io", "prod", "slow-rollout", "")
+		elapsed := time.Since(start)
+		if elapsed > time.Second {
+			t.Fatalf("slow workload discovery took %v, expected facet deadline cutoff", elapsed)
+		}
+		if res["source"] != nil {
+			t.Fatalf("slow workload discovery returned late source instead of timeout: %+v", res["source"])
 		}
 		if msg, _ := res["sourceError"].(string); !strings.Contains(msg, "timed out") {
 			t.Fatalf("sourceError = %q, want timed out", msg)

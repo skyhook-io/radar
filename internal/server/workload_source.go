@@ -110,6 +110,13 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		}
 	}
 
+	if !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	pods, workloadUID, err := k8s.WorkloadPodsWithUID(ctx, opts.Cache, kindLower, opts.Namespace, opts.Name)
 	if err != nil {
 		if !current() {
@@ -122,6 +129,9 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	}
 	if !current() {
 		return nil, ErrWorkloadSourceChanged
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	if opts.ExpectedWorkloadUID != "" && workloadUID != "" && workloadUID != opts.ExpectedWorkloadUID {
 		return nil, ErrWorkloadSourceChanged
@@ -140,6 +150,9 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	)
 	if changed || !current() {
 		return nil, ErrWorkloadSourceChanged
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	var platformFor func(nodeName string) (v1.Platform, bool)
@@ -207,7 +220,13 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		return nil, ErrWorkloadSourceChanged
 	}
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		// When opts.Deadline expires during registry reads, SourceReader.Read
+		// already marks unreached rows budget_exhausted; keep that partial
+		// response while still failing on cancellation or an earlier parent
+		// deadline.
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) || opts.Deadline.IsZero() || time.Now().Before(opts.Deadline) {
+			return nil, ctx.Err()
+		}
 	}
 	if workloadUID != "" {
 		if curUID, ok := k8s.WorkloadObjectUID(opts.Cache, canonicalKind, opts.Namespace, opts.Name); !ok || curUID != workloadUID {

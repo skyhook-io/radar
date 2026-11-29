@@ -2055,7 +2055,6 @@ func TestWorkloadSource_TwoManagerRBACAmbiguity(t *testing.T) {
 	perms.SetCanI("get", "apps", "deployments", "prod", true)
 	perms.SetCanI("list", "", "pods", "prod", true)
 	perms.SetCanI("get", "", "pods", "prod", true)
-	// Exact get on Application only in argocd-a, denied in argocd-b.
 	perms.SetCanI("get", "argoproj.io", "applications", "argocd-a", true)
 	perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
 	env.srv.seedUserPerms("alice", nil, perms)

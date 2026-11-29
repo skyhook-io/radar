@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +37,7 @@ const (
 	mcpWorkloadSourceMaxRows              = 10
 	mcpWorkloadSourceMaxDeploymentSources = 4
 	mcpWorkloadSourceMaxBytes             = 8 << 10
+	mcpWorkloadSourceMaxImageBytes        = 256
 )
 
 type mcpWorkloadSource struct {
@@ -49,6 +52,7 @@ type mcpWorkloadSource struct {
 type mcpImageSource struct {
 	Container         string               `json:"container"`
 	Kind              images.ContainerKind `json:"kind"`
+	Image             string               `json:"image,omitempty"`
 	Digest            string               `json:"digest,omitempty"`
 	Platform          string               `json:"platform,omitempty"`
 	Pods              int                  `json:"pods"`
@@ -129,6 +133,29 @@ func compactImageDigest(digest string) string {
 	return digest
 }
 
+func compactImageRef(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" || !utf8.ValidString(raw) {
+		return ""
+	}
+	for _, r := range raw {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return ""
+		}
+	}
+	if len(raw) <= mcpWorkloadSourceMaxImageBytes {
+		return raw
+	}
+	cut := 0
+	for i := range raw {
+		if i > mcpWorkloadSourceMaxImageBytes {
+			break
+		}
+		cut = i
+	}
+	return raw[:cut]
+}
+
 func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadSource {
 	if resp == nil {
 		return nil
@@ -136,10 +163,11 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 	limit := min(len(resp.Images), mcpWorkloadSourceMaxRows)
 	rows := make([]mcpImageSource, 0, limit)
 	for _, img := range resp.Images[:limit] {
+		digest := compactImageDigest(img.Digest)
 		row := mcpImageSource{
 			Container:         img.Container,
 			Kind:              img.Kind,
-			Digest:            compactImageDigest(img.Digest),
+			Digest:            digest,
 			Platform:          img.Platform,
 			Pods:              img.Pods,
 			Repository:        projectMCPFact(img.Source.Repository),
@@ -147,6 +175,9 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 			RevisionCandidate: projectMCPRevision(img.Source.RevisionCandidate),
 			Provenance:        img.Provenance,
 			PlatformAssumed:   img.PlatformAssumed,
+		}
+		if digest == "" {
+			row.Image = compactImageRef(img.Image)
 		}
 		if img.Unknown != nil {
 			row.Unknown = img.Unknown.Reason
@@ -299,10 +330,10 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		return
 	}
 	// One deadline covers the entire include=source facet (admission/Pod/Node
-	// SARs, ownership, and registry reads); readCtx tracks caller disconnect
-	// (via stopsWhenCallerLeaves) and connection retirement separately so a
-	// budget timeout inside registry reads yields budget_exhausted rows rather
-	// than failing the whole facet.
+	// SARs, workload discovery, ownership, and registry reads); readCtx tracks
+	// caller disconnect (via stopsWhenCallerLeaves) and connection retirement
+	// separately so pre-registry timeouts fail with a timeout sourceError while
+	// budget exhaustion during registry reads yields budget_exhausted rows.
 	facetDeadline := time.Now().Add(mcpWorkloadSourceBudget)
 	boundCtx := admission.Bind(ctx)
 	readCtx, cancelRead := context.WithCancel(boundCtx)
@@ -316,8 +347,8 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 			}
 		}()
 	}
-	prepCtx, cancelPrep := context.WithDeadline(readCtx, facetDeadline)
-	defer cancelPrep()
+	facetCtx, cancelFacet := context.WithDeadline(readCtx, facetDeadline)
+	defer cancelFacet()
 
 	conn := admission.Connection()
 	if conn == nil || conn.ResourceCache() != cache || !resourceReadCacheIsCurrent(cache) {
@@ -336,7 +367,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 			result["sourceError"] = "workload source lookup canceled"
 			return true
 		}
-		if prepCtx.Err() != nil {
+		if facetCtx.Err() != nil {
 			result["sourceError"] = "workload source lookup timed out"
 			return true
 		}
@@ -351,7 +382,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		return
 	}
 
-	ns, nsCheckFailed := filterNamespacesForUserWithStatus(prepCtx, []string{namespace})
+	ns, nsCheckFailed := filterNamespacesForUserWithStatus(facetCtx, []string{namespace})
 	if nsCheckFailed {
 		if reportFacetCtxError() {
 			return
@@ -363,7 +394,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		result["sourceError"] = fmt.Sprintf("no access to namespace %s", namespace)
 		return
 	}
-	if allowed, checked := canReadInNamespaceDecision(prepCtx, targetGroup, targetResource, namespace, "get"); !allowed {
+	if allowed, checked := canReadInNamespaceDecision(facetCtx, targetGroup, targetResource, namespace, "get"); !allowed {
 		if !checked {
 			if reportFacetCtxError() {
 				return
@@ -374,7 +405,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 		return
 	}
-	if allowed, checked := canReadInNamespaceDecision(prepCtx, "", "pods", namespace, "list"); !allowed {
+	if allowed, checked := canReadInNamespaceDecision(facetCtx, "", "pods", namespace, "list"); !allowed {
 		if !checked {
 			if reportFacetCtxError() {
 				return
@@ -385,7 +416,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		}
 		return
 	}
-	if allowed, checked := mcpImagePodReadDecision(prepCtx, namespace); !allowed {
+	if allowed, checked := mcpImagePodReadDecision(facetCtx, namespace); !allowed {
 		if !checked {
 			if reportFacetCtxError() {
 				return
@@ -408,7 +439,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 	inCluster := k8s.IsInCluster()
 	strictPolicy := inCluster || authEnabled || sharedListener || userPresent
 
-	resp, err := server.AssembleWorkloadSource(readCtx, server.WorkloadSourceOptions{
+	resp, err := server.AssembleWorkloadSource(facetCtx, server.WorkloadSourceOptions{
 		Conn:                conn,
 		Cache:               cache,
 		StillCurrent:        current,
@@ -427,10 +458,10 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 			return mcpRegistryAccess(reqCtx, cache, pod, authEnabled, sharedListener)
 		},
 		OwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return namespaceOwnershipAccess(prepCtx, catalog)
+			return namespaceOwnershipAccess(facetCtx, catalog)
 		},
 		ExactOwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return ownershipAccess(prepCtx, catalog)
+			return ownershipAccess(facetCtx, catalog)
 		},
 	})
 	if err != nil {
