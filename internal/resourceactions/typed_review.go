@@ -24,43 +24,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
-func registerTypedReviewedActions(r *Registry) error {
-	for _, spec := range pkgactions.Specs() {
-		if isScalarFamily(spec.Family) {
-			continue
-		}
-		entry, err := buildTypedReviewedEntry(spec)
-		if err != nil {
-			return err
-		}
-		if err := r.Register(entry); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func buildTypedReviewedEntry(spec pkgactions.Spec) (Entry, error) {
-	entry := Entry{
-		Spec: spec,
-	}
-	switch spec.Family {
-	case pkgactions.FamilyDeploymentRollback:
-		// Preserve unqualified lookup for existing direct rollback bindings (HTTP/MCP).
-		entry.AllowUnqualified = true
-		entry.Review = reviewDeploymentRollback
-	case pkgactions.FamilyCronJobTrigger:
-		// Preserve unqualified lookup for existing direct trigger bindings (HTTP/MCP).
-		entry.AllowUnqualified = true
-		entry.Review = reviewCronJobTrigger
-	case pkgactions.FamilyPodEvict:
-		entry.Review = reviewPodEvict
-	default:
-		return Entry{}, fmt.Errorf("resourceactions: unhandled action family %q for %q", spec.Family, spec.ID)
-	}
-	return entry, nil
-}
-
 func materialManagedFields(entries []metav1.ManagedFieldsEntry) []metav1.ManagedFieldsEntry {
 	var out []metav1.ManagedFieldsEntry
 	for _, owner := range entries {

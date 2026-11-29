@@ -405,10 +405,7 @@ func Default() *Registry {
 // NewDefaultRegistry builds a fresh Registry populated with Radar's registered actions.
 func NewDefaultRegistry() *Registry {
 	r := NewRegistry()
-	if err := registerReviewedWorkloadFamilies(r); err != nil {
-		panic(err)
-	}
-	if err := registerTypedReviewedActions(r); err != nil {
+	if err := registerResourceActionSpecs(r); err != nil {
 		panic(err)
 	}
 	if err := registerExistingCatalog(r); err != nil {

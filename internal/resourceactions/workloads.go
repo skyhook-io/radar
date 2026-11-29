@@ -25,22 +25,9 @@ var (
 
 const nativeRestartDisplayField = `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`
 
-func isScalarFamily(family pkgactions.Family) bool {
-	switch family {
-	case pkgactions.FamilyScale, pkgactions.FamilyDeploymentPause, pkgactions.FamilyCronJobSuspend, pkgactions.FamilyRestart,
-		pkgactions.FamilyDeploymentPodTemplateLabel, pkgactions.FamilyServiceSelectorLabel:
-		return true
-	default:
-		return false
-	}
-}
-
-func registerReviewedWorkloadFamilies(r *Registry) error {
+func registerResourceActionSpecs(r *Registry) error {
 	for _, spec := range pkgactions.Specs() {
-		if !isScalarFamily(spec.Family) {
-			continue
-		}
-		entry, err := buildWorkloadEntry(spec)
+		entry, err := buildResourceActionEntry(spec)
 		if err != nil {
 			return err
 		}
@@ -51,7 +38,7 @@ func registerReviewedWorkloadFamilies(r *Registry) error {
 	return nil
 }
 
-func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
+func buildResourceActionEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
 		Spec:             spec,
 		AllowUnqualified: true,
@@ -76,6 +63,13 @@ func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 		entry.Review = NewScalarActionHandler(reviewServiceSelectorLabel)
 	case pkgactions.FamilyDeploymentContainerResources:
 		entry.Review = NewScalarActionHandler(reviewDeploymentContainerResources)
+	case pkgactions.FamilyDeploymentRollback:
+		entry.Review = reviewDeploymentRollback
+	case pkgactions.FamilyCronJobTrigger:
+		entry.Review = reviewCronJobTrigger
+	case pkgactions.FamilyPodEvict:
+		entry.AllowUnqualified = false
+		entry.Review = reviewPodEvict
 	default:
 		return Entry{}, fmt.Errorf("resourceactions: unhandled family %q for %q", spec.Family, spec.ID)
 	}
