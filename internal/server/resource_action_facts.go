@@ -3,6 +3,7 @@ package server
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"net/http"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -22,14 +23,20 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 	if def.Scope != pkgactions.ScopeNamespaced {
 		return facts.Scope{}
 	}
-	switch def.Family {
-	case resourceactions.FamilyScale:
+	switch def.ID {
+	case "apps/Deployment/scale",
+		"apps/StatefulSet/scale",
+		"argoproj.io/Rollout/scale":
 		return facts.Scope{Autoscaler: true, GitOps: true}
-	case resourceactions.FamilyRestart,
-		resourceactions.FamilyDeploymentPause,
-		resourceactions.FamilyWorkloadRollback,
-		resourceactions.FamilyWorkloadImages,
-		resourceactions.FamilyCronJob:
+	case "apps/Deployment/restart",
+		"apps/StatefulSet/restart",
+		"apps/DaemonSet/restart",
+		"argoproj.io/Rollout/restart",
+		resourceactions.ActionDeploymentPause,
+		resourceactions.ActionDeploymentResume,
+		"apps/Deployment/rollback",
+		resourceactions.ActionCronJobSuspend,
+		resourceactions.ActionCronJobResume:
 		return facts.Scope{GitOps: true}
 	default:
 		return facts.Scope{}
@@ -116,9 +123,13 @@ func projectFact[T any, W any](f *facts.Fact[T], convert func(*T) *W) pkgactions
 	if f.Value == nil {
 		return pkgactions.Fact{State: pkgactions.FactStateKnown}
 	}
+	raw, err := json.Marshal(convert(f.Value))
+	if err != nil {
+		return pkgactions.Fact{State: pkgactions.FactStateIncomplete, Reason: string(readreason.ReadError)}
+	}
 	return pkgactions.Fact{
 		State: pkgactions.FactStateKnown,
-		Value: convert(f.Value),
+		Value: raw,
 	}
 }
 

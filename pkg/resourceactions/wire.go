@@ -1,6 +1,9 @@
 package resourceactions
 
-import "encoding/json"
+import (
+	"bytes"
+	"encoding/json"
+)
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -142,20 +145,24 @@ const (
 // Known absence serializes with literal "value": null; incomplete facts omit
 // "value" and carry "reason".
 type Fact struct {
-	State  FactState `json:"state"`
-	Value  any       `json:"value,omitempty"`
-	Reason string    `json:"reason,omitempty"`
+	State  FactState       `json:"state"`
+	Value  json.RawMessage `json:"value,omitempty"`
+	Reason string          `json:"reason,omitempty"`
 }
 
 func (f Fact) MarshalJSON() ([]byte, error) {
 	switch f.State {
 	case FactStateKnown:
+		value := f.Value
+		if len(bytes.TrimSpace(value)) == 0 {
+			value = json.RawMessage("null")
+		}
 		return json.Marshal(struct {
-			State FactState `json:"state"`
-			Value any       `json:"value"`
+			State FactState       `json:"state"`
+			Value json.RawMessage `json:"value"`
 		}{
 			State: f.State,
-			Value: f.Value,
+			Value: value,
 		})
 	case FactStateIncomplete:
 		return json.Marshal(struct {

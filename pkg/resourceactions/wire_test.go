@@ -42,20 +42,13 @@ func TestFactDiscriminatorJSON(t *testing.T) {
 			name: "known_present_value",
 			fact: Fact{
 				State: FactStateKnown,
-				Value: AutoscalerFactValue{
-					Controllers: []FactControllerRef{{
-						Group:     "autoscaling",
-						Kind:      "HorizontalPodAutoscaler",
-						Namespace: "shop",
-						Name:      "checkout-hpa",
-					}},
-				},
+				Value: json.RawMessage(`{"controllers":[{"group":"autoscaling","kind":"HorizontalPodAutoscaler","namespace":"shop","name":"checkout-hpa"}]}`),
 			},
 			want: `{"state":"known","value":{"controllers":[{"group":"autoscaling","kind":"HorizontalPodAutoscaler","namespace":"shop","name":"checkout-hpa"}]}}`,
 		},
 		{
 			name: "incomplete_omits_value",
-			fact: Fact{State: FactStateIncomplete, Value: "ignored", Reason: "user_forbidden"},
+			fact: Fact{State: FactStateIncomplete, Value: json.RawMessage(`"ignored"`), Reason: "user_forbidden"},
 			want: `{"state":"incomplete","reason":"user_forbidden"}`,
 		},
 	}

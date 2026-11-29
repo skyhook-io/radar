@@ -12,6 +12,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	authv1 "k8s.io/api/authorization/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -27,6 +28,8 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/internal/resourceactions/facts"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -69,6 +72,30 @@ func setupMountedPreviewFactsCluster(
 		},
 		"spec": map[string]any{"replicas": int64(2)},
 	}}
+	cronJobObj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       "CronJob",
+		"metadata": map[string]any{
+			"namespace":       "prod",
+			"name":            "nightly",
+			"uid":             "uid-nightly",
+			"resourceVersion": "21",
+		},
+		"spec": map[string]any{
+			"schedule": "0 0 * * *",
+			"suspend":  false,
+			"jobTemplate": map[string]any{
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"restartPolicy": "Never",
+							"containers":    []any{map[string]any{"name": "run", "image": "busybox:1.36"}},
+						},
+					},
+				},
+			},
+		},
+	}}
 	argoAppObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "argoproj.io/v1alpha1",
 		"kind":       "Application",
@@ -85,6 +112,7 @@ func setupMountedPreviewFactsCluster(
 			"reconciledAt": "2026-11-29T12:00:00Z",
 			"resources": []any{
 				map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "web", "version": "v1"},
+				map[string]any{"group": "batch", "kind": "CronJob", "namespace": "prod", "name": "nightly", "version": "v1"},
 			},
 		},
 	}}
@@ -97,6 +125,7 @@ func setupMountedPreviewFactsCluster(
 		{Group: "", Version: "v1", Kind: "Pod", Name: "pods", Namespaced: true, Verbs: verbs},
 		{Group: "", Version: "v1", Kind: "Namespace", Name: "namespaces", Namespaced: false, Verbs: verbs},
 		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: verbs},
+		{Group: "batch", Version: "v1", Kind: "CronJob", Name: "cronjobs", Namespaced: true, Verbs: verbs},
 		{Group: "autoscaling", Version: "v2", Kind: "HorizontalPodAutoscaler", Name: "horizontalpodautoscalers", Namespaced: true, Verbs: verbs},
 		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Application", Name: "applications", Namespaced: true, IsCRD: true, Verbs: verbs},
 	}
@@ -137,6 +166,9 @@ func setupMountedPreviewFactsCluster(
 			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "plain", UID: types.UID("uid-plain")},
 			Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
 		},
+		&batchv1.CronJob{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "nightly", UID: types.UID("uid-nightly")},
+		},
 		&autoscalingv2.HorizontalPodAutoscaler{
 			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web-hpa", UID: types.UID("uid-web-hpa")},
 			Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
@@ -171,6 +203,8 @@ func setupMountedPreviewFactsCluster(
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/prod/deployments/plain":
 			deployGetCount.Add(1)
 			_ = json.NewEncoder(rec).Encode(depPlainObj.Object)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/batch/v1/namespaces/prod/cronjobs/nightly":
+			_ = json.NewEncoder(rec).Encode(cronJobObj.Object)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/prod/pods/web-pod":
 			_ = json.NewEncoder(rec).Encode(map[string]any{
 				"apiVersion": "v1",
@@ -283,7 +317,7 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		t.Fatalf("live object annotations leaked into preview response: %s", rec.Body.String())
 	}
 
-	// Verify autoscaler wire shape.
+	// Verify autoscaler wire shape and typed decoder directly on PreviewResponse.Facts.
 	autoRaw, ok := rawFacts[pkgactions.FactAutoscaler]
 	if !ok {
 		t.Fatalf("missing autoscaler fact: %+v", rawFacts)
@@ -291,14 +325,18 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	if _, hasReason := autoRaw["reason"]; hasReason {
 		t.Fatalf("known autoscaler must omit reason: %+v", autoRaw)
 	}
-	var autoVal pkgactions.AutoscalerFactValue
-	if err := json.Unmarshal(autoRaw["value"], &autoVal); err != nil {
-		t.Fatalf("decode autoscaler value: %v", err)
+	autoFact := webPreview.Facts[pkgactions.FactAutoscaler]
+	if autoFact.State != pkgactions.FactStateKnown || autoFact.Reason != "" {
+		t.Fatalf("autoscaler fact metadata = (state=%q reason=%q), want known/empty", autoFact.State, autoFact.Reason)
 	}
-	if len(autoVal.Controllers) != 1 || autoVal.Controllers[0] != (pkgactions.FactControllerRef{
+	autoVal, err := autoFact.Autoscaler()
+	if err != nil {
+		t.Fatalf("Autoscaler(): %v", err)
+	}
+	if autoVal == nil || len(autoVal.Controllers) != 1 || autoVal.Controllers[0] != (pkgactions.FactControllerRef{
 		Group: "autoscaling", Kind: "HorizontalPodAutoscaler", Namespace: "prod", Name: "web-hpa",
 	}) {
-		t.Fatalf("autoscaler controllers = %+v", autoVal.Controllers)
+		t.Fatalf("autoscaler controllers = %+v", autoVal)
 	}
 
 	// Verify compact gitops wire shape (identity fields + controller-wide flags only; no evidence/tool).
@@ -323,11 +361,15 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 			}
 		}
 	}
-	var gitVal pkgactions.GitOpsFactValue
-	if err := json.Unmarshal(gitRaw["value"], &gitVal); err != nil {
-		t.Fatalf("decode gitops value: %v", err)
+	gitFact := webPreview.Facts[pkgactions.FactGitOps]
+	if gitFact.State != pkgactions.FactStateKnown || gitFact.Reason != "" {
+		t.Fatalf("gitops fact metadata = (state=%q reason=%q), want known/empty", gitFact.State, gitFact.Reason)
 	}
-	if len(gitVal.Controllers) != 1 || gitVal.Via != nil {
+	gitVal, err := gitFact.GitOps()
+	if err != nil {
+		t.Fatalf("GitOps(): %v", err)
+	}
+	if gitVal == nil || len(gitVal.Controllers) != 1 || gitVal.Via != nil {
 		t.Fatalf("gitops value = %+v", gitVal)
 	}
 	ctrl := gitVal.Controllers[0]
@@ -341,7 +383,7 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	// 2. Scale on unmanaged Deployment with synced caches: explicit known value:null, no reason.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
 		`{"target":{"namespace":"prod","name":"plain"},"parameters":{"replicas":5}}`, nil)
-	_, plainFacts := decodeRawPreview(t, rec)
+	plainPreview, plainFacts := decodeRawPreview(t, rec)
 	for _, key := range []string{pkgactions.FactAutoscaler, pkgactions.FactGitOps} {
 		f := plainFacts[key]
 		if string(f["state"]) != `"known"` || string(f["value"]) != "null" {
@@ -350,6 +392,12 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		if _, hasReason := f["reason"]; hasReason {
 			t.Fatalf("plain %s known-absent fact must omit reason: %v", key, f)
 		}
+	}
+	if auto, err := plainPreview.Facts[pkgactions.FactAutoscaler].Autoscaler(); err != nil || auto != nil {
+		t.Fatalf("plain Autoscaler() = (%#v, %v), want (nil, nil)", auto, err)
+	}
+	if gitops, err := plainPreview.Facts[pkgactions.FactGitOps].GitOps(); err != nil || gitops != nil {
+		t.Fatalf("plain GitOps() = (%#v, %v), want (nil, nil)", gitops, err)
 	}
 
 	// 3. Restart omits non-applicable autoscaler while keeping gitops.
@@ -363,7 +411,30 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		t.Fatalf("restart must include gitops fact, got %+v", restartFacts)
 	}
 
-	// 4. Pod evict omits both autoscaler and gitops ("facts": {}).
+	// 4. CronJob suspend and resume keep gitops (omitting autoscaler), while run-now (trigger) omits all facts.
+	for _, verb := range []string{"suspend", "resume"} {
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/"+verb+"/preview",
+			`{"target":{"namespace":"prod","name":"nightly"}}`, nil)
+		cjPreview, cjFacts := decodeRawPreview(t, rec)
+		if _, hasAuto := cjFacts[pkgactions.FactAutoscaler]; hasAuto {
+			t.Fatalf("cronjob %s must omit autoscaler fact, got %+v", verb, cjFacts)
+		}
+		cjGit, err := cjPreview.Facts[pkgactions.FactGitOps].GitOps()
+		if err != nil {
+			t.Fatalf("cronjob %s GitOps(): %v", verb, err)
+		}
+		if cjGit == nil || len(cjGit.Controllers) != 1 || cjGit.Controllers[0].Name != "web-app" {
+			t.Fatalf("cronjob %s gitops = %+v, want argocd/web-app", verb, cjGit)
+		}
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/preview",
+		`{"target":{"namespace":"prod","name":"nightly"}}`, nil)
+	_, triggerFacts := decodeRawPreview(t, rec)
+	if len(triggerFacts) != 0 {
+		t.Fatalf("cronjob trigger (run-now) must omit all facts, got %+v", triggerFacts)
+	}
+
+	// 5. Pod evict omits both autoscaler and gitops ("facts": {}).
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/preview",
 		`{"target":{"namespace":"prod","name":"web-pod"}}`, nil)
 	_, evictFacts := decodeRawPreview(t, rec)
@@ -371,7 +442,7 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		t.Fatalf("pod evict must omit all facts, got %+v", evictFacts)
 	}
 
-	// 5. Digest invariance: identical digest when caches are unavailable (incomplete facts) vs positive facts.
+	// 6. Digest invariance: identical digest when caches are unavailable (incomplete facts) vs positive facts.
 	restoreCache := k8s.SwapResourceCacheForTest(nil)
 	t.Cleanup(restoreCache)
 	recNoCache := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
@@ -380,8 +451,60 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	if string(noCacheFacts[pkgactions.FactAutoscaler]["state"]) != `"incomplete"` || string(noCacheFacts[pkgactions.FactGitOps]["state"]) != `"incomplete"` {
 		t.Fatalf("without cache expected incomplete facts, got %+v", noCacheFacts)
 	}
+	if auto, err := noCachePreview.Facts[pkgactions.FactAutoscaler].Autoscaler(); err != nil || auto != nil || noCachePreview.Facts[pkgactions.FactAutoscaler].Reason == "" {
+		t.Fatalf("incomplete Autoscaler() = (%#v, %v, reason=%q), want (nil, nil, non-empty)", auto, err, noCachePreview.Facts[pkgactions.FactAutoscaler].Reason)
+	}
+	if gitops, err := noCachePreview.Facts[pkgactions.FactGitOps].GitOps(); err != nil || gitops != nil || noCachePreview.Facts[pkgactions.FactGitOps].Reason == "" {
+		t.Fatalf("incomplete GitOps() = (%#v, %v, reason=%q), want (nil, nil, non-empty)", gitops, err, noCachePreview.Facts[pkgactions.FactGitOps].Reason)
+	}
 	if noCachePreview.FromPreview.Digest != webPreview.FromPreview.Digest {
 		t.Fatalf("digest changed with facts: with=%q without=%q", webPreview.FromPreview.Digest, noCachePreview.FromPreview.Digest)
+	}
+}
+
+func TestPreviewFactsScopeByActionID(t *testing.T) {
+	want := map[resourceactions.ActionID]facts.Scope{
+		"apps/Deployment/scale":                {Autoscaler: true, GitOps: true},
+		"apps/StatefulSet/scale":               {Autoscaler: true, GitOps: true},
+		"argoproj.io/Rollout/scale":            {Autoscaler: true, GitOps: true},
+		"apps/Deployment/restart":              {GitOps: true},
+		"apps/StatefulSet/restart":             {GitOps: true},
+		"apps/DaemonSet/restart":               {GitOps: true},
+		"argoproj.io/Rollout/restart":          {GitOps: true},
+		resourceactions.ActionDeploymentPause:  {GitOps: true},
+		resourceactions.ActionDeploymentResume: {GitOps: true},
+		"apps/Deployment/rollback":             {GitOps: true},
+		resourceactions.ActionCronJobSuspend:   {GitOps: true},
+		resourceactions.ActionCronJobResume:    {GitOps: true},
+		resourceactions.ActionCronJobTrigger:   {},
+		resourceactions.ActionPodEvict:         {},
+	}
+
+	eng := resourceactions.DefaultEngine()
+	ids := eng.ActionIDs()
+	if len(ids) != len(want) {
+		t.Fatalf("DefaultEngine action count = %d, want %d (%v)", len(ids), len(want), ids)
+	}
+	for _, id := range ids {
+		def, ok := eng.Lookup(id)
+		if !ok {
+			t.Fatalf("missing action definition for %q", id)
+		}
+		wantScope, ok := want[id]
+		if !ok {
+			t.Fatalf("unexpected v1 action %q without preview fact scope expectation", id)
+		}
+		if got := previewFactsScope(def); got != wantScope {
+			t.Errorf("previewFactsScope(%s) = %+v, want %+v", id, got, wantScope)
+		}
+	}
+
+	clusterScoped := resourceactions.ActionDefinition{
+		ID:    "apps/Deployment/scale",
+		Scope: pkgactions.ScopeCluster,
+	}
+	if got := previewFactsScope(clusterScoped); got != (facts.Scope{}) {
+		t.Fatalf("cluster-scoped previewFactsScope = %+v, want empty", got)
 	}
 }
 

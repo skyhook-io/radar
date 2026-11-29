@@ -91,12 +91,12 @@ The preview digest has format `v1:sha256:<64-lowercase-hex>` over the determinis
 
 ### Applicability
 
-Keys are emitted only when applicable to the action family and omitted otherwise:
+Keys are emitted only for applicable action IDs and omitted otherwise:
 
 | Fact key | Emitted on | Omitted on |
 | --- | --- | --- |
-| `autoscaler` | Scale actions (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`) | Non-scale actions |
-| `gitops` | Workload actions (scale, restart, pause/resume, rollback, CronJob suspend/resume/trigger) | Non-workload actions (e.g. `core/Pod/evict` returns `"facts": {}`) |
+| `autoscaler` | Scale actions (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`) | All other actions |
+| `gitops` | In-place workload mutations (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`, `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart`, `apps/Deployment/pause`, `apps/Deployment/resume`, `apps/Deployment/rollback`, `batch/CronJob/suspend`, `batch/CronJob/resume`) | Non-mutating or separate-object actions (e.g. `batch/CronJob/trigger`, which creates a separate Job, and `core/Pod/evict` return `"facts": {}`) |
 
 ### Wire Shape
 
