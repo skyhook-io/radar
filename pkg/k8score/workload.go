@@ -905,11 +905,7 @@ func (m *WorkloadManager) SetCronJobSuspend(ctx context.Context, namespace, name
 		return fmt.Errorf("cronjobs resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"suspend":%t}}`, suspend)
-	_, err = m.dynClient.Resource(cronJobGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, cronJobGVR, namespace, name, nil, suspend, CronJobSuspendPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch cronjob: %w", err)
 	}
 
@@ -981,10 +977,7 @@ func (m *WorkloadManager) SetDeploymentPaused(ctx context.Context, namespace, na
 		return fmt.Errorf("deployments resource not found")
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"paused":%t}}`, paused)
-	if _, err := m.dynClient.Resource(deploymentGVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, deploymentGVR, namespace, name, nil, paused, DeploymentPausedPatchPath()...); err != nil {
 		return fmt.Errorf("failed to patch deployment: %w", err)
 	}
 
@@ -1030,10 +1023,7 @@ func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, na
 		gvr = found
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	if _, err := m.dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	); err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, m.dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
 		return fmt.Errorf("failed to scale workload: %w", err)
 	}
 
@@ -1059,11 +1049,7 @@ func ScaleWorkloadDirect(ctx context.Context, dynClient dynamic.Interface, kind,
 		return fmt.Errorf("scaling not supported for %s (only deployments and statefulsets)", kind)
 	}
 
-	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
-	_, err := dynClient.Resource(gvr).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, []byte(patch), metav1.PatchOptions{},
-	)
-	if err != nil {
+	if _, err := ApplyScalarFieldPatch(ctx, dynClient, gvr, namespace, name, nil, int64(replicas), ScalePatchPath()...); err != nil {
 		return fmt.Errorf("failed to scale workload: %w", err)
 	}
 

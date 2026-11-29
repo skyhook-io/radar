@@ -31,7 +31,6 @@ var nonActionAPIRoutes = map[string]string{
 	"POST /api/resource-actions/{group}/{kind}/{verb}/access":       "query: D4 resource-action RBAC check (read-only)",
 	"POST /api/resource-actions/{group}/{kind}/{verb}/preview":      "query: D4 resource-action preview (read-only)",
 	"POST /api/resource-actions/{group}/{kind}/{verb}/observe":      "query: D4 resource-action dispatch observation (read-only)",
-	"POST /api/resource-actions/{group}/{kind}/{verb}/execute":      "engine: D4 resource-action execute (bound once actions register)",
 	"POST /api/resources/preview":                                   "query: dry-run YAML preview (read-only)",
 	"POST /api/resources/schemas":                                   "query: OpenAPI schema lookup (read-only)",
 	"POST /api/helm/releases/{namespace}/{name}/source/preview":     "query: Helm source values preview (read-only)",
