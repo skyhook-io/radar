@@ -43,7 +43,6 @@ func registerTypedReviewedActions(r *Registry) error {
 func buildTypedReviewedEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
 		Spec: spec,
-		GVR:  gvrForTarget(spec.Target),
 	}
 	switch spec.Family {
 	case pkgactions.FamilyDeploymentRollback:
@@ -213,7 +212,7 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 	}
 
 	manager := k8score.NewWorkloadManager(in.Client, nil)
-	prepared, err := manager.PrepareDeploymentRollback(ctx, in.Namespace, in.Name, params.Revision)
+	prepared, err := manager.PrepareDeploymentRollback(ctx, live, params.Revision)
 	if err != nil {
 		switch {
 		case errors.Is(err, k8score.ErrInvalidRollbackRevision):
@@ -232,9 +231,6 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 		default:
 			return TypedReviewedOutcome{}, classifyKubernetesError(err, false)
 		}
-	}
-	if prepared.Target.UID != live.GetUID() {
-		return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the Deployment changed while preparing rollback; refresh the preview", "no-write", nil)
 	}
 
 	changedPaths, truncated := rollbackChangedPaths(prepared.Diff)
@@ -332,14 +328,6 @@ func reviewDeploymentRollback(ctx context.Context, entry Entry, in TypedReviewIn
 
 // --- Typed Action 2: batch/CronJob/trigger ---
 
-// cronJobSubmissionForJobName deterministically derives k8score's internal
-// submission provenance token from the source CronJob identity and preselected
-// Job name so preview and execute compute the identical provenance marker.
-func cronJobSubmissionForJobName(namespace, cronJobName, cronJobUID, jobName string) string {
-	sum := sha256.Sum256([]byte("radar-cronjob-trigger-v1\x00" + namespace + "\x00" + cronJobName + "\x00" + cronJobUID + "\x00" + jobName))
-	return hex.EncodeToString(sum[:16])
-}
-
 func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error) {
 	if in.Client == nil {
 		return TypedReviewedOutcome{}, newError(http.StatusServiceUnavailable, "cluster_unavailable", "cluster client unavailable", "no-write", nil)
@@ -370,21 +358,10 @@ func reviewCronJobTrigger(ctx context.Context, entry Entry, in TypedReviewInput)
 			return TypedReviewedOutcome{}, newError(http.StatusBadRequest, "", fmt.Sprintf("trigger execute requires CronJobTriggerExecuteParams, got %T", in.Params), "no-write", nil)
 		}
 		jobName = params.JobName
-	} else {
-		seed, err := k8score.BuildCronJobTrigger(live, k8score.PrepareCronJobTriggerOptions{})
-		if err != nil {
-			if errors.Is(err, k8score.ErrWorkloadTerminating) {
-				return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the CronJob is being deleted", "no-write", err)
-			}
-			return TypedReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
-		}
-		jobName = seed.JobName
 	}
 
-	submission := cronJobSubmissionForJobName(in.Namespace, in.Name, string(live.GetUID()), jobName)
 	prepared, err := k8score.BuildCronJobTrigger(live, k8score.PrepareCronJobTriggerOptions{
-		JobName:    jobName,
-		Submission: submission,
+		JobName: jobName,
 	})
 	if err != nil {
 		switch {

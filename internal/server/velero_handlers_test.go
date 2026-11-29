@@ -26,7 +26,7 @@ func TestVeleroStoredBackups_DeniesRatherThanReportingAnEmptyLocation(t *testing
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 	allow(perms, veleroGroup, "backups", "velero", false)
-	env.srv.permCache.Set("nobody", nil, perms)
+	env.srv.seedUserPerms("nobody", nil, perms)
 
 	resp := env.authGet(t, "/api/velero/backupstoragelocations/velero/default/backups", "nobody", "")
 	defer resp.Body.Close()
@@ -78,7 +78,7 @@ func TestVeleroStoredBackupsKeepsNewRunsOnACappedPage(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 	allow(perms, veleroGroup, "backups", "velero", true)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 	resp := env.authGet(t, "/api/velero/backupstoragelocations/velero/primary/backups", "reader", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -183,7 +183,7 @@ func TestVeleroStoredBackupsCountsWhatCanActuallyBeRestored(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 	allow(perms, veleroGroup, "backups", "velero", true)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 
 	resp := env.authGet(t, "/api/velero/backupstoragelocations/velero/primary/backups", "reader", "")
 	defer resp.Body.Close()
@@ -234,7 +234,7 @@ func TestVeleroStoredBackupsSeparatesNoVeleroFromAFailedRead(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 	allow(perms, veleroGroup, "backups", "velero", true)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 
 	resp := env.authGet(t, "/api/velero/backupstoragelocations/velero/primary/backups", "reader", "")
 	defer resp.Body.Close()

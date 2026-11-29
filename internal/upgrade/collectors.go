@@ -32,7 +32,7 @@ var upgradeSourceExcludedKinds = map[string]bool{
 
 func collectUpgradeSourceObjects(ctx context.Context, namespaces []string) ([]metav1.Object, []string) {
 	client := k8s.DynamicClientFromContext(ctx)
-	discovery := k8s.GetResourceDiscovery()
+	discovery := k8s.BoundOrCurrent(ctx).Discovery()
 	if client == nil || discovery == nil {
 		return nil, []string{"source-object discovery"}
 	}

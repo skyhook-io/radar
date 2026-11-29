@@ -76,6 +76,9 @@ func CaptureConnection(ctx context.Context) context.Context {
 
 // ConnectionFrom returns the connection a request was bound to, or nil.
 func ConnectionFrom(ctx context.Context) *Connection {
+	if ctx == nil {
+		return nil
+	}
 	b, _ := ctx.Value(connectionKey{}).(Admission)
 	return b.conn
 }

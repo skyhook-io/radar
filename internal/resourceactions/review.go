@@ -441,14 +441,6 @@ func classifyKubernetesError(err error, attemptedWrite bool) *Error {
 	}
 }
 
-func gvrForTarget(target pkgactions.TargetResource) schema.GroupVersionResource {
-	return schema.GroupVersionResource{
-		Group:    target.Group,
-		Version:  target.Version,
-		Resource: target.Resource,
-	}
-}
-
 func displayFieldPath(path []string) string {
 	return strings.Join(path, ".")
 }

@@ -44,7 +44,6 @@ func registerReviewedWorkloadFamilies(r *Registry) error {
 func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
 		Spec:             spec,
-		GVR:              gvrForTarget(spec.Target),
 		AllowUnqualified: true,
 	}
 	switch spec.Family {

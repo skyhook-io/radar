@@ -74,7 +74,7 @@ func setupFakeCacheForFilterTests(t *testing.T) {
 func withRestrictedUser(t *testing.T, username string, allowed []string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
 	return ctx
 }
 
@@ -85,7 +85,7 @@ func withRestrictedUser(t *testing.T, username string, allowed []string) context
 func withClusterAdmin(t *testing.T, username string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 	return ctx
 }
 

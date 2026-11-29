@@ -5,11 +5,13 @@ import (
 
 	"github.com/skyhook-io/radar/internal/audit"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 func auditOptions(ctx context.Context) *audit.RunOptions {
+	conn := k8s.BoundOrCurrent(ctx)
 	if auth.UserFromContext(ctx) == nil {
-		return nil
+		return &audit.RunOptions{Connection: conn}
 	}
 	namespaces := filterNamespacesForUser(ctx, nil)
 	secrets := namespaces
@@ -17,6 +19,6 @@ func auditOptions(ctx context.Context) *audit.RunOptions {
 		secrets = append([]string{}, mcpAllNamespaceNames(ctx)...)
 	}
 	secrets = filterNamespacesByCanRead(ctx, "", "secrets", "list", secrets)
-	scope := audit.ResolveReadScope(namespaces, secrets, func(group, resource, ns string) bool { return canReadInNamespace(ctx, group, resource, ns, "list") })
-	return &audit.RunOptions{Scope: scope}
+	scope := audit.ResolveReadScope(conn.DynamicResourceCache(), namespaces, secrets, func(group, resource, ns string) bool { return canReadInNamespace(ctx, group, resource, ns, "list") })
+	return &audit.RunOptions{Connection: conn, Scope: scope}
 }

@@ -347,11 +347,12 @@ func ScanMemoized(ctx context.Context, newAuthorizer func(context.Context) Evide
 	memo := getUpgradeScanMemo()
 	gen := memo.currentGeneration()
 	ctx = k8s.CaptureConnection(ctx)
+	conn := k8s.ConnectionFrom(ctx)
 	authz := newAuthorizer(ctx)
-	if k8s.ConnectionFrom(ctx).ResourceCache() == nil {
+	if conn.ResourceCache() == nil {
 		return ScanOutcome{}, ErrScanNotReady
 	}
-	currentVersion := k8s.GetServerVersion()
+	currentVersion := k8s.ServerVersionFor(conn)
 	resolvedTarget, err := upgradereadiness.EffectiveTarget(currentVersion, targetVersion)
 	if err != nil {
 		return ScanOutcome{}, err

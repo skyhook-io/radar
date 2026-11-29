@@ -229,6 +229,15 @@ func TestTriggerIndexedCronJobGivenNameLeavesRoomForTheIndex(t *testing.T) {
 	}
 }
 
+func getCronJob(t *testing.T, client *dynamicfake.FakeDynamicClient, name string) *unstructured.Unstructured {
+	t.Helper()
+	cj, err := client.Resource(cronJobsGVR).Namespace("prod").Get(context.Background(), name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get cronjob: %v", err)
+	}
+	return cj
+}
+
 func assignCreatedJobUID(client *dynamicfake.FakeDynamicClient, uid string) {
 	client.PrependReactor("create", "jobs", func(a clienttesting.Action) (bool, runtime.Object, error) {
 		ca := a.(clienttesting.CreateAction)
@@ -241,20 +250,21 @@ func assignCreatedJobUID(client *dynamicfake.FakeDynamicClient, uid string) {
 }
 
 func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testing.T) {
-	client := newBatchClientWithJobSpec(strings.Repeat("a", 49)+".bc", map[string]any{
+	cjName := strings.Repeat("a", 49) + ".bc"
+	client := newBatchClientWithJobSpec(cjName, map[string]any{
 		"completionMode": "Indexed",
 		"completions":    int64(1000),
 	})
-	m := NewWorkloadManager(client, batchDiscovery())
+	cj := getCronJob(t, client, cjName)
 
 	opts := PrepareCronJobTriggerOptions{Submission: "sub-12345678"}
-	first, err := m.PrepareCronJobTrigger(context.Background(), "prod", strings.Repeat("a", 49)+".bc", opts)
+	first, err := BuildCronJobTrigger(cj, opts)
 	if err != nil {
-		t.Fatalf("PrepareCronJobTrigger first: %v", err)
+		t.Fatalf("BuildCronJobTrigger first: %v", err)
 	}
-	second, err := m.PrepareCronJobTrigger(context.Background(), "prod", strings.Repeat("a", 49)+".bc", opts)
+	second, err := BuildCronJobTrigger(cj, opts)
 	if err != nil {
-		t.Fatalf("PrepareCronJobTrigger second: %v", err)
+		t.Fatalf("BuildCronJobTrigger second: %v", err)
 	}
 
 	if first.JobName != second.JobName || first.Digest != second.Digest {
@@ -276,6 +286,24 @@ func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testin
 		t.Fatalf("missing template label: %v", first.job.GetLabels())
 	}
 
+	// Single-build preview (empty JobName/Submission) and execute (fixed JobName,
+	// empty Submission) derive the identical provenance token and payload digest.
+	preview, err := BuildCronJobTrigger(cj, PrepareCronJobTriggerOptions{})
+	if err != nil {
+		t.Fatalf("BuildCronJobTrigger preview: %v", err)
+	}
+	execute, err := BuildCronJobTrigger(cj, PrepareCronJobTriggerOptions{JobName: preview.JobName})
+	if err != nil {
+		t.Fatalf("BuildCronJobTrigger execute: %v", err)
+	}
+	if preview.Submission == "" || preview.Submission != execute.Submission || preview.Digest != execute.Digest ||
+		preview.provenanceMarker() != execute.provenanceMarker() {
+		t.Fatalf("preview/execute provenance mismatch: preview=(%q,%q) execute=(%q,%q)", preview.Submission, preview.Digest, execute.Submission, execute.Digest)
+	}
+	if errs := validation.IsDNS1123Label(fmt.Sprintf("%s-%d", preview.JobName, 999)); len(errs) > 0 {
+		t.Fatalf("widest pod hostname for preview name %q is invalid: %v", preview.JobName, errs)
+	}
+
 	wire, err := json.Marshal(first)
 	if err != nil {
 		t.Fatalf("marshal prepared trigger: %v", err)
@@ -289,28 +317,18 @@ func TestPrepareCronJobTriggerDeterministicNameDigestAndNoTemplateLeak(t *testin
 
 func TestPrepareCronJobTriggerRejectsInvalidInputAndTerminatingSource(t *testing.T) {
 	client := newBatchClient("report")
-	m := NewWorkloadManager(client, batchDiscovery())
+	cj := getCronJob(t, client, "report")
 
-	if _, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{JobName: "Bad_Name"}); !errors.Is(err, ErrInvalidJobName) {
+	if _, err := BuildCronJobTrigger(cj, PrepareCronJobTriggerOptions{JobName: "Bad_Name"}); !errors.Is(err, ErrInvalidJobName) {
 		t.Fatalf("invalid job name err = %v, want ErrInvalidJobName", err)
 	}
-	if _, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "short"}); !errors.Is(err, ErrInvalidCronJobSubmission) {
+	if _, err := BuildCronJobTrigger(cj, PrepareCronJobTriggerOptions{Submission: "short"}); !errors.Is(err, ErrInvalidCronJobSubmission) {
 		t.Fatalf("invalid submission err = %v, want ErrInvalidCronJobSubmission", err)
 	}
-	if len(client.Actions()) != 0 {
-		t.Fatalf("expected zero API calls on invalid input, got %d", len(client.Actions()))
-	}
 
-	cj, err := client.Resource(cronJobsGVR).Namespace("prod").Get(context.Background(), "report", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
 	now := metav1.Now()
 	cj.SetDeletionTimestamp(&now)
-	if _, err := client.Resource(cronJobsGVR).Namespace("prod").Update(context.Background(), cj, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-12345678"}); !errors.Is(err, ErrWorkloadTerminating) {
+	if _, err := BuildCronJobTrigger(cj, PrepareCronJobTriggerOptions{Submission: "sub-12345678"}); !errors.Is(err, ErrWorkloadTerminating) {
 		t.Fatalf("terminating cronjob err = %v, want ErrWorkloadTerminating", err)
 	}
 }
@@ -328,12 +346,12 @@ func TestCreatePreparedCronJobJobBindsSourceAndDispatchesExactPayload(t *testing
 	}
 
 	m := NewWorkloadManager(client, batchDiscovery())
-	prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{
+	prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{
 		JobName:    "report-reviewed-1",
 		Submission: "sub-abcdef01",
 	})
 	if err != nil {
-		t.Fatalf("PrepareCronJobTrigger: %v", err)
+		t.Fatalf("BuildCronJobTrigger: %v", err)
 	}
 
 	// Status-only resourceVersion bump does not reject dispatch when exact RV is not pinned.
@@ -379,7 +397,7 @@ func TestCreatePreparedCronJobJobRejectsStaleTemplateAndUIDChange(t *testing.T) 
 		t.Run(tc.name, func(t *testing.T) {
 			client := newBatchClient("report")
 			m := NewWorkloadManager(client, batchDiscovery())
-			prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-stale0001"})
+			prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-stale0001"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -406,7 +424,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 	t.Run("recovers confirmed prior job on AlreadyExists", func(t *testing.T) {
 		client := newBatchClient("report")
 		m := NewWorkloadManager(client, batchDiscovery())
-		prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-recover01"})
+		prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-recover01"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -428,7 +446,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 	t.Run("recovers confirmed prior job even if CronJob later changed", func(t *testing.T) {
 		client := newBatchClient("report")
 		m := NewWorkloadManager(client, batchDiscovery())
-		prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-recover02"})
+		prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-recover02"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -454,7 +472,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 		client := newBatchClient("report")
 		m := NewWorkloadManager(client, batchDiscovery())
 		opts := PrepareCronJobTriggerOptions{Submission: "sub-reused001"}
-		v1Prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", opts)
+		v1Prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +488,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 		_ = unstructured.SetNestedSlice(cj.Object, []any{map[string]any{"name": "app", "image": "report:v2"}}, "spec", "jobTemplate", "spec", "template", "spec", "containers")
 		_, _ = client.Resource(cronJobsGVR).Namespace("prod").Update(context.Background(), cj, metav1.UpdateOptions{})
 
-		v2Prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", opts)
+		v2Prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -514,7 +532,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 			t.Run(tc.name, func(t *testing.T) {
 				client := newBatchClient("report")
 				m := NewWorkloadManager(client, batchDiscovery())
-				prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{
+				prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{
 					JobName:    "report-fixed",
 					Submission: "sub-mine00001",
 				})
@@ -543,7 +561,7 @@ func TestCreatePreparedCronJobJobDistinguishesRecoveryFromOccupiedName(t *testin
 	t.Run("unreadable existing job on AlreadyExists is ErrCronJobProvenanceUnchecked", func(t *testing.T) {
 		client := newBatchClient("report")
 		m := NewWorkloadManager(client, batchDiscovery())
-		prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-unreadable1"})
+		prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-unreadable1"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -596,7 +614,7 @@ func TestCreatePreparedCronJobJobValidatesCreatedResponseAndTamperRejection(t *t
 		t.Run(tc.name, func(t *testing.T) {
 			client := newBatchClient("report")
 			m := NewWorkloadManager(client, batchDiscovery())
-			prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-verify001"})
+			prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-verify001"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -614,7 +632,7 @@ func TestCreatePreparedCronJobJobValidatesCreatedResponseAndTamperRejection(t *t
 	// Mutating prepared.job after prepare must fail validation against Digest.
 	client := newBatchClient("report")
 	m := NewWorkloadManager(client, batchDiscovery())
-	prepared, err := m.PrepareCronJobTrigger(context.Background(), "prod", "report", PrepareCronJobTriggerOptions{Submission: "sub-tamper001"})
+	prepared, err := BuildCronJobTrigger(getCronJob(t, client, "report"), PrepareCronJobTriggerOptions{Submission: "sub-tamper001"})
 	if err != nil {
 		t.Fatal(err)
 	}

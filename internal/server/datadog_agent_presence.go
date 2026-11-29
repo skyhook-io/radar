@@ -37,21 +37,18 @@ func (s *Server) handleDatadogAgentPresence(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	detected := false
-	generation := k8s.Current().ClientGeneration()
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if s.permCache != nil && cache != nil && cache.Pods() != nil {
 		pods, err := cache.Pods().List(labels.SelectorFromSet(labels.Set{"agent.datadoghq.com/component": "agent"}))
 		if err == nil {
 			for _, p := range pods {
-				if runningDatadogAgent(p) && outsideNamespacePin(p.Namespace) == nil && s.prometheusAuthGate(r, "", "pods", p.Namespace, "list") {
+				if runningDatadogAgent(p) && outsideNamespacePin(conn, p.Namespace) == nil && s.prometheusAuthGate(r, "", "pods", p.Namespace, "list") {
 					detected = true
 					break
 				}
 			}
 		}
-	}
-	if k8s.Current().ClientGeneration() != generation {
-		detected = false
 	}
 	s.writeJSON(w, struct {
 		Detected bool `json:"detected"`

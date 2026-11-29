@@ -2275,7 +2275,7 @@ func TestTypedReadRejectsRetainedPreviousCache(t *testing.T) {
 		t.Fatal(err)
 	}
 	previous := k8s.GetResourceCache()
-	if !resourceReadCacheIsCurrent(previous) {
+	if !resourceReadCacheIsCurrent(k8s.Current(), previous) {
 		t.Fatal("current cache rejected")
 	}
 	k8s.ResetResourceCache()
@@ -2285,7 +2285,7 @@ func TestTypedReadRejectsRetainedPreviousCache(t *testing.T) {
 	if _, err := k8s.FetchResource(previous, "pods", "alpha", "old"); err != nil {
 		t.Fatalf("retained old cache no longer serves its rows: %v", err)
 	}
-	if resourceReadCacheIsCurrent(previous) || !resourceReadCacheIsCurrent(k8s.GetResourceCache()) {
+	if resourceReadCacheIsCurrent(k8s.Current(), previous) || !resourceReadCacheIsCurrent(k8s.Current(), k8s.GetResourceCache()) {
 		t.Fatal("cache generation replacement was not detected")
 	}
 }
@@ -2494,7 +2494,7 @@ func TestListNamesRadarCloudOwnerOnlyForDenials(t *testing.T) {
 		for ns, ok := range canI {
 			perms.SetCanI("list", "", "secrets", ns, ok)
 		}
-		getPermCache().Set(name, groups, perms)
+		seedTestPermCache(name, groups, perms)
 		return pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name, Groups: groups})
 	}
 

@@ -32,14 +32,14 @@ func (s *Server) imagePullSecretDecision(r *http.Request, namespace, secretName 
 	if allowed, authoritative := s.imageExecDecision(r, namespace); allowed && authoritative {
 		return true, true
 	}
-	perms := s.permCache.Get(user.Username, user.Groups)
+	perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	key := "secrets/" + secretName
 	if perms != nil {
 		if allowed, ok := perms.CanI("get", "", key, namespace); ok {
 			return allowed, true
 		}
 	}
-	client := k8s.GetClient()
+	client := k8s.BoundOrCurrent(r.Context()).Client()
 	if client == nil {
 		return false, false
 	}

@@ -27,7 +27,7 @@ var Positions = NewReader()
 func RequestFor(ctx context.Context, workload *unstructured.Unstructured) (Request, string) {
 	user := pkgauth.UserFromContext(ctx)
 	req := Request{Workload: workload, Identity: IdentityOf(user)}
-	conn := k8s.Current()
+	conn := k8s.BoundOrCurrent(ctx)
 	binding := conn.ContextBinding()
 	if user != nil {
 		client, b, err := conn.UserClientSafetySnapshot(user)
@@ -50,10 +50,6 @@ func RequestFor(ctx context.Context, workload *unstructured.Unstructured) (Reque
 	return req, binding
 }
 
-func CurrentBinding() string {
-	return k8s.Current().ContextBinding()
-}
-
 // Attach adds Kueue's reported position to the Kueue observation of a
 // Workload eligible for a pending-position lookup, read as the context's
 // user. It leaves the summary unchanged for any other object, and drops the
@@ -72,7 +68,7 @@ func Attach(ctx context.Context, summary *resourcecontext.SchedulingSummary, obj
 		defer cancel()
 		req, binding := RequestFor(ctx, workload)
 		position := Positions.Read(readCtx, req)
-		if binding != CurrentBinding() {
+		if !k8s.StillBound(ctx) || binding != k8s.BoundOrCurrent(ctx).ContextBinding() {
 			return
 		}
 		observation.Kueue.PendingPosition = position

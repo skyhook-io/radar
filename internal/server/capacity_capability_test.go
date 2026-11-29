@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -34,7 +35,7 @@ func TestKarpenterCapabilityReportsAbsenceBeforeRBACDenial(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", karpenterGroup, karpenterNodePoolResource, "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	r := requestWithUser(http.MethodGet, "/api/capabilities", &auth.User{Username: "alice"})
 	got := s.karpenterCapability(r, k8s.Current())
@@ -89,7 +90,7 @@ func TestKarpenterCapabilityShortCircuitsWithoutUsableConnection(t *testing.T) {
 			if tt.seedDenied {
 				perms.SetCanI("list", karpenterGroup, karpenterNodePoolResource, "", false)
 			}
-			s.permCache.Set("alice", nil, perms)
+			s.seedUserPerms("alice", nil, perms)
 			r := requestWithUser(http.MethodGet, "/api/capabilities", &auth.User{Username: "alice"})
 
 			got := s.karpenterCapability(r, k8s.Current())
@@ -138,7 +139,7 @@ func TestLoadCapacityNodeClassesDistinguishesPartialDiscoveryFromAbsentAPI(t *te
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			(&Server{}).loadCapacityNodeClasses(nil, discoveryView, nil, []*unstructured.Unstructured{pool}, &meta, now)
 			coverage := meta.Coverage[capacityapi.CoverageNodeClasses]
 			if coverage.Status != test.wantStatus || coverage.ReasonCode != test.wantReason {
@@ -177,7 +178,7 @@ func TestLoadCapacityNodeClaimsDistinguishesPartialDiscoveryFromAbsentAPI(t *tes
 				t.Fatalf("NewResourceDiscovery: %v", err)
 			}
 			discoveryView := &k8s.ResourceDiscovery{ResourceDiscovery: coreDiscovery}
-			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity())
+			meta := newCapacityResponseMeta(now, currentCapacityClusterIdentity(context.Background()))
 			request := httptest.NewRequest(http.MethodGet, "/api/capacity", nil)
 			claims := (&Server{}).loadCapacityNodeClaims(request, discoveryView, nil, &meta, now)
 			if len(claims) != 0 {

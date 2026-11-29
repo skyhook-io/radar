@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/pkg/ownership/cachesource"
 
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
@@ -34,7 +35,11 @@ type Connection struct {
 	metricsMu                                sync.Mutex
 	metricsHistory                           atomic.Pointer[MetricsHistoryStore]
 	metricsClosed                            bool
+	ownershipOnce                            sync.Once
+	ownership                                *cachesource.Source
 	integrations                             atomic.Pointer[integrationSlot]
+	serverVersionMemo                        serverVersionMemo
+	nkpAPIMemo                               nkpAPIMemo
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.
@@ -56,6 +61,12 @@ func (c *Connection) Integrations() io.Closer {
 	return nil
 }
 
+// IsInstalled reports whether c is the installed connection. Unlike
+// StillBound it holds before the first admission, while Radar starts.
+func IsInstalled(c *Connection) bool {
+	return c != nil && Current() == c
+}
+
 // Current returns the installed connection, or nil before the first install.
 // A caller that needs more than one of its clients or fields takes it once, so
 // they all come from the same install.
@@ -66,8 +77,10 @@ func Current() *Connection {
 // BoundOrCurrent returns the request's connection, falling back to the installed
 // connection for callers that have not bound one.
 func BoundOrCurrent(ctx context.Context) *Connection {
-	if a, bound := ctx.Value(connectionKey{}).(Admission); bound {
-		return a.conn
+	if ctx != nil {
+		if a, bound := ctx.Value(connectionKey{}).(Admission); bound {
+			return a.conn
+		}
 	}
 	return Current()
 }
@@ -193,6 +206,13 @@ func (c *Connection) ClusterName() string {
 		return ""
 	}
 	return c.clusterName
+}
+
+func (c *Connection) ContextNamespace() string {
+	if c == nil {
+		return ""
+	}
+	return c.contextNamespace
 }
 
 // Discovery returns the API discovery built for this connection, or nil until

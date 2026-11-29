@@ -30,7 +30,7 @@ func TestTrivyReportGVR(t *testing.T) {
 		{"exposedsecretreports", "", "", false},
 	}
 	for _, tt := range tests {
-		gvr, ok := TrivyReportGVR(tt.kind, tt.group)
+		gvr, ok := TrivyReportGVR(GetResourceDiscovery(), tt.kind, tt.group)
 		if ok != tt.wantOK || gvr.Resource != tt.wantResource {
 			t.Errorf("TrivyReportGVR(%q, %q) = %q, %v; want %q, %v", tt.kind, tt.group, gvr.Resource, ok, tt.wantResource, tt.wantOK)
 		}

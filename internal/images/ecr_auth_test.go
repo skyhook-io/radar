@@ -122,17 +122,17 @@ func TestECRCredentialRequiresAdvisoryAndRadarGrant(t *testing.T) {
 	}
 	inv := &RuntimeInventory{}
 	w := &work{ref: ref, advisory: true}
-	if options := inv.credentials(w, false); len(options) != 1 || options[0].radar {
+	if options := inv.credentials(t.Context(), w, false); len(options) != 1 || options[0].radar {
 		t.Fatalf("advisory without ambient grant: %+v", options)
 	}
-	options := inv.credentials(w, true)
+	options := inv.credentials(t.Context(), w, true)
 	if len(options) != 1 || !options[0].radar || !options[0].advisory {
 		t.Fatalf("authorized advisory should use the opted-in ECR identity: %+v", options)
 	}
-	if keychain, _, _ := clusterKeychain(options[0], ref); !isECRKeychain(keychain) {
+	if keychain, _, _ := clusterKeychain(t.Context(), options[0], ref); !isECRKeychain(keychain) {
 		t.Fatal("authorized advisory did not select the ECR keychain")
 	}
-	if keychain, _, _ := clusterKeychain(credential{radar: true}, ref); isECRKeychain(keychain) {
+	if keychain, _, _ := clusterKeychain(t.Context(), credential{radar: true}, ref); isECRKeychain(keychain) {
 		t.Fatal("regular inventory selected the advisory ECR keychain")
 	}
 }

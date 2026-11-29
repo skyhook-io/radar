@@ -139,12 +139,14 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		t.Errorf("manage_workload ActionIDs = %v, want %v", boundTools["manage_workload"].ActionIDs, wantWorkloadIDs)
 	}
 
-	// manage_rollout verbs from shared rolloutActions table.
-	wantRolloutIDs := make([]pkgactions.ActionID, 0, len(rolloutActions))
-	for _, op := range rolloutActions {
-		wantRolloutIDs = append(wantRolloutIDs, op.ActionID)
+	// manage_rollout verbs pinned independently of pkg/rollouts.Operations().
+	wantRolloutIDs := []pkgactions.ActionID{
+		"argoproj.io/Rollout/abort",
+		"argoproj.io/Rollout/promote",
+		"argoproj.io/Rollout/promote-full",
+		"argoproj.io/Rollout/retry",
+		"argoproj.io/Rollout/skip-step",
 	}
-	slices.Sort(wantRolloutIDs)
 	if !slices.Equal(boundTools["manage_rollout"].ActionIDs, wantRolloutIDs) {
 		t.Errorf("manage_rollout ActionIDs = %v, want %v", boundTools["manage_rollout"].ActionIDs, wantRolloutIDs)
 	}

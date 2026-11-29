@@ -102,7 +102,7 @@ func (s *Server) setJobSuspended(w http.ResponseWriter, r *http.Request, suspend
 		s.writeError(w, http.StatusBadRequest, "a valid namespace and resource name are required")
 		return
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
+	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), namespace); failure != nil {
 		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
 		return
 	}

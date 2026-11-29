@@ -1097,11 +1097,11 @@ func ClusterSafetyBinding(ctx context.Context) string {
 // client-state snapshot. In-cluster mode replaces its generic display sentinel
 // with the cluster UID identity when one can be established.
 func ClusterSafetySnapshot(ctx context.Context) (display, binding string) {
+	conn := BoundOrCurrent(ctx)
 	clientMu.RLock()
-	display = TimelineClusterContext(contextName)
-	binding = contextBinding
 	mode := kubeconfigMode
 	clientMu.RUnlock()
+	display, binding = TimelineClusterContext(conn.ContextName()), conn.ContextBinding()
 	if binding != "" {
 		return display, binding
 	}
@@ -1154,13 +1154,15 @@ const clusterUIDNegativeTTL = 45 * time.Second
 // Returns "" when even that read fails; callers must treat empty as "no stable
 // identity" and never persist per-cluster state under a shared fallback key.
 func ClusterIdentity(ctx context.Context) string {
+	conn := BoundOrCurrent(ctx)
 	clientMu.RLock()
-	name, mode := contextName, kubeconfigMode
+	mode := kubeconfigMode
 	clientMu.RUnlock()
+	name := conn.ContextName()
 	if name != "" && mode != "in-cluster" {
 		return name
 	}
-	client := GetClient()
+	client := conn.Client()
 	if client == nil {
 		return ""
 	}
@@ -1473,6 +1475,17 @@ func HasNamespaceFallback() bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
 	return contextNamespace != "" || fallbackNamespace != "" || len(fallbackNamespaces) > 0
+}
+
+// HasNamespaceFallback reports whether this connection's kubeconfig context or
+// process namespace flags provide a namespace fallback.
+func (c *Connection) HasNamespaceFallback() bool {
+	if c != nil && c.contextNamespace != "" {
+		return true
+	}
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return fallbackNamespace != "" || len(fallbackNamespaces) > 0
 }
 
 // GetAccessibleNamespaces returns the list of namespaces the user has

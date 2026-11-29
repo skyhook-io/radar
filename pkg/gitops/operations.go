@@ -1609,13 +1609,18 @@ type FluxSyncTarget struct {
 	Namespace, Name string
 }
 
+// SupportsFluxSyncWithSource reports whether the canonical Flux kind can start a source-chain sync.
+func SupportsFluxSyncWithSource(kind string) bool {
+	return kind == "Kustomization" || kind == "HelmRelease"
+}
+
 // FluxSyncSources lists patch targets upstream-first using the same source
 // contracts as the operation. visit runs consumer-first so it can read a
 // HelmChart's source and preflight every link before any writes. A permission
 // check may skip reads of terminal sources, whose spec cannot extend the chain.
 func FluxSyncSources(resource *unstructured.Unstructured, visit func(FluxSyncTarget) (*unstructured.Unstructured, error), resolve FluxGVRResolver) ([]FluxSyncTarget, error) {
 	kind, namespace, name := resource.GetKind(), resource.GetNamespace(), resource.GetName()
-	if kind != "Kustomization" && kind != "HelmRelease" {
+	if !SupportsFluxSyncWithSource(kind) {
 		return nil, syncWithSourceUnsupported("Sync with source is only supported for Kustomization and HelmRelease")
 	}
 	if _, ok := resource.Object["spec"].(map[string]any); !ok {

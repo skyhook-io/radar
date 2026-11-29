@@ -342,7 +342,8 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		return nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
 
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, errNotConnected()
 	}
@@ -501,7 +502,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	resp.StartupBlockers = startupBlockersForWorkload(cache, kindNorm, canonicalGroup, input.Namespace, input.Name, pods)
 
 	if len(resp.RelatedIssues) > 0 || len(resp.StartupBlockers) > 0 {
-		if p := issues.NewCacheProvider(); p != nil {
+		if p := issues.NewCacheProviderFor(k8s.BoundOrCurrent(ctx)); p != nil {
 			resp.ChangeContext = p.ChangeContextForIssue(issues.Issue{
 				Group:     canonicalGroup,
 				Kind:      canonicalKind,
@@ -516,6 +517,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		}
 		return gvk.GroupVersion().String()
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	changesResult, changesCoverageLimited, changesErr := meaningfulchanges.RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 		ctx,
 		obj,
@@ -526,7 +528,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		meaningfulchanges.ResourceLimit,
 		meaningfulchanges.DefaultFieldLimit,
 		func(sourceKind, _ string) bool {
-			return k8s.ChangeReadAllowed(
+			return disc.ChangeReadAllowed(
 				sourceKind,
 				changeSourceAPIVersion(sourceKind),
 				input.Namespace,
@@ -546,7 +548,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 		resp.RecentChanges = filterRecentChangesRBAC(ctx, changesResult.Changes)
 	}
 	if applicationActionsAllowed(ctx) {
-		deps := trace.Deps{Cache: cache, Client: k8s.ClientFromContext(ctx), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), AllowedNamespaces: filterNamespacesForUser(ctx, nil)}
+		deps := trace.Deps{Cache: cache, Client: k8s.ClientFromContext(ctx), Dynamic: conn.DynamicResourceCache(), Discovery: conn.Discovery(), AllowedNamespaces: filterNamespacesForUser(ctx, nil)}
 		candidates := collector.ResolveCandidates(ctx, deps, collector.Subject{Kind: canonicalKind, Group: canonicalGroup, Namespace: input.Namespace, Name: input.Name})
 		if candidates.SubjectUID != "" && candidates.SubjectUID == string(objectMeta.GetUID()) {
 			resp.ApplicationEvidenceActions = applicationActions(ctx, deps, candidates)
@@ -660,7 +662,8 @@ func handleGitOpsDiagnose(ctx context.Context, input diagnoseInput, canonicalKin
 	if !canReadInNamespace(ctx, group, resource, input.Namespace, "get") {
 		return nil, nil, fmt.Errorf("forbidden: cannot get %s.%s in namespace %q", resource, group, input.Namespace)
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -692,7 +695,7 @@ func handleGitOpsDiagnose(ctx context.Context, input diagnoseInput, canonicalKin
 	resp := diagnoseResponse{
 		Resource:        minified,
 		GitOpsDiagnosis: gd,
-		RelatedIssues: issues.RelatedIssues(issues.NewCacheProvider(), issues.RelatedIssueOptions{
+		RelatedIssues: issues.RelatedIssues(issues.NewCacheProviderFor(conn), issues.RelatedIssueOptions{
 			Namespaces:           issueNamespacesForResource(input.Namespace),
 			CanReadClusterScoped: issueClusterScopedAccess(ctx),
 			CanReadRelated:       issueRelatedResourceAccess(ctx),
@@ -1191,15 +1194,16 @@ func handleNetworkTraceDiagnose(ctx context.Context, input diagnoseInput, kind s
 	if !checkNamespaceAccess(ctx, input.Namespace) {
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, nil, fmt.Errorf("not connected to cluster")
 	}
 	deps := trace.Deps{
 		Cache:     cache,
-		Dynamic:   k8s.GetDynamicResourceCache(),
-		Discovery: k8s.GetResourceDiscovery(),
-		Issues:    issues.NewCacheProvider(),
+		Dynamic:   conn.DynamicResourceCache(),
+		Discovery: conn.Discovery(),
+		Issues:    issues.NewCacheProviderFor(conn),
 		IssueAccess: trace.IssueAccess{
 			CanReadClusterScoped: issueClusterScopedAccess(ctx),
 			CanReadRelated:       issueRelatedResourceAccess(ctx),

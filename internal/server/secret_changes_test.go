@@ -56,7 +56,7 @@ func TestIssuesSecretPreviousValueRequiresPodRead(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
 	perms.SetCanI("list", "", "secrets", "shop", true)
-	s.permCache.Set("secret-reader", nil, perms)
+	s.seedUserPerms("secret-reader", nil, perms)
 	if viewer := s.recentChangeViewer(context.Background()); viewer.CanReadPods != nil || viewer.CanReadConsumer != nil {
 		t.Fatal("auth-off viewer must be unrestricted")
 	}

@@ -62,7 +62,7 @@ func TestServiceTraceShowsNetworkPolicyIssueOnce(t *testing.T) {
 		CanReadSubject:       func(issues.Ref) bool { return true },
 		CanReadEvidence:      func(issues.EvidenceRead) bool { return true },
 	}
-	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider(), IssueAccess: allow}
+	deps := Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current()), IssueAccess: allow}
 
 	codes := func(h Hop) map[string]int {
 		out := map[string]int{}
@@ -506,7 +506,7 @@ func TestSelfPodMesh(t *testing.T) {
 		known      bool
 	}{{"radar-meshed", "Istio", true}, {"radar-plain", "", true}, {"radar-missing", "", false}} {
 		t.Setenv("MY_POD_NAME", tt.name)
-		if mesh, known := selfPodMesh(); mesh != tt.mesh || known != tt.known {
+		if mesh, known := selfPodMesh(t.Context()); mesh != tt.mesh || known != tt.known {
 			t.Errorf("%s: selfPodMesh = %q, %v; want %q, %v", tt.name, mesh, known, tt.mesh, tt.known)
 		}
 	}

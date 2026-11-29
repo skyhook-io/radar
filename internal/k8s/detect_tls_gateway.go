@@ -36,9 +36,9 @@ var gatewayControllersIgnoringCertificateRefs = map[string]bool{
 // names certificates held outside the cluster is skipped, as its Secret may
 // not be what clients see. Listeners attached through ListenerSets are not
 // read.
-func addGatewayTLSUses(idx *tlsServingIndex) {
-	dynamicCache := GetDynamicResourceCache()
-	discovery := GetResourceDiscovery()
+func addGatewayTLSUses(conn *Connection, idx *tlsServingIndex) {
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	if dynamicCache == nil || discovery == nil {
 		return
 	}

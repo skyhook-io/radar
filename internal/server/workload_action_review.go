@@ -65,7 +65,7 @@ func (s *Server) parseReviewedActionRequest(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusBadRequest, "a valid namespace and resource name are required")
 		return "", "", workloadActionInput{}, false
 	}
-	if failure := outsideNamespacePin(ns); failure != nil {
+	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ns); failure != nil {
 		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
 		return "", "", workloadActionInput{}, false
 	}
@@ -169,7 +169,7 @@ func (s *Server) reviewedAction(w http.ResponseWriter, r *http.Request, base res
 	audit := auth.AuditActionDetails{
 		Action:      entry.Spec.Key.Action,
 		Kind:        entry.Spec.Target.Kind,
-		Group:       entry.GVR.Group,
+		Group:       entry.Spec.Target.Group,
 		Namespace:   ns,
 		Name:        name,
 		SelectedUID: in.UID,
@@ -247,7 +247,7 @@ func (s *Server) typedResourceAction(w http.ResponseWriter, r *http.Request, exe
 	audit := auth.AuditActionDetails{
 		Action:      entry.Spec.Key.Action,
 		Kind:        entry.Spec.Target.Kind,
-		Group:       entry.GVR.Group,
+		Group:       entry.Spec.Target.Group,
 		Namespace:   ns,
 		Name:        name,
 		SelectedUID: in.UID,

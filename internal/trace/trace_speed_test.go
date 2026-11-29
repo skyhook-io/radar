@@ -29,7 +29,7 @@ func speedDeps(t *testing.T) Deps {
 	if err := k8s.InitTestResourceCache(fake.NewClientset(svc, pod)); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	return Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProvider()}
+	return Deps{Cache: k8s.GetResourceCache(), Dynamic: k8s.GetDynamicResourceCache(), Discovery: k8s.GetResourceDiscovery(), Issues: issues.NewCacheProviderFor(k8s.Current())}
 }
 
 // A cancelled/expired context must yield a FAST, honest unknown-partial - never a

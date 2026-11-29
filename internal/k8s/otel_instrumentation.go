@@ -24,14 +24,13 @@ var instrumentationLanguages = []string{"apache-httpd", "dotnet", "go", "java", 
 // canRead must include both namespace scope and the exact inventory verb.
 // A nil result with false means no context was produced; nil with true means
 // the observation was unavailable or discarded after a connection change.
-func OpenTelemetryAutoInstrumentationForObject(obj runtime.Object, canRead func(group, resource, namespace, verb string) bool) (result *resourcecontext.OpenTelemetryAutoInstrumentationContext, unavailable bool) {
+func OpenTelemetryAutoInstrumentationForObject(conn *Connection, obj runtime.Object, canRead func(group, resource, namespace, verb string) bool) (result *resourcecontext.OpenTelemetryAutoInstrumentationContext, unavailable bool) {
 	meta, annotations, path, kind, group, ok := instrumentationPodAnnotations(obj)
 	template := path != "/metadata/annotations"
 	if !ok {
 		return nil, false
 	}
-	conn := Current()
-	typed, dynamic, discovery := conn.ResourceCache(), GetDynamicResourceCache(), conn.Discovery()
+	typed, dynamic, discovery := conn.ResourceCache(), conn.DynamicResourceCache(), conn.Discovery()
 	if typed == nil || typed.ResourceCache == nil {
 		return nil, true
 	}
@@ -129,7 +128,7 @@ func OpenTelemetryAutoInstrumentationForObject(obj runtime.Object, canRead func(
 		}
 		out.RequestsIfPodCreatedNow = append(out.RequestsIfPodCreatedNow, request)
 	}
-	if !conn.cacheIsCurrent() || GetDynamicResourceCache() != dynamic || GetResourceDiscovery() != discovery {
+	if conn.ResourceCache() != typed || conn.DynamicResourceCache() != dynamic || conn.Discovery() != discovery {
 		return nil, true
 	}
 	if len(out.RequestsIfPodCreatedNow) == 0 && len(out.IgnoredWorkloadMetadataAnnotations) == 0 && !out.NamespaceDefaultsUnknown {

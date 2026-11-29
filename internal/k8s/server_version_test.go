@@ -93,9 +93,10 @@ func TestGetServerVersionSharesOneInFlightRead(t *testing.T) {
 
 func expireServerVersionFailure(t *testing.T) {
 	t.Helper()
-	serverVersionMu.Lock()
-	serverVersionFailedAt = serverVersionFailedAt.Add(-serverVersionRetryAfter)
-	serverVersionMu.Unlock()
+	conn := Current()
+	conn.serverVersionMemo.mu.Lock()
+	conn.serverVersionMemo.failedAt = conn.serverVersionMemo.failedAt.Add(-serverVersionRetryAfter)
+	conn.serverVersionMemo.mu.Unlock()
 }
 
 // During an outage, callers right after a failed read get "" at once instead
@@ -144,15 +145,16 @@ func TestGetServerVersionInvalidatedReadAsksTheNewCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	oldConn := Current()
 	results := make(chan string, 2)
 	go func() { results <- GetServerVersion() }()
 	<-entered
 	go func() { results <- GetServerVersion() }()
 	// Let the waiter queue behind the in-flight read before the switch.
 	for {
-		serverVersionMu.Lock()
-		inFlight := serverVersionInFlight != nil
-		serverVersionMu.Unlock()
+		oldConn.serverVersionMemo.mu.Lock()
+		inFlight := oldConn.serverVersionMemo.inFlight != nil
+		oldConn.serverVersionMemo.mu.Unlock()
 		if inFlight {
 			break
 		}

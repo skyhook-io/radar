@@ -23,7 +23,7 @@ import (
 )
 
 // GVRResolver resolves the live served API version for a registered CRD action
-// whose Entry.GVR.Version is empty (varying across clusters).
+// whose Spec.Target.Version is empty (varying across clusters).
 type GVRResolver func(group, kind, resource string) (schema.GroupVersionResource, bool)
 
 // DirectRequest carries the typed target, client, and action-specific parameters
@@ -125,7 +125,6 @@ type TypedReviewHandler func(ctx context.Context, entry Entry, in TypedReviewInp
 // and execution/review handlers.
 type Entry struct {
 	Spec             pkgactions.Spec
-	GVR              schema.GroupVersionResource
 	Aliases          []string
 	AllowUnqualified bool
 	Direct           DirectExecutor
@@ -134,11 +133,16 @@ type Entry struct {
 }
 
 // ResolveGVR returns the live GroupVersionResource for e. Entries with a fixed
-// GVR.Version return it directly; entries with an empty GVR.Version (CRDs whose
-// served version varies by cluster) resolve through resolver.
+// Spec.Target.Version return it directly; entries with an empty
+// Spec.Target.Version (CRDs whose served version varies by cluster) resolve
+// through resolver.
 func (e Entry) ResolveGVR(resolver GVRResolver) (schema.GroupVersionResource, error) {
-	if e.GVR.Version != "" && e.GVR.Resource != "" {
-		return e.GVR, nil
+	if e.Spec.Target.Version != "" && e.Spec.Target.Resource != "" {
+		return schema.GroupVersionResource{
+			Group:    e.Spec.Target.Group,
+			Version:  e.Spec.Target.Version,
+			Resource: e.Spec.Target.Resource,
+		}, nil
 	}
 	if resolver == nil {
 		return schema.GroupVersionResource{}, fmt.Errorf("resource version for %s/%s is not discovered", e.Spec.Target.Group, e.Spec.Target.Kind)
@@ -150,12 +154,8 @@ func (e Entry) ResolveGVR(resolver GVRResolver) (schema.GroupVersionResource, er
 	if gvr.Group != e.Spec.Target.Group {
 		return schema.GroupVersionResource{}, fmt.Errorf("discovered group %q does not match expected group %q for %s", gvr.Group, e.Spec.Target.Group, e.Spec.Target.Kind)
 	}
-	expectedResource := e.Spec.Target.Resource
-	if expectedResource == "" {
-		expectedResource = e.GVR.Resource
-	}
-	if expectedResource != "" && gvr.Resource != expectedResource {
-		return schema.GroupVersionResource{}, fmt.Errorf("discovered resource %q does not match expected resource %q for %s/%s", gvr.Resource, expectedResource, e.Spec.Target.Group, e.Spec.Target.Kind)
+	if e.Spec.Target.Resource != "" && gvr.Resource != e.Spec.Target.Resource {
+		return schema.GroupVersionResource{}, fmt.Errorf("discovered resource %q does not match expected resource %q for %s/%s", gvr.Resource, e.Spec.Target.Resource, e.Spec.Target.Group, e.Spec.Target.Kind)
 	}
 	return gvr, nil
 }
@@ -210,7 +210,6 @@ func entryLookupNames(entry Entry) []string {
 	add(entry.Spec.Key.Kind)
 	add(entry.Spec.Target.Kind)
 	add(entry.Spec.Target.Resource)
-	add(entry.GVR.Resource)
 	if b, ok := resourceid.BuiltinForKind(entry.Spec.Target.Kind); ok && b.Group == entry.Spec.Target.Group {
 		add(b.Resource)
 		for _, alias := range b.Aliases {
@@ -375,6 +374,18 @@ func (r *Registry) ReviewedActionIDs(route pkgactions.ReviewRoute) []pkgactions.
 			if entry.TypedReview != nil && entry.Spec.ReviewRoute == pkgactions.ReviewRouteTyped {
 				actions = append(actions, entry.Spec.ID)
 			}
+		}
+	}
+	slices.Sort(actions)
+	return actions
+}
+
+// FamilyActionIDs returns sorted registered ActionIDs belonging to any of families.
+func (r *Registry) FamilyActionIDs(families ...pkgactions.Family) []pkgactions.ActionID {
+	var actions []pkgactions.ActionID
+	for _, entry := range r.byID {
+		if slices.Contains(families, entry.Spec.Family) {
+			actions = append(actions, entry.Spec.ID)
 		}
 	}
 	slices.Sort(actions)

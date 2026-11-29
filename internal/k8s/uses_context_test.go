@@ -102,7 +102,7 @@ func TestDeploymentContextUsesWithoutCollectingSecrets(t *testing.T) {
 			t.Cleanup(func() { ownershipSource = previous })
 
 			access := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-			rel, _, extras := AnswerResourceContextRelationships(cache, deployment, access, access)
+			rel, _, extras := AnswerResourceContextRelationships(Current(), cache, deployment, access, access)
 			if extras == nil {
 				t.Fatal("no relationship answer")
 			}

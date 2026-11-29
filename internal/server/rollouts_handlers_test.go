@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -66,27 +65,62 @@ func TestWriteRolloutErrorStatusMapping(t *testing.T) {
 	}
 }
 
-// {action} is a route wildcard, so this map is the allowlist — a verb added here
-// without a matching capability flag is reachable but ungated.
+func seedRolloutDynamicCache(t *testing.T, objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{rollouts.GVR: "RolloutList"},
+		objs...,
+	)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
+	}); err != nil {
+		t.Fatalf("seed rollout: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	return dyn
+}
+
+// {action} is a route wildcard, so lookup gates reachability — verify
+// representative excluded/case-mismatched verbs are rejected without touching
+// Kubernetes and a valid verb dispatches through handleRolloutOperation.
 func TestRolloutOperationsAllowlist(t *testing.T) {
-	want := []string{"abort", "promote", "promote-full", "retry", "skip-step"}
+	previousStatus := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(previousStatus) })
 
-	got := make([]string, 0, len(rolloutOperations))
-	for action, op := range rolloutOperations {
-		if op == nil {
-			t.Errorf("action %q has a nil operation", action)
-		}
-		got = append(got, action)
-	}
-	sort.Strings(got)
+	dyn := seedRolloutDynamicCache(t, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Rollout",
+		"metadata":   map[string]any{"name": "web", "namespace": "prod"},
+	}})
 
-	if len(got) != len(want) {
-		t.Fatalf("actions = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("actions = %v, want %v", got, want)
+	s := &Server{}
+	router := chi.NewRouter()
+	router.Post("/api/rollouts/{namespace}/{name}/{action}", s.handleRolloutOperation)
+
+	for _, excluded := range []string{"rollback", "ABORT"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/rollouts/prod/web/"+excluded, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/rollouts/prod/web/%s status = %d, want 400 (body %s)", excluded, w.Code, w.Body.String())
 		}
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("excluded actions reached Kubernetes: %v", dyn.Actions())
+	}
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/rollouts/prod/web/abort", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/rollouts/prod/web/abort status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var res rollouts.OperationResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if res.Operation != "abort" {
+		t.Errorf("operation = %q, want abort", res.Operation)
 	}
 }
 
@@ -106,26 +140,16 @@ func TestRollbackableWorkloadKindsIncludesRollouts(t *testing.T) {
 // Restart shares the generic /workloads route, so a terminating Rollout there has
 // to read 409 like rollback does rather than 500.
 func TestRestartTerminatingRolloutReturns409(t *testing.T) {
-	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
-		runtime.NewScheme(),
-		map[schema.GroupVersionResource]string{rollouts.GVR: "RolloutList"},
-		&unstructured.Unstructured{Object: map[string]any{
-			"apiVersion": "argoproj.io/v1alpha1",
-			"kind":       "Rollout",
-			"metadata": map[string]any{
-				"name":              "web",
-				"namespace":         "prod",
-				"deletionTimestamp": "2026-01-01T00:00:00Z",
-				"finalizers":        []any{"argoproj.io/finalizer"},
-			},
-		}},
-	)
-	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
-		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
-	}); err != nil {
-		t.Fatalf("seed rollout: %v", err)
-	}
-	t.Cleanup(k8s.ResetTestDynamicState)
+	seedRolloutDynamicCache(t, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Rollout",
+		"metadata": map[string]any{
+			"name":              "web",
+			"namespace":         "prod",
+			"deletionTimestamp": "2026-01-01T00:00:00Z",
+			"finalizers":        []any{"argoproj.io/finalizer"},
+		},
+	}})
 
 	s := &Server{}
 	router := chi.NewRouter()
@@ -252,7 +276,7 @@ func TestCanReadWorkloadRefSourceFollowsTheDeniedRead(t *testing.T) {
 			srv := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
 			perms.SetCanI("get", "apps", "deployments", "prod", tc.allowed)
-			srv.permCache.Set("alice", nil, perms)
+			srv.seedUserPerms("alice", nil, perms)
 
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "alice"}))

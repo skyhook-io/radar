@@ -497,12 +497,12 @@ func TestPrepareDeploymentRollbackPinsTargetRevisionAndRedactsSummary(t *testing
 	)
 
 	m := NewWorkloadManager(client, appsDiscovery())
-	prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+	prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 	if err != nil {
 		t.Fatalf("PrepareDeploymentRollback: %v", err)
 	}
 
-	if prepared.Target.UID != "dep-uid" || prepared.Target.ResourceVersion != "42" || prepared.Target.CurrentRevision != 2 {
+	if prepared.Target.Namespace != "prod" || prepared.Target.Name != "web" || prepared.Target.UID != "dep-uid" || prepared.Target.ResourceVersion != "42" {
 		t.Fatalf("unexpected target pin: %+v", prepared.Target)
 	}
 	if prepared.Revision.Number != 1 || prepared.Revision.ReplicaSetName != "web-h1" || prepared.Revision.ReplicaSetUID != "rs-uid-1" || prepared.Revision.TemplateDigest == "" {
@@ -547,36 +547,39 @@ func TestPrepareDeploymentRollbackPinsTargetRevisionAndRedactsSummary(t *testing
 }
 
 func TestPrepareDeploymentRollbackRefusesInvalidPausedTerminatingAndNoOp(t *testing.T) {
+	dep := deploymentObject(podTemplateV1(), nil, nil)
 	m := NewWorkloadManager(newAppsClient(
-		deploymentObject(podTemplateV1(), nil, nil),
+		dep,
 		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil),
 	), appsDiscovery())
 
-	if _, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 0); !errors.Is(err, ErrInvalidRollbackRevision) {
+	if _, err := m.PrepareDeploymentRollback(context.Background(), dep, 0); !errors.Is(err, ErrInvalidRollbackRevision) {
 		t.Fatalf("rev 0 err = %v, want ErrInvalidRollbackRevision", err)
 	}
-	if _, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 99); !errors.Is(err, ErrRollbackRevisionNotFound) {
+	if _, err := m.PrepareDeploymentRollback(context.Background(), dep, 99); !errors.Is(err, ErrRollbackRevisionNotFound) {
 		t.Fatalf("missing rev err = %v, want ErrRollbackRevisionNotFound", err)
 	}
-	if _, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
+	if _, err := m.PrepareDeploymentRollback(context.Background(), dep, 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
 		t.Fatalf("no-op rev err = %v, want ErrTemplateUnchanged", err)
 	}
 
 	// Same pod template with different non-kept annotations must also be refused
 	// to match direct rollbackDeployment semantics.
+	annOnlyDep := deploymentObject(podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v2"}, nil)
 	annOnlyClient := newAppsClient(
-		deploymentObject(podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v2"}, nil),
+		annOnlyDep,
 		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v1"}),
 	)
-	if _, err := NewWorkloadManager(annOnlyClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), "prod", "web", 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
+	if _, err := NewWorkloadManager(annOnlyClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), annOnlyDep, 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
 		t.Fatalf("same-template/different-annotations err = %v, want ErrTemplateUnchanged", err)
 	}
 
+	pausedDep := deploymentObject(podTemplateV2(), nil, func(o map[string]any) { o["spec"].(map[string]any)["paused"] = true })
 	pausedClient := newAppsClient(
-		deploymentObject(podTemplateV2(), nil, func(o map[string]any) { o["spec"].(map[string]any)["paused"] = true }),
+		pausedDep,
 		deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil),
 	)
-	if _, err := NewWorkloadManager(pausedClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), "prod", "web", 1); !errors.Is(err, ErrWorkloadPaused) {
+	if _, err := NewWorkloadManager(pausedClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), pausedDep, 1); !errors.Is(err, ErrWorkloadPaused) {
 		t.Fatalf("paused err = %v, want ErrWorkloadPaused", err)
 	}
 
@@ -584,7 +587,7 @@ func TestPrepareDeploymentRollbackRefusesInvalidPausedTerminatingAndNoOp(t *test
 	now := metav1.Now()
 	termDep.SetDeletionTimestamp(&now)
 	termClient := newAppsClient(termDep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
-	if _, err := NewWorkloadManager(termClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), "prod", "web", 1); !errors.Is(err, ErrWorkloadTerminating) {
+	if _, err := NewWorkloadManager(termClient, appsDiscovery()).PrepareDeploymentRollback(context.Background(), termDep, 1); !errors.Is(err, ErrWorkloadTerminating) {
 		t.Fatalf("terminating err = %v, want ErrWorkloadTerminating", err)
 	}
 }
@@ -603,7 +606,7 @@ func TestApplyPreparedDeploymentRollbackExactConditionalPatchAndVersionChecks(t 
 		}),
 	)
 	m := NewWorkloadManager(client, appsDiscovery())
-	prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+	prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 	if err != nil {
 		t.Fatalf("PrepareDeploymentRollback: %v", err)
 	}
@@ -706,7 +709,7 @@ func TestApplyPreparedDeploymentRollbackRejectsRevisionReplacementOrAlteredConte
 				deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), map[string]any{"kubernetes.io/change-cause": "deploy v1"}),
 			)
 			m := NewWorkloadManager(client, appsDiscovery())
-			prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+			prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -728,7 +731,7 @@ func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t 
 		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -745,7 +748,7 @@ func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t 
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -762,7 +765,7 @@ func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t 
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -779,7 +782,7 @@ func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t 
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -796,7 +799,7 @@ func TestApplyPreparedDeploymentRollbackSingleDispatchConflictAndLostResponse(t 
 		dep := deploymentObject(podTemplateV2(), nil, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -825,7 +828,7 @@ func TestApplyPreparedDeploymentRollbackPersistedAdmissionOutcomes(t *testing.T)
 		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -865,7 +868,7 @@ func TestApplyPreparedDeploymentRollbackPersistedAdmissionOutcomes(t *testing.T)
 		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -889,7 +892,7 @@ func TestApplyPreparedDeploymentRollbackPersistedAdmissionOutcomes(t *testing.T)
 		dep := deploymentObject(podTemplateV2(), map[string]any{"deployment.kubernetes.io/revision": "2"}, nil)
 		client := newAppsClient(dep, deploymentReplicaSetWithUID("web-h1", "rs-uid-1", "1", "h1", podTemplateV1(), nil))
 		m := NewWorkloadManager(client, appsDiscovery())
-		prepared, err := m.PrepareDeploymentRollback(context.Background(), "prod", "web", 1)
+		prepared, err := m.PrepareDeploymentRollback(context.Background(), getDeployment(t, client), 1)
 		if err != nil {
 			t.Fatal(err)
 		}
