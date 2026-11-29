@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse, WorkloadSourceState } from '../../types/workload-source'
 import { WorkloadSourceSection } from './WorkloadSourceSection'
 import { WorkloadView } from './WorkloadView'
+import { WorkloadRenderer } from '../resources/renderers/WorkloadRenderer'
+import { Section } from '../ui/drawer-components'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -763,5 +765,110 @@ describe('WorkloadView workloadSource integration', () => {
     )
     expect(cronDrawerHtml).toContain('skyhook-io/radar')
     expect(cronDrawerHtml).toContain('abcdef1')
+  })
+
+  it('places Source directly after Status and before Policy / Vulnerabilities / Strategy in drawer mode', () => {
+    const drawerHtml = renderToStaticMarkup(
+      <WorkloadView
+        kind="deployments"
+        group="apps"
+        namespace="shop"
+        name="web"
+        resource={deployment}
+        expanded={false}
+        workloadSource={readyState}
+        onBack={() => {}}
+        rendererOverrides={{
+          WorkloadRenderer: (props) => (
+            <WorkloadRenderer
+              {...props}
+              policyData={{
+                evaluated: true,
+                status: 'ok',
+                liveUpdates: true,
+                counts: { pass: 1, fail: 0, warn: 0, error: 0, skip: 0 },
+                findings: [],
+              }}
+              vulnerabilitySection={<Section title="Vulnerabilities"><div>0 CVEs</div></Section>}
+            />
+          ),
+        }}
+      />,
+    )
+
+    const statusIdx = drawerHtml.indexOf('>Status<')
+    const sourceIdx = drawerHtml.indexOf('>Source<')
+    const policyIdx = drawerHtml.indexOf('>Policy<')
+    const vulnIdx = drawerHtml.indexOf('>Vulnerabilities<')
+    const strategyIdx = drawerHtml.indexOf('>Strategy<')
+
+    expect(statusIdx).toBeGreaterThan(-1)
+    expect(sourceIdx).toBeGreaterThan(statusIdx)
+    expect(policyIdx).toBeGreaterThan(sourceIdx)
+    expect(vulnIdx).toBeGreaterThan(policyIdx)
+    expect(strategyIdx).toBeGreaterThan(vulnIdx)
+
+    const jobDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="jobs" group="batch" namespace="shop" name="migrate" resource={job} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(jobDrawerHtml.indexOf('>Source<')).toBeGreaterThan(jobDrawerHtml.indexOf('>Status<'))
+    expect(jobDrawerHtml.indexOf('>Configuration<')).toBeGreaterThan(jobDrawerHtml.indexOf('>Source<'))
+
+    const cronDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="cronjobs" group="batch" namespace="shop" name="nightly" resource={cronJob} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(cronDrawerHtml.indexOf('>Source<')).toBeGreaterThan(cronDrawerHtml.indexOf('>Schedule<'))
+    expect(cronDrawerHtml.indexOf('>Configuration<')).toBeGreaterThan(cronDrawerHtml.indexOf('>Source<'))
+
+    const replicaSet = {
+      apiVersion: 'apps/v1',
+      kind: 'ReplicaSet',
+      metadata: { name: 'web-abc', namespace: 'shop' },
+      spec: { replicas: 1, selector: { matchLabels: { app: 'web' } } },
+      status: { readyReplicas: 1, replicas: 1 },
+    }
+    const rsDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="replicasets" group="apps" namespace="shop" name="web-abc" resource={replicaSet} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(rsDrawerHtml.indexOf('>Source<')).toBeGreaterThan(rsDrawerHtml.indexOf('>Status<'))
+    expect(rsDrawerHtml.indexOf('>Selector<')).toBeGreaterThan(rsDrawerHtml.indexOf('>Source<'))
+
+    const rollout = {
+      apiVersion: 'argoproj.io/v1alpha1',
+      kind: 'Rollout',
+      metadata: { name: 'web-rollout', namespace: 'shop' },
+      spec: { replicas: 1, strategy: { canary: {} } },
+      status: { phase: 'Healthy', availableReplicas: 1 },
+    }
+    const rolloutDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="rollouts" group="argoproj.io" namespace="shop" name="web-rollout" resource={rollout} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(rolloutDrawerHtml.indexOf('>Source<')).toBeGreaterThan(rolloutDrawerHtml.indexOf('>Status<'))
+    expect(rolloutDrawerHtml.indexOf('>Strategy<')).toBeGreaterThan(rolloutDrawerHtml.indexOf('>Source<'))
+
+    const workflow = {
+      apiVersion: 'argoproj.io/v1alpha1',
+      kind: 'Workflow',
+      metadata: { name: 'build-1', namespace: 'shop' },
+      spec: { arguments: { parameters: [{ name: 'env', value: 'prod' }] } },
+      status: { phase: 'Running' },
+    }
+    const workflowDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="workflows" group="argoproj.io" namespace="shop" name="build-1" resource={workflow} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(workflowDrawerHtml.indexOf('>Source<')).toBeGreaterThan(workflowDrawerHtml.indexOf('>Status<'))
+    expect(workflowDrawerHtml.indexOf('>Arguments (1)<')).toBeGreaterThan(workflowDrawerHtml.indexOf('>Source<'))
+  })
+
+  it('keeps expanded Deployment placement inside the Runtime card above Pods', () => {
+    const expandedHtml = renderToStaticMarkup(
+      <WorkloadView kind="deployments" group="apps" namespace="shop" name="web" resource={deployment} workloadSource={readyState} onBack={() => {}} />,
+    )
+    const runtimeIdx = expandedHtml.indexOf('>Runtime<')
+    const sourceIdx = expandedHtml.indexOf('>Source<', runtimeIdx)
+    const podsIdx = expandedHtml.indexOf('>Pods<', runtimeIdx)
+    expect(runtimeIdx).toBeGreaterThan(-1)
+    expect(sourceIdx).toBeGreaterThan(runtimeIdx)
+    expect(podsIdx).toBeGreaterThan(sourceIdx)
   })
 })

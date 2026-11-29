@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Server, GitBranch, Network, Activity, Play, FastForward, SkipForward, RotateCcw, Undo2 } from 'lucide-react'
 import { clsx } from 'clsx'
 import { AlertBanner, Section, PropertyList, Property, ConditionsSection, PodTemplateSection, type ConditionTone } from '../../ui/drawer-components'
@@ -75,6 +75,7 @@ interface RolloutRendererProps {
   // here; the rollback action stays exclusively in the existing history dialog.
   revisions?: WorkloadRevision[]
   pods?: WorkloadPodInfo[]
+  sourceSection?: ReactNode
 }
 
 // Has the controller reconciled the template as it stands? A rollback changes the
@@ -366,7 +367,7 @@ function analysisStatusClass(status?: string): string {
   return healthColors[analysisPhaseLevel(status)]
 }
 
-export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods }: RolloutRendererProps) {
+export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pendingAction, analysisRunHistory, analysisRunHistoryError, revisions, pods, sourceSection }: RolloutRendererProps) {
   const [confirming, setConfirming] = useState<RolloutActionSpec | null>(null)
   const status = data.status || {}
   const spec = data.spec || {}
@@ -481,6 +482,8 @@ export function RolloutRenderer({ data, onNavigate, capabilities, onAction, pend
           <Property label="Message" value={status.message} />
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       {/* Strategy section */}
       <Section title="Strategy" icon={GitBranch}>

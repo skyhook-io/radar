@@ -1300,11 +1300,6 @@ export function WorkloadView({
                 </div>
               )}
               {overviewIntro && <div className="px-4 pt-4">{overviewIntro}</div>}
-              {effectiveWorkloadSource && !drawerSpec && (
-                <div className="px-4 pt-4">
-                  <WorkloadSourceSection state={effectiveWorkloadSource} variant="section" />
-                </div>
-              )}
               <ResourceRendererDispatch
                 active={active}
                 resource={selectedResource}
@@ -1329,6 +1324,9 @@ export function WorkloadView({
                 updates={resourceFocusedUpdates}
                 eventsError={resourceFocusedK8sError}
                 updatesError={resourceFocusedUpdatesError}
+                sourceSection={effectiveWorkloadSource && !drawerSpec ? (
+                  <WorkloadSourceSection state={effectiveWorkloadSource} variant="section" />
+                ) : undefined}
                 mainFooter={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'drawer' })}
               />
               </>
@@ -2343,11 +2341,6 @@ function InfoTab({
             {introContent}
           </div>
         )}
-        {workloadSource && (
-          <div className="px-4 pt-4">
-            <WorkloadSourceSection state={workloadSource} variant="section" />
-          </div>
-        )}
         <ResourceRendererDispatch
           active={active}
           resource={selectedResource}
@@ -2373,6 +2366,9 @@ function InfoTab({
           updates={updates}
           eventsError={eventsError}
           updatesError={updatesError}
+          sourceSection={workloadSource ? (
+            <WorkloadSourceSection state={workloadSource} variant="section" />
+          ) : undefined}
           eventsHint={onSwitchToTimeline && (
             <button
               onClick={onSwitchToTimeline}
