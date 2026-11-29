@@ -164,7 +164,20 @@ func enrichNodeFromObject(node Node, obj *unstructured.Unstructured) Node {
 	if group := apiGroup(obj); strings.HasSuffix(group, ".toolkit.fluxcd.io") || group == "source.extensions.fluxcd.io" {
 		recordFluxReady(node, obj)
 	}
+	recordActivity(node.Data, obj)
 	return enrichFluxSource(node, obj)
+}
+
+// recordActivity puts what the object's controller is doing now on its node,
+// read from the live object, which can be a few seconds ahead of the copy the
+// node brings from topology: a workload's rollout and what it awaits, and a
+// GitOps controller's pass with its own message.
+func recordActivity(data map[string]any, obj *unstructured.Unstructured) {
+	topology.AnnotateWorkloadActivity(data, obj)
+	delete(data, "inFlight")
+	if activity, ok := gitops.ActivityOf(obj); ok {
+		data["inFlight"] = activity.Data()
+	}
 }
 
 // recordFluxReady keeps a Flux object's own Ready verdict on its node, so a
