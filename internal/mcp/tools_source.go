@@ -39,12 +39,12 @@ const (
 )
 
 type mcpWorkloadSource struct {
-	Workload          resourceid.Ref   `json:"workload"`
-	ObservedAt        string           `json:"observedAt"`
-	Images            []mcpImageSource `json:"images"`
-	OmittedRows       int              `json:"omittedRows,omitempty"`
-	Deployment        *mcpDeployment   `json:"deployment,omitempty"`
-	DeploymentUnknown string           `json:"deploymentUnknown,omitempty"`
+	Workload          resourceid.Ref            `json:"workload"`
+	ObservedAt        string                    `json:"observedAt"`
+	Images            []mcpImageSource          `json:"images"`
+	OmittedRows       int                       `json:"omittedRows,omitempty"`
+	Deployment        *mcpDeployment            `json:"deployment,omitempty"`
+	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
 }
 
 type mcpImageSource struct {
@@ -54,6 +54,7 @@ type mcpImageSource struct {
 	Digest            string               `json:"digest,omitempty"`
 	Platform          string               `json:"platform,omitempty"`
 	Pods              int                  `json:"pods"`
+	NewestPodAt       string               `json:"newestPodAt,omitempty"`
 	Repository        *mcpSourceFact       `json:"repository,omitempty"`
 	Revision          *mcpRevisionFact     `json:"revision,omitempty"`
 	RevisionCandidate *mcpRevisionFact     `json:"revisionCandidate,omitempty"`
@@ -83,7 +84,6 @@ type mcpDeployment struct {
 	Sources        []gitops.DeploymentSource `json:"sources"`
 	OmittedSources int                       `json:"omittedSources,omitempty"`
 	SyncedAt       string                    `json:"syncedAt,omitempty"`
-	LatestRevision string                    `json:"latestRevision,omitempty"`
 	SourceCurrent  *bool                     `json:"sourceCurrent,omitempty"`
 }
 
@@ -168,6 +168,7 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 			Digest:            digest,
 			Platform:          img.Platform,
 			Pods:              img.Pods,
+			NewestPodAt:       img.NewestPodAt,
 			Repository:        projectMCPFact(img.Source.Repository),
 			Revision:          projectMCPRevision(img.Source.Revision),
 			RevisionCandidate: projectMCPRevision(img.Source.RevisionCandidate),
@@ -202,12 +203,12 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 			Sources:        sources,
 			OmittedSources: len(dep.Sources) - srcLimit,
 			SyncedAt:       dep.SyncedAt,
-			LatestRevision: dep.LatestRevision,
 			SourceCurrent:  dep.SourceCurrent,
 		}
 	}
 	if resp.DeploymentUnknown != nil {
-		proj.DeploymentUnknown = resp.DeploymentUnknown.Reason
+		du := *resp.DeploymentUnknown
+		proj.DeploymentUnknown = &du
 	}
 
 	// Enforce the 8 KiB ceiling even under worst-case max-length URLs/paths.

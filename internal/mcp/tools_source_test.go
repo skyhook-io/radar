@@ -349,7 +349,7 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 		len(got.Source.Deployment.Sources) != 1 ||
 		got.Source.Deployment.Sources[0].Revision != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ||
 		got.Source.Deployment.Sources[0].RepoURL != "https://github.com/acme/gitops.git" {
-		t.Fatalf("unexpected deployment = %+v (unknown=%q)", got.Source.Deployment, got.Source.DeploymentUnknown)
+		t.Fatalf("unexpected deployment = %+v (unknown=%+v)", got.Source.Deployment, got.Source.DeploymentUnknown)
 	}
 }
 
@@ -887,8 +887,8 @@ func TestGetResourceIncludeSource_ManagerSelectionParity(t *testing.T) {
 		if got.Source.Deployment != nil {
 			t.Fatalf("expected ambiguous deployment, got %+v", got.Source.Deployment)
 		}
-		if got.Source.DeploymentUnknown != gitops.DeploymentUnknownManagerAmbiguous {
-			t.Fatalf("deploymentUnknown = %q, want %q", got.Source.DeploymentUnknown, gitops.DeploymentUnknownManagerAmbiguous)
+		if got.Source.DeploymentUnknown == nil || got.Source.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerAmbiguous {
+			t.Fatalf("deploymentUnknown = %+v, want %q", got.Source.DeploymentUnknown, gitops.DeploymentUnknownManagerAmbiguous)
 		}
 	})
 
@@ -924,7 +924,8 @@ func TestGetResourceIncludeSource_ManagerSelectionParity(t *testing.T) {
 		if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Source == nil || got.Source.Deployment != nil || got.Source.DeploymentUnknown != gitops.DeploymentUnknownManagerUnreadable {
+		if got.Source == nil || got.Source.Deployment != nil ||
+			got.Source.DeploymentUnknown == nil || got.Source.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerUnreadable {
 			t.Fatalf("got source = %+v, want deploymentUnknown=%q", got.Source, gitops.DeploymentUnknownManagerUnreadable)
 		}
 	})
@@ -1054,12 +1055,13 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 	var bigImages []images.ImageSource
 	for i := range 12 {
 		bigImages = append(bigImages, images.ImageSource{
-			Container:  fmt.Sprintf("container-%02d", i),
-			Kind:       images.ContainerKindContainer,
-			Digest:     fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+1),
-			Platform:   "linux/amd64",
-			Pods:       1,
-			Provenance: images.ProvenanceRead,
+			Container:   fmt.Sprintf("container-%02d", i),
+			Kind:        images.ContainerKindContainer,
+			Digest:      fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+1),
+			Platform:    "linux/amd64",
+			Pods:        1,
+			NewestPodAt: "2026-11-28T11:55:00Z",
+			Provenance:  images.ProvenanceRead,
 			Source: imagesource.Evidence{
 				Repository: &imagesource.Fact{Value: longRepo, Origin: imagesource.OriginProvenance},
 				Revision:   &imagesource.Fact{Value: longRev, Origin: imagesource.OriginProvenance},
@@ -1069,10 +1071,12 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 	var bigSources []gitops.DeploymentSource
 	for range 6 {
 		bigSources = append(bigSources, gitops.DeploymentSource{
-			RepoURL:        longRepo,
-			Path:           strings.Repeat("p", 300),
-			Revision:       longRev,
-			TargetRevision: strings.Repeat("t", 100),
+			RepoURL:          longRepo,
+			Path:             strings.Repeat("p", 300),
+			AppliedRef:       "release/2026",
+			Revision:         longRev,
+			ComparedRevision: strings.Repeat("b", 40),
+			TargetRevision:   strings.Repeat("t", 100),
 		})
 	}
 	proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
@@ -1095,6 +1099,86 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 	}
 	if proj.OmittedRows <= 2 {
 		t.Fatalf("expected byte cap to trim extra rows beyond count cap, got omittedRows=%d", proj.OmittedRows)
+	}
+}
+
+func TestProjectMCPWorkloadSource_WireFields(t *testing.T) {
+	sourceCurrentFalse := false
+	fluxProj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Workload:   resourceid.NewRef("batch", "CronJob", "prod", "nightly"),
+		ObservedAt: "2026-11-29T12:00:00Z",
+		Images: []images.ImageSource{
+			{
+				Container:   "nightly",
+				Kind:        images.ContainerKindContainer,
+				Digest:      "ghcr.io/acme/nightly@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+				Pods:        1,
+				NewestPodAt: "2026-11-29T11:57:00Z",
+				Provenance:  images.ProvenanceRead,
+			},
+		},
+		Deployment: &gitops.Deployment{
+			Scope:         gitops.DeploymentScopeManager,
+			Manager:       resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps"),
+			Tool:          gitops.DeploymentToolFlux,
+			SyncStatus:    "Reconciling",
+			SourceCurrent: &sourceCurrentFalse,
+			Sources: []gitops.DeploymentSource{
+				{
+					RepoURL:          "https://github.com/acme/fleet.git",
+					Path:             "./prod/nightly",
+					AppliedRef:       "main",
+					Revision:         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					ComparedRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+					TargetRevision:   "main",
+				},
+			},
+		},
+	})
+	rawFlux, err := json.Marshal(fluxProj)
+	if err != nil {
+		t.Fatalf("marshal flux projection: %v", err)
+	}
+	if strings.Contains(string(rawFlux), "latestRevision") {
+		t.Fatalf("MCP projection must not emit removed latestRevision field: %s", rawFlux)
+	}
+	var decodedFlux map[string]any
+	if err := json.Unmarshal(rawFlux, &decodedFlux); err != nil {
+		t.Fatal(err)
+	}
+	row0 := decodedFlux["images"].([]any)[0].(map[string]any)
+	if row0["newestPodAt"] != "2026-11-29T11:57:00Z" {
+		t.Fatalf("newestPodAt = %v, want 2026-11-29T11:57:00Z", row0["newestPodAt"])
+	}
+	dep := decodedFlux["deployment"].(map[string]any)
+	if dep["tool"] != "fluxcd" {
+		t.Fatalf("deployment.tool = %v, want fluxcd", dep["tool"])
+	}
+	src0 := dep["sources"].([]any)[0].(map[string]any)
+	if src0["appliedRef"] != "main" || src0["comparedRevision"] != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		t.Fatalf("flux source = %v, want appliedRef=main and comparedRevision=bbbb...", src0)
+	}
+	if _, hasRef := src0["ref"]; hasRef {
+		t.Fatalf("flux source must not set Argo ref alias: %v", src0)
+	}
+
+	helmProj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Workload:          resourceid.NewRef("apps", "Deployment", "prod", "redis"),
+		ObservedAt:        "2026-11-29T12:00:00Z",
+		Images:            []images.ImageSource{},
+		DeploymentUnknown: &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnsupported, Tool: "helm"},
+	})
+	rawHelm, err := json.Marshal(helmProj)
+	if err != nil {
+		t.Fatalf("marshal helm projection: %v", err)
+	}
+	var decodedHelm map[string]any
+	if err := json.Unmarshal(rawHelm, &decodedHelm); err != nil {
+		t.Fatal(err)
+	}
+	du := decodedHelm["deploymentUnknown"].(map[string]any)
+	if du["reason"] != gitops.DeploymentUnknownManagerUnsupported || du["tool"] != "helm" {
+		t.Fatalf("deploymentUnknown = %v, want {reason: manager_unsupported, tool: helm}", du)
 	}
 }
 
