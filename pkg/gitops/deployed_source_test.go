@@ -215,7 +215,7 @@ func TestResolveDeployedSource_ArgoSyncedAtFallsBackToHistory(t *testing.T) {
 					"comparedTo": map[string]any{
 						"source": map[string]any{
 							"repoURL": "git@github.com:acme/gitops.git",
-							"path":    "deploy",
+							"path":    "deploy-new",
 						},
 					},
 				},
@@ -227,9 +227,9 @@ func TestResolveDeployedSource_ArgoSyncedAtFallsBackToHistory(t *testing.T) {
 					},
 				},
 				"history": []any{
-					map[string]any{"id": int64(1), "revision": "aaaaaaa111111111111111111111111111111111", "deployedAt": "2026-11-28T08:00:00Z"},
-					map[string]any{"id": int64(2), "revision": "bbbbbbb222222222222222222222222222222222", "deployedAt": "2026-11-28T09:00:00Z"},
-					map[string]any{"id": int64(3), "revision": "aaaaaaa111111111111111111111111111111111", "deployedAt": "2026-11-28T11:30:00Z"},
+					map[string]any{"id": int64(1), "revision": "aaaaaaa111111111111111111111111111111111", "deployedAt": "2026-11-28T08:00:00Z", "source": map[string]any{"repoURL": "git@github.com:acme/gitops.git", "path": "deploy"}},
+					map[string]any{"id": int64(2), "revision": "bbbbbbb222222222222222222222222222222222", "deployedAt": "2026-11-28T09:00:00Z", "source": map[string]any{"repoURL": "git@github.com:acme/gitops.git", "path": "deploy"}},
+					map[string]any{"id": int64(3), "revision": "aaaaaaa111111111111111111111111111111111", "deployedAt": "2026-11-28T11:30:00Z", "source": map[string]any{"repoURL": "git@github.com:acme/gitops.git", "path": "deploy"}},
 				},
 			},
 		},
@@ -242,8 +242,8 @@ func TestResolveDeployedSource_ArgoSyncedAtFallsBackToHistory(t *testing.T) {
 	if got.SyncedAt != "2026-11-28T11:30:00Z" {
 		t.Fatalf("SyncedAt = %q, want newest matching history entry 2026-11-28T11:30:00Z", got.SyncedAt)
 	}
-	if len(got.Sources) != 1 || got.Sources[0].RepoURL != "https://github.com/acme/gitops" {
-		t.Fatalf("Sources = %+v, want normalized SCP repoURL", got.Sources)
+	if len(got.Sources) != 1 || got.Sources[0].RepoURL != "https://github.com/acme/gitops" || got.Sources[0].Path != "deploy" {
+		t.Fatalf("Sources = %+v, want normalized SCP repoURL and deployed path", got.Sources)
 	}
 
 	// Dry-run succeeded operation must not count as syncedAt when no history matches.
@@ -251,8 +251,8 @@ func TestResolveDeployedSource_ArgoSyncedAtFallsBackToHistory(t *testing.T) {
 	_ = unstructured.SetNestedField(app.Object, true, "status", "operationState", "operation", "sync", "dryRun")
 	unstructured.RemoveNestedField(app.Object, "status", "history")
 	got, _ = ResolveDeployedSource(app, nil)
-	if got.SyncedAt != "" {
-		t.Fatalf("dryRun SyncedAt = %q, want empty", got.SyncedAt)
+	if got.SyncedAt != "" || len(got.Sources) != 0 {
+		t.Fatalf("dryRun got SyncedAt=%q Sources=%+v, want empty", got.SyncedAt, got.Sources)
 	}
 }
 
@@ -265,7 +265,12 @@ func TestResolveDeployedSource_ArgoMultiSource(t *testing.T) {
 			"status": map[string]any{
 				"sync": map[string]any{
 					"revisions": []any{"2.4.1", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
-					"comparedTo": map[string]any{
+				},
+				"operationState": map[string]any{
+					"phase":      "Succeeded",
+					"finishedAt": "2026-11-28T15:00:00Z",
+					"syncResult": map[string]any{
+						"revisions": []any{"2.4.1", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
 						"sources": []any{
 							map[string]any{
 								"repoURL":        "https://charts.example.com",
@@ -278,13 +283,6 @@ func TestResolveDeployedSource_ArgoMultiSource(t *testing.T) {
 								"targetRevision": "main",
 							},
 						},
-					},
-				},
-				"operationState": map[string]any{
-					"phase":      "Succeeded",
-					"finishedAt": "2026-11-28T15:00:00Z",
-					"syncResult": map[string]any{
-						"revisions": []any{"2.4.1", "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"},
 					},
 				},
 			},
@@ -317,12 +315,172 @@ func TestResolveDeployedSource_ArgoMultiSource(t *testing.T) {
 	}
 }
 
+func TestResolveDeployedSource_ArgoSelectiveSyncComparisonAndRefAliases(t *testing.T) {
+	t.Run("selective sync operationState without history is not promoted to deployment", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "selective"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":   "OutOfSync",
+						"revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					},
+					"operationState": map[string]any{
+						"phase":      "Succeeded",
+						"finishedAt": "2026-11-28T15:00:00Z",
+						"operation": map[string]any{
+							"sync": map[string]any{
+								"resources": []any{
+									map[string]any{"group": "", "kind": "ConfigMap", "name": "cm-1"},
+								},
+							},
+						},
+						"syncResult": map[string]any{
+							"revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+							"source": map[string]any{
+								"repoURL": "https://github.com/acme/gitops.git",
+								"path":    "apps/api",
+							},
+						},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if len(got.Sources) != 0 || got.SyncedAt != "" {
+			t.Fatalf("selective sync must not become deployment: Sources=%+v SyncedAt=%q", got.Sources, got.SyncedAt)
+		}
+		if got.SyncStatus != "OutOfSync" || got.LatestRevision != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+			t.Fatalf("comparison fields: SyncStatus=%q LatestRevision=%q", got.SyncStatus, got.LatestRevision)
+		}
+	})
+
+	t.Run("no history with Synced comparison stays in syncStatus and latestRevision only", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "preexisting"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":   "Synced",
+						"revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						"comparedTo": map[string]any{
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/gitops.git",
+								"path":           "apps/preexisting",
+								"targetRevision": "main",
+							},
+						},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.Sources == nil || len(got.Sources) != 0 || got.SyncedAt != "" {
+			t.Fatalf("comparison must not become deployed source: Sources=%#v SyncedAt=%q", got.Sources, got.SyncedAt)
+		}
+		if got.SyncStatus != "Synced" || got.LatestRevision != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+			t.Fatalf("SyncStatus=%q LatestRevision=%q", got.SyncStatus, got.LatestRevision)
+		}
+	})
+
+	t.Run("revision-only history does not attach changed chart path from comparedTo when version matches", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "chart-app"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":   "Synced",
+						"revision": "1.2.3",
+						"comparedTo": map[string]any{
+							"source": map[string]any{
+								"repoURL":        "https://github.com/acme/new-charts.git",
+								"path":           "charts/v2",
+								"targetRevision": "1.2.3",
+							},
+						},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(1),
+							"revision":   "1.2.3",
+							"deployedAt": "2026-11-28T10:00:00Z",
+						},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		want := []DeploymentSource{{Revision: "1.2.3"}}
+		if !reflect.DeepEqual(got.Sources, want) {
+			t.Fatalf("Sources = %+v, want %+v (unknown historical source must not borrow comparedTo path/repo)", got.Sources, want)
+		}
+		if got.SyncedAt != "2026-11-28T10:00:00Z" {
+			t.Fatalf("SyncedAt = %q", got.SyncedAt)
+		}
+	})
+
+	t.Run("two values-only sources from one repo preserve distinct ref aliases", func(t *testing.T) {
+		app := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "multi-values"},
+				"status": map[string]any{
+					"sync": map[string]any{
+						"status":    "Synced",
+						"revisions": []any{"3.1.0", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(7),
+							"deployedAt": "2026-11-28T14:00:00Z",
+							"revisions":  []any{"3.1.0", "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"},
+							"sources": []any{
+								map[string]any{"repoURL": "https://charts.example.com", "chart": "app", "targetRevision": "3.1.0"},
+								map[string]any{"repoURL": "https://github.com/acme/values.git", "targetRevision": "main", "ref": "baseValues"},
+								map[string]any{"repoURL": "https://github.com/acme/values.git", "targetRevision": "prod", "ref": "envValues"},
+							},
+						},
+					},
+				},
+			},
+		}
+		got, unknown := ResolveDeployedSource(app, nil)
+		if unknown != nil || got == nil {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		want := []DeploymentSource{
+			{RepoURL: "https://charts.example.com", Chart: "app", Revision: "3.1.0", TargetRevision: "3.1.0"},
+			{RepoURL: "https://github.com/acme/values.git", Ref: "baseValues", Revision: "1111111111111111111111111111111111111111", TargetRevision: "main"},
+			{RepoURL: "https://github.com/acme/values.git", Ref: "envValues", Revision: "2222222222222222222222222222222222222222", TargetRevision: "prod"},
+		}
+		if !reflect.DeepEqual(got.Sources, want) {
+			t.Fatalf("Sources = %+v\nwant %+v", got.Sources, want)
+		}
+	})
+}
+
 func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	ks := &unstructured.Unstructured{
 		Object: map[string]any{
 			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
 			"kind":       "Kustomization",
-			"metadata":   map[string]any{"namespace": "flux-system", "name": "apps"},
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "apps", "generation": int64(2)},
 			"spec": map[string]any{
 				"path": "./clusters/prod/apps",
 				"sourceRef": map[string]any{
@@ -331,7 +489,12 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 				},
 			},
 			"status": map[string]any{
-				"lastAppliedRevision": "main@sha1:0123456789abcdef0123456789abcdef01234567",
+				"observedGeneration":    int64(2),
+				"lastAppliedRevision":   "main@sha1:0123456789abcdef0123456789abcdef01234567",
+				"lastAttemptedRevision": "main@sha1:0123456789abcdef0123456789abcdef01234567",
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)},
+				},
 				"history": []any{
 					map[string]any{
 						"lastReconciled":       "2026-11-28T14:00:00Z",
@@ -346,10 +509,19 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 		Object: map[string]any{
 			"apiVersion": "source.toolkit.fluxcd.io/v1",
 			"kind":       "GitRepository",
-			"metadata":   map[string]any{"namespace": "flux-system", "name": "fleet-infra"},
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "fleet-infra", "generation": int64(1)},
 			"spec": map[string]any{
 				"url": "https://token:secret@github.com/acme/fleet-infra.git?foo=bar",
 				"ref": map[string]any{"branch": "main"},
+			},
+			"status": map[string]any{
+				"observedGeneration": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+				},
+				"artifact": map[string]any{
+					"revision": "main@sha1:0123456789abcdef0123456789abcdef01234567",
+				},
 			},
 		},
 	}
@@ -366,9 +538,10 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 		t.Fatalf("got (%+v, %+v)", got, unknown)
 	}
 	want := &Deployment{
-		Scope:   DeploymentScopeManager,
-		Manager: resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps"),
-		Tool:    DeploymentToolFlux,
+		Scope:      DeploymentScopeManager,
+		Manager:    resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps"),
+		Tool:       DeploymentToolFlux,
+		SyncStatus: "Synced",
 		Sources: []DeploymentSource{{
 			RepoURL:        "https://github.com/acme/fleet-infra.git",
 			Path:           "./clusters/prod/apps",
@@ -383,13 +556,57 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	}
 
 	// Cross-namespace source that caller cannot read: URL is omitted, revision kept.
-	_ = unstructured.SetNestedField(ks.Object, "restricted", "spec", "sourceRef", "namespace")
-	gotNoURL, unknown := ResolveDeployedSource(ks, func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false })
+	ksCross := ks.DeepCopy()
+	_ = unstructured.SetNestedField(ksCross.Object, "restricted", "spec", "sourceRef", "namespace")
+	gotNoURL, unknown := ResolveDeployedSource(ksCross, func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false })
 	if unknown != nil || gotNoURL == nil || len(gotNoURL.Sources) != 1 {
 		t.Fatalf("cross-ns denied got (%+v, %+v)", gotNoURL, unknown)
 	}
 	if gotNoURL.Sources[0].RepoURL != "" || gotNoURL.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("cross-ns denied source = %+v, want empty RepoURL and kept Revision", gotNoURL.Sources[0])
+	}
+
+	// Changed sourceRef / path before reconciliation (generation > observedGeneration):
+	// keep revision + syncedAt, omit repoURL/path/targetRevision, set sourceCurrent=false.
+	ksChanged := ks.DeepCopy()
+	_ = unstructured.SetNestedField(ksChanged.Object, int64(3), "metadata", "generation")
+	_ = unstructured.SetNestedField(ksChanged.Object, "./clusters/other", "spec", "path")
+	_ = unstructured.SetNestedField(ksChanged.Object, "new-repo", "spec", "sourceRef", "name")
+	gotChanged, _ := ResolveDeployedSource(ksChanged, lookup)
+	if gotChanged.SourceCurrent == nil || *gotChanged.SourceCurrent != false {
+		t.Fatalf("changed sourceRef SourceCurrent = %v, want false", gotChanged.SourceCurrent)
+	}
+	if len(gotChanged.Sources) != 1 || gotChanged.Sources[0].RepoURL != "" || gotChanged.Sources[0].Path != "" ||
+		gotChanged.Sources[0].TargetRevision != "" || gotChanged.Sources[0].Ref != "main" ||
+		gotChanged.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" || gotChanged.SyncedAt != "2026-11-28T14:00:00Z" {
+		t.Fatalf("changed sourceRef deployment = %+v", gotChanged)
+	}
+
+	// In-place URL edit on GitRepository while Kustomization is still Ready=True:
+	// (a) GitRepository generation drifted, or (b) GitRepository reconciled a new artifact revision.
+	repoEdited := gitRepo.DeepCopy()
+	_ = unstructured.SetNestedField(repoEdited.Object, int64(2), "metadata", "generation")
+	_ = unstructured.SetNestedField(repoEdited.Object, "https://github.com/acme/repo-b.git", "spec", "url")
+	gotEdited, _ := ResolveDeployedSource(ks, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+		return repoEdited, true
+	})
+	if gotEdited.SourceCurrent == nil || *gotEdited.SourceCurrent != false {
+		t.Fatalf("in-place URL edit (gen drift) SourceCurrent = %v, want false", gotEdited.SourceCurrent)
+	}
+	if len(gotEdited.Sources) != 1 || gotEdited.Sources[0].RepoURL != "" || gotEdited.Sources[0].Path != "" ||
+		gotEdited.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("in-place URL edit (gen drift) deployment = %+v", gotEdited)
+	}
+
+	repoNewArtifact := repoEdited.DeepCopy()
+	_ = unstructured.SetNestedField(repoNewArtifact.Object, int64(2), "status", "observedGeneration")
+	_ = unstructured.SetNestedSlice(repoNewArtifact.Object, []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)}}, "status", "conditions")
+	_ = unstructured.SetNestedField(repoNewArtifact.Object, "main@sha1:ffffffffffffffffffffffffffffffffffffffff", "status", "artifact", "revision")
+	gotNewArt, _ := ResolveDeployedSource(ks, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+		return repoNewArtifact, true
+	})
+	if gotNewArt.SourceCurrent == nil || *gotNewArt.SourceCurrent != false || gotNewArt.Sources[0].RepoURL != "" {
+		t.Fatalf("in-place URL edit (artifact mismatch) deployment = %+v", gotNewArt)
 	}
 }
 
@@ -398,7 +615,7 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 		Object: map[string]any{
 			"apiVersion": "helm.toolkit.fluxcd.io/v2",
 			"kind":       "HelmRelease",
-			"metadata":   map[string]any{"namespace": "apps", "name": "api"},
+			"metadata":   map[string]any{"namespace": "apps", "name": "api", "generation": int64(3)},
 			"spec": map[string]any{
 				"chart": map[string]any{
 					"spec": map[string]any{
@@ -413,14 +630,13 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 				},
 			},
 			"status": map[string]any{
+				"observedGeneration":    int64(3),
+				"lastAppliedRevision":   "1.8.2",
+				"lastAttemptedRevision": "1.8.2",
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(3)},
+				},
 				"history": []any{
-					map[string]any{
-						"version":      int64(4),
-						"chartName":    "api-chart",
-						"chartVersion": "1.9.0",
-						"status":       "failed",
-						"lastDeployed": "2026-11-28T16:00:00Z",
-					},
 					map[string]any{
 						"version":      int64(3),
 						"chartName":    "api-chart",
@@ -436,26 +652,35 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 		Object: map[string]any{
 			"apiVersion": "source.toolkit.fluxcd.io/v1",
 			"kind":       "HelmRepository",
-			"metadata":   map[string]any{"namespace": "flux-system", "name": "internal-charts"},
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "internal-charts", "generation": int64(1)},
 			"spec": map[string]any{
 				"url": "oci://registry.example.com/charts?secret=no",
+			},
+			"status": map[string]any{
+				"observedGeneration": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+				},
 			},
 		},
 	}
 
-	got, unknown := ResolveDeployedSource(hr, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+	lookup := func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
 		if ref == resourceid.NewRef("source.toolkit.fluxcd.io", "HelmRepository", "flux-system", "internal-charts") {
 			return helmRepo, true
 		}
 		return nil, false
-	})
+	}
+
+	got, unknown := ResolveDeployedSource(hr, lookup)
 	if unknown != nil || got == nil {
 		t.Fatalf("got (%+v, %+v)", got, unknown)
 	}
 	want := &Deployment{
-		Scope:   DeploymentScopeManager,
-		Manager: resourceid.NewRef("helm.toolkit.fluxcd.io", "HelmRelease", "apps", "api"),
-		Tool:    DeploymentToolFlux,
+		Scope:      DeploymentScopeManager,
+		Manager:    resourceid.NewRef("helm.toolkit.fluxcd.io", "HelmRelease", "apps", "api"),
+		Tool:       DeploymentToolFlux,
+		SyncStatus: "Synced",
 		Sources: []DeploymentSource{{
 			RepoURL:        "oci://registry.example.com/charts",
 			Chart:          "api-chart",
@@ -466,6 +691,58 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+
+	// Failed upgrade: chart name/version come from deployed history snapshot (not spec),
+	// source URL and targetRevision are omitted, and sourceCurrent=false.
+	hrFailed := hr.DeepCopy()
+	_ = unstructured.SetNestedField(hrFailed.Object, "renamed-chart", "spec", "chart", "spec", "chart")
+	_ = unstructured.SetNestedField(hrFailed.Object, "2.x", "spec", "chart", "spec", "version")
+	_ = unstructured.SetNestedField(hrFailed.Object, int64(4), "metadata", "generation")
+	_ = unstructured.SetNestedField(hrFailed.Object, int64(4), "status", "observedGeneration")
+	_ = unstructured.SetNestedField(hrFailed.Object, "1.9.0", "status", "lastAttemptedRevision")
+	_ = unstructured.SetNestedSlice(hrFailed.Object, []any{
+		map[string]any{"type": "Ready", "status": "False", "reason": "UpgradeFailed", "observedGeneration": int64(4)},
+	}, "status", "conditions")
+	_ = unstructured.SetNestedSlice(hrFailed.Object, []any{
+		map[string]any{
+			"version":      int64(4),
+			"chartName":    "renamed-chart",
+			"chartVersion": "1.9.0",
+			"status":       "failed",
+			"lastDeployed": "2026-11-28T16:00:00Z",
+		},
+		map[string]any{
+			"version":      int64(3),
+			"chartName":    "api-chart",
+			"chartVersion": "1.8.2",
+			"status":       "deployed",
+			"lastDeployed": "2026-11-28T13:00:00Z",
+		},
+	}, "status", "history")
+
+	gotFailed, _ := ResolveDeployedSource(hrFailed, lookup)
+	if gotFailed.SourceCurrent == nil || *gotFailed.SourceCurrent != false {
+		t.Fatalf("failed upgrade SourceCurrent = %v, want false", gotFailed.SourceCurrent)
+	}
+	wantFailedSrc := []DeploymentSource{{
+		Chart:    "api-chart",
+		Revision: "1.8.2",
+	}}
+	if !reflect.DeepEqual(gotFailed.Sources, wantFailedSrc) || gotFailed.SyncedAt != "2026-11-28T13:00:00Z" {
+		t.Fatalf("failed upgrade deployment = %+v, want sources=%+v syncedAt=2026-11-28T13:00:00Z", gotFailed, wantFailedSrc)
+	}
+
+	// In-place URL edit on HelmRepository: source URL omitted and sourceCurrent=false.
+	repoEdited := helmRepo.DeepCopy()
+	_ = unstructured.SetNestedField(repoEdited.Object, int64(2), "metadata", "generation")
+	_ = unstructured.SetNestedField(repoEdited.Object, "oci://other-registry.example.com/charts", "spec", "url")
+	gotRepoEdited, _ := ResolveDeployedSource(hr, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+		return repoEdited, true
+	})
+	if gotRepoEdited.SourceCurrent == nil || *gotRepoEdited.SourceCurrent != false ||
+		len(gotRepoEdited.Sources) != 1 || gotRepoEdited.Sources[0].RepoURL != "" || gotRepoEdited.Sources[0].Chart != "api-chart" {
+		t.Fatalf("in-place HelmRepository URL edit deployment = %+v", gotRepoEdited)
 	}
 }
 
@@ -737,6 +1014,76 @@ func TestRedactDeploymentURL(t *testing.T) {
 		{
 			name: "unparseable scheme url fails closed to empty",
 			raw:  "https://user:s3cr3t@host:notaport/path",
+			want: "",
+		},
+		{
+			name: "allowed oci s3 gs ssh git schemes strip userinfo query fragment",
+			raw:  "s3://key:secret@my-bucket/manifests?X-Amz-Signature=topsecret#frag",
+			want: "s3://my-bucket/manifests",
+		},
+		{
+			name: "gs scheme accepted and redacted",
+			raw:  "gs://my-gcs-bucket/releases?token=abc",
+			want: "gs://my-gcs-bucket/releases",
+		},
+		{
+			name: "opaque URI with embedded :// rejected",
+			raw:  "http:user:s3cr3t@example.com://foo/bar",
+			want: "",
+		},
+		{
+			name: "opaque URI with scheme prefix and @ rejected",
+			raw:  "http:s3cr3t@example.com:org/repo",
+			want: "",
+		},
+		{
+			name: "opaque URI with scheme prefix and port rejected",
+			raw:  "http:8080/secret-path",
+			want: "",
+		},
+		{
+			name: "opaque mailto URI rejected",
+			raw:  "mailto:user:secret@example.com",
+			want: "",
+		},
+		{
+			name: "opaque data URI rejected",
+			raw:  "data:text/plain;base64,c2VjcmV0",
+			want: "",
+		},
+		{
+			name: "unsupported javascript scheme rejected",
+			raw:  "javascript://user:secret@example.com/%0aalert(1)",
+			want: "",
+		},
+		{
+			name: "unsupported file scheme rejected",
+			raw:  "file:///etc/passwd",
+			want: "",
+		},
+		{
+			name: "unsupported ftp scheme rejected",
+			raw:  "ftp://user:pass@files.example.com/repo",
+			want: "",
+		},
+		{
+			name: "hierarchical URL without host rejected",
+			raw:  "https:///only/a/path",
+			want: "",
+		},
+		{
+			name: "port zero rejected",
+			raw:  "https://git.internal:0/org/repo",
+			want: "",
+		},
+		{
+			name: "dot-dot path traversal rejected",
+			raw:  "https://git.internal/org/../secret",
+			want: "",
+		},
+		{
+			name: "control character rejected",
+			raw:  "https://git.internal/org/repo\nX-Inject: 1",
 			want: "",
 		},
 	}
