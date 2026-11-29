@@ -74,6 +74,7 @@ import { DiagnosticsOverlay, type DiagnosticsFocus } from './components/ui/Diagn
 import { useEventSource } from './hooks/useEventSource'
 import { useResetViewsOnContextChange } from './hooks/useResetViewsOnContextChange'
 import { debugNamespaceLog, refetchOnResourceEvents, resourceEventKey, useNamespaces, useNamespaceScope, useSetActiveNamespace, isAppliedNamespaceSwitch, useAuthMe, useAuditBadges, useClusterInfo, useCapabilities } from './api/client'
+import { createWorkloadSourceInvalidator, type WorkloadSourceInvalidator } from './api/workloadSource'
 import { buildAuditSeverityMap } from './utils/auditBadges'
 import { isInNamespaceScope, scopeNodesToNamespaces } from './utils/topology-namespace'
 import { routePath, apiUrl, getApiBase, getAuthHeaders, getCredentialsMode, stripBasename } from './api/config'
@@ -1175,6 +1176,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     timer: number | null
   }>({ updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null })
   const timelineInvalidationRef = useRef<{ timer: number | null }>({ timer: null })
+  const workloadSourceInvalidatorRef = useRef<WorkloadSourceInvalidator | null>(null)
+  if (!workloadSourceInvalidatorRef.current) {
+    workloadSourceInvalidatorRef.current = createWorkloadSourceInvalidator()
+  }
 
   const handleK8sEvent = useCallback((event: K8sEvent) => {
     // The timeline consumes every frame — including the K8s Event kind the
@@ -1196,6 +1201,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // Skip K8s Event kind — informational, not resource mutations
     if (event.kind === 'Event') return
+
+    workloadSourceInvalidatorRef.current?.handleEvent(queryClient, event)
 
     const kind = kindToPluralWithGroup(event.kind, event.group ?? '')
     const structural = event.operation === 'add' || event.operation === 'delete'
@@ -1310,6 +1317,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
     slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
     timelineInvalidationRef.current = { timer: null }
+    workloadSourceInvalidatorRef.current?.reset()
   }, [])
 
   // SSE connection for real-time updates — no namespace filter for small/medium clusters (frontend filters).
@@ -1335,6 +1343,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       fastInvalidationRef.current = { changedKinds: new Set(), changedObjects: new Set(), structuralKinds: new Set(), environmentNamespaces: new Set(), environmentPods: new Map(), secretsChanged: false, timer: null }
       slowInvalidationRef.current = { updatedKinds: new Set(), gitopsRowsChanged: false, gitopsCountsChanged: false, timer: null }
       timelineInvalidationRef.current = { timer: null }
+      workloadSourceInvalidatorRef.current?.reset()
 
       // Close any open drawers/overlays — old cluster's resources don't exist on the new one
       // (?full=1 is cleared by the URL reset below).

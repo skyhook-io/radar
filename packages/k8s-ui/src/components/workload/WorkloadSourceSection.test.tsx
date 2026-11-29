@@ -288,7 +288,36 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: withoutEvidence }} />)
     })
     expect(host.textContent).not.toContain("Build provenance couldn't be read; showing image metadata only.")
+    expect(host.textContent).toContain("Build provenance couldn't be read, so Radar can't tell which commit this is.")
+    expect(host.textContent).not.toContain("doesn't say which commit it was built from")
+    expect(host.textContent).not.toContain('org.opencontainers.image.source')
   })
+
+  it.each([
+    ['rate_limited', "Build provenance couldn't be read (registry rate-limited lookups), so Radar can't tell which commit this is."],
+    ['budget_exhausted', "Build provenance couldn't be read (lookup timed out or hit the per-request limit), so Radar can't tell which commit this is."],
+    ['registry_unavailable', "Build provenance couldn't be read (couldn't reach the image registry), so Radar can't tell which commit this is."],
+  ] as const)(
+    'explains unreadable provenance with %s reason instead of no-metadata CI advice when a row has no facts',
+    (reason, expectedCopy) => {
+      const data = makeResponse({
+        images: [
+          makeImage({
+            provenance: 'unreadable',
+            source: {},
+            unknown: { reason },
+          }),
+        ],
+      })
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+      })
+      expect(host.textContent).toContain(expectedCopy)
+      expect(host.textContent).not.toContain("doesn't say which commit it was built from")
+      expect(host.textContent).not.toContain('org.opencontainers.image.source')
+      expect(host.textContent).not.toContain('showing image metadata only')
+    },
+  )
 
   it('renders unpaired lower facts as unverified with a muted note instead of linking cross-origin', () => {
     const provSha = '1111111111111111111111111111111111111111'
