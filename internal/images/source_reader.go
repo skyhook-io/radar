@@ -1211,7 +1211,7 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 			failureReason:    SourceUnknownPlatformUnknown,
 		}, false, false, nil
 	case platformSelectMultiple:
-		return r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, idx, idxManifest.Manifests, sel.candidates)
+		return r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, ref, idx, idxManifest.Manifests, sel.candidates)
 	}
 
 	childDesc := sel.descriptor
@@ -1242,7 +1242,7 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 	return res, provRateLimited, provInterrupted, nil
 }
 
-func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, cancelLookup context.CancelFunc, idx v1.ImageIndex, manifests []v1.Descriptor, candidates []v1.Descriptor) (sourceFetchResult, bool, bool, error) {
+func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, cancelLookup context.CancelFunc, ref name.Reference, idx v1.ImageIndex, manifests []v1.Descriptor, candidates []v1.Descriptor) (sourceFetchResult, bool, bool, error) {
 	if len(candidates) > maxMultiArchChildren {
 		return sourceFetchResult{
 			provenanceStatus: ProvenanceNotChecked,
@@ -1271,6 +1271,7 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	anyRateLimited := false
 	anyInterrupted := false
 	anyUnreadable := false
+	imageRef := ref.Context().Name()
 
 	for i, childDesc := range candidates {
 		var prov *imagesource.Provenance
@@ -1295,6 +1296,7 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 		childEvs[i] = imagesource.Resolve(imagesource.Inputs{
 			Labels:        res.labels,
 			ImageEnv:      res.imageEnv,
+			ImageRef:      imageRef,
 			ConfigCreated: res.configCreated,
 			Provenance:    res.provenance,
 		})
@@ -1325,20 +1327,25 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 		}
 	}
 
-	// All children agree: prefer a child whose provenance was read as the
-	// representative so full provenance evidence is returned.
-	bestIdx := 0
-	for i, res := range childResults {
-		if res.provenanceStatus == ProvenanceRead {
-			bestIdx = i
-			break
-		}
+	merged := mergeMultiArchEvidence(childResults, childEvs, anyUnreadable)
+	return merged, anyRateLimited, anyInterrupted, nil
+}
+
+func sourceOriginRank(o imagesource.Origin) int {
+	switch o {
+	case imagesource.OriginProvenance:
+		return 1
+	case imagesource.OriginOCILabel:
+		return 2
+	case imagesource.OriginLabelSchema:
+		return 3
+	case imagesource.OriginPodEnv:
+		return 4
+	case imagesource.OriginImageEnv:
+		return 5
+	default:
+		return 6
 	}
-	chosen := childResults[bestIdx]
-	if anyUnreadable {
-		chosen.provenanceStatus = ProvenanceUnreadable
-	}
-	return chosen, anyRateLimited, anyInterrupted, nil
 }
 
 func childrenEvidenceAgree(evs []imagesource.Evidence) bool {
@@ -1346,27 +1353,180 @@ func childrenEvidenceAgree(evs []imagesource.Evidence) bool {
 		return true
 	}
 	base := evs[0]
+	var longestRev string
+	if base.Revision != nil {
+		longestRev = base.Revision.Value
+	}
 	for _, ev := range evs[1:] {
 		if (base.Repository == nil) != (ev.Repository == nil) {
 			return false
 		}
-		if base.Repository != nil && !strings.EqualFold(base.Repository.Value, ev.Repository.Value) {
-			return false
+		if base.Repository != nil {
+			if !strings.EqualFold(base.Repository.Value, ev.Repository.Value) {
+				return false
+			}
+			if base.Repository.Suspect != ev.Repository.Suspect {
+				return false
+			}
 		}
 		if (base.Revision == nil) != (ev.Revision == nil) {
 			return false
 		}
 		if base.Revision != nil {
-			a, b := base.Revision.Value, ev.Revision.Value
-			if a != b && !strings.HasPrefix(a, b) && !strings.HasPrefix(b, a) {
+			b := ev.Revision.Value
+			if longestRev != b && !strings.HasPrefix(longestRev, b) && !strings.HasPrefix(b, longestRev) {
 				return false
 			}
-			if (base.Revision.Suspect == imagesource.SuspectDirtyCheckout) != (ev.Revision.Suspect == imagesource.SuspectDirtyCheckout) {
+			if len(b) > len(longestRev) {
+				longestRev = b
+			}
+			if base.Revision.Suspect != ev.Revision.Suspect {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// mergeMultiArchEvidence merges agreeing child results conservatively without
+// upgrading any field's origin or provenance status. When all children share
+// the same origin per field (and same suspect flags, verified by
+// childrenEvidenceAgree), that evidence is kept; when values agree but origins
+// differ, each field is downgraded to the weakest origin observed across
+// children and provenance is only reported as read when every child had
+// provenance.
+func mergeMultiArchEvidence(childResults []sourceFetchResult, childEvs []imagesource.Evidence, anyUnreadable bool) sourceFetchResult {
+	allProvenanceRead := len(childResults) > 0
+	for _, res := range childResults {
+		if res.provenanceStatus != ProvenanceRead {
+			allProvenanceRead = false
+			break
+		}
+	}
+	provStatus := ProvenanceNone
+	switch {
+	case anyUnreadable:
+		provStatus = ProvenanceUnreadable
+	case allProvenanceRead:
+		provStatus = ProvenanceRead
+	}
+
+	baseEv := childEvs[0]
+	sameOrigins := true
+	for _, ev := range childEvs[1:] {
+		if baseEv.Repository != nil && baseEv.Repository.Origin != ev.Repository.Origin {
+			sameOrigins = false
+			break
+		}
+		if baseEv.Revision != nil && baseEv.Revision.Origin != ev.Revision.Origin {
+			sameOrigins = false
+			break
+		}
+	}
+
+	if sameOrigins {
+		chosenIdx := 0
+		if baseEv.Revision != nil {
+			for i := 1; i < len(childEvs); i++ {
+				if len(childEvs[i].Revision.Value) < len(childEvs[chosenIdx].Revision.Value) {
+					chosenIdx = i
+				}
+			}
+		}
+		chosen := childResults[chosenIdx]
+		chosen.provenanceStatus = provStatus
+		chosen.resolvedPlatform = v1.Platform{}
+		chosen.platformResolved = false
+		return chosen
+	}
+
+	repoIdx := -1
+	if baseEv.Repository != nil {
+		repoIdx = 0
+		for i := 1; i < len(childEvs); i++ {
+			if sourceOriginRank(childEvs[i].Repository.Origin) > sourceOriginRank(childEvs[repoIdx].Repository.Origin) {
+				repoIdx = i
+			}
+		}
+	}
+	revIdx := -1
+	if baseEv.Revision != nil {
+		revIdx = 0
+		for i := 1; i < len(childEvs); i++ {
+			curRank := sourceOriginRank(childEvs[i].Revision.Origin)
+			bestRank := sourceOriginRank(childEvs[revIdx].Revision.Origin)
+			if curRank > bestRank || (curRank == bestRank && len(childEvs[i].Revision.Value) < len(childEvs[revIdx].Revision.Value)) {
+				revIdx = i
+			}
+		}
+	}
+
+	merged := sourceFetchResult{
+		provenanceStatus: provStatus,
+	}
+	setLabel := func(k, v string) {
+		if v == "" {
+			return
+		}
+		if merged.labels == nil {
+			merged.labels = make(map[string]string, 4)
+		}
+		merged.labels[k] = v
+	}
+	ensureProv := func() *imagesource.Provenance {
+		if merged.provenance == nil {
+			merged.provenance = &imagesource.Provenance{}
+		}
+		return merged.provenance
+	}
+
+	if repoIdx >= 0 {
+		fact := childEvs[repoIdx].Repository
+		switch fact.Origin {
+		case imagesource.OriginProvenance:
+			ensureProv().Source = fact.Value
+		case imagesource.OriginOCILabel:
+			setLabel("org.opencontainers.image.source", fact.Value)
+		case imagesource.OriginLabelSchema:
+			setLabel("org.label-schema.vcs-url", fact.Value)
+		case imagesource.OriginImageEnv:
+			merged.imageEnv = append(merged.imageEnv, envDDGitRepoURL+"="+fact.Value)
+		}
+		if fact.Suspect == imagesource.SuspectMayBeInherited {
+			copyInheritedHints(&merged, setLabel, childResults[repoIdx])
+		}
+	}
+
+	if revIdx >= 0 {
+		fact := childEvs[revIdx].Revision
+		switch fact.Origin {
+		case imagesource.OriginProvenance:
+			p := ensureProv()
+			p.Revision = fact.Value
+			p.Dirty = fact.Suspect == imagesource.SuspectDirtyCheckout
+		case imagesource.OriginOCILabel:
+			setLabel("org.opencontainers.image.revision", fact.Value)
+		case imagesource.OriginLabelSchema:
+			setLabel("org.label-schema.vcs-ref", fact.Value)
+		case imagesource.OriginImageEnv:
+			merged.imageEnv = append(merged.imageEnv, envDDGitCommitSHA+"="+fact.Value)
+		}
+		if fact.Suspect == imagesource.SuspectMayBeInherited {
+			copyInheritedHints(&merged, setLabel, childResults[revIdx])
+		}
+	}
+
+	return merged
+}
+
+func copyInheritedHints(dst *sourceFetchResult, setLabel func(k, v string), src sourceFetchResult) {
+	if baseName := src.labels["org.opencontainers.image.base.name"]; baseName != "" && dst.labels["org.opencontainers.image.base.name"] == "" {
+		setLabel("org.opencontainers.image.base.name", baseName)
+	}
+	if created := src.labels["org.opencontainers.image.created"]; created != "" && !src.configCreated.IsZero() && dst.configCreated.IsZero() {
+		setLabel("org.opencontainers.image.created", created)
+		dst.configCreated = src.configCreated
+	}
 }
 
 func readBoundedConfig(img v1.Image) (*v1.ConfigFile, error) {

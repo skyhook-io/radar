@@ -2814,3 +2814,258 @@ func TestSourceReader_PassesImageRefForCreatedStalenessOwnerMatch(t *testing.T) 
 		t.Fatalf("app rev = %+v, want suspect may_be_inherited", app.Source.Revision)
 	}
 }
+
+func TestSourceReader_MultiArchConservativeEvidenceMerge(t *testing.T) {
+	const (
+		wantRepo = "https://github.com/skyhook-io/radar"
+		wantRev  = "fcfc5a7ea5eb4e0aea98f0f8f8724af43e2baf71"
+	)
+
+	makeAttestation := func(t *testing.T, child v1.Image) (v1.Image, v1.Hash) {
+		t.Helper()
+		d, err := child.Digest()
+		if err != nil {
+			t.Fatalf("child.Digest: %v", err)
+		}
+		provLayer := static.NewLayer(loadRadarProvenanceForDigest(t, d), types.MediaType("application/vnd.in-toto+json"))
+		att := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       provLayer,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		return att, d
+	}
+
+	t.Run("amd64 provenance plus arm64 oci-label with same values downgrades to oci-label and provenance none", func(t *testing.T) {
+		host, rt := newSourceTestRegistry(t, nil)
+
+		// amd64 has BuildKit provenance (plus an unrelated inherited base label that must not leak).
+		amdImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/base/distroless",
+			"org.opencontainers.image.revision": "1111111111111111111111111111111111111111",
+		}, nil, time.Time{})
+		amdAtt, amdDigest := makeAttestation(t, amdImg)
+
+		// arm64 has no provenance, only OCI labels with the same repo and commit.
+		armImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   wantRepo,
+			"org.opencontainers.image.revision": wantRev,
+		}, nil, time.Time{})
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+			mutate.IndexAddendum{
+				Add: amdAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": amdDigest.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/mixed-prov-label:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/mixed-prov-label@" + idxDigest.String()
+
+		reader := newTestSourceReader(rt)
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/mixed-prov-label:v1", indexRef)
+		got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(got) != 1 || got[0].Unknown != nil {
+			t.Fatalf("got %+v, want merged success", got)
+		}
+		row := got[0]
+		if !row.PlatformAssumed || row.Platform != "" {
+			t.Fatalf("Platform=%q PlatformAssumed=%v, want empty and true", row.Platform, row.PlatformAssumed)
+		}
+		if row.Provenance != ProvenanceNone {
+			t.Fatalf("Provenance = %q, want %q (must not report read when arm64 lacked provenance)", row.Provenance, ProvenanceNone)
+		}
+		if row.Source.Repository == nil || row.Source.Repository.Value != wantRepo || row.Source.Repository.Origin != imagesource.OriginOCILabel || row.Source.Repository.Suspect != "" {
+			t.Fatalf("Repository = %+v, want %q from %q", row.Source.Repository, wantRepo, imagesource.OriginOCILabel)
+		}
+		if row.Source.Revision == nil || row.Source.Revision.Value != wantRev || row.Source.Revision.Origin != imagesource.OriginOCILabel || row.Source.Revision.Suspect != "" {
+			t.Fatalf("Revision = %+v, want %q from %q", row.Source.Revision, wantRev, imagesource.OriginOCILabel)
+		}
+	})
+
+	t.Run("all children with matching provenance keep provenance origin and status read", func(t *testing.T) {
+		host, rt := newSourceTestRegistry(t, nil)
+
+		amdImg := makeImageWithConfig(t, map[string]string{"org.opencontainers.image.title": "amd"}, nil, time.Time{})
+		armImg := makeImageWithConfig(t, map[string]string{"org.opencontainers.image.title": "arm"}, nil, time.Time{})
+		amdAtt, amdDigest := makeAttestation(t, amdImg)
+		armAtt, armDigest := makeAttestation(t, armImg)
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+			mutate.IndexAddendum{
+				Add: amdAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": amdDigest.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+			mutate.IndexAddendum{
+				Add: armAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": armDigest.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/both-prov:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/both-prov@" + idxDigest.String()
+
+		reader := newTestSourceReader(rt)
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/both-prov:v1", indexRef)
+		got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(got) != 1 || got[0].Unknown != nil {
+			t.Fatalf("got %+v, want merged success", got)
+		}
+		row := got[0]
+		if !row.PlatformAssumed || row.Platform != "" {
+			t.Fatalf("Platform=%q PlatformAssumed=%v, want empty and true", row.Platform, row.PlatformAssumed)
+		}
+		if row.Provenance != ProvenanceRead {
+			t.Fatalf("Provenance = %q, want %q", row.Provenance, ProvenanceRead)
+		}
+		if row.Source.Repository == nil || row.Source.Repository.Value != wantRepo || row.Source.Repository.Origin != imagesource.OriginProvenance {
+			t.Fatalf("Repository = %+v, want %q from %q", row.Source.Repository, wantRepo, imagesource.OriginProvenance)
+		}
+		if row.Source.Revision == nil || row.Source.Revision.Value != wantRev || row.Source.Revision.Origin != imagesource.OriginProvenance {
+			t.Fatalf("Revision = %+v, want %q from %q", row.Source.Revision, wantRev, imagesource.OriginProvenance)
+		}
+	})
+
+	t.Run("differing suspect flags across children report platform_unknown", func(t *testing.T) {
+		host, rt := newSourceTestRegistry(t, nil)
+
+		amdImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/suspect-diff",
+			"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"org.opencontainers.image.created":  "2026-08-27T00:00:00Z",
+		}, nil, time.Date(2026, 8, 27, 0, 10, 0, 0, time.UTC))
+		armImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/suspect-diff",
+			"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"org.opencontainers.image.created":  "2026-04-01T00:00:00Z",
+		}, nil, time.Date(2026, 8, 27, 0, 10, 0, 0, time.UTC))
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/other/suspect-diff:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/other/suspect-diff@" + idxDigest.String()
+
+		reader := newTestSourceReader(rt)
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/other/suspect-diff:v1", indexRef)
+		got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != SourceUnknownPlatformUnknown {
+			t.Fatalf("differing suspect flags got %+v, want %s", got, SourceUnknownPlatformUnknown)
+		}
+		if !got[0].PlatformAssumed || got[0].Platform != "" {
+			t.Fatalf("Platform=%q PlatformAssumed=%v, want empty and true", got[0].Platform, got[0].PlatformAssumed)
+		}
+	})
+
+	t.Run("same values with differing non-provenance origins pick weakest origin per field", func(t *testing.T) {
+		host, rt := newSourceTestRegistry(t, nil)
+
+		// amd64: oci-label repo + image-env rev (unpaired)
+		amdImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source": "https://github.com/acme/per-field",
+		}, []string{
+			"DD_GIT_COMMIT_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}, time.Time{})
+		// arm64: label-schema repo + image-env rev (unpaired)
+		armImg := makeImageWithConfig(t, map[string]string{
+			"org.label-schema.vcs-url": "https://github.com/acme/per-field",
+		}, []string{
+			"DD_GIT_COMMIT_SHA=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		}, time.Time{})
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/acme/per-field:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/acme/per-field@" + idxDigest.String()
+
+		reader := newTestSourceReader(rt)
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/acme/per-field:v1", indexRef)
+		got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(got) != 1 || got[0].Unknown != nil {
+			t.Fatalf("got %+v, want merged success", got)
+		}
+		row := got[0]
+		if !row.PlatformAssumed || row.Platform != "" {
+			t.Fatalf("Platform=%q PlatformAssumed=%v, want empty and true", row.Platform, row.PlatformAssumed)
+		}
+		if row.Provenance != ProvenanceNone {
+			t.Fatalf("Provenance = %q, want %q", row.Provenance, ProvenanceNone)
+		}
+		if row.Source.Repository == nil || row.Source.Repository.Origin != imagesource.OriginLabelSchema || row.Source.Repository.Suspect != "" {
+			t.Fatalf("Repository = %+v, want origin %q", row.Source.Repository, imagesource.OriginLabelSchema)
+		}
+		if row.Source.Revision == nil || row.Source.Revision.Origin != imagesource.OriginImageEnv || row.Source.Revision.Suspect != imagesource.SuspectUnpaired {
+			t.Fatalf("Revision = %+v, want origin %q suspect %q", row.Source.Revision, imagesource.OriginImageEnv, imagesource.SuspectUnpaired)
+		}
+	})
+}
