@@ -96,12 +96,14 @@ func (s *Server) refreshAIEngine(ctx context.Context) {
 
 // attachRestoredRuns ties investigations restored from history to the serving
 // connection. Nothing is serving yet at startup; the connected status retries.
+// The connected status is published while the admission still holds the
+// context-operation gate, so this reads the admission without waiting on it.
 func (s *Server) attachRestoredRuns() {
 	runs := s.aiRunManager()
 	if runs == nil {
 		return
 	}
-	if admission, err := k8s.CaptureServingConnection(); err == nil {
+	if admission, ok := k8s.ServingAdmission(); ok {
 		runs.AttachRestored(admission)
 	}
 }

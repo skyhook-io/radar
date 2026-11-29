@@ -52,6 +52,18 @@ func CaptureServingConnection() (Admission, error) {
 	return a, nil
 }
 
+// ServingAdmission returns the serving connection's admission even while a
+// context operation holds the gate, for owners that only watch it retire and
+// never write through it. Writes use CaptureServingConnection.
+func ServingAdmission() (Admission, bool) {
+	connectionStatusMu.RLock()
+	defer connectionStatusMu.RUnlock()
+	if serving == nil {
+		return Admission{}, false
+	}
+	return Admission{conn: serving, id: serving.id, done: serving.done}, true
+}
+
 type connectionKey struct{}
 
 // WithConnection binds a request to c under the ID c holds now, for reads
