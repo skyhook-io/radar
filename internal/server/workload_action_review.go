@@ -138,13 +138,12 @@ func (s *Server) writeReviewedActionError(w http.ResponseWriter, err error, audi
 			audit.Outcome = actionErr.AuditOutcome
 		}
 		if len(actionErr.Details) > 0 {
-			payload := make(map[string]any, len(actionErr.Details)+2)
-			payload["error"] = actionErr.Message
+			payload := map[string]any{
+				"error":   actionErr.Message,
+				"details": actionErr.Details,
+			}
 			if actionErr.Code != "" {
 				payload["error_code"] = actionErr.Code
-			}
-			for k, v := range actionErr.Details {
-				payload[k] = v
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(actionErr.Status)
