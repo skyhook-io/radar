@@ -22,10 +22,18 @@ import (
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
 
-// Internal-only error code returned by the scalar restart review lifecycle.
-// Shared refusal codes consumed by Hub live in pkg/resourceactions.
+// Internal-only error codes returned by the scalar restart and routing review
+// lifecycles. Shared refusal codes consumed by Hub live in pkg/resourceactions.
 const (
-	ErrCodeRestartNotApplicable = "restart_not_applicable"
+	ErrCodeRestartNotApplicable          = "restart_not_applicable"
+	ErrCodeRoutingInvalidLabel           = "routing_invalid_label"
+	ErrCodeRoutingActionNotApplicable    = "routing_action_not_applicable"
+	ErrCodeRoutingEvidenceIncomplete     = "routing_evidence_incomplete"
+	ErrCodeRoutingEvidenceDenied         = "routing_evidence_denied"
+	ErrCodeRoutingEvidenceUnavailable    = "routing_evidence_unavailable"
+	ErrCodeRoutingNoReadyPods            = "routing_no_ready_pods"
+	ErrCodeRoutingReviewChanged          = "routing_review_changed"
+	ErrCodeRoutingDeploymentDropServices = "routing_deployment_would_drop_services"
 )
 
 // ErrUnsupportedAction reports that an action key or ID is not registered or
@@ -33,11 +41,13 @@ const (
 var ErrUnsupportedAction = errors.New("unsupported resource action")
 
 // Error is a typed refusal or failure from the resource action lifecycle,
-// carrying HTTP status, stable wire error_code, and audit outcome.
+// carrying HTTP status, stable wire error_code, optional structured refusal
+// details, and audit outcome.
 type Error struct {
 	Status       int
 	Code         string
 	Message      string
+	Details      map[string]any
 	AuditOutcome string
 	Err          error
 }
@@ -159,8 +169,8 @@ func (r *Registry) RunAction(ctx context.Context, entry Entry, params any, call 
 
 // NewScalarActionHandler adapts a field-change ReviewHandler onto the unified
 // ActionPreview / ActionExecuteResult lifecycle, preserving pre-write observed
-// target identity, previewToken freshness, and child preview/result extension
-// seams.
+// target identity, previewToken freshness, before-write evidence binding, and
+// child preview/result extension seams.
 func NewScalarActionHandler(prepare ReviewHandler) ActionHandler {
 	return func(ctx context.Context, entry Entry, in ActionInput) (ActionOutcome, error) {
 		if in.Client == nil {
@@ -207,12 +217,49 @@ func NewScalarActionHandler(prepare ReviewHandler) ActionHandler {
 			return ActionOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
 		}
 		target := observedTargetFromUnstructured(entry.Spec.Target, obj)
+		alreadySatisfied := prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj)
 
-		if in.Execute && (target.UID != in.UID || previewToken != in.PreviewToken || (in.ExpectedResourceVersion != "" && in.ExpectedResourceVersion != target.ResourceVersion)) {
-			if target.UID == in.UID && prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj) {
-				return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
-			}
+		if in.Execute && target.UID == in.UID && alreadySatisfied {
+			return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
+		}
+		if in.Execute && (target.UID != in.UID || (in.ExpectedResourceVersion != "" && in.ExpectedResourceVersion != target.ResourceVersion)) {
 			return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
+		}
+
+		var evidence ReviewEvidence
+		if prepared.BindEvidence != nil && !alreadySatisfied {
+			evidence, err = prepared.BindEvidence(ctx, in.Client, obj, previewToken)
+			if err != nil {
+				var actionErr *Error
+				if errors.As(err, &actionErr) {
+					return ActionOutcome{}, actionErr
+				}
+				return ActionOutcome{}, newError(http.StatusServiceUnavailable, ErrCodeRoutingEvidenceUnavailable, err.Error(), "no-write", err)
+			}
+			if evidence.PreviewToken != "" {
+				previewToken = evidence.PreviewToken
+			}
+			if evidence.PreviewChange != nil {
+				prepared.PreviewChange = evidence.PreviewChange(pkgactions.FieldChange{
+					Field:  prepared.Field,
+					Before: prepared.Before,
+					After:  prepared.After,
+					Effect: prepared.Effect,
+				})
+			}
+			if evidence.ExecuteResult != nil {
+				prepared.ExecuteResult = evidence.ExecuteResult
+			}
+		}
+
+		if in.Execute && previewToken != in.PreviewToken {
+			code := pkgactions.ErrCodeWorkloadChanged
+			msg := "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change"
+			if evidence.TokenMismatchCode != "" {
+				code = evidence.TokenMismatchCode
+				msg = evidence.TokenMismatchMessage
+			}
+			return ActionOutcome{}, newError(http.StatusConflict, code, msg, "no-write", nil)
 		}
 		if prepared.CheckLive != nil {
 			if err := prepared.CheckLive(obj); err != nil {

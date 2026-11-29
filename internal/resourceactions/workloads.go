@@ -27,7 +27,8 @@ const nativeRestartDisplayField = `spec.template.metadata.annotations["kubectl.k
 
 func isScalarFamily(family pkgactions.Family) bool {
 	switch family {
-	case pkgactions.FamilyScale, pkgactions.FamilyDeploymentPause, pkgactions.FamilyCronJobSuspend, pkgactions.FamilyRestart:
+	case pkgactions.FamilyScale, pkgactions.FamilyDeploymentPause, pkgactions.FamilyCronJobSuspend, pkgactions.FamilyRestart,
+		pkgactions.FamilyDeploymentPodTemplateLabel, pkgactions.FamilyServiceSelectorLabel:
 		return true
 	default:
 		return false
@@ -68,6 +69,11 @@ func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 	case pkgactions.FamilyRestart:
 		entry.Direct = directRestart
 		entry.Review = NewScalarActionHandler(reviewRestart)
+	case pkgactions.FamilyDeploymentPodTemplateLabel:
+		entry.Review = NewScalarActionHandler(reviewDeploymentPodTemplateLabel)
+	case pkgactions.FamilyServiceSelectorLabel:
+		entry.AllowUnqualified = false
+		entry.Review = NewScalarActionHandler(reviewServiceSelectorLabel)
 	default:
 		return Entry{}, fmt.Errorf("resourceactions: unhandled family %q for %q", spec.Family, spec.ID)
 	}
@@ -107,6 +113,10 @@ func readScalarField(obj *unstructured.Unstructured, kind string, path []string,
 }
 
 func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, executeParams any, extraLiveCheck func(*unstructured.Unstructured) error) (PreparedReview, error) {
+	return prepareScalarFieldReviewWithVerify(entry, obj, path, displayField, after, effect, executeParams, extraLiveCheck, nil)
+}
+
+func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, executeParams any, extraLiveCheck func(*unstructured.Unstructured) error, verifyStored func(live, stored *unstructured.Unstructured) error) (PreparedReview, error) {
 	before, err := readScalarField(obj, entry.Spec.Target.Kind, path, after)
 	if err != nil {
 		return PreparedReview{}, err
@@ -152,6 +162,11 @@ func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path 
 					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", displayField, actual, stored.GetResourceVersion())
 				}
 				return nil, "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+			}
+			if verifyStored != nil {
+				if err := verifyStored(live, stored); err != nil {
+					return nil, "", err
+				}
 			}
 			beforeGen := max(live.GetGeneration(), 0)
 			storedGen := max(stored.GetGeneration(), 0)

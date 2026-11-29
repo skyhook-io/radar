@@ -165,14 +165,14 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 	}
 
 	// 2b. Unified resource-actions mounts: exactly the three fixed endpoints
-	// exist (/access, /preview, /execute), execute binds all 14 live reviewable
+	// exist (/access, /preview, /execute), execute binds all 16 live reviewable
 	// ActionIDs matching ReviewedCapability, and no old sibling routes remain.
 	if !seenNonAction["POST /api/resource-actions/access"] || !seenNonAction["POST /api/resource-actions/preview"] {
 		t.Fatalf("missing read-only /api/resource-actions/{access,preview} mounts")
 	}
 	unifiedExec, ok := boundRoutes["POST /api/resource-actions/execute"]
-	if !ok || len(unifiedExec.ActionIDs) != 14 {
-		t.Fatalf("POST /api/resource-actions/execute binding = %v (ok=%v), want 14 actions", unifiedExec.ActionIDs, ok)
+	if !ok || len(unifiedExec.ActionIDs) != 16 {
+		t.Fatalf("POST /api/resource-actions/execute binding = %v (ok=%v), want 16 actions", unifiedExec.ActionIDs, ok)
 	}
 	gotUnified := slices.Clone(unifiedExec.ActionIDs)
 	slices.Sort(gotUnified)

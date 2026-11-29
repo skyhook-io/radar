@@ -62,11 +62,23 @@ type ReviewInput struct {
 	Params    any
 }
 
+// ReviewEvidence holds live action-specific evidence gathered after target
+// identity and expectedResourceVersion are verified, and before previewToken
+// comparison and execution.
+type ReviewEvidence struct {
+	PreviewToken         string
+	PreviewChange        func(base pkgactions.FieldChange) any
+	ExecuteResult        func(stored *unstructured.Unstructured, base pkgactions.FieldChangeResult) any
+	TokenMismatchCode    string
+	TokenMismatchMessage string
+}
+
 // PreparedReview holds the preview facts, execute parameters, optional custom
 // payload hooks, and execution lifecycle callbacks for a field-change action.
 // Child action families (such as routing or container sizing) can attach custom
-// preview/result details via PreviewChange and ExecuteResult while reusing the
-// shared envelope, freshness check, and versioned patch pipeline.
+// preview/result details via PreviewChange, ExecuteResult, or BindEvidence
+// while reusing the shared envelope, freshness check, and versioned patch
+// pipeline.
 type PreparedReview struct {
 	Field             string
 	Before            any
@@ -78,6 +90,7 @@ type PreparedReview struct {
 	Outcome           pkgactions.ActionOutcome
 	DigestMaterial    []any
 	AlreadySatisfied  func(obj *unstructured.Unstructured) bool
+	BindEvidence      func(ctx context.Context, client dynamic.Interface, obj *unstructured.Unstructured, baseToken string) (ReviewEvidence, error)
 	CheckLive         func(obj *unstructured.Unstructured) error
 	Execute           func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) (stored *unstructured.Unstructured, auditOutcome string, err error)
 }

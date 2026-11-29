@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -208,7 +211,7 @@ type PodEvictResult struct {
 // ExpectedOutcome returns the verified execute outcome for a built-in spec.
 func ExpectedOutcome(spec Spec) (ActionOutcome, bool) {
 	switch spec.Family {
-	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentRollback:
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel, FamilyDeploymentRollback:
 		return OutcomeStored, true
 	case FamilyCronJobTrigger:
 		return OutcomeCreated, true
@@ -317,6 +320,19 @@ func validateFieldChange(spec Spec, c FieldChange) error {
 		}
 		if _, err := validateRestartAtFormat(after, spec.Target); err != nil {
 			return err
+		}
+	case FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
+		after, ok := c.After.(string)
+		if !ok {
+			return fmt.Errorf("%s change requires string after label value", spec.Key.Action)
+		}
+		if len(validation.IsValidLabelValue(after)) != 0 {
+			return errors.New("label change requires a valid Kubernetes label value in after")
+		}
+		if c.Before != nil {
+			if _, ok := c.Before.(string); !ok {
+				return fmt.Errorf("%s change requires string or null before label value", spec.Key.Action)
+			}
 		}
 	default:
 		if c.After == nil {
@@ -477,6 +493,24 @@ func validatePreviewParameters(spec Spec, raw json.RawMessage, change any) error
 			return errors.New("preview parameters.restartAt must match change.after")
 		}
 		return nil
+	case FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
+		params, err := DecodeLabelParams(raw, spec.Family == FamilyDeploymentPodTemplateLabel)
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
+		}
+		fc := change.(FieldChange)
+		after, ok := fc.After.(string)
+		if !ok || params.LabelValue != after {
+			return errors.New("preview parameters.labelValue must match change.after")
+		}
+		expectedField := `spec.selector[` + strconv.Quote(params.LabelKey) + `]`
+		if spec.Family == FamilyDeploymentPodTemplateLabel {
+			expectedField = `spec.template.metadata.labels[` + strconv.Quote(params.LabelKey) + `]`
+		}
+		if fc.Field != expectedField {
+			return fmt.Errorf("preview change.field %q does not match parameters.labelKey %q", fc.Field, params.LabelKey)
+		}
+		return nil
 	case FamilyDeploymentRollback:
 		params, err := DecodeRollbackParams(raw)
 		if err != nil {
@@ -549,7 +583,7 @@ func (p ActionPreview) DecodeChange() (any, error) {
 
 	var decoded any
 	switch spec.Family {
-	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart:
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
 		var c FieldChange
 		if err := decodeAdditiveJSONObject(p.Change, "action preview change", &c); err != nil {
 			return nil, err
@@ -612,7 +646,7 @@ func (r ActionExecuteResult) DecodeResult() (any, error) {
 	}
 
 	switch spec.Family {
-	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart:
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
 		var out FieldChangeResult
 		if err := decodeAdditiveJSONObject(r.Result, "action execute result", &out); err != nil {
 			return nil, err

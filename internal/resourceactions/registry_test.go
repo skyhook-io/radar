@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -54,6 +55,8 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 		pkgactions.ActionDeploymentResume,
 		pkgactions.ActionDeploymentRollback,
 		pkgactions.ActionDeploymentScale,
+		pkgactions.ActionDeploymentSetPodTemplateLabel,
+		pkgactions.ActionServiceSetSelectorLabel,
 		pkgactions.ActionStatefulSetRestart,
 		pkgactions.ActionStatefulSetScale,
 		pkgactions.ActionRolloutRestart,
@@ -66,6 +69,22 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(cap.Actions, want) {
 		t.Fatalf("ReviewedCapability.Actions = %v, want %v", cap.Actions, want)
+	}
+
+	// Verify routing entries have distinct catalog registrations and lookup boundaries.
+	depLabel, ok := reg.LookupByID(pkgactions.ActionDeploymentSetPodTemplateLabel)
+	if !ok || !depLabel.Spec.Reviewable || depLabel.Review == nil {
+		t.Fatalf("unexpected Deployment routing entry: %+v (ok=%v)", depLabel.Spec, ok)
+	}
+	svcLabel, ok := reg.LookupByID(pkgactions.ActionServiceSetSelectorLabel)
+	if !ok || !svcLabel.Spec.Reviewable || svcLabel.Review == nil || svcLabel.AllowUnqualified {
+		t.Fatalf("unexpected Service routing entry: %+v (ok=%v allowUnqualified=%v)", svcLabel.Spec, ok, svcLabel.AllowUnqualified)
+	}
+	if _, ok := reg.ResolveUnqualified("Service", pkgactions.VerbSetServiceSelectorLabel); ok {
+		t.Error("core/Service/setServiceSelectorLabel unexpectedly resolved unqualified")
+	}
+	if got, ok := reg.Resolve("", "Service", pkgactions.VerbSetServiceSelectorLabel); !ok || got.Spec.ID != pkgactions.ActionServiceSetSelectorLabel {
+		t.Fatalf("Resolve('', Service, setServiceSelectorLabel) = %q, %v", got.Spec.ID, ok)
 	}
 }
 
@@ -514,5 +533,41 @@ func TestReviewedFailedInitialGETAuditsNoWrite(t *testing.T) {
 				t.Fatalf("AuditOutcome = %q, want %q on failed initial GET", actionErr.AuditOutcome, "no-write")
 			}
 		})
+	}
+}
+
+func TestLabelParamsMatchesKubernetesValidation(t *testing.T) {
+	keys := []string{
+		"",
+		"app",
+		"routing.example.com/track",
+		"a.b-c/d_e.f-1",
+		"bad key",
+		"/track",
+		"prefix/",
+		"a/b/c",
+		"UPPER.example.com/track",
+		"-leading",
+		"trailing-",
+		"a..b/track",
+	}
+	values := []string{
+		"",
+		"stable",
+		"v1.2_3-rc1",
+		"-bad",
+		"bad-",
+		"has space",
+		"bad/slash",
+	}
+	for _, k := range keys {
+		for _, v := range values {
+			val := v
+			_, err := pkgactions.ValidateLabelParams(k, &val, false)
+			k8sOK := len(validation.IsQualifiedName(k)) == 0 && len(validation.IsValidLabelValue(v)) == 0
+			if (err == nil) != k8sOK {
+				t.Errorf("ValidateLabelParams(%q, %q): ok=%v (err=%v), k8s validation ok=%v", k, v, err == nil, err, k8sOK)
+			}
+		}
 	}
 }

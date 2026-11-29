@@ -14,7 +14,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 127
+	const wantTotal = 129
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -35,29 +35,31 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	}
 
 	wantFamilies := map[pkgactions.Family]int{
-		pkgactions.FamilyScale:              3,
-		pkgactions.FamilyDeploymentPause:    2,
-		pkgactions.FamilyCronJobSuspend:     2,
-		pkgactions.FamilyRestart:            4,
-		pkgactions.FamilyDeploymentRollback: 1,
-		pkgactions.FamilyCronJobTrigger:     1,
-		pkgactions.FamilyPodEvict:           1,
-		FamilyWorkloadRollback:              3,
-		FamilyWorkloadImages:                4,
-		FamilyJobSuspend:                    2,
-		FamilyExternalSecrets:               1,
-		FamilyRolloutDelivery:               5,
-		FamilyArgoWorkflows:                 2,
-		FamilyArgoCD:                        7,
-		FamilyFluxCD:                        26,
-		FamilyCNPG:                          23,
-		FamilyVelero:                        12,
-		FamilyNode:                          5,
-		FamilyPodSession:                    7,
-		FamilyGenericResource:               4,
-		FamilyHelm:                          6,
-		FamilyCAPI:                          1,
-		FamilyOperationalProbes:             5,
+		pkgactions.FamilyScale:                      3,
+		pkgactions.FamilyDeploymentPause:            2,
+		pkgactions.FamilyCronJobSuspend:             2,
+		pkgactions.FamilyRestart:                    4,
+		pkgactions.FamilyDeploymentPodTemplateLabel: 1,
+		pkgactions.FamilyServiceSelectorLabel:       1,
+		pkgactions.FamilyDeploymentRollback:         1,
+		pkgactions.FamilyCronJobTrigger:             1,
+		pkgactions.FamilyPodEvict:                   1,
+		FamilyWorkloadRollback:                      3,
+		FamilyWorkloadImages:                        4,
+		FamilyJobSuspend:                            2,
+		FamilyExternalSecrets:                       1,
+		FamilyRolloutDelivery:                       5,
+		FamilyArgoWorkflows:                         2,
+		FamilyArgoCD:                                7,
+		FamilyFluxCD:                                26,
+		FamilyCNPG:                                  23,
+		FamilyVelero:                                12,
+		FamilyNode:                                  5,
+		FamilyPodSession:                            7,
+		FamilyGenericResource:                       4,
+		FamilyHelm:                                  6,
+		FamilyCAPI:                                  1,
+		FamilyOperationalProbes:                     5,
 	}
 	for fam, want := range wantFamilies {
 		if got := byFamily[fam]; got != want {
@@ -69,10 +71,10 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	}
 
 	// Only entries with live installed preview-and-execute handlers are advertised:
-	// 11 scalar workload actions + 3 typed actions = 14 total on one unified API.
+	// 11 scalar workload actions + 2 routing label actions + 3 typed actions = 16 total on one unified API.
 	cap := reg.ReviewedCapability()
-	if len(cap.Actions) != 14 {
-		t.Fatalf("ReviewedCapability().Actions count = %d, want 14 (%v)", len(cap.Actions), cap.Actions)
+	if len(cap.Actions) != 16 {
+		t.Fatalf("ReviewedCapability().Actions count = %d, want 16 (%v)", len(cap.Actions), cap.Actions)
 	}
 	if !slices.Equal(reg.ReviewedActionIDs(), cap.Actions) {
 		t.Fatalf("ReviewedActionIDs() = %v, want %v", reg.ReviewedActionIDs(), cap.Actions)
@@ -114,13 +116,23 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 	reg := NewDefaultRegistry()
 
-	// Reviewed workload actions retain their typed, checked permission metadata
-	// from pkg/resourceactions; non-reviewed catalog entries carry no speculative
-	// catalog-only permission lists (their exact requirements live in native helpers).
+	// Reviewed actions retain their typed, checked permission metadata from
+	// pkg/resourceactions (reviewed-only routing entries intentionally omit
+	// DirectPermissions and keep read/evidence PreviewPermissions distinct from
+	// write-dispatching ExecutePermissions); non-reviewed catalog entries carry
+	// no speculative catalog-only permission lists.
 	for _, e := range reg.Entries() {
 		if e.Spec.Reviewable {
-			if len(e.Spec.DirectPermissions) == 0 || len(e.Spec.PreviewPermissions) == 0 || len(e.Spec.ExecutePermissions) == 0 {
+			if len(e.Spec.PreviewPermissions) == 0 || len(e.Spec.ExecutePermissions) == 0 {
 				t.Errorf("reviewed entry %q lost typed permission metadata: %+v", e.Spec.ID, e.Spec)
+			}
+			isReviewedOnlyRouting := e.Spec.ID == pkgactions.ActionDeploymentSetPodTemplateLabel || e.Spec.ID == pkgactions.ActionServiceSetSelectorLabel
+			if isReviewedOnlyRouting {
+				if len(e.Spec.DirectPermissions) != 0 {
+					t.Errorf("reviewed-only routing entry %q should not declare DirectPermissions: %+v", e.Spec.ID, e.Spec.DirectPermissions)
+				}
+			} else if len(e.Spec.DirectPermissions) == 0 {
+				t.Errorf("direct+reviewed entry %q lost DirectPermissions: %+v", e.Spec.ID, e.Spec)
 			}
 			continue
 		}

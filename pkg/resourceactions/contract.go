@@ -64,25 +64,29 @@ func ParseActionID(id ActionID) (ActionKey, bool) {
 type Family string
 
 const (
-	FamilyScale              Family = "scale"
-	FamilyDeploymentPause    Family = "deployment-pause"
-	FamilyCronJobSuspend     Family = "cronjob-suspend"
-	FamilyRestart            Family = "restart"
-	FamilyDeploymentRollback Family = "deployment-rollback"
-	FamilyCronJobTrigger     Family = "cronjob-trigger"
-	FamilyPodEvict           Family = "pod-evict"
+	FamilyScale                      Family = "scale"
+	FamilyDeploymentPause            Family = "deployment-pause"
+	FamilyCronJobSuspend             Family = "cronjob-suspend"
+	FamilyRestart                    Family = "restart"
+	FamilyDeploymentPodTemplateLabel Family = "deployment-pod-template-label"
+	FamilyServiceSelectorLabel       Family = "service-selector-label"
+	FamilyDeploymentRollback         Family = "deployment-rollback"
+	FamilyCronJobTrigger             Family = "cronjob-trigger"
+	FamilyPodEvict                   Family = "pod-evict"
 )
 
-// Action verbs used across workload, schedule, and pod families.
+// Action verbs used across workload, routing, schedule, and pod families.
 const (
-	VerbScale    = "scale"
-	VerbPause    = "pause"
-	VerbResume   = "resume"
-	VerbSuspend  = "suspend"
-	VerbRestart  = "restart"
-	VerbRollback = "rollback"
-	VerbTrigger  = "trigger"
-	VerbEvict    = "evict"
+	VerbScale                   = "scale"
+	VerbPause                   = "pause"
+	VerbResume                  = "resume"
+	VerbSuspend                 = "suspend"
+	VerbRestart                 = "restart"
+	VerbSetPodTemplateLabel     = "setPodTemplateLabel"
+	VerbSetServiceSelectorLabel = "setServiceSelectorLabel"
+	VerbRollback                = "rollback"
+	VerbTrigger                 = "trigger"
+	VerbEvict                   = "evict"
 )
 
 // Stable concrete ActionIDs for the reviewed action families.
@@ -101,6 +105,9 @@ const (
 	ActionStatefulSetRestart ActionID = "apps/StatefulSet/restart"
 	ActionDaemonSetRestart   ActionID = "apps/DaemonSet/restart"
 	ActionRolloutRestart     ActionID = "argoproj.io/Rollout/restart"
+
+	ActionDeploymentSetPodTemplateLabel ActionID = "apps/Deployment/setPodTemplateLabel"
+	ActionServiceSetSelectorLabel       ActionID = "core/Service/setServiceSelectorLabel"
 
 	ActionDeploymentRollback ActionID = "apps/Deployment/rollback"
 	ActionCronJobTrigger     ActionID = "batch/CronJob/trigger"
@@ -185,6 +192,7 @@ var (
 	targetDaemonSet   = builtinTarget("DaemonSet")
 	targetCronJob     = builtinTarget("CronJob")
 	targetPod         = builtinTarget("Pod")
+	targetService     = builtinTarget("Service")
 	targetRollout     = TargetResource{
 		Group:    rolloutGroup,
 		Version:  rolloutVersion,
@@ -238,6 +246,52 @@ func restartSpec(target TargetResource, directNeedsGet bool) Spec {
 		}
 	}
 	return spec
+}
+
+func deploymentPodTemplateLabelSpec() Spec {
+	key := ActionKey{Group: targetDeployment.Group, Kind: targetDeployment.Kind, Action: VerbSetPodTemplateLabel}
+	return Spec{
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyDeploymentPodTemplateLabel,
+		Target:     targetDeployment,
+		Reviewable: true,
+		// Reviewed-only operation (no direct unreviewed endpoint):
+		// preview gathers target + unrestricted namespace Service evidence; execute adds the target patch.
+		PreviewPermissions: []Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
+			{Group: "", Resource: "services", Verb: "list"},
+		},
+		ExecutePermissions: []Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
+			{Group: "", Resource: "services", Verb: "list"},
+			{Group: "apps", Resource: "deployments", Verb: "patch"},
+		},
+	}
+}
+
+func serviceSelectorLabelSpec() Spec {
+	key := ActionKey{Group: targetService.Group, Kind: targetService.Kind, Action: VerbSetServiceSelectorLabel}
+	return Spec{
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyServiceSelectorLabel,
+		Target:     targetService,
+		Reviewable: true,
+		// Reviewed-only operation: preview gathers target + selector-narrowed
+		// Pod/EndpointSlice evidence; execute adds the Service patch.
+		PreviewPermissions: []Permission{
+			{Group: "", Resource: "services", Verb: "get"},
+			{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
+			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
+		},
+		ExecutePermissions: []Permission{
+			{Group: "", Resource: "services", Verb: "get"},
+			{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
+			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
+			{Group: "", Resource: "services", Verb: "patch"},
+		},
+	}
 }
 
 func deploymentRollbackSpec() Spec {
@@ -325,6 +379,9 @@ var (
 			restartSpec(targetStatefulSet, false),
 			restartSpec(targetDaemonSet, false),
 			restartSpec(targetRollout, true),
+
+			deploymentPodTemplateLabelSpec(),
+			serviceSelectorLabelSpec(),
 
 			deploymentRollbackSpec(),
 			cronJobTriggerSpec(),

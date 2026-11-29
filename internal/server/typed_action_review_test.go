@@ -264,6 +264,8 @@ func TestUnifiedResourceActionBoundaryAndOldRoutesRemoved(t *testing.T) {
 		"/api/workloads/Deployment/shop/checkout/actions/preview",
 		"/api/workloads/Deployment/shop/checkout/actions/execute",
 		"/api/workloads/Deployment/shop/checkout/actions/access",
+		"/api/services/shop/checkout/actions/preview",
+		"/api/services/shop/checkout/actions/execute",
 		"/api/resource-actions/apps/Deployment/shop/checkout/preview",
 		"/api/resource-actions/apps/Deployment/shop/checkout/execute",
 		"/api/resource-actions/core/Pod/shop/checkout-0/preview",
@@ -319,7 +321,7 @@ func TestUnifiedResourceActionBoundaryAndOldRoutesRemoved(t *testing.T) {
 		t.Fatalf("requireUserIdentity disabled auth = %d %v, want 403 workload_action_user_required", code, out)
 	}
 
-	// Capabilities response advertises features.resourceActions and all 14 live installed actions.
+	// Capabilities response advertises features.resourceActions and all 16 live installed actions.
 	capReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/capabilities", nil)
 	capW := httptest.NewRecorder()
 	router.ServeHTTP(capW, capReq)
@@ -330,13 +332,15 @@ func TestUnifiedResourceActionBoundaryAndOldRoutesRemoved(t *testing.T) {
 	if err := json.Unmarshal(capW.Body.Bytes(), &caps); err != nil {
 		t.Fatalf("decode capabilities: %v", err)
 	}
-	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != pkgactions.ContractVersion || len(caps.ReviewedActions.Actions) != 14 {
+	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != pkgactions.ContractVersion || len(caps.ReviewedActions.Actions) != 16 {
 		t.Fatalf("unexpected capabilities reviewedActions: %+v (resourceActions=%v)", caps.ReviewedActions, caps.Features.ResourceActions)
 	}
 	for _, wantID := range []pkgactions.ActionID{
 		pkgactions.ActionDeploymentRollback,
 		pkgactions.ActionCronJobTrigger,
 		pkgactions.ActionPodEvict,
+		pkgactions.ActionDeploymentSetPodTemplateLabel,
+		pkgactions.ActionServiceSetSelectorLabel,
 	} {
 		if !slices.Contains(caps.ReviewedActions.Actions, wantID) {
 			t.Errorf("capabilities reviewedActions missing %q: %v", wantID, caps.ReviewedActions.Actions)

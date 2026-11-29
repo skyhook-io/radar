@@ -137,6 +137,19 @@ func (s *Server) writeReviewedActionError(w http.ResponseWriter, err error, audi
 		if actionErr.AuditOutcome != "" {
 			audit.Outcome = actionErr.AuditOutcome
 		}
+		if len(actionErr.Details) > 0 {
+			payload := map[string]any{
+				"error":   actionErr.Message,
+				"details": actionErr.Details,
+			}
+			if actionErr.Code != "" {
+				payload["error_code"] = actionErr.Code
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(actionErr.Status)
+			s.writeJSON(w, payload)
+			return
+		}
 		if actionErr.Code != "" {
 			s.writeErrorCode(w, actionErr.Status, actionErr.Code, actionErr.Message)
 		} else {
@@ -157,7 +170,6 @@ func (s *Server) runResourceAction(w http.ResponseWriter, r *http.Request, stage
 		return
 	}
 	execute := stage == pkgactions.StageExecute
-
 	dynClient := s.getDynamicClientForRequest(r)
 	typedClient := s.getClientForRequest(r)
 	if entry.Spec.Family == pkgactions.FamilyPodEvict {

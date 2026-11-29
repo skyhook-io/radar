@@ -120,6 +120,23 @@ func TestResourceActionAccessUsesExactPermissionsForAllActions(t *testing.T) {
 			},
 		},
 		{
+			pkgactions.ActionDeploymentSetPodTemplateLabel,
+			[]authv1.ResourceAttributes{
+				{Group: "apps", Version: "v1", Resource: "deployments", Namespace: "prod", Name: "checkout", Verb: "get"},
+				{Group: "apps", Version: "v1", Resource: "deployments", Namespace: "prod", Name: "checkout", Verb: "patch"},
+				{Group: "", Version: "v1", Resource: "services", Namespace: "prod", Verb: "list"},
+			},
+		},
+		{
+			pkgactions.ActionServiceSetSelectorLabel,
+			[]authv1.ResourceAttributes{
+				{Group: "", Version: "v1", Resource: "services", Namespace: "prod", Name: "checkout", Verb: "get"},
+				{Group: "", Version: "v1", Resource: "services", Namespace: "prod", Name: "checkout", Verb: "patch"},
+				{Group: "", Version: "v1", Resource: "pods", Namespace: "prod", Verb: "list"},
+				{Group: "discovery.k8s.io", Version: "v1", Resource: "endpointslices", Namespace: "prod", Verb: "list"},
+			},
+		},
+		{
 			pkgactions.ActionDeploymentRollback,
 			[]authv1.ResourceAttributes{
 				{Group: "apps", Version: "v1", Resource: "deployments", Namespace: "prod", Name: "checkout", Verb: "get"},
@@ -226,32 +243,26 @@ func TestResourceActionAccessIncompleteSelectorNarrowedAndLiveGVR(t *testing.T) 
 		}
 	})
 
-	t.Run("selector-narrowed list denial yields unknown while hard target denial still yields denied", func(t *testing.T) {
-		// Models child routing action semantics (e.g. Service selector change listing matching Pods/EndpointSlices).
-		selectorEntry := resourceactions.Entry{
-			Spec: pkgactions.Spec{
-				ID:         "core/Service/setSelectorLabel",
-				Key:        pkgactions.ActionKey{Group: "", Kind: "Service", Action: "setSelectorLabel"},
-				Target:     pkgactions.TargetResource{Group: "", Version: "v1", Kind: "Service", Resource: "services", Scope: pkgactions.ScopeNamespaced},
-				Reviewable: true,
-				PreviewPermissions: []pkgactions.Permission{
-					{Group: "", Resource: "services", Verb: "get"},
-					{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
-					{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
-				},
-				ExecutePermissions: []pkgactions.Permission{
-					{Group: "", Resource: "services", Verb: "get"},
-					{Group: "", Resource: "services", Verb: "patch"},
-				},
-			},
+	t.Run("selector-narrowed list denial yields unknown for Service selector while Deployment service list denial yields denied", func(t *testing.T) {
+		svcEntry, ok := reg.LookupByID(pkgactions.ActionServiceSetSelectorLabel)
+		if !ok {
+			t.Fatal("missing Service selector action")
+		}
+		depEntry, ok := reg.LookupByID(pkgactions.ActionDeploymentSetPodTemplateLabel)
+		if !ok {
+			t.Fatal("missing Deployment pod template label action")
 		}
 		for _, tc := range []struct {
+			entry                resourceactions.Entry
 			denyVerb, denyResource string
-			want                   pkgactions.AccessVerdict
+			want                 pkgactions.AccessVerdict
 		}{
-			{"list", "pods", pkgactions.AccessUnknown},
-			{"list", "endpointslices", pkgactions.AccessUnknown},
-			{"patch", "services", pkgactions.AccessDenied},
+			{svcEntry, "list", "pods", pkgactions.AccessUnknown},
+			{svcEntry, "list", "endpointslices", pkgactions.AccessUnknown},
+			{svcEntry, "patch", "services", pkgactions.AccessDenied},
+			{svcEntry, "get", "services", pkgactions.AccessDenied},
+			{depEntry, "list", "services", pkgactions.AccessDenied},
+			{depEntry, "patch", "deployments", pkgactions.AccessDenied},
 		} {
 			client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())
 			client.PrependReactor("create", "selfsubjectaccessreviews", func(a ktesting.Action) (bool, runtime.Object, error) {
@@ -261,8 +272,8 @@ func TestResourceActionAccessIncompleteSelectorNarrowedAndLiveGVR(t *testing.T) 
 				q.Object["status"] = map[string]any{"allowed": !(verb == tc.denyVerb && res == tc.denyResource)}
 				return true, q, nil
 			})
-			if got := checkResourceActionAccess(t.Context(), client, nil, selectorEntry, "prod", "checkout"); got != tc.want {
-				t.Errorf("deny %s/%s: access=%q, want %q", tc.denyVerb, tc.denyResource, got, tc.want)
+			if got := checkResourceActionAccess(t.Context(), client, nil, tc.entry, "prod", "checkout"); got != tc.want {
+				t.Errorf("%s deny %s/%s: access=%q, want %q", tc.entry.Spec.ID, tc.denyVerb, tc.denyResource, got, tc.want)
 			}
 		}
 	})

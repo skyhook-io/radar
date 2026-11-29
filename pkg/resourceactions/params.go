@@ -54,6 +54,13 @@ type CronJobTriggerExecuteParams struct {
 	JobName string `json:"jobName"`
 }
 
+// LabelParams are the validated parameters for a reviewed label change
+// (apps/Deployment/setPodTemplateLabel or core/Service/setServiceSelectorLabel).
+type LabelParams struct {
+	LabelKey   string `json:"labelKey"`
+	LabelValue string `json:"labelValue"`
+}
+
 // NoParams marks an action or stage that takes no parameters.
 type NoParams struct{}
 
@@ -330,6 +337,31 @@ func DecodeRollbackParams(raw json.RawMessage) (RollbackParams, error) {
 	return ValidateRollbackRevision(wire.Revision)
 }
 
+// ValidateLabelParams validates a Kubernetes label key and explicit label value
+// pointer. Nil values are rejected; an explicit empty string "" is valid.
+// When rejectPodTemplateHash is true (Deployment Pod templates), the reserved
+// "pod-template-hash" key is rejected.
+func ValidateLabelParams(labelKey string, labelValue *string, rejectPodTemplateHash bool) (LabelParams, error) {
+	if len(validation.IsQualifiedName(labelKey)) != 0 || labelValue == nil || len(validation.IsValidLabelValue(*labelValue)) != 0 {
+		return LabelParams{}, errors.New("the action requires a valid Kubernetes labelKey and labelValue")
+	}
+	if rejectPodTemplateHash && labelKey == "pod-template-hash" {
+		return LabelParams{}, errors.New("pod-template-hash is assigned by the Deployment controller")
+	}
+	return LabelParams{LabelKey: labelKey, LabelValue: *labelValue}, nil
+}
+
+// DecodeLabelParams strictly decodes and validates {"labelKey": "...", "labelValue": "..."} JSON.
+func DecodeLabelParams(raw json.RawMessage, rejectPodTemplateHash bool) (LabelParams, error) {
+	var wire struct {
+		LabelKey   string  `json:"labelKey"`
+		LabelValue *string `json:"labelValue"`
+	}
+	if err := DecodeStrictObject(raw, &wire); err != nil {
+		return LabelParams{}, err
+	}
+	return ValidateLabelParams(wire.LabelKey, wire.LabelValue, rejectPodTemplateHash)
+}
 // ValidateTriggerJobName validates the exact Kubernetes Job name selected at
 // preview and echoed on trigger execute.
 func ValidateTriggerJobName(jobName string) (CronJobTriggerExecuteParams, error) {
@@ -376,6 +408,10 @@ func DecodeActionParameters(spec Spec, raw json.RawMessage, stage ActionStage, n
 			return nil, err
 		}
 		return NoParams{}, nil
+	case FamilyDeploymentPodTemplateLabel:
+		return DecodeLabelParams(raw, true)
+	case FamilyServiceSelectorLabel:
+		return DecodeLabelParams(raw, false)
 	case FamilyDeploymentRollback:
 		return DecodeRollbackParams(raw)
 	case FamilyCronJobTrigger:

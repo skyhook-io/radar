@@ -46,6 +46,14 @@ func TestCapabilitiesPublishesReviewedActionsAndLegacyFeature(t *testing.T) {
 		if !slices.Equal(caps.ReviewedActions.Actions, want.Actions) {
 			t.Fatalf("reviewedActions.actions = %v, want %v", caps.ReviewedActions.Actions, want.Actions)
 		}
+		for _, routingID := range []pkgactions.ActionID{
+			pkgactions.ActionDeploymentSetPodTemplateLabel,
+			pkgactions.ActionServiceSetSelectorLabel,
+		} {
+			if !slices.Contains(caps.ReviewedActions.Actions, routingID) {
+				t.Fatalf("reviewedActions.actions missing routing action %q: %v", routingID, caps.ReviewedActions.Actions)
+			}
+		}
 	})
 
 	t.Run("projection is computed from the server's live registry", func(t *testing.T) {
