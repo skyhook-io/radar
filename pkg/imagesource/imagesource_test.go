@@ -95,6 +95,129 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
+			name: "argo real case: stale base created label does not mark same-owner repo label suspect",
+			in: Inputs{
+				ImageRef:      "quay.io/argoproj/argocd",
+				ConfigCreated: time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC),
+				Labels: map[string]string{
+					"org.opencontainers.image.created": "2026-04-21T00:00:00Z",
+					"org.opencontainers.image.source":  "https://github.com/argoproj/argo-cd",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "same-owner suppression is case-insensitive and keeps stale created suspect on revision",
+			in: Inputs{
+				ImageRef:      "quay.io/ArgoProj/argocd",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created":  baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":   "https://github.com/argoproj/argo-cd",
+					"org.opencontainers.image.revision": "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "app FROM third-party labelled base remains suspect on stale created",
+			in: Inputs{
+				ImageRef:      "ghcr.io/acme/my-app",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created":  baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":   "https://github.com/chainguard-images/images",
+					"org.opencontainers.image.revision": "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "owner mismatch keeps stale created suspect on repo label",
+			in: Inputs{
+				ImageRef:      "quay.io/otherorg/argocd",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":  "https://github.com/argoproj/argo-cd",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "same owner does not suppress provenance disagreement",
+			in: Inputs{
+				ImageRef:      "ghcr.io/argoproj/argocd",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":  "https://github.com/argoproj/other-repo",
+				},
+				Provenance: &Provenance{
+					Source: "https://github.com/argoproj/argo-cd",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginProvenance},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/argoproj/other-repo", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+				},
+			},
+		},
+		{
+			name: "same owner with base.name match still marks repo suspect without provenance",
+			in: Inputs{
+				ImageRef:      "ghcr.io/argoproj/argocd",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created":   baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.base.name": "ghcr.io/argoproj/base:1.0",
+					"org.opencontainers.image.source":    "https://github.com/argoproj/base",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "docker hub shorthand image ref matches owner and single-segment ref does not",
+			in: Inputs{
+				ImageRef:      "argoproj/argocd",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":  "https://github.com/argoproj/argo-cd",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "single-segment image ref after registry host has no owner segment",
+			in: Inputs{
+				ImageRef:      "quay.io/argoproj",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":  "https://github.com/argoproj/argo-cd",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
 			name: "created label within 1 hour is not suspect",
 			in: Inputs{
 				ConfigCreated: baseTime,

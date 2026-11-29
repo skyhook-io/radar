@@ -2477,3 +2477,53 @@ func TestSourceReader_ProvenancePartialPreservesConfigAndPrivateHostParity(t *te
 		}
 	})
 }
+
+func TestSourceReader_PassesImageRefForCreatedStalenessOwnerMatch(t *testing.T) {
+	host, rt := newSourceTestRegistry(t, nil)
+	reader := newTestSourceReader(rt)
+
+	// Argo CD real case: base image created label is months older than config created,
+	// while org.opencontainers.image.source matches the image ref owner ("argoproj").
+	argoImg := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.created": "2026-04-21T00:00:00Z",
+		"org.opencontainers.image.source":  "https://github.com/argoproj/argo-cd",
+	}, nil, time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC))
+	argoDigest, _ := pushSingleImage(t, host, "argoproj/argocd", "v3.5.2", argoImg)
+
+	// App built FROM a third-party labelled base: owner mismatch keeps repo suspect.
+	baseImg := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.created":  "2026-04-21T00:00:00Z",
+		"org.opencontainers.image.source":   "https://github.com/chainguard-images/images",
+		"org.opencontainers.image.revision": "abcdef1",
+	}, nil, time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC))
+	appDigest, _ := pushSingleImage(t, host, "acme/my-app", "v1.0.0", baseImg)
+
+	pods := []*corev1.Pod{
+		makePod("argocd", "argocd-server-0", "node-1", "argocd-server", host+"/argoproj/argocd:v3.5.2", argoDigest),
+		makePod("prod", "my-app-0", "node-1", "app", host+"/acme/my-app:v1.0.0", appDigest),
+	}
+	got := reader.Read(context.Background(), SourceRequest{
+		Pods:     pods,
+		Platform: amd64Platform,
+	})
+	if len(got) != 2 {
+		t.Fatalf("got %d rows, want 2: %+v", len(got), got)
+	}
+	byContainer := map[string]ImageSource{}
+	for _, row := range got {
+		byContainer[row.Container] = row
+	}
+
+	argo := byContainer["argocd-server"]
+	if argo.Source.Repository == nil || argo.Source.Repository.Value != "https://github.com/argoproj/argo-cd" || argo.Source.Repository.Suspect != "" {
+		t.Fatalf("argocd-server repo = %+v, want non-suspect https://github.com/argoproj/argo-cd", argo.Source.Repository)
+	}
+
+	app := byContainer["app"]
+	if app.Source.Repository == nil || app.Source.Repository.Suspect != imagesource.SuspectMayBeInherited {
+		t.Fatalf("app repo = %+v, want suspect may_be_inherited", app.Source.Repository)
+	}
+	if app.Source.Revision == nil || app.Source.Revision.Suspect != imagesource.SuspectMayBeInherited {
+		t.Fatalf("app rev = %+v, want suspect may_be_inherited", app.Source.Revision)
+	}
+}

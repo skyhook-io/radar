@@ -1,6 +1,7 @@
 package imagesource
 
 import (
+	"net"
 	"net/url"
 	"slices"
 	"strconv"
@@ -304,4 +305,75 @@ func canonicalForge(host string) string {
 	default:
 		return host
 	}
+}
+
+func repoOwnerMatchesImageRef(normalizedRepo, imageRef string) bool {
+	if normalizedRepo == "" || imageRef == "" {
+		return false
+	}
+	repoOwner, ok := repoURLOwner(normalizedRepo)
+	if !ok {
+		return false
+	}
+	imgOwner, ok := imageRefOwner(imageRef)
+	if !ok {
+		return false
+	}
+	return strings.EqualFold(repoOwner, imgOwner)
+}
+
+func repoURLOwner(normalizedRepo string) (string, bool) {
+	u, err := url.Parse(normalizedRepo)
+	if err != nil {
+		return "", false
+	}
+	p := strings.Trim(u.EscapedPath(), "/")
+	owner, rest, ok := strings.Cut(p, "/")
+	if !ok || owner == "" || rest == "" {
+		return "", false
+	}
+	return owner, true
+}
+
+func imageRefOwner(ref string) (string, bool) {
+	if !isSafeValue(ref) || strings.ContainsAny(ref, " \\?#") || strings.Contains(ref, "://") {
+		return "", false
+	}
+	ref, _, _ = strings.Cut(ref, "@")
+	first, rest, found := strings.Cut(ref, "/")
+	if !found || first == "" || rest == "" {
+		return "", false
+	}
+	var path string
+	if strings.ContainsAny(first, ".:") || strings.EqualFold(first, "localhost") {
+		host := first
+		if strings.Contains(first, ":") {
+			var err error
+			host, _, err = net.SplitHostPort(first)
+			if err != nil {
+				return "", false
+			}
+		}
+		if !isValidHost(strings.ToLower(host)) {
+			return "", false
+		}
+		path = rest
+	} else {
+		path = ref
+	}
+	// Strip optional :tag on the last path component.
+	lastSlash := strings.LastIndexByte(path, '/')
+	if colon := strings.LastIndexByte(path, ':'); colon > lastSlash {
+		path = path[:colon]
+	}
+	owner, repo, ok := strings.Cut(path, "/")
+	if !ok || owner == "" || repo == "" {
+		return "", false
+	}
+	for _, seg := range strings.Split(path, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", false
+		}
+	}
+	return owner, true
 }

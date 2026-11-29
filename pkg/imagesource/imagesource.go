@@ -87,6 +87,7 @@ type Inputs struct {
 	ImageEnv      []string
 	PodEnv        map[string]string
 	Tag           string
+	ImageRef      string
 	ConfigCreated time.Time
 	Provenance    *Provenance
 }
@@ -172,7 +173,8 @@ func Resolve(in Inputs) Evidence {
 		if c.repo != "" {
 			suspect := ""
 			if canInherit {
-				if (provRepo != "" && !reposEqual(c.repo, provRepo)) || createdStale || baseMatch {
+				repoStale := createdStale && !repoOwnerMatchesImageRef(c.repo, in.ImageRef)
+				if (provRepo != "" && !reposEqual(c.repo, provRepo)) || repoStale || baseMatch {
 					suspect = SuspectMayBeInherited
 				}
 			}

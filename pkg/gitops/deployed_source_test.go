@@ -26,7 +26,7 @@ func TestSelectDeployedManager(t *testing.T) {
 		{name: "none", state: "none", wantReason: DeploymentUnknownNoManager},
 		{name: "shared", state: "shared", lead: &argoLead, wantReason: DeploymentUnknownManagerAmbiguous},
 		{name: "disagree", state: "disagree", wantReason: DeploymentUnknownManagerAmbiguous},
-		{name: "unknown", state: "unknown", wantReason: DeploymentUnknownManagerAmbiguous},
+		{name: "unknown", state: "unknown", wantReason: DeploymentUnknownManagerUnknown},
 		{name: "empty state", state: "", wantReason: DeploymentUnknownManagerAmbiguous},
 		{name: "agree", state: "agree", lead: &argoLead, wantRef: argoLead},
 		{name: "listed", state: "listed", lead: &fluxLead, wantRef: fluxLead},

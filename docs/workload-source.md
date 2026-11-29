@@ -33,7 +33,7 @@ BuildKit SLSA provenance attestations are generated per build rather than inheri
 When a lower-precedence source disagrees with the winning value, it is recorded in `source.alternatives` (up to 4 entries). Inheritable values (`oci-label`, `label-schema`, `image-env`) are flagged with `suspect: "may_be_inherited"` when any of these hold:
 
 - Provenance reports a different repository or revision.
-- `org.opencontainers.image.created` is more than one hour older than the image config's `created` timestamp.
+- `org.opencontainers.image.created` is more than one hour older than the image config's `created` timestamp (suppressed for repository facts when the repository owner matches the running image reference's first path component after the registry host, case-insensitive; revision facts still flag stale `created`).
 - The label repository matches `org.opencontainers.image.base.name`.
 
 When repository and revision resolve from **different** origins and the lower-precedence fact comes from an inheritable origin (`oci-label`, `label-schema`, `image-env`), that lower fact is flagged with `suspect: "unpaired"` (unless already flagged `may_be_inherited`) so callers treat the cross-origin pairing as unverified.
@@ -84,7 +84,8 @@ The endpoint responds with `Cache-Control: private, no-store`:
 | Reason | Meaning |
 |---|---|
 | `no_manager` | The ownership view found no GitOps manager or claim for the workload within what Radar collects and the caller may read (including a stale claim whose named manager is `missing`). |
-| `manager_ambiguous` | Multiple managers record the workload (`shared`), a recorder and a claim disagree (`disagree`), collection gaps prevented a complete check (`unknown`), or a claim was `omitted`, `remote`, `unresolved`, or too weak (only a non-copied Argo `tracking-id` claim with `unreadable` or `unchecked` check is accepted without a recorder match). |
+| `manager_unknown` | No manager evidence was readable for the workload because ownership collection gaps prevented a complete check (`unknown`). |
+| `manager_ambiguous` | Multiple managers record the workload (`shared`), a recorder and a claim disagree (`disagree`), or a claim was `omitted`, `remote`, `unresolved`, or too weak (only a non-copied Argo `tracking-id` claim with `unreadable` or `unchecked` check is accepted without a recorder match). |
 | `manager_unreadable` | A single manager lead was identified, but the caller lacks exact `get` access to the manager (or its namespace) or it is absent from the informer cache. |
 | `manager_unsupported` | The manager kind does not expose cache-only deployment source metadata (including native Helm releases, whose release Secret payloads are stripped from Radar's informer cache). |
 | `manager_unavailable` | Radar's ownership read session is unavailable (e.g. cache not ready or no dependent kinds collected). |

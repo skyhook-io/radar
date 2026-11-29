@@ -377,6 +377,7 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 			ImageEnv:      res.imageEnv,
 			PodEnv:        podEnv,
 			Tag:           imageTag(g.image),
+			ImageRef:      imageRefWithoutTagOrDigest(g.image),
 			ConfigCreated: res.configCreated,
 			Provenance:    res.provenance,
 		})
@@ -717,6 +718,18 @@ func imageTag(specImage string) string {
 		return beforeDigest[colon+1:]
 	}
 	return ""
+}
+
+func imageRefWithoutTagOrDigest(specImage string) string {
+	beforeDigest, _, _ := strings.Cut(strings.TrimSpace(specImage), "@")
+	if beforeDigest == "" {
+		return ""
+	}
+	lastSlash := strings.LastIndexByte(beforeDigest, '/')
+	if colon := strings.LastIndexByte(beforeDigest, ':'); colon > lastSlash {
+		return beforeDigest[:colon]
+	}
+	return beforeDigest
 }
 
 // credentials orders lookup credentials the same way Java4Shell does:

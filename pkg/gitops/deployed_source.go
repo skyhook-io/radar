@@ -22,6 +22,7 @@ const (
 	DeploymentToolFlux   = "flux"
 
 	DeploymentUnknownNoManager          = "no_manager"
+	DeploymentUnknownManagerUnknown     = "manager_unknown"
 	DeploymentUnknownManagerAmbiguous   = "manager_ambiguous"
 	DeploymentUnknownManagerUnreadable  = "manager_unreadable"
 	DeploymentUnknownManagerUnsupported = "manager_unsupported"
@@ -82,14 +83,17 @@ type FluxSourceLookup func(ref resourceid.Ref) (*unstructured.Unstructured, bool
 //
 // Only a single lead in state "agree", "listed", or "claimed" via a non-copied
 // Argo tracking-id annotation whose check is "unreadable" or "unchecked" is
-// accepted. Claims marked "withheld" report manager_unreadable; claims whose
-// named manager is "missing" report no_manager; "omitted", "remote", and
-// "unresolved" claims report manager_ambiguous.
+// accepted. State "unknown" (no evidence readable) reports manager_unknown;
+// claims marked "withheld" report manager_unreadable; claims whose named
+// manager is "missing" report no_manager; "shared", "disagree", "omitted",
+// "remote", and "unresolved" report manager_ambiguous.
 func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerClaimSummary) (resourceid.Ref, *DeploymentUnknown) {
 	switch state {
 	case "none":
 		return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownNoManager}
-	case "shared", "disagree", "unknown", "":
+	case "unknown":
+		return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnknown}
+	case "shared", "disagree", "":
 		return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 	case "agree", "listed":
 		if lead == nil || lead.Name == "" {
