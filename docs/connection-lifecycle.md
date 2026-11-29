@@ -26,6 +26,7 @@ External MCP callers name no connection. Each Helm write or preview uses the con
 - **Not health.** A disconnect without teardown (a failed liveness check, a Helm transport error) keeps the ID: it says which connection was admitted, not whether it is healthy.
 - **Publication.** The ID is published as `connectionId` on `/api/connection`, the Retry result, SSE `connection_state` frames and the SSE initial snapshot.
 
+The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded, while clients stay subscribed and receive `context_changed` when a context switch completes.
 
 A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. A first load runs the same build as a switch's steps 5–7.
 
@@ -53,7 +54,7 @@ sequenceDiagram
     alt build fails
       Radar-->>Tab: disconnected · no ID · "Back to A"
     else build succeeds
-      Note over Radar: 7. after-switch callbacks: per-user namespace picks and<br/>RBAC index, and SSE topology view
+      Note over Radar: 7. after-switch callbacks: per-user namespace picks and RBAC index
       Radar->>Radar: 8. build integrations and admit K7QXM2RDTA-2
       Radar-->>Tab: connected B · K7QXM2RDTA-2 (SSE context_changed and status)
       Tab->>Tab: adopt K7QXM2RDTA-2, reset views
