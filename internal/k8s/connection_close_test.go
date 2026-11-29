@@ -84,3 +84,17 @@ func TestConnectionCloseRunsOnce(t *testing.T) {
 	}
 	(*Connection)(nil).Close()
 }
+
+// An admission without an integration builder stores an empty slot.
+func TestConnectionCloseWithEmptyIntegrationSlot(t *testing.T) {
+	conn := &Connection{}
+	conn.integrations.Store(&integrationSlot{})
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	conn.Close()
+	log.SetOutput(previous)
+	if strings.Contains(logs.String(), "PANIC") {
+		t.Fatalf("Close panicked on an empty integration slot:\n%s", logs.String())
+	}
+}

@@ -63,7 +63,7 @@ func (c *Connection) Close() {
 		return
 	}
 	c.closeOnce.Do(func() {
-		if slot := c.integrations.Swap(nil); slot != nil {
+		if slot := c.integrations.Swap(nil); slot != nil && slot.set != nil {
 			safeReset("integrations", func() { _ = slot.set.Close() })
 		}
 		safeReset("automatic port-forwards", func() { c.PortForwards().Close() })
@@ -73,14 +73,7 @@ func (c *Connection) Close() {
 		safeReset("timeline", func() {
 			// A build closed before it captures a binding must not claim a later one.
 			c.timelineOnce.Do(func() {})
-			contextSwitchMu.RLock()
-			reset := timelineResetFunc
-			contextSwitchMu.RUnlock()
-			if reset != nil {
-				reset(c.timelineBinding)
-			} else {
-				c.timelineBinding.Close()
-			}
+			c.timelineBinding.Close()
 		})
 	})
 }

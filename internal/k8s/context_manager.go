@@ -33,8 +33,6 @@ type ContextSwitchCallback func(newContext string)
 // ContextSwitchProgressCallback is called with progress updates during context switch
 type ContextSwitchProgressCallback func(message string)
 
-type TimelineResetFunc func(*timeline.StoreBinding)
-
 type TimelineReinitFunc func(*timeline.StoreBinding) error
 
 var (
@@ -42,7 +40,6 @@ var (
 	contextSwitchCallbacks         []func(string, string)
 	contextSwitchProgressCallbacks []ContextSwitchProgressCallback
 	contextSwitchMu                sync.RWMutex
-	timelineResetFunc              TimelineResetFunc
 	timelineReinitFunc             TimelineReinitFunc
 
 	// contextOpMu serializes the destructive context-changing operations
@@ -183,11 +180,11 @@ func reportProgress(message string) {
 	}
 }
 
-// RegisterTimelineFuncs configures timeline initialization and retirement for a build.
-func RegisterTimelineFuncs(reset TimelineResetFunc, reinit TimelineReinitFunc) {
+// RegisterTimelineInit sets how a build initializes its timeline store. The
+// app registers it so internal/k8s needn't know the configured store type.
+func RegisterTimelineInit(reinit TimelineReinitFunc) {
 	contextSwitchMu.Lock()
 	defer contextSwitchMu.Unlock()
-	timelineResetFunc = reset
 	timelineReinitFunc = reinit
 }
 

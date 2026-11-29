@@ -104,7 +104,8 @@ func RetireServingConnection() {
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
-		_ = set.Close()
+		// A panicking member must not stop the teardown that follows retirement.
+		safeReset("integrations", func() { _ = set.Close() })
 	}
 	notifyConnectionChange(status)
 }

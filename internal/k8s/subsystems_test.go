@@ -23,11 +23,11 @@ import (
 
 func TestInitAllSubsystemsPropagatesTimelineInitFailure(t *testing.T) {
 	timelineErr := errors.New("timeline init failed")
-	RegisterTimelineFuncs(nil, func(*timeline.StoreBinding) error {
+	RegisterTimelineInit(func(*timeline.StoreBinding) error {
 		return timelineErr
 	})
 	t.Cleanup(func() {
-		RegisterTimelineFuncs(nil, nil)
+		RegisterTimelineInit(nil)
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())

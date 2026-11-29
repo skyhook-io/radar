@@ -89,8 +89,8 @@ func TestTrackedSwitchFinishesAfterPreflightBudget(t *testing.T) {
 	})
 	release := make(chan struct{})
 	entered := make(chan struct{})
-	RegisterTimelineFuncs(nil, func(*timeline.StoreBinding) error { close(entered); <-release; return nil })
-	t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+	RegisterTimelineInit(func(*timeline.StoreBinding) error { close(entered); <-release; return nil })
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
 	var tracker ContextSwitchTracker
 	op, _ := tracker.Start("target", nil)
 	select {
@@ -122,8 +122,8 @@ func TestTrackedSwitchInitFailureReportsTargetDisconnected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var hits atomic.Int32
 			_, stopped := setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
-			RegisterTimelineFuncs(nil, init)
-			t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+			RegisterTimelineInit(init)
+			t.Cleanup(func() { RegisterTimelineInit(nil) })
 			var tracker ContextSwitchTracker
 			tracker.Start("target", nil)
 			op := awaitSwitchPhase(t, &tracker, "failed")

@@ -13,6 +13,12 @@ func TestClosingOldStoreBindingLeavesNewStoreRunning(t *testing.T) {
 	}
 	old := CaptureStore()
 	ResetStore()
+	if err := old.InitStore(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if GetStore() != nil {
+		t.Fatal("a retired binding installed a store over its successor")
+	}
 	if err := InitStore(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -20,12 +26,9 @@ func TestClosingOldStoreBindingLeavesNewStoreRunning(t *testing.T) {
 	start := ObservationStart()
 
 	old.Close()
-	if err := old.InitStore(cfg); err != nil {
-		t.Fatal(err)
-	}
 
 	if !old.Retired() || next.Retired() || next != CaptureStore() || store != GetStore() || start != ObservationStart() {
-		t.Fatal("closing or re-initializing the old binding changed the replacement")
+		t.Fatal("closing the old binding changed the replacement")
 	}
 	if err := store.Append(t.Context(), TimelineEvent{}); err != nil {
 		t.Fatalf("replacement store did not accept an event: %v", err)

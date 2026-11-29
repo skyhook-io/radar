@@ -351,7 +351,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 
 	RegisterLastContextMemory(cfg)
 
-	k8s.RegisterTimelineFuncs((*timeline.StoreBinding).Close, func(binding *timeline.StoreBinding) error {
+	k8s.RegisterTimelineInit(func(binding *timeline.StoreBinding) error {
 		if err := binding.InitStore(timelineStoreCfg); err != nil {
 			log.Printf("Warning: timeline init failed, continuing degraded: %v", err)
 		}
@@ -769,6 +769,9 @@ func Shutdown(srv *server.Server) {
 	k8s.CancelOngoingOperations()
 	srv.Stop()
 	k8s.ResetAllSubsystems()
+	// A switch may still be closing the previous connection's timeline store;
+	// waiting here keeps the process from exiting mid-flush.
+	timeline.ResetStore()
 }
 
 // CheckClusterAccess verifies connectivity to the Kubernetes cluster.

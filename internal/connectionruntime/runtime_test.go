@@ -712,13 +712,13 @@ func TestRescopeAndRollbackReplaceTheIntegrationSet(t *testing.T) {
 	runtime := New(nil, Settings{})
 	k8s.RegisterIntegrationBuilder(runtime.Build)
 	t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
-	k8s.RegisterTimelineFuncs(nil, func(*timeline.StoreBinding) error {
+	k8s.RegisterTimelineInit(func(*timeline.StoreBinding) error {
 		if k8s.GetNamespaceScopeTarget() == "refused" {
 			return errors.New("test namespace cannot initialize")
 		}
 		return nil
 	})
-	t.Cleanup(func() { k8s.RegisterTimelineFuncs(nil, nil) })
+	t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
 	before := admitRuntime(t, runtime)
 	if err := k8s.PerformNamespaceRescope("selected"); err != nil {
 		t.Fatal(err)
