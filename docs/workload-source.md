@@ -120,3 +120,21 @@ To give Radar accurate, tamper-evident commit attribution:
 - **Flux `HelmRelease` `spec.chartRef` omits `targetRevision`:** For Flux v2 `HelmRelease` objects using `spec.chartRef` (instead of `spec.chart.spec.version`), `targetRevision` is not populated; the deployed chart version and source URL are still reported.
 - **Image automation is not modelled:** Tools such as Argo CD Image Updater or Flux Image Update Automation that rewrite image tags outside or ahead of the recorded manifest revision are not modelled separately; the image row shows the commit of the image actually running, while `deployment` shows the manager's last deployed revision.
 - **Informer-cache-only deployment reads:** The deployment block makes no live Kubernetes API calls. Native Helm releases return `manager_unsupported` because Radar's informer cache strips Helm release Secret payloads to digests.
+
+## History
+
+When a workload's running container image digest changes while Radar is running, Radar records an informer update row on the workload's timeline with `reason: "RunningCodeChanged"`.
+
+- **When rows are written:** Radar tracks the set of running registry image digests per regular container for `Deployment`, `StatefulSet`, and `DaemonSet` roots (following controller owner references with UID checks). Initial sync establishes the baseline without emitting rows. After sync completes, Radar writes one row when:
+  - a new digest starts its first running Pod for a container that previously ran another digest (including across a scale-to-zero or `Recreate` gap; if multiple old digests were still running, all of them are listed as old), or
+  - an aborted rollout returns the container's running cohort to a single earlier digest different from the last announced digest (`transition: "rolled_back"`).
+- **What each row contains:** One `FieldChange` per container at `running.<container>` with `oldValue` (array of sides, one per prior digest) and `newValue` (the new side, including `transition: "started" | "rolled_back"`). Each side records `digest`, `image`, `platform`, resolved `repository` / `revision` / `revisionCandidate` facts, `provenance`, and `unknown` when unresolved. `diff.summary` and `message` carry a standalone summary (for example `api: acme/api 3f2a1bc → 9e01d7a`). Source metadata is resolved asynchronously at transition time with a 10-second per-job budget; if resolution is unavailable, times out, or the queue is full, Radar still writes the row with digests and `unknown: "not_resolved"`.
+- **Background credential rule:** Resolution runs server-side without a requesting user, using a fixed process-wide policy set at startup:
+  - **Auth enabled:** Radar's ambient credentials plus the Pod's cached pull Secrets.
+  - **Auth disabled, in-cluster or shared listener:** the Pod's cached pull Secrets only (no ambient Radar credentials).
+  - **Auth disabled, local loopback (not in-cluster):** Radar's ambient credentials plus the Pod's cached pull Secrets.
+- **Access and visibility:** `RunningCodeChanged` rows live in the workload's normal timeline and appear in workload history (`/api/workloads/{kind}/{namespace}/{name}/history`) and MCP `get_changes`. Anyone authorized to read the workload's history can read these rows.
+- **Limits:**
+  - Only transitions observed while Radar is running are recorded; Radar does not reconstruct historical digests from before startup or during downtime.
+  - Rows follow the configured timeline store's retention and capacity limits.
+  - Scoped to `Deployment`, `StatefulSet`, and `DaemonSet` roots (Argo Rollouts, Workflows, Jobs, and CronJobs are not tracked yet).
