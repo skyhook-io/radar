@@ -194,6 +194,25 @@ func TestCaptureServingConnectionRefusesWithoutServingConnection(t *testing.T) {
 	}
 }
 
+func TestServingAdmissionAnswersWhileAnOperationHoldsTheGate(t *testing.T) {
+	t.Cleanup(SnapshotTestConnection())
+	clearTestConnectionIdentity()
+	if _, ok := ServingAdmission(); ok {
+		t.Fatal("no serving connection, but ServingAdmission answered")
+	}
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "a"})
+	contextOpMu.Lock()
+	_, captureErr := CaptureServingConnection()
+	a, ok := ServingAdmission()
+	contextOpMu.Unlock()
+	if captureErr == nil {
+		t.Fatal("CaptureServingConnection admitted a write while the gate was held")
+	}
+	if !ok || a.ID() != ServingConnectionID() || a.Done() == nil {
+		t.Fatalf("ServingAdmission while the gate was held: id=%q ok=%v", a.ID(), ok)
+	}
+}
+
 func clearTestConnectionIdentity() {
 	connectionStatusMu.Lock()
 	serving = nil

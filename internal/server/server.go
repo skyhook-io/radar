@@ -354,11 +354,9 @@ func New(cfg Config) *Server {
 		s.finalizePostContextSwitch()
 		vulnerabilities.ResetParseCache()
 	})
-	// Cancel + stale AI investigations BEFORE the client repoints at the new
-	// cluster, so an in-flight agent (especially an apply) can't write to it.
-	k8s.OnBeforeContextSwitch(func(_ string) {
-		if runs := s.aiRunManager(); runs != nil {
-			runs.OnContextSwitch()
+	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
+		if status.State == k8s.StateConnected {
+			go s.attachRestoredRuns()
 		}
 	})
 
@@ -619,10 +617,10 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/agents", s.handleListAgents)
 			r.Get("/agents/signin", s.handleAgentSignin)
 			// AI investigations as durable server-side jobs (start/list/turn/stop).
-			r.Post("/diagnose/runs", s.handleDiagnoseStart)
+			r.Post("/diagnose/runs", s.bindWrite(s.handleDiagnoseStart))
 			r.Get("/diagnose/runs", s.handleDiagnoseList)
 			r.Get("/diagnose/runs/{id}", s.handleDiagnoseGet)
-			r.Post("/diagnose/runs/{id}/turns", s.handleDiagnoseTurn)
+			r.Post("/diagnose/runs/{id}/turns", s.bindWrite(s.handleDiagnoseTurn))
 			r.Post("/diagnose/runs/{id}/stop", s.handleDiagnoseStop)
 			r.Post("/diagnose/history/clear", s.handleDiagnoseHistoryClear)
 			r.Post("/diagnose/consent", s.handleDiagnoseConsent)
@@ -1084,12 +1082,12 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 		r.Mount("/mcp-readonly", http.NotFoundHandler())
 	}
 	if s.mcpApplyHandler != nil {
-		r.Mount("/mcp-apply", s.refreshIntegrationProfiles(s.mcpApplyHandler))
+		r.Mount("/mcp-apply", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpApplyHandler)))
 	} else {
 		r.Mount("/mcp-apply", http.NotFoundHandler())
 	}
 	if s.mcpInvestigationHandler != nil {
-		r.Mount("/mcp-investigation", s.refreshIntegrationProfiles(s.mcpInvestigationHandler))
+		r.Mount("/mcp-investigation", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpInvestigationHandler)))
 	} else {
 		r.Mount("/mcp-investigation", http.NotFoundHandler())
 	}
@@ -1483,15 +1481,22 @@ func (s *Server) Handler() http.Handler {
 	return s.router
 }
 
+// StopInvestigations stops Diagnose runs as "stopped", keeping them resumable
+// after a restart. Shutdown calls it before retiring the connection, which would
+// otherwise end their turns as stale.
+func (s *Server) StopInvestigations() {
+	if runs := s.aiRunManager(); runs != nil {
+		runs.Shutdown()
+	}
+}
+
 // Stop gracefully stops the server and releases the listening port.
 func (s *Server) Stop() {
 	s.contextSwitch.Stop()
 	s.portForwards.stopAll()
 	s.execSessions.stopAll()
 	StopAllLocalTermSessions()
-	if runs := s.aiRunManager(); runs != nil {
-		runs.Shutdown() // cancel investigations so agent children don't outlive us
-	}
+	s.StopInvestigations() // cancel investigations so agent children don't outlive us
 	s.broadcaster.Stop()
 	if s.stopUsageData != nil {
 		s.stopUsageData()

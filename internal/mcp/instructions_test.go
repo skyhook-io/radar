@@ -14,6 +14,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/pkg/investigation"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -190,6 +191,8 @@ func TestStdioServerSendsInstructions(t *testing.T) {
 }
 
 func TestInitializeReturnsServerInstructions(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	refs := investigationrefs.NewRegistry()
 	scope := strings.Repeat("c", 26)
 	lease, err := refs.Begin(scope)

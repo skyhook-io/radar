@@ -176,8 +176,6 @@ func (s *Server) clearAllNamespacePreferences() {
 func (s *Server) finalizePostContextSwitch() {
 	s.invalidatePostContextSwitchCaches()
 	s.clearAllNamespacePreferences()
-	// AI investigations are cancelled + staled by the BEFORE-switch hook (see
-	// OnBeforeContextSwitch in New) so they can't touch the new cluster.
 }
 
 func (s *Server) invalidatePostContextSwitchCaches() {
