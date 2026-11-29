@@ -37,6 +37,17 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "azure devops percent-encoded space in project name accepted",
+			raw:  "https://dev.azure.com/org/My%20Project/_git/repo",
+			want: "https://dev.azure.com/org/My%20Project/_git/repo",
+			ok:   true,
+		},
+		{
+			name: "azure devops raw space rejected",
+			raw:  "https://dev.azure.com/org/My Project/_git/repo",
+			ok:   false,
+		},
+		{
 			name: "http and uppercase host normalized keeping http scheme",
 			raw:  "HTTP://GITHUB.COM:80/Org/Repo/",
 			want: "http://github.com/Org/Repo",

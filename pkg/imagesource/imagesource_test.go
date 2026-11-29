@@ -609,6 +609,96 @@ func TestResolve(t *testing.T) {
 			},
 			want: Evidence{},
 		},
+		{
+			name: "mixed per-field origins: oci-label repo + pod-env commit marks inheritable repo unpaired",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source": "https://github.com/chainguard-images/images",
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_COMMIT_SHA": shaA,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectUnpaired},
+				Revision:   &Fact{Value: shaA, Origin: OriginPodEnv},
+			},
+		},
+		{
+			name: "same-owner different leaf keeps stale created suspect on repo label",
+			in: Inputs{
+				ImageRef:      "ghcr.io/acme/app",
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.created": baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+					"org.opencontainers.image.source":  "https://github.com/acme/base",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+			},
+		},
+		{
+			name: "created label 12 hours older than config created is not suspect (24h window)",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/api",
+					"org.opencontainers.image.revision": "abcdef1",
+					"org.opencontainers.image.created":  baseTime.Add(-12 * time.Hour).Format(time.RFC3339),
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+			},
+		},
+		{
+			name: "alternatives deduplicated by (field, value) so lower distinct origins are kept",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source:   "https://github.com/acme/prov",
+					Revision: shaA,
+				},
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/base",
+					"org.opencontainers.image.revision": shaB,
+					"org.label-schema.vcs-url":          "https://github.com/Acme/Base",
+					"org.label-schema.vcs-ref":          shaB,
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/podenv",
+					"DD_GIT_COMMIT_SHA":     shaC,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/prov", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/podenv", Origin: OriginPodEnv}},
+					{Field: FieldRevision, Fact: Fact{Value: shaC, Origin: OriginPodEnv}},
+				},
+			},
+		},
+		{
+			name: "provenance hint revision is not promoted when configSource had no revision",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source:       "https://github.com/acme/actual",
+					HintSource:   "https://github.com/acme/other",
+					HintRevision: shaB,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/actual", Origin: OriginProvenance},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/other", Origin: OriginProvenance}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginProvenance}},
+				},
+			},
+		},
 	}
 
 	for _, tc := range tests {

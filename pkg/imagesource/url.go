@@ -243,7 +243,7 @@ func isValidDNSHost(host string) bool {
 }
 
 func isSafePath(p string) bool {
-	if strings.ContainsAny(p, "\\ ") {
+	if strings.Contains(p, "\\") {
 		return false
 	}
 	for _, r := range p {
@@ -347,38 +347,58 @@ func repoOwnerMatchesImageRef(normalizedRepo, imageRef string) bool {
 	if normalizedRepo == "" || imageRef == "" {
 		return false
 	}
-	repoOwner, ok := repoURLOwner(normalizedRepo)
+	repoOwner, repoLeaf, ok := repoURLOwnerAndLeaf(normalizedRepo)
 	if !ok {
 		return false
 	}
-	imgOwner, ok := imageRefOwner(imageRef)
+	imgOwner, imgLeaf, ok := imageRefOwnerAndLeaf(imageRef)
 	if !ok {
 		return false
 	}
-	return strings.EqualFold(repoOwner, imgOwner)
+	if !strings.EqualFold(repoOwner, imgOwner) {
+		return false
+	}
+	normRepoLeaf := normalizeLeafName(repoLeaf)
+	return normRepoLeaf != "" && normRepoLeaf == normalizeLeafName(imgLeaf)
 }
 
-func repoURLOwner(normalizedRepo string) (string, bool) {
+func normalizeLeafName(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '-' || c == '_' || c == '.' {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+func repoURLOwnerAndLeaf(normalizedRepo string) (owner, leaf string, ok bool) {
 	u, err := url.Parse(normalizedRepo)
 	if err != nil {
-		return "", false
+		return "", "", false
 	}
 	p := strings.Trim(u.EscapedPath(), "/")
-	owner, rest, ok := strings.Cut(p, "/")
-	if !ok || owner == "" || rest == "" {
-		return "", false
+	segs := strings.Split(p, "/")
+	if len(segs) < 2 || segs[0] == "" || segs[len(segs)-1] == "" {
+		return "", "", false
 	}
-	return owner, true
+	return segs[0], segs[len(segs)-1], true
 }
 
-func imageRefOwner(ref string) (string, bool) {
+func imageRefOwnerAndLeaf(ref string) (owner, leaf string, ok bool) {
 	if !isSafeValue(ref) || strings.ContainsAny(ref, " \\?#") || strings.Contains(ref, "://") {
-		return "", false
+		return "", "", false
 	}
 	ref, _, _ = strings.Cut(ref, "@")
 	first, rest, found := strings.Cut(ref, "/")
 	if !found || first == "" || rest == "" {
-		return "", false
+		return "", "", false
 	}
 	var path string
 	if strings.ContainsAny(first, ".:") || strings.EqualFold(first, "localhost") {
@@ -387,11 +407,11 @@ func imageRefOwner(ref string) (string, bool) {
 			var err error
 			host, _, err = net.SplitHostPort(first)
 			if err != nil {
-				return "", false
+				return "", "", false
 			}
 		}
 		if !isValidHost(strings.ToLower(host)) {
-			return "", false
+			return "", "", false
 		}
 		path = rest
 	} else {
@@ -402,14 +422,14 @@ func imageRefOwner(ref string) (string, bool) {
 	if colon := strings.LastIndexByte(path, ':'); colon > lastSlash {
 		path = path[:colon]
 	}
-	owner, repo, ok := strings.Cut(path, "/")
-	if !ok || owner == "" || repo == "" {
-		return "", false
+	segs := strings.Split(path, "/")
+	if len(segs) < 2 {
+		return "", "", false
 	}
-	for _, seg := range strings.Split(path, "/") {
+	for _, seg := range segs {
 		if seg == "" || seg == "." || seg == ".." {
-			return "", false
+			return "", "", false
 		}
 	}
-	return owner, true
+	return segs[0], segs[len(segs)-1], true
 }
