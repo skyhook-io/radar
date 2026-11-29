@@ -304,13 +304,54 @@
           }
         ],
         "inputs": {
+          "bypassesPdb": false,
           "controllerKind": "ReplicaSet",
           "controllerName": "checkout-rs",
-          "controllerUid": "uid-rs-1"
+          "controllerUid": "uid-rs-1",
+          "phase": "Running"
         }
       },
-      "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
-      "digest": "v1:sha256:67a9cc25ba47eb14517111c927e948b6913ad3e544020efabe243534505fe30a"
+      "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":false,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Running\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
+      "digest": "v1:sha256:f5135ed58217c69f1d9744c3da8ccabf2ce02bd48549e590a277f575c85f8529"
+    },
+    {
+      "name": "pod_evict_pending_bypasses_pdb",
+      "input": {
+        "v": 1,
+        "actionId": "core/Pod/evict",
+        "actionVersion": 1,
+        "target": {
+          "group": "",
+          "kind": "Pod",
+          "namespace": "shop",
+          "name": "checkout-abc",
+          "uid": "uid-pod-1",
+          "apiVersion": "v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Pod",
+              "namespace": "shop",
+              "name": "checkout-abc",
+              "uid": "uid-pod-1"
+            },
+            "changeType": "evict",
+            "deltas": []
+          }
+        ],
+        "inputs": {
+          "bypassesPdb": true,
+          "controllerKind": "ReplicaSet",
+          "controllerName": "checkout-rs",
+          "controllerUid": "uid-rs-1",
+          "phase": "Pending"
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":true,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Pending\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
+      "digest": "v1:sha256:77e6d41cd87a37a17270cd62dd8ca26f2100a9658819d457e7d20945793b4565"
     }
   ]
 }

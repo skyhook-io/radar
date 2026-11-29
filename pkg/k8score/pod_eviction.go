@@ -169,8 +169,13 @@ func AssessPodEviction(pod corev1.Pod, pdbs []policyv1.PodDisruptionBudget) PodE
 }
 
 // IsPodEvictionPDBDenied reports whether the Kubernetes Eviction API explicitly
-// attributed an error to a PodDisruptionBudget via a DisruptionBudget cause.
+// denied a Pod eviction with HTTP 429 TooManyRequests and a DisruptionBudget
+// status cause. Other statuses carrying DisruptionBudget (such as HTTP 403 in
+// Kubernetes 1.37+) return false so callers do not classify them as retry-later.
 func IsPodEvictionPDBDenied(err error) bool {
+	if !apierrors.IsTooManyRequests(err) {
+		return false
+	}
 	var apiStatus apierrors.APIStatus
 	if !errors.As(err, &apiStatus) {
 		return false
@@ -180,7 +185,7 @@ func IsPodEvictionPDBDenied(err error) bool {
 		return false
 	}
 	for _, cause := range details.Causes {
-		if cause.Type == "DisruptionBudget" {
+		if cause.Type == policyv1.DisruptionBudgetCause {
 			return true
 		}
 	}
@@ -191,7 +196,8 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 	if rc := client.PolicyV1().RESTClient(); rc != nil {
 		// client-go's fake PolicyV1 client returns a typed-nil *rest.RESTClient.
 		if concrete, ok := rc.(*rest.RESTClient); !ok || concrete != nil {
-			return rc.Post().
+			var status metav1.Status
+			if err := rc.Post().
 				AbsPath("/api/v1").
 				Namespace(eviction.Namespace).
 				Resource("pods").
@@ -200,7 +206,16 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 				Body(eviction).
 				MaxRetries(0).
 				Do(ctx).
-				Error()
+				Into(&status); err != nil {
+				return err
+			}
+			// Result.Into(&status) returns nil without checking status.Status when
+			// decoding into a *metav1.Status; verify explicit StatusSuccess and
+			// return a plain non-StatusError otherwise.
+			if status.Status != metav1.StatusSuccess {
+				return fmt.Errorf("pod eviction response did not confirm %s status (got %q)", metav1.StatusSuccess, status.Status)
+			}
+			return nil
 		}
 	}
 	return client.PolicyV1().Evictions(eviction.Namespace).Evict(ctx, eviction)

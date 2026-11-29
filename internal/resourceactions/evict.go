@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -75,7 +76,10 @@ func registerPodEvictAction(e *Engine) error {
 		target := pkgactions.ResolvedTarget{Namespace: pod.Namespace, Name: pod.Name, UID: uid, APIVersion: "v1"}
 		objRef := targetObjectRef("v1", "Pod", pod.Namespace, pod.Name, uid)
 		changes := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeEvict, Deltas: []pkgactions.Delta{}}}
-		inputs := map[string]any{}
+		inputs := map[string]any{
+			"phase":       string(assessment.Phase),
+			"bypassesPdb": assessment.BypassesPDB,
+		}
 		if assessment.Controller != nil {
 			inputs["controllerKind"] = assessment.Controller.Kind
 			inputs["controllerName"] = assessment.Controller.Name
@@ -113,11 +117,14 @@ func registerPodEvictAction(e *Engine) error {
 			UID:       types.UID(pres[0].UID),
 		})
 		if err != nil {
-			// Kubernetes eviction may update PDB status before returning a
-			// conflict or rejection; report dispatch:unknown with no automatic retry
-			// for every error after dispatch.
+			// Only a Kubernetes 429 with a DisruptionBudget cause is definitively
+			// retry-later (zero Radar retries); other post-POST failures stay unknown.
 			if errors.Is(err, k8score.ErrPodEvictionPDBDenied) {
-				return nil, ErrDispatchUnknown("Kubernetes reported a PodDisruptionBudget refusal for "+targetDesc+"; inspect the Pod and PodDisruptionBudget before retrying", err)
+				return nil, ErrTemporarilyUnavailable(
+					http.StatusTooManyRequests,
+					"PodDisruptionBudget currently blocks evicting "+targetDesc+"; inspect the PodDisruptionBudget and try again later",
+					err,
+				)
 			}
 			return nil, ErrDispatchUnknown("eviction request for "+targetDesc+" did not return an accepted confirmation; inspect the Pod and PDB before retrying", err)
 		}

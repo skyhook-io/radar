@@ -35,6 +35,7 @@ func TestDigestGoldenVectors(t *testing.T) {
 		t.Fatalf("invalid vector file: version=%d count=%d", file.Version, len(file.Vectors))
 	}
 
+	byName := make(map[string]string, len(file.Vectors))
 	for _, vec := range file.Vectors {
 		t.Run(vec.Name, func(t *testing.T) {
 			canonical, err := CanonicalJSON(vec.Input)
@@ -52,6 +53,11 @@ func TestDigestGoldenVectors(t *testing.T) {
 				t.Errorf("digest = %q, want %q", digest, vec.Digest)
 			}
 		})
+		byName[vec.Name] = vec.Digest
+	}
+	if byName["pod_evict_core_group"] == "" || byName["pod_evict_pending_bypasses_pdb"] == "" ||
+		byName["pod_evict_core_group"] == byName["pod_evict_pending_bypasses_pdb"] {
+		t.Fatalf("expected distinct Pod eviction golden digests for Running vs Pending: %+v", byName)
 	}
 }
 

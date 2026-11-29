@@ -23,14 +23,8 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-func setupTypedAndDynamicK8sStub(t *testing.T, handler func(http.ResponseWriter, *http.Request)) *Server {
+func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Server {
 	t.Helper()
-	rt := roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		rec := httptest.NewRecorder()
-		rec.Header().Set("Content-Type", "application/json")
-		handler(rec, r)
-		return rec.Result(), nil
-	})
 	cfg := &rest.Config{Host: "http://apiserver.test", Transport: rt}
 	dynClient, err := dynamic.NewForConfig(cfg)
 	if err != nil {
@@ -137,7 +131,7 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 	}
 }
 
-func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t *testing.T) {
+func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 	isCtrl := true
 	pod := &corev1.Pod{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
@@ -161,16 +155,37 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 	}
 
 	var mu sync.Mutex
+	podGetStatus := http.StatusOK
 	pdbStatus := http.StatusOK
 	evictStatus := http.StatusCreated
-	evictRespBody := map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Success"}
+	evictContentType := "application/json"
+	evictRawBody := `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success","code":201}`
+	var evictTransportErr error
 	evictPostCount := 0
 	var lastEvictionBody string
 	var sarSubresourceSeen string
 
-	s := setupTypedAndDynamicK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+	s := setupTypedAndDynamicK8sRoundTripStub(t, func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/shop/pods/web-abc/eviction" {
+			evictPostCount++
+			b, _ := io.ReadAll(r.Body)
+			lastEvictionBody = string(b)
+			if evictTransportErr != nil {
+				return nil, evictTransportErr
+			}
+			rec := httptest.NewRecorder()
+			if evictContentType != "" {
+				rec.Header().Set("Content-Type", evictContentType)
+			}
+			rec.WriteHeader(evictStatus)
+			_, _ = io.WriteString(rec, evictRawBody)
+			return rec.Result(), nil
+		}
+
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 			var sar authv1.SelfSubjectAccessReview
@@ -183,6 +198,18 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 			sar.Status.Allowed = true
 			_ = json.NewEncoder(w).Encode(sar)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/web-abc":
+			if podGetStatus != http.StatusOK {
+				reason := "Forbidden"
+				if podGetStatus == http.StatusUnauthorized {
+					reason = "Unauthorized"
+				}
+				w.WriteHeader(podGetStatus)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"kind": "Status", "apiVersion": "v1", "status": "Failure",
+					"message": "pre-dispatch pod get denied", "reason": reason, "code": podGetStatus,
+				})
+				return w.Result(), nil
+			}
 			_ = json.NewEncoder(w).Encode(pod)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/bare":
 			_ = json.NewEncoder(w).Encode(unmanagedPod)
@@ -190,7 +217,7 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 			if pdbStatus != http.StatusOK {
 				w.WriteHeader(pdbStatus)
 				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Forbidden", "code": pdbStatus})
-				return
+				return w.Result(), nil
 			}
 			_ = json.NewEncoder(w).Encode(&policyv1.PodDisruptionBudgetList{
 				TypeMeta: metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudgetList"},
@@ -200,15 +227,10 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 					Status:     policyv1.PodDisruptionBudgetStatus{DisruptionsAllowed: 0, ExpectedPods: 1},
 				}},
 			})
-		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/shop/pods/web-abc/eviction":
-			evictPostCount++
-			b, _ := io.ReadAll(r.Body)
-			lastEvictionBody = string(b)
-			w.WriteHeader(evictStatus)
-			_ = json.NewEncoder(w).Encode(evictRespBody)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
+		return w.Result(), nil
 	})
 
 	// 1. Access checks pods/eviction subresource.
@@ -277,90 +299,174 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 		t.Fatalf("eviction POST body = %s, want UID only without resourceVersion", lastEvictionBody)
 	}
 
-	// 6. EVERY post-dispatch failure (429 PDB denied, 429 generic, 409 Conflict, 500 Internal) -> 503 dispatch_unknown, retry: none, dispatch: unknown, zero retries.
-	// Only a structured DisruptionBudget cause gets the static PDB refusal message, and raw Kubernetes cause/names are never echoed.
+	// 6. Post-POST wire-shape classification: only 429+DisruptionBudget is retry-later;
+	// every other post-POST failure defaults to 503 dispatch_unknown (retry: none) with 1 POST.
+	execEvict := func(t *testing.T, id string, fp *pkgactions.FromPreview) *httptest.ResponseRecorder {
+		t.Helper()
+		return doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/execute", pkgactions.ExecuteRequest{
+			Target: pkgactions.TargetRef{Namespace: "shop", Name: "web-abc"}, ExecutionID: id, FromPreview: fp,
+		}, nil)
+	}
+	statusJSON := func(code int32, reason metav1.StatusReason, msg string, causes ...metav1.StatusCause) string {
+		st := metav1.Status{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Status"},
+			Status:   metav1.StatusFailure, Message: msg, Reason: reason, Code: code,
+		}
+		if len(causes) > 0 {
+			st.Details = &metav1.StatusDetails{Causes: causes}
+		}
+		b, _ := json.Marshal(st)
+		return string(b)
+	}
+	pdbCause := func(msg string) metav1.StatusCause {
+		return metav1.StatusCause{Type: policyv1.DisruptionBudgetCause, Message: msg}
+	}
+
+	t.Run("pdb_429_with_cause", func(t *testing.T) {
+		mu.Lock()
+		evictStatus, evictContentType, evictTransportErr = http.StatusTooManyRequests, "application/json", nil
+		evictRawBody = statusJSON(429, metav1.StatusReasonTooManyRequests,
+			"Cannot evict pod as it would violate the pod's disruption budget: secret-pdb-name",
+			pdbCause("The disruption budget secret-pdb-name needs 2 healthy pods"))
+		before := evictPostCount
+		mu.Unlock()
+
+		rec := execEvict(t, "evict-pdb-429", &prev.FromPreview)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("status=%d, want 429: %s", rec.Code, rec.Body.String())
+		}
+		e := decodeD4Error(t, rec)
+		if e.Code != pkgactions.ErrCodeTemporarilyUnavailable || e.Retry != pkgactions.RetryLater ||
+			e.Dispatch != pkgactions.DispatchNotDispatched || e.ExecutionID != "evict-pdb-429" {
+			t.Fatalf("error = %+v", e)
+		}
+		for _, want := range []string{"PodDisruptionBudget", "Pod shop/web-abc", "try again later"} {
+			if !strings.Contains(e.Message, want) {
+				t.Fatalf("error message %q missing %q", e.Message, want)
+			}
+		}
+		for _, forbid := range []string{"secret-pdb-name", "needs 2 healthy pods", "Cannot evict pod"} {
+			if strings.Contains(rec.Body.String(), forbid) {
+				t.Fatalf("wire body leaked %q: %s", forbid, rec.Body.String())
+			}
+		}
+		if evictPostCount != before+1 {
+			t.Fatalf("eviction POST count = %d, want %d", evictPostCount, before+1)
+		}
+	})
+
 	for _, tc := range []struct {
-		name            string
-		status          int
-		body            map[string]any
-		wantMsgContains []string
-		forbidInBody    []string
+		name         string
+		status       int
+		contentType  string
+		rawBody      string
+		transportErr error
+		forbid       string
 	}{
-		{
-			name:   "pdb_429",
-			status: http.StatusTooManyRequests,
-			body: map[string]any{
-				"kind": "Status", "apiVersion": "v1", "status": "Failure",
-				"message": "Cannot evict pod as it would violate the pod's disruption budget: secret-pdb-name",
-				"reason":  "TooManyRequests", "code": 429,
-				"details": map[string]any{"causes": []any{map[string]any{
-					"reason":  "DisruptionBudget",
-					"message": "The disruption budget secret-pdb-name needs 2 healthy pods",
-				}}},
-			},
-			wantMsgContains: []string{"Kubernetes reported a PodDisruptionBudget refusal", "Pod shop/web-abc", "inspect the Pod and PodDisruptionBudget"},
-			forbidInBody:    []string{"secret-pdb-name", "needs 2 healthy pods", "Cannot evict pod"},
-		},
-		{
-			name:   "throttle_429",
-			status: http.StatusTooManyRequests,
-			body: map[string]any{
-				"kind": "Status", "apiVersion": "v1", "status": "Failure",
-				"message": "apiserver rate limit: secret-throttle-detail",
-				"reason":  "TooManyRequests", "code": 429,
-			},
-			wantMsgContains: []string{"did not return an accepted confirmation"},
-			forbidInBody:    []string{"PodDisruptionBudget refusal", "secret-throttle-detail"},
-		},
-		{
-			name:            "conflict_409",
-			status:          http.StatusConflict,
-			body:            map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409},
-			wantMsgContains: []string{"did not return an accepted confirmation"},
-			forbidInBody:    []string{"PodDisruptionBudget refusal"},
-		},
-		{
-			name:            "error_500",
-			status:          http.StatusInternalServerError,
-			body:            map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "InternalError", "code": 500},
-			wantMsgContains: []string{"did not return an accepted confirmation"},
-			forbidInBody:    []string{"PodDisruptionBudget refusal"},
-		},
+		{"post_401", http.StatusUnauthorized, "application/json", statusJSON(401, metav1.StatusReasonUnauthorized, "secret-token"), nil, "secret-token"},
+		{"post_403_no_pdb", http.StatusForbidden, "application/json", statusJSON(403, metav1.StatusReasonForbidden, "secret-rbac"), nil, "secret-rbac"},
+		{"post_403_pdb_k8s_1_37", http.StatusForbidden, "application/json", statusJSON(403, metav1.StatusReasonForbidden, "secret-pdb-137", pdbCause("still processing")), nil, "secret-pdb-137"},
+		{"plain_429", http.StatusTooManyRequests, "application/json", statusJSON(429, metav1.StatusReasonTooManyRequests, "secret-throttle"), nil, "secret-throttle"},
+		{"conflict_409", http.StatusConflict, "application/json", statusJSON(409, metav1.StatusReasonConflict, "conflict"), nil, ""},
+		{"error_500", http.StatusInternalServerError, "application/json", statusJSON(500, metav1.StatusReasonInternalError, "internal"), nil, ""},
+		{"transport_loss", 0, "", "", io.ErrUnexpectedEOF, ""},
+		{"missing_201_body", http.StatusCreated, "application/json", "", nil, ""},
+		{"unreadable_200_html", http.StatusOK, "text/html", "<html>proxy</html>", nil, ""},
+		{"truncated_201_json", http.StatusCreated, "application/json", `{"kind":"Status","status":"Succ`, nil, ""},
+		{"non_success_200_status", http.StatusOK, "application/json", statusJSON(429, metav1.StatusReasonTooManyRequests, "secret-200", pdbCause("budget")), nil, "secret-200"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
-			evictStatus = tc.status
-			evictRespBody = tc.body
+			evictStatus, evictContentType, evictRawBody, evictTransportErr = tc.status, tc.contentType, tc.rawBody, tc.transportErr
 			before := evictPostCount
 			mu.Unlock()
-			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/execute", pkgactions.ExecuteRequest{
-				Target: pkgactions.TargetRef{Namespace: "shop", Name: "web-abc"}, ExecutionID: "evict-" + tc.name, FromPreview: &prev.FromPreview,
-			}, nil)
-			if rec.Code != http.StatusServiceUnavailable {
-				t.Fatalf("status=%d, want 503: %s", rec.Code, rec.Body.String())
-			}
+			rec := execEvict(t, "evict-"+tc.name, &prev.FromPreview)
 			e := decodeD4Error(t, rec)
-			if e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown || e.ExecutionID != "evict-"+tc.name {
-				t.Fatalf("error = %+v", e)
+			if rec.Code != http.StatusServiceUnavailable || e.Code != pkgactions.ErrCodeDispatchUnknown ||
+				e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown || e.ExecutionID != "evict-"+tc.name ||
+				!strings.Contains(e.Message, "did not return an accepted confirmation") {
+				t.Fatalf("status=%d error=%+v", rec.Code, e)
 			}
-			for _, want := range tc.wantMsgContains {
-				if !strings.Contains(e.Message, want) {
-					t.Fatalf("error message %q missing %q", e.Message, want)
-				}
-			}
-			rawBody := rec.Body.String()
-			for _, forbid := range tc.forbidInBody {
-				if strings.Contains(rawBody, forbid) {
-					t.Fatalf("wire body leaked %q: %s", forbid, rawBody)
-				}
+			if tc.forbid != "" && strings.Contains(rec.Body.String(), tc.forbid) {
+				t.Fatalf("wire body leaked %q: %s", tc.forbid, rec.Body.String())
 			}
 			if evictPostCount != before+1 {
-				t.Fatalf("eviction retried: postCount=%d, want %d", evictPostCount, before+1)
+				t.Fatalf("eviction POST count = %d, want %d", evictPostCount, before+1)
 			}
 		})
 	}
 
-	// 7. Observe is off for eviction -> 422 action_not_applicable.
+	// 7. Pre-dispatch 401/403 on Pods.Get stay identity_required / forbidden with 0 POSTs.
+	for _, tc := range []struct {
+		name      string
+		getStatus int
+		wantCode  pkgactions.ErrorCode
+	}{
+		{"pre_dispatch_401", http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired},
+		{"pre_dispatch_403", http.StatusForbidden, pkgactions.ErrCodeForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			podGetStatus = tc.getStatus
+			before := evictPostCount
+			mu.Unlock()
+			defer func() { mu.Lock(); podGetStatus = http.StatusOK; mu.Unlock() }()
+			rec := execEvict(t, "evict-"+tc.name, &prev.FromPreview)
+			e := decodeD4Error(t, rec)
+			if rec.Code != tc.getStatus || e.Code != tc.wantCode || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("status=%d error=%+v", rec.Code, e)
+			}
+			if evictPostCount != before {
+				t.Fatalf("pre-dispatch denial sent eviction POST: postCount=%d, want %d", evictPostCount, before)
+			}
+		})
+	}
+
+	// 8. B3: Pending -> Running change detected at execute requires a new preview (409 preview_mismatch, 0 POSTs)
+	// while keeping C3's atomic UID-only precondition.
+	t.Run("pending_to_running_requires_repreview", func(t *testing.T) {
+		mu.Lock()
+		pod.Status.Phase = corev1.PodPending
+		evictStatus, evictContentType, evictTransportErr = http.StatusCreated, "application/json", nil
+		evictRawBody = `{"kind":"Status","apiVersion":"v1","metadata":{},"status":"Success","code":201}`
+		mu.Unlock()
+		defer func() { mu.Lock(); pod.Status.Phase = corev1.PodRunning; mu.Unlock() }()
+
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/preview",
+			`{"target":{"namespace":"shop","name":"web-abc"}}`, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pending preview status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var prevPending pkgactions.PreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &prevPending)
+		if prevPending.FromPreview.Digest == prev.FromPreview.Digest {
+			t.Fatalf("Pending and Running previews produced identical digest %s", prevPending.FromPreview.Digest)
+		}
+		if len(prevPending.Warnings) == 0 || prevPending.Warnings[0].Code != "bypasses_pdb" {
+			t.Fatalf("pending preview warnings = %+v, want bypasses_pdb", prevPending.Warnings)
+		}
+
+		mu.Lock()
+		pod.Status.Phase = corev1.PodRunning
+		before := evictPostCount
+		mu.Unlock()
+
+		rec = execEvict(t, "evict-b3-stale", &prevPending.FromPreview)
+		e := decodeD4Error(t, rec)
+		if rec.Code != http.StatusConflict || e.Code != pkgactions.ErrCodePreviewMismatch ||
+			e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
+			t.Fatalf("Pending->Running execute status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
+		}
+
+		// Re-preview while Running succeeds and keeps UID-only precondition without RV.
+		rec = execEvict(t, "evict-b3-fresh", &prev.FromPreview)
+		if rec.Code != http.StatusAccepted || evictPostCount != before+1 ||
+			!strings.Contains(lastEvictionBody, `"uid":"pod-uid-1"`) || strings.Contains(lastEvictionBody, `"resourceVersion"`) {
+			t.Fatalf("fresh Running execute status=%d postCount=%d/%d body=%s", rec.Code, evictPostCount, before+1, lastEvictionBody)
+		}
+	})
+
+	// 9. Observe is off for eviction -> 422 action_not_applicable.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/observe", pkgactions.ObserveRequest{
 		ExecutionID: "evict-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web-abc"}, FromPreview: &prev.FromPreview,
 	}, nil)

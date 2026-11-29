@@ -93,12 +93,23 @@ func TestAssessPodEvictionSafetyAndPDBs(t *testing.T) {
 	}
 }
 
+func marshalStatus(t *testing.T, s metav1.Status) string {
+	t.Helper()
+	s.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Status"}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
 func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T) {
 	var attempts atomic.Int32
 	var lastMethod, lastPath string
 	var lastEviction policyv1.Eviction
 	statusCode := http.StatusCreated
-	var statusBody any = map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Success"}
+	contentType := "application/json"
+	rawBody := marshalStatus(t, metav1.Status{Status: metav1.StatusSuccess, Code: http.StatusCreated})
 
 	cfg := &rest.Config{
 		Host: "http://apiserver.test",
@@ -109,9 +120,9 @@ func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T
 			body, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(body, &lastEviction)
 			rec := httptest.NewRecorder()
-			rec.Header().Set("Content-Type", "application/json")
+			rec.Header().Set("Content-Type", contentType)
 			rec.WriteHeader(statusCode)
-			_ = json.NewEncoder(rec).Encode(statusBody)
+			_, _ = io.WriteString(rec, rawBody)
 			return rec.Result(), nil
 		}),
 	}
@@ -120,7 +131,8 @@ func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T
 		t.Fatal(err)
 	}
 
-	// 1. Accepted eviction: single POST with UID precondition and NO ResourceVersion.
+	// 1. Accepted eviction: single POST with UID precondition and NO ResourceVersion,
+	// confirmed by decoded metav1.Status{Status: "Success"}.
 	res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
 		Namespace: "shop", Name: "web-1", UID: "pod-uid-1",
 	})
@@ -136,22 +148,40 @@ func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T
 		t.Fatalf("unexpected eviction preconditions: %+v", lastEviction.DeleteOptions)
 	}
 
-	// 2. 429 PDB denial: MaxRetries(0) sends precisely ONE request (no retries!) and wraps ErrPodEvictionPDBDenied.
-	attempts.Store(0)
-	statusCode = http.StatusTooManyRequests
-	statusBody = map[string]any{
-		"kind": "Status", "apiVersion": "v1", "status": "Failure",
-		"message": "Cannot evict pod as it would violate the pod's disruption budget.",
-		"reason":  "TooManyRequests", "code": 429,
-		"details": map[string]any{"causes": []any{map[string]any{"reason": "DisruptionBudget", "message": "cannot evict pod"}}},
-	}
-	_, err = EvictPodOnce(context.Background(), client, PodEvictionRequest{
-		Namespace: "shop", Name: "web-1", UID: "pod-uid-1",
-	})
-	if !errors.Is(err, ErrPodEvictionPDBDenied) {
-		t.Fatalf("expected ErrPodEvictionPDBDenied, got %v", err)
-	}
-	if attempts.Load() != 1 {
-		t.Fatalf("429 PDB denial retried: attempts = %d, want 1", attempts.Load())
+	// 2. Status decoding, IsPodEvictionPDBDenied gating (429 + DisruptionBudgetCause only),
+	// and MaxRetries(0) single-POST guarantees.
+	pdbCause := &metav1.StatusDetails{Causes: []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "budget blocked"}}}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		contentType   string
+		body          string
+		wantPDBDenied bool
+	}{
+		{"pdb_429", http.StatusTooManyRequests, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}), true},
+		{"pdb_403_k8s_1_37", http.StatusForbidden, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: 403, Details: pdbCause}), false},
+		{"plain_429", http.StatusTooManyRequests, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429}), false},
+		{"empty_201_body", http.StatusCreated, "application/json", "", false},
+		{"html_200_body", http.StatusOK, "text/html", "<html>ok</html>", false},
+		{"empty_200_json", http.StatusOK, "application/json", `{}`, false},
+		{"non_status_200_pod", http.StatusOK, "application/json", `{"kind":"Pod","apiVersion":"v1","metadata":{"name":"web-1"}}`, false},
+		{"non_success_200_status_pdb", http.StatusOK, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attempts.Store(0)
+			statusCode, contentType, rawBody = tc.status, tc.contentType, tc.body
+			res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
+				Namespace: "shop", Name: "web-1", UID: "pod-uid-1",
+			})
+			if err == nil || res != nil {
+				t.Fatalf("EvictPodOnce = (%+v, %v), want error", res, err)
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("eviction POST count = %d, want 1", attempts.Load())
+			}
+			if errors.Is(err, ErrPodEvictionPDBDenied) != tc.wantPDBDenied || IsPodEvictionPDBDenied(err) != tc.wantPDBDenied {
+				t.Fatalf("PDB denied match = %v/%v, want %v (err=%v)", errors.Is(err, ErrPodEvictionPDBDenied), IsPodEvictionPDBDenied(err), tc.wantPDBDenied, err)
+			}
+		})
 	}
 }
