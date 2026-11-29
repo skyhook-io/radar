@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
 
 	authv1 "k8s.io/api/authorization/v1"
@@ -48,6 +49,8 @@ type mcpWorkloadSource struct {
 type mcpImageSource struct {
 	Container         string               `json:"container"`
 	Kind              images.ContainerKind `json:"kind"`
+	Digest            string               `json:"digest,omitempty"`
+	Platform          string               `json:"platform,omitempty"`
 	Pods              int                  `json:"pods"`
 	Repository        *mcpSourceFact       `json:"repository,omitempty"`
 	Revision          *mcpRevisionFact     `json:"revision,omitempty"`
@@ -119,6 +122,13 @@ func projectMCPRevision(f *imagesource.Fact) *mcpRevisionFact {
 	}
 }
 
+func compactImageDigest(digest string) string {
+	if _, d, ok := strings.Cut(digest, "@"); ok {
+		return d
+	}
+	return digest
+}
+
 func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadSource {
 	if resp == nil {
 		return nil
@@ -129,6 +139,8 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 		row := mcpImageSource{
 			Container:         img.Container,
 			Kind:              img.Kind,
+			Digest:            compactImageDigest(img.Digest),
+			Platform:          img.Platform,
 			Pods:              img.Pods,
 			Repository:        projectMCPFact(img.Source.Repository),
 			Revision:          projectMCPRevision(img.Source.Revision),

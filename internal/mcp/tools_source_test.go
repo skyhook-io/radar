@@ -307,8 +307,15 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 		t.Fatalf("images len = %d, want 1", len(got.Source.Images))
 	}
 	img := got.Source.Images[0]
+	_, wantDigest, _ := strings.Cut(digestRef, "@")
 	if img.Container != "app" || img.Kind != images.ContainerKindContainer || img.Pods != 1 || img.PlatformAssumed {
 		t.Fatalf("unexpected image row: %+v", img)
+	}
+	if img.Digest != wantDigest || !strings.HasPrefix(img.Digest, "sha256:") {
+		t.Fatalf("digest = %q, want %q", img.Digest, wantDigest)
+	}
+	if img.Platform != "linux/amd64" {
+		t.Fatalf("platform = %q, want %q", img.Platform, "linux/amd64")
 	}
 	if img.Repository == nil || img.Repository.Value != "https://github.com/acme/mcp-api" || img.Repository.From != imagesource.OriginOCILabel {
 		t.Fatalf("repository = %+v", img.Repository)
@@ -316,7 +323,8 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 	if img.Revision == nil || img.Revision.Short != "aaaaaaa" || img.Revision.Value != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || img.Revision.From != imagesource.OriginOCILabel {
 		t.Fatalf("revision = %+v", img.Revision)
 	}
-	// Verify free-form fields not needed by the model are dropped from the compact source projection.
+	// Verify free-form fields not needed by the model are dropped from the compact source projection,
+	// while immutable digest and platform are kept.
 	var rawEnvelope map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(body), &rawEnvelope); err != nil {
 		t.Fatal(err)
@@ -326,10 +334,13 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawImg := rawSource["images"].([]any)[0].(map[string]any)
-	for _, dropped := range []string{"image", "digest", "platform", "alternatives"} {
+	for _, dropped := range []string{"image", "alternatives"} {
 		if _, exists := rawImg[dropped]; exists {
 			t.Fatalf("compact MCP image row must drop %q: %v", dropped, rawImg)
 		}
+	}
+	if rawImg["digest"] != wantDigest || rawImg["platform"] != "linux/amd64" {
+		t.Fatalf("compact MCP image row must keep immutable digest and platform: %v", rawImg)
 	}
 	if got.Source.Deployment == nil || got.Source.Deployment.Tool != gitops.DeploymentToolArgoCD ||
 		got.Source.Deployment.Scope != gitops.DeploymentScopeManager ||
@@ -1079,6 +1090,8 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 		bigImages = append(bigImages, images.ImageSource{
 			Container:  fmt.Sprintf("container-%02d", i),
 			Kind:       images.ContainerKindContainer,
+			Digest:     fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+1),
+			Platform:   "linux/amd64",
 			Pods:       1,
 			Provenance: images.ProvenanceRead,
 			Source: imagesource.Evidence{
@@ -1116,6 +1129,107 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 	}
 	if proj.OmittedRows <= 2 {
 		t.Fatalf("expected byte cap to trim extra rows beyond count cap, got omittedRows=%d", proj.OmittedRows)
+	}
+}
+
+func TestGetResourceIncludeSource_MultiRowContainerDistinguishable(t *testing.T) {
+	host := newMCPSourceTestRegistry(t, nil)
+	digestRefA := pushMCPTestOCIImage(t, host, "acme/rollout", "v1", nil)
+	digestRefB := pushMCPTestOCIImage(t, host, "acme/rollout", "v2", nil)
+	_, wantDigestA, _ := strings.Cut(digestRefA, "@")
+	_, wantDigestB, _ := strings.Cut(digestRefB, "@")
+	if wantDigestA == wantDigestB {
+		t.Fatalf("expected two distinct test digests, both %q", wantDigestA)
+	}
+
+	dep, rs, podA := makeMCPTestDeploymentAndPod("prod", "rollout-api", host+"/acme/rollout:v1", digestRefA, "node-amd64")
+	podA.Name = "rollout-api-a"
+	podA.UID = k8stypes.UID("mcp-pod-rollout-a")
+	podB := podA.DeepCopy()
+	podB.Name = "rollout-api-b"
+	podB.UID = k8stypes.UID("mcp-pod-rollout-b")
+	podB.Spec.Containers[0].Image = host + "/acme/rollout:v2"
+	podB.Status.ContainerStatuses[0].Image = host + "/acme/rollout:v2"
+	podB.Status.ContainerStatuses[0].ImageID = digestRefB
+
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-amd64"},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
+	}
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, podA, podB, node}, nil)
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	res, _, err := handleGetResource(ctx, nil, getResourceInput{
+		Kind:      "Deployment",
+		Namespace: "prod",
+		Name:      "rollout-api",
+		Include:   "source",
+		Context:   "none",
+	})
+	if err != nil {
+		t.Fatalf("handleGetResource: %v", err)
+	}
+	var got struct {
+		Source *mcpWorkloadSource `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Source == nil || len(got.Source.Images) != 2 {
+		t.Fatalf("expected 2 image rows for container app, got %+v", got.Source)
+	}
+	row0, row1 := got.Source.Images[0], got.Source.Images[1]
+	if row0.Container != "app" || row1.Container != "app" {
+		t.Fatalf("unexpected container names: %+v %+v", row0, row1)
+	}
+	if row0.Unknown != images.SourceUnknownNoMetadata || row1.Unknown != images.SourceUnknownNoMetadata {
+		t.Fatalf("expected both unlabeled rows to report no_source_metadata: %+v %+v", row0, row1)
+	}
+	if row0.Platform != "linux/amd64" || row1.Platform != "linux/amd64" {
+		t.Fatalf("expected platform linux/amd64 on both rows: %+v %+v", row0, row1)
+	}
+	if row0.Digest == "" || row1.Digest == "" || row0.Digest == row1.Digest {
+		t.Fatalf("two rows for one container with different digests must be distinguishable: %q vs %q", row0.Digest, row1.Digest)
+	}
+	gotDigests := map[string]bool{row0.Digest: true, row1.Digest: true}
+	if !gotDigests[wantDigestA] || !gotDigests[wantDigestB] {
+		t.Fatalf("got digests %v, want %q and %q", gotDigests, wantDigestA, wantDigestB)
+	}
+	for _, d := range []string{row0.Digest, row1.Digest} {
+		if !strings.HasPrefix(d, "sha256:") || strings.Contains(d, "@") {
+			t.Fatalf("digest %q must be immutable sha256:... without repo prefix", d)
+		}
+	}
+
+	// Same container + same digest on two platforms are distinguishable by platform,
+	// and empty digest/platform are omitted from JSON.
+	proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Workload:   resourceid.NewRef("apps", "Deployment", "prod", "multi-arch"),
+		ObservedAt: "2026-11-28T12:00:00Z",
+		Images: []images.ImageSource{
+			{Container: "app", Kind: images.ContainerKindContainer, Digest: "ghcr.io/acme/app@" + wantDigestA, Platform: "linux/amd64", Pods: 1, Provenance: images.ProvenanceNone},
+			{Container: "app", Kind: images.ContainerKindContainer, Digest: "ghcr.io/acme/app@" + wantDigestA, Platform: "linux/arm64", Pods: 1, Provenance: images.ProvenanceNone},
+			{Container: "init", Kind: images.ContainerKindInit, Pods: 1, Provenance: images.ProvenanceNotChecked, PlatformAssumed: true, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+		},
+	})
+	rawProj, err := json.Marshal(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(rawProj, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	rawImages := decoded["images"].([]any)
+	if rawImages[0].(map[string]any)["platform"] != "linux/amd64" || rawImages[1].(map[string]any)["platform"] != "linux/arm64" {
+		t.Fatalf("multi-arch rows not distinguishable by platform: %v", rawImages[:2])
+	}
+	rawEmpty := rawImages[2].(map[string]any)
+	if _, hasDigest := rawEmpty["digest"]; hasDigest {
+		t.Fatalf("empty digest must be omitted from JSON: %v", rawEmpty)
+	}
+	if _, hasPlatform := rawEmpty["platform"]; hasPlatform {
+		t.Fatalf("empty platform must be omitted from JSON: %v", rawEmpty)
 	}
 }
 
