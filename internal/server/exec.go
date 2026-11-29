@@ -228,8 +228,8 @@ func (m *execSessionManager) register(session *ExecSession, admission k8s.Admiss
 	if done != nil {
 		select {
 		case <-done:
+			// Not registered; the caller tells the terminal why and closes it.
 			m.mu.Unlock()
-			stopExecSession(session)
 			return sessionID, false
 		default:
 		}
@@ -398,6 +398,8 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 	}
 	sessionID, registered := s.execSessions.register(session, admission, ctx.Done())
 	if !registered {
+		sendWSError(conn, "The cluster connection changed while the terminal was opening. Open a new terminal.")
+		conn.Close()
 		return
 	}
 	log.Printf("Exec session %s started (%s/%s)", sessionID, namespace, podName)
