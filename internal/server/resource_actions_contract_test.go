@@ -804,8 +804,8 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 		CollectFacts: func(_ context.Context, _ resourceactions.ActionDefinition, _ pkgactions.ResolvedTarget, targetObj any) map[string]pkgactions.Fact {
 			seenObj = targetObj
 			return map[string]pkgactions.Fact{
-				"autoscaler": {State: pkgactions.FactStateKnown, Value: nil},
-				"gitops":     {State: pkgactions.FactStateIncomplete, Reason: "forbidden"},
+				pkgactions.FactAutoscaler: {State: pkgactions.FactStateKnown, Value: nil},
+				pkgactions.FactGitOps:     {State: pkgactions.FactStateIncomplete, Reason: "user_forbidden"},
 			}
 		},
 	}, pkgactions.PreviewRequest{
@@ -824,7 +824,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 	}
 	rawPreview, _ := json.Marshal(prevResp)
 	if !strings.Contains(string(rawPreview), `"autoscaler":{"state":"known","value":null}`) ||
-		!strings.Contains(string(rawPreview), `"gitops":{"state":"incomplete","reason":"forbidden"}`) {
+		!strings.Contains(string(rawPreview), `"gitops":{"state":"incomplete","reason":"user_forbidden"}`) {
 		t.Fatalf("facts JSON = %s", rawPreview)
 	}
 

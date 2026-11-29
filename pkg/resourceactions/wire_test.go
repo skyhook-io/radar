@@ -2,6 +2,7 @@ package resourceactions
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -39,13 +40,23 @@ func TestFactDiscriminatorJSON(t *testing.T) {
 		},
 		{
 			name: "known_present_value",
-			fact: Fact{State: FactStateKnown, Value: map[string]any{"kind": "HorizontalPodAutoscaler"}},
-			want: `{"state":"known","value":{"kind":"HorizontalPodAutoscaler"}}`,
+			fact: Fact{
+				State: FactStateKnown,
+				Value: AutoscalerFactValue{
+					Controllers: []FactControllerRef{{
+						Group:     "autoscaling",
+						Kind:      "HorizontalPodAutoscaler",
+						Namespace: "shop",
+						Name:      "checkout-hpa",
+					}},
+				},
+			},
+			want: `{"state":"known","value":{"controllers":[{"group":"autoscaling","kind":"HorizontalPodAutoscaler","namespace":"shop","name":"checkout-hpa"}]}}`,
 		},
 		{
 			name: "incomplete_omits_value",
-			fact: Fact{State: FactStateIncomplete, Value: "ignored", Reason: "forbidden"},
-			want: `{"state":"incomplete","reason":"forbidden"}`,
+			fact: Fact{State: FactStateIncomplete, Value: "ignored", Reason: "user_forbidden"},
+			want: `{"state":"incomplete","reason":"user_forbidden"}`,
 		},
 	}
 	for _, tc := range cases {
@@ -65,7 +76,14 @@ func TestFactDiscriminatorJSON(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if string(roundTrip) != tc.want {
+			var gotObj, wantObj any
+			if err := json.Unmarshal(roundTrip, &gotObj); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(tc.want), &wantObj); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(gotObj, wantObj) {
 				t.Fatalf("round-trip Marshal(Fact) = %s, want %s", roundTrip, tc.want)
 			}
 		})

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
 
@@ -91,12 +92,81 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		t.Fatalf("preview response preconditions = %d, want 1", len(prevResp.FromPreview.Preconditions))
 	}
 
-	for _, name := range []string{"knownPresent", "knownAbsent", "incomplete"} {
+	for _, name := range []string{"knownPresent", "knownGitOps", "knownAbsent", "incomplete"} {
 		rawFact, ok := fx.Facts[name]
 		if !ok {
 			t.Fatalf("contract_fixtures.json missing facts.%s", name)
 		}
 		assertRoundTripExact[Fact](t, "facts."+name, rawFact)
+	}
+
+	type rawFactEnvelope struct {
+		State  FactState       `json:"state"`
+		Value  json.RawMessage `json:"value"`
+		Reason string          `json:"reason"`
+	}
+	decodeFactEnvelope := func(label string, raw json.RawMessage) rawFactEnvelope {
+		var env rawFactEnvelope
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&env); err != nil {
+			t.Fatalf("%s decode envelope: %v", label, err)
+		}
+		return env
+	}
+
+	autoEnv := decodeFactEnvelope("facts.knownPresent", fx.Facts["knownPresent"])
+	if autoEnv.State != FactStateKnown || autoEnv.Reason != "" {
+		t.Fatalf("facts.knownPresent envelope = (state=%q reason=%q), want known/empty", autoEnv.State, autoEnv.Reason)
+	}
+	autoVal := assertRoundTripExact[AutoscalerFactValue](t, "facts.knownPresent.value", autoEnv.Value)
+	wantAuto := AutoscalerFactValue{
+		Controllers: []FactControllerRef{{
+			Group:     "autoscaling",
+			Kind:      "HorizontalPodAutoscaler",
+			Namespace: "shop",
+			Name:      "checkout-hpa",
+		}},
+	}
+	if !reflect.DeepEqual(autoVal, wantAuto) {
+		t.Fatalf("facts.knownPresent.value = %#v, want %#v", autoVal, wantAuto)
+	}
+
+	gitopsEnv := decodeFactEnvelope("facts.knownGitOps", fx.Facts["knownGitOps"])
+	if gitopsEnv.State != FactStateKnown || gitopsEnv.Reason != "" {
+		t.Fatalf("facts.knownGitOps envelope = (state=%q reason=%q), want known/empty", gitopsEnv.State, gitopsEnv.Reason)
+	}
+	gitopsVal := assertRoundTripExact[GitOpsFactValue](t, "facts.knownGitOps.value", gitopsEnv.Value)
+	yes, no := true, false
+	wantGitOps := GitOpsFactValue{
+		Controllers: []GitOpsFactController{{
+			Group:     "argoproj.io",
+			Kind:      "Application",
+			Namespace: "argocd",
+			Name:      "shop-app",
+			Auto:      &yes,
+			SelfHeal:  &yes,
+			Prune:     &no,
+		}},
+		Via: &FactControllerRef{
+			Group:     "apps",
+			Kind:      "Deployment",
+			Namespace: "shop",
+			Name:      "checkout",
+		},
+	}
+	if !reflect.DeepEqual(gitopsVal, wantGitOps) {
+		t.Fatalf("facts.knownGitOps.value = %#v, want %#v", gitopsVal, wantGitOps)
+	}
+
+	absentEnv := decodeFactEnvelope("facts.knownAbsent", fx.Facts["knownAbsent"])
+	if absentEnv.State != FactStateKnown || absentEnv.Reason != "" || string(bytes.TrimSpace(absentEnv.Value)) != "null" {
+		t.Fatalf("facts.knownAbsent = (state=%q value=%s reason=%q), want known/null/empty", absentEnv.State, absentEnv.Value, absentEnv.Reason)
+	}
+
+	incEnv := decodeFactEnvelope("facts.incomplete", fx.Facts["incomplete"])
+	if incEnv.State != FactStateIncomplete || incEnv.Reason != "user_forbidden" || len(bytes.TrimSpace(incEnv.Value)) != 0 {
+		t.Fatalf("facts.incomplete = (state=%q value=%s reason=%q), want incomplete/omitted/user_forbidden", incEnv.State, incEnv.Value, incEnv.Reason)
 	}
 
 	assertRoundTripExact[ExecuteRequest](t, "execute.request", fx.Execute.Request)

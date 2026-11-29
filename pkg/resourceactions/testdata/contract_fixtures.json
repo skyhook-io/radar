@@ -237,8 +237,36 @@
     "knownPresent": {
       "state": "known",
       "value": {
-        "kind": "HorizontalPodAutoscaler",
-        "name": "checkout-hpa"
+        "controllers": [
+          {
+            "group": "autoscaling",
+            "kind": "HorizontalPodAutoscaler",
+            "namespace": "shop",
+            "name": "checkout-hpa"
+          }
+        ]
+      }
+    },
+    "knownGitOps": {
+      "state": "known",
+      "value": {
+        "controllers": [
+          {
+            "group": "argoproj.io",
+            "kind": "Application",
+            "namespace": "argocd",
+            "name": "shop-app",
+            "auto": true,
+            "selfHeal": true,
+            "prune": false
+          }
+        ],
+        "via": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout"
+        }
       }
     },
     "knownAbsent": {
@@ -247,7 +275,7 @@
     },
     "incomplete": {
       "state": "incomplete",
-      "reason": "forbidden"
+      "reason": "user_forbidden"
     }
   },
   "preview": {
