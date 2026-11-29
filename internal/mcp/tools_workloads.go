@@ -111,6 +111,9 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	switch strings.ToLower(input.Action) {
 	case "restart":
+		if !k8score.SupportsWorkloadRestart(kind) {
+			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
+		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
 		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
 			return nil, nil, restartFailure(err)
