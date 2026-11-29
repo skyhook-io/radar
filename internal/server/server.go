@@ -1078,22 +1078,22 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// MCP server (Model Context Protocol for AI tools)
 	if s.mcpHandler != nil {
-		r.Mount("/mcp", s.refreshIntegrationProfiles(s.mcpHandler))
+		r.Mount("/mcp", s.wrapMCPHandler(s.mcpHandler))
 	} else {
 		r.Mount("/mcp", http.NotFoundHandler())
 	}
 	if s.mcpReadOnlyHandler != nil {
-		r.Mount("/mcp-readonly", s.refreshIntegrationProfiles(s.mcpReadOnlyHandler))
+		r.Mount("/mcp-readonly", s.wrapMCPHandler(s.mcpReadOnlyHandler))
 	} else {
 		r.Mount("/mcp-readonly", http.NotFoundHandler())
 	}
 	if s.mcpApplyHandler != nil {
-		r.Mount("/mcp-apply", s.refreshIntegrationProfiles(s.mcpApplyHandler))
+		r.Mount("/mcp-apply", s.wrapMCPHandler(s.mcpApplyHandler))
 	} else {
 		r.Mount("/mcp-apply", http.NotFoundHandler())
 	}
 	if s.mcpInvestigationHandler != nil {
-		r.Mount("/mcp-investigation", s.refreshIntegrationProfiles(s.mcpInvestigationHandler))
+		r.Mount("/mcp-investigation", s.wrapMCPHandler(s.mcpInvestigationHandler))
 	} else {
 		r.Mount("/mcp-investigation", http.NotFoundHandler())
 	}
