@@ -1,9 +1,6 @@
 package resourceactions
 
-import (
-	"bytes"
-	"encoding/json"
-)
+import "encoding/json"
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -153,16 +150,12 @@ type Fact struct {
 func (f Fact) MarshalJSON() ([]byte, error) {
 	switch f.State {
 	case FactStateKnown:
-		value := f.Value
-		if len(bytes.TrimSpace(value)) == 0 {
-			value = json.RawMessage("null")
-		}
 		return json.Marshal(struct {
 			State FactState       `json:"state"`
 			Value json.RawMessage `json:"value"`
 		}{
 			State: f.State,
-			Value: value,
+			Value: f.Value,
 		})
 	case FactStateIncomplete:
 		return json.Marshal(struct {

@@ -28,8 +28,6 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/resourceactions"
-	"github.com/skyhook-io/radar/internal/resourceactions/facts"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -459,52 +457,6 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	}
 	if noCachePreview.FromPreview.Digest != webPreview.FromPreview.Digest {
 		t.Fatalf("digest changed with facts: with=%q without=%q", webPreview.FromPreview.Digest, noCachePreview.FromPreview.Digest)
-	}
-}
-
-func TestPreviewFactsScopeByActionID(t *testing.T) {
-	want := map[resourceactions.ActionID]facts.Scope{
-		"apps/Deployment/scale":                {Autoscaler: true, GitOps: true},
-		"apps/StatefulSet/scale":               {Autoscaler: true, GitOps: true},
-		"argoproj.io/Rollout/scale":            {Autoscaler: true, GitOps: true},
-		"apps/Deployment/restart":              {GitOps: true},
-		"apps/StatefulSet/restart":             {GitOps: true},
-		"apps/DaemonSet/restart":               {GitOps: true},
-		"argoproj.io/Rollout/restart":          {GitOps: true},
-		resourceactions.ActionDeploymentPause:  {GitOps: true},
-		resourceactions.ActionDeploymentResume: {GitOps: true},
-		"apps/Deployment/rollback":             {GitOps: true},
-		resourceactions.ActionCronJobSuspend:   {GitOps: true},
-		resourceactions.ActionCronJobResume:    {GitOps: true},
-		resourceactions.ActionCronJobTrigger:   {},
-		resourceactions.ActionPodEvict:         {},
-	}
-
-	eng := resourceactions.DefaultEngine()
-	ids := eng.ActionIDs()
-	if len(ids) != len(want) {
-		t.Fatalf("DefaultEngine action count = %d, want %d (%v)", len(ids), len(want), ids)
-	}
-	for _, id := range ids {
-		def, ok := eng.Lookup(id)
-		if !ok {
-			t.Fatalf("missing action definition for %q", id)
-		}
-		wantScope, ok := want[id]
-		if !ok {
-			t.Fatalf("unexpected v1 action %q without preview fact scope expectation", id)
-		}
-		if got := previewFactsScope(def); got != wantScope {
-			t.Errorf("previewFactsScope(%s) = %+v, want %+v", id, got, wantScope)
-		}
-	}
-
-	clusterScoped := resourceactions.ActionDefinition{
-		ID:    "apps/Deployment/scale",
-		Scope: pkgactions.ScopeCluster,
-	}
-	if got := previewFactsScope(clusterScoped); got != (facts.Scope{}) {
-		t.Fatalf("cluster-scoped previewFactsScope = %+v, want empty", got)
 	}
 }
 

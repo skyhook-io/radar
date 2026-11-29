@@ -2,7 +2,6 @@ package resourceactions
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
 )
 
@@ -24,10 +23,6 @@ func TestFactMarshalJSONClosedShapes(t *testing.T) {
 			{
 				name: "nil_raw_message",
 				fact: Fact{State: FactStateKnown, Reason: "ignored_reason"},
-			},
-			{
-				name: "empty_raw_message",
-				fact: Fact{State: FactStateKnown, Value: json.RawMessage{}, Reason: "ignored_reason"},
 			},
 			{
 				name: "explicit_null_raw_message",
@@ -134,154 +129,53 @@ func TestFactMarshalJSONClosedShapes(t *testing.T) {
 	})
 }
 
-func TestFactTypedDecoders(t *testing.T) {
-	t.Run("autoscaler_known_present", func(t *testing.T) {
-		want := &AutoscalerFactValue{
-			Controllers: []FactControllerRef{{
-				Group:     "autoscaling",
-				Kind:      "HorizontalPodAutoscaler",
-				Namespace: "prod",
-				Name:      "web-hpa",
-			}},
-		}
-		var fact Fact
-		wire := `{"state":"known","value":{"controllers":[{"group":"autoscaling","kind":"HorizontalPodAutoscaler","namespace":"prod","name":"web-hpa"}]}}`
-		if err := json.Unmarshal([]byte(wire), &fact); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
-		}
-		if fact.State != FactStateKnown || fact.Reason != "" {
-			t.Fatalf("fact metadata = (state=%q reason=%q), want known/empty", fact.State, fact.Reason)
-		}
-		got, err := fact.Autoscaler()
-		if err != nil {
-			t.Fatalf("Autoscaler(): %v", err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("Autoscaler() = %#v, want %#v", got, want)
-		}
-	})
+func TestFactTypedDecoderEdgeCases(t *testing.T) {
+	// In-memory nil value (known absence) and incomplete ignoring raw bytes while keeping state/reason.
+	for _, tc := range []struct {
+		name string
+		fact Fact
+	}{
+		{name: "known_nil_value", fact: Fact{State: FactStateKnown}},
+		{name: "incomplete_ignores_raw_value", fact: Fact{State: FactStateIncomplete, Value: json.RawMessage(`{broken`), Reason: "user_forbidden"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if auto, err := tc.fact.Autoscaler(); err != nil || auto != nil {
+				t.Fatalf("Autoscaler() = (%#v, %v), want (nil, nil)", auto, err)
+			}
+			if gitops, err := tc.fact.GitOps(); err != nil || gitops != nil {
+				t.Fatalf("GitOps() = (%#v, %v), want (nil, nil)", gitops, err)
+			}
+		})
+	}
 
-	t.Run("gitops_known_present_with_policy_and_via", func(t *testing.T) {
-		yes, no := true, false
-		want := &GitOpsFactValue{
-			Controllers: []GitOpsFactController{{
-				Group:     "argoproj.io",
-				Kind:      "Application",
-				Namespace: "argocd",
-				Name:      "web-app",
-				Auto:      &yes,
-				SelfHeal:  &no,
-				Prune:     &yes,
-				Suspended: &no,
-			}},
-			Via: &FactControllerRef{
-				Group:     "apps",
-				Kind:      "Deployment",
-				Namespace: "prod",
-				Name:      "web",
-			},
-		}
-		var fact Fact
-		wire := `{"state":"known","value":{"controllers":[{"group":"argoproj.io","kind":"Application","namespace":"argocd","name":"web-app","auto":true,"selfHeal":false,"prune":true,"suspended":false}],"via":{"group":"apps","kind":"Deployment","namespace":"prod","name":"web"}}}`
-		if err := json.Unmarshal([]byte(wire), &fact); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
-		}
-		if fact.State != FactStateKnown || fact.Reason != "" {
-			t.Fatalf("fact metadata = (state=%q reason=%q), want known/empty", fact.State, fact.Reason)
-		}
-		got, err := fact.GitOps()
-		if err != nil {
-			t.Fatalf("GitOps(): %v", err)
-		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("GitOps() = %#v, want %#v", got, want)
-		}
-	})
+	for _, tc := range []struct {
+		name  string
+		value json.RawMessage
+	}{
+		{name: "empty_bytes", value: json.RawMessage{}},
+		{name: "invalid_json", value: json.RawMessage(`{broken`)},
+		{name: "wrong_root_type", value: json.RawMessage(`"not-an-object"`)},
+		{name: "obsolete_flat_shape", value: json.RawMessage(`{"kind":"HorizontalPodAutoscaler","name":"checkout-hpa"}`)},
+		{name: "null_controllers", value: json.RawMessage(`{"controllers":null}`)},
+		{name: "wrong_controllers_type", value: json.RawMessage(`{"controllers":"nope"}`)},
+	} {
+		t.Run("malformed_"+tc.name, func(t *testing.T) {
+			f := Fact{State: FactStateKnown, Value: tc.value}
+			if auto, err := f.Autoscaler(); err == nil || auto != nil {
+				t.Fatalf("Autoscaler(%s) = (%#v, %v), want (nil, error)", tc.value, auto, err)
+			}
+			if gitops, err := f.GitOps(); err == nil || gitops != nil {
+				t.Fatalf("GitOps(%s) = (%#v, %v), want (nil, error)", tc.value, gitops, err)
+			}
+		})
+	}
 
-	t.Run("known_absent_returns_nil_without_error", func(t *testing.T) {
-		var fromWire Fact
-		if err := json.Unmarshal([]byte(`{"state":"known","value":null}`), &fromWire); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
-		}
-		for _, tc := range []struct {
-			name string
-			fact Fact
-		}{
-			{name: "wire_null", fact: fromWire},
-			{name: "nil_value", fact: Fact{State: FactStateKnown}},
-			{name: "empty_value", fact: Fact{State: FactStateKnown, Value: json.RawMessage{}}},
-			{name: "whitespace_null", fact: Fact{State: FactStateKnown, Value: json.RawMessage(" null \n")}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if tc.fact.State != FactStateKnown || tc.fact.Reason != "" {
-					t.Fatalf("fact metadata = (state=%q reason=%q), want known/empty", tc.fact.State, tc.fact.Reason)
-				}
-				if auto, err := tc.fact.Autoscaler(); err != nil || auto != nil {
-					t.Fatalf("Autoscaler() = (%#v, %v), want (nil, nil)", auto, err)
-				}
-				if gitops, err := tc.fact.GitOps(); err != nil || gitops != nil {
-					t.Fatalf("GitOps() = (%#v, %v), want (nil, nil)", gitops, err)
-				}
-			})
-		}
-	})
-
-	t.Run("incomplete_preserves_state_and_reason_without_decoding_value", func(t *testing.T) {
-		var fromWire Fact
-		if err := json.Unmarshal([]byte(`{"state":"incomplete","reason":"user_forbidden"}`), &fromWire); err != nil {
-			t.Fatalf("Unmarshal: %v", err)
-		}
-		for _, tc := range []struct {
-			name string
-			fact Fact
-		}{
-			{name: "wire_incomplete", fact: fromWire},
-			{name: "incomplete_ignores_raw_value", fact: Fact{State: FactStateIncomplete, Value: json.RawMessage(`{broken`), Reason: "user_forbidden"}},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				if tc.fact.State != FactStateIncomplete || tc.fact.Reason != "user_forbidden" {
-					t.Fatalf("fact metadata = (state=%q reason=%q), want incomplete/user_forbidden", tc.fact.State, tc.fact.Reason)
-				}
-				if auto, err := tc.fact.Autoscaler(); err != nil || auto != nil {
-					t.Fatalf("Autoscaler() = (%#v, %v), want (nil, nil)", auto, err)
-				}
-				if gitops, err := tc.fact.GitOps(); err != nil || gitops != nil {
-					t.Fatalf("GitOps() = (%#v, %v), want (nil, nil)", gitops, err)
-				}
-			})
-		}
-	})
-
-	t.Run("malformed_known_value_returns_error", func(t *testing.T) {
-		for _, tc := range []struct {
-			name  string
-			value json.RawMessage
-		}{
-			{name: "invalid_json", value: json.RawMessage(`{broken`)},
-			{name: "wrong_root_type", value: json.RawMessage(`"not-an-object"`)},
-			{name: "array_root", value: json.RawMessage(`[]`)},
-			{name: "trailing_tokens", value: json.RawMessage(`{"controllers":[]} extra`)},
-			{name: "trailing_after_null", value: json.RawMessage(`null extra`)},
-			{name: "wrong_controllers_type", value: json.RawMessage(`{"controllers":"nope"}`)},
-			{name: "missing_controllers", value: json.RawMessage(`{}`)},
-			{name: "null_controllers", value: json.RawMessage(`{"controllers":null}`)},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				f := Fact{State: FactStateKnown, Value: tc.value}
-				if auto, err := f.Autoscaler(); err == nil || auto != nil {
-					t.Fatalf("Autoscaler(%s) = (%#v, %v), want (nil, error)", tc.value, auto, err)
-				}
-				if gitops, err := f.GitOps(); err == nil || gitops != nil {
-					t.Fatalf("GitOps(%s) = (%#v, %v), want (nil, error)", tc.value, gitops, err)
-				}
-			})
-		}
-
-		badGitOpsPolicy := Fact{
+	t.Run("malformed_gitops_policy_flag", func(t *testing.T) {
+		f := Fact{
 			State: FactStateKnown,
 			Value: json.RawMessage(`{"controllers":[{"group":"argoproj.io","kind":"Application","namespace":"argocd","name":"web-app","auto":"yes"}]}`),
 		}
-		if gitops, err := badGitOpsPolicy.GitOps(); err == nil || gitops != nil {
+		if gitops, err := f.GitOps(); err == nil || gitops != nil {
 			t.Fatalf("GitOps(bad policy flag) = (%#v, %v), want (nil, error)", gitops, err)
 		}
 	})

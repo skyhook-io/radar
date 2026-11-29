@@ -1,7 +1,6 @@
 package resourceactions
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 )
@@ -55,8 +54,8 @@ type GitOpsFactValue struct {
 }
 
 // Autoscaler decodes a known "autoscaler" preview fact payload. Known absence
-// (null or empty value) and non-known states return (nil, nil); callers
-// inspect f.State and f.Reason separately.
+// (nil or JSON null) and non-known states return (nil, nil); callers inspect
+// f.State and f.Reason separately.
 func (f Fact) Autoscaler() (*AutoscalerFactValue, error) {
 	val, err := decodeFactValue[AutoscalerFactValue](f)
 	if err != nil || val == nil {
@@ -68,8 +67,8 @@ func (f Fact) Autoscaler() (*AutoscalerFactValue, error) {
 	return val, nil
 }
 
-// GitOps decodes a known "gitops" preview fact payload. Known absence (null or
-// empty value) and non-known states return (nil, nil); callers inspect f.State
+// GitOps decodes a known "gitops" preview fact payload. Known absence (nil or
+// JSON null) and non-known states return (nil, nil); callers inspect f.State
 // and f.Reason separately.
 func (f Fact) GitOps() (*GitOpsFactValue, error) {
 	val, err := decodeFactValue[GitOpsFactValue](f)
@@ -83,16 +82,12 @@ func (f Fact) GitOps() (*GitOpsFactValue, error) {
 }
 
 func decodeFactValue[T any](f Fact) (*T, error) {
-	if f.State != FactStateKnown {
+	if f.State != FactStateKnown || f.Value == nil {
 		return nil, nil
 	}
-	trimmed := bytes.TrimSpace(f.Value)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
-	}
-	var out T
-	if err := json.Unmarshal(trimmed, &out); err != nil {
+	var out *T
+	if err := json.Unmarshal(f.Value, &out); err != nil {
 		return nil, err
 	}
-	return &out, nil
+	return out, nil
 }
