@@ -29,9 +29,10 @@ type contractFixtureFile struct {
 		AcceptedResponse json.RawMessage `json:"acceptedResponse"`
 	} `json:"execute"`
 	Observe struct {
-		Request         json.RawMessage `json:"request"`
-		LandedResponse  json.RawMessage `json:"landedResponse"`
-		UnknownResponse json.RawMessage `json:"unknownResponse"`
+		Request                 json.RawMessage `json:"request"`
+		LandedResponse          json.RawMessage `json:"landedResponse"`
+		UnknownResponse         json.RawMessage `json:"unknownResponse"`
+		TerminalUnknownResponse json.RawMessage `json:"terminalUnknownResponse"`
 	} `json:"observe"`
 	Errors []struct {
 		HTTPStatus int           `json:"httpStatus"`
@@ -179,8 +180,18 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 	}
 
 	assertRoundTripExact[ObserveRequest](t, "observe.request", fx.Observe.Request)
-	assertRoundTripExact[ObserveResponse](t, "observe.landedResponse", fx.Observe.LandedResponse)
-	assertRoundTripExact[ObserveResponse](t, "observe.unknownResponse", fx.Observe.UnknownResponse)
+	landedObs := assertRoundTripExact[ObserveResponse](t, "observe.landedResponse", fx.Observe.LandedResponse)
+	if landedObs.Dispatch.State != ObserveStateLanded || !landedObs.Dispatch.Terminal {
+		t.Fatalf("observe.landedResponse = %+v", landedObs)
+	}
+	unknownObs := assertRoundTripExact[ObserveResponse](t, "observe.unknownResponse", fx.Observe.UnknownResponse)
+	if unknownObs.Dispatch.State != ObserveStateUnknown || unknownObs.Dispatch.Terminal {
+		t.Fatalf("observe.unknownResponse = %+v", unknownObs)
+	}
+	termUnknownObs := assertRoundTripExact[ObserveResponse](t, "observe.terminalUnknownResponse", fx.Observe.TerminalUnknownResponse)
+	if termUnknownObs.Dispatch.State != ObserveStateUnknown || !termUnknownObs.Dispatch.Terminal {
+		t.Fatalf("observe.terminalUnknownResponse = %+v", termUnknownObs)
+	}
 
 	seenCodes := map[ErrorCode]bool{}
 	for _, e := range fx.Errors {

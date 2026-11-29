@@ -218,6 +218,71 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 		t.Fatalf("overwritten observe = %+v, want unknown/false", obs)
 	}
 
+	// Observing a mismatched actionVersion fails with 409 action_version_mismatch (dispatch:not_dispatched is about the read).
+	badVerFP := prev1.FromPreview
+	badVerFP.ActionVersion = 99
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &badVerFP,
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("observe version mismatch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionVersionMismatch || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("observe version mismatch error = %+v", e)
+	}
+
+	// Native restart: a different-UID target destroys the sole evidence carrier -> terminal unknown on /observe,
+	// while /execute preserves replay ordering and still reports 409 target_replaced.
+	mu.Lock()
+	origDep := objects["/apis/apps/v1/namespaces/shop/deployments/web"]
+	objects["/apis/apps/v1/namespaces/shop/deployments/web"] = map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "uid-dep-replaced", "resourceVersion": "99", "generation": int64(1)},
+		"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{}}}},
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("replaced restart observe status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateUnknown || !obs.Dispatch.Terminal {
+		t.Fatalf("replaced restart observe = %+v, want unknown/true", obs)
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeTargetReplaced {
+		t.Fatalf("replaced restart execute status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Native restart: a missing target destroys the sole evidence carrier -> terminal unknown on /observe,
+	// while /execute still reports 404 target_not_found.
+	mu.Lock()
+	delete(objects, "/apis/apps/v1/namespaces/shop/deployments/web")
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("missing restart observe status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateUnknown || !obs.Dispatch.Terminal {
+		t.Fatalf("missing restart observe = %+v, want unknown/true", obs)
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusNotFound || decodeD4Error(t, rec).Code != pkgactions.ErrCodeTargetNotFound {
+		t.Fatalf("missing restart execute status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	objects["/apis/apps/v1/namespaces/shop/deployments/web"] = origDep
+	mu.Unlock()
+
 	// 3. Admission stripping restart marker -> 503 dispatch_unknown, retry: none.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/StatefulSet/restart/preview",
 		`{"target":{"namespace":"shop","name":"db"}}`, nil)
@@ -709,21 +774,49 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 		t.Fatalf("occupied name status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 7. Observe: matching Job -> landed; deleted Job -> unknown.
+	// 7. Observe checks the deterministic Job independently of the source CronJob:
+	// matching Job -> landed even when source CronJob is deleted or replaced; missing Job -> non-terminal unknown.
+	mu.Lock()
+	cronJobDeleted = true
+	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
 		ExecutionID: "cj-exec-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
 	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("observe with deleted CronJob status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	var obs pkgactions.ObserveResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
 	if obs.Dispatch.State != pkgactions.ObserveStateLanded || !obs.Dispatch.Terminal {
-		t.Fatalf("observe landed = %+v", obs)
+		t.Fatalf("observe landed with deleted CronJob = %+v", obs)
 	}
+
+	// Replace CronJob with a different UID -> observe STILL finds matching Job evidence.
+	mu.Lock()
+	cronJobDeleted = false
+	cronJob["metadata"].(map[string]any)["uid"] = "uid-cj-replaced"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
+		ExecutionID: "cj-exec-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("observe with replaced CronJob status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateLanded || !obs.Dispatch.Terminal {
+		t.Fatalf("observe landed with replaced CronJob = %+v", obs)
+	}
+
+	// Deleted Job (even with replaced CronJob) -> non-terminal unknown (never infers write failed).
 	mu.Lock()
 	delete(jobs, wantJobName)
 	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
 		ExecutionID: "cj-exec-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
 	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("observe after Job loss status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
 	if obs.Dispatch.State != pkgactions.ObserveStateUnknown || obs.Dispatch.Terminal {
 		t.Fatalf("observe after loss = %+v, want unknown/false", obs)

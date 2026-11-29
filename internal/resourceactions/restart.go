@@ -105,15 +105,8 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 		}, nil
 	}
 
-	def.Replay = func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (*ExecuteResult, bool, error) {
-		live, apiVersion, matched, err := inspectNativeRestartEvidence(ctx, def, call, digest, pres[0].UID, executionID)
-		if err != nil || !matched {
-			return nil, false, err
-		}
-		return &ExecuteResult{
-			Outcome: pkgactions.OutcomeApplied,
-			Effects: singleObjectEffect(apiVersion, def.Key.Kind, live),
-		}, true, nil
+	def.Replay = func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (EvidenceLookup, error) {
+		return inspectNativeRestartEvidence(ctx, def, call, digest, pres[0].UID, executionID)
 	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error) {
@@ -147,31 +140,41 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 	return def, nil
 }
 
-func inspectNativeRestartEvidence(ctx context.Context, def ActionDefinition, call ActionCall, digest, expectedUID, executionID string) (*unstructured.Unstructured, string, bool, error) {
+func inspectNativeRestartEvidence(ctx context.Context, def ActionDefinition, call ActionCall, digest, expectedUID, executionID string) (EvidenceLookup, error) {
 	gvr, apiVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
 	if err != nil {
-		return nil, "", false, err
+		return EvidenceLookup{}, err
 	}
 	targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 	live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return nil, "", false, nil
+			// The workload carrying the only restart marker is gone; /observe
+			// stops polling with terminal unknown (without claiming the write failed).
+			return EvidenceLookup{EvidenceDestroyed: true}, nil
 		}
-		return nil, "", false, ClassifyReadError(err, targetDesc)
+		return EvidenceLookup{}, ClassifyReadError(err, targetDesc)
 	}
 	if string(live.GetUID()) != expectedUID {
-		return nil, "", false, nil
+		// A different UID replaced the previewed workload; its annotations can
+		// never carry evidence for expectedUID.
+		return EvidenceLookup{EvidenceDestroyed: true}, nil
 	}
 	ann, _, _ := unstructured.NestedStringMap(live.Object, "spec", "template", "metadata", "annotations")
 	if ann[ExecutionIDAnnotation] != executionID {
-		return nil, "", false, nil
+		return EvidenceLookup{}, nil
 	}
 	wantProv := ActionProvenance(def.ID, expectedUID, digest)
 	if ann[ActionProvenanceAnnotation] != wantProv || ann[k8score.RestartedAtAnnotation] == "" {
-		return nil, "", false, ErrExecutionConflict("executionId already recorded on " + targetDesc + " for a different attempt")
+		return EvidenceLookup{}, ErrExecutionConflict("executionId already recorded on " + targetDesc + " for a different attempt")
 	}
-	return live, apiVersion, true, nil
+	return EvidenceLookup{
+		Matched: true,
+		Result: &ExecuteResult{
+			Outcome: pkgactions.OutcomeApplied,
+			Effects: singleObjectEffect(apiVersion, def.Key.Kind, live),
+		},
+	}, nil
 }
 
 func confirmNativeRestartStored(updated *unstructured.Unstructured, expectedUID, restartedAt, executionID, provenance string) bool {

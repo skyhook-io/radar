@@ -167,17 +167,20 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 				Noop: state.replicas == int64(sp.Replicas),
 			}, nil
 		},
-		Replay: func(_ context.Context, _ resourceactions.ActionCall, digest string, pres []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, bool, error) {
+		Replay: func(_ context.Context, _ resourceactions.ActionCall, digest string, pres []resourceactions.Precondition, executionID string) (resourceactions.EvidenceLookup, error) {
 			if state.landedID == "" || state.landedID != executionID {
-				return nil, false, nil
+				return resourceactions.EvidenceLookup{}, nil
 			}
 			if state.landedDigest != digest {
-				return nil, false, resourceactions.ErrExecutionConflict("executionId already used for a different attempt")
+				return resourceactions.EvidenceLookup{}, resourceactions.ErrExecutionConflict("executionId already used for a different attempt")
 			}
-			return &resourceactions.ExecuteResult{
-				Outcome: pkgactions.OutcomeApplied,
-				Effects: []pkgactions.Effect{{Object: pres[0].Object, ResourceVersion: state.rv, Generation: 2}},
-			}, true, nil
+			return resourceactions.EvidenceLookup{
+				Matched: true,
+				Result: &resourceactions.ExecuteResult{
+					Outcome: pkgactions.OutcomeApplied,
+					Effects: []pkgactions.Effect{{Object: pres[0].Object, ResourceVersion: state.rv, Generation: 2}},
+				},
+			}, nil
 		},
 		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, digest string, _ []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, error) {
 			state.dispatchCount++

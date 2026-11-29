@@ -283,12 +283,14 @@ func (r ExecuteResponse) MarshalJSON() ([]byte, error) {
 }
 
 // DispatchObserveState reports whether /observe found matching dispatch evidence.
+// Absent evidence (ObserveStateUnknown) does not imply the original write failed;
+// Terminal: true with ObserveStateUnknown means the sole evidence carrier is gone
+// or replaced so polling will never observe matching evidence.
 type DispatchObserveState string
 
 const (
-	ObserveStateLanded   DispatchObserveState = "landed"
-	ObserveStateAccepted DispatchObserveState = "accepted"
-	ObserveStateUnknown  DispatchObserveState = "unknown"
+	ObserveStateLanded  DispatchObserveState = "landed"
+	ObserveStateUnknown DispatchObserveState = "unknown"
 )
 
 // ObserveDispatch is the dispatch-evidence projection inside ObserveResponse.
@@ -320,7 +322,9 @@ const (
 	RetryRefreshPreviewIfUnchanged RetryPolicy = "refresh_preview_if_unchanged"
 )
 
-// DispatchState states whether a write may have been dispatched to Kubernetes.
+// DispatchState states whether a write may have been dispatched to Kubernetes
+// by the failing request itself. On read-only /observe errors, "not_dispatched"
+// refers only to that read request and implies nothing about the original write.
 type DispatchState string
 
 const (

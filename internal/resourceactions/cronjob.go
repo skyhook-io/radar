@@ -77,17 +77,21 @@ func registerCronJobTriggerAction(e *Engine) error {
 		}, nil
 	}
 
-	// Look up the derived Job BEFORE inspecting the CronJob source so a retry
-	// recovers a confirmed receipt even if the CronJob was later edited or deleted.
-	def.Replay = func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (*ExecuteResult, bool, error) {
+	// Look up the derived Job independently of the CronJob source so replay and
+	// /observe recover matching Job receipts even if the CronJob was edited,
+	// replaced, or deleted.
+	def.Replay = func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (EvidenceLookup, error) {
 		existing, matched, err := inspectCronJobTriggerEvidence(ctx, def.ID, call, digest, pres[0].UID, executionID)
 		if err != nil || !matched {
-			return nil, false, err
+			return EvidenceLookup{}, err
 		}
-		return &ExecuteResult{
-			Outcome: pkgactions.OutcomeApplied,
-			Effects: singleObjectEffect("batch/v1", "Job", existing),
-		}, true, nil
+		return EvidenceLookup{
+			Matched: true,
+			Result: &ExecuteResult{
+				Outcome: pkgactions.OutcomeApplied,
+				Effects: singleObjectEffect("batch/v1", "Job", existing),
+			},
+		}, nil
 	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error) {

@@ -488,6 +488,13 @@
         "state": "unknown",
         "terminal": false
       }
+    },
+    "terminalUnknownResponse": {
+      "executionId": "exec-01J0000004",
+      "dispatch": {
+        "state": "unknown",
+        "terminal": true
+      }
     }
   },
   "errors": [

@@ -81,6 +81,19 @@ type ExecuteResult struct {
 	Replayed bool
 }
 
+// EvidenceLookup is returned by an action's read-only Replay/evidence check.
+// Matched reports verified attempt evidence; EvidenceDestroyed reports that the
+// sole evidence carrier (for example, a native restart target workload) is gone
+// or replaced with a different UID so /observe returns terminal unknown instead
+// of polling forever. Execute ignores EvidenceDestroyed and falls through to
+// Prepare so missing or replaced targets still report target_not_found or
+// target_replaced.
+type EvidenceLookup struct {
+	Result            *ExecuteResult
+	Matched           bool
+	EvidenceDestroyed bool
+}
+
 // ActionDefinition binds one D4 reviewable action by its canonical ActionID.
 // Key and Family are populated from the canonical Registry on Engine.Register.
 type ActionDefinition struct {
@@ -96,7 +109,7 @@ type ActionDefinition struct {
 	DecodeParams     func(raw json.RawMessage) (any, error)
 	ValidateGuard    func(pre Precondition) error
 	Prepare          func(ctx context.Context, call ActionCall, params any) (*PreparedAction, error)
-	Replay           func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (*ExecuteResult, bool, error)
+	Replay           func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (EvidenceLookup, error)
 	Dispatch         func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error)
 	useSharedCatalog bool
 }
@@ -374,15 +387,15 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 	// Recovered replies omit executedAs because Kubernetes markers do not record
 	// who originally wrote the attempt; claiming the current caller would be false.
 	if def.Replay != nil {
-		recovered, matched, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
+		ev, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 		if replayErr != nil {
 			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID)
 		}
-		if matched && recovered != nil {
+		if ev.Matched && ev.Result != nil {
 			return &pkgactions.ExecuteResponse{
 				ExecutionID: req.ExecutionID,
-				Outcome:     recovered.Outcome,
-				Effects:     recovered.Effects,
+				Outcome:     ev.Result.Outcome,
+				Effects:     ev.Result.Effects,
 			}, http.StatusOK, "replayed", nil
 		}
 	}
@@ -457,12 +470,12 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 	if call.Now.IsZero() {
 		call.Now = time.Now()
 	}
-	_, matched, err := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
+	ev, err := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 	if err != nil {
 		return nil, asActionError(err).WithExecutionID(req.ExecutionID)
 	}
-	dispatch := pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: false}
-	if matched {
+	dispatch := pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: ev.EvidenceDestroyed}
+	if ev.Matched {
 		dispatch = pkgactions.ObserveDispatch{State: pkgactions.ObserveStateLanded, Terminal: true}
 	}
 	return &pkgactions.ObserveResponse{
