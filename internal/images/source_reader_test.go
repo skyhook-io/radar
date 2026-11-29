@@ -734,12 +734,12 @@ func TestSourceReader_PodEnvDDGitAndDisagreement(t *testing.T) {
 
 	pod1 := makePod("prod", "env-1", "node-1", "app", host+"/team/envapp:v1", digestRef)
 	pod1.Spec.Containers[0].Env = []corev1.EnvVar{
-		{Name: "DD_GIT_REPOSITORY_URL", Value: "https://github.com/acme/envapp"},
-		{Name: "DD_GIT_COMMIT_SHA", Value: "feed123"},
-		// valueFrom must be ignored.
+		// Earlier valueFrom is overridden by the later literal entry.
 		{Name: "DD_GIT_COMMIT_SHA", Value: "should-ignore", ValueFrom: &corev1.EnvVarSource{
 			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
 		}},
+		{Name: "DD_GIT_REPOSITORY_URL", Value: "https://github.com/acme/envapp"},
+		{Name: "DD_GIT_COMMIT_SHA", Value: "feed123"},
 	}
 	pod2 := makePod("prod", "env-2", "node-1", "app", host+"/team/envapp:v1", digestRef)
 	pod2.Spec.Containers[0].Env = []corev1.EnvVar{
@@ -1820,7 +1820,7 @@ func TestSourceReader_CacheBoundsLargeLabelsByteBudgetAndBackoffCap(t *testing.T
 		reader.now = func() time.Time { return fakeNow }
 
 		for i := range sourceBackoffMaxHosts + 50 {
-			reader.backOff(fmt.Sprintf("reg-%04d.example.com", i))
+			reader.backOff(fmt.Sprintf("reg-%04d.example.com", i), false)
 			fakeNow = fakeNow.Add(time.Millisecond)
 		}
 		reader.mu.Lock()
@@ -1832,11 +1832,11 @@ func TestSourceReader_CacheBoundsLargeLabelsByteBudgetAndBackoffCap(t *testing.T
 
 		// Advance past rateLimitBackoff and verify lookup expires & deletes entry.
 		fakeNow = fakeNow.Add(rateLimitBackoff + time.Second)
-		if reader.rateLimited("reg-1073.example.com") {
+		if reader.rateLimited("reg-1073.example.com", false) {
 			t.Fatal("expected expired backoff to clear")
 		}
 		reader.mu.Lock()
-		_, stillPresent := reader.backoff["reg-1073.example.com"]
+		_, stillPresent := reader.backoff[backoffKey{registry: "reg-1073.example.com", authenticated: false}]
 		reader.mu.Unlock()
 		if stillPresent {
 			t.Fatal("expected expired host to be deleted from backoff map")
@@ -2659,7 +2659,7 @@ func TestSourceReader_ProvenancePartialPreservesConfigAndPrivateHostParity(t *te
 			got[0].Source.Revision == nil || got[0].Source.Revision.Value != "abcdef1" {
 			t.Fatalf("config labels lost on provenance 429: %+v", got[0].Source)
 		}
-		if !reader.rateLimited(host) {
+		if !reader.rateLimited(host, false) {
 			t.Fatalf("expected registry host %q to be backed off after provenance 429", host)
 		}
 	})
@@ -3150,7 +3150,7 @@ func TestSourceReader_UnreadableProvenanceOnUnlabeledImage(t *testing.T) {
 				if got[0].Provenance != ProvenanceUnreadable {
 					t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
 				}
-				if tc.wantBackof && !reader.rateLimited(host) {
+				if tc.wantBackof && !reader.rateLimited(host, false) {
 					t.Fatalf("expected registry host %q to be backed off after provenance 429", host)
 				}
 
@@ -3273,7 +3273,7 @@ func TestSourceReader_UnreadableProvenanceOnUnlabeledImage(t *testing.T) {
 				if got[0].Provenance != ProvenanceUnreadable {
 					t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
 				}
-				if tc.wantBackof && !reader.rateLimited(host) {
+				if tc.wantBackof && !reader.rateLimited(host, false) {
 					t.Fatalf("expected registry host %q to be backed off after provenance 429", host)
 				}
 			})
@@ -3582,4 +3582,382 @@ func TestSourceReader_NoPublicToPrivatePivot(t *testing.T) {
 			t.Fatalf("expected second private token host to be called")
 		}
 	})
+}
+
+func TestSourceReader_BackoffPerCredentialClass(t *testing.T) {
+	const (
+		user = "docker-pro"
+		pass = "pro-token"
+	)
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+	var enforce429 atomic.Bool
+	var hostAddr atomic.Value
+	host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/token" {
+				w.Header().Set("Content-Type", "application/json")
+				if r.Header.Get("Authorization") == wantAuth {
+					_, _ = io.WriteString(w, `{"token":"pro-bearer-tok"}`)
+				} else {
+					_, _ = io.WriteString(w, `{"token":"anon-bearer-tok"}`)
+				}
+				return
+			}
+			if enforce429.Load() {
+				switch r.Header.Get("Authorization") {
+				case "Bearer pro-bearer-tok":
+					// Authenticated caller succeeds.
+				case "Bearer anon-bearer-tok":
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				default:
+					h, _ := hostAddr.Load().(string)
+					w.Header().Set("Www-Authenticate", `Bearer realm="http://`+h+`/token",service="hub",scope="repository:team/dockerhub-app:pull"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	hostAddr.Store(host)
+
+	img := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/dockerhub-app",
+		"org.opencontainers.image.revision": "abcdef1234567890abcdef1234567890abcdef12",
+	}, nil, time.Time{})
+	digestRef, _ := pushSingleImage(t, host, "team/dockerhub-app", "v1", img)
+	enforce429.Store(true)
+
+	reader := newTestSourceReader(rt)
+	pod := makePod("prod", "dh-1", "node-1", "app", host+"/team/dockerhub-app:v1", digestRef)
+	secret := makeDockerPullSecret("prod", "docker-cred", "uid-dh", "1", host, user, pass)
+
+	// 1. Anonymous 429 advances to pull secret and succeeds.
+	got := reader.Read(context.Background(), SourceRequest{
+		Pods:     []*corev1.Pod{pod},
+		Platform: amd64Platform,
+		Access: func(context.Context, *corev1.Pod) RegistryAccess {
+			return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+		},
+	})
+	if len(got) != 1 || got[0].Unknown != nil || got[0].Source.Revision == nil || got[0].Source.Revision.Value != "abcdef1234567890abcdef1234567890abcdef12" {
+		t.Fatalf("anonymous 429 then pull secret got %+v, want success", got)
+	}
+
+	// 2. Subsequent uncached image on the same registry with a pull secret is NOT blocked by anonymous backoff.
+	img2 := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/dockerhub-app2",
+		"org.opencontainers.image.revision": "1234567890abcdef1234567890abcdef12345678",
+	}, nil, time.Time{})
+	enforce429.Store(false)
+	digestRef2, _ := pushSingleImage(t, host, "team/dockerhub-app2", "v1", img2)
+	enforce429.Store(true)
+
+	pod2 := makePod("prod", "dh-2", "node-1", "app", host+"/team/dockerhub-app2:v1", digestRef2)
+	got2 := reader.Read(context.Background(), SourceRequest{
+		Pods:     []*corev1.Pod{pod2},
+		Platform: amd64Platform,
+		Access: func(context.Context, *corev1.Pod) RegistryAccess {
+			return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+		},
+	})
+	if len(got2) != 1 || got2[0].Unknown != nil || got2[0].Source.Revision == nil || got2[0].Source.Revision.Value != "1234567890abcdef1234567890abcdef12345678" {
+		t.Fatalf("second image with pull secret after anon 429 backoff got %+v, want success", got2)
+	}
+}
+
+func TestSourceReader_CachedFastPathReturnsAllowedCredentialSuccess(t *testing.T) {
+	const (
+		user = "ci"
+		pass = "secret"
+	)
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+pass))
+	var enforceAuth atomic.Bool
+	var hits atomic.Int32
+	host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if enforceAuth.Load() {
+				hits.Add(1)
+				if r.Header.Get("Authorization") != wantAuth {
+					w.Header().Set("Www-Authenticate", `Basic realm="cached-fast-path"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+
+	img := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/cached-ps",
+		"org.opencontainers.image.revision": "abcdef1",
+	}, nil, time.Time{})
+	digestRef, _ := pushSingleImage(t, host, "private/cached-ps", "v1", img)
+	enforceAuth.Store(true)
+
+	fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	reader := newTestSourceReader(rt)
+	reader.now = func() time.Time { return fakeNow }
+
+	secret := makeDockerPullSecret("prod", "regcred", "uid-cfp", "rv-1", host, user, pass)
+	pod := makePod("prod", "cfp-1", "node-1", "app", host+"/private/cached-ps:v1", digestRef)
+	req := SourceRequest{
+		Pods:     []*corev1.Pod{pod},
+		Platform: amd64Platform,
+		Access: func(context.Context, *corev1.Pod) RegistryAccess {
+			return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+		},
+	}
+
+	got1 := reader.Read(context.Background(), req)
+	if len(got1) != 1 || got1[0].Unknown != nil || got1[0].Source.Revision.Value != "abcdef1" {
+		t.Fatalf("first read got %+v", got1)
+	}
+	hitsAfterFirst := hits.Load()
+
+	// Advance past the 10m anonymous negative cache TTL, still within the 1h pull-secret TTL.
+	fakeNow = fakeNow.Add(15 * time.Minute)
+	got2 := reader.Read(context.Background(), req)
+	if len(got2) != 1 || got2[0].Unknown != nil || got2[0].Source.Revision.Value != "abcdef1" {
+		t.Fatalf("second read at +15m got %+v", got2)
+	}
+	if hits.Load() != hitsAfterFirst {
+		t.Fatalf("expected cached pull-secret fast path with 0 registry requests after anon TTL expiry, got %d new requests", hits.Load()-hitsAfterFirst)
+	}
+}
+
+func TestSourceReader_PlatformSelectionAgreementAndVariants(t *testing.T) {
+	host, rt := newSourceTestRegistry(t, nil)
+	reader := newTestSourceReader(rt)
+
+	t.Run("multiple matching variants agreeing on source resolve via agreement merge", func(t *testing.T) {
+		imgV6 := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/arm-agree",
+			"org.opencontainers.image.revision": "1111111111111111111111111111111111111111",
+		}, nil, time.Time{})
+		imgV7 := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/arm-agree",
+			"org.opencontainers.image.revision": "1111111111111111111111111111111111111111",
+		}, nil, time.Time{})
+		idx := mutate.AppendManifests(empty.Index,
+			mutate.IndexAddendum{
+				Add:        imgV6,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm", Variant: "v6"}},
+			},
+			mutate.IndexAddendum{
+				Add:        imgV7,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm", Variant: "v7"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/arm-agree:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		pod := makePod("prod", "arm-1", "node-arm", "api", host+"/team/arm-agree:v1", host+"/team/arm-agree@"+idxDigest.String())
+		got := reader.Read(context.Background(), SourceRequest{
+			Pods: []*corev1.Pod{pod},
+			Platform: func(string) (v1.Platform, bool) {
+				return v1.Platform{OS: "linux", Architecture: "arm"}, true
+			},
+		})
+		if len(got) != 1 || got[0].Unknown != nil || got[0].Source.Revision == nil || got[0].Source.Revision.Value != "1111111111111111111111111111111111111111" {
+			t.Fatalf("agreeing arm variants got %+v, want resolved source", got)
+		}
+	})
+
+	t.Run("arm64 and arm64/v8 are treated as equal", func(t *testing.T) {
+		img := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/arm64-v8",
+			"org.opencontainers.image.revision": "2222222222222222222222222222222222222222",
+		}, nil, time.Time{})
+		idx := mutate.AppendManifests(empty.Index,
+			mutate.IndexAddendum{
+				Add:        img,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/arm64-v8:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		pod := makePod("prod", "arm64-1", "node-arm64", "api", host+"/team/arm64-v8:v1", host+"/team/arm64-v8@"+idxDigest.String())
+		got := reader.Read(context.Background(), SourceRequest{
+			Pods: []*corev1.Pod{pod},
+			Platform: func(string) (v1.Platform, bool) {
+				return v1.Platform{OS: "linux", Architecture: "arm64", Variant: "v8"}, true
+			},
+		})
+		if len(got) != 1 || got[0].Unknown != nil || got[0].Source.Revision == nil || got[0].Source.Revision.Value != "2222222222222222222222222222222222222222" {
+			t.Fatalf("arm64/v8 matching arm64 got %+v, want resolved source", got)
+		}
+	})
+
+	t.Run("no matching platform reports platform_unknown instead of registry_unavailable", func(t *testing.T) {
+		img := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/amd64-only",
+			"org.opencontainers.image.revision": "3333333333333333333333333333333333333333",
+		}, nil, time.Time{})
+		idx := mutate.AppendManifests(empty.Index,
+			mutate.IndexAddendum{
+				Add:        img,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/amd64-only:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		pod := makePod("prod", "nomatch-1", "node-arm64", "api", host+"/team/amd64-only:v1", host+"/team/amd64-only@"+idxDigest.String())
+		got := reader.Read(context.Background(), SourceRequest{
+			Pods: []*corev1.Pod{pod},
+			Platform: func(string) (v1.Platform, bool) {
+				return v1.Platform{OS: "linux", Architecture: "arm64"}, true
+			},
+		})
+		if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != SourceUnknownPlatformUnknown {
+			t.Fatalf("no matching platform got %+v, want %s", got, SourceUnknownPlatformUnknown)
+		}
+	})
+}
+
+func TestSourceReader_PodEnvValueFromClearsEarlierLiteral(t *testing.T) {
+	repo, rev := literalDDGitEnv([]corev1.EnvVar{
+		{Name: "DD_GIT_REPOSITORY_URL", Value: "https://github.com/acme/app"},
+		{Name: "DD_GIT_COMMIT_SHA", Value: "abcdef1"},
+		{Name: "DD_GIT_COMMIT_SHA", ValueFrom: &corev1.EnvVarSource{
+			FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"},
+		}},
+	})
+	if repo != "https://github.com/acme/app" || rev != "" {
+		t.Fatalf("literalDDGitEnv = (%q, %q), want (%q, %q)", repo, rev, "https://github.com/acme/app", "")
+	}
+}
+
+func TestSourceReader_RadarCredentialFailure30sTTL(t *testing.T) {
+	const (
+		goodUser, goodPass = "radar-bot", "fresh-login"
+		badUser, badPass   = "radar-bot", "stale-login"
+	)
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(goodUser+":"+goodPass))
+	var enforceAuth atomic.Bool
+	host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if enforceAuth.Load() && r.Header.Get("Authorization") != wantAuth {
+				w.Header().Set("Www-Authenticate", `Basic realm="radar-fail-ttl"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	img := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/docker-login",
+		"org.opencontainers.image.revision": "fedcba9",
+	}, nil, time.Time{})
+	digestRef, _ := pushSingleImage(t, host, "private/docker-login", "v1", img)
+	enforceAuth.Store(true)
+
+	var loggedIn atomic.Bool
+	fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	reader := newSourceReader(newGuardedTransport(false), func(ctx context.Context, c credential, ref name.Reference) (authn.Keychain, string, bool) {
+		if c.radar {
+			if loggedIn.Load() {
+				return staticAuthKeychain{auth: &authn.Basic{Username: goodUser, Password: goodPass}}, "", true
+			}
+			return staticAuthKeychain{auth: &authn.Basic{Username: badUser, Password: badPass}}, "", true
+		}
+		return clusterKeychain(ctx, c, ref)
+	})
+	reader.transport = rt
+	reader.now = func() time.Time { return fakeNow }
+
+	pod := makePod("prod", "dl-1", "node-1", "app", host+"/private/docker-login:v1", digestRef)
+	req := SourceRequest{
+		Pods:     []*corev1.Pod{pod},
+		Platform: amd64Platform,
+		Access:   func(context.Context, *corev1.Pod) RegistryAccess { return RegistryAccess{RadarCredentials: true} },
+	}
+
+	got0 := reader.Read(context.Background(), req)
+	if len(got0) != 1 || got0[0].Unknown == nil || got0[0].Unknown.Reason != SourceUnknownAuthRequired {
+		t.Fatalf("t=0 got %+v, want %s", got0, SourceUnknownAuthRequired)
+	}
+
+	// Simulate fresh `docker login`. At +20s still cached; at +31s expires and succeeds.
+	loggedIn.Store(true)
+	fakeNow = fakeNow.Add(20 * time.Second)
+	got20s := reader.Read(context.Background(), req)
+	if len(got20s) != 1 || got20s[0].Unknown == nil || got20s[0].Unknown.Reason != SourceUnknownAuthRequired {
+		t.Fatalf("t=+20s expected cached auth failure, got %+v", got20s)
+	}
+
+	fakeNow = fakeNow.Add(11 * time.Second)
+	got31s := reader.Read(context.Background(), req)
+	if len(got31s) != 1 || got31s[0].Unknown != nil || got31s[0].Source.Revision.Value != "fedcba9" {
+		t.Fatalf("t=+31s expected radar credential failure TTL expired and retry succeeded, got %+v", got31s)
+	}
+}
+
+func TestSourceReader_BatchNewestPodAtSorting(t *testing.T) {
+	host, rt := newSourceTestRegistry(t, nil)
+	imgOld := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/cron",
+		"org.opencontainers.image.revision": "aaaaaaa",
+	}, nil, time.Time{})
+	imgNew := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/cron",
+		"org.opencontainers.image.revision": "bbbbbbb",
+	}, nil, time.Time{})
+	digestOld, _ := pushSingleImage(t, host, "team/cron", "v1", imgOld)
+	digestNew, _ := pushSingleImage(t, host, "team/cron", "v2", imgNew)
+
+	base := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	var pods []*corev1.Pod
+	// 3 older pods on commit aaaaaaa.
+	for i := range 3 {
+		p := makePod("prod", fmt.Sprintf("cron-old-%d", i), "node-1", "job", host+"/team/cron:v1", digestOld)
+		p.Status.Phase = corev1.PodSucceeded
+		p.CreationTimestamp = metav1.NewTime(base.Add(time.Duration(i) * time.Minute))
+		pods = append(pods, p)
+	}
+	// 1 newer pod on commit bbbbbbb.
+	pNew := makePod("prod", "cron-new-1", "node-1", "job", host+"/team/cron:v2", digestNew)
+	pNew.Status.Phase = corev1.PodSucceeded
+	pNew.CreationTimestamp = metav1.NewTime(base.Add(time.Hour))
+	pods = append(pods, pNew)
+
+	reader := newTestSourceReader(rt)
+
+	// Batch workload: newestPodAt DESC puts the 1 newer pod ahead of the 3 older pods.
+	batch := reader.Read(context.Background(), SourceRequest{
+		Pods:             pods,
+		Platform:         amd64Platform,
+		IncludeCompleted: true,
+	})
+	if len(batch) != 2 {
+		t.Fatalf("batch len = %d, want 2: %+v", len(batch), batch)
+	}
+	if batch[0].Source.Revision == nil || batch[0].Source.Revision.Value != "bbbbbbb" || batch[0].Pods != 1 || batch[0].NewestPodAt != base.Add(time.Hour).Format(time.RFC3339) {
+		t.Fatalf("batch[0] = %+v, want newest commit bbbbbbb (1 pod, newestPodAt=%s) first", batch[0], base.Add(time.Hour).Format(time.RFC3339))
+	}
+	if batch[1].Source.Revision == nil || batch[1].Source.Revision.Value != "aaaaaaa" || batch[1].Pods != 3 || batch[1].NewestPodAt != base.Add(2*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("batch[1] = %+v, want older commit aaaaaaa (3 pods, newestPodAt=%s) second", batch[1], base.Add(2*time.Minute).Format(time.RFC3339))
+	}
+
+	// Replicated workload: keeps pods DESC ordering (3 older running pods ahead of 1 newer running pod) and still reports newestPodAt.
+	for _, p := range pods {
+		p.Status.Phase = corev1.PodRunning
+	}
+	repl := reader.Read(context.Background(), SourceRequest{
+		Pods:             pods,
+		Platform:         amd64Platform,
+		IncludeCompleted: false,
+	})
+	if len(repl) != 2 || repl[0].Pods != 3 || repl[0].Source.Revision.Value != "aaaaaaa" || repl[0].NewestPodAt != base.Add(2*time.Minute).Format(time.RFC3339) {
+		t.Fatalf("replicated ordering changed: %+v, want 3 pods first", repl)
+	}
 }

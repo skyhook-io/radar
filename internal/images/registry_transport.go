@@ -229,7 +229,12 @@ func (g *guardedTransport) send(rt *http.Transport, req *http.Request) (*http.Re
 	return resp, nil
 }
 
-const publicECRManifestInterval = time.Second
+const (
+	publicECRManifestInterval = time.Second
+	// Small margin above publicECRManifestInterval so scheduling jitter between
+	// reserving a send slot and entering RoundTrip never shrinks spacing below 1s.
+	publicECRManifestReserveStep = publicECRManifestInterval + 5*time.Millisecond
+)
 
 type publicECRManifestPacerKey struct{}
 
@@ -247,19 +252,24 @@ func publicECRManifestRoundTrip(rt http.RoundTripper, req *http.Request) (*http.
 		return rt.RoundTrip(req)
 	}
 	pacer.mu.Lock()
-	defer pacer.mu.Unlock()
-	if delay := time.Until(pacer.next); delay > 0 {
+	at := time.Now()
+	if pacer.next.After(at) {
+		at = pacer.next
+	}
+	pacer.next = at.Add(publicECRManifestReserveStep)
+	pacer.mu.Unlock()
+
+	for delay := time.Until(at); delay > 0; delay = time.Until(at) {
 		timer := time.NewTimer(delay)
-		defer timer.Stop()
 		select {
 		case <-timer.C:
+			timer.Stop()
 		case <-ctx.Done():
+			timer.Stop()
 			return nil, ctx.Err()
 		}
 	}
-	resp, err := rt.RoundTrip(req)
-	pacer.next = time.Now().Add(publicECRManifestInterval)
-	return resp, err
+	return rt.RoundTrip(req)
 }
 
 // dialContext connects to the first allowed address of addr, directly or

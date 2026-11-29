@@ -515,6 +515,66 @@ func TestJava4ShellPacesPublicECRManifestsAlongsideOtherRegistries(t *testing.T)
 	}
 }
 
+func TestPublicECRManifestRoundTrip_ConcurrentPacingAndLockRelease(t *testing.T) {
+	pacer := &publicECRManifestPacer{}
+	firstEntered := make(chan time.Time, 1)
+	secondEntered := make(chan time.Time, 1)
+	releaseFirst := make(chan struct{})
+
+	var callNum atomic.Int32
+	rt := registryTestRoundTripper(func(req *http.Request) (*http.Response, error) {
+		n := callNum.Add(1)
+		if n == 1 {
+			firstEntered <- time.Now()
+			// Hold the first RoundTrip open until the second request enters RoundTrip.
+			// If pacer.mu is held across RoundTrip, the second request can never enter
+			// and this test will fail on timeout.
+			select {
+			case <-releaseFirst:
+			case <-time.After(3 * time.Second):
+				return nil, errors.New("timed out waiting for second request while first was in RoundTrip")
+			}
+		} else {
+			secondEntered <- time.Now()
+			close(releaseFirst)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})
+
+	ctx := context.WithValue(context.Background(), publicECRManifestPacerKey{}, pacer)
+	req1, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://public.ecr.aws/v2/repo/manifests/m1", nil)
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, "https://public.ecr.aws/v2/repo/manifests/m2", nil)
+
+	errCh := make(chan error, 2)
+	go func() {
+		_, err := publicECRManifestRoundTrip(rt, req1)
+		errCh <- err
+	}()
+
+	t1 := <-firstEntered
+	go func() {
+		_, err := publicECRManifestRoundTrip(rt, req2)
+		errCh <- err
+	}()
+
+	var t2 time.Time
+	select {
+	case t2 = <-secondEntered:
+	case <-time.After(2 * time.Second):
+		close(releaseFirst)
+		t.Fatal("second request did not enter RoundTrip while first RoundTrip was still running (pacer.mu held across RoundTrip)")
+	}
+
+	for range 2 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("RoundTrip error: %v", err)
+		}
+	}
+	if elapsed := t2.Sub(t1); elapsed < publicECRManifestInterval-50*time.Millisecond {
+		t.Fatalf("serialized spacing not preserved: elapsed %s, want >= ~%s", elapsed, publicECRManifestInterval)
+	}
+}
+
 func TestInventory_HungLookupGivesItsSlotBack(t *testing.T) {
 	f := &fakeLookup{configs: map[string]*v1.ConfigFile{}, block: make(chan struct{})}
 	defer close(f.block)
