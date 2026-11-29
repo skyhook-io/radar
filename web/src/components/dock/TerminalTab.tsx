@@ -7,7 +7,7 @@ import { useResource } from '../../api/client'
 import type { PodDebugTarget } from '../resources/PodDebugAction'
 import { MissingShellDebug } from './MissingShellDebug'
 import { PodDebugSession } from './PodDebugSession'
-import { useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
+import { connectionHeaderValue, useCurrentConnectionId, useOpenedConnection, withConnectionParam } from '../../api/connectionBinding'
 
 interface TerminalTabProps {
   namespace: string
@@ -43,6 +43,12 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
   const createSession = async (container: string, failedPodUID?: string) => {
     const uid = debugSession?.podUID ?? podUID ?? failedPodUID
     if (getApiBase() !== base) throw new Error('The cluster connection changed. Reopen the Pod to start a terminal.')
+    // The server refuses a terminal on a connection that has closed, but a browser
+    // can't read why a WebSocket upgrade failed, so say it here.
+    const current = connectionHeaderValue(base)
+    if (connection && current && current !== connection) {
+      throw new Error('This terminal was opened on a cluster connection that has since closed. Open the Pod again to start a new terminal.')
+    }
     return {
       wsUrl: withConnectionParam(getWsUrl(`/pods/${namespace}/${podName}/exec?container=${encodeURIComponent(container)}${uid ? `&uid=${encodeURIComponent(uid)}` : ''}${shell ? `&shell=${encodeURIComponent(shell)}` : ''}`), connection),
     }
