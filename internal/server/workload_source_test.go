@@ -23,6 +23,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	appsv1 "k8s.io/api/apps/v1"
+	authv1 "k8s.io/api/authorization/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -1490,6 +1491,254 @@ func TestWorkloadSource_ConnectionRetirementAndUIDChange(t *testing.T) {
 
 		close(regRelease)
 		<-done
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "changed during read") {
+			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
+		}
+	})
+}
+
+func TestWorkloadSource_AuthorizeUnavailableReturns503(t *testing.T) {
+	t.Run("user present without permCache returns 503", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		s := &Server{listenAddress: "127.0.0.1"} // permCache intentionally nil
+		router := newUnauthWorkloadSourceRouter(s)
+		req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("namespace discovery failure returns 503", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+			return false, true // apiserver unavailable during namespace discovery
+		})
+		api.install(t)
+
+		env := newAuthTestServer(t)
+		resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("namespace discovery failure: status = %d, want 503 (body=%s)", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("definite namespace denial returns 403", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod", "other"), dep, rs)...))
+
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"other"}}
+		env.srv.seedUserPerms("alice", nil, perms)
+
+		resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("namespace denial: status = %d, want 403 (body=%s)", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("non-authoritative workload get returns 503 and definite denial returns 403", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		var failGet atomic.Bool
+		failGet.Store(true)
+		api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+			if attrs.Group == "apps" && attrs.Resource == "deployments" && attrs.Verb == "get" && attrs.Namespace == "prod" {
+				if failGet.Load() {
+					return false, true
+				}
+				return false, false
+			}
+			return true, false
+		})
+		api.install(t)
+
+		env := newAuthTestServer(t)
+		env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"prod"}})
+
+		resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("workload get SAR error: status = %d, want 503 (body=%s)", resp.StatusCode, body)
+		}
+
+		failGet.Store(false)
+		resp = env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body = readBody(t, resp)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("workload get denied: status = %d, want 403 (body=%s)", resp.StatusCode, body)
+		}
+	})
+
+	t.Run("non-authoritative list pods returns 503 and definite denial returns 403", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		var failList atomic.Bool
+		failList.Store(true)
+		api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+			if attrs.Group == "" && attrs.Resource == "pods" && attrs.Verb == "list" && attrs.Namespace == "prod" {
+				if failList.Load() {
+					return false, true
+				}
+				return false, false
+			}
+			return true, false
+		})
+		api.install(t)
+
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		env.srv.seedUserPerms("alice", nil, perms)
+
+		resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("list pods SAR error: status = %d, want 503 (body=%s)", resp.StatusCode, body)
+		}
+
+		failList.Store(false)
+		resp = env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+		body = readBody(t, resp)
+		if resp.StatusCode != http.StatusForbidden {
+			t.Fatalf("list pods denied: status = %d, want 403 (body=%s)", resp.StatusCode, body)
+		}
+	})
+}
+
+func TestWorkloadSource_ConnectionBindingBeforeRBAC(t *testing.T) {
+	t.Run("invalid kind returns 400 before cache and RBAC checks", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		t.Cleanup(k8s.SwapResourceCacheForTest(nil))
+
+		// permCache is nil and resource cache is nil; invalid kind must still return 400.
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/configmaps/prod/api/source", &auth.User{Username: "alice"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("invalid kind: status = %d, want 400 (body=%s)", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("pre-bound stale connection A does not bypass RBAC on serving connection B", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		apiA := newDiscoveryAPI(t, nil, func(authv1.ResourceAttributes) (allowed, fail bool) {
+			return true, false
+		})
+		apiA.install(t)
+		admissionA, err := k8s.CaptureServingConnection()
+		if err != nil {
+			t.Fatalf("CaptureServingConnection A: %v", err)
+		}
+
+		env := newAuthTestServer(t)
+		allowA := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		allowA.SetCanI("get", "apps", "deployments", "prod", true)
+		allowA.SetCanI("list", "", "pods", "prod", true)
+		allowA.SetCanI("get", "", "pods", "prod", true)
+		k8s.PermissionCacheFor(admissionA.Bind(context.Background()), env.srv.permCache).Set("alice", nil, allowA)
+
+		// Switch serving connection to B where alice has no access.
+		var sarOnB atomic.Int32
+		apiB := newDiscoveryAPI(t, nil, func(authv1.ResourceAttributes) (allowed, fail bool) {
+			sarOnB.Add(1)
+			return false, false
+		})
+		apiB.install(t)
+
+		router := chi.NewRouter()
+		router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+
+		// Simulate bindRequestConnection having bound the request to stale connA before the switch.
+		req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+		req = req.WithContext(admissionA.Bind(req.Context()))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("status = %d, want 403 from connB RBAC (body=%s)", rec.Code, rec.Body.String())
+		}
+		if sarOnB.Load() == 0 {
+			t.Fatal("expected RBAC SubjectAccessReview to run against serving connection B")
+		}
+	})
+
+	t.Run("connection retired during RBAC returns 503 before reading Pods", func(t *testing.T) {
+		t.Cleanup(k8s.SnapshotTestConnection())
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+		sarEntered := make(chan struct{}, 1)
+		sarRelease := make(chan struct{})
+		api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+			if attrs.Group == "apps" && attrs.Resource == "deployments" && attrs.Verb == "get" {
+				select {
+				case sarEntered <- struct{}{}:
+				default:
+				}
+				<-sarRelease
+			}
+			return true, false
+		})
+		api.install(t)
+
+		env := newAuthTestServer(t)
+		env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"prod"}})
+
+		rec := httptest.NewRecorder()
+		router := chi.NewRouter()
+		router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+		req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			router.ServeHTTP(rec, req)
+		}()
+
+		select {
+		case <-sarEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for workload get SAR")
+		}
+
+		k8s.RetireServingConnection()
+		close(sarRelease)
+
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for handler after connection retirement during RBAC")
+		}
 		if rec.Code != http.StatusServiceUnavailable {
 			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
 		}

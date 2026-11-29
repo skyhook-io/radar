@@ -14,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -55,25 +56,37 @@ type WorkloadSourceResponse struct {
 	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
 }
 
-func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, kind, namespace string) (workloadReadTarget, bool) {
-	target, ok := workloadSourceTargets[kind]
-	if !ok {
-		s.writeError(w, http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, cronjobs, and workflows are supported")
-		return workloadReadTarget{}, false
+func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, target workloadReadTarget, namespace string) bool {
+	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
+		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize workload read in namespace "+namespace)
+		return false
 	}
-	if readscope.NoNamespaceAccess(s.getUserNamespaces(r, []string{namespace})) {
+	ns, failed := s.getUserNamespacesWithStatus(r, []string{namespace})
+	if failed {
+		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize access to namespace "+namespace)
+		return false
+	}
+	if readscope.NoNamespaceAccess(ns) {
 		s.writeError(w, http.StatusForbidden, "no access to namespace "+namespace)
-		return workloadReadTarget{}, false
+		return false
 	}
-	if !s.canRead(r, target.group, target.resource, namespace, "get") {
+	if allowed, checked := s.canReadDecision(r, target.group, target.resource, namespace, "get"); !allowed {
+		if !checked {
+			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize "+target.resource+" read in namespace "+namespace)
+			return false
+		}
 		s.writeError(w, http.StatusForbidden, "no access to "+target.resource+" in namespace "+namespace)
-		return workloadReadTarget{}, false
+		return false
 	}
-	if !s.canRead(r, "", "pods", namespace, "list") {
+	if allowed, checked := s.canReadDecision(r, "", "pods", namespace, "list"); !allowed {
+		if !checked {
+			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pods list in namespace "+namespace)
+			return false
+		}
 		s.writeError(w, http.StatusForbidden, "no access to pods in namespace "+namespace)
-		return workloadReadTarget{}, false
+		return false
 	}
-	return target, true
+	return true
 }
 
 // handleWorkloadSource returns the workload's container images' source evidence
@@ -102,16 +115,9 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	target, ok := s.authorizeWorkloadSourceRead(w, r, kind, namespace)
+	target, ok := workloadSourceTargets[kind]
 	if !ok {
-		return
-	}
-	if allowed, checked := s.imagePodReadDecision(r, namespace); !allowed {
-		if !checked {
-			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pod read in namespace "+namespace)
-			return
-		}
-		s.writeError(w, http.StatusForbidden, "no access to pods in namespace "+namespace+": requires get pods")
+		s.writeError(w, http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, cronjobs, and workflows are supported")
 		return
 	}
 
@@ -142,6 +148,22 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	}
 	current := func() bool {
 		return k8s.StillBound(boundCtx) && conn.ResourceCache() == cache
+	}
+
+	if !s.authorizeWorkloadSourceRead(w, r, target, namespace) {
+		return
+	}
+	if allowed, checked := s.imagePodReadDecision(r, namespace); !allowed {
+		if !checked {
+			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pod read in namespace "+namespace)
+			return
+		}
+		s.writeError(w, http.StatusForbidden, "no access to pods in namespace "+namespace+": requires get pods")
+		return
+	}
+	if !current() {
+		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+		return
 	}
 
 	pods, workloadUID, err := k8s.WorkloadPodsWithUID(readCtx, cache, kind, namespace, name)

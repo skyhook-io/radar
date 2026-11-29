@@ -94,7 +94,7 @@ The endpoint responds with `Cache-Control: private, no-store`:
 
 To give Radar accurate, tamper-evident commit attribution:
 
-1. **Keep BuildKit provenance enabled (recommended).** `docker buildx build` emits SLSA provenance by default (`--provenance=mode=min` or `mode=max`) and pushes an OCI image index containing the platform manifest and its attestation manifest. Ensure your build runs inside a Git checkout (with `BUILDX_GIT_LABELS=1` or default BuildKit VCS context) and push the index rather than stripping attestations.
+1. **Keep BuildKit provenance enabled (recommended).** `docker buildx build` emits SLSA provenance by default (`--provenance=mode=min` or `mode=max`) and records the Git source and revision in provenance automatically (`BUILDX_GIT_INFO`, on unless disabled) when building from a Git checkout, even if `.git` is excluded from the build context by `.dockerignore`; `BUILDX_GIT_LABELS` additionally writes OCI labels. Provenance requires a builder that stores attestations (for example, `docker/setup-buildx-action`'s `docker-container` driver) and pushing the OCI image index rather than stripping attestations.
 2. **Set OCI labels on the final stage.** Use `docker/metadata-action` (or explicit `--label` flags) to set `org.opencontainers.image.source`, `org.opencontainers.image.revision`, and `org.opencontainers.image.created` so single-manifest images and child-digest pulls still carry fresh, non-inherited metadata.
 3. **Or pass `DD_GIT_*` environment variables.** Setting `DD_GIT_REPOSITORY_URL` and `DD_GIT_COMMIT_SHA` on the Pod spec (`env`) or image (`ENV`) works even when the container registry is unreachable or private without readable pull Secrets.
 
