@@ -164,4 +164,36 @@ describe("DiffViewer", () => {
     expect(html).toContain("acme/api 3f2a1bc (sha256:aaaaaaaaaaaa)");
     expect(html).toContain("acme/api 3f2a1bc (sha256:bbbbbbbbbbbb)");
   });
+
+  it("does not conflate different forges with the same owner/repo and commit as a rebuild", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                {
+                  digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64),
+                  repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                  revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+                },
+              ],
+              newValue: {
+                digest: "registry.gitlab.com/acme/api@sha256:" + "b".repeat(64),
+                repository: { value: "https://gitlab.com/acme/api", from: "oci-label" },
+                revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("github.com/acme/api 3f2a1bc");
+    expect(html).toContain("gitlab.com/acme/api 3f2a1bc");
+    expect(html).not.toContain("(sha256:aaaaaaaaaaaa)");
+    expect(html).not.toContain("(sha256:bbbbbbbbbbbb)");
+  });
 });
