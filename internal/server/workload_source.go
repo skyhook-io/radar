@@ -97,9 +97,10 @@ func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Requ
 // access, workload get, list pods; plus CronJob) and image inspection's
 // `get pods` check. Pod discovery uses ownership-based k8s.WorkloadPods so
 // sibling workloads and bare Pods sharing labels are excluded. Registry
-// credentials come from s.registryAccess (same rules as Java4Shell and image
-// inspection, including shared unauthenticated listeners receiving no ambient
-// Radar credentials). Node platform lookups require `list nodes`; otherwise
+// credentials come from s.workloadSourceRegistryAccess: a signed-in user who
+// can get the Pod may use Radar's own credentials and the Pod's pull Secrets
+// for this metadata-only read; without a user the rules match image inspection,
+// so shared unauthenticated listeners receive no ambient Radar credentials. Node platform lookups require `list nodes`; otherwise
 // images leave platform empty with platformAssumed=true and resolve only when
 // the image is single-platform or all multi-arch children (up to 4) agree,
 // reporting platform_unknown otherwise. The deployment
