@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -111,18 +113,41 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	conn := k8s.BoundOrCurrent(r.Context())
+	admission, err := k8s.CaptureServingConnection()
+	if err != nil {
+		s.writeError(w, http.StatusServiceUnavailable, "cluster connection not serving")
+		return
+	}
+	boundCtx := admission.Bind(r.Context())
+	r = r.WithContext(boundCtx)
+	readCtx, cancelRead := context.WithCancel(boundCtx)
+	defer cancelRead()
+	if done := admission.Done(); done != nil {
+		go func() {
+			select {
+			case <-done:
+				cancelRead()
+			case <-readCtx.Done():
+			}
+		}()
+	}
+
+	conn := admission.Connection()
 	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource cache not available")
 		return
 	}
 	current := func() bool {
-		return conn.ResourceCache() == cache
+		return k8s.StillBound(boundCtx) && conn.ResourceCache() == cache
 	}
 
-	pods, err := k8s.WorkloadPods(r.Context(), cache, kind, namespace, name)
+	pods, workloadUID, err := k8s.WorkloadPodsWithUID(readCtx, cache, kind, namespace, name)
 	if err != nil {
+		if !current() {
+			s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+			return
+		}
 		if r.Context().Err() != nil {
 			return
 		}
@@ -147,9 +172,9 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	canonicalKind := k8s.CanonicalWorkloadKind(kind)
 	workloadRef := resourceid.NewRef(target.group, canonicalKind, namespace, name)
 
-	deployment, deploymentUnknown, connChanged := s.resolveWorkloadDeployment(r, conn, cache, workloadRef)
-	if connChanged || !current() {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+	deployment, deploymentUnknown, managerRef, managerUID, changed := s.resolveWorkloadDeployment(r, conn, cache, workloadRef, workloadUID)
+	if changed || !current() {
+		s.writeError(w, http.StatusServiceUnavailable, "cluster connection or workload changed during read")
 		return
 	}
 
@@ -179,23 +204,37 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	includeCompleted := canonicalKind == "Job" || canonicalKind == "CronJob" || canonicalKind == "Workflow"
 	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
 
-	imgSources := images.DefaultSourceReader(inCluster).Read(r.Context(), images.SourceRequest{
+	imgSources := images.DefaultSourceReader(inCluster).Read(readCtx, images.SourceRequest{
 		Pods:                pods,
 		Platform:            platformFor,
 		IncludeCompleted:    includeCompleted,
 		StrictAddressPolicy: strictPolicy,
-		Access: func(pod *corev1.Pod) images.RegistryAccess {
-			if !current() {
+		Access: func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess {
+			if ctx.Err() != nil || !current() {
 				return images.RegistryAccess{}
 			}
-			access := s.registryAccess(r, cache, pod)
-			if !current() {
+			access := s.registryAccess(r.WithContext(ctx), cache, pod)
+			if ctx.Err() != nil || !current() {
 				return images.RegistryAccess{}
 			}
 			return access
 		},
 	})
+	if !current() {
+		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+		return
+	}
 	if r.Context().Err() != nil {
+		return
+	}
+	if workloadUID != "" {
+		if curUID, ok := k8s.WorkloadObjectUID(cache, canonicalKind, namespace, name); !ok || curUID != workloadUID {
+			s.writeError(w, http.StatusServiceUnavailable, "workload changed during read")
+			return
+		}
+	}
+	if managerUID != "" && !s.managerUIDMatches(conn, cache, managerRef, managerUID) {
+		s.writeError(w, http.StatusServiceUnavailable, "manager changed during read")
 		return
 	}
 	if !current() {
@@ -217,23 +256,46 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	s.writeJSON(w, resp)
 }
 
-func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection, cache *k8s.ResourceCache, workloadRef resourceid.Ref) (*gitops.Deployment, *gitops.DeploymentUnknown, bool) {
+func (s *Server) managerUIDMatches(conn *k8s.Connection, cache *k8s.ResourceCache, managerRef resourceid.Ref, wantUID types.UID) bool {
+	session, err := k8s.BeginOwnershipReadFor(conn, cache)
+	if err != nil {
+		return false
+	}
+	rs, ok := session.(relations.Session)
+	if !ok {
+		return false
+	}
+	raw, read := rs.Borrow(managerRef)
+	if session.ValidateCaches() != nil || read.State != ownership.Present {
+		return false
+	}
+	u, ok := raw.(*unstructured.Unstructured)
+	return ok && u.GetUID() == wantUID
+}
+
+func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection, cache *k8s.ResourceCache, workloadRef resourceid.Ref, workloadUID types.UID) (*gitops.Deployment, *gitops.DeploymentUnknown, resourceid.Ref, types.UID, bool) {
 	session, err := k8s.BeginOwnershipReadFor(conn, cache)
 	if errors.Is(err, ownership.ErrCachesReplaced) {
-		return nil, nil, true
+		return nil, nil, resourceid.Ref{}, "", true
 	}
 	if err != nil || len(session.Catalog().DependentKinds()) == 0 {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnavailable}, false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnavailable}, resourceid.Ref{}, "", false
 	}
 
 	catalog := session.Catalog()
 	view := ownership.NewView(session, s.ownershipAccess(r, catalog))
 	answer := view.Manager(workloadRef)
 	if session.ValidateCaches() != nil {
-		return nil, nil, true
+		return nil, nil, resourceid.Ref{}, "", true
 	}
 	if !answer.Subject.Present() {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerAmbiguous}, false
+		if workloadUID != "" && answer.Subject.Access == ownership.Allowed && answer.Subject.Read.State == ownership.Absent {
+			return nil, nil, resourceid.Ref{}, "", true
+		}
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerAmbiguous}, resourceid.Ref{}, "", false
+	}
+	if workloadUID != "" && answer.Subject.Read.Object.UID != workloadUID {
+		return nil, nil, resourceid.Ref{}, "", true
 	}
 
 	ev := answer.Direct
@@ -251,31 +313,48 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 
 	lead, unknown := gitops.SelectDeployedManager(string(answer.State), answer.Lead, claims)
 	if unknown != nil {
-		return nil, unknown, false
+		return nil, unknown, resourceid.Ref{}, "", false
+	}
+
+	// Capture the manager UID observed during ownership resolution so a
+	// same-name manager recreation before rs.Borrow(lead) is detected.
+	var expectedManagerUID types.UID
+	for _, m := range view.RecordingManagers(ev.Object).Managers {
+		if m.Ref == lead {
+			expectedManagerUID = m.UID
+			break
+		}
 	}
 
 	exactAccess := s.agentOwnershipAccess(r, catalog)
 	if exactAccess.CanRead(lead.GroupKind(), lead.Namespace) != ownership.Allowed {
 		if session.ValidateCaches() != nil {
-			return nil, nil, true
+			return nil, nil, resourceid.Ref{}, "", true
 		}
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, resourceid.Ref{}, "", false
 	}
 
 	rs, ok := session.(relations.Session)
 	if !ok {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, resourceid.Ref{}, "", false
 	}
 	rawManager, read := rs.Borrow(lead)
 	if session.ValidateCaches() != nil {
-		return nil, nil, true
+		return nil, nil, resourceid.Ref{}, "", true
 	}
 	if read.State != ownership.Present {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, false
+		if expectedManagerUID != "" {
+			return nil, nil, resourceid.Ref{}, "", true
+		}
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnreadable}, resourceid.Ref{}, "", false
 	}
 	managerObj, ok := rawManager.(*unstructured.Unstructured)
 	if !ok {
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnsupported}, false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnsupported}, resourceid.Ref{}, "", false
+	}
+	managerUID := managerObj.GetUID()
+	if expectedManagerUID != "" && managerUID != expectedManagerUID {
+		return nil, nil, resourceid.Ref{}, "", true
 	}
 
 	lookupSource := func(srcRef resourceid.Ref) (*unstructured.Unstructured, bool) {
@@ -292,7 +371,7 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 
 	dep, unknown := gitops.ResolveDeployedSource(managerObj, lookupSource)
 	if session.ValidateCaches() != nil {
-		return nil, nil, true
+		return nil, nil, resourceid.Ref{}, "", true
 	}
-	return dep, unknown, false
+	return dep, unknown, lead, managerUID, false
 }

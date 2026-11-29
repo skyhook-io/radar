@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
@@ -294,7 +295,14 @@ func TestWorkloadSource_AuthOffHappyPathAndArgoSingleSource(t *testing.T) {
 				"operationState": map[string]any{
 					"phase":      "Succeeded",
 					"finishedAt": "2026-11-28T10:00:00Z",
-					"syncResult": map[string]any{"revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},
+					"syncResult": map[string]any{
+						"revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+						"source": map[string]any{
+							"repoURL":        "https://github.com/acme/gitops.git",
+							"path":           "apps/api/prod",
+							"targetRevision": "main",
+						},
+					},
 				},
 				"resources": []any{
 					map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "api"},
@@ -591,6 +599,10 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 							"id":         int64(2),
 							"revisions":  []any{"1.4.0", "dddddddddddddddddddddddddddddddddddddddd"},
 							"deployedAt": "2026-11-28T10:45:00Z",
+							"sources": []any{
+								map[string]any{"repoURL": "https://charts.example.com", "chart": "payments", "targetRevision": "1.4.x"},
+								map[string]any{"repoURL": "https://github.com/acme/values.git", "path": "prod", "targetRevision": "main"},
+							},
 						},
 					},
 					"resources": []any{
@@ -634,13 +646,18 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			Object: map[string]any{
 				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
 				"kind":       "Kustomization",
-				"metadata":   map[string]any{"namespace": "flux-system", "name": "apps", "uid": "ks-uid-1"},
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "apps", "uid": "ks-uid-1", "generation": int64(1)},
 				"spec": map[string]any{
 					"path":      "./prod/web",
 					"sourceRef": map[string]any{"kind": "GitRepository", "name": "platform"},
 				},
 				"status": map[string]any{
-					"lastAppliedRevision": "main@sha1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+					"observedGeneration":    int64(1),
+					"lastAppliedRevision":   "main@sha1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+					"lastAttemptedRevision": "main@sha1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+					},
 					"inventory": map[string]any{
 						"entries": []any{
 							map[string]any{"id": "prod_web_apps_Deployment", "v": "v1"},
@@ -660,10 +677,19 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			Object: map[string]any{
 				"apiVersion": "source.toolkit.fluxcd.io/v1",
 				"kind":       "GitRepository",
-				"metadata":   map[string]any{"namespace": "flux-system", "name": "platform", "uid": "gr-uid-1"},
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "platform", "uid": "gr-uid-1", "generation": int64(1)},
 				"spec": map[string]any{
 					"url": "https://user:pass@github.com/acme/platform.git?token=secret",
 					"ref": map[string]any{"branch": "main"},
+				},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+					},
+					"artifact": map[string]any{
+						"revision": "main@sha1:eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+					},
 				},
 			},
 		}
@@ -696,7 +722,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			Object: map[string]any{
 				"apiVersion": "helm.toolkit.fluxcd.io/v2",
 				"kind":       "HelmRelease",
-				"metadata":   map[string]any{"namespace": "prod", "name": "billing", "uid": "hr-uid-1"},
+				"metadata":   map[string]any{"namespace": "prod", "name": "billing", "uid": "hr-uid-1", "generation": int64(2)},
 				"spec": map[string]any{
 					"chart": map[string]any{
 						"spec": map[string]any{
@@ -711,6 +737,12 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 					},
 				},
 				"status": map[string]any{
+					"observedGeneration":    int64(2),
+					"lastAppliedRevision":   "2.3.1",
+					"lastAttemptedRevision": "2.3.1",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)},
+					},
 					"inventory": map[string]any{
 						"entries": []any{
 							map[string]any{"id": "prod_billing_apps_Deployment", "v": "v1"},
@@ -732,8 +764,14 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			Object: map[string]any{
 				"apiVersion": "source.toolkit.fluxcd.io/v1",
 				"kind":       "HelmRepository",
-				"metadata":   map[string]any{"namespace": "flux-system", "name": "charts", "uid": "hrepo-uid-1"},
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "charts", "uid": "hrepo-uid-1", "generation": int64(1)},
 				"spec":       map[string]any{"url": "https://charts.example.com/internal"},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+					},
+				},
 			},
 		}
 		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{hr, helmRepo}, fluxHelmRelGVR, fluxHelmRepoGVR)
@@ -1169,4 +1207,243 @@ func TestWorkloadSource_OwnershipUnavailableReason(t *testing.T) {
 	if got.Deployment != nil || got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
 		t.Fatalf("deployment = (%+v, %+v), want manager_unavailable", got.Deployment, got.DeploymentUnknown)
 	}
+}
+
+func TestWorkloadSource_ConnectionRetirementAndUIDChange(t *testing.T) {
+	t.Run("connection retirement cancels blocked registry read and returns 503", func(t *testing.T) {
+		t.Cleanup(func() {
+			k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+		})
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+
+		regEntered := make(chan struct{}, 1)
+		regCanceled := make(chan struct{}, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case regEntered <- struct{}{}:
+			default:
+			}
+			<-r.Context().Done()
+			select {
+			case regCanceled <- struct{}{}:
+			default:
+			}
+		}))
+		t.Cleanup(srv.Close)
+		prev := images.SetTestRegistryTransport(srv.Client().Transport)
+		t.Cleanup(func() { images.SetTestRegistryTransport(prev) })
+		host := strings.TrimPrefix(srv.URL, "http://")
+
+		digest := host + "/acme/retire@sha256:" + strings.Repeat("e", 64)
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "retire-app", host+"/acme/retire:v1", digest, "node-1")
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/retire-app/source", nil))
+		}()
+
+		select {
+		case <-regEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for registry request to start")
+		}
+
+		// Retire the serving connection while the registry read is blocked
+		// (without clearing the typed cache pointer yet, reproducing the exact teardown window).
+		k8s.RetireServingConnection()
+
+		select {
+		case <-regCanceled:
+		case <-time.After(2 * time.Second):
+			t.Fatal("outbound registry request was not canceled when connection retired")
+		}
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("handler did not return promptly after connection retirement")
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "changed during read") {
+			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
+		}
+	})
+
+	t.Run("workload UID recreated during registry read returns 503", func(t *testing.T) {
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+
+		regEntered := make(chan struct{}, 1)
+		regRelease := make(chan struct{})
+		host := newWorkloadSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+					select {
+					case regEntered <- struct{}{}:
+					default:
+					}
+					<-regRelease
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		digest := pushTestOCIImage(t, host, "acme/recreate-wl", "v1", map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/recreate-wl",
+			"org.opencontainers.image.revision": "abcdef1",
+		})
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "recreate-wl", host+"/acme/recreate-wl:v1", digest, "node-1")
+		typedClient := fake.NewClientset(append(testNamespaces("prod"), dep, rs, pod)...)
+		useTestResourceCache(t, typedClient)
+		k8s.ResetTestDynamicState()
+		t.Cleanup(k8s.ResetTestDynamicState)
+
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/recreate-wl/source", nil))
+		}()
+
+		select {
+		case <-regEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for registry request")
+		}
+
+		// Delete and recreate the Deployment with a new UID while registry read is in flight.
+		if err := typedClient.AppsV1().Deployments("prod").Delete(context.Background(), "recreate-wl", metav1.DeleteOptions{}); err != nil {
+			t.Fatalf("delete dep: %v", err)
+		}
+		depV2 := dep.DeepCopy()
+		depV2.UID = "dep-uid-prod-recreate-wl-v2"
+		if _, err := typedClient.AppsV1().Deployments("prod").Create(context.Background(), depV2, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("recreate dep: %v", err)
+		}
+		// Wait until informer cache observes the new UID.
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			if uid, ok := k8s.WorkloadObjectUID(k8s.GetResourceCache(), "Deployment", "prod", "recreate-wl"); ok && uid == depV2.UID {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		close(regRelease)
+		<-done
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "changed during read") {
+			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
+		}
+	})
+
+	t.Run("manager UID recreated during registry read returns 503", func(t *testing.T) {
+		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+
+		regEntered := make(chan struct{}, 1)
+		regRelease := make(chan struct{})
+		host := newWorkloadSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/manifests/") {
+					select {
+					case regEntered <- struct{}{}:
+					default:
+					}
+					<-regRelease
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		digest := pushTestOCIImage(t, host, "acme/recreate-mgr", "v1", map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/recreate-mgr",
+			"org.opencontainers.image.revision": "fedcba9",
+		})
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "recreate-mgr", host+"/acme/recreate-mgr:v1", digest, "node-1")
+		argoApp := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": "argocd", "name": "mgr-app", "uid": "mgr-uid-v1"},
+				"spec":       map[string]any{"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"}},
+				"status": map[string]any{
+					"reconciledAt": "2026-11-28T11:00:00Z",
+					"sync": map[string]any{
+						"status":     "Synced",
+						"comparedTo": map[string]any{"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"}},
+					},
+					"history": []any{
+						map[string]any{
+							"id":         int64(1),
+							"revision":   "1111111111111111111111111111111111111111",
+							"deployedAt": "2026-11-28T10:00:00Z",
+							"source":     map[string]any{"repoURL": "https://github.com/acme/gitops.git", "path": "apps/mgr"},
+						},
+					},
+					"resources": []any{
+						map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "recreate-mgr"},
+					},
+				},
+			},
+		}
+
+		dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), workloadSourceLKs, argoApp)
+		if err := k8s.InitTestDynamicResourceCache(dynClient, workloadSourceAPIResources()); err != nil {
+			t.Fatalf("InitTestDynamicResourceCache: %v", err)
+		}
+		t.Cleanup(k8s.ResetTestDynamicState)
+		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod", "argocd"), dep, rs, pod)...))
+		dynCache := k8s.GetDynamicResourceCache()
+		if _, err := dynCache.List(argoAppGVR, ""); err != nil {
+			t.Fatalf("warm argoAppGVR: %v", err)
+		}
+		for !dynCache.IsNamespaceSynced(argoAppGVR, "") {
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/recreate-mgr/source", nil))
+		}()
+
+		select {
+		case <-regEntered:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for registry request")
+		}
+
+		// Delete and recreate the Argo Application with a new UID while registry read is in flight.
+		if err := dynClient.Resource(argoAppGVR).Namespace("argocd").Delete(context.Background(), "mgr-app", metav1.DeleteOptions{}); err != nil {
+			t.Fatalf("delete argo app: %v", err)
+		}
+		appV2 := argoApp.DeepCopy()
+		appV2.SetUID("mgr-uid-v2")
+		if _, err := dynClient.Resource(argoAppGVR).Namespace("argocd").Create(context.Background(), appV2, metav1.CreateOptions{}); err != nil {
+			t.Fatalf("recreate argo app: %v", err)
+		}
+		waitDeadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(waitDeadline) {
+			if obj, err := dynCache.GetWatched(argoAppGVR, "argocd", "mgr-app"); err == nil && obj != nil && obj.GetUID() == "mgr-uid-v2" {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+
+		close(regRelease)
+		<-done
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "changed during read") {
+			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
+		}
+	})
 }

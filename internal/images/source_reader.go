@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
@@ -51,14 +53,20 @@ const (
 	SourceUnknownImageNotFound   = "image_not_found"
 	SourceUnknownIdentityUnknown = "image_identity_unknown"
 	SourceUnknownBudgetExhausted = "budget_exhausted"
+	SourceUnknownPlatformUnknown = "platform_unknown"
 )
 
 const (
 	sourceFetchSlots               = 4
 	sourceReadBudget               = 8 * time.Second
 	sourceCacheEntries             = 1024
+	sourceCacheMaxBytes            = 8 << 20
+	sourceBackoffMaxHosts          = 1024
+	maxCachedValueBytes            = 512
+	maxMultiArchChildren           = 4
 	sourceAnonSuccessTTL           = 24 * time.Hour
 	sourceCredSuccessTTL           = time.Hour
+	sourceAmbientCredSuccessTTL    = 5 * time.Minute
 	sourceFailureTTL               = 10 * time.Minute
 	sourceTransientFailureTTL      = 30 * time.Second
 	maxAttestationManifestBytes    = 64 << 10
@@ -112,7 +120,7 @@ type SourceUnknown struct {
 type SourceRequest struct {
 	Pods     []*corev1.Pod
 	Platform func(nodeName string) (v1.Platform, bool)
-	Access   func(pod *corev1.Pod) RegistryAccess
+	Access   func(ctx context.Context, pod *corev1.Pod) RegistryAccess
 	// IncludeCompleted keeps Succeeded and Failed Pods (used for batch workloads
 	// like Job, CronJob, and Workflow, newest first, capped at 20 Pods per
 	// container name). Replicated kinds leave this false.
@@ -137,15 +145,17 @@ type SourceReader struct {
 	now            func() time.Time
 	readBudget     time.Duration
 	fetchTimeout   time.Duration
+	maxCacheBytes  int64
 	slots          chan struct{}
 	outstanding    atomic.Int32
 	publicECRPacer *publicECRManifestPacer
 
-	mu       sync.Mutex
-	cache    map[string]*list.Element
-	order    *list.List
-	backoff  map[string]time.Time
-	inflight map[string]*inflightSourceFetch
+	mu         sync.Mutex
+	cache      map[string]*list.Element
+	order      *list.List
+	cacheBytes int64
+	backoff    map[string]time.Time
+	inflight   map[string]*inflightSourceFetch
 }
 
 type inflightSourceFetch struct {
@@ -159,20 +169,23 @@ type cachedSource struct {
 	key     string
 	result  sourceFetchResult
 	expires time.Time
+	bytes   int64
 }
 
-// sourceFetchResult holds ONLY derived source inputs (never raw configs,
-// arbitrary labels, arbitrary env vars, or raw provenance JSON).
+// sourceFetchResult holds ONLY derived, normalized, length-bounded source
+// inputs (never raw configs, arbitrary labels, arbitrary env vars, or raw
+// provenance JSON).
 type sourceFetchResult struct {
-	labels           map[string]string
-	imageEnv         []string
-	configCreated    time.Time
-	provenance       *imagesource.Provenance
-	provenanceStatus string
-	resolvedPlatform v1.Platform
-	platformResolved bool
-	failureReason    string
-	skipped          bool
+	labels             map[string]string
+	imageEnv           []string
+	configCreated      time.Time
+	provenance         *imagesource.Provenance
+	provenanceStatus   string
+	resolvedPlatform   v1.Platform
+	platformResolved   bool
+	failureReason      string
+	blockedPrivateHost bool
+	skipped            bool
 }
 
 var (
@@ -250,7 +263,7 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 			cmp.Compare(b.pods, a.pods),
 			strings.Compare(a.container, b.container),
 			strings.Compare(a.digest, b.digest),
-			strings.Compare(a.platform.OS+"/"+a.platform.Architecture, b.platform.OS+"/"+b.platform.Architecture),
+			strings.Compare(formatPlatform(a.platform), formatPlatform(b.platform)),
 			strings.Compare(a.image, b.image),
 		)
 	})
@@ -262,9 +275,11 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	readCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 
-	// Resolve per-Pod RegistryAccess once per Pod across all groups before fanning out.
-	accessByPod := make(map[*corev1.Pod]RegistryAccess)
+	// Resolve RegistryAccess once per distinct (namespace, pull-secret set)
+	// within this Read, bounded by readCtx so a slow SAR stays within budget.
+	accessByKey := make(map[string]RegistryAccess)
 	if req.Access != nil {
+	accessLoop:
 		for _, g := range groups {
 			if g.ref == nil {
 				continue
@@ -273,16 +288,24 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 				if pod == nil {
 					continue
 				}
-				if _, ok := accessByPod[pod]; !ok {
-					accessByPod[pod] = req.Access(pod)
+				if readCtx.Err() != nil {
+					break accessLoop
+				}
+				ak := podAccessKey(pod)
+				if _, ok := accessByKey[ak]; !ok {
+					accessByKey[ak] = req.Access(readCtx, pod)
 				}
 			}
 		}
 	}
 
 	results := make([]sourceFetchResult, len(groups))
-	var wg sync.WaitGroup
-	dispatched := 0
+	type fetchJob struct {
+		index int
+		group *sourceGroup
+		creds []credential
+	}
+	var jobs []fetchJob
 	for i, g := range groups {
 		if g.ref == nil {
 			results[i] = sourceFetchResult{
@@ -291,25 +314,49 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 			}
 			continue
 		}
-		access := unionGroupAccess(g.podsList, accessByPod)
+		access := unionGroupAccess(g.podsList, accessByKey)
 		creds := r.credentials(readCtx, g.ref, access)
 		if cached, hit := r.lookupCachedGroup(g, req.StrictAddressPolicy, creds); hit {
-			results[i] = cached
-			continue
+			if cached.failureReason == "" || readCtx.Err() == nil {
+				results[i] = cached
+				continue
+			}
 		}
-		if dispatched >= maxUncachedSourceGroupsPerRead {
+		if readCtx.Err() != nil {
 			results[i] = sourceFetchResult{
 				provenanceStatus: ProvenanceNotChecked,
 				failureReason:    SourceUnknownBudgetExhausted,
 			}
 			continue
 		}
-		dispatched++
-		wg.Go(func() {
-			results[i] = r.fetchGroup(readCtx, g, req.StrictAddressPolicy, creds)
-		})
+		if len(jobs) >= maxUncachedSourceGroupsPerRead {
+			results[i] = sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownBudgetExhausted,
+			}
+			continue
+		}
+		jobs = append(jobs, fetchJob{index: i, group: g, creds: creds})
 	}
-	wg.Wait()
+
+	if len(jobs) > 0 {
+		workers := min(len(jobs), sourceFetchSlots)
+		jobCh := make(chan fetchJob, len(jobs))
+		for _, job := range jobs {
+			jobCh <- job
+		}
+		close(jobCh)
+
+		var wg sync.WaitGroup
+		for range workers {
+			wg.Go(func() {
+				for job := range jobCh {
+					results[job.index] = r.fetchGroup(readCtx, job.group, req.StrictAddressPolicy, job.creds)
+				}
+			})
+		}
+		wg.Wait()
+	}
 
 	out := make([]ImageSource, 0, len(groups))
 	for i, g := range groups {
@@ -350,11 +397,14 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 		}
 		if g.ref != nil {
 			if res.platformResolved {
-				row.Platform = res.resolvedPlatform.OS + "/" + res.resolvedPlatform.Architecture
+				row.Platform = formatPlatform(res.resolvedPlatform)
+				row.PlatformAssumed = false
+			} else if !g.platformAssumed {
+				row.Platform = formatPlatform(g.platform)
 				row.PlatformAssumed = false
 			} else {
-				row.Platform = g.platform.OS + "/" + g.platform.Architecture
-				row.PlatformAssumed = g.platformAssumed
+				row.Platform = ""
+				row.PlatformAssumed = true
 			}
 		}
 
@@ -381,11 +431,35 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	return out
 }
 
-func unionGroupAccess(pods []*corev1.Pod, accessByPod map[*corev1.Pod]RegistryAccess) RegistryAccess {
+func podAccessKey(pod *corev1.Pod) string {
+	if pod == nil {
+		return ""
+	}
+	if len(pod.Spec.ImagePullSecrets) == 0 {
+		return pod.Namespace
+	}
+	names := make([]string, 0, len(pod.Spec.ImagePullSecrets))
+	for _, ref := range pod.Spec.ImagePullSecrets {
+		if ref.Name != "" {
+			names = append(names, ref.Name)
+		}
+	}
+	if len(names) == 0 {
+		return pod.Namespace
+	}
+	slices.Sort(names)
+	names = slices.Compact(names)
+	return pod.Namespace + "\x00" + strings.Join(names, "\x00")
+}
+
+func unionGroupAccess(pods []*corev1.Pod, accessByKey map[string]RegistryAccess) RegistryAccess {
 	var combined RegistryAccess
 	seen := make(map[string]struct{})
 	for _, pod := range pods {
-		a := accessByPod[pod]
+		if pod == nil {
+			continue
+		}
+		a := accessByKey[podAccessKey(pod)]
 		if a.RadarCredentials {
 			combined.RadarCredentials = true
 		}
@@ -404,6 +478,16 @@ func unionGroupAccess(pods []*corev1.Pod, accessByPod map[*corev1.Pod]RegistryAc
 	return combined
 }
 
+func formatPlatform(p v1.Platform) string {
+	if p.OS == "" || p.Architecture == "" {
+		return ""
+	}
+	if p.Variant != "" {
+		return p.OS + "/" + p.Architecture + "/" + p.Variant
+	}
+	return p.OS + "/" + p.Architecture
+}
+
 func containerKindRank(k ContainerKind) int {
 	switch k {
 	case ContainerKindContainer:
@@ -417,17 +501,6 @@ func containerKindRank(k ContainerKind) int {
 	default:
 		return 4
 	}
-}
-
-type containerDigestKey struct {
-	container string
-	digest    string
-}
-
-type platformKey struct {
-	os      string
-	arch    string
-	variant string
 }
 
 type observedContainer struct {
@@ -475,13 +548,13 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 	}
 
 	seenPerContainer := make(map[string]int)
-	knownPlatforms := make(map[containerDigestKey]map[platformKey]int)
 	var observations []observedContainer
 
 	for _, pod := range eligible {
-		platform, assumed := v1.Platform{OS: "linux", Architecture: "amd64"}, true
+		var platform v1.Platform
+		assumed := true
 		if platformFor != nil && pod.Spec.NodeName != "" {
-			if p, ok := platformFor(pod.Spec.NodeName); ok {
+			if p, ok := platformFor(pod.Spec.NodeName); ok && p.OS != "" && p.Architecture != "" {
 				platform, assumed = p, false
 			}
 		}
@@ -500,14 +573,6 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 			if ok && resolvedFrom == "digest" {
 				normalizedDigest = ref.Name()
 				digestRef = ref
-				if !assumed {
-					cdk := containerDigestKey{container: pc.container.Name, digest: normalizedDigest}
-					if knownPlatforms[cdk] == nil {
-						knownPlatforms[cdk] = make(map[platformKey]int)
-					}
-					pk := platformKey{os: platform.OS, arch: platform.Architecture, variant: platform.Variant}
-					knownPlatforms[cdk][pk]++
-				}
 			}
 			observations = append(observations, observedContainer{
 				pod:              pod,
@@ -520,20 +585,6 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 		}
 	}
 
-	// Prefer a known Node platform over an unscheduled/unreadable Pod's assumed
-	// platform when another Pod runs the same (container, digest) on a known Node.
-	for i := range observations {
-		obs := &observations[i]
-		if obs.ref == nil || !obs.platformAssumed {
-			continue
-		}
-		cdk := containerDigestKey{container: obs.pc.container.Name, digest: obs.normalizedDigest}
-		if p, ok := preferredKnownPlatform(knownPlatforms[cdk]); ok {
-			obs.platform = p
-			obs.platformAssumed = false
-		}
-	}
-
 	byKey := make(map[sourceGroupKey]*sourceGroup)
 	var groups []*sourceGroup
 	for _, obs := range observations {
@@ -542,7 +593,7 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 			key = sourceGroupKey{
 				container: obs.pc.container.Name,
 				digest:    obs.normalizedDigest,
-				platform:  obs.platform.OS + "/" + obs.platform.Architecture,
+				platform:  formatPlatform(obs.platform),
 			}
 		} else {
 			key = sourceGroupKey{
@@ -564,8 +615,6 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 			}
 			byKey[key] = g
 			groups = append(groups, g)
-		} else if !obs.platformAssumed {
-			g.platformAssumed = false
 		}
 		g.pods++
 		g.podsList = append(g.podsList, obs.pod)
@@ -581,29 +630,6 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 	}
 
 	return groups
-}
-
-func preferredKnownPlatform(counts map[platformKey]int) (v1.Platform, bool) {
-	if len(counts) == 0 {
-		return v1.Platform{}, false
-	}
-	var best platformKey
-	bestCount := -1
-	for p, cnt := range counts {
-		if cnt > bestCount || (cnt == bestCount && comparePlatformKey(p, best) < 0) {
-			best = p
-			bestCount = cnt
-		}
-	}
-	return v1.Platform{OS: best.os, Architecture: best.arch, Variant: best.variant}, true
-}
-
-func comparePlatformKey(a, b platformKey) int {
-	return cmp.Or(
-		strings.Compare(a.os, b.os),
-		strings.Compare(a.arch, b.arch),
-		strings.Compare(a.variant, b.variant),
-	)
 }
 
 func sourcePodContainers(pod *corev1.Pod) []podContainer {
@@ -728,7 +754,7 @@ func (r *SourceReader) credentials(ctx context.Context, ref name.Reference, acce
 }
 
 func sourceCacheKey(ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, c credential) string {
-	key := imageWorkKey(ref, platform)
+	key := ref.Name() + "|" + formatPlatform(platform)
 	if platformAssumed {
 		key += "?assumed"
 	}
@@ -736,6 +762,16 @@ func sourceCacheKey(ref name.Reference, platform v1.Platform, platformAssumed, s
 		key += "|strict"
 	}
 	return key + "|" + c.id()
+}
+
+func shouldTryNextCredential(c credential, res sourceFetchResult) bool {
+	if res.failureReason == SourceUnknownAuthRequired || res.failureReason == SourceUnknownImageNotFound {
+		return true
+	}
+	// An anonymous attempt blocked only because the registry redirected to a
+	// second private token/blob host may succeed once an authorized credential
+	// enables anyPrivate (matching guarded image inspection).
+	return c.id() == "anonymous" && res.failureReason == SourceUnknownBlocked && res.blockedPrivateHost
 }
 
 func (r *SourceReader) lookupCachedGroup(g *sourceGroup, strictPolicy bool, creds []credential) (sourceFetchResult, bool) {
@@ -752,7 +788,7 @@ func (r *SourceReader) lookupCachedGroup(g *sourceGroup, strictPolicy bool, cred
 		}
 		lastFailure = cached
 		haveFailure = true
-		if cached.failureReason == SourceUnknownAuthRequired || cached.failureReason == SourceUnknownImageNotFound {
+		if shouldTryNextCredential(c, cached) {
 			continue
 		}
 		return cached, true
@@ -777,7 +813,7 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 				return cached
 			}
 			lastFailure = cached
-			if cached.failureReason == SourceUnknownAuthRequired || cached.failureReason == SourceUnknownImageNotFound {
+			if shouldTryNextCredential(c, cached) {
 				continue
 			}
 			return cached
@@ -812,13 +848,26 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 		}
 		lastFailure = res
 		// Registries that hide private repositories from unauthorized callers
-		// answer 404, so retry with the next credential on both 401/403 and 404.
-		if res.failureReason != SourceUnknownAuthRequired && res.failureReason != SourceUnknownImageNotFound {
+		// answer 404, so retry with the next credential on both 401/403 and 404
+		// (and when an anonymous probe hit a second private token/blob host).
+		if !shouldTryNextCredential(c, res) {
 			return res
 		}
 	}
 
 	return lastFailure
+}
+
+func (r *SourceReader) tryAcquireOutstanding() bool {
+	for {
+		cur := r.outstanding.Load()
+		if cur >= maxOutstandingLookups {
+			return false
+		}
+		if r.outstanding.CompareAndSwap(cur, cur+1) {
+			return true
+		}
+	}
 }
 
 func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, c credential, cacheKey, registry string) (sourceFetchResult, bool) {
@@ -830,36 +879,101 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		timeout = sourceReadBudget
 	}
 
+	// Fast path: cache hit or attach to an already-admitted in-flight lookup
+	// without consuming a registry slot.
 	r.mu.Lock()
 	if cached, hit := r.getCachedLocked(cacheKey); hit {
 		r.mu.Unlock()
 		return cached, false
 	}
 	f := r.inflight[cacheKey]
-	if f == nil {
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
-		f = &inflightSourceFetch{
-			done:    make(chan struct{}),
-			waiters: 1,
-			cancel:  cancel,
-		}
-		r.inflight[cacheKey] = f
-		go func() {
-			defer cancel()
-			res := r.fetchCredential(fetchCtx, ref, platform, platformAssumed, strictPolicy, c, cacheKey, registry)
-			r.mu.Lock()
-			f.res = res
-			if r.inflight[cacheKey] == f {
-				delete(r.inflight, cacheKey)
-			}
-			close(f.done)
-			r.mu.Unlock()
-		}()
-	} else {
+	if f != nil {
 		f.waiters++
+		r.mu.Unlock()
+		return r.waitSingleflight(ctx, cacheKey, f)
 	}
 	r.mu.Unlock()
 
+	// Admit bounded work BEFORE creating an inflight entry or spawning a worker:
+	// wait for a process-wide registry slot while honoring ctx cancellation.
+	select {
+	case r.slots <- struct{}{}:
+	case <-ctx.Done():
+		return sourceFetchResult{}, true
+	}
+
+	r.mu.Lock()
+	if cached, hit := r.getCachedLocked(cacheKey); hit {
+		r.mu.Unlock()
+		<-r.slots
+		return cached, false
+	}
+	if existing := r.inflight[cacheKey]; existing != nil {
+		existing.waiters++
+		r.mu.Unlock()
+		<-r.slots
+		return r.waitSingleflight(ctx, cacheKey, existing)
+	}
+	if r.rateLimitedLocked(registry) {
+		r.mu.Unlock()
+		<-r.slots
+		return sourceFetchResult{
+			provenanceStatus: ProvenanceNotChecked,
+			failureReason:    SourceUnknownRateLimited,
+		}, false
+	}
+	if !r.tryAcquireOutstanding() {
+		r.mu.Unlock()
+		<-r.slots
+		return sourceFetchResult{}, true
+	}
+
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	f = &inflightSourceFetch{
+		done:    make(chan struct{}),
+		waiters: 1,
+		cancel:  cancel,
+	}
+	r.inflight[cacheKey] = f
+	r.mu.Unlock()
+
+	// The worker owns both the acquired r.slots permit and the r.outstanding
+	// count. Mirroring RuntimeInventory.attempt, authn.Resolve and the registry
+	// fetch run in an inner goroutine so a hung credential helper subprocess
+	// releases r.slots on timeout while still counting toward r.outstanding
+	// until it exits.
+	go func() {
+		done := make(chan sourceFetchResult, 1)
+		go func() {
+			defer r.outstanding.Add(-1)
+			done <- r.runCredentialFetch(fetchCtx, ref, platform, platformAssumed, strictPolicy, c, cacheKey, registry)
+		}()
+
+		var res sourceFetchResult
+		select {
+		case res = <-done:
+		case <-fetchCtx.Done():
+			res = sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownBudgetExhausted,
+			}
+		}
+		<-r.slots
+		cancel()
+
+		r.mu.Lock()
+		f.res = res
+		if r.inflight[cacheKey] == f {
+			delete(r.inflight, cacheKey)
+		}
+		close(f.done)
+		r.mu.Unlock()
+	}()
+
+	return r.waitSingleflight(ctx, cacheKey, f)
+}
+
+func (r *SourceReader) waitSingleflight(ctx context.Context, cacheKey string, f *inflightSourceFetch) (sourceFetchResult, bool) {
 	select {
 	case <-f.done:
 		return f.res, false
@@ -874,53 +988,6 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		}
 		r.mu.Unlock()
 		return sourceFetchResult{}, true
-	}
-}
-
-// fetchCredential runs one credential lookup under a process-wide slot.
-// Mirroring RuntimeInventory.attempt, authn.Resolve and the registry fetch run
-// in a timeout-bounded goroutine with an outstanding cap so a hung credential
-// helper subprocess cannot wedge slots indefinitely.
-func (r *SourceReader) fetchCredential(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, c credential, cacheKey, registry string) sourceFetchResult {
-	select {
-	case r.slots <- struct{}{}:
-	case <-ctx.Done():
-		return sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    SourceUnknownBudgetExhausted,
-		}
-	}
-	defer func() { <-r.slots }()
-
-	if r.rateLimited(registry) {
-		return sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    SourceUnknownRateLimited,
-		}
-	}
-
-	if r.outstanding.Load() >= maxOutstandingLookups {
-		return sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    SourceUnknownBudgetExhausted,
-		}
-	}
-
-	done := make(chan sourceFetchResult, 1)
-	r.outstanding.Add(1)
-	go func() {
-		defer r.outstanding.Add(-1)
-		done <- r.runCredentialFetch(ctx, ref, platform, platformAssumed, strictPolicy, c, cacheKey, registry)
-	}()
-
-	select {
-	case res := <-done:
-		return res
-	case <-ctx.Done():
-		return sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    SourceUnknownBudgetExhausted,
-		}
 	}
 }
 
@@ -948,7 +1015,7 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 			provenanceStatus: ProvenanceNotChecked,
 			failureReason:    reason,
 		}
-		r.cacheFailure(cacheKey, res, registry, err)
+		r.cacheFailure(cacheKey, res, registry, c, err)
 		return res
 	}
 	// Anonymous was already attempted first; skip ambient credentials that
@@ -958,7 +1025,7 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 		return sourceFetchResult{skipped: true}
 	}
 
-	res, err := r.fetchImageSource(ctx, ref, platform, platformAssumed, strictPolicy, auth)
+	res, provRateLimited, provInterrupted, err := r.fetchImageSource(ctx, ref, platform, platformAssumed, strictPolicy, auth)
 	if err != nil {
 		if ctx.Err() != nil {
 			return sourceFetchResult{
@@ -968,16 +1035,31 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 		}
 		reason := mapFetchErrorReason(err)
 		fail := sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    reason,
+			provenanceStatus:   ProvenanceNotChecked,
+			failureReason:      reason,
+			blockedPrivateHost: errors.Is(err, errBlockedPrivateHost),
 		}
-		r.cacheFailure(cacheKey, fail, registry, err)
+		r.cacheFailure(cacheKey, fail, registry, c, err)
 		return fail
 	}
 
+	if provRateLimited {
+		r.backOff(registry)
+		return res
+	}
+	if provInterrupted {
+		// Config evidence was preserved after a deadline/cancellation during
+		// provenance retrieval; return it without caching so a subsequent read
+		// can retry provenance.
+		return res
+	}
+
 	ttl := sourceCredSuccessTTL
-	if c.id() == "anonymous" {
+	switch {
+	case c.id() == "anonymous":
 		ttl = sourceAnonSuccessTTL
+	case c.radar:
+		ttl = sourceAmbientCredSuccessTTL
 	}
 	if res.provenanceStatus == ProvenanceUnreadable {
 		ttl = sourceTransientFailureTTL
@@ -986,7 +1068,7 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 	return res
 }
 
-func (r *SourceReader) cacheFailure(cacheKey string, res sourceFetchResult, registry string, err error) {
+func (r *SourceReader) cacheFailure(cacheKey string, res sourceFetchResult, registry string, c credential, err error) {
 	if errors.Is(err, errECRCredentials) {
 		r.storeCached(cacheKey, res, sourceTransientFailureTTL)
 		return
@@ -997,7 +1079,11 @@ func (r *SourceReader) cacheFailure(cacheKey string, res sourceFetchResult, regi
 	case SourceUnknownBudgetExhausted:
 		// Never cache budget exhaustion.
 	case SourceUnknownImageNotFound, SourceUnknownBlocked, SourceUnknownAuthRequired:
-		r.storeCached(cacheKey, res, sourceFailureTTL)
+		ttl := sourceFailureTTL
+		if c.radar && ttl > sourceAmbientCredSuccessTTL {
+			ttl = sourceAmbientCredSuccessTTL
+		}
+		r.storeCached(cacheKey, res, ttl)
 	default:
 		r.storeCached(cacheKey, res, sourceTransientFailureTTL)
 	}
@@ -1021,7 +1107,7 @@ func mapFetchErrorReason(err error) string {
 	}
 }
 
-func (r *SourceReader) roundTripper(strictPolicy bool) (http.RoundTripper, func()) {
+func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.RoundTripper, func()) {
 	if r.transport != nil {
 		return r.transport, func() {}
 	}
@@ -1033,16 +1119,36 @@ func (r *SourceReader) roundTripper(strictPolicy bool) (http.RoundTripper, func(
 		rt.inCluster = true
 		rt.pinnedOnly = true
 	}
+	// Match guarded image inspection (inspector.go) for authenticated private
+	// reads: self-hosted registries often serve tokens or blobs from a second
+	// private host. Anonymous reads keep anyPrivate=false.
+	rt.anyPrivate = authenticated
 	rt.tlsForCredentials = true
 	rt.requireTLS = false
 	return rt, rt.closeIdle
 }
 
-func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, auth authn.Authenticator) (sourceFetchResult, error) {
-	rt, closeIdle := r.roundTripper(strictPolicy)
+func armProvenanceMargin(ctx context.Context, cancelLookup context.CancelFunc) func() {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return func() {}
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 40*time.Millisecond {
+		return func() {}
+	}
+	margin := min(200*time.Millisecond, remaining/4)
+	timer := time.AfterFunc(remaining-margin, cancelLookup)
+	return func() { timer.Stop() }
+}
+
+func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, auth authn.Authenticator) (sourceFetchResult, bool, bool, error) {
+	authenticated := auth != nil && auth != authn.Anonymous
+	rt, closeIdle := r.roundTripper(strictPolicy, authenticated)
 	defer closeIdle()
 
-	lookupCtx := withRegistryHost(ctx, ref.Context().RegistryStr())
+	lookupCtx, cancelLookup := context.WithCancel(withRegistryHost(ctx, ref.Context().RegistryStr()))
+	defer cancelLookup()
 	lookupCtx = context.WithValue(lookupCtx, publicECRManifestPacerKey{}, r.publicECRPacer)
 
 	desc, err := remote.Get(ref,
@@ -1053,56 +1159,195 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 		remote.WithRetryStatusCodes(),
 	)
 	if err != nil {
-		return sourceFetchResult{}, err
+		return sourceFetchResult{}, false, false, err
 	}
 
 	if !desc.MediaType.IsIndex() {
 		img, err := desc.Image()
 		if err != nil {
-			return sourceFetchResult{}, err
+			return sourceFetchResult{}, false, false, err
 		}
 		cfg, err := readBoundedConfig(img)
 		if err != nil {
-			return sourceFetchResult{}, err
+			return sourceFetchResult{}, false, false, err
 		}
-		return derivedFromConfig(cfg, nil, ProvenanceNoIndex), nil
+		res := derivedFromConfig(cfg, nil, ProvenanceNoIndex)
+		if platformAssumed && cfg != nil && cfg.OS != "" && cfg.Architecture != "" {
+			res.resolvedPlatform = v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}
+			res.platformResolved = true
+		}
+		return res, false, false, nil
 	}
 
 	idx, err := desc.ImageIndex()
 	if err != nil {
-		return sourceFetchResult{}, err
+		return sourceFetchResult{}, false, false, err
 	}
 	idxManifest, err := idx.IndexManifest()
 	if err != nil {
-		return sourceFetchResult{}, err
+		return sourceFetchResult{}, false, false, err
 	}
-	childDesc, resolvedPlatform, platformKnown, ok := selectPlatformDescriptor(idxManifest.Manifests, platform, platformAssumed)
-	if !ok {
-		return sourceFetchResult{}, fmt.Errorf("no manifest for platform %s/%s in index", platform.OS, platform.Architecture)
+
+	sel := selectPlatformDescriptor(idxManifest.Manifests, platform, platformAssumed)
+	switch sel.kind {
+	case platformSelectNoMatch:
+		return sourceFetchResult{}, false, false, fmt.Errorf("no manifest for platform %s in index", formatPlatform(platform))
+	case platformSelectAmbiguous:
+		return sourceFetchResult{
+			provenanceStatus: ProvenanceNotChecked,
+			failureReason:    SourceUnknownPlatformUnknown,
+		}, false, false, nil
+	case platformSelectMultiple:
+		return r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, idx, idxManifest.Manifests, sel.candidates)
 	}
+
+	childDesc := sel.descriptor
 	childImg, err := idx.Image(childDesc.Digest)
 	if err != nil {
-		return sourceFetchResult{}, err
+		return sourceFetchResult{}, false, false, err
 	}
 	cfg, err := readBoundedConfig(childImg)
 	if err != nil {
-		return sourceFetchResult{}, err
+		return sourceFetchResult{}, false, false, err
 	}
+	resolvedPlatform := sel.resolvedPlatform
+	platformKnown := sel.platformKnown
 	if !platformKnown && platformAssumed && cfg != nil && cfg.OS != "" && cfg.Architecture != "" {
-		resolvedPlatform = v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture}
+		resolvedPlatform = v1.Platform{OS: cfg.OS, Architecture: cfg.Architecture, Variant: cfg.Variant}
 		platformKnown = true
 	}
 
-	prov, provStatus, err := readIndexProvenance(lookupCtx, idx, idxManifest.Manifests, childDesc.Digest)
-	if err != nil {
-		return sourceFetchResult{}, err
-	}
+	stopMargin := armProvenanceMargin(ctx, cancelLookup)
+	prov, provStatus, provRateLimited, provInterrupted := readIndexProvenance(lookupCtx, idx, idxManifest.Manifests, childDesc.Digest)
+	stopMargin()
+
 	res := derivedFromConfig(cfg, prov, provStatus)
 	if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
 		res.resolvedPlatform = resolvedPlatform
 		res.platformResolved = true
 	}
-	return res, nil
+	return res, provRateLimited, provInterrupted, nil
+}
+
+func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, cancelLookup context.CancelFunc, idx v1.ImageIndex, manifests []v1.Descriptor, candidates []v1.Descriptor) (sourceFetchResult, bool, bool, error) {
+	if len(candidates) > maxMultiArchChildren {
+		return sourceFetchResult{
+			provenanceStatus: ProvenanceNotChecked,
+			failureReason:    SourceUnknownPlatformUnknown,
+		}, false, false, nil
+	}
+
+	cfgs := make([]*v1.ConfigFile, len(candidates))
+	for i, childDesc := range candidates {
+		childImg, err := idx.Image(childDesc.Digest)
+		if err != nil {
+			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
+				return sourceFetchResult{}, false, false, err
+			}
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownPlatformUnknown,
+			}, false, false, nil
+		}
+		cfg, err := readBoundedConfig(childImg)
+		if err != nil {
+			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
+				return sourceFetchResult{}, false, false, err
+			}
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownPlatformUnknown,
+			}, false, false, nil
+		}
+		cfgs[i] = cfg
+	}
+
+	stopMargin := armProvenanceMargin(ctx, cancelLookup)
+	defer stopMargin()
+
+	childResults := make([]sourceFetchResult, len(candidates))
+	childEvs := make([]imagesource.Evidence, len(candidates))
+	anyRateLimited := false
+	anyInterrupted := false
+	anyUnreadable := false
+
+	for i, childDesc := range candidates {
+		var prov *imagesource.Provenance
+		provStatus := ProvenanceUnreadable
+		if !anyRateLimited && lookupCtx.Err() == nil {
+			var rl, interrupted bool
+			prov, provStatus, rl, interrupted = readIndexProvenance(lookupCtx, idx, manifests, childDesc.Digest)
+			if rl {
+				anyRateLimited = true
+			}
+			if interrupted {
+				anyInterrupted = true
+			}
+		} else {
+			anyInterrupted = true
+		}
+		if provStatus == ProvenanceUnreadable {
+			anyUnreadable = true
+		}
+		res := derivedFromConfig(cfgs[i], prov, provStatus)
+		childResults[i] = res
+		childEvs[i] = imagesource.Resolve(imagesource.Inputs{
+			Labels:        res.labels,
+			ImageEnv:      res.imageEnv,
+			ConfigCreated: res.configCreated,
+			Provenance:    res.provenance,
+		})
+	}
+
+	if !childrenEvidenceAgree(childEvs) {
+		return sourceFetchResult{
+			provenanceStatus: ProvenanceNotChecked,
+			failureReason:    SourceUnknownPlatformUnknown,
+		}, anyRateLimited, anyInterrupted, nil
+	}
+
+	// All children agree: prefer a child whose provenance was read as the
+	// representative so full provenance evidence is returned.
+	bestIdx := 0
+	for i, res := range childResults {
+		if res.provenanceStatus == ProvenanceRead {
+			bestIdx = i
+			break
+		}
+	}
+	chosen := childResults[bestIdx]
+	if anyUnreadable {
+		chosen.provenanceStatus = ProvenanceUnreadable
+	}
+	return chosen, anyRateLimited, anyInterrupted, nil
+}
+
+func childrenEvidenceAgree(evs []imagesource.Evidence) bool {
+	if len(evs) <= 1 {
+		return true
+	}
+	base := evs[0]
+	for _, ev := range evs[1:] {
+		if (base.Repository == nil) != (ev.Repository == nil) {
+			return false
+		}
+		if base.Repository != nil && !strings.EqualFold(base.Repository.Value, ev.Repository.Value) {
+			return false
+		}
+		if (base.Revision == nil) != (ev.Revision == nil) {
+			return false
+		}
+		if base.Revision != nil {
+			a, b := base.Revision.Value, ev.Revision.Value
+			if a != b && !strings.HasPrefix(a, b) && !strings.HasPrefix(b, a) {
+				return false
+			}
+			if (base.Revision.Suspect == imagesource.SuspectDirtyCheckout) != (ev.Revision.Suspect == imagesource.SuspectDirtyCheckout) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func readBoundedConfig(img v1.Image) (*v1.ConfigFile, error) {
@@ -1123,67 +1368,102 @@ func readBoundedConfig(img v1.Image) (*v1.ConfigFile, error) {
 	return img.ConfigFile()
 }
 
-func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, platformAssumed bool) (v1.Descriptor, v1.Platform, bool, bool) {
-	var exact *v1.Descriptor
-	var fallback *v1.Descriptor
-	var singleRunnable *v1.Descriptor
-	runnableCount := 0
+type platformSelectionKind int
 
-	for i := range manifests {
-		d := manifests[i]
+const (
+	platformSelectNoMatch platformSelectionKind = iota
+	platformSelectExact
+	platformSelectAmbiguous
+	platformSelectMultiple
+)
+
+type platformSelection struct {
+	kind             platformSelectionKind
+	descriptor       v1.Descriptor
+	resolvedPlatform v1.Platform
+	platformKnown    bool
+	candidates       []v1.Descriptor
+}
+
+func runnableDescriptors(manifests []v1.Descriptor) []v1.Descriptor {
+	var out []v1.Descriptor
+	seen := make(map[string]struct{}, len(manifests))
+	for _, d := range manifests {
 		if d.Annotations[annotationRefType] == annotationRefTypeAttestation {
 			continue
 		}
 		if d.Platform != nil && d.Platform.OS == "unknown" && d.Platform.Architecture == "unknown" {
 			continue
 		}
-		runnableCount++
-		if runnableCount == 1 {
-			copyDesc := d
-			singleRunnable = &copyDesc
+		key := d.Digest.String()
+		if key != "" {
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
 		}
+		out = append(out, d)
+	}
+	return out
+}
 
-		if d.Platform == nil || target.OS == "" || target.Architecture == "" {
+func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, platformAssumed bool) platformSelection {
+	runnable := runnableDescriptors(manifests)
+	if len(runnable) == 0 {
+		return platformSelection{kind: platformSelectNoMatch}
+	}
+
+	if platformAssumed || target.OS == "" || target.Architecture == "" {
+		if len(runnable) == 1 {
+			d := runnable[0]
+			if d.Platform != nil && d.Platform.OS != "" && d.Platform.Architecture != "" {
+				return platformSelection{
+					kind:             platformSelectExact,
+					descriptor:       d,
+					resolvedPlatform: *d.Platform,
+					platformKnown:    true,
+				}
+			}
+			return platformSelection{
+				kind:       platformSelectExact,
+				descriptor: d,
+			}
+		}
+		return platformSelection{
+			kind:       platformSelectMultiple,
+			candidates: runnable,
+		}
+	}
+
+	var matches []v1.Descriptor
+	for _, d := range runnable {
+		if d.Platform == nil {
 			continue
 		}
 		if d.Platform.OS != target.OS || d.Platform.Architecture != target.Architecture {
 			continue
 		}
-		if target.Variant != "" {
-			if d.Platform.Variant == target.Variant && exact == nil {
-				copyDesc := d
-				exact = &copyDesc
-			}
+		if target.Variant != "" && d.Platform.Variant != target.Variant {
 			continue
 		}
-		if d.Platform.Variant == "" {
-			if exact == nil {
-				copyDesc := d
-				exact = &copyDesc
-			}
-			continue
-		}
-		if fallback == nil {
-			copyDesc := d
-			fallback = &copyDesc
-		}
+		matches = append(matches, d)
 	}
-	if exact != nil {
-		return *exact, *exact.Platform, !platformAssumed || runnableCount == 1, true
+	if len(matches) == 0 {
+		return platformSelection{kind: platformSelectNoMatch}
 	}
-	if fallback != nil {
-		return *fallback, *fallback.Platform, !platformAssumed || runnableCount == 1, true
+	if len(matches) > 1 {
+		return platformSelection{kind: platformSelectAmbiguous}
 	}
-	if (platformAssumed || target.OS == "" || target.Architecture == "") && runnableCount == 1 && singleRunnable != nil {
-		if singleRunnable.Platform != nil && singleRunnable.Platform.OS != "" && singleRunnable.Platform.Architecture != "" {
-			return *singleRunnable, *singleRunnable.Platform, true, true
-		}
-		return *singleRunnable, v1.Platform{}, false, true
+	d := matches[0]
+	return platformSelection{
+		kind:             platformSelectExact,
+		descriptor:       d,
+		resolvedPlatform: *d.Platform,
+		platformKnown:    true,
 	}
-	return v1.Descriptor{}, v1.Platform{}, false, false
 }
 
-func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.Descriptor, childDigest v1.Hash) (*imagesource.Provenance, string, error) {
+func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.Descriptor, childDigest v1.Hash) (prov *imagesource.Provenance, status string, rateLimited, interrupted bool) {
 	wantDigest := childDigest.String()
 	foundAttestation := false
 	unreadable := false
@@ -1199,6 +1479,7 @@ func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.
 		}
 		foundAttestation = true
 		if attInspected >= maxAttestationManifests || layersRead >= maxProvenanceLayers {
+			unreadable = true
 			break
 		}
 		attInspected++
@@ -1208,16 +1489,22 @@ func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.
 		}
 		attImg, err := idx.Image(d.Digest)
 		if err != nil {
-			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
-				return nil, ProvenanceNotChecked, err
+			if classifyFetchError(err).status == StatusRateLimited {
+				return nil, ProvenanceUnreadable, true, true
+			}
+			if ctx.Err() != nil {
+				return nil, ProvenanceUnreadable, false, true
 			}
 			unreadable = true
 			continue
 		}
 		rawManifest, err := attImg.RawManifest()
 		if err != nil {
-			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
-				return nil, ProvenanceNotChecked, err
+			if classifyFetchError(err).status == StatusRateLimited {
+				return nil, ProvenanceUnreadable, true, true
+			}
+			if ctx.Err() != nil {
+				return nil, ProvenanceUnreadable, false, true
 			}
 			unreadable = true
 			continue
@@ -1237,6 +1524,7 @@ func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.
 				continue
 			}
 			if layersRead >= maxProvenanceLayers {
+				unreadable = true
 				break
 			}
 			layersRead++
@@ -1251,30 +1539,33 @@ func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.
 			}
 			blob, err := readBoundedRawLayer(layer, imagesource.MaxProvenanceBytes)
 			if err != nil {
-				if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
-					return nil, ProvenanceNotChecked, err
+				if classifyFetchError(err).status == StatusRateLimited {
+					return nil, ProvenanceUnreadable, true, true
+				}
+				if ctx.Err() != nil {
+					return nil, ProvenanceUnreadable, false, true
 				}
 				unreadable = true
 				continue
 			}
-			prov, err := imagesource.ParseProvenanceStatement(blob, wantDigest)
+			p, err := imagesource.ParseProvenanceStatement(blob, wantDigest)
 			if err != nil {
 				unreadable = true
 				continue
 			}
-			if prov != nil {
-				return prov, ProvenanceRead, nil
+			if p != nil {
+				return p, ProvenanceRead, false, false
 			}
 		}
 	}
 
 	if !foundAttestation {
-		return nil, ProvenanceNone, nil
+		return nil, ProvenanceNone, false, false
 	}
 	if unreadable {
-		return nil, ProvenanceUnreadable, nil
+		return nil, ProvenanceUnreadable, false, false
 	}
-	return nil, ProvenanceNone, nil
+	return nil, ProvenanceNone, false, false
 }
 
 func readBoundedRawLayer(layer v1.Layer, limit int64) ([]byte, error) {
@@ -1293,6 +1584,18 @@ func readBoundedRawLayer(layer v1.Layer, limit int64) ([]byte, error) {
 	return data, nil
 }
 
+func isSafeCachedValue(s string) bool {
+	if s == "" || len(s) > maxCachedValueBytes || !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) || !unicode.IsPrint(r) {
+			return false
+		}
+	}
+	return true
+}
+
 func derivedFromConfig(cfg *v1.ConfigFile, prov *imagesource.Provenance, provStatus string) sourceFetchResult {
 	res := sourceFetchResult{
 		provenance:       prov,
@@ -1303,44 +1606,108 @@ func derivedFromConfig(cfg *v1.ConfigFile, prov *imagesource.Provenance, provSta
 	}
 	res.configCreated = cfg.Created.Time
 
+	// Normalize and bound every cached value BEFORE storing so oversized or
+	// invalid label/env payloads are never retained in the shared cache.
 	if len(cfg.Config.Labels) > 0 {
 		var labels map[string]string
+		put := func(k, v string) {
+			if v == "" {
+				return
+			}
+			if labels == nil {
+				labels = make(map[string]string, len(sourceRelevantLabels))
+			}
+			labels[k] = v
+		}
 		for _, k := range sourceRelevantLabels {
-			if v, ok := cfg.Config.Labels[k]; ok {
-				if labels == nil {
-					labels = make(map[string]string, len(sourceRelevantLabels))
+			raw, ok := cfg.Config.Labels[k]
+			if !ok || raw == "" {
+				continue
+			}
+			switch k {
+			case "org.opencontainers.image.source", "org.label-schema.vcs-url":
+				if norm, ok := imagesource.NormalizeRepositoryURL(raw); ok {
+					put(k, norm)
 				}
-				labels[k] = v
+			case "org.opencontainers.image.revision", "org.label-schema.vcs-ref":
+				if sha, ok := imagesource.NormalizeRevision(raw); ok {
+					put(k, sha)
+				}
+			case "org.opencontainers.image.created":
+				if isSafeCachedValue(raw) {
+					if t, err := time.Parse(time.RFC3339, raw); err == nil {
+						put(k, t.UTC().Format(time.RFC3339))
+					}
+				}
+			case "org.opencontainers.image.base.name":
+				if isSafeCachedValue(raw) {
+					put(k, strings.Clone(raw))
+				}
 			}
 		}
 		res.labels = labels
 	}
 
-	// Retain ONLY the two DD_GIT_* keys from image config Env; other keys can hold secrets.
-	var repoEntry, revEntry string
+	// Retain ONLY the validated, bounded DD_GIT_* keys from image config Env;
+	// other keys can hold secrets. Later entries override earlier ones.
+	var rawRepo, rawRev string
 	for _, entry := range cfg.Config.Env {
-		k, _, ok := strings.Cut(entry, "=")
+		k, v, ok := strings.Cut(entry, "=")
 		if !ok {
 			continue
 		}
 		switch k {
 		case envDDGitRepoURL:
-			repoEntry = entry
+			rawRepo = v
 		case envDDGitCommitSHA:
-			revEntry = entry
+			rawRev = v
 		}
 	}
-	if repoEntry != "" || revEntry != "" {
-		res.imageEnv = make([]string, 0, 2)
-		if repoEntry != "" {
-			res.imageEnv = append(res.imageEnv, repoEntry)
+	var normRepo, normRev string
+	if rawRepo != "" {
+		if norm, ok := imagesource.NormalizeRepositoryURL(rawRepo); ok {
+			normRepo = norm
 		}
-		if revEntry != "" {
-			res.imageEnv = append(res.imageEnv, revEntry)
+	}
+	if rawRev != "" {
+		if sha, ok := imagesource.NormalizeRevision(rawRev); ok {
+			normRev = sha
+		}
+	}
+	if normRepo != "" || normRev != "" {
+		res.imageEnv = make([]string, 0, 2)
+		if normRepo != "" {
+			res.imageEnv = append(res.imageEnv, envDDGitRepoURL+"="+normRepo)
+		}
+		if normRev != "" {
+			res.imageEnv = append(res.imageEnv, envDDGitCommitSHA+"="+normRev)
 		}
 	}
 
 	return res
+}
+
+func estimateCachedSourceBytes(key string, res sourceFetchResult) int64 {
+	const fixedEntryOverhead = 256
+	n := int64(fixedEntryOverhead + len(key) + len(res.provenanceStatus) + len(res.failureReason))
+	n += int64(len(res.resolvedPlatform.OS) + len(res.resolvedPlatform.Architecture) + len(res.resolvedPlatform.Variant))
+	for k, v := range res.labels {
+		n += int64(len(k) + len(v) + 32)
+	}
+	for _, e := range res.imageEnv {
+		n += int64(len(e) + 16)
+	}
+	if res.provenance != nil {
+		n += int64(64 + len(res.provenance.Source) + len(res.provenance.Revision) + len(res.provenance.HintSource) + len(res.provenance.HintRevision))
+	}
+	return n
+}
+
+func (r *SourceReader) cacheByteLimit() int64 {
+	if r.maxCacheBytes > 0 {
+		return r.maxCacheBytes
+	}
+	return sourceCacheMaxBytes
 }
 
 func (r *SourceReader) getCached(key string) (sourceFetchResult, bool) {
@@ -1358,6 +1725,7 @@ func (r *SourceReader) getCachedLocked(key string) (sourceFetchResult, bool) {
 	if !entry.expires.IsZero() && r.now().After(entry.expires) {
 		r.order.Remove(el)
 		delete(r.cache, key)
+		r.cacheBytes -= entry.bytes
 		return sourceFetchResult{}, false
 	}
 	r.order.MoveToFront(el)
@@ -1367,32 +1735,78 @@ func (r *SourceReader) getCachedLocked(key string) (sourceFetchResult, bool) {
 func (r *SourceReader) storeCached(key string, res sourceFetchResult, ttl time.Duration) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry := &cachedSource{key: key, result: res}
+	limit := r.cacheByteLimit()
+	size := estimateCachedSourceBytes(key, res)
+	if size > limit {
+		return
+	}
+	entry := &cachedSource{key: key, result: res, bytes: size}
 	if ttl > 0 {
 		entry.expires = r.now().Add(ttl)
 	}
 	if el, ok := r.cache[key]; ok {
+		prev := el.Value.(*cachedSource)
+		r.cacheBytes -= prev.bytes
 		el.Value = entry
+		r.cacheBytes += size
 		r.order.MoveToFront(el)
-		return
+	} else {
+		r.cache[key] = r.order.PushFront(entry)
+		r.cacheBytes += size
 	}
-	r.cache[key] = r.order.PushFront(entry)
-	for r.order.Len() > sourceCacheEntries {
+	for r.order.Len() > sourceCacheEntries || r.cacheBytes > limit {
 		oldest := r.order.Back()
+		if oldest == nil {
+			break
+		}
+		evicted := oldest.Value.(*cachedSource)
 		r.order.Remove(oldest)
-		delete(r.cache, oldest.Value.(*cachedSource).key)
+		delete(r.cache, evicted.key)
+		r.cacheBytes -= evicted.bytes
 	}
 }
 
 func (r *SourceReader) rateLimited(registry string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.rateLimitedLocked(registry)
+}
+
+func (r *SourceReader) rateLimitedLocked(registry string) bool {
 	until, ok := r.backoff[registry]
-	return ok && r.now().Before(until)
+	if !ok {
+		return false
+	}
+	if r.now().Before(until) {
+		return true
+	}
+	delete(r.backoff, registry)
+	return false
 }
 
 func (r *SourceReader) backOff(registry string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.backoff[registry] = r.now().Add(rateLimitBackoff)
+	now := r.now()
+	if _, exists := r.backoff[registry]; !exists && len(r.backoff) >= sourceBackoffMaxHosts {
+		for host, until := range r.backoff {
+			if !now.Before(until) {
+				delete(r.backoff, host)
+			}
+		}
+		if len(r.backoff) >= sourceBackoffMaxHosts {
+			var earliestHost string
+			var earliestTime time.Time
+			for host, until := range r.backoff {
+				if earliestHost == "" || until.Before(earliestTime) {
+					earliestHost = host
+					earliestTime = until
+				}
+			}
+			if earliestHost != "" {
+				delete(r.backoff, earliestHost)
+			}
+		}
+	}
+	r.backoff[registry] = now.Add(rateLimitBackoff)
 }

@@ -18,6 +18,13 @@ import (
 // errBlockedAddress marks a registry request refused by the network guard.
 var errBlockedAddress = errors.New("registry address not allowed")
 
+// errBlockedPrivateHost marks a private-IP refusal on a non-named host
+// (such as a self-hosted registry's separate token or blob server) when
+// anyPrivate is false. Wrapping errBlockedAddress keeps isBlocked/isRefused
+// behavior identical for existing callers while letting SourceReader retry
+// with authorized credentials under anyPrivate.
+var errBlockedPrivateHost = fmt.Errorf("%w: private redirect host", errBlockedAddress)
+
 // errCredentialsOverHTTP is the guard refusing to send credentials in clear.
 var errCredentialsOverHTTP = fmt.Errorf("%w: registry credentials require HTTPS", errBlockedAddress)
 
@@ -176,6 +183,9 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	named := isNamed(ctx, host, port)
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
+			if !g.anyPrivate && !named && ip != nil && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
+				return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
+			}
 			return nil, fmt.Errorf("%w: %s", errBlockedAddress, host)
 		}
 	}
@@ -255,8 +265,14 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 	named := isNamed(ctx, host, port)
 	proxyURL, _ := ctx.Value(proxyRouteKey{}).(*url.URL)
 	lastErr := fmt.Errorf("%w: %s", errBlockedAddress, host)
+	blockedOnlyPrivate := true
+	sawDisallowed := false
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
+			sawDisallowed = true
+			if g.anyPrivate || named || ip == nil || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+				blockedOnlyPrivate = false
+			}
 			continue
 		}
 		target := net.JoinHostPort(ip.String(), port)
@@ -270,6 +286,10 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 			return conn, nil
 		}
 		lastErr = err
+		blockedOnlyPrivate = false
+	}
+	if sawDisallowed && blockedOnlyPrivate {
+		return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
 	}
 	return nil, lastErr
 }
