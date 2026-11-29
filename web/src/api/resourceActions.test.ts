@@ -10,7 +10,7 @@ import {
 import { observeConnectionStatus, resetConnectionBindingForTest } from './connectionBinding'
 import { getApiBase, setApiBase } from './config'
 import type { ResourceActionPreviewResponse } from '@skyhook-io/k8s-ui'
-import { isConnectionChangedError, isResourceActionDispatchUncertain, previewHasWarnings } from '@skyhook-io/k8s-ui'
+import { isConnectionChangedError, isResourceActionDispatchUncertain, previewHasWarnings, readResourceActionError } from '@skyhook-io/k8s-ui'
 
 function makePreview(overrides: Partial<ResourceActionPreviewResponse> = {}): ResourceActionPreviewResponse {
   return {
@@ -431,6 +431,40 @@ describe('D4 resource actions HTTP client', () => {
         err.code === 'dispatch_unknown' &&
         err.dispatch === 'unknown' &&
         err.retry === 'none' &&
+        isResourceActionDispatchUncertain(err),
+      )
+      expect(mock).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('preserves validated executionId when pod eviction returns a non-accepted 200 outcome and never retries', async () => {
+    const preview = makePreview({
+      actionId: 'core/Pod/evict',
+      target: { namespace: 'prod', name: 'web-0', uid: 'pod-1', apiVersion: 'v1' },
+    })
+
+    for (const outcome of ['applied', 'noop'] as const) {
+      const mock = vi.fn<typeof fetch>(async () =>
+        Response.json({ executionId: `exec-evict-${outcome}`, outcome }, { status: 200 }),
+      )
+      vi.stubGlobal('fetch', mock)
+
+      await expect(
+        executeReviewedActionWithRecovery({
+          actionId: 'core/Pod/evict',
+          target: { namespace: 'prod', name: 'web-0' },
+          uid: 'pod-1',
+          preview,
+          createId: () => `exec-evict-${outcome}`,
+        }),
+      ).rejects.toSatisfy((err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.status === 200 &&
+        err.code === 'dispatch_unknown' &&
+        err.dispatch === 'unknown' &&
+        err.retry === 'none' &&
+        err.executionId === `exec-evict-${outcome}` &&
+        readResourceActionError(err)?.executionId === `exec-evict-${outcome}` &&
         isResourceActionDispatchUncertain(err),
       )
       expect(mock).toHaveBeenCalledTimes(1)

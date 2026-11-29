@@ -50,6 +50,7 @@ export {
   isResourceActionDispatchUncertain,
   parseResourceActionId,
   previewHasWarnings,
+  readResourceActionError,
   requiresReapproval,
   resourceActionLockKey,
   supportsReviewedAction,
