@@ -165,7 +165,7 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 	}
 
 	// 2b. Unified resource-actions mounts: exactly the three fixed endpoints
-	// exist (/access, /preview, /execute), execute binds all 16 live reviewable
+	// exist (/access, /preview, /execute), execute binds all 17 live reviewable
 	// ActionIDs matching ReviewedCapability, and no old sibling routes remain.
 	if !seenNonAction["POST /api/resource-actions/access"] || !seenNonAction["POST /api/resource-actions/preview"] {
 		t.Fatalf("missing read-only /api/resource-actions/{access,preview} mounts")

@@ -21,6 +21,14 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
+const (
+	ErrCodeResourceContainerMissing    = "resource_container_missing"
+	ErrCodeResourceQuantityUnsupported = "resource_quantity_unsupported"
+	ErrCodeResourcePodBudget           = "resource_pod_budget"
+	ErrCodeResourceRequestRequired     = "resource_request_required"
+	ErrCodeResourceRequestExceedsLimit = "resource_request_exceeds_limit"
+)
+
 type containerResourcesTarget struct {
 	Container string `json:"container"`
 	Resource  string `json:"resource"`

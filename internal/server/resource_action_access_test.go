@@ -50,6 +50,13 @@ func TestResourceActionAccessUsesExactPermissionsForAllActions(t *testing.T) {
 			},
 		},
 		{
+			pkgactions.ActionDeploymentSetContainerResources,
+			[]authv1.ResourceAttributes{
+				{Group: "apps", Version: "v1", Resource: "deployments", Namespace: "prod", Name: "checkout", Verb: "get"},
+				{Group: "apps", Version: "v1", Resource: "deployments", Namespace: "prod", Name: "checkout", Verb: "patch"},
+			},
+		},
+		{
 			pkgactions.ActionStatefulSetScale,
 			[]authv1.ResourceAttributes{
 				{Group: "apps", Version: "v1", Resource: "statefulsets", Namespace: "prod", Name: "checkout", Verb: "get"},
@@ -253,9 +260,9 @@ func TestResourceActionAccessIncompleteSelectorNarrowedAndLiveGVR(t *testing.T) 
 			t.Fatal("missing Deployment pod template label action")
 		}
 		for _, tc := range []struct {
-			entry                resourceactions.Entry
+			entry                  resourceactions.Entry
 			denyVerb, denyResource string
-			want                 pkgactions.AccessVerdict
+			want                   pkgactions.AccessVerdict
 		}{
 			{svcEntry, "list", "pods", pkgactions.AccessUnknown},
 			{svcEntry, "list", "endpointslices", pkgactions.AccessUnknown},

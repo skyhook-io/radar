@@ -84,6 +84,7 @@ curl -X POST http://localhost:9280/api/resource-actions/execute \
 | `409` | `job_name_occupied` | Trigger Job name already exists from an unrelated Job; refresh preview for a new name. |
 | `409` | `workload_terminating` / `workload_paused` / `pod_evict_not_applicable` / `restart_not_applicable` | Target state, controller ownership, local storage, or rollout strategy cannot accept the action. |
 | `409` | `routing_no_ready_pods` / `routing_deployment_would_drop_services` / `routing_action_not_applicable` / `routing_evidence_incomplete` | Routing preconditions or evidence caps prevented preview or execute. |
+| `409` | `resource_container_missing` / `resource_request_required` / `resource_request_exceeds_limit` / `resource_pod_budget` / `resource_quantity_unsupported` | Current Deployment settings or the proposed quantities prevent container resizing. |
 | `429` | `pod_eviction_pdb_blocked` | Kubernetes temporarily refused eviction due to a PodDisruptionBudget (`DisruptionBudget` cause). |
 | `429` | `pod_eviction_throttled` | Kubernetes API server temporarily throttled the eviction request (without a `DisruptionBudget` cause). |
 | `502` / `504` | `workload_action_unconfirmed` | Write or eviction outcome is unknown (upstream failure, timeout, or non-advancing generation). Inspect the live resource before acting. |
