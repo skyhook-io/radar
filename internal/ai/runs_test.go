@@ -9,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -2619,11 +2618,8 @@ func TestAdmissionRetirementMarksOnlyItsRunsStale(t *testing.T) {
 	}
 }
 
-func TestFinishedRunSurvivesReconnectAndGoesStaleOnAnotherCluster(t *testing.T) {
+func TestAdmissionRetirementStalesFinishedRunAndRefusesFollowUp(t *testing.T) {
 	m, _, calls := controlledRunManager(t, nil)
-	var label atomic.Value
-	label.Store("ctx")
-	m.ctxLabel = func() string { return label.Load().(string) }
 	leaseA := newTestLease("adm-a")
 
 	sum, err := m.Start(StartSpec{
@@ -2634,31 +2630,29 @@ func TestFinishedRunSurvivesReconnectAndGoesStaleOnAnotherCluster(t *testing.T) 
 		t.Fatal(err)
 	}
 	run := m.Get(sum.ID)
+	_, live, _, cancel, err := run.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
 	call := receiveDiagnoseCall(t, calls)
 	call.respond <- controlledDiagnoseResponse{diag: Diagnosis{Verdict: investigation.Verdict{Healthy: true}, SessionID: "sess-a"}}
-	<-call.returned
+	waitForEvent(t, live, "done", 1)
 	waitForRunNotInFlight(t, run)
 
-	// A Retry or credential refresh on the same cluster retires the admission.
+	// A reconnect, even under the same context name, retires the admission.
 	leaseA.retire()
-	if err := m.AddTurn(run.ID, "follow up?", false, "", false, newTestLease("adm-a2")); err != nil {
-		t.Fatalf("follow-up after a same-cluster reconnect = %v, want accepted", err)
+	waitForEvent(t, live, "closed", 1)
+	if got := run.Summary().Status; got != "stale" {
+		t.Fatalf("finished run status after retirement = %q, want stale", got)
 	}
-	followUp := receiveDiagnoseCall(t, calls)
-	if followUp.request.ConnectionID != "adm-a2" {
-		t.Fatalf("follow-up ConnectionID = %q, want adm-a2", followUp.request.ConnectionID)
-	}
-	followUp.respond <- controlledDiagnoseResponse{diag: Diagnosis{Verdict: investigation.Verdict{Healthy: true}, SessionID: "sess-a"}}
-	<-followUp.returned
-	waitForRunNotInFlight(t, run)
-
-	label.Store("other-cluster")
-	if err := m.AddTurn(run.ID, "and now?", false, "", false, newTestLease("adm-b")); !errors.Is(err, ErrStale) {
-		t.Fatalf("follow-up on another cluster = %v, want ErrStale", err)
+	if err := m.AddTurn(run.ID, "follow up?", false, "", false, newTestLease("adm-a2")); !errors.Is(err, ErrStale) {
+		t.Fatalf("follow-up on a retired run = %v, want ErrStale", err)
 	}
 	select {
 	case unexpected := <-calls:
-		t.Fatalf("follow-up on another cluster started a turn: %+v", unexpected.request)
+		t.Fatalf("follow-up on a retired run started a turn: %+v", unexpected.request)
 	default:
 	}
 }
@@ -2668,13 +2662,21 @@ func TestTurnOnRetiredAdmissionEndsStale(t *testing.T) {
 	retired := newTestLease("adm-retired")
 	retired.retire()
 
-	if err := m.AddTurn(r.ID, "follow up?", false, "", false, retired); err != nil {
+	// The watcher may stale the run before the agent starts, or cancel it after.
+	go func() {
+		for call := range calls {
+			<-call.returned
+		}
+	}()
+	if err := m.AddTurn(r.ID, "follow up?", false, "", false, retired); err != nil && !errors.Is(err, ErrStale) {
 		t.Fatalf("AddTurn = %v", err)
 	}
-	call := receiveDiagnoseCall(t, calls)
-	<-call.returned
 	waitForRunNotInFlight(t, r)
-	if got := r.Summary().Status; got != "stale" {
-		t.Fatalf("turn on a retired admission ended %q, want stale", got)
+	deadline := time.Now().Add(2 * time.Second)
+	for r.Summary().Status != "stale" {
+		if time.Now().After(deadline) {
+			t.Fatalf("turn on a retired admission ended %q, want stale", r.Summary().Status)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

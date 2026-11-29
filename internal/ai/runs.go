@@ -1228,9 +1228,9 @@ func (m *RunManager) watchAdmission(id string, done <-chan struct{}) {
 	}
 }
 
-// retireAdmission ends the turns in flight on a retired connection: their agent's
-// MCP calls are refused from now on. A finished run stays usable on the same
-// cluster; one about another cluster goes stale through sweepForeignLocked.
+// retireAdmission makes the runs last admitted under a retired connection stale:
+// a reconnect may point the same context name at another cluster, and their
+// agents' MCP calls are refused from now on.
 func (m *RunManager) retireAdmission(id string) {
 	m.mu.Lock()
 	delete(m.watchedAdmissions, id)
@@ -1242,10 +1242,7 @@ func (m *RunManager) retireAdmission(id string) {
 	}
 	m.mu.Unlock()
 	for _, r := range runs {
-		r.mu.Lock()
-		inFlight := r.inFlight
-		r.mu.Unlock()
-		if inFlight && r.markStale() {
+		if r.markStale() {
 			r.removeWorkDir() // stale runs can't resume — their workspace is dead weight
 		}
 	}
