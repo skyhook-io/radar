@@ -322,6 +322,10 @@ type ApplicationDetailBaseProps = {
   /** Show the Environments panel on Overview. A host with its own
    *  all-environments page passes false. Default true. */
   showEnvironmentsPanel?: boolean;
+  /** Where the environment switcher sits: pills in the context strip, or one
+   *  dropdown beside the title (the title then names the app across
+   *  environments). Default "strip". */
+  environmentPicker?: "strip" | "title";
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -462,6 +466,7 @@ export function ApplicationDetail({
   identityInstances,
   environmentCode,
   showEnvironmentsPanel = true,
+  environmentPicker = "strip",
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
@@ -524,6 +529,8 @@ export function ApplicationDetail({
     [app.versions],
   );
   const { ready, desired } = servingReadiness(workloads);
+  const pickerInTitle = environmentPicker === "title" && !!identityInstances && identityInstances.filter((i) => !i.aggregate).length > 1;
+  const activeEnvName = identityInstances?.find((i) => i.appKey === (activeInstanceKey ?? app.key))?.env;
   // Without a switcher the app is seen in one environment: its Code fact.
   const singleEnvCode =
     !(identityInstances && identityInstances.length > 1) &&
@@ -835,7 +842,20 @@ export function ApplicationDetail({
           <Boxes className="h-4 w-4" aria-hidden />
         </span>
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <h1 className="min-w-0 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">{app.name}</h1>
+          <h1 className="min-w-0 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">
+            {pickerInTitle ? app.identity?.key ?? app.name : app.name}
+          </h1>
+          {pickerInTitle && identityInstances && (
+            <EnvSwitcher
+              instances={identityInstances}
+              identityKey={app.identity?.key}
+              activeKey={activeInstanceKey ?? app.key}
+              onSwitch={onSwitchInstance}
+              showVersions={false}
+              code={environmentCode ?? undefined}
+              variant="menu"
+            />
+          )}
           {unavailable == null && !singleWorkloadScope && workloads.length > 0 && (
             <>
               <span className="shrink-0 text-theme-text-tertiary">/</span>
@@ -905,7 +925,7 @@ export function ApplicationDetail({
             </span>
           </ContextFact>
         )}
-        {identityInstances && identityInstances.length > 1 ? (
+        {pickerInTitle ? null : identityInstances && identityInstances.length > 1 ? (
           // The Environment fact IS the switcher when this app runs in several
           // envs — prominent, in existing header space, no extra row. Inline
           // pills for a handful; a picker beyond that (scales to ~any count).
@@ -936,7 +956,7 @@ export function ApplicationDetail({
             )}
           </ContextFact>
         ) : null}
-        {namespace ? (
+        {namespace && !(pickerInTitle && namespace === activeEnvName) ? (
           <ContextFact label="Namespace">
             <span className="font-mono">{namespace}</span>
           </ContextFact>
@@ -3750,6 +3770,7 @@ export function EnvSwitcher({
   onSwitch,
   showVersions,
   code,
+  variant = "pills",
 }: {
   instances: AppIdentityInstance[];
   identityKey?: string;
@@ -3757,6 +3778,8 @@ export function EnvSwitcher({
   onSwitch?: (appKey: string) => void;
   showVersions: boolean;
   code?: AppCodeEnv[];
+  /** "menu": a single dropdown beside the app's title, whatever the count. */
+  variant?: "pills" | "menu";
 }) {
   const [open, setOpen] = useState(false);
   const { shouldRender, isOpen } = useAnimatedUnmount(
@@ -3798,7 +3821,8 @@ export function EnvSwitcher({
 
   const orderedInstances = [...instances.filter((inst) => inst.aggregate), ...instances.filter((inst) => !inst.aggregate)];
   const envCount = envInstances.length;
-  if (envCount <= 4) {
+  const menu = variant === "menu";
+  if (!menu && envCount <= 4) {
     return (
       <span className="flex flex-wrap items-center gap-1">
         {orderedInstances.map((inst, i) => {
@@ -3850,13 +3874,19 @@ export function EnvSwitcher({
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
-        className="inline-flex items-center gap-1.5 rounded-md bg-theme-surface px-2 py-0.5 text-xs ring-1 ring-inset ring-theme-border hover:bg-theme-hover"
+        aria-label={menu ? `Environment: ${active?.env ?? "none"}` : undefined}
+        className={clsx(
+          "inline-flex items-center gap-1.5 rounded-md bg-theme-surface ring-1 ring-inset ring-theme-border hover:bg-theme-hover",
+          menu ? "px-2.5 py-1 text-sm" : "px-2 py-0.5 text-xs",
+        )}
       >
         {active && <StatusDot tone={mapHealthToTone(active.health)} />}
         <span className="font-medium">{active?.env ?? "—"}</span>
-        <span className="text-theme-text-tertiary">
-          · {envCount} environments
-        </span>
+        {!menu && (
+          <span className="text-theme-text-tertiary">
+            · {envCount} environments
+          </span>
+        )}
         <ChevronDown
           className={clsx(
             "h-3 w-3 text-theme-text-tertiary transition-transform",
@@ -3865,7 +3895,7 @@ export function EnvSwitcher({
           aria-hidden
         />
       </button>
-      {evidenceChip}
+      {!menu && evidenceChip}
       {lagChip}
       {shouldRender && (
         <div
@@ -3882,11 +3912,12 @@ export function EnvSwitcher({
           )}
           style={overlayTransitionStyle(isOpen, "menu")}
         >
-          {orderedInstances.map((inst) => {
+          {orderedInstances.map((inst, i) => {
             const isActive = inst.appKey === activeKey;
+            const commit = envCommitLabel(codeByKey.get(inst.appKey));
             return (
+              <Fragment key={inst.appKey}>
               <Tooltip
-                key={inst.appKey}
                 content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
                 delay={150}
                 position="right"
@@ -3907,13 +3938,25 @@ export function EnvSwitcher({
                   )}
                 >
                   <StatusDot tone={mapHealthToTone(inst.health)} />
-                  <span className={clsx("truncate font-medium text-theme-text-primary", inst.aggregate ? "min-w-0 flex-1" : "w-24 shrink-0")}>
+                  <span className={clsx("truncate font-medium text-theme-text-primary", inst.aggregate ? "min-w-0 flex-1" : menu ? "min-w-0" : "w-24 shrink-0")}>
                     {inst.env}
                   </span>
-                  {!inst.aggregate && <span className="min-w-0 flex-1 truncate text-theme-text-secondary">{instanceLabel(inst)}</span>}
-                  <InstanceVersion instance={inst} />
+                  {!inst.aggregate && (!menu || (envCounts.get(inst.env) ?? 0) > 1 || inst.detail) ? (
+                    <span className="min-w-0 flex-1 truncate text-theme-text-secondary">{instanceLabel(inst)}</span>
+                  ) : (
+                    <span className="flex-1" />
+                  )}
+                  {commit && commit !== "—" ? (
+                    <span className="font-mono text-[10px] text-theme-text-tertiary">{commit}</span>
+                  ) : (
+                    <InstanceVersion instance={inst} />
+                  )}
                 </button>
               </Tooltip>
+              {inst.aggregate && !orderedInstances[i + 1]?.aggregate && i + 1 < orderedInstances.length && (
+                <div className="my-1 h-px bg-theme-border" aria-hidden />
+              )}
+              </Fragment>
             );
           })}
         </div>

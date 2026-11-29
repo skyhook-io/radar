@@ -380,19 +380,16 @@ export function ApplicationEnvironmentsView({
         <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md ring-1 ring-inset ${meta.pill}`}>
           <Boxes className="h-4 w-4" aria-hidden />
         </span>
-        <h1 className="min-w-0 flex-1 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">{name}</h1>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <h1 className="min-w-0 truncate text-xl font-semibold text-theme-text-primary lg:text-2xl">{name}</h1>
+          <EnvSwitcher instances={instances} identityKey={identityKey} activeKey={aggregateKey} onSwitch={(k) => onSwitch(k)} showVersions={false} code={envs} variant="menu" />
+        </div>
         <Tooltip content={actual.map((i) => `${i.env}: ${HEALTH_META[healthOf(i.health)].label}`).join(" · ")} delay={150}>
           <span className={`ml-auto inline-flex items-center gap-2 rounded-md px-2.5 py-1 ring-1 ring-inset ${meta.pill}`}>
             <StatusDot tone={mapHealthToTone(verdict.tone)} />
             <span className="text-sm font-semibold">{verdict.label}</span>
           </span>
         </Tooltip>
-      </div>
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-theme-border px-4 py-2 sm:px-6">
-        <div className="flex min-w-0 items-center gap-1.5">
-          <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">Environment</span>
-          <EnvSwitcher instances={instances} identityKey={identityKey} activeKey={aggregateKey} onSwitch={(k) => onSwitch(k)} showVersions={false} code={envs} />
-        </div>
       </div>
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="grid w-full max-w-[2400px] gap-4 p-4 sm:p-6">

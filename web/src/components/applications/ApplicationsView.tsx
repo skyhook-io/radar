@@ -785,6 +785,7 @@ function AppDetailRoute({
         identityInstances={identityInstances}
         environmentCode={environmentCode}
         showEnvironmentsPanel={false}
+        environmentPicker="title"
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}
