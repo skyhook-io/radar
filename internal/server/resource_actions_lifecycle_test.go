@@ -56,12 +56,17 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 		"/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary": {
 			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
 			"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro", "resourceVersion": "40", "generation": int64(1)},
-			"spec":     map[string]any{},
+			"spec": map[string]any{
+				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "canary:v1"}}}},
+			},
 		},
 		"/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/future-cutoff": {
 			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
 			"metadata": map[string]any{"namespace": "shop", "name": "future-cutoff", "uid": "uid-ro-f", "resourceVersion": "41", "generation": int64(1)},
-			"spec":     map[string]any{"restartAt": "2099-01-01T00:00:00Z"},
+			"spec": map[string]any{
+				"restartAt": "2099-01-01T00:00:00Z",
+				"template":  map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "canary:v1"}}}},
+			},
 		},
 	}
 
@@ -441,6 +446,7 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	var mu sync.Mutex
 	patchCalls := 0
 	var patchErrStatus map[string]any
+	conflictNextRollback := false
 	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -456,6 +462,15 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 				_ = json.NewEncoder(w).Encode(patchErrStatus)
 				return
 			}
+			if conflictNextRollback {
+				conflictNextRollback = false
+				deploy["metadata"].(map[string]any)["resourceVersion"] = "11"
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409,
+				})
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			var ops []map[string]any
 			_ = json.Unmarshal(body, &ops)
@@ -468,7 +483,7 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 				}
 			}
 			meta := deploy["metadata"].(map[string]any)
-			meta["resourceVersion"] = "11"
+			meta["resourceVersion"] = "12"
 			meta["generation"] = int64(4)
 			_ = json.NewEncoder(w).Encode(deploy)
 		default:
@@ -555,17 +570,35 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	patchErrStatus = nil
 	mu.Unlock()
 
-	// 5. Execute revision 2 -> 200 applied, JSON Patch on Deployment only (no write to ReplicaSet).
+	// 5. Execute revision 2 with one status-only RV conflict retry -> 200 applied,
+	// JSON Patch on Deployment only (no write to ReplicaSet), using replace /metadata/uid (never test) and exact map replacement.
+	mu.Lock()
+	conflictNextRollback = true
+	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
 		ExecutionID: "rb-apply", FromPreview: &prev2.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusOK || patchCalls != 2 {
+	if rec.Code != http.StatusOK || patchCalls != 3 {
 		t.Fatalf("rollback execute status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
 	}
 	lastCall := (*calls)[len(*calls)-1]
-	if lastCall.ContentType != "application/json-patch+json" || !strings.Contains(lastCall.Body, `"/metadata/uid"`) || !strings.Contains(lastCall.Body, `"/metadata/resourceVersion"`) {
-		t.Fatalf("rollback patch = %+v", lastCall)
+	if lastCall.ContentType != "application/json-patch+json" {
+		t.Fatalf("rollback content-type = %q, want json-patch", lastCall.ContentType)
+	}
+	var ops []map[string]any
+	if err := json.Unmarshal([]byte(lastCall.Body), &ops); err != nil {
+		t.Fatalf("unmarshal rollback patch: %v", err)
+	}
+	if len(ops) != 4 ||
+		ops[0]["op"] != "replace" || ops[0]["path"] != "/metadata/resourceVersion" || ops[0]["value"] != "11" ||
+		ops[1]["op"] != "replace" || ops[1]["path"] != "/metadata/uid" || ops[1]["value"] != "uid-dep" ||
+		ops[2]["op"] != "replace" || ops[2]["path"] != "/spec/template" ||
+		ops[3]["op"] != "add" || ops[3]["path"] != "/metadata/annotations" {
+		t.Fatalf("rollback JSON patch ops = %+v, want replace RV=11 + replace UID + exact template/annotations maps", ops)
+	}
+	if strings.Contains(lastCall.Body, `"op":"test"`) {
+		t.Fatalf("rollback patch must not contain RFC 6902 test ops: %s", lastCall.Body)
 	}
 }
 
@@ -933,7 +966,10 @@ func TestMountedD4RolloutGVRDiscoveryAndMissingCRD(t *testing.T) {
 		rolloutObj := map[string]any{
 			"apiVersion": "argoproj.io/v1beta1", "kind": "Rollout",
 			"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-b1", "resourceVersion": "10", "generation": int64(1)},
-			"spec":     map[string]any{"replicas": int64(2)},
+			"spec": map[string]any{
+				"replicas": int64(2),
+				"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "canary:v1"}}}},
+			},
 		}
 		var mu sync.Mutex
 		s, calls := setupInProcessK8sStubWithResources(t, []k8s.APIResource{
@@ -953,21 +989,14 @@ func TestMountedD4RolloutGVRDiscoveryAndMissingCRD(t *testing.T) {
 			if r.Method == http.MethodPatch {
 				body, _ := io.ReadAll(r.Body)
 				spec := rolloutObj["spec"].(map[string]any)
-				if r.Header.Get("Content-Type") == "application/json-patch+json" {
-					var ops []map[string]any
-					_ = json.Unmarshal(body, &ops)
-					for _, op := range ops {
-						if op["op"] == "replace" && op["path"] == "/spec/replicas" {
-							spec["replicas"] = int64(op["value"].(float64))
-						}
+				var patch map[string]any
+				_ = json.Unmarshal(body, &patch)
+				if sp, ok := patch["spec"].(map[string]any); ok {
+					if rep, ok := sp["replicas"].(float64); ok {
+						spec["replicas"] = int64(rep)
 					}
-				} else {
-					var patch map[string]any
-					_ = json.Unmarshal(body, &patch)
-					if sp, ok := patch["spec"].(map[string]any); ok {
-						if ra, ok := sp["restartAt"].(string); ok {
-							spec["restartAt"] = ra
-						}
+					if ra, ok := sp["restartAt"].(string); ok {
+						spec["restartAt"] = ra
 					}
 				}
 				meta := rolloutObj["metadata"].(map[string]any)
@@ -1020,4 +1049,408 @@ func TestMountedD4RolloutGVRDiscoveryAndMissingCRD(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestMountedD4RestartDigestDriftAndFixedTimestampRetry(t *testing.T) {
+	dep := map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "uid-dep", "resourceVersion": "10", "generation": int64(1)},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web"}, "annotations": map[string]any{}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":  "app",
+						"image": "app:v1",
+						"env":   []any{map[string]any{"name": "DB_PASSWORD", "value": "TOP_SECRET_RESTART_PW"}},
+					}},
+				},
+			},
+		},
+	}
+
+	var mu sync.Mutex
+	var patchRVs []string
+	var patchTimestamps []string
+	conflictRemaining := 0
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
+			_ = json.NewEncoder(w).Encode(dep)
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
+			body, _ := io.ReadAll(r.Body)
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			meta := patch["metadata"].(map[string]any)
+			patchRVs = append(patchRVs, meta["resourceVersion"].(string))
+			ann := patch["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+			patchTimestamps = append(patchTimestamps, ann[k8score.RestartedAtAnnotation].(string))
+
+			if conflictRemaining > 0 {
+				conflictRemaining--
+				depMeta := dep["metadata"].(map[string]any)
+				depMeta["resourceVersion"] = depMeta["resourceVersion"].(string) + "-churn"
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409,
+				})
+				return
+			}
+			tann := dep["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"].(map[string]any)
+			for k, v := range ann {
+				tann[k] = v
+			}
+			depMeta := dep["metadata"].(map[string]any)
+			depMeta["resourceVersion"] = depMeta["resourceVersion"].(string) + "-applied"
+			_ = json.NewEncoder(w).Encode(dep)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	// 1. Preview redacts sensitive env vars and podTemplateHash.
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/preview",
+		`{"target":{"namespace":"shop","name":"web"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "TOP_SECRET_RESTART_PW") || strings.Contains(rec.Body.String(), "podTemplateHash") {
+		t.Fatalf("restart preview leaked sensitive input: %s", rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	// 2. Material image change -> 409 preview_mismatch (reapprove), zero PATCHes.
+	mu.Lock()
+	dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "app:v2"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-img-drift", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch || len(patchRVs) != 0 {
+		t.Fatalf("image drift: status=%d patchCount=%d body=%s", rec.Code, len(patchRVs), rec.Body.String())
+	}
+	mu.Lock()
+	dep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "app:v1"
+	mu.Unlock()
+
+	// 3. Status-only RV churn between preview and execute + one mid-dispatch 409 conflict ->
+	// single retry succeeds with fresh RV and IDENTICAL fixed execute timestamp across both attempts.
+	mu.Lock()
+	dep["metadata"].(map[string]any)["resourceVersion"] = "11"
+	conflictRemaining = 1
+	patchRVs = nil
+	patchTimestamps = nil
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-retry-ok", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart retry status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(patchRVs) != 2 || patchRVs[0] != "11" || patchRVs[1] != "11-churn" {
+		t.Fatalf("patchRVs = %v, want [11 11-churn]", patchRVs)
+	}
+	if len(patchTimestamps) != 2 || patchTimestamps[0] != patchTimestamps[1] {
+		t.Fatalf("execute timestamp drifted across retry: %v", patchTimestamps)
+	}
+}
+
+func TestMountedD4RolloutWorkloadRefScopedAccessPreviewExecuteAndDenial(t *testing.T) {
+	inlineRO := map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"namespace": "shop", "name": "inline-ro", "uid": "uid-inline-ro", "resourceVersion": "10"},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"strategy": map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}}}},
+			"template": map[string]any{"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}}},
+		},
+	}
+	refRO := map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"namespace": "shop", "name": "ref-ro", "uid": "uid-ref-ro", "resourceVersion": "40", "generation": int64(1)},
+		"spec": map[string]any{
+			"replicas":    int64(3),
+			"strategy":    map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(25)}}}},
+			"workloadRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web-ref", "scaleDown": "onsuccess"},
+		},
+	}
+	refDep := map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"namespace": "shop", "name": "web-ref", "uid": "uid-web-ref", "resourceVersion": "50"},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{"containers": []any{map[string]any{
+					"name": "app", "image": "app:v1",
+					"env": []any{map[string]any{"name": "SECRET", "value": "REF_DEPLOY_SECRET"}},
+				}}},
+			},
+		},
+	}
+	badRefRO := map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"namespace": "shop", "name": "bad-ref-ro", "uid": "uid-bad-ro", "resourceVersion": "1"},
+		"spec": map[string]any{
+			"workloadRef": map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db"},
+		},
+	}
+
+	var mu sync.Mutex
+	var sarChecked []authv1.ResourceAttributes
+	denyRolloutPatchSAR := false
+	denyRefGetSAR := false
+	forbidRefGet := false
+	missingRef := false
+	conflictOnce := false
+	mutateRefOnConflict := false
+	rolloutPatchCount := 0
+	var lastRefImpersonateUser string
+
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
+			var sar authv1.SelfSubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&sar)
+			allowed := true
+			if ra := sar.Spec.ResourceAttributes; ra != nil {
+				sarChecked = append(sarChecked, *ra)
+				if denyRolloutPatchSAR && ra.Resource == "rollouts" && ra.Verb == "patch" {
+					allowed = false
+				}
+				if denyRefGetSAR && ra.Group == "apps" && ra.Resource == "deployments" && ra.Name == "web-ref" && ra.Verb == "get" {
+					allowed = false
+				}
+			}
+			sar.APIVersion = authv1.SchemeGroupVersion.String()
+			sar.Kind = "SelfSubjectAccessReview"
+			sar.Status.Allowed = allowed
+			_ = json.NewEncoder(w).Encode(sar)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/inline-ro":
+			_ = json.NewEncoder(w).Encode(inlineRO)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/ref-ro":
+			_ = json.NewEncoder(w).Encode(refRO)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/bad-ref-ro":
+			_ = json.NewEncoder(w).Encode(badRefRO)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web-ref":
+			lastRefImpersonateUser = r.Header.Get("Impersonate-User")
+			if forbidRefGet {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Forbidden", "code": 403})
+				return
+			}
+			if missingRef {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(refDep)
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/ref-ro":
+			rolloutPatchCount++
+			if conflictOnce {
+				conflictOnce = false
+				refRO["metadata"].(map[string]any)["resourceVersion"] = "41"
+				if mutateRefOnConflict {
+					mutateRefOnConflict = false
+					refDep["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "app:v2"
+				}
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409})
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			refRO["spec"].(map[string]any)["restartAt"] = patch["spec"].(map[string]any)["restartAt"]
+			refRO["metadata"].(map[string]any)["resourceVersion"] = "42"
+			_ = json.NewEncoder(w).Encode(refRO)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	s.cloudConnectCfg.CloudTunnelConfigured = true
+	alice := &auth.User{Username: "alice@example.com", Groups: []string{"devs"}}
+
+	// 1. /access for inline Rollout checks ONLY target Rollout permissions (no Deployment/ReplicaSet/PodTemplate SARs).
+	sarChecked = nil
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/access",
+		`{"target":{"namespace":"shop","name":"inline-ro"}}`, alice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"allowed"}` {
+		t.Fatalf("inline Rollout access = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(sarChecked) != 2 || sarChecked[0].Resource != "rollouts" || sarChecked[1].Resource != "rollouts" {
+		t.Fatalf("inline Rollout SARs = %+v, want strictly target-only rollouts get+patch", sarChecked)
+	}
+
+	// 2. /access for workloadRef Rollout checks exact Rollout perms AND exact named ref Deployment get.
+	sarChecked = nil
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/access",
+		`{"target":{"namespace":"shop","name":"ref-ro"}}`, alice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"allowed"}` {
+		t.Fatalf("ref Rollout access = %d %s", rec.Code, rec.Body.String())
+	}
+	if len(sarChecked) != 3 || sarChecked[2].Group != "apps" || sarChecked[2].Resource != "deployments" || sarChecked[2].Name != "web-ref" || sarChecked[2].Verb != "get" {
+		t.Fatalf("ref Rollout SARs = %+v, want exact named deployments/web-ref get", sarChecked)
+	}
+
+	// 3. /access denies workloadRef Rollout when caller lacks get on referenced Deployment.
+	denyRefGetSAR = true
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/access",
+		`{"target":{"namespace":"shop","name":"ref-ro"}}`, alice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+		t.Fatalf("ref Rollout denied access = %d %s", rec.Code, rec.Body.String())
+	}
+	denyRefGetSAR = false
+
+	// 4. /access returns unknown for unsupported workloadRef kind.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/access",
+		`{"target":{"namespace":"shop","name":"bad-ref-ro"}}`, alice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"unknown"}` {
+		t.Fatalf("bad ref Rollout access = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 5. /access short-circuits to denied when Rollout patch is denied (no ref SAR).
+	denyRolloutPatchSAR = true
+	sarChecked = nil
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/access",
+		`{"target":{"namespace":"shop","name":"ref-ro"}}`, alice)
+	if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+		t.Fatalf("rollout patch denied access = %d %s", rec.Code, rec.Body.String())
+	}
+	for _, ra := range sarChecked {
+		if ra.Resource != "rollouts" {
+			t.Fatalf("should not check ref SAR after Rollout SAR denied: %+v", sarChecked)
+		}
+	}
+	denyRolloutPatchSAR = false
+
+	// 6. Preview + execute with scoped workloadRef succeeds under caller-bound impersonation and retries once on status-only Rollout conflict.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+		`{"target":{"namespace":"shop","name":"ref-ro"}}`, alice)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ref Rollout preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "REF_DEPLOY_SECRET") {
+		t.Fatalf("ref Rollout preview leaked referenced secret: %s", rec.Body.String())
+	}
+	if lastRefImpersonateUser != "alice@example.com" {
+		t.Fatalf("referenced Deployment GET impersonated %q, want alice@example.com", lastRefImpersonateUser)
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	// Referenced workload read denial at execute fails closed with 403 forbidden and zero PATCHes.
+	forbidRefGet = true
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "ref-ro"}, ExecutionID: "ref-denied", FromPreview: &prev.FromPreview,
+	}, alice)
+	if rec.Code != http.StatusForbidden || decodeD4Error(t, rec).Code != pkgactions.ErrCodeForbidden || rolloutPatchCount != 0 {
+		t.Fatalf("ref read denial: status=%d patchCount=%d body=%s", rec.Code, rolloutPatchCount, rec.Body.String())
+	}
+	forbidRefGet = false
+
+	// Missing referenced workload fails closed with 404 target_not_found and zero PATCHes.
+	missingRef = true
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "ref-ro"}, ExecutionID: "ref-missing", FromPreview: &prev.FromPreview,
+	}, alice)
+	if rec.Code != http.StatusNotFound || decodeD4Error(t, rec).Code != pkgactions.ErrCodeTargetNotFound || rolloutPatchCount != 0 {
+		t.Fatalf("ref missing: status=%d patchCount=%d body=%s", rec.Code, rolloutPatchCount, rec.Body.String())
+	}
+	missingRef = false
+
+	// Unsupported workloadRef fails closed with 422 action_not_applicable.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+		`{"target":{"namespace":"shop","name":"bad-ref-ro"}}`, alice)
+	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
+		t.Fatalf("unsupported ref preview: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Mid-dispatch Rollout conflict + status-only RV churn -> single retry succeeds!
+	conflictOnce = true
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "ref-ro"}, ExecutionID: "ref-retry-ok", FromPreview: &prev.FromPreview,
+	}, alice)
+	if rec.Code != http.StatusOK || rolloutPatchCount != 2 {
+		t.Fatalf("ref Rollout retry: status=%d patchCount=%d body=%s", rec.Code, rolloutPatchCount, rec.Body.String())
+	}
+
+	// Reset restartAt to past, re-preview, then mutate referenced Deployment template mid-conflict ->
+	// re-prepare detects digest mismatch (409 preview_mismatch, no retry).
+	refRO["spec"].(map[string]any)["restartAt"] = "2026-01-01T00:00:00Z"
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+		`{"target":{"namespace":"shop","name":"ref-ro"}}`, alice)
+	var prev2 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev2)
+	beforePatches := rolloutPatchCount
+	conflictOnce = true
+	mutateRefOnConflict = true
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "ref-ro"}, ExecutionID: "ref-drift-on-retry", FromPreview: &prev2.FromPreview,
+	}, alice)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch || rolloutPatchCount != beforePatches+1 {
+		t.Fatalf("ref drift on conflict: status=%d patchCount=%d (want %d) body=%s", rec.Code, rolloutPatchCount, beforePatches+1, rec.Body.String())
+	}
+}
+
+func TestMountedD4CronJobTriggerDoesNotRetryOnConflict(t *testing.T) {
+	cronJob := map[string]any{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"namespace": "ops", "name": "nightly", "uid": "uid-cj", "resourceVersion": "5"},
+		"spec": map[string]any{
+			"schedule": "0 0 * * *",
+			"jobTemplate": map[string]any{
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"restartPolicy": "Never",
+							"containers":    []any{map[string]any{"name": "run", "image": "busybox:1.36"}},
+						},
+					},
+				},
+			},
+		},
+	}
+	createCalls := 0
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/batch/v1/namespaces/ops/cronjobs/nightly":
+			_ = json.NewEncoder(w).Encode(cronJob)
+		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/"):
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+		case r.Method == http.MethodPost && r.URL.Path == "/apis/batch/v1/namespaces/ops/jobs":
+			createCalls++
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/preview",
+		`{"target":{"namespace":"ops","name":"nightly"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-conflict-no-retry", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("cronjob create 409 status=%d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("cronjob create 409 error = %+v", e)
+	}
+	if createCalls != 1 {
+		t.Fatalf("cronjob create retried: createCalls=%d, want 1", createCalls)
+	}
 }

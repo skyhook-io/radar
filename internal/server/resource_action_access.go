@@ -4,6 +4,7 @@ import (
 	"context"
 
 	authv1 "k8s.io/api/authorization/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -102,7 +103,11 @@ func resolveAuxiliaryPermissionResource(group, resource string, disc *k8s.Resour
 }
 
 // checkResourceActionAccess evaluates the caller's own effective RBAC for an
-// action via SelfSubjectAccessReview without reading or mutating the target.
+// action via SelfSubjectAccessReview without mutating the target. For
+// argoproj.io/Rollout/restart, after exact Rollout permissions pass, it reads
+// the Rollout under the caller-bound client and checks get on the named
+// spec.workloadRef target when one is configured (inline Rollouts keep
+// target-only permissions).
 func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, disc *k8s.ResourceDiscovery, def resourceactions.ActionDefinition, ns, name string) pkgactions.AccessVerdict {
 	if client == nil {
 		return pkgactions.AccessUnknown
@@ -112,6 +117,40 @@ func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, di
 		return pkgactions.AccessUnknown
 	}
 
+	verdict := evaluateAccessChecks(ctx, client, checks)
+	if verdict != pkgactions.AccessAllowed || def.ID != pkgactions.ActionRolloutRestart {
+		return verdict
+	}
+
+	targetGVR, _, err := def.ResolveTargetGVR(discoveryGVRResolver(disc))
+	if err != nil {
+		return pkgactions.AccessUnknown
+	}
+	ro, err := client.Resource(targetGVR).Namespace(ns).Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsForbidden(err) {
+			return pkgactions.AccessDenied
+		}
+		return pkgactions.AccessUnknown
+	}
+	ref, err := resourceactions.ResolveRolloutWorkloadRef(ro)
+	if err != nil {
+		return pkgactions.AccessUnknown
+	}
+	if ref == nil {
+		return pkgactions.AccessAllowed
+	}
+	return evaluateAccessChecks(ctx, client, []authv1.ResourceAttributes{{
+		Group:     ref.Target.GVR.Group,
+		Version:   ref.Target.GVR.Version,
+		Resource:  ref.Target.GVR.Resource,
+		Namespace: ns,
+		Name:      ref.Target.Name,
+		Verb:      "get",
+	}})
+}
+
+func evaluateAccessChecks(ctx context.Context, client dynamic.Interface, checks []authv1.ResourceAttributes) pkgactions.AccessVerdict {
 	verdict := pkgactions.AccessAllowed
 	reviews := client.Resource(authv1.SchemeGroupVersion.WithResource("selfsubjectaccessreviews"))
 	for _, attr := range checks {

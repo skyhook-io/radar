@@ -28,9 +28,6 @@ func CronJobSuspendPatchPath() []string { return []string{"spec", "suspend"} }
 type ScalarPatchPrecondition struct {
 	UID             string
 	ResourceVersion string
-	HasFieldTest    bool
-	FieldTestPath   string
-	FieldTestValue  any
 }
 
 // JSONPointer builds an RFC 6901 JSON Pointer from path segments.
@@ -48,32 +45,12 @@ func JSONPointer(path ...string) string {
 	return b.String()
 }
 
-// BuildScalarFieldPatch constructs the single wire patch for both unconditional
-// legacy writes (pre == nil) and preconditioned D4 writes (atomic JSON Patch
-// field test when pre.HasFieldTest is true, or UID+RV merge patch otherwise).
+// BuildScalarFieldPatch constructs the single wire merge patch for both
+// unconditional legacy writes (pre == nil) and preconditioned writes carrying
+// metadata.uid and metadata.resourceVersion.
 func BuildScalarFieldPatch(pre *ScalarPatchPrecondition, value any, path ...string) (types.PatchType, []byte, error) {
 	if len(path) == 0 {
 		return "", nil, fmt.Errorf("scalar patch path is required")
-	}
-	if pre != nil && pre.HasFieldTest {
-		if pre.UID == "" {
-			return "", nil, fmt.Errorf("uid precondition is required for field-test patch")
-		}
-		targetPtr := JSONPointer(path...)
-		testPtr := pre.FieldTestPath
-		if testPtr == "" {
-			testPtr = targetPtr
-		}
-		ops := []map[string]any{
-			{"op": "test", "path": "/metadata/uid", "value": pre.UID},
-			{"op": "test", "path": testPtr, "value": pre.FieldTestValue},
-			{"op": "replace", "path": targetPtr, "value": value},
-		}
-		body, err := json.Marshal(ops)
-		if err != nil {
-			return "", nil, err
-		}
-		return types.JSONPatchType, body, nil
 	}
 
 	patch := map[string]any{}

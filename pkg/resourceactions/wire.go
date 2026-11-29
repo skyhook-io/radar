@@ -316,10 +316,9 @@ type ObserveResponse struct {
 type RetryPolicy string
 
 const (
-	RetryNone                      RetryPolicy = "none"
-	RetryLater                     RetryPolicy = "later"
-	RetryReapprove                 RetryPolicy = "reapprove"
-	RetryRefreshPreviewIfUnchanged RetryPolicy = "refresh_preview_if_unchanged"
+	RetryNone      RetryPolicy = "none"
+	RetryLater     RetryPolicy = "later"
+	RetryReapprove RetryPolicy = "reapprove"
 )
 
 // DispatchState states whether a write may have been dispatched to Kubernetes
@@ -347,7 +346,6 @@ const (
 	ErrCodeTargetReplaced         ErrorCode = "target_replaced"
 	ErrCodeActionVersionMismatch  ErrorCode = "action_version_mismatch"
 	ErrCodeAPIVersionUnavailable  ErrorCode = "api_version_unavailable"
-	ErrCodePreviewStale           ErrorCode = "preview_stale"
 	ErrCodeExecutionConflict      ErrorCode = "execution_conflict"
 	ErrCodeActionNotApplicable    ErrorCode = "action_not_applicable"
 	ErrCodeTemporarilyUnavailable ErrorCode = "temporarily_unavailable"

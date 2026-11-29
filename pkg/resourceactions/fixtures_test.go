@@ -204,12 +204,15 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		ErrCodeInvalidRequest, ErrCodePreviewRequired, ErrCodeIdentityRequired,
 		ErrCodeForbidden, ErrCodeActionNotFound, ErrCodeTargetNotFound,
 		ErrCodePreviewMismatch, ErrCodeTargetReplaced, ErrCodeActionVersionMismatch,
-		ErrCodeAPIVersionUnavailable, ErrCodePreviewStale, ErrCodeExecutionConflict,
+		ErrCodeAPIVersionUnavailable, ErrCodeExecutionConflict,
 		ErrCodeActionNotApplicable, ErrCodeTemporarilyUnavailable, ErrCodeDispatchUnknown,
 	}
 	for _, c := range allCodes {
 		if !seenCodes[c] {
 			t.Errorf("contract_fixtures.json missing error code %q", c)
 		}
+	}
+	if len(seenCodes) != len(allCodes) {
+		t.Errorf("contract_fixtures.json has unexpected error codes: got %d unique, want %d", len(seenCodes), len(allCodes))
 	}
 }

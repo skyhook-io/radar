@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -364,8 +366,10 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 	}, nil
 }
 
-// Execute verifies fromPreview, checks attempt evidence before staleness,
-// re-runs Prepare under the acting caller, enforces guards, and dispatches.
+// Execute verifies fromPreview, checks attempt evidence before preparing,
+// re-runs Prepare under the acting caller, dispatches with the fresh prepared
+// guard, and retries at most once on a demonstrably definitive RV-guarded
+// Kubernetes conflict when UID and digest remain unchanged.
 func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionCall, req pkgactions.ExecuteRequest) (*pkgactions.ExecuteResponse, int, string, *Error) {
 	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "execute")
 	if actionErr != nil {
@@ -383,41 +387,56 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		call.Now = time.Now()
 	}
 
-	// Inspect attempt-specific evidence BEFORE checking staleness or source state.
-	// Recovered replies omit executedAs because Kubernetes markers do not record
-	// who originally wrote the attempt; claiming the current caller would be false.
-	if def.Replay != nil {
+	checkReplay := func() (*pkgactions.ExecuteResponse, int, string, *Error, bool) {
+		if def.Replay == nil {
+			return nil, 0, "", nil, false
+		}
 		ev, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 		if replayErr != nil {
-			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID)
+			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID), true
 		}
 		if ev.Matched && ev.Result != nil {
 			return &pkgactions.ExecuteResponse{
 				ExecutionID: req.ExecutionID,
 				Outcome:     ev.Result.Outcome,
 				Effects:     ev.Result.Effects,
-			}, http.StatusOK, "replayed", nil
+			}, http.StatusOK, "replayed", nil, true
 		}
+		return nil, 0, "", nil, false
 	}
 
-	prepared, err := def.Prepare(ctx, call, params)
-	if err != nil {
-		return nil, 0, "rejected", asActionError(err).WithExecutionID(req.ExecutionID)
-	}
-	if prepared.Target.UID != pres[0].UID {
-		return nil, 0, "rejected", ErrTargetReplaced("target object was replaced after preview").WithExecutionID(req.ExecutionID)
-	}
-	liveDigest, err := ComputeDigest(prepared.DigestInput)
-	if err != nil {
-		return nil, 0, "no-write", ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
-	}
-	if liveDigest != req.FromPreview.Digest {
-		return nil, 0, "rejected", ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
-	}
-	if staleErr := checkPreconditionsFresh(pres, prepared.Preconditions); staleErr != nil {
-		return nil, 0, "rejected", staleErr.WithExecutionID(req.ExecutionID)
+	// Inspect attempt-specific evidence BEFORE preparing or checking live state.
+	// Recovered replies omit executedAs because Kubernetes markers do not record
+	// who originally wrote the attempt; claiming the current caller would be false.
+	if resp, status, outcome, replayErr, done := checkReplay(); done {
+		return resp, status, outcome, replayErr
 	}
 
+	prepareAndVerify := func() (*PreparedAction, *Error) {
+		prepared, err := def.Prepare(ctx, call, params)
+		if err != nil {
+			return nil, asActionError(err).WithExecutionID(req.ExecutionID)
+		}
+		if prepared.Target.UID != pres[0].UID {
+			return nil, ErrTargetReplaced("target object was replaced after preview").WithExecutionID(req.ExecutionID)
+		}
+		liveDigest, err := ComputeDigest(prepared.DigestInput)
+		if err != nil {
+			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
+		}
+		if liveDigest != req.FromPreview.Digest {
+			return nil, ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
+		}
+		if err := validatePreparedPreconditions(pres, prepared.Preconditions); err != nil {
+			return nil, err.WithExecutionID(req.ExecutionID)
+		}
+		return prepared, nil
+	}
+
+	prepared, prepErr := prepareAndVerify()
+	if prepErr != nil {
+		return nil, 0, prepErr.AuditOutcome, prepErr
+	}
 	if prepared.Noop {
 		return &pkgactions.ExecuteResponse{
 			ExecutionID: req.ExecutionID,
@@ -427,11 +446,52 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		}, http.StatusOK, "noop", nil
 	}
 
-	result, err := def.Dispatch(ctx, call, prepared, req.FromPreview.Digest, pres, req.ExecutionID)
+	dispatchPres := prepared.Preconditions
+	result, err := def.Dispatch(ctx, call, prepared, req.FromPreview.Digest, dispatchPres, req.ExecutionID)
 	if err != nil {
-		actionErr := asActionError(err).WithExecutionID(req.ExecutionID)
-		return nil, 0, actionErr.AuditOutcome, actionErr
+		firstErr := asActionError(err).WithExecutionID(req.ExecutionID)
+		if !canRetryGuardedConflict(dispatchPres, firstErr) {
+			return nil, 0, firstErr.AuditOutcome, firstErr
+		}
+
+		// Attempt 1 failed with a definitive Kubernetes 409 Conflict on an RV-guarded
+		// write. Re-check replay evidence, re-prepare once with the fixed execute
+		// clock, verify UID and digest, and retry at most once only when RV moved.
+		if resp, status, outcome, replayErr, done := checkReplay(); done {
+			return resp, status, outcome, replayErr
+		}
+
+		sentRV := dispatchPres[0].ResourceVersion
+		prepared2, prepErr2 := prepareAndVerify()
+		if prepErr2 != nil {
+			return nil, 0, prepErr2.AuditOutcome, prepErr2
+		}
+		if prepared2.Preconditions[0].ResourceVersion == sentRV {
+			// Consistent quorum GET still shows the exact RV that was sent, so the
+			// 409 did not come from an etcd RV mismatch (e.g., admission webhook 409).
+			// Treat as a non-retryable refusal rather than retrying or returning retry:later.
+			refusal := ErrActionNotApplicable(
+				"Kubernetes rejected the change for "+formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name),
+				firstErr.Cause,
+			).WithExecutionID(req.ExecutionID)
+			return nil, 0, refusal.AuditOutcome, refusal
+		}
+		if prepared2.Noop {
+			return &pkgactions.ExecuteResponse{
+				ExecutionID: req.ExecutionID,
+				Outcome:     pkgactions.OutcomeNoop,
+				ExecutedAs:  &caller,
+				Effects:     []pkgactions.Effect{},
+			}, http.StatusOK, "noop", nil
+		}
+
+		result, err = def.Dispatch(ctx, call, prepared2, req.FromPreview.Digest, prepared2.Preconditions, req.ExecutionID)
+		if err != nil {
+			retryErr := asActionError(err).WithExecutionID(req.ExecutionID)
+			return nil, 0, retryErr.AuditOutcome, retryErr
+		}
 	}
+
 	status := http.StatusOK
 	if result.Outcome == pkgactions.OutcomeAccepted {
 		status = http.StatusAccepted
@@ -560,40 +620,36 @@ func validatePreconditionForTarget(def ActionDefinition, target pkgactions.Targe
 	return nil
 }
 
-func checkPreconditionsFresh(want, live []Precondition) *Error {
-	if len(want) != len(live) {
-		return ErrPreviewStale("target write preconditions changed after preview; refresh preview if unchanged")
+func validatePreparedPreconditions(envelope, live []Precondition) *Error {
+	if len(envelope) != 1 || len(live) != 1 {
+		return ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "prepared write preconditions are incomplete", nil)
 	}
-	for i := range want {
-		w, l := want[i], live[i]
-		if w.UID != l.UID {
-			return ErrTargetReplaced("target object was replaced after preview")
-		}
-		if w.Strategy != l.Strategy {
-			return ErrPreviewStale("target storage representation changed after preview; refresh preview if unchanged")
-		}
-		switch w.Strategy {
-		case PreconditionResourceVersion:
-			if w.ResourceVersion != l.ResourceVersion {
-				return ErrPreviewStale("target resourceVersion changed after preview; refresh preview if unchanged")
-			}
-		case PreconditionFieldTest:
-			if !fieldAssertionsEqual(w.FieldTests, l.FieldTests) {
-				return ErrPreviewStale("target guarded fields changed after preview; refresh preview if unchanged")
-			}
-		case PreconditionUIDOnly:
-		}
+	if live[0].UID != envelope[0].UID {
+		return ErrTargetReplaced("target object was replaced after preview")
+	}
+	if live[0].Strategy != envelope[0].Strategy {
+		return ErrPreviewMismatch("target write guard strategy no longer matches preview")
+	}
+	if live[0].Strategy == PreconditionResourceVersion && strings.TrimSpace(live[0].ResourceVersion) == "" {
+		return ErrActionNotApplicable("target object has no metadata.resourceVersion", nil)
 	}
 	return nil
 }
 
-func fieldAssertionsEqual(a, b []FieldAssertion) bool {
-	if len(a) != len(b) {
+func canRetryGuardedConflict(dispatchPres []Precondition, err *Error) bool {
+	if err == nil || !err.guardedConflict || !apierrors.IsConflict(err.Cause) {
 		return false
 	}
-	ca, errA := CanonicalJSON(a)
-	cb, errB := CanonicalJSON(b)
-	return errA == nil && errB == nil && string(ca) == string(cb)
+	return len(dispatchPres) == 1 &&
+		dispatchPres[0].Strategy == PreconditionResourceVersion &&
+		dispatchPres[0].ResourceVersion != ""
+}
+
+func formatTargetDesc(kind, namespace, name string) string {
+	if namespace == "" {
+		return fmt.Sprintf("%s %s", kind, name)
+	}
+	return fmt.Sprintf("%s %s/%s", kind, namespace, name)
 }
 
 func normalizeCaller(c pkgactions.CallerIdentity) pkgactions.CallerIdentity {

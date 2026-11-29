@@ -165,6 +165,11 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 					if sp, ok := patch["spec"].(map[string]any); ok {
 						spec := obj["spec"].(map[string]any)
 						for k, v := range sp {
+							if k == "paused" && v == false {
+								// Simulate Kubernetes apps/v1 omitting paused:false on response.
+								delete(spec, "paused")
+								continue
+							}
 							if f, ok := v.(float64); ok {
 								spec[k] = int64(f)
 							} else {
@@ -183,7 +188,7 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 	})
 
-	// 1. Scale Deployment (present spec.replicas -> atomic JSON Patch field_test).
+	// 1. Scale Deployment (fresh UID + RV merge patch).
 	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
 		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, nil)
 	if rec.Code != http.StatusOK {
@@ -191,8 +196,8 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 	}
 	var scalePrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &scalePrev)
-	if pre := decodeTestPrecondition(t, scalePrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionFieldTest {
-		t.Fatalf("present replicas strategy = %q, want field_test", pre.Strategy)
+	if pre := decodeTestPrecondition(t, scalePrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion || pre.ResourceVersion != "10" {
+		t.Fatalf("present replicas precondition = %+v, want resource_version 10", pre)
 	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
@@ -202,8 +207,9 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		t.Fatalf("scale execute = %d: %s", rec.Code, rec.Body.String())
 	}
 	lastCall := (*calls)[len(*calls)-1]
-	if lastCall.Method != http.MethodPatch || lastCall.ContentType != "application/json-patch+json" || !strings.Contains(lastCall.Body, `"/metadata/uid"`) || !strings.Contains(lastCall.Body, `"/spec/replicas"`) {
-		t.Fatalf("expected atomic JSON patch field test, got %+v", lastCall)
+	if lastCall.Method != http.MethodPatch || lastCall.ContentType != "application/merge-patch+json" ||
+		!strings.Contains(lastCall.Body, `"uid":"uid-dep"`) || !strings.Contains(lastCall.Body, `"resourceVersion":"10"`) {
+		t.Fatalf("expected UID+RV merge patch, got %+v", lastCall)
 	}
 
 	// 2. Scale Deployment with omitted spec.replicas -> defaults to 1 (noop for replicas=1, RV guard for replicas=3).
@@ -260,7 +266,7 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		}
 	}
 
-	// 4. Deployment pause (always RV guard) & Deployment resume (field_test on present paused:true; handles omitted paused:false response!).
+	// 4. Deployment pause & Deployment resume (both UID + RV merge patch; handles omitted paused:false response).
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/pause/preview",
 		`{"target":{"namespace":"shop","name":"web"}}`, nil)
 	var pausePrev pkgactions.PreviewResponse
@@ -279,8 +285,8 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		`{"target":{"namespace":"shop","name":"paused-dep"}}`, nil)
 	var resumePrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &resumePrev)
-	if pre := decodeTestPrecondition(t, resumePrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionFieldTest {
-		t.Fatalf("resume strategy = %q, want field_test", pre.Strategy)
+	if pre := decodeTestPrecondition(t, resumePrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion {
+		t.Fatalf("resume strategy = %q, want resource_version", pre.Strategy)
 	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/resume/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "paused-dep"}, ExecutionID: "exec-resume-1", FromPreview: &resumePrev.FromPreview,
@@ -332,16 +338,13 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 	}
 }
 
-func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
-	// Kubernetes apiserver reports failed RFC 6902 JSON Patch test ops as HTTP 422
-	// StatusReasonInvalid with Details:nil and generic message (no causes).
-	// Admission/policy denials can also return cause-less HTTP 422 Invalid; the
-	// follow-up GET must prove a changed guard before classifying preview_mismatch.
+func TestMountedD4RVGuardFreshExecuteBoundedRetryAndRefusals(t *testing.T) {
 	var mu sync.Mutex
 	uid := "dep-uid-1"
+	rv := "10"
 	replicas := int64(2)
-	patchCalls := 0
-	var patchResp map[string]any
+	var patchRVs []string
+	var onPatch func(sentRV string) (int, map[string]any)
 
 	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -350,20 +353,35 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"apiVersion": "apps/v1", "kind": "Deployment",
-				"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": uid, "resourceVersion": "10"},
+				"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": uid, "resourceVersion": rv, "generation": int64(1)},
 				"spec":     map[string]any{"replicas": replicas},
 			})
 		case http.MethodPatch:
-			patchCalls++
-			// Simulate concurrent cluster state transitions right before PATCH arrives on apiserver:
-			if nextReplicas, ok := patchResp["__setReplicas"].(int64); ok {
-				replicas = nextReplicas
+			body, _ := io.ReadAll(r.Body)
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			meta, _ := patch["metadata"].(map[string]any)
+			sentRV, _ := meta["resourceVersion"].(string)
+			patchRVs = append(patchRVs, sentRV)
+			if onPatch != nil {
+				status, resp := onPatch(sentRV)
+				if status != 0 {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(resp)
+					return
+				}
 			}
-			if patchResp["__swapUID"] == true {
-				uid = "dep-uid-replaced"
+			if sp, ok := patch["spec"].(map[string]any); ok {
+				if f, ok := sp["replicas"].(float64); ok {
+					replicas = int64(f)
+				}
 			}
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_ = json.NewEncoder(w).Encode(patchResp["status"])
+			rv = rv + "1"
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "apps/v1", "kind": "Deployment",
+				"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": uid, "resourceVersion": rv, "generation": int64(2)},
+				"spec":     map[string]any{"replicas": replicas},
+			})
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
@@ -377,96 +395,202 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 	var prev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
 
-	// 1. Cause-less 422 when guarded field actually changed in the gap (2 -> 4) -> 409 preview_mismatch (retry: reapprove).
+	conflictStatus := map[string]any{
+		"kind": "Status", "apiVersion": "v1", "status": "Failure",
+		"message": "Operation cannot be fulfilled on deployments.apps \"web\": the object has been modified",
+		"reason":  "Conflict", "code": 409,
+	}
+
+	// 1. One successful retry after status-only RV churn: preview RV was 10, execute prepares at 11,
+	// first PATCH conflicts after status churn bumps RV to 12, re-prepare verifies UID+digest, second PATCH with RV 12 succeeds.
 	mu.Lock()
-	patchResp = map[string]any{
-		"__setReplicas": int64(4),
-		"status": map[string]any{
-			"kind": "Status", "apiVersion": "v1", "status": "Failure",
-			"message": "the server rejected our request due to an error in our request",
-			"reason":  "Invalid", "code": 422,
-		},
+	rv = "11"
+	replicas = 2
+	patchRVs = nil
+	attempt := 0
+	onPatch = func(string) (int, map[string]any) {
+		attempt++
+		if attempt == 1 {
+			rv = "12"
+			return http.StatusConflict, conflictStatus
+		}
+		return 0, nil
 	}
 	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
-		ExecutionID: "race-field", FromPreview: &prev.FromPreview,
+		ExecutionID: "retry-ok", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("single retry status=%d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	if len(patchRVs) != 2 || patchRVs[0] != "11" || patchRVs[1] != "12" {
+		t.Fatalf("patchRVs = %v, want [11 12] (fresh prepared guard, never old preview RV 10)", patchRVs)
+	}
+
+	// 2. Persistent guarded conflict (both attempt 1 and retry conflict) -> 503 temporarily_unavailable, not_dispatched, retry: later.
+	mu.Lock()
+	rv = "20"
+	replicas = 2
+	patchRVs = nil
+	onPatch = func(sent string) (int, map[string]any) {
+		rv = sent + "-next"
+		return http.StatusConflict, conflictStatus
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "persistent-conflict", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("persistent conflict status=%d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTemporarilyUnavailable || e.Retry != pkgactions.RetryLater || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("persistent conflict error = %+v", e)
+	}
+	if len(patchRVs) != 2 {
+		t.Fatalf("persistent conflict patch calls = %d, want 2 (1 initial + 1 retry)", len(patchRVs))
+	}
+
+	// 3. Conflict caused by material change (replicas 2 -> 4) -> 409 preview_mismatch, reapprove, no retry.
+	mu.Lock()
+	rv = "30"
+	replicas = 2
+	patchRVs = nil
+	onPatch = func(string) (int, map[string]any) {
+		rv = "31"
+		replicas = 4
+		return http.StatusConflict, conflictStatus
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "conflict-material", FromPreview: &prev.FromPreview,
 	}, nil)
 	if rec.Code != http.StatusConflict {
-		t.Fatalf("field race status=%d, want 409: %s", rec.Code, rec.Body.String())
+		t.Fatalf("material conflict status=%d, want 409: %s", rec.Code, rec.Body.String())
 	}
 	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("field race error = %+v", e)
+		t.Fatalf("material conflict error = %+v", e)
+	}
+	if len(patchRVs) != 1 {
+		t.Fatalf("material conflict must not retry: patch calls = %d, want 1", len(patchRVs))
 	}
 
-	// 2. Policy-shaped generic cause-less 422 with unchanged UID and unchanged guarded field -> 422 action_not_applicable (retry: none).
+	// 4. Admission 409 with unchanged RV -> non-retryable refusal (422 action_not_applicable, retry: none, not_dispatched), no retry, redacted.
 	mu.Lock()
+	rv = "40"
 	replicas = 2
-	patchResp = map[string]any{
-		"status": map[string]any{
+	patchRVs = nil
+	onPatch = func(string) (int, map[string]any) {
+		return http.StatusConflict, map[string]any{
 			"kind": "Status", "apiVersion": "v1", "status": "Failure",
-			"message": "ValidatingAdmissionPolicy 'max-replicas' denied request: replicas must be <= 3",
-			"reason":  "Invalid", "code": 422,
-		},
+			"message": "admission webhook 'secret-policy' returned 409 conflict",
+			"reason":  "Conflict", "code": 409,
+		}
 	}
 	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
-		ExecutionID: "policy-422-unchanged", FromPreview: &prev.FromPreview,
+		ExecutionID: "admission-409-same-rv", FromPreview: &prev.FromPreview,
 	}, nil)
 	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("policy 422 status=%d, want 422: %s", rec.Code, rec.Body.String())
+		t.Fatalf("admission 409 unchanged RV status=%d, want 422: %s", rec.Code, rec.Body.String())
 	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || strings.Contains(rec.Body.String(), "max-replicas") {
-		t.Fatalf("policy 422 error = %+v body=%s", e, rec.Body.String())
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || strings.Contains(rec.Body.String(), "secret-policy") {
+		t.Fatalf("admission 409 unchanged RV error = %+v body=%s", e, rec.Body.String())
+	}
+	if len(patchRVs) != 1 {
+		t.Fatalf("admission 409 with unchanged RV must not retry: patch calls = %d, want 1", len(patchRVs))
 	}
 
-	// 3. Cause-less 422 when object was replaced in the gap -> 409 target_replaced (retry: reapprove).
+	// 5. Immutable UID 422 -> 409 target_replaced, reapprove, no retry.
 	mu.Lock()
-	patchResp = map[string]any{
-		"__swapUID": true,
-		"status": map[string]any{
+	rv = "50"
+	replicas = 2
+	patchRVs = nil
+	onPatch = func(string) (int, map[string]any) {
+		return http.StatusUnprocessableEntity, map[string]any{
 			"kind": "Status", "apiVersion": "v1", "status": "Failure",
-			"message": "the server rejected our request due to an error in our request",
+			"message": `Deployment.apps "web" is invalid: metadata.uid: Invalid value: "dep-uid-1": field is immutable`,
 			"reason":  "Invalid", "code": 422,
-		},
+			"details": map[string]any{"causes": []any{map[string]any{
+				"reason":  "FieldValueInvalid",
+				"field":   "metadata.uid",
+				"message": `Invalid value: "dep-uid-1": field is immutable`,
+			}}},
+		}
 	}
 	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
-		ExecutionID: "race-uid", FromPreview: &prev.FromPreview,
+		ExecutionID: "immutable-uid", FromPreview: &prev.FromPreview,
 	}, nil)
 	if rec.Code != http.StatusConflict {
-		t.Fatalf("uid race status=%d, want 409: %s", rec.Code, rec.Body.String())
+		t.Fatalf("immutable UID status=%d, want 409: %s", rec.Code, rec.Body.String())
 	}
 	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("uid race error = %+v", e)
+		t.Fatalf("immutable UID error = %+v", e)
+	}
+	if len(patchRVs) != 1 {
+		t.Fatalf("immutable UID must not retry: patch calls = %d, want 1", len(patchRVs))
 	}
 
-	// 4. Real 422 with validation Details.Causes stays 422 action_not_applicable (retry: none).
-	mu.Lock()
-	uid = "dep-uid-1"
-	patchResp = map[string]any{
-		"status": map[string]any{
-			"kind": "Status", "apiVersion": "v1", "status": "Failure",
-			"message": "Deployment.apps \"web\" is invalid: spec.replicas: Invalid value",
-			"reason":  "Invalid", "code": 422,
-			"details": map[string]any{"causes": []any{map[string]any{"reason": "FieldValueInvalid", "message": "Invalid value", "field": "spec.replicas"}}},
+	// 6. Non-conflict 422 admission refusal & 500 unknown dispatch must never retry.
+	for _, tc := range []struct {
+		name         string
+		status       int
+		resp         map[string]any
+		wantStatus   int
+		wantCode     pkgactions.ErrorCode
+		wantDispatch pkgactions.DispatchState
+	}{
+		{
+			name:   "admission_422",
+			status: http.StatusUnprocessableEntity,
+			resp: map[string]any{
+				"kind": "Status", "apiVersion": "v1", "status": "Failure",
+				"message": "ValidatingAdmissionPolicy 'max-replicas' denied request",
+				"reason":  "Invalid", "code": 422,
+			},
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantCode:     pkgactions.ErrCodeActionNotApplicable,
+			wantDispatch: pkgactions.DispatchNotDispatched,
 		},
-	}
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
-		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
-		ExecutionID: "real-invalid", FromPreview: &prev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("real validation error status=%d body=%s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("real validation error = %+v", e)
-	}
-	if patchCalls != 4 {
-		t.Fatalf("patchCalls = %d, want 4", patchCalls)
+		{
+			name:   "internal_500",
+			status: http.StatusInternalServerError,
+			resp: map[string]any{
+				"kind": "Status", "apiVersion": "v1", "status": "Failure",
+				"message": "etcd timeout",
+				"reason":  "InternalError", "code": 500,
+			},
+			wantStatus:   http.StatusServiceUnavailable,
+			wantCode:     pkgactions.ErrCodeDispatchUnknown,
+			wantDispatch: pkgactions.DispatchUnknown,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			rv = "60"
+			replicas = 2
+			patchRVs = nil
+			onPatch = func(string) (int, map[string]any) { return tc.status, tc.resp }
+			mu.Unlock()
+			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+				Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+				ExecutionID: "no-retry-" + tc.name, FromPreview: &prev.FromPreview,
+			}, nil)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status=%d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if e := decodeD4Error(t, rec); e.Code != tc.wantCode || e.Retry != pkgactions.RetryNone || e.Dispatch != tc.wantDispatch {
+				t.Fatalf("error = %+v", e)
+			}
+			if len(patchRVs) != 1 {
+				t.Fatalf("must not retry on %s: patch calls = %d, want 1", tc.name, len(patchRVs))
+			}
+		})
 	}
 }
 

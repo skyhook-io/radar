@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -30,6 +31,125 @@ type preparedRestartState struct {
 	gvr        schema.GroupVersionResource
 	apiVersion string
 	targetUID  string
+}
+
+// RolloutWorkloadRef describes a resolved spec.workloadRef on an Argo Rollout.
+type RolloutWorkloadRef struct {
+	Target rollouts.TemplateTarget
+	Kind   string
+	RawRef map[string]any
+}
+
+// ResolveRolloutWorkloadRef inspects spec.workloadRef on ro.
+// Returns (nil, nil) for an inline Rollout with no spec.workloadRef field,
+// and an *Error when spec.workloadRef is present but malformed or unsupported.
+func ResolveRolloutWorkloadRef(ro *unstructured.Unstructured) (*RolloutWorkloadRef, error) {
+	raw, found, err := unstructured.NestedFieldNoCopy(ro.Object, "spec", "workloadRef")
+	if err != nil {
+		return nil, ErrActionNotApplicable("Rollout has an unreadable spec.workloadRef", err)
+	}
+	if !found || raw == nil {
+		return nil, nil
+	}
+	refMap, ok := raw.(map[string]any)
+	if !ok {
+		return nil, ErrActionNotApplicable("Rollout spec.workloadRef must be an object", nil)
+	}
+	refKind, refName, ok := rollouts.WorkloadRef(ro)
+	if !ok || strings.TrimSpace(refKind) != refKind || strings.TrimSpace(refName) != refName {
+		return nil, ErrActionNotApplicable("Rollout spec.workloadRef must specify a valid kind and name", nil)
+	}
+	if rawAV, hasAV := refMap["apiVersion"]; hasAV && rawAV != nil {
+		if _, ok := rawAV.(string); !ok {
+			return nil, ErrActionNotApplicable("Rollout spec.workloadRef.apiVersion must be a string", nil)
+		}
+	}
+	target, err := rollouts.ResolveTemplateTarget(ro)
+	if err != nil {
+		return nil, ErrActionNotApplicable(err.Error(), err)
+	}
+	if target.GVR == rollouts.GVR && target.Name == ro.GetName() {
+		return nil, ErrActionNotApplicable("Rollout spec.workloadRef did not resolve to a referenced workload", nil)
+	}
+	return &RolloutWorkloadRef{
+		Target: target,
+		Kind:   refKind,
+		RawRef: refMap,
+	}, nil
+}
+
+func readOptionalMapField(obj map[string]any, path ...string) (map[string]any, error) {
+	v, found, err := unstructured.NestedFieldNoCopy(obj, path...)
+	if err != nil || !found || v == nil {
+		return nil, err
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("expected object at %s, got %T", k8score.JSONPointer(path...), v)
+	}
+	return m, nil
+}
+
+func readNormalizedReplicas(obj map[string]any, targetDesc string) (int64, error) {
+	val, found, err := readInt64Field(obj, "spec", "replicas")
+	if err != nil {
+		return 0, ErrActionNotApplicable(targetDesc+" has an unreadable /spec/replicas field", err)
+	}
+	if !found {
+		return 1, nil
+	}
+	return val, nil
+}
+
+func hashPodTemplate(obj map[string]any, desc string, path ...string) (string, error) {
+	tmpl, err := readOptionalMapField(obj, path...)
+	if err != nil || len(tmpl) == 0 {
+		return "", ErrActionNotApplicable(desc+" does not define a valid pod template", err)
+	}
+	hash, err := canonicalSHA256(tmpl)
+	if err != nil {
+		return "", ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to hash pod template", err)
+	}
+	return hash, nil
+}
+
+func addRestartSpecInputs(inputs map[string]any, kind string, obj map[string]any, targetDesc string) error {
+	switch kind {
+	case "Deployment", "Rollout":
+		replicas, err := readNormalizedReplicas(obj, targetDesc)
+		if err != nil {
+			return err
+		}
+		strategy, err := readOptionalMapField(obj, "spec", "strategy")
+		if err != nil {
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/strategy", err)
+		}
+		paused, _, err := readBoolField(obj, "spec", "paused")
+		if err != nil {
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/paused", err)
+		}
+		inputs["replicas"] = replicas
+		inputs["strategy"] = strategy
+		inputs["paused"] = paused
+	case "StatefulSet":
+		replicas, err := readNormalizedReplicas(obj, targetDesc)
+		if err != nil {
+			return err
+		}
+		updateStrategy, err := readOptionalMapField(obj, "spec", "updateStrategy")
+		if err != nil {
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/updateStrategy", err)
+		}
+		inputs["replicas"] = replicas
+		inputs["updateStrategy"] = updateStrategy
+	case "DaemonSet":
+		updateStrategy, err := readOptionalMapField(obj, "spec", "updateStrategy")
+		if err != nil {
+			return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/updateStrategy", err)
+		}
+		inputs["updateStrategy"] = updateStrategy
+	}
+	return nil
 }
 
 func registerRestartActions(e *Engine) error {
@@ -73,9 +193,24 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 		if err := k8score.CheckReviewedRestart(live); err != nil {
 			return nil, ErrActionNotApplicable(err.Error(), err)
 		}
+		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
+
 		var before any
 		if prev, found, _ := unstructured.NestedString(live.Object, nativeRestartPath...); found && prev != "" {
 			before = prev
+		}
+
+		podTemplateHash, err := hashPodTemplate(live.Object, targetDesc, "spec", "template")
+		if err != nil {
+			return nil, err
+		}
+
+		inputs := map[string]any{
+			"operation":       "restart",
+			"podTemplateHash": podTemplateHash,
+		}
+		if err := addRestartSpecInputs(inputs, def.Key.Kind, live.Object, targetDesc); err != nil {
+			return nil, err
 		}
 
 		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
@@ -99,7 +234,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 				UID:             uid,
 				ResourceVersion: live.GetResourceVersion(),
 			}},
-			DigestInput:  buildDigestInput(def, target, map[string]any{}, digestChanges, map[string]any{"operation": "restart"}),
+			DigestInput:  buildDigestInput(def, target, map[string]any{}, digestChanges, inputs),
 			TargetObject: live,
 			State:        preparedRestartState{gvr: gvr, apiVersion: apiVersion, targetUID: uid},
 		}, nil
@@ -126,7 +261,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 			ctx, call.Target.Name, types.MergePatchType, body, metav1.PatchOptions{},
 		)
 		if err != nil {
-			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
+			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
 		if !confirmNativeRestartStored(updated, st.targetUID, restartedAt, executionID, provenance) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the restart write for "+targetDesc+" but did not confirm the expected restart marker", nil)
@@ -205,6 +340,7 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 		if err := k8score.CheckReviewedRestart(live); err != nil {
 			return nil, ErrActionNotApplicable(err.Error(), err)
 		}
+		targetDesc := fmt.Sprintf("Rollout %s/%s", call.Target.Namespace, call.Target.Name)
 
 		var before any
 		alreadyCovered := false
@@ -214,6 +350,52 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 				if !call.Now.UTC().Truncate(time.Second).After(prior.UTC().Truncate(time.Second)) {
 					alreadyCovered = true
 				}
+			}
+		}
+
+		inputs := map[string]any{
+			"operation":      "restart",
+			"alreadyCovered": alreadyCovered,
+		}
+		if err := addRestartSpecInputs(inputs, "Rollout", live.Object, targetDesc); err != nil {
+			return nil, err
+		}
+
+		workloadRef, err := ResolveRolloutWorkloadRef(live)
+		if err != nil {
+			return nil, err
+		}
+		if workloadRef == nil {
+			podTemplateHash, err := hashPodTemplate(live.Object, targetDesc, "spec", "template")
+			if err != nil {
+				return nil, err
+			}
+			inputs["podTemplateHash"] = podTemplateHash
+		} else {
+			// Cross-object limit: the referenced workload template is read under
+			// the acting caller's client during prepare and rechecked on retry,
+			// while the atomic execution guard covers only the Rollout write.
+			refDesc := fmt.Sprintf("%s %s/%s referenced by %s", workloadRef.Kind, call.Target.Namespace, workloadRef.Target.Name, targetDesc)
+			refObj, err := call.Client.Resource(workloadRef.Target.GVR).Namespace(call.Target.Namespace).Get(ctx, workloadRef.Target.Name, metav1.GetOptions{})
+			if err != nil {
+				return nil, ClassifyReadError(err, refDesc)
+			}
+			refUID := string(refObj.GetUID())
+			if refUID == "" {
+				return nil, ErrActionNotApplicable(refDesc+" has no metadata.uid", nil)
+			}
+			podTemplateHash, err := hashPodTemplate(refObj.Object, refDesc, workloadRef.Target.TemplatePath...)
+			if err != nil {
+				return nil, err
+			}
+			inputs["podTemplateHash"] = podTemplateHash
+			inputs["workloadRef"] = workloadRef.RawRef
+			inputs["workloadRefTarget"] = map[string]any{
+				"apiVersion": workloadRef.Target.GVR.GroupVersion().String(),
+				"kind":       workloadRef.Kind,
+				"namespace":  call.Target.Namespace,
+				"name":       workloadRef.Target.Name,
+				"uid":        refUID,
 			}
 		}
 
@@ -244,10 +426,7 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 				UID:             uid,
 				ResourceVersion: live.GetResourceVersion(),
 			}},
-			DigestInput: buildDigestInput(def, target, map[string]any{}, digestChanges, map[string]any{
-				"operation":      "restart",
-				"alreadyCovered": alreadyCovered,
-			}),
+			DigestInput:  buildDigestInput(def, target, map[string]any{}, digestChanges, inputs),
 			Noop:         alreadyCovered,
 			TargetObject: live,
 			State:        preparedRestartState{gvr: gvr, apiVersion: apiVersion, targetUID: uid},
@@ -267,7 +446,7 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 			ctx, call.Target.Name, types.MergePatchType, body, metav1.PatchOptions{},
 		)
 		if err != nil {
-			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
+			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
 		stored, _, _ := unstructured.NestedString(updated.Object, rolloutRestartPath...)
 		if string(updated.GetUID()) != st.targetUID || stored != restartAt {

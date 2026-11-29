@@ -210,6 +210,39 @@ func TestRollbackDeploymentPatchPinsResourceVersion(t *testing.T) {
 	if ops[0]["op"] != "replace" || ops[0]["path"] != "/metadata/resourceVersion" || ops[0]["value"] != "42" {
 		t.Fatalf("first op does not pin resourceVersion 42: %v", ops[0])
 	}
+	if len(ops) != 3 {
+		t.Fatalf("legacy rollback patch should omit /metadata/uid when pinUID is empty, got %d ops: %v", len(ops), ops)
+	}
+}
+
+func TestBuildDeploymentRollbackPatchUsesUIDReplaceAndExactMaps(t *testing.T) {
+	ann := map[string]string{"kubernetes.io/change-cause": "deploy v1"}
+	body, err := BuildDeploymentRollbackPatch("42", types.UID("dep-uid-1"), podTemplateV1(), ann)
+	if err != nil {
+		t.Fatalf("BuildDeploymentRollbackPatch: %v", err)
+	}
+	var ops []map[string]any
+	if err := json.Unmarshal(body, &ops); err != nil {
+		t.Fatalf("unmarshal patch: %v", err)
+	}
+	if len(ops) != 4 {
+		t.Fatalf("ops count = %d, want 4: %v", len(ops), ops)
+	}
+	if ops[0]["op"] != "replace" || ops[0]["path"] != "/metadata/resourceVersion" || ops[0]["value"] != "42" {
+		t.Fatalf("op[0] = %v", ops[0])
+	}
+	if ops[1]["op"] != "replace" || ops[1]["path"] != "/metadata/uid" || ops[1]["value"] != "dep-uid-1" {
+		t.Fatalf("op[1] = %v, want replace /metadata/uid (never test)", ops[1])
+	}
+	if ops[2]["op"] != "replace" || ops[2]["path"] != "/spec/template" {
+		t.Fatalf("op[2] = %v, want exact replace /spec/template", ops[2])
+	}
+	if ops[3]["op"] != "add" || ops[3]["path"] != "/metadata/annotations" {
+		t.Fatalf("op[3] = %v, want exact add /metadata/annotations", ops[3])
+	}
+	if !reflect.DeepEqual(ops[2]["value"], podTemplateV1()) {
+		t.Fatalf("template value = %#v, want %#v", ops[2]["value"], podTemplateV1())
+	}
 }
 
 func TestRollbackDeploymentConflictSaysTheWorkloadChanged(t *testing.T) {

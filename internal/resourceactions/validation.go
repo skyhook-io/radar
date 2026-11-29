@@ -18,15 +18,8 @@ type PreconditionStrategy string
 
 const (
 	PreconditionResourceVersion PreconditionStrategy = "resource_version"
-	PreconditionFieldTest       PreconditionStrategy = "field_test"
 	PreconditionUIDOnly         PreconditionStrategy = "uid_only"
 )
-
-// FieldAssertion pins one JSON Pointer path and exact before-value for atomic JSON Patch test ops.
-type FieldAssertion struct {
-	Path  string `json:"path"`
-	Value any    `json:"value"`
-}
 
 // Precondition is one internal per-object write guard serialized into
 // FromPreview.Preconditions as opaque JSON and strictly parsed on return.
@@ -35,7 +28,6 @@ type Precondition struct {
 	Strategy        PreconditionStrategy `json:"strategy"`
 	UID             string               `json:"uid"`
 	ResourceVersion string               `json:"resourceVersion,omitempty"`
-	FieldTests      []FieldAssertion     `json:"fieldTests,omitempty"`
 }
 
 // UnmarshalStrictObject decodes a single JSON object into dst, rejecting null,
@@ -110,24 +102,9 @@ func ParseAndValidateFromPreview(fp *pkgactions.FromPreview) ([]Precondition, er
 			if strings.TrimSpace(pre.ResourceVersion) == "" {
 				return nil, fmt.Errorf("fromPreview.preconditions[%d].resourceVersion is required for strategy %q", i, pre.Strategy)
 			}
-			if len(pre.FieldTests) > 0 {
-				return nil, fmt.Errorf("fromPreview.preconditions[%d].fieldTests must be omitted for strategy %q", i, pre.Strategy)
-			}
-		case PreconditionFieldTest:
-			if len(pre.FieldTests) == 0 {
-				return nil, fmt.Errorf("fromPreview.preconditions[%d].fieldTests is required for strategy %q", i, pre.Strategy)
-			}
-			if pre.ResourceVersion != "" {
-				return nil, fmt.Errorf("fromPreview.preconditions[%d].resourceVersion must be omitted for strategy %q", i, pre.Strategy)
-			}
-			for j, ft := range pre.FieldTests {
-				if !strings.HasPrefix(ft.Path, "/") {
-					return nil, fmt.Errorf("fromPreview.preconditions[%d].fieldTests[%d].path must be a JSON pointer", i, j)
-				}
-			}
 		case PreconditionUIDOnly:
-			if pre.ResourceVersion != "" || len(pre.FieldTests) > 0 {
-				return nil, fmt.Errorf("fromPreview.preconditions[%d] must not carry resourceVersion or fieldTests for strategy %q", i, pre.Strategy)
+			if pre.ResourceVersion != "" {
+				return nil, fmt.Errorf("fromPreview.preconditions[%d] must not carry resourceVersion for strategy %q", i, pre.Strategy)
 			}
 		default:
 			return nil, fmt.Errorf("fromPreview.preconditions[%d].strategy %q is not supported", i, pre.Strategy)

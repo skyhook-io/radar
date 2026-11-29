@@ -86,27 +86,29 @@ func decodeTestPrecondition(t *testing.T, raw json.RawMessage) resourceactions.P
 }
 
 func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
-	uid           string
-	rv            string
-	replicas      int64
-	notApplicable bool
-	dispatchErr   *resourceactions.Error
-	dispatchCount int
-	landedID      string
-	landedDigest  string
-	accepted      bool
+	uid            string
+	rv             string
+	replicas       int64
+	notApplicable  bool
+	dispatchErr    *resourceactions.Error
+	dispatchCount  int
+	lastDispatchRV string
+	landedID       string
+	landedDigest   string
+	accepted       bool
 }) {
 	t.Helper()
 	state := &struct {
-		uid           string
-		rv            string
-		replicas      int64
-		notApplicable bool
-		dispatchErr   *resourceactions.Error
-		dispatchCount int
-		landedID      string
-		landedDigest  string
-		accepted      bool
+		uid            string
+		rv             string
+		replicas       int64
+		notApplicable  bool
+		dispatchErr    *resourceactions.Error
+		dispatchCount  int
+		lastDispatchRV string
+		landedID       string
+		landedDigest   string
+		accepted       bool
 	}{
 		uid:      "uid-1",
 		rv:       "10",
@@ -182,8 +184,11 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 				},
 			}, nil
 		},
-		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, digest string, _ []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, error) {
+		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, digest string, pres []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, error) {
 			state.dispatchCount++
+			if len(pres) > 0 {
+				state.lastDispatchRV = pres[0].ResourceVersion
+			}
 			if state.dispatchErr != nil {
 				return nil, state.dispatchErr
 			}
@@ -192,7 +197,7 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 			}
 			state.landedID = executionID
 			state.landedDigest = digest
-			state.rv = "11"
+			state.rv = "12"
 			return &resourceactions.ExecuteResult{
 				Outcome: pkgactions.OutcomeApplied,
 				Effects: []pkgactions.Effect{{Object: prepared.Preconditions[0].Object, ResourceVersion: state.rv, Generation: 2}},
@@ -308,7 +313,7 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 		t.Fatalf("missing fromPreview error = %+v", e)
 	}
 
-	// 6. Preview -> RV churn -> preview_stale (refresh_preview_if_unchanged) -> re-preview (same digest!) -> execute succeeds.
+	// 6. Preview -> status-only RV churn -> re-preview keeps identical digest, and execute with original preview uses fresh live RV guard.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview status=%d body=%s", rec.Code, rec.Body.String())
@@ -328,13 +333,6 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 		Parameters:  json.RawMessage(`{"replicas":5}`),
 		ExecutionID: "exec-1",
 		FromPreview: &preview1.FromPreview,
-	}
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", execReq, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("stale rv status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewStale || e.Retry != pkgactions.RetryRefreshPreviewIfUnchanged || e.Dispatch != pkgactions.DispatchNotDispatched || e.ExecutionID != "exec-1" {
-		t.Fatalf("stale rv error = %+v", e)
 	}
 
 	// Re-preview after RV churn produces identical digest.
@@ -405,7 +403,8 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	}
 	state.dispatchErr = nil
 
-	// Happy execute -> 200 applied, replay returns 200 without second dispatch, mismatched replay -> 409 execution_conflict, observe -> landed.
+	// Happy execute using preview1 (old RV "10") while live RV is "11" -> 200 applied with fresh RV guard "11".
+	execReq.FromPreview = &preview1.FromPreview
 	beforeDispatch := state.dispatchCount
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", execReq, nil)
 	if rec.Code != http.StatusOK {
@@ -415,8 +414,8 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &execResp); err != nil {
 		t.Fatal(err)
 	}
-	if execResp.Outcome != pkgactions.OutcomeApplied || execResp.ExecutionID != "exec-1" || state.dispatchCount != beforeDispatch+1 {
-		t.Fatalf("execute resp=%+v dispatchCount=%d", execResp, state.dispatchCount)
+	if execResp.Outcome != pkgactions.OutcomeApplied || execResp.ExecutionID != "exec-1" || state.dispatchCount != beforeDispatch+1 || state.lastDispatchRV != "11" {
+		t.Fatalf("execute resp=%+v dispatchCount=%d lastDispatchRV=%q", execResp, state.dispatchCount, state.lastDispatchRV)
 	}
 
 	// Replay same executionId + same digest succeeds without incrementing dispatchCount and omits executedAs.
@@ -906,18 +905,18 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
 		{
-			name:       "scale_swap_field_test_to_rv_with_same_digest",
+			name:       "scale_reject_removed_field_test",
 			action:     "apps/Deployment/scale",
 			params:     `{"replicas":5}`,
-			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
-			wantStatus: http.StatusConflict,
-			wantCode:   pkgactions.ErrCodePreviewStale,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
 		{
-			name:       "scale_tamper_field_test_path",
+			name:       "scale_missing_rv_in_precondition",
 			action:     "apps/Deployment/scale",
 			params:     `{"replicas":5}`,
-			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/metadata/name","value":"web"}]}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1"}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
@@ -925,7 +924,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			name:       "scale_unknown_field_in_opaque_precondition",
 			action:     "apps/Deployment/scale",
 			params:     `{"replicas":5}`,
-			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/spec/replicas","value":2}],"extra":1}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10","extra":1}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
@@ -933,7 +932,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			name:       "pause_swap_rv_to_field_test",
 			action:     "apps/Deployment/pause",
 			params:     `{}`,
-			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/spec/paused","value":false}]}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1"}`,
 			wantStatus: http.StatusBadRequest,
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},

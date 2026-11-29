@@ -339,14 +339,9 @@
               "name": "checkout",
               "uid": "uid-deploy-1"
             },
-            "strategy": "field_test",
+            "strategy": "resource_version",
             "uid": "uid-deploy-1",
-            "fieldTests": [
-              {
-                "path": "/spec/replicas",
-                "value": 2
-              }
-            ]
+            "resourceVersion": "42"
           }
         ]
       }
@@ -375,14 +370,9 @@
               "name": "checkout",
               "uid": "uid-deploy-1"
             },
-            "strategy": "field_test",
+            "strategy": "resource_version",
             "uid": "uid-deploy-1",
-            "fieldTests": [
-              {
-                "path": "/spec/replicas",
-                "value": 2
-              }
-            ]
+            "resourceVersion": "42"
           }
         ]
       }
@@ -599,16 +589,6 @@
         "code": "api_version_unavailable",
         "message": "preview apiVersion \"apps/v1beta1\" does not match served \"apps/v1\"",
         "retry": "reapprove",
-        "executionId": "exec-01J0000001",
-        "dispatch": "not_dispatched"
-      }
-    },
-    {
-      "httpStatus": 409,
-      "body": {
-        "code": "preview_stale",
-        "message": "target resourceVersion changed after preview; refresh preview if unchanged",
-        "retry": "refresh_preview_if_unchanged",
         "executionId": "exec-01J0000001",
         "dispatch": "not_dispatched"
       }

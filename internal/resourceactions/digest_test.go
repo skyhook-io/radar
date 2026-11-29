@@ -176,7 +176,7 @@ func TestStrictDecodeAndValidation(t *testing.T) {
 		`null`,
 		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"resource_version","uid":"u1","resourceVersion":"10","extra":true}`,
 		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"resource_version","uid":"u1"}`,
-		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"field_test","uid":"u1","fieldTests":[{"path":"no-slash","value":1}]}`,
+		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"field_test","uid":"u1"}`,
 		`{"object":{"apiVersion":"v1","kind":"Pod","namespace":"prod","name":"p1"},"strategy":"uid_only","uid":"u1","resourceVersion":"10"}`,
 	} {
 		fp := &pkgactions.FromPreview{

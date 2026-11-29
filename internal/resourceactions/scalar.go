@@ -17,13 +17,12 @@ func init() {
 }
 
 type scalarActionSpec struct {
-	id           ActionID
-	resource     string
-	fieldPath    []string
-	forceRVGuard bool // true for Deployment pause where starting false can be omitted
-	rolloutCRD   bool
-	scale        bool
-	boolTarget   bool
+	id         ActionID
+	resource   string
+	fieldPath  []string
+	rolloutCRD bool
+	scale      bool
+	boolTarget bool
 }
 
 type preparedScalarState struct {
@@ -39,7 +38,7 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionDeploymentScale, resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
 		{id: pkgactions.ActionStatefulSetScale, resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
 		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutCRD: true, scale: true},
-		{id: pkgactions.ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), forceRVGuard: true, boolTarget: true},
+		{id: pkgactions.ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
@@ -73,22 +72,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 	}
 	ptr := k8score.JSONPointer(sp.fieldPath...)
 	def.Permissions = targetGetPatchPermissions(def.Key.Group, sp.resource)
-	def.ValidateGuard = func(pre Precondition) error {
-		if sp.forceRVGuard {
-			return requireStrategyGuard(def.ID, PreconditionResourceVersion)(pre)
-		}
-		switch pre.Strategy {
-		case PreconditionResourceVersion:
-			return nil
-		case PreconditionFieldTest:
-			if len(pre.FieldTests) != 1 || pre.FieldTests[0].Path != ptr {
-				return fmt.Errorf("%s field_test precondition must guard %s", def.ID, ptr)
-			}
-			return nil
-		default:
-			return fmt.Errorf("%s does not allow precondition strategy %q", def.ID, pre.Strategy)
-		}
-	}
+	def.ValidateGuard = requireStrategyGuard(def.ID, PreconditionResourceVersion)
 	if sp.rolloutCRD {
 		def.ResolveGVR = resolveRolloutGVR
 	}
@@ -105,8 +89,6 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 
 		var (
 			before       any
-			rawBefore    any
-			present      bool
 			after        any
 			digestParams = map[string]any{}
 			summary      string
@@ -119,9 +101,8 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			if readErr != nil {
 				return nil, ErrActionNotApplicable(fmt.Sprintf("%s has an unreadable %s field", targetDesc, ptr), readErr)
 			}
-			present = found
 			if found {
-				before, rawBefore = val, val
+				before = val
 			} else {
 				// Kubernetes defaults omitted spec.replicas to 1 for Deployment, StatefulSet, and Rollout.
 				before = int64(1)
@@ -129,11 +110,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			summary = fmt.Sprintf("Scale %s %s/%s from %d to %d replicas", def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), scaleParams.Replicas)
 		} else {
 			after = sp.boolTarget
-			val, found, readErr := readBoolField(live.Object, sp.fieldPath...)
+			val, _, readErr := readBoolField(live.Object, sp.fieldPath...)
 			if readErr != nil {
 				return nil, ErrActionNotApplicable(fmt.Sprintf("%s has an unreadable %s field", targetDesc, ptr), readErr)
 			}
-			present, before, rawBefore = found, val, val
+			before = val
 			summary = scalarBoolSummary(def.Key, call.Target.Namespace, call.Target.Name, val, sp.boolTarget)
 		}
 
@@ -144,13 +125,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			APIVersion: apiVersion,
 		}
 		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
-		pre := Precondition{Object: objRef, UID: uid}
-		if !sp.forceRVGuard && present {
-			pre.Strategy = PreconditionFieldTest
-			pre.FieldTests = []FieldAssertion{{Path: ptr, Value: rawBefore}}
-		} else {
-			pre.Strategy = PreconditionResourceVersion
-			pre.ResourceVersion = live.GetResourceVersion()
+		pre := Precondition{
+			Object:          objRef,
+			Strategy:        PreconditionResourceVersion,
+			UID:             uid,
+			ResourceVersion: live.GetResourceVersion(),
 		}
 		changes := []pkgactions.Change{{
 			Object:     objRef,
@@ -183,20 +162,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			UID:             pre.UID,
 			ResourceVersion: pre.ResourceVersion,
 		}
-		if pre.Strategy == PreconditionFieldTest && len(pre.FieldTests) == 1 {
-			patchPre.HasFieldTest = true
-			patchPre.FieldTestPath = pre.FieldTests[0].Path
-			patchPre.FieldTestValue = pre.FieldTests[0].Value
-		}
 
 		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		updated, err := k8score.ApplyScalarFieldPatch(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, patchPre, st.after, st.path...)
 		if err != nil {
-			if patchPre.HasFieldTest {
-				guard := &JSONPatchFieldGuard{Path: st.path, Value: patchPre.FieldTestValue}
-				return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, st.targetUID, guard, err, targetDesc)
-			}
-			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
+			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 		}
 		if !confirmScalarStored(updated, st.targetUID, st.path, st.after, sp.scale) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the write for "+targetDesc+" but did not confirm the expected stored value", nil)

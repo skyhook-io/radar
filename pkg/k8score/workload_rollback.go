@@ -114,13 +114,15 @@ func nonKeptDeploymentAnnotations(ann map[string]string) map[string]string {
 }
 
 // BuildDeploymentRollbackPatch builds the RFC 6902 JSON Patch restoring a
-// Deployment's pod template and annotations. When pinUID is non-empty, an
-// atomic test op on /metadata/uid is included alongside /metadata/resourceVersion.
+// Deployment's pod template and annotations. When pinUID is non-empty, a
+// replace op on /metadata/uid is included alongside /metadata/resourceVersion
+// so Kubernetes update UID immutability and RV conflict checks guard the write
+// without RFC 6902 test-op 422 ambiguity.
 func BuildDeploymentRollbackPatch(resourceVersion string, pinUID types.UID, template map[string]any, annotations map[string]string) ([]byte, error) {
 	ops := make([]map[string]any, 0, 4)
 	ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/resourceVersion", "value": resourceVersion})
 	if pinUID != "" {
-		ops = append(ops, map[string]any{"op": "test", "path": "/metadata/uid", "value": string(pinUID)})
+		ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/uid", "value": string(pinUID)})
 	}
 	ops = append(ops,
 		map[string]any{"op": "replace", "path": "/spec/template", "value": runtime.DeepCopyJSON(template)},

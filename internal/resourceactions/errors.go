@@ -1,16 +1,11 @@
 package resourceactions
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"net/http"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/dynamic"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
@@ -19,14 +14,15 @@ import (
 // Error is a structured D4 resource-action failure with explicit HTTP status,
 // error code, retry guidance, and dispatch certainty.
 type Error struct {
-	Status       int
-	Code         pkgactions.ErrorCode
-	Message      string
-	Retry        pkgactions.RetryPolicy
-	Dispatch     pkgactions.DispatchState
-	ExecutionID  string
-	AuditOutcome string
-	Cause        error
+	Status          int
+	Code            pkgactions.ErrorCode
+	Message         string
+	Retry           pkgactions.RetryPolicy
+	Dispatch        pkgactions.DispatchState
+	ExecutionID     string
+	AuditOutcome    string
+	Cause           error
+	guardedConflict bool
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -124,10 +120,6 @@ func ErrAPIVersionUnavailable(msg string) *Error {
 	return newError(http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
-func ErrPreviewStale(msg string) *Error {
-	return newError(http.StatusConflict, pkgactions.ErrCodePreviewStale, msg, pkgactions.RetryRefreshPreviewIfUnchanged, pkgactions.DispatchNotDispatched, "rejected", nil)
-}
-
 func ErrExecutionConflict(msg string) *Error {
 	return newError(http.StatusConflict, pkgactions.ErrCodeExecutionConflict, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
@@ -173,8 +165,8 @@ func ClassifyReadError(err error, targetDesc string) *Error {
 	}
 }
 
-// ClassifyPreconditionedWriteError maps a Kubernetes write error for a normal
-// preconditioned PATCH/CREATE where definitive pre-persistence rejections are
+// ClassifyPreconditionedWriteError maps a Kubernetes write error for a
+// non-RV-guarded write where definitive pre-persistence rejections are
 // distinguishable from ambiguous post-dispatch failures. Never returns retry:later.
 func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	if err == nil {
@@ -193,72 +185,30 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 		return ErrIdentityRequired(http.StatusUnauthorized, "Kubernetes rejected caller credentials")
 	case workloadrestart.IsImmutableUID(err):
 		return ErrTargetReplaced(targetDesc + " was replaced after preview")
-	case apierrors.IsConflict(err):
-		return ErrPreviewStale(targetDesc + " changed version after preview; refresh preview if unchanged")
-	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
+	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err), apierrors.IsConflict(err):
 		return ErrActionNotApplicable("Kubernetes rejected the change for "+targetDesc, err)
 	default:
 		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
 	}
 }
 
-// JSONPatchFieldGuard names one known field path and its previewed before-value
-// asserted by a Radar-built RFC 6902 JSON Patch test op.
-type JSONPatchFieldGuard struct {
-	Path  []string
-	Value any
-}
-
-// ClassifyJSONPatchWriteError classifies errors from Radar-built RFC 6902 JSON
-// Patches carrying /metadata/uid and/or field test ops. Kubernetes apiserver
-// reports failed JSON Patch test ops as HTTP 422 Invalid with no Details.Causes
-// and a generic message, so a cause-less 422 triggers a caller-bound read-only
-// GET to prove whether the target disappeared, was replaced, or its guarded
-// field changed; unchanged guards fall through as validation/admission refusals.
-func ClassifyJSONPatchWriteError(
-	ctx context.Context,
-	client dynamic.Interface,
-	gvr schema.GroupVersionResource,
-	namespace, name, expectedUID string,
-	fieldGuard *JSONPatchFieldGuard,
-	err error,
-	targetDesc string,
-) *Error {
+// ClassifyRVGuardedWriteError maps a Kubernetes write error for a write guarded
+// by metadata.uid and metadata.resourceVersion. A Kubernetes 409 Conflict is
+// tagged as a guarded conflict so Engine.Execute can perform its single bounded
+// re-prepare and retry; if a second conflict occurs, it surfaces as
+// temporarily_unavailable (not_dispatched, retry: later).
+func ClassifyRVGuardedWriteError(err error, targetDesc string) *Error {
 	if err == nil {
 		return nil
 	}
-	if apierrors.IsInvalid(err) && hasNoValidationCauses(err) && client != nil && expectedUID != "" {
-		live, getErr := client.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(getErr) {
-			return ErrTargetNotFound(targetDesc+" was not found", getErr)
-		}
-		if getErr == nil && live != nil {
-			if string(live.GetUID()) != expectedUID {
-				return ErrTargetReplaced(targetDesc + " was replaced after preview")
-			}
-			if fieldGuard != nil && len(fieldGuard.Path) > 0 && !liveFieldMatches(live.Object, fieldGuard.Path, fieldGuard.Value) {
-				return ErrPreviewMismatch(targetDesc + " changed after preview")
-			}
-		}
+	var actionErr *Error
+	if errors.As(err, &actionErr) {
+		return actionErr
+	}
+	if apierrors.IsConflict(err) {
+		out := ErrTemporarilyUnavailable(http.StatusServiceUnavailable, targetDesc+" changed concurrently; retry later", err)
+		out.guardedConflict = true
+		return out
 	}
 	return ClassifyPreconditionedWriteError(err, targetDesc)
-}
-
-func liveFieldMatches(obj map[string]any, path []string, expected any) bool {
-	liveVal, found, err := unstructured.NestedFieldNoCopy(obj, path...)
-	if err != nil || !found {
-		return false
-	}
-	gotCanonical, errGot := CanonicalJSON(liveVal)
-	wantCanonical, errWant := CanonicalJSON(expected)
-	return errGot == nil && errWant == nil && bytes.Equal(gotCanonical, wantCanonical)
-}
-
-func hasNoValidationCauses(err error) bool {
-	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
-		return false
-	}
-	details := status.Status().Details
-	return details == nil || len(details.Causes) == 0
 }

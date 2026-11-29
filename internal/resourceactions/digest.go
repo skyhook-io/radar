@@ -75,7 +75,11 @@ func ComputeDigest(input DigestInput) (string, error) {
 	if input.Changes == nil {
 		input.Changes = []pkgactions.Change{}
 	}
-	canonical, err := CanonicalJSON(input)
+	return canonicalSHA256(input)
+}
+
+func canonicalSHA256(v any) (string, error) {
+	canonical, err := CanonicalJSON(v)
 	if err != nil {
 		return "", err
 	}

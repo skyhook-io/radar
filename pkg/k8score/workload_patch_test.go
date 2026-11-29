@@ -20,28 +20,7 @@ func TestBuildScalarFieldPatchModes(t *testing.T) {
 		t.Fatalf("body = %s", body)
 	}
 
-	// 2. Atomic JSON Patch field test (present scalar field).
-	pt, body, err = BuildScalarFieldPatch(&ScalarPatchPrecondition{
-		UID:            "uid-1",
-		HasFieldTest:   true,
-		FieldTestPath:  "/spec/replicas",
-		FieldTestValue: int64(2),
-	}, int64(5), ScalePatchPath()...)
-	if err != nil {
-		t.Fatalf("field test patch error: %v", err)
-	}
-	if pt != types.JSONPatchType {
-		t.Fatalf("patch type = %q, want json patch", pt)
-	}
-	var ops []map[string]any
-	if err := json.Unmarshal(body, &ops); err != nil {
-		t.Fatalf("unmarshal json patch: %v", err)
-	}
-	if len(ops) != 3 || ops[0]["op"] != "test" || ops[0]["path"] != "/metadata/uid" || ops[1]["op"] != "test" || ops[1]["path"] != "/spec/replicas" || ops[2]["op"] != "replace" {
-		t.Fatalf("unexpected ops: %+v", ops)
-	}
-
-	// 3. UID + RV merge patch (absent/defaulted field or Deployment pause).
+	// 2. Preconditioned UID + RV merge patch.
 	pt, body, err = BuildScalarFieldPatch(&ScalarPatchPrecondition{
 		UID:             "uid-1",
 		ResourceVersion: "42",
@@ -59,5 +38,19 @@ func TestBuildScalarFieldPatchModes(t *testing.T) {
 	meta := merge["metadata"].(map[string]any)
 	if meta["uid"] != "uid-1" || meta["resourceVersion"] != "42" {
 		t.Fatalf("metadata = %+v", meta)
+	}
+	spec := merge["spec"].(map[string]any)
+	if spec["paused"] != true {
+		t.Fatalf("spec = %+v", spec)
+	}
+
+	// 3. Incomplete preconditions are rejected.
+	for _, bad := range []*ScalarPatchPrecondition{
+		{UID: "uid-1"},
+		{ResourceVersion: "42"},
+	} {
+		if _, _, err := BuildScalarFieldPatch(bad, int64(3), ScalePatchPath()...); err == nil {
+			t.Fatalf("expected error for incomplete precondition %+v", bad)
+		}
 	}
 }
