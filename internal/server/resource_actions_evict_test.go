@@ -99,15 +99,15 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 		if entry.Observe != wantObs {
 			t.Errorf("%s observe = %v, want %v", entry.ID, entry.Observe, wantObs)
 		}
-		if !entry.Reviewable || entry.ActionVersion != 1 || entry.Scope != pkgactions.ScopeNamespaced {
+		if entry.ActionVersion != 1 || entry.Scope != pkgactions.ScopeNamespaced {
 			t.Errorf("%s metadata = %+v", entry.ID, entry)
-		}
-		if entry.EffectClasses == nil || len(entry.EffectClasses) != 0 {
-			t.Errorf("%s effectClasses = %#v, want []", entry.ID, entry.EffectClasses)
 		}
 		if ap, ok := entry.ParametersSchema["additionalProperties"].(bool); !ok || ap {
 			t.Errorf("%s parametersSchema must be closed (additionalProperties:false): %+v", entry.ID, entry.ParametersSchema)
 		}
+	}
+	if strings.Contains(rec.Body.String(), `"reviewable"`) || strings.Contains(rec.Body.String(), `"effectClasses"`) {
+		t.Fatalf("catalog JSON must omit removed reviewable/effectClasses fields: %s", rec.Body.String())
 	}
 
 	// GET /api/capabilities also advertises resourceActions:true and contractVersion:1 with the same 14 IDs.
@@ -267,11 +267,11 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 	}
 	var execResp pkgactions.ExecuteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &execResp)
-	if execResp.Outcome != pkgactions.OutcomeAccepted || evictPostCount != 1 {
+	if execResp.Outcome != pkgactions.OutcomeAccepted || evictPostCount != 1 || execResp.ExecutedAs == nil || execResp.ExecutedAs.User == "" {
 		t.Fatalf("execResp=%+v postCount=%d", execResp, evictPostCount)
 	}
-	if strings.TrimSpace(rec.Body.String()) != `{"executionId":"evict-1","outcome":"accepted"}` {
-		t.Fatalf("202 accepted body = %s, want minimal accepted envelope", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `"effects"`) {
+		t.Fatalf("202 accepted body must omit effects: %s", rec.Body.String())
 	}
 	if !strings.Contains(lastEvictionBody, `"uid":"pod-uid-1"`) || strings.Contains(lastEvictionBody, `"resourceVersion"`) {
 		t.Fatalf("eviction POST body = %s, want UID only without resourceVersion", lastEvictionBody)

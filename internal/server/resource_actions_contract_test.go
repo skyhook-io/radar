@@ -249,8 +249,11 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	if cat.ContractVersion != 1 || len(cat.Actions) != 2 {
 		t.Fatalf("catalog = %+v", cat)
 	}
-	if cat.Actions[0].ID != "apps/Deployment/scale" || !cat.Actions[0].Observe || cat.Actions[0].EffectClasses == nil || len(cat.Actions[0].EffectClasses) != 0 {
+	if cat.Actions[0].ID != "apps/Deployment/scale" || !cat.Actions[0].Observe {
 		t.Fatalf("catalog[0] = %+v", cat.Actions[0])
+	}
+	if strings.Contains(rec.Body.String(), `"reviewable"`) || strings.Contains(rec.Body.String(), `"effectClasses"`) {
+		t.Fatalf("catalog must not emit removed reviewable/effectClasses fields: %s", rec.Body.String())
 	}
 
 	// 2. Unknown action -> 404 action_not_found.
@@ -266,6 +269,10 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"extra":1}`, nil)
 	if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
 		t.Fatalf("unknown field: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web","apiVersion":"apps/v1"},"parameters":{"replicas":5}}`, nil)
+	if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
+		t.Fatalf("removed target.apiVersion field must fail strict decoding: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"name":"web"},"parameters":{"replicas":5}}`, nil)
 	if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
@@ -472,11 +479,11 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &accResp); err != nil {
 		t.Fatal(err)
 	}
-	if accResp.Outcome != pkgactions.OutcomeAccepted || accResp.ExecutionID != "exec-accepted" {
+	if accResp.Outcome != pkgactions.OutcomeAccepted || accResp.ExecutionID != "exec-accepted" || accResp.ExecutedAs == nil || accResp.ExecutedAs.User != "local-kubeconfig" {
 		t.Fatalf("accepted resp = %+v", accResp)
 	}
-	if strings.Contains(rec.Body.String(), `"effects"`) || strings.Contains(rec.Body.String(), `"executedAs"`) {
-		t.Fatalf("202 accepted envelope must contain only executionId and outcome: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), `"effects"`) {
+		t.Fatalf("202 accepted envelope must omit effects: %s", rec.Body.String())
 	}
 
 	// Noop path (replicas already 2) -> 200 noop with zero dispatch and explicit empty effects [].

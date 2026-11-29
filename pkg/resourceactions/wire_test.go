@@ -111,9 +111,21 @@ func TestExecuteResponseEnvelopesJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantAccepted := `{"executionId":"exec-evict","outcome":"accepted"}`
+	wantAccepted := `{"executionId":"exec-evict","outcome":"accepted","executedAs":{"user":"alice@example.com","groups":["devs"]}}`
 	if string(acceptedRaw) != wantAccepted {
 		t.Fatalf("accepted JSON = %s, want %s", acceptedRaw, wantAccepted)
+	}
+
+	unattributedAcceptedRaw, err := json.Marshal(ExecuteResponse{
+		ExecutionID: "exec-evict-unattributed",
+		Outcome:     OutcomeAccepted,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantUnattributedAccepted := `{"executionId":"exec-evict-unattributed","outcome":"accepted"}`
+	if string(unattributedAcceptedRaw) != wantUnattributedAccepted {
+		t.Fatalf("unattributed accepted JSON = %s, want %s", unattributedAcceptedRaw, wantUnattributedAccepted)
 	}
 }
 

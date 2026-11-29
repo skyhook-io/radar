@@ -120,9 +120,6 @@ func ValidateTargetRef(target pkgactions.TargetRef, scope pkgactions.TargetScope
 	if strings.TrimSpace(target.Name) == "" || target.Name != strings.TrimSpace(target.Name) {
 		return errors.New("target.name must be a non-empty string without leading or trailing whitespace")
 	}
-	if target.APIVersion != "" {
-		return errors.New("target.apiVersion is reserved and not accepted by this action")
-	}
 	switch scope {
 	case pkgactions.ScopeNamespaced:
 		if strings.TrimSpace(target.Namespace) == "" || target.Namespace != strings.TrimSpace(target.Namespace) {

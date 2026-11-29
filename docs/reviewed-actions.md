@@ -14,8 +14,8 @@ Radar exposes one generic, reviewed resource-action API alongside its frozen leg
 
 - `{group}` uses the literal `core` for the core API group (`""`), e.g. `/api/resource-actions/core/Pod/evict/preview`.
 - Request bodies are strictly decoded (closed schemas): unknown fields, duplicate keys, `null` bodies, and trailing tokens are rejected with `400 invalid_request`. `fromPreview.preconditions` entries are opaque JSON objects to clients and strictly parsed inside Radar.
-- `target` carries `{namespace?, name}` (with optional reserved `apiVersion` for future freeform actions). `namespace` is required for namespaced actions and rejected for cluster-scoped actions. Group and kind never appear in the body.
-- `facts` entries use `{"state":"known","value":...}` (with literal `value: null` for known absence) or `{"state":"incomplete","reason":"..."}` (no `value` field). `effectClasses` is reserved and `[]` in v1.
+- `target` carries `{namespace?, name}`. `namespace` is required for namespaced actions and rejected for cluster-scoped actions. Group, kind, and `apiVersion` never appear in the request target body.
+- `facts` entries use `{"state":"known","value":...}` (with literal `value: null` for known absence) or `{"state":"incomplete","reason":"..."}` (no `value` field).
 - `GET /api/capabilities` advertises `features.resourceActions: true` and `reviewedActions: {contractVersion: 1, actions: [...]}`.
 
 ## Caller Identity and Authorization
@@ -23,7 +23,7 @@ Radar exposes one generic, reviewed resource-action API alongside its frozen leg
 - Every preview, access, observe, and execute call runs under the caller's request-bound cluster connection (`X-Radar-Connection`) and Kubernetes identity. Radar never falls back to its own ServiceAccount to satisfy a denied read or write.
 - Read-only stages (`access`, `preview`, `observe`) may run under an authorized read-only background identity (such as `radar:ai:*` / `radar:system:*`) subject to that identity's own Kubernetes RBAC.
 - `execute` requires an acting human identity whenever Radar runs with authentication enabled, in cloud mode, over a configured cloud tunnel, or on a request carrying the trusted tunnel marker — enforced server-side with `401`/`403 identity_required`, without relying on a request flag.
-- `preview` echoes `previewedAs` and fresh `200` `execute` responses (`applied`/`noop`) echo `executedAs` (`{user, groups}`). In auth-disabled mode, Radar reports the request-local label `local-kubeconfig` (kubeconfig mode) or `in-cluster-serviceaccount` (in-cluster mode) rather than fabricating a Kubernetes username.
+- `preview` echoes `previewedAs` and fresh execute responses (`200 applied`/`noop` with `effects`, and `202 accepted` without `effects`) echo `executedAs` (`{user, groups}`). In auth-disabled mode, Radar reports the request-local label `local-kubeconfig` (kubeconfig mode) or `in-cluster-serviceaccount` (in-cluster mode) rather than fabricating a Kubernetes username.
 - Recovered replay responses (`applied` recovered from a native restart marker or deterministic CronJob Job) omit `executedAs` because Kubernetes attempt markers do not record which principal originally dispatched the write.
 - Replay recovery is scoped to the action and target while matching `(actionId, targetUID, digest)` evidence survives; Hub owns global execution ID uniqueness and durable attempt records.
 

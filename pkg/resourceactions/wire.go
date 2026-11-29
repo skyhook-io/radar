@@ -33,7 +33,6 @@ type CatalogResponse struct {
 }
 
 // CatalogEntry describes one static, caller-independent reviewable action.
-// EffectClasses is reserved for future effect classification and is [] in v1.
 type CatalogEntry struct {
 	ID               ActionID       `json:"id"`
 	ActionVersion    int            `json:"actionVersion"`
@@ -41,18 +40,14 @@ type CatalogEntry struct {
 	Verb             string         `json:"verb"`
 	Scope            TargetScope    `json:"scope"`
 	ParametersSchema map[string]any `json:"parametersSchema"`
-	Reviewable       bool           `json:"reviewable"`
 	Observe          bool           `json:"observe"`
-	EffectClasses    []string       `json:"effectClasses"`
 }
 
 // TargetRef identifies the target resource in a request body. Group and Kind
-// live in the URL path, never in the body. APIVersion is reserved for future
-// freeform actions and is rejected by v1 typed actions.
+// live in the URL path, never in the body.
 type TargetRef struct {
-	Namespace  string `json:"namespace,omitempty"`
-	Name       string `json:"name"`
-	APIVersion string `json:"apiVersion,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 }
 
 // ResolvedTarget identifies the live Kubernetes target resolved during preview.
@@ -249,7 +244,8 @@ type ExecuteRequest struct {
 // ExecuteResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/execute.
 // Status 200 carries applied|noop with effects ([] for noop) and executedAs
 // when known (omitted on recovered replays where Kubernetes evidence does not
-// attribute the original actor). Status 202 carries accepted without effects.
+// attribute the original actor). Status 202 carries accepted with executedAs
+// for fresh calls and without effects.
 type ExecuteResponse struct {
 	ExecutionID string          `json:"executionId"`
 	Outcome     ExecuteOutcome  `json:"outcome"`
@@ -260,11 +256,13 @@ type ExecuteResponse struct {
 func (r ExecuteResponse) MarshalJSON() ([]byte, error) {
 	if r.Outcome == OutcomeAccepted {
 		return json.Marshal(struct {
-			ExecutionID string         `json:"executionId"`
-			Outcome     ExecuteOutcome `json:"outcome"`
+			ExecutionID string          `json:"executionId"`
+			Outcome     ExecuteOutcome  `json:"outcome"`
+			ExecutedAs  *CallerIdentity `json:"executedAs,omitempty"`
 		}{
 			ExecutionID: r.ExecutionID,
 			Outcome:     r.Outcome,
+			ExecutedAs:  r.ExecutedAs,
 		})
 	}
 	effects := r.Effects

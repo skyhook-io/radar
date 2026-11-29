@@ -108,9 +108,7 @@ func (d ActionDefinition) CatalogEntry() pkgactions.CatalogEntry {
 		Verb:             d.Key.Verb,
 		Scope:            d.Scope,
 		ParametersSchema: schema,
-		Reviewable:       true,
 		Observe:          d.Replay != nil,
-		EffectClasses:    []string{},
 	}
 }
 
@@ -396,9 +394,9 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 	resp := &pkgactions.ExecuteResponse{
 		ExecutionID: req.ExecutionID,
 		Outcome:     result.Outcome,
+		ExecutedAs:  &caller,
 	}
 	if result.Outcome != pkgactions.OutcomeAccepted {
-		resp.ExecutedAs = &caller
 		resp.Effects = result.Effects
 		if resp.Effects == nil {
 			resp.Effects = []pkgactions.Effect{}

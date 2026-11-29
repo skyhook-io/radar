@@ -10,7 +10,7 @@ import (
 
 type contractFixtureFile struct {
 	ContractVersion int             `json:"contractVersion"`
-	Catalog         CatalogResponse `json:"catalog"`
+	Catalog         json.RawMessage `json:"catalog"`
 	Access          struct {
 		Request  json.RawMessage `json:"request"`
 		Response json.RawMessage `json:"response"`
@@ -78,8 +78,9 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 	if err := json.Unmarshal(raw, &fx); err != nil {
 		t.Fatalf("unmarshal contract_fixtures.json: %v", err)
 	}
-	if fx.ContractVersion != ContractVersion || len(fx.Catalog.Actions) != 14 {
-		t.Fatalf("contractVersion=%d actions=%d, want 1/14", fx.ContractVersion, len(fx.Catalog.Actions))
+	catalog := assertRoundTripExact[CatalogResponse](t, "catalog", fx.Catalog)
+	if fx.ContractVersion != ContractVersion || len(catalog.Actions) != 14 {
+		t.Fatalf("contractVersion=%d actions=%d, want 1/14", fx.ContractVersion, len(catalog.Actions))
 	}
 
 	assertRoundTripExact[AccessRequest](t, "access.request", fx.Access.Request)
@@ -102,7 +103,10 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 	assertRoundTripExact[ExecuteResponse](t, "execute.appliedResponse", fx.Execute.AppliedResponse)
 	assertRoundTripExact[ExecuteResponse](t, "execute.replayedResponse", fx.Execute.ReplayedResponse)
 	assertRoundTripExact[ExecuteResponse](t, "execute.noopResponse", fx.Execute.NoopResponse)
-	assertRoundTripExact[ExecuteResponse](t, "execute.acceptedResponse", fx.Execute.AcceptedResponse)
+	accepted := assertRoundTripExact[ExecuteResponse](t, "execute.acceptedResponse", fx.Execute.AcceptedResponse)
+	if accepted.Outcome != OutcomeAccepted || accepted.ExecutedAs == nil || accepted.ExecutedAs.User == "" || accepted.Effects != nil {
+		t.Fatalf("execute.acceptedResponse = %+v, want attributed accepted without effects", accepted)
+	}
 
 	assertRoundTripExact[ObserveRequest](t, "observe.request", fx.Observe.Request)
 	assertRoundTripExact[ObserveResponse](t, "observe.landedResponse", fx.Observe.LandedResponse)
