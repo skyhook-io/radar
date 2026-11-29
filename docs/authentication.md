@@ -126,9 +126,13 @@ To run the check in a signed-in Radar UI, configure the installation once.
 
    ```yaml
    env:
-     - name: RADAR_JAVA4SHELL_ECR_REGISTRIES
+     - name: RADAR_ECR_REGISTRIES
        value: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
    ```
+
+   Radar also reads this setting's earlier name, `RADAR_JAVA4SHELL_ECR_REGISTRIES`,
+   when `RADAR_ECR_REGISTRIES` is unset. The same hosts also let Radar read
+   private ECR images for a workload's [Source](workload-source.md).
 
 3. Once the updated Radar Pod is running, rerun the check as a signed-in user
    with the Pod read and exec permissions above.

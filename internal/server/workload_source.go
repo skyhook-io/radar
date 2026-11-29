@@ -236,7 +236,7 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 			if ctx.Err() != nil || !current() {
 				return images.RegistryAccess{}
 			}
-			access := s.registryAccess(r.WithContext(ctx), cache, pod)
+			access := s.workloadSourceRegistryAccess(r.WithContext(ctx), cache, pod)
 			if ctx.Err() != nil || !current() {
 				return images.RegistryAccess{}
 			}

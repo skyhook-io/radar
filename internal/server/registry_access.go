@@ -36,6 +36,39 @@ func (s *Server) registryAccess(r *http.Request, cache *k8s.ResourceCache, pod *
 		allowed, checked := s.imageExecDecision(r, pod.Namespace)
 		access.RadarCredentials = allowed && checked
 	}
+	for _, secret := range podPullSecrets(cache, pod) {
+		if user != nil && !access.RadarCredentials {
+			if allowed, checked := s.imagePullSecretDecision(r, pod.Namespace, secret.Name); !allowed || !checked {
+				continue
+			}
+		}
+		access.PullSecrets = append(access.PullSecrets, secret)
+	}
+	return access
+}
+
+// workloadSourceRegistryAccess is the credential rule for the workload source
+// read. That read downloads only manifests, the image config and provenance,
+// and returns repository and commit values, never file contents, so a
+// signed-in user who can `get` the Pod may use Radar's own credentials and all
+// of the Pod's cached pull Secrets for it. Image inspection keeps
+// registryAccess's stricter rule because it reads the image's files. Without a
+// signed-in user the rules are registryAccess's: a shared listener never uses
+// Radar's own credentials.
+func (s *Server) workloadSourceRegistryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.RegistryAccess {
+	if auth.UserFromContext(r.Context()) == nil {
+		return s.registryAccess(r, cache, pod)
+	}
+	if allowed, checked := s.imagePodReadDecision(r, pod.Namespace); !allowed || !checked {
+		return images.RegistryAccess{}
+	}
+	return images.RegistryAccess{RadarCredentials: true, PullSecrets: podPullSecrets(cache, pod)}
+}
+
+// podPullSecrets returns the Docker-config pull Secrets the Pod names that are
+// held in Radar's cache.
+func podPullSecrets(cache *k8s.ResourceCache, pod *corev1.Pod) []*corev1.Secret {
+	var secrets []*corev1.Secret
 	for _, ref := range pod.Spec.ImagePullSecrets {
 		if ref.Name == "" {
 			continue
@@ -48,12 +81,7 @@ func (s *Server) registryAccess(r *http.Request, cache *k8s.ResourceCache, pod *
 		if secret.Type != corev1.SecretTypeDockerConfigJson {
 			continue
 		}
-		if user != nil && !access.RadarCredentials {
-			if allowed, checked := s.imagePullSecretDecision(r, pod.Namespace, ref.Name); !allowed || !checked {
-				continue
-			}
-		}
-		access.PullSecrets = append(access.PullSecrets, secret)
+		secrets = append(secrets, secret)
 	}
-	return access
+	return secrets
 }
