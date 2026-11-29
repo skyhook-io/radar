@@ -3,36 +3,14 @@
 // Mirrors pkg/resourceactions (Go); both sides are verified against
 // pkg/resourceactions/testdata/typed_review_fixtures.json.
 
-export const SCALAR_RESOURCE_ACTION_IDS = [
-  'apps/DaemonSet/restart',
-  'apps/Deployment/pause',
-  'apps/Deployment/restart',
-  'apps/Deployment/resume',
-  'apps/Deployment/scale',
-  'apps/StatefulSet/restart',
-  'apps/StatefulSet/scale',
-  'argoproj.io/Rollout/restart',
-  'argoproj.io/Rollout/scale',
-  'batch/CronJob/resume',
-  'batch/CronJob/suspend',
-] as const
+export type ResourceActionID = keyof typeof ACTION_META
+type ScalarFamily = 'scale' | 'bool-toggle' | 'restart'
 
-export type ScalarResourceActionID = (typeof SCALAR_RESOURCE_ACTION_IDS)[number]
+export type ScalarResourceActionID = {
+  [ID in ResourceActionID]: (typeof ACTION_META)[ID]['family'] extends ScalarFamily ? ID : never
+}[ResourceActionID]
 
-export const TYPED_RESOURCE_ACTION_IDS = [
-  'apps/Deployment/rollback',
-  'batch/CronJob/trigger',
-  'core/Pod/evict',
-] as const
-
-export type TypedResourceActionID = (typeof TYPED_RESOURCE_ACTION_IDS)[number]
-
-export const RESOURCE_ACTION_IDS = [
-  ...SCALAR_RESOURCE_ACTION_IDS,
-  ...TYPED_RESOURCE_ACTION_IDS,
-] as const
-
-export type ResourceActionID = (typeof RESOURCE_ACTION_IDS)[number]
+export type TypedResourceActionID = Exclude<ResourceActionID, ScalarResourceActionID>
 
 /** Capability projection published on GET /api/capabilities (`reviewedActions`). */
 export interface ReviewedActionsCapability {
@@ -348,29 +326,39 @@ function isValidRestartMarker(actionId: ResourceActionID, value: unknown): value
 }
 
 interface ActionMeta {
-  group: string
-  kind: string
-  namespaced: boolean
+  clusterScoped?: boolean
   outcome: ActionOutcome
-  family: 'scale' | 'bool-toggle' | 'restart' | 'rollback' | 'trigger' | 'evict'
+  family: ScalarFamily | 'rollback' | 'trigger' | 'evict'
 }
 
-const ACTION_META: Record<ResourceActionID, ActionMeta> = {
-  'apps/DaemonSet/restart': { group: 'apps', kind: 'DaemonSet', namespaced: true, outcome: 'stored', family: 'restart' },
-  'apps/Deployment/pause': { group: 'apps', kind: 'Deployment', namespaced: true, outcome: 'stored', family: 'bool-toggle' },
-  'apps/Deployment/restart': { group: 'apps', kind: 'Deployment', namespaced: true, outcome: 'stored', family: 'restart' },
-  'apps/Deployment/resume': { group: 'apps', kind: 'Deployment', namespaced: true, outcome: 'stored', family: 'bool-toggle' },
-  'apps/Deployment/rollback': { group: 'apps', kind: 'Deployment', namespaced: true, outcome: 'stored', family: 'rollback' },
-  'apps/Deployment/scale': { group: 'apps', kind: 'Deployment', namespaced: true, outcome: 'stored', family: 'scale' },
-  'apps/StatefulSet/restart': { group: 'apps', kind: 'StatefulSet', namespaced: true, outcome: 'stored', family: 'restart' },
-  'apps/StatefulSet/scale': { group: 'apps', kind: 'StatefulSet', namespaced: true, outcome: 'stored', family: 'scale' },
-  'argoproj.io/Rollout/restart': { group: 'argoproj.io', kind: 'Rollout', namespaced: true, outcome: 'stored', family: 'restart' },
-  'argoproj.io/Rollout/scale': { group: 'argoproj.io', kind: 'Rollout', namespaced: true, outcome: 'stored', family: 'scale' },
-  'batch/CronJob/resume': { group: 'batch', kind: 'CronJob', namespaced: true, outcome: 'stored', family: 'bool-toggle' },
-  'batch/CronJob/suspend': { group: 'batch', kind: 'CronJob', namespaced: true, outcome: 'stored', family: 'bool-toggle' },
-  'batch/CronJob/trigger': { group: 'batch', kind: 'CronJob', namespaced: true, outcome: 'created', family: 'trigger' },
-  'core/Pod/evict': { group: '', kind: 'Pod', namespaced: true, outcome: 'accepted', family: 'evict' },
+const ACTION_META = {
+  'apps/DaemonSet/restart': { outcome: 'stored', family: 'restart' },
+  'apps/Deployment/pause': { outcome: 'stored', family: 'bool-toggle' },
+  'apps/Deployment/restart': { outcome: 'stored', family: 'restart' },
+  'apps/Deployment/resume': { outcome: 'stored', family: 'bool-toggle' },
+  'apps/Deployment/rollback': { outcome: 'stored', family: 'rollback' },
+  'apps/Deployment/scale': { outcome: 'stored', family: 'scale' },
+  'apps/StatefulSet/restart': { outcome: 'stored', family: 'restart' },
+  'apps/StatefulSet/scale': { outcome: 'stored', family: 'scale' },
+  'argoproj.io/Rollout/restart': { outcome: 'stored', family: 'restart' },
+  'argoproj.io/Rollout/scale': { outcome: 'stored', family: 'scale' },
+  'batch/CronJob/resume': { outcome: 'stored', family: 'bool-toggle' },
+  'batch/CronJob/suspend': { outcome: 'stored', family: 'bool-toggle' },
+  'batch/CronJob/trigger': { outcome: 'created', family: 'trigger' },
+  'core/Pod/evict': { outcome: 'accepted', family: 'evict' },
+} as const satisfies Record<string, ActionMeta>
+
+export const RESOURCE_ACTION_IDS = Object.keys(ACTION_META) as ResourceActionID[]
+
+function isScalarAction(id: ResourceActionID): id is ScalarResourceActionID {
+  const family = ACTION_META[id].family
+  return family === 'scale' || family === 'bool-toggle' || family === 'restart'
 }
+
+export const SCALAR_RESOURCE_ACTION_IDS = RESOURCE_ACTION_IDS.filter(isScalarAction)
+export const TYPED_RESOURCE_ACTION_IDS = RESOURCE_ACTION_IDS.filter(
+  (id): id is TypedResourceActionID => !isScalarAction(id),
+)
 
 export function isResourceActionID(value: unknown): value is ResourceActionID {
   return typeof value === 'string' && Object.prototype.hasOwnProperty.call(ACTION_META, value)
@@ -378,13 +366,13 @@ export function isResourceActionID(value: unknown): value is ResourceActionID {
 
 function isObservedActionTarget(
   value: unknown,
+  actionId: ResourceActionID,
   meta: ActionMeta,
 ): value is ObservedActionTarget {
   if (!isRecord(value)) return false
-  if (value.group !== meta.group || value.kind !== meta.kind) return false
-  if (meta.namespaced) {
-    if (!isNonEmptyString(value.namespace)) return false
-  } else if (value.namespace !== undefined) {
+  const [group, kind] = actionId.split('/')
+  if (value.group !== (group === 'core' ? '' : group) || value.kind !== kind) return false
+  if (meta.clusterScoped ? value.namespace !== undefined : !isNonEmptyString(value.namespace)) {
     return false
   }
   if (
@@ -460,7 +448,7 @@ function hasValidPreviewParameters(
 function hasValidPreviewTargetChange(value: Record<string, unknown>, requireParameters: boolean): boolean {
   if (!isResourceActionID(value.actionId)) return false
   const meta = ACTION_META[value.actionId]
-  if (!isObservedActionTarget(value.target, meta)) return false
+  if (!isObservedActionTarget(value.target, value.actionId, meta)) return false
   if (!isRecord(value.change)) return false
 
   const c = value.change
@@ -542,7 +530,7 @@ export function isActionPreview(value: unknown): value is ActionPreview {
 export function isActionResultDetails(value: unknown): value is ActionResultDetails {
   if (!isRecord(value) || !isResourceActionID(value.actionId)) return false
   const meta = ACTION_META[value.actionId]
-  if (!isObservedActionTarget(value.target, meta)) return false
+  if (!isObservedActionTarget(value.target, value.actionId, meta)) return false
   if (!isRecord(value.result)) return false
 
   const r = value.result

@@ -255,16 +255,19 @@ func NewScalarActionHandler(prepare ReviewHandler) ActionHandler {
 }
 
 func buildScalarPreview(spec pkgactions.Spec, target pkgactions.ObservedTarget, previewToken string, prepared PreparedReview) (pkgactions.ActionPreview, error) {
-	if prepared.PreviewChange == nil {
-		if _, known := pkgactions.LookupByID(spec.ID); known {
-			return pkgactions.NewActionPreview(spec.ID, target, prepared.ExecuteParameters, previewToken, pkgactions.FieldChange{
-				Field:  prepared.Field,
-				Before: prepared.Before,
-				After:  prepared.After,
-				Effect: prepared.Effect,
-			})
+	changePayload := prepared.PreviewChange
+	if changePayload == nil {
+		changePayload = pkgactions.FieldChange{
+			Field:  prepared.Field,
+			Before: prepared.Before,
+			After:  prepared.After,
+			Effect: prepared.Effect,
 		}
 	}
+	if _, known := pkgactions.LookupByID(spec.ID); known {
+		return pkgactions.NewActionPreview(spec.ID, target, prepared.ExecuteParameters, previewToken, changePayload)
+	}
+	// Custom test registrations do not have a portable spec.
 	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
 		return pkgactions.ActionPreview{}, err
 	}
@@ -274,15 +277,6 @@ func buildScalarPreview(spec pkgactions.Spec, target pkgactions.ObservedTarget, 
 	rawParams, err := pkgactions.MarshalRawJSON(prepared.ExecuteParameters)
 	if err != nil {
 		return pkgactions.ActionPreview{}, err
-	}
-	changePayload := prepared.PreviewChange
-	if changePayload == nil {
-		changePayload = pkgactions.FieldChange{
-			Field:  prepared.Field,
-			Before: prepared.Before,
-			After:  prepared.After,
-			Effect: prepared.Effect,
-		}
 	}
 	rawChange, err := json.Marshal(changePayload)
 	if err != nil {
@@ -316,17 +310,15 @@ func buildScalarExecuteResult(spec pkgactions.Spec, target pkgactions.ObservedTa
 		ResourceVersion: storedRV,
 		Generation:      storedGen,
 	}
-	if prepared.ExecuteResult == nil {
-		if _, known := pkgactions.LookupByID(spec.ID); known {
-			return pkgactions.NewActionExecuteResult(spec.ID, target, outcome, baseResult)
-		}
-	}
-	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
-		return pkgactions.ActionExecuteResult{}, err
-	}
 	resultPayload := any(baseResult)
 	if prepared.ExecuteResult != nil {
 		resultPayload = prepared.ExecuteResult(stored, baseResult)
+	}
+	if _, known := pkgactions.LookupByID(spec.ID); known {
+		return pkgactions.NewActionExecuteResult(spec.ID, target, outcome, resultPayload)
+	}
+	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
+		return pkgactions.ActionExecuteResult{}, err
 	}
 	rawResult, err := json.Marshal(resultPayload)
 	if err != nil {
