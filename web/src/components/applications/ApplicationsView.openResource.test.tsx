@@ -19,6 +19,11 @@ vi.mock('../../api/client', () => ({
   useIssues: () => idle,
   useTopology: () => idle,
 }))
+vi.mock('../../api/workloadSource', () => ({
+  supportsWorkloadSource: () => true,
+  useWorkloadSources: () => null,
+  workloadSourceTargetKey: () => '',
+}))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
 vi.mock('../../context/TimelineSource', () => ({
   useTimelineSource: () => ({ capabilities: { mode: 'local' }, useEvents: () => ({ data: [], isLoading: false, isError: false }) }),

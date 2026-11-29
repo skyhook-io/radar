@@ -231,12 +231,15 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		imgSources = []images.ImageSource{}
 	}
 
+	templateContainers, _ := k8s.WorkloadTemplateContainers(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
+
 	return &WorkloadSourceResponse{
-		Workload:          workloadRef,
-		ObservedAt:        time.Now().UTC().Format(time.RFC3339),
-		Images:            imgSources,
-		Deployment:        deployment,
-		DeploymentUnknown: deploymentUnknown,
+		Workload:           workloadRef,
+		ObservedAt:         time.Now().UTC().Format(time.RFC3339),
+		Images:             imgSources,
+		Deployment:         deployment,
+		DeploymentUnknown:  deploymentUnknown,
+		TemplateContainers: templateContainers,
 	}, nil
 }
 
@@ -248,6 +251,12 @@ type WorkloadSourceResponse struct {
 	Images            []images.ImageSource      `json:"images"`
 	Deployment        *gitops.Deployment        `json:"deployment,omitempty"`
 	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
+	// TemplateContainers names the containers and init containers declared in
+	// the workload's own Pod template. Image rows whose container is absent
+	// were added to the Pods by something else, such as a service-mesh
+	// injector. Omitted when the template can't be read (Workflows, Rollouts
+	// that reference another workload).
+	TemplateContainers []string `json:"templateContainers,omitempty"`
 }
 
 func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, target workloadReadTarget, namespace string, current func() bool) bool {

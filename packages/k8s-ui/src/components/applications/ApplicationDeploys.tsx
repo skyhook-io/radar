@@ -1,8 +1,10 @@
-import { createContext, useContext, useState, type ComponentType } from "react";
+import { createContext, useContext, useState, type ComponentType, type ReactNode } from "react";
 import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } from "../gitops/git-source-links";
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
+import { buildCommitCompareUrl, type AppCodeChange, type AppCodeSide } from "../../utils/app-code";
+import { buildCommitBrowseUrl, formatRepoDisplayName, shortCommitSha } from "../../utils/git-provider-urls";
 
 export interface ApplicationDeploysProps {
   records: AppHistoryAnchor[];
@@ -11,6 +13,13 @@ export interface ApplicationDeploysProps {
   unavailable?: boolean;
   loading?: boolean;
   partialSources?: string[];
+  /** Running-code changes Radar recorded for the app's workloads, newest first.
+   *  Shown between the deliveries by time, never attached to one. */
+  codeChanges?: AppCodeChange[];
+  /** Prefix code rows with their workload (the app has several). */
+  multiWorkload?: boolean;
+  /** How far the recorded code changes reach, from the host's timeline. */
+  codeChangesNote?: ReactNode;
 }
 
 export interface ArgoSyncDetailsProps {
@@ -79,22 +88,86 @@ export function DeliveryRecord({ record, source, onOpenSource }: {
   );
 }
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource }: ApplicationDeploysProps) {
+function CodeSideLabel({ side }: { side: AppCodeSide }) {
+  if (side.revision) {
+    const href = buildCommitBrowseUrl(side.repository, side.revision);
+    const label = shortCommitSha(side.revision);
+    return href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="font-mono text-accent-text hover:underline">{label}</a>
+    ) : (
+      <span className="font-mono">{label}</span>
+    );
+  }
+  const digest = side.digest?.split("@").pop()?.replace(/^sha256:/, "").slice(0, 12);
+  return <span className="text-theme-text-tertiary" title={side.digest}>{digest ? `image ${digest}` : "image"} (commit not known)</span>;
+}
+
+export function CodeChangeRow({ change, multiWorkload }: { change: AppCodeChange; multiWorkload?: boolean }) {
+  const to = change.to;
+  const single = change.from.length === 1 ? change.from[0] : undefined;
+  const compare = single?.revision && to.revision && single.repository && to.repository &&
+    formatRepoDisplayName(single.repository) === formatRepoDisplayName(to.repository)
+    ? buildCommitCompareUrl(to.repository, single.revision, to.revision)
+    : undefined;
+  const repo = to.repository ? formatRepoDisplayName(to.repository) : "";
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-theme-border bg-theme-elevated/40 px-4 py-3 text-sm last:border-0">
+      <span className={`${CHIP} ${CHIP_TONE.sky}`}>Code</span>
+      {multiWorkload && <span className="font-medium text-theme-text-primary">{change.workload.name}</span>}
+      <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 text-theme-text-secondary">
+        {change.from.length === 0 ? (
+          <span className="text-theme-text-tertiary">started</span>
+        ) : (
+          change.from.map((side, i) => (
+            <span key={`${side.digest ?? ""}${i}`} className="inline-flex items-center gap-1">
+              {i > 0 && ", "}
+              <CodeSideLabel side={side} />
+            </span>
+          ))
+        )}
+        {change.omittedFrom > 0 && <span className="text-theme-text-tertiary">+{change.omittedFrom} more</span>}
+        <span aria-hidden>→</span>
+        <CodeSideLabel side={to} />
+        {repo && <span className="text-theme-text-tertiary">{repo}</span>}
+        {change.container && multiWorkload && <span className="text-theme-text-tertiary">· {change.container}</span>}
+      </span>
+      {change.rolledBack && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>Rolled back</span>}
+      {compare && <SourceLink href={compare}>Compare</SourceLink>}
+      <time dateTime={change.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(change.timestamp).toLocaleString()}</time>
+    </div>
+  );
+}
+
+type DeployItem =
+  | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
+  | { type: "code"; key: string; time: number; change: AppCodeChange };
+
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote }: ApplicationDeploysProps) {
+  // Newest first. Deliveries without a time keep their order after timed rows.
+  const items: DeployItem[] = [
+    ...(unavailable ? [] : records).map((record, i): DeployItem => ({
+      type: "record",
+      key: JSON.stringify([record.type, record.title, record.timestamp, record.revision, i]),
+      time: record.timestamp ? Date.parse(record.timestamp) : Number.NEGATIVE_INFINITY,
+      record,
+    })),
+    ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
+  ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
         <header className="border-b border-theme-border px-4 py-3">
           <h2 className="text-sm font-semibold text-theme-text-primary">{sourceObjectLabel(source)} · {source.name}</h2>
-          <p className="mt-1 text-xs text-theme-text-secondary">{source.namespace && `${source.namespace} · `}Recorded deliveries</p>
+          <p className="mt-1 text-xs text-theme-text-secondary">{source.namespace && `${source.namespace} · `}{codeChanges?.length ? "Recorded deliveries and code changes" : "Recorded deliveries"}</p>
         </header>
-        {unavailable ? <AlertBanner variant="warning" title="Delivery records could not be refreshed" /> : (
-          <>
-            {!!partialSources?.length && <AlertBanner variant="warning" title="Some delivery records are unavailable" items={partialSources} />}
-            {loading && <p role="status" className="p-4 text-sm text-theme-text-secondary">Loading delivery records…</p>}
-            {!loading && !records.length && !partialSources?.length && <p className="p-4 text-sm text-theme-text-secondary">This source has no recorded deliveries.</p>}
-            {records.map(record => <DeliveryRecord key={JSON.stringify([record.type, record.title, record.timestamp, record.revision])} record={record} source={source} onOpenSource={onOpenSource} />)}
-          </>
-        )}
+        {unavailable && <AlertBanner variant="warning" title="Delivery records could not be refreshed" />}
+        {!unavailable && !!partialSources?.length && <AlertBanner variant="warning" title="Some delivery records are unavailable" items={partialSources} />}
+        {loading && <p role="status" className="p-4 text-sm text-theme-text-secondary">Loading delivery records…</p>}
+        {!unavailable && !loading && !items.length && !partialSources?.length && <p className="p-4 text-sm text-theme-text-secondary">This source has no recorded deliveries.</p>}
+        {items.map((item) => item.type === "record"
+          ? <DeliveryRecord key={item.key} record={item.record} source={source} onOpenSource={onOpenSource} />
+          : <CodeChangeRow key={item.key} change={item.change} multiWorkload={multiWorkload} />)}
+        {codeChangesNote && <div className="border-t border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{codeChangesNote}</div>}
       </section>
     </div>
   );

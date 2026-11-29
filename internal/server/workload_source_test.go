@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -201,6 +202,7 @@ func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSec
 		},
 		Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": name}},
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: image}}}},
 		},
 	}
 	rs := &appsv1.ReplicaSet{
@@ -340,6 +342,9 @@ func TestWorkloadSource_AuthOffHappyPathAndArgoSingleSource(t *testing.T) {
 	}
 	if _, err := time.Parse(time.RFC3339, got.ObservedAt); err != nil {
 		t.Fatalf("observedAt = %q: %v", got.ObservedAt, err)
+	}
+	if !reflect.DeepEqual(got.TemplateContainers, []string{"app"}) {
+		t.Fatalf("templateContainers = %v, want [app]", got.TemplateContainers)
 	}
 	if len(got.Images) != 1 {
 		t.Fatalf("images len = %d, want 1", len(got.Images))

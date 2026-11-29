@@ -1,0 +1,187 @@
+import { describe, expect, it } from 'vitest'
+import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
+import {
+  appCodeChangesFromEvents,
+  codeChipLabel,
+  compareCommits,
+  compareEnvironments,
+  envCommitLabel,
+  summarizeEnv,
+  type AppCodeEnvInput,
+  type AppCodeWorkloadRead,
+} from './app-code'
+
+const SHA_A = 'a'.repeat(40)
+const SHA_B = 'b'.repeat(40)
+const REPO = 'https://github.com/acme/api'
+
+function row(over: Partial<WorkloadImageSource> & { revision?: string; repo?: string; suspect?: 'may_be_inherited' }): WorkloadImageSource {
+  const { revision, repo = REPO, suspect, ...rest } = over
+  return {
+    container: 'app',
+    kind: 'container',
+    image: 'ghcr.io/acme/api:1',
+    digest: 'sha256:' + (revision ?? 'x').padEnd(64, '0').slice(0, 64),
+    pods: 1,
+    provenance: 'read',
+    source: revision
+      ? { revision: { value: revision, from: 'oci-label', suspect }, repository: repo ? { value: repo, from: 'oci-label' } : undefined }
+      : {},
+    ...rest,
+  }
+}
+
+function source(name: string, images: WorkloadImageSource[], templateContainers?: string[]): WorkloadSourceResponse {
+  return {
+    workload: { group: 'apps', kind: 'Deployment', namespace: 'ns', name },
+    observedAt: '2026-11-29T00:00:00Z',
+    images,
+    templateContainers,
+  }
+}
+
+function ready(name: string, images: WorkloadImageSource[], templateContainers?: string[]): AppCodeWorkloadRead {
+  return { workload: { kind: 'Deployment', group: 'apps', namespace: 'ns', name }, status: 'ready', source: source(name, images, templateContainers) }
+}
+
+function env(appKey: string, envName: string, workloads: AppCodeWorkloadRead[], extra: Partial<AppCodeEnvInput> = {}) {
+  return summarizeEnv({ appKey, env: envName, workloads, ...extra })
+}
+
+describe('compareCommits', () => {
+  it('compares full SHAs on their own', () => {
+    expect(compareCommits({ revision: SHA_A }, { revision: SHA_A })).toBe('same')
+    expect(compareCommits({ revision: SHA_A }, { revision: SHA_B })).toBe('differs')
+  })
+  it('needs the same repository to call a short prefix the same', () => {
+    expect(compareCommits({ revision: SHA_A.slice(0, 7), repository: REPO }, { revision: SHA_A, repository: `${REPO}.git` })).toBe('same')
+    expect(compareCommits({ revision: SHA_A.slice(0, 7) }, { revision: SHA_A })).toBe('unknown')
+    expect(compareCommits({ revision: 'aaaaaaa' }, { revision: 'bbbbbbb' })).toBe('differs')
+  })
+})
+
+describe('summarizeEnv', () => {
+  it('ignores injected sidecars, rows without a digest, and suspect revisions', () => {
+    const e = env('prod', 'prod', [
+      ready('api', [
+        row({ revision: SHA_A }),
+        row({ container: 'istio-proxy', revision: SHA_B, repo: 'https://github.com/istio/proxy' }),
+        row({ revision: SHA_B, digest: undefined }),
+        row({ container: 'worker', revision: SHA_B, suspect: 'may_be_inherited' }),
+      ], ['app', 'worker']),
+    ])
+    expect(e.commits).toEqual([{ revision: SHA_A, repository: REPO }])
+    expect(e.workloads[0].unknownContainers.map((c) => c.container)).toEqual(['worker'])
+    expect(e.status).toBe('partial')
+    expect(envCommitLabel(e)).toBe('aaaaaaa')
+  })
+
+  it('counts only kind=container rows when the template is unreadable', () => {
+    const e = env('prod', 'prod', [ready('api', [row({ revision: SHA_A }), row({ container: 'proxy', kind: 'sidecar', revision: SHA_B })])])
+    expect(e.commits).toHaveLength(1)
+  })
+
+  it('reports tag-only images as unknown, never as a commit', () => {
+    const e = env('prod', 'prod', [ready('api', [{ ...row({}), source: { revisionCandidate: { value: SHA_A, from: 'image-tag' } } }])])
+    expect(e.status).toBe('unknown')
+    expect(envCommitLabel(e)).toBeNull()
+  })
+
+  it('shows a count while a rollout runs two commits', () => {
+    const e = env('prod', 'prod', [ready('api', [row({ revision: SHA_A }), row({ revision: SHA_B })])])
+    expect(envCommitLabel(e)).toBe('2 commits')
+  })
+})
+
+describe('compareEnvironments', () => {
+  it('says Differs with a compare link from the other environment to the viewed one', () => {
+    const staging = env('s', 'staging', [ready('api-staging', [row({ revision: SHA_A })])])
+    const prod = env('p', 'prod', [ready('api-prod', [row({ revision: SHA_B })])])
+    const [cmp] = compareEnvironments([staging, prod], 's', new Set(['staging', 'prod']))
+    expect(cmp.verdict).toBe('differs')
+    expect(cmp.compareUrl).toBe(`${REPO}/compare/${SHA_B}...${SHA_A}`)
+    expect(codeChipLabel([cmp], false)).toEqual({ label: 'Differs', verdict: 'differs' })
+  })
+
+  it('says Same only when every paired workload matches', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('same')
+  })
+
+  it('never says Same with an unpaired workload, an unreadable side or an incomplete environment', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })]), ready('worker', [row({ container: 'w', revision: SHA_B })])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+
+    const denied = env('d', 'prod', [{ workload: { kind: 'Deployment', namespace: 'prod', name: 'api' }, status: 'unreadable' }])
+    expect(compareEnvironments([b, denied], 'p')[0].verdict).toBe('unknown')
+
+    const partial = env('p2', 'prod', [ready('api', [row({ revision: SHA_A })])], { complete: false })
+    expect(compareEnvironments([b, partial], 'p')[0].verdict).toBe('unknown')
+  })
+
+  it('treats a commit-less template container as the same only with the same image digests', () => {
+    const proxy = (digest: string) => ({ ...row({ container: 'proxy' }), digest })
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
+    const c = env('q', 'qa', [ready('api', [row({ revision: SHA_A }), proxy('sha256:2')], ['app', 'proxy'])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('same')
+    expect(compareEnvironments([a, c], 's')[0].verdict).toBe('unknown')
+  })
+
+  it('names the differing workloads of a multi-workload app, relative to the viewed environment', () => {
+    const viewed = env('s', 'staging', [ready('api', [row({ revision: SHA_A })]), ready('worker', [row({ container: 'w', revision: SHA_A })])])
+    const prod = env('p', 'prod', [ready('api', [row({ revision: SHA_A })]), ready('worker', [row({ container: 'w', revision: SHA_B })])])
+    const qa = env('q', 'qa', [ready('api', [row({ revision: SHA_A })]), ready('worker', [row({ container: 'w', revision: SHA_A })])])
+    const cmps = compareEnvironments([viewed, prod, qa], 's')
+    expect(cmps.map((c) => [c.env.env, c.verdict])).toEqual([['prod', 'differs'], ['qa', 'same']])
+    expect(cmps[0].workloads.find((w) => w.name === 'worker')?.verdict).toBe('differs')
+    expect(codeChipLabel(cmps, true)?.label).toBe('1 workload differs')
+  })
+
+  it('offers a neutral chip when nothing is decided but some code is known', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
+    const b = env('p', 'prod', [ready('api', [row({})])])
+    expect(codeChipLabel(compareEnvironments([a, b], 's'), false)).toEqual({ label: 'Code', verdict: 'unknown' })
+    const none = env('n', 'prod', [ready('api', [row({})])])
+    const none2 = env('m', 'staging', [ready('api', [row({})])])
+    expect(codeChipLabel(compareEnvironments([none, none2], 'n'), false)).toBeNull()
+  })
+})
+
+describe('appCodeChangesFromEvents', () => {
+  const event = (over: Record<string, unknown>) => ({
+    id: 'e1',
+    timestamp: '2026-11-22T23:13:00Z',
+    kind: 'Deployment',
+    apiVersion: 'apps/v1',
+    namespace: 'prod',
+    name: 'api',
+    reason: 'RunningCodeChanged',
+    diff: {
+      fields: [{
+        path: 'running.app',
+        oldValue: [{ digest: 'r@sha256:1', revision: { value: SHA_A.toUpperCase() } }, { digest: 'r@sha256:0', omittedOld: 2 }],
+        newValue: { digest: 'r@sha256:2', revision: { value: SHA_B }, repository: { value: REPO }, transition: 'rolled_back' },
+      }],
+    },
+    ...over,
+  })
+
+  it('keeps every old side, the omitted count and the rollback flag', () => {
+    const [c] = appCodeChangesFromEvents([event({})], [{ kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' }])
+    expect(c.container).toBe('app')
+    expect(c.from.map((s) => s.revision)).toEqual([SHA_A, undefined])
+    expect(c.omittedFrom).toBe(2)
+    expect(c.to).toMatchObject({ revision: SHA_B, repository: REPO })
+    expect(c.rolledBack).toBe(true)
+  })
+
+  it('matches workloads by group, kind, namespace and name only', () => {
+    const wl = [{ kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' }]
+    expect(appCodeChangesFromEvents([event({ name: 'other' })], wl)).toHaveLength(0)
+    expect(appCodeChangesFromEvents([event({ apiVersion: 'example.io/v1' })], wl)).toHaveLength(0)
+    expect(appCodeChangesFromEvents([event({ reason: 'Updated' })], wl)).toHaveLength(0)
+  })
+})

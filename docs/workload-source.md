@@ -63,6 +63,7 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
   - `syncedAt`: RFC 3339 timestamp from the deployed entry when known (for Argo CD: the chosen `status.history[]` entry's `deployedAt` or succeeded full `status.operationState.finishedAt`; for Flux: the matching succeeded history entry or deployed release `lastDeployed`).
   - `sourceCurrent`: omitted unless `false`, which indicates the manager's source has changed (or couldn't be confirmed) since the recorded deployment; `repoURL` and `path` are the current ones when readable.
 - **`deploymentUnknown`** (omitted when `deployment` is set): `{reason, tool?}`. When `reason` is `manager_unsupported` because the lead is a native Helm release, `tool` is set to `"helm"`.
+- **`templateContainers`**: names of the containers and init containers declared in the workload's own Pod template, read from the informer cache. An image row whose `container` is missing here was added to the Pods by something else, such as a service-mesh injector (`istio-proxy`). Omitted when the template can't be read: Workflows, Rollouts that reference another workload's template, or a workload absent from the cache.
 
 ### Image `unknown.reason` values
 
@@ -120,6 +121,23 @@ To give Radar accurate, tamper-evident commit attribution:
 - **Flux `HelmRelease` `spec.chartRef` omits `targetRevision`:** For Flux v2 `HelmRelease` objects using `spec.chartRef` (instead of `spec.chart.spec.version`), `targetRevision` is not populated; the deployed chart version and source URL are still reported.
 - **Image automation is not modelled:** Tools such as Argo CD Image Updater or Flux Image Update Automation that rewrite image tags outside or ahead of the recorded manifest revision are not modelled separately; the image row shows the commit of the image actually running, while `deployment` shows the manager's last deployed revision.
 - **Informer-cache-only deployment reads:** The deployment block makes no live Kubernetes API calls. Native Helm releases return `manager_unsupported` because Radar's informer cache strips Helm release Secret payloads to digests.
+
+## Applications: code by environment
+
+The application page reads this endpoint for every workload of every environment it groups (up to 24 workloads; beyond that it shows no comparison) and shows:
+
+- **Environment pills:** each environment's short commit, or "N commits" while a rollout runs several. Without a known commit a pill looks as before.
+- **The chip beside the pills:** "Same code", "Differs" (or "N workloads differ"), or a neutral "Code" when nothing is decided. It opens a comparison: each environment's commit, what deployed it, the rollout state when a new version is stuck, and a compare link between two full commits in one GitHub or GitLab repository. Each environment is compared with the one being viewed; no environment order (dev → prod) is assumed.
+- **One environment:** the header's Version fact becomes Code when every workload agrees on one commit; the image tag moves to its tooltip.
+
+What counts, so that "Same" is never claimed without proof:
+
+- Only images a Pod runs (a registry digest) with a verified revision count. Tag-derived candidates and revisions flagged `may_be_inherited` or `unpaired` never do.
+- Only containers in `templateContainers` count; without it, only `kind: "container"` rows. Init and ephemeral containers never count.
+- Workloads pair one-to-one across environments (same kind and name, else the name without its environment affix). An unpaired workload, an unreadable environment, a workload kind this endpoint doesn't cover, or a container whose commit is known on one side only rules out "Same"; a confident difference still reads "Differs".
+- Commits are equal as full SHAs, or as a 7+ character prefix within the same repository. A container with no commit on either side counts as the same only when both run the same image digests.
+
+The Deploys tab places the `RunningCodeChanged` rows described below between the app's GitOps deliveries by time, without claiming which delivery caused which change, and says that changes are recorded only while Radar runs.
 
 ## History
 
