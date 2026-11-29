@@ -23,6 +23,8 @@ export interface ConnectionState {
   // The connection Radar is serving (see connectionBinding.ts). Empty while a
   // switch is between connections; never sent by an in-cluster or older Radar.
   connectionId?: string
+  // The server stopped reconnecting on its own and waits for Retry (desktop).
+  autoRetryStopped?: boolean
   // Per-kind readiness while the initial informer sync runs ('connecting'
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
@@ -211,7 +213,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     // (status === 'error'); the rest already fetched fresh during 'connecting',
     // so re-fetching the whole cache there would double-load every endpoint.
     if (!firstConnect || cacheWarmAtMountRef.current) {
-      queryClient.invalidateQueries()
+      queryClient.invalidateQueries({ predicate: (q) => q.queryKey[0] !== 'capabilities' })
     } else {
       // Detail responses served during the progressive shell are partial —
       // the server skips relationship computation while the topology cache
@@ -223,6 +225,12 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         predicate: (q) => q.state.status === 'error' || q.queryKey[0] === 'resource',
       })
     }
+    // Capabilities answered while connecting are a restricted placeholder
+    // (the server skips RBAC checks until connected), so fetch them again on
+    // every connect. Cancel first: invalidating a query that has no data yet
+    // joins its in-flight request, which would cache the placeholder as fresh.
+    void queryClient.cancelQueries({ queryKey: ['capabilities'] })
+      .then(() => queryClient.invalidateQueries({ queryKey: ['capabilities'] }))
   }, [queryClient])
 
   // Poll quickly while connecting and slowly otherwise so a dropped SSE state
@@ -310,6 +318,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       errorType: data.errorType,
       progressMessage: data.progressMessage,
       disconnectedAt: data.disconnectedAt,
+      autoRetryStopped: data.autoRetryStopped,
       syncStatus: data.syncStatus,
     })
     if (becameConnected) {
