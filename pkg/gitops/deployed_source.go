@@ -1,6 +1,7 @@
 package gitops
 
 import (
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -19,7 +20,7 @@ const (
 	DeploymentScopeManager = "manager"
 
 	DeploymentToolArgoCD = "argocd"
-	DeploymentToolFlux   = "flux"
+	DeploymentToolFlux   = ToolFluxCD
 
 	DeploymentUnknownNoManager          = "no_manager"
 	DeploymentUnknownManagerUnknown     = "manager_unknown"
@@ -35,33 +36,34 @@ const (
 // GitOps manager. Scope is always "manager": it reports what the manager last
 // deployed, not proof that this specific workload matches it.
 type Deployment struct {
-	Scope          string             `json:"scope"`
-	Manager        resourceid.Ref     `json:"manager"`
-	Tool           string             `json:"tool"`
-	SyncStatus     string             `json:"syncStatus,omitempty"`
-	Sources        []DeploymentSource `json:"sources"`
-	SyncedAt       string             `json:"syncedAt,omitempty"`
-	LatestRevision string             `json:"latestRevision,omitempty"`
-	// SourceCurrent is explicitly set to false when a Flux manager has a
-	// deployed revision/release but its current spec or referenced source
-	// object is not proven to have produced that deployment, so repoURL,
-	// path, and targetRevision were omitted.
+	Scope      string             `json:"scope"`
+	Manager    resourceid.Ref     `json:"manager"`
+	Tool       string             `json:"tool"`
+	SyncStatus string             `json:"syncStatus,omitempty"`
+	Sources    []DeploymentSource `json:"sources"`
+	SyncedAt   string             `json:"syncedAt,omitempty"`
+	// SourceCurrent is explicitly set to false when a Flux manager's source
+	// has changed (or couldn't be confirmed) since the recorded deployment;
+	// repoURL and path are the current ones when readable.
 	SourceCurrent *bool `json:"sourceCurrent,omitempty"`
 }
 
 // DeploymentSource is one source entry from a GitOps manager's synced state.
 type DeploymentSource struct {
-	RepoURL        string `json:"repoURL,omitempty"`
-	Path           string `json:"path,omitempty"`
-	Chart          string `json:"chart,omitempty"`
-	Ref            string `json:"ref,omitempty"`
-	Revision       string `json:"revision,omitempty"`
-	TargetRevision string `json:"targetRevision,omitempty"`
+	RepoURL          string `json:"repoURL,omitempty"`
+	Path             string `json:"path,omitempty"`
+	Chart            string `json:"chart,omitempty"`
+	Ref              string `json:"ref,omitempty"`
+	AppliedRef       string `json:"appliedRef,omitempty"`
+	Revision         string `json:"revision,omitempty"`
+	ComparedRevision string `json:"comparedRevision,omitempty"`
+	TargetRevision   string `json:"targetRevision,omitempty"`
 }
 
 // DeploymentUnknown explains why no Deployment block was emitted.
 type DeploymentUnknown struct {
 	Reason string `json:"reason"`
+	Tool   string `json:"tool,omitempty"`
 }
 
 // ManagerClaimSummary is the subset of an ownership checked claim needed to
@@ -100,7 +102,7 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 		}
 		if lead.Group == "" && lead.Kind == "HelmRelease" {
-			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported}
+			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported, Tool: "helm"}
 		}
 		if lead.Namespace == "" {
 			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
@@ -111,36 +113,42 @@ func SelectDeployedManager(state string, lead *resourceid.Ref, claims []ManagerC
 			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerAmbiguous}
 		}
 		if lead.Group == "" && lead.Kind == "HelmRelease" {
-			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported}
+			return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnsupported, Tool: "helm"}
 		}
-		acceptedTrackingID := false
+		acceptedClaim := false
 		sawMissing := false
 		sawOther := false
 		for _, c := range claims {
 			if c.Copied {
 				continue
 			}
+			// Flux helm-controller writes native Helm release annotations too;
+			// ignore them when the lead is a GitOps manager.
+			if lead.Group != "" && c.Source == ClaimHelmRelease {
+				continue
+			}
 			if c.Check == "withheld" {
 				return resourceid.Ref{}, &DeploymentUnknown{Reason: DeploymentUnknownManagerUnreadable}
 			}
-			if c.Source == ClaimArgoTrackingID {
+			switch c.Source {
+			case ClaimArgoTrackingID, ClaimFluxHelmRelease, ClaimFluxKustomization:
 				switch c.Check {
 				case "unreadable", "unchecked":
-					acceptedTrackingID = true
+					acceptedClaim = true
 				case "missing":
 					sawMissing = true
 				default:
 					sawOther = true
 				}
-				continue
-			}
-			if c.Check == "missing" {
-				sawMissing = true
-			} else {
-				sawOther = true
+			default:
+				if c.Check == "missing" {
+					sawMissing = true
+				} else {
+					sawOther = true
+				}
 			}
 		}
-		if acceptedTrackingID && lead.Namespace != "" {
+		if acceptedClaim && lead.Namespace != "" {
 			return *lead, nil
 		}
 		if sawMissing && !sawOther {
@@ -212,26 +220,20 @@ func resolveArgoApplicationSource(ref resourceid.Ref, app *unstructured.Unstruct
 
 	sources := []DeploymentSource{}
 	if hasDeployed {
-		sources = pairArgoDeploymentSources(deployed.sources, deployed.revisions)
-	}
-
-	latestRevision := ""
-	if len(comparedRevs) > 0 && !slices.Equal(deployed.revisions, comparedRevs) {
-		latestRevision = sanitizeDeploymentField(strings.Join(comparedRevs, ", "))
+		sources = pairArgoDeploymentSources(deployed.sources, deployed.revisions, comparedRevs)
 	}
 
 	return &Deployment{
-		Scope:          DeploymentScopeManager,
-		Manager:        ref,
-		Tool:           DeploymentToolArgoCD,
-		SyncStatus:     syncStatus,
-		Sources:        sources,
-		SyncedAt:       deployed.syncedAt,
-		LatestRevision: latestRevision,
+		Scope:      DeploymentScopeManager,
+		Manager:    ref,
+		Tool:       DeploymentToolArgoCD,
+		SyncStatus: syncStatus,
+		Sources:    sources,
+		SyncedAt:   deployed.syncedAt,
 	}
 }
 
-func pairArgoDeploymentSources(rawSources []any, revisions []string) []DeploymentSource {
+func pairArgoDeploymentSources(rawSources []any, revisions, comparedRevs []string) []DeploymentSource {
 	n := max(len(rawSources), len(revisions))
 	sources := make([]DeploymentSource, 0, n)
 	for i := range n {
@@ -243,21 +245,26 @@ func pairArgoDeploymentSources(rawSources []any, revisions []string) []Deploymen
 		if i < len(revisions) {
 			rev = revisions[i]
 		}
-		if entry, ok := argoDeploymentSource(srcMap, rev); ok {
+		var comparedRev string
+		if i < len(comparedRevs) && comparedRevs[i] != "" && comparedRevs[i] != rev {
+			comparedRev = comparedRevs[i]
+		}
+		if entry, ok := argoDeploymentSource(srcMap, rev, comparedRev); ok {
 			sources = append(sources, entry)
 		}
 	}
 	return sources
 }
 
-func argoDeploymentSource(src map[string]any, revision string) (DeploymentSource, bool) {
+func argoDeploymentSource(src map[string]any, revision, comparedRevision string) (DeploymentSource, bool) {
 	entry := DeploymentSource{
-		RepoURL:        redactDeploymentURL(StringValue(src["repoURL"])),
-		Path:           sanitizeDeploymentField(StringValue(src["path"])),
-		Chart:          sanitizeDeploymentField(StringValue(src["chart"])),
-		Ref:            sanitizeDeploymentField(StringValue(src["ref"])),
-		Revision:       sanitizeDeploymentField(revision),
-		TargetRevision: sanitizeDeploymentField(StringValue(src["targetRevision"])),
+		RepoURL:          redactDeploymentURL(StringValue(src["repoURL"])),
+		Path:             sanitizeDeploymentField(StringValue(src["path"])),
+		Chart:            sanitizeDeploymentField(StringValue(src["chart"])),
+		Ref:              sanitizeDeploymentField(StringValue(src["ref"])),
+		Revision:         sanitizeDeploymentField(revision),
+		ComparedRevision: sanitizeDeploymentField(comparedRevision),
+		TargetRevision:   sanitizeDeploymentField(StringValue(src["targetRevision"])),
 	}
 	if entry == (DeploymentSource{}) {
 		return DeploymentSource{}, false
@@ -424,22 +431,32 @@ func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstruc
 
 	revRef, rev := parseFluxRevision(lastApplied)
 	lastAttempted, _, _ := unstructured.NestedString(ks.Object, "status", "lastAttemptedRevision")
-	ksCurrent := fluxReadyAndObserved(ks) && strings.TrimSpace(lastAttempted) == lastApplied
+	lastAttempted = strings.TrimSpace(lastAttempted)
+	ksCurrent := fluxReadyAndObserved(ks) && lastAttempted == lastApplied
 
-	var repoURL, path, targetRev string
+	var comparedRev string
+	if lastAttempted != "" && lastAttempted != lastApplied {
+		_, attemptedRev := parseFluxRevision(lastAttempted)
+		if attemptedRev != "" && attemptedRev != rev {
+			comparedRev = attemptedRev
+		}
+	}
+
+	path, _, _ := unstructured.NestedString(ks.Object, "spec", "path")
+	var repoURL, targetRev string
 	var sourceCurrent *bool
 	proven := false
-	if ksCurrent && lookupSource != nil {
+	if lookupSource != nil {
 		for _, srcRef := range FluxSourceReferences(ks) {
 			if srcRef.Role != "source" {
 				continue
 			}
-			if srcObj, ok := lookupSource(srcRef.Ref); ok && srcObj != nil &&
-				fluxReadyAndObserved(srcObj) && fluxArtifactRevision(srcObj) == lastApplied {
-				path, _, _ = unstructured.NestedString(ks.Object, "spec", "path")
+			if srcObj, ok := lookupSource(srcRef.Ref); ok && srcObj != nil {
 				repoURL = fluxSourceObjectURL(srcObj)
 				targetRev = fluxSourceTargetRevision(srcObj)
-				proven = true
+				if ksCurrent && fluxReadyAndObserved(srcObj) && fluxArtifactRevision(srcObj) == lastApplied {
+					proven = true
+				}
 			}
 			break
 		}
@@ -449,11 +466,12 @@ func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstruc
 	}
 
 	entry := DeploymentSource{
-		RepoURL:        repoURL,
-		Path:           sanitizeDeploymentField(path),
-		Ref:            sanitizeDeploymentField(revRef),
-		Revision:       sanitizeDeploymentField(rev),
-		TargetRevision: sanitizeDeploymentField(targetRev),
+		RepoURL:          repoURL,
+		Path:             sanitizeDeploymentField(path),
+		AppliedRef:       sanitizeDeploymentField(revRef),
+		Revision:         sanitizeDeploymentField(rev),
+		ComparedRevision: sanitizeDeploymentField(comparedRev),
+		TargetRevision:   sanitizeDeploymentField(targetRev),
 	}
 	sources := []DeploymentSource{}
 	if entry != (DeploymentSource{}) {
@@ -511,8 +529,10 @@ func fluxHelmReleaseCurrent(hr *unstructured.Unstructured, deployed *FluxDeploye
 			return false
 		}
 	}
+	sourceKind, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "sourceRef", "kind")
 	specChart, _, _ := unstructured.NestedString(hr.Object, "spec", "chart", "spec", "chart")
-	if specChart = strings.TrimSpace(specChart); specChart != "" && deployed.ChartName != "" && specChart != deployed.ChartName {
+	if specChart = strings.TrimSpace(specChart); sourceKind == "HelmRepository" && specChart != "" && !strings.Contains(specChart, "/") &&
+		deployed.ChartName != "" && specChart != deployed.ChartName {
 		return false
 	}
 	return true
@@ -538,26 +558,34 @@ func resolveFluxHelmReleaseSource(ref resourceid.Ref, hr *unstructured.Unstructu
 	}
 	syncedAt, _ := formatRFC3339(deployed.LastDeployed)
 
-	var repoURL, targetRev string
+	lastAttempted, _, _ := unstructured.NestedString(hr.Object, "status", "lastAttemptedRevision")
+	lastAttempted = strings.TrimSpace(lastAttempted)
+	lastApplied, _, _ := unstructured.NestedString(hr.Object, "status", "lastAppliedRevision")
+	lastApplied = strings.TrimSpace(lastApplied)
+	var comparedRev string
+	if lastAttempted != "" && lastAttempted != rev &&
+		(deployed.OCIDigest == "" || lastAttempted != deployed.OCIDigest) &&
+		(lastApplied == "" || lastAttempted != lastApplied) {
+		comparedRev = lastAttempted
+	}
+
+	hrCurrent := fluxHelmReleaseCurrent(hr, deployed)
+	repoURL, urlProven := resolveFluxHelmReleaseURL(hr, deployed, lookupSource)
+	var targetRev string
+	if repoURL != "" {
+		targetRev, _, _ = unstructured.NestedString(hr.Object, "spec", "chart", "spec", "version")
+	}
 	var sourceCurrent *bool
-	if !fluxHelmReleaseCurrent(hr, deployed) {
+	if !hrCurrent || !urlProven {
 		sourceCurrent = fluxBoolPtr(false)
-	} else {
-		var proven bool
-		repoURL, proven = resolveFluxHelmReleaseURL(hr, deployed, lookupSource)
-		if !proven {
-			repoURL = ""
-			sourceCurrent = fluxBoolPtr(false)
-		} else {
-			targetRev, _, _ = unstructured.NestedString(hr.Object, "spec", "chart", "spec", "version")
-		}
 	}
 
 	entry := DeploymentSource{
-		RepoURL:        repoURL,
-		Chart:          sanitizeDeploymentField(chartName),
-		Revision:       sanitizeDeploymentField(rev),
-		TargetRevision: sanitizeDeploymentField(targetRev),
+		RepoURL:          repoURL,
+		Chart:            sanitizeDeploymentField(chartName),
+		Revision:         sanitizeDeploymentField(rev),
+		ComparedRevision: sanitizeDeploymentField(comparedRev),
+		TargetRevision:   sanitizeDeploymentField(targetRev),
 	}
 	sources := []DeploymentSource{}
 	if entry != (DeploymentSource{}) {
@@ -578,7 +606,7 @@ func resolveFluxHelmReleaseSource(ref resourceid.Ref, hr *unstructured.Unstructu
 func fluxOCIRepositoryMatchesRelease(ociObj *unstructured.Unstructured, deployed *FluxDeployedSnapshot) bool {
 	artRev := fluxArtifactRevision(ociObj)
 	if artRev == "" {
-		return true
+		return false
 	}
 	if deployed.OCIDigest != "" {
 		if artRev == deployed.OCIDigest || strings.HasSuffix(artRev, "@"+deployed.OCIDigest) {
@@ -593,10 +621,12 @@ func fluxOCIRepositoryMatchesRelease(ociObj *unstructured.Unstructured, deployed
 	return true
 }
 
-// resolveFluxHelmReleaseURL resolves and verifies the backing source URL for a
-// HelmRelease. It returns (url, proven); when proven is false (missing lookup,
-// absent or unreadable source, unready/drifted source, or revision mismatch),
-// the caller marks sourceCurrent=false and omits spec-derived fields.
+// resolveFluxHelmReleaseURL resolves the backing source URL for a HelmRelease
+// and reports whether the source chain provably matches the deployed release.
+// When the backing source object is readable, its URL is returned even when
+// proven is false (the caller qualifies it with sourceCurrent=false). When the
+// source cannot be read (missing, denied, or cross-namespace without access),
+// both url and proven are empty/false.
 func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDeployedSnapshot, lookupSource FluxSourceLookup) (string, bool) {
 	if lookupSource == nil {
 		return "", false
@@ -608,17 +638,17 @@ func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDepl
 	// Check status.helmChart (or spec.chartRef HelmChart) first when present so
 	// artifact/source-revision drift between HelmChart and its backing repo is
 	// caught even when spec.chart.spec.sourceRef is listed ahead of it.
+	sawUnreadableHelmChart := false
 	for _, srcRef := range refs {
 		if srcRef.Kind == "HelmChart" && srcRef.Group == "source.toolkit.fluxcd.io" {
 			helmChartObj, ok := lookupSource(srcRef.Ref)
 			if !ok || helmChartObj == nil {
-				return "", false
+				sawUnreadableHelmChart = true
+				break
 			}
-			if !fluxReadyAndObserved(helmChartObj) {
-				return "", false
-			}
+			chartCurrent := fluxReadyAndObserved(helmChartObj)
 			if artRev := fluxArtifactRevision(helmChartObj); artRev != "" && deployed.ChartVersion != "" && artRev != deployed.ChartVersion {
-				return "", false
+				chartCurrent = false
 			}
 			obsSrcRev, _, _ := unstructured.NestedString(helmChartObj.Object, "status", "observedSourceArtifactRevision")
 			obsSrcRev = strings.TrimSpace(obsSrcRev)
@@ -627,38 +657,34 @@ func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDepl
 				if !ok || upObj == nil {
 					return "", false
 				}
-				if !fluxReadyAndObserved(upObj) {
-					return "", false
-				}
+				upCurrent := fluxReadyAndObserved(upObj)
 				if obsSrcRev != "" {
-					if upRev := fluxArtifactRevision(upObj); upRev != "" && upRev != obsSrcRev {
-						return "", false
+					upRev := fluxArtifactRevision(upObj)
+					if upRev == "" || upRev != obsSrcRev {
+						upCurrent = false
 					}
 				}
-				if u := fluxSourceObjectURL(upObj); u != "" {
-					return u, true
-				}
-				return "", false
+				u := fluxSourceObjectURL(upObj)
+				return u, u != "" && chartCurrent && upCurrent
 			}
 			return "", false
 		}
 	}
 
 	for _, srcRef := range refs {
+		if srcRef.Kind == "HelmChart" && srcRef.Group == "source.toolkit.fluxcd.io" {
+			continue
+		}
 		srcObj, ok := lookupSource(srcRef.Ref)
 		if !ok || srcObj == nil {
 			return "", false
 		}
-		if !fluxReadyAndObserved(srcObj) {
-			return "", false
-		}
+		current := !sawUnreadableHelmChart && fluxReadyAndObserved(srcObj)
 		if srcObj.GetKind() == "OCIRepository" && !fluxOCIRepositoryMatchesRelease(srcObj, deployed) {
-			return "", false
+			current = false
 		}
-		if u := fluxSourceObjectURL(srcObj); u != "" {
-			return u, true
-		}
-		return "", false
+		u := fluxSourceObjectURL(srcObj)
+		return u, u != "" && current
 	}
 	return "", false
 }
@@ -712,11 +738,12 @@ func parseFluxRevision(raw string) (ref, revision string) {
 	if raw == "" {
 		return "", ""
 	}
-	before, after, hasAt := strings.Cut(raw, "@")
-	if !hasAt {
+	idx := strings.LastIndexByte(raw, '@')
+	if idx < 0 {
 		return "", raw
 	}
-	ref = before
+	ref = raw[:idx]
+	after := raw[idx+1:]
 	if sha, ok := strings.CutPrefix(after, "sha1:"); ok {
 		return ref, sha
 	}
@@ -794,12 +821,11 @@ func redactDeploymentURL(raw string) string {
 	}
 
 	// Schemeless host[:port]/path endpoint (for example a Flux Bucket endpoint
-	// like "10.0.0.1:9000/my-bucket" or "s3.amazonaws.com/my-bucket").
+	// like "10.0.0.1:9000/my-bucket" or "s3.amazonaws.com/my-bucket") or a
+	// host-only FQDN OCI registry (for example Argo CD Helm OCI repoURLs like
+	// "registry-1.docker.io" or "123456789012.dkr.ecr.us-east-1.amazonaws.com").
 	u, err := url.Parse("https://" + s)
 	if err != nil || u.Opaque != "" || u.User != nil {
-		return ""
-	}
-	if u.Path == "" || u.Path == "/" || !isSafeDeploymentPath(u.Path) {
 		return ""
 	}
 	// Reject opaque URIs like "http:8080/secret" or "ftp:1234/path".
@@ -810,12 +836,21 @@ func redactDeploymentURL(raw string) string {
 	if !ok {
 		return ""
 	}
+	if u.Path == "" || u.Path == "/" {
+		if !isValidFQDN(u.Hostname()) {
+			return ""
+		}
+		return sanitizeDeploymentField(hostPort)
+	}
+	if !isSafeDeploymentPath(u.Path) {
+		return ""
+	}
 	return sanitizeDeploymentField(hostPort + u.EscapedPath())
 }
 
 func validatedHostPort(u *url.URL) (string, bool) {
 	host := strings.ToLower(u.Hostname())
-	if host == "" || strings.ContainsAny(host, "/@?#\\ ") || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+	if !isValidDeploymentHost(host) {
 		return "", false
 	}
 	hostPart := host
@@ -832,8 +867,50 @@ func validatedHostPort(u *url.URL) (string, bool) {
 	return hostPart, true
 }
 
+func isValidDeploymentHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	if len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isValidFQDN(host string) bool {
+	host = strings.ToLower(host)
+	if !strings.Contains(host, ".") || !isValidDeploymentHost(host) {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	lastDot := strings.LastIndexByte(host, '.')
+	tld := host[lastDot+1:]
+	for i := 0; i < len(tld); i++ {
+		if tld[i] >= 'a' && tld[i] <= 'z' {
+			return true
+		}
+	}
+	return false
+}
+
 func isSafeDeploymentPath(p string) bool {
-	if strings.ContainsAny(p, "\\ ") {
+	if strings.Contains(p, "\\") {
 		return false
 	}
 	for _, r := range p {

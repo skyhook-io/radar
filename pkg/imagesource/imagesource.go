@@ -153,12 +153,9 @@ func Resolve(in Inputs) Evidence {
 		baseName = in.Labels[labelOCIBaseName]
 	}
 
-	candidates := make([]originCandidate, 0, 6)
-	candidates = append(candidates, originCandidate{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty})
-	if hintRepo != "" || hintRev != "" {
-		candidates = append(candidates, originCandidate{origin: OriginProvenance, repo: hintRepo, rev: hintRev, dirty: hintDirty})
-	}
+	candidates := make([]originCandidate, 0, 5)
 	candidates = append(candidates,
+		originCandidate{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty},
 		originCandidate{origin: OriginOCILabel, repo: ociRepo, rev: ociRev},
 		originCandidate{origin: OriginLabelSchema, repo: schemaRepo, rev: schemaRev},
 		originCandidate{origin: OriginPodEnv, repo: podEnvRepo, rev: podEnvRev},
@@ -166,7 +163,7 @@ func Resolve(in Inputs) Evidence {
 	)
 
 	var ev Evidence
-	for _, c := range candidates {
+	for i, c := range candidates {
 		canInherit := isInheritableOrigin(c.origin)
 		baseMatch := canInherit && c.repo != "" && repoMatchesBaseImage(c.repo, baseName)
 
@@ -194,18 +191,43 @@ func Resolve(in Inputs) Evidence {
 			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect}
 			ev.applyFact(FieldRevision, f, revisionsAgree)
 		}
+
+		// Record client-supplied provenance hints right after primary provenance
+		// as alternatives only (never promoted to winning Repository/Revision).
+		if i == 0 {
+			if hintRepo != "" && (ev.Repository == nil || !reposEqual(ev.Repository.Value, hintRepo)) {
+				ev.appendAlternative(FieldRepository, Fact{Value: hintRepo, Origin: OriginProvenance}, reposEqual)
+			}
+			if hintRev != "" && (ev.Revision == nil || !revisionsAgree(ev.Revision.Value, hintRev)) {
+				suspect := ""
+				if hintDirty {
+					suspect = SuspectDirtyCheckout
+				}
+				ev.appendAlternative(FieldRevision, Fact{Value: hintRev, Origin: OriginProvenance, Suspect: suspect}, revisionsAgree)
+			}
+		}
 	}
 
-	// When repository and revision come from different origins and the
-	// lower-precedence fact is from an inheritable origin, mark it unpaired
-	// so callers treat the cross-origin pairing as unverified.
+	// When repository and revision come from different origins: if exactly one
+	// origin is inheritable, mark that inheritable fact unpaired; if both are
+	// inheritable, mark the lower-precedence fact unpaired.
 	if ev.Repository != nil && ev.Revision != nil && ev.Repository.Origin != ev.Revision.Origin {
-		lower := ev.Revision
-		if originRank(ev.Repository.Origin) > originRank(ev.Revision.Origin) {
-			lower = ev.Repository
+		repoInh := isInheritableOrigin(ev.Repository.Origin)
+		revInh := isInheritableOrigin(ev.Revision.Origin)
+		var target *Fact
+		switch {
+		case repoInh && !revInh:
+			target = ev.Repository
+		case !repoInh && revInh:
+			target = ev.Revision
+		case repoInh && revInh:
+			target = ev.Revision
+			if originRank(ev.Repository.Origin) > originRank(ev.Revision.Origin) {
+				target = ev.Repository
+			}
 		}
-		if isInheritableOrigin(lower.Origin) && lower.Suspect == "" {
-			lower.Suspect = SuspectUnpaired
+		if target != nil && target.Suspect == "" {
+			target.Suspect = SuspectUnpaired
 		}
 	}
 
@@ -266,14 +288,26 @@ func (ev *Evidence) applyFact(field string, f Fact, same func(a, b string) bool)
 			filtered = append(filtered, alt)
 		}
 		ev.Alternatives = filtered
-		if !same(f.Value, prev.Value) && len(ev.Alternatives) < maxAlternatives {
-			ev.Alternatives = append(ev.Alternatives, Alternative{Field: field, Fact: prev})
+		if !same(f.Value, prev.Value) {
+			ev.appendAlternative(field, prev, same)
 		}
 		return
 	}
-	if !same((*slot).Value, f.Value) && len(ev.Alternatives) < maxAlternatives {
-		ev.Alternatives = append(ev.Alternatives, Alternative{Field: field, Fact: f})
+	if !same((*slot).Value, f.Value) {
+		ev.appendAlternative(field, f, same)
 	}
+}
+
+func (ev *Evidence) appendAlternative(field string, f Fact, same func(a, b string) bool) {
+	if len(ev.Alternatives) >= maxAlternatives {
+		return
+	}
+	for _, alt := range ev.Alternatives {
+		if alt.Field == field && same(alt.Value, f.Value) {
+			return
+		}
+	}
+	ev.Alternatives = append(ev.Alternatives, Alternative{Field: field, Fact: f})
 }
 
 // LooksLikeCommit reports whether s is a 7-to-40 character hexadecimal commit SHA.
@@ -412,7 +446,7 @@ func isCreatedLabelStale(labels map[string]string, configCreated time.Time) bool
 	if err != nil {
 		return false
 	}
-	return configCreated.Sub(created) > time.Hour
+	return configCreated.Sub(created) > 24*time.Hour
 }
 
 func reposEqual(a, b string) bool {
