@@ -1709,7 +1709,7 @@ func buildCapabilities(root *unstructured.Unstructured, tool string) Capabilitie
 		}
 		return Capabilities{Sync: true, Refresh: true, Terminate: true, Suspend: true, Resume: true, SelectiveSync: true, Rollback: hasHistory, Warnings: []string{"Selective sync skips hooks and is not equivalent to a full application sync."}}
 	}
-	syncWithSource := root.GetKind() == "Kustomization" || root.GetKind() == "HelmRelease"
+	syncWithSource := gitops.SupportsFluxSyncWithSource(root.GetKind())
 	return Capabilities{Sync: true, Suspend: true, Resume: true, SyncWithSource: syncWithSource, UnsupportedReason: "Flux reconciles through source/workload controllers; per-resource selective sync and generic rollback are not exposed by Radar."}
 }
 
