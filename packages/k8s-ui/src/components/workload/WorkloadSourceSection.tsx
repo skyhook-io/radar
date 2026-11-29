@@ -763,13 +763,12 @@ export function WorkloadSourceSection({
   if (!state) return null
 
   if (variant === 'section') {
-    return (
-      <div className={className}>
-        <Section title="Source" icon={GitCommitHorizontal}>
-          <SourceBody state={state} />
-        </Section>
-      </div>
+    const section = (
+      <Section title="Source" icon={GitCommitHorizontal}>
+        <SourceBody state={state} />
+      </Section>
     )
+    return className ? <div className={className}>{section}</div> : section
   }
 
   if (variant === 'card') {

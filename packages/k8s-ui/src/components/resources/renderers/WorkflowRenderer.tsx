@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { Play, Clock, CheckCircle, XCircle, Loader2, SkipForward, PauseCircle } from 'lucide-react'
 import { clsx } from 'clsx'
 import { Section, PropertyList, Property, ConditionsSection, AlertBanner, ResourceLink } from '../../ui/drawer-components'
@@ -9,6 +10,7 @@ import { TimeValue } from '../../ui/ScheduleValue'
 interface WorkflowRendererProps {
   data: any
   onNavigate?: (ref: { kind: string; namespace: string; name: string; group?: string }) => void
+  sourceSection?: ReactNode
 }
 
 function getStepDuration(step: WorkflowExecutionNode): string | null {
@@ -97,7 +99,7 @@ function workflowProblemSummary(message: string): string {
   return message.length > 300 ? `${message.slice(0, 299)}…` : message
 }
 
-export function WorkflowRenderer({ data, onNavigate }: WorkflowRendererProps) {
+export function WorkflowRenderer({ data, onNavigate, sourceSection }: WorkflowRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
   const phase = status.phase || 'Unknown'
@@ -167,6 +169,8 @@ export function WorkflowRenderer({ data, onNavigate }: WorkflowRendererProps) {
           )}
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       {executionNodes.length > 0 && (
         <Section title={`Execution (${executionNodes.length} ${executionNodes.length === 1 ? 'node' : 'nodes'})`} defaultExpanded>
