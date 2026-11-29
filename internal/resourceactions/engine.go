@@ -72,9 +72,13 @@ type PreparedAction struct {
 }
 
 // ExecuteResult is returned by an action's Dispatch or Replay handler.
+// Replayed marks a matching duplicate receipt recovered during Dispatch (such
+// as AlreadyExists on CronJob trigger) so Execute omits executedAs rather than
+// attributing the current caller.
 type ExecuteResult struct {
-	Outcome pkgactions.ExecuteOutcome
-	Effects []pkgactions.Effect
+	Outcome  pkgactions.ExecuteOutcome
+	Effects  []pkgactions.Effect
+	Replayed bool
 }
 
 // ActionDefinition binds one D4 reviewable action by its canonical ActionID.
@@ -419,10 +423,15 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 	if result.Outcome == pkgactions.OutcomeAccepted {
 		status = http.StatusAccepted
 	}
+	auditOutcome := string(result.Outcome)
 	resp := &pkgactions.ExecuteResponse{
 		ExecutionID: req.ExecutionID,
 		Outcome:     result.Outcome,
-		ExecutedAs:  &caller,
+	}
+	if result.Replayed {
+		auditOutcome = "replayed"
+	} else {
+		resp.ExecutedAs = &caller
 	}
 	if result.Outcome != pkgactions.OutcomeAccepted {
 		resp.Effects = result.Effects
@@ -430,7 +439,7 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 			resp.Effects = []pkgactions.Effect{}
 		}
 	}
-	return resp, status, string(result.Outcome), nil
+	return resp, status, auditOutcome, nil
 }
 
 // Observe inspects attempt-specific dispatch evidence without writing by

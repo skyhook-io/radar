@@ -516,6 +516,7 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	createCount := 0
 	cronJobDeleted := false
 	denyJobGetSAR := false
+	raceJobOnCreate := map[string]map[string]any{}
 
 	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -548,6 +549,10 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 			_ = json.NewDecoder(r.Body).Decode(&job)
 			meta := job["metadata"].(map[string]any)
 			name := meta["name"].(string)
+			if raced, ok := raceJobOnCreate[name]; ok {
+				delete(raceJobOnCreate, name)
+				jobs[name] = raced
+			}
 			if _, exists := jobs[name]; exists {
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "AlreadyExists", "code": 409})
@@ -606,10 +611,11 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	cronJob["metadata"].(map[string]any)["resourceVersion"] = "25"
 	mu.Unlock()
 
-	// 3. Execute creates exactly one Job.
+	// 3. Fresh execute creates exactly one Job and identifies its actual caller in executedAs.
+	alice := &auth.User{Username: "alice@example.com", Groups: []string{"devs"}}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-exec-1", FromPreview: &prev.FromPreview,
-	}, nil)
+	}, alice)
 	if rec.Code != http.StatusOK || createCount != 1 {
 		t.Fatalf("trigger execute status=%d createCount=%d body=%s", rec.Code, createCount, rec.Body.String())
 	}
@@ -619,6 +625,49 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	if len(execResp.Effects) != 1 || execResp.Effects[0].Object.Name != wantJobName {
 		t.Fatalf("effects = %+v, want job %q", execResp.Effects, wantJobName)
 	}
+	if execResp.ExecutedAs == nil || execResp.ExecutedAs.User != "alice@example.com" {
+		t.Fatalf("fresh trigger executedAs = %+v, want alice@example.com", execResp.ExecutedAs)
+	}
+
+	// 3b. Matching Job receipt recovered on AlreadyExists race is treated as an unattributed replay (omits executedAs).
+	raceJobName := k8score.DeriveCronJobTriggerJobName("ops", "nightly", "cj-race-1")
+	raceProvenance := resourceactions.ActionProvenance(pkgactions.ActionCronJobTrigger, "uid-cj", prev.FromPreview.Digest)
+	mu.Lock()
+	raceJobOnCreate[raceJobName] = map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{
+			"namespace":       "ops",
+			"name":            raceJobName,
+			"uid":             "uid-job-raced",
+			"resourceVersion": "200",
+			"generation":      int64(1),
+			"annotations": map[string]any{
+				resourceactions.ExecutionIDAnnotation:      "cj-race-1",
+				resourceactions.ActionProvenanceAnnotation: raceProvenance,
+			},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "batch/v1", "kind": "CronJob", "name": "nightly", "uid": "uid-cj", "controller": true,
+			}},
+		},
+	}
+	mu.Unlock()
+	bob := &auth.User{Username: "bob@example.com", Groups: []string{"ops"}}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-race-1", FromPreview: &prev.FromPreview,
+	}, bob)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("AlreadyExists matching race status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"executedAs"`) || strings.Contains(rec.Body.String(), "bob@example.com") {
+		t.Fatalf("AlreadyExists matching receipt must omit executedAs: %s", rec.Body.String())
+	}
+	var raceResp pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &raceResp)
+	if raceResp.Outcome != pkgactions.OutcomeApplied || len(raceResp.Effects) != 1 || raceResp.Effects[0].Object.UID != "uid-job-raced" {
+		t.Fatalf("AlreadyExists matching race resp = %+v", raceResp)
+	}
+	// Reset createCount expectation for subsequent step 4 check.
+	createCountBeforeReplay := createCount
 
 	// 4. Edit/delete the CronJob source AFTER create -> replay with SAME executionId + provenance STILL recovers applied without a second Create or false executedAs!
 	mu.Lock()
@@ -627,8 +676,8 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-exec-1", FromPreview: &prev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusOK || createCount != 1 {
-		t.Fatalf("replay after source deletion status=%d createCount=%d body=%s", rec.Code, createCount, rec.Body.String())
+	if rec.Code != http.StatusOK || createCount != createCountBeforeReplay {
+		t.Fatalf("replay after source deletion status=%d createCount=%d/%d body=%s", rec.Code, createCount, createCountBeforeReplay, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), `"executedAs"`) {
 		t.Fatalf("cronjob replay must omit executedAs: %s", rec.Body.String())

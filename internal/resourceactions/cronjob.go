@@ -121,10 +121,15 @@ func registerCronJobTriggerAction(e *Engine) error {
 			if getErr != nil {
 				return nil, ErrDispatchUnknown("Job "+jobName+" already existed during create and could not be verified", getErr)
 			}
+			// A matching AlreadyExists Job was created by an earlier/concurrent
+			// dispatch; treat it as an unattributed replay based on provenance
+			// metadata only (do not attribute the current caller or claim the
+			// stored Job spec matches the template).
 			if matchesCronJobTriggerProvenance(existing, call.Target.Namespace, jobName, call.Target.Name, types.UID(sourceUID), executionID, provenance) {
 				return &ExecuteResult{
-					Outcome: pkgactions.OutcomeApplied,
-					Effects: singleObjectEffect("batch/v1", "Job", existing),
+					Outcome:  pkgactions.OutcomeApplied,
+					Effects:  singleObjectEffect("batch/v1", "Job", existing),
+					Replayed: true,
 				}, nil
 			}
 			return nil, ErrExecutionConflict(jobDesc + " is already occupied by a different attempt or Job")
@@ -153,6 +158,9 @@ func inspectCronJobTriggerEvidence(ctx context.Context, id ActionID, call Action
 	return existing, true, nil
 }
 
+// matchesCronJobTriggerProvenance verifies attempt provenance metadata only
+// (deterministic name, controller ownerReference, execution-id, and
+// action-provenance annotations). It does not verify the stored Job spec.
 func matchesCronJobTriggerProvenance(job *unstructured.Unstructured, namespace, jobName, sourceName string, sourceUID types.UID, executionID, provenance string) bool {
 	if job == nil || job.GetUID() == "" || job.GetNamespace() != namespace || job.GetName() != jobName {
 		return false
