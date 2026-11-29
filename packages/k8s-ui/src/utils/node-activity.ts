@@ -14,10 +14,14 @@
 //   holding   a rollout under way that isn't moving and isn't waiting for a
 //             promote: a timed pause, a paused Deployment, OnDelete waiting
 //             for Pods to be deleted. Still.
+//   blocked   a rollout that can't proceed: its new revision cannot start, or
+//             its controller stalled or aborted it. Shown even when the
+//             workload's old Pods keep it healthy. Still.
 export type NodeActivity =
   | { kind: 'working'; label?: string; since?: string; timeout?: string; note?: string; requested?: boolean }
   | { kind: 'awaiting'; label: string; note?: string }
   | { kind: 'holding'; label: string; phase: string; note?: string }
+  | { kind: 'blocked'; label: string; note?: string }
   | { kind: 'unanswered'; label: string; requestedAt?: string; note: string }
 
 // REQUEST_GRACE_MS is how long a reconcile request spins before it reads as
@@ -58,7 +62,9 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
   const rollout = record(data?.rollout)
   const label = text(rollout?.label)
   const phase = text(rollout?.phase)
-  if (!rollout || rollout.active !== true || !label || !phase) return undefined
+  if (!rollout || !label || !phase) return undefined
+  if (phase === 'stalled') return { kind: 'blocked', label, note: text(rollout.detail) }
+  if (rollout.active !== true) return undefined
   if (phase === 'applying' || phase === 'progressing') return { kind: 'working', label, note: text(rollout.detail) }
   if (phase === 'paused' || phase === 'waiting' || phase === 'partition-reached') {
     return { kind: 'holding', label, phase, note: text(rollout.detail) }

@@ -23,7 +23,7 @@ describe('collapsed group activity', () => {
     ]
     const map = new Map(nodes.map((n) => [n.id, n]))
     expect(computeGroupHealth(nodes.map((n) => n.id), map)).toEqual({
-      worstStatus: 'degraded', unhealthyCount: 1, changingCount: 2, awaitingCount: 1,
+      worstStatus: 'degraded', unhealthyCount: 1, changingCount: 2, awaitingCount: 1, blockedCount: 0,
     })
   })
 
@@ -79,7 +79,13 @@ describe('topology activity sync without a layout', () => {
     const group = [{ id: 'group-namespace-shop', type: 'group', position: { x: 0, y: 0 }, data: { worstStatus: 'healthy', unhealthyCount: 0, changingCount: 1, awaitingCount: 0 } }]
     const failed = node('web', { rollout: { phase: 'stalled', active: false, label: 'Rollout stalled' } }, 'unhealthy')
     const after = refreshGroupActivity(group, new Map([['web', failed]]), new Map([['shop', ['web']]]), 'group-namespace-')
-    expect(after[0].data).toMatchObject({ worstStatus: 'unhealthy', unhealthyCount: 1, changingCount: 0 })
+    expect(after[0].data).toMatchObject({ worstStatus: 'unhealthy', unhealthyCount: 1, changingCount: 0, blockedCount: 1 })
+  })
+
+  it('counts a blocked rollout that old Pods keep healthy', () => {
+    const blocked = node('web', { rollout: { phase: 'stalled', active: false, label: 'New revision cannot start' } }, 'healthy')
+    expect(computeGroupHealth(['web'], new Map([['web', blocked]]))).toMatchObject({ worstStatus: 'healthy', unhealthyCount: 0, blockedCount: 1 })
+    expect(renderToString(<GroupActivityCounts changing={0} awaiting={0} blocked={1} />)).toContain("can&#x27;t proceed")
   })
 
   it('restores a renewed request a late layout overwrote', () => {

@@ -184,7 +184,7 @@ export function refreshGroupActivity(nodes: Node[], byId: Map<string, TopologyNo
       if (!members) return node
       const health = computeGroupHealth(members, byId)
       const data = node.data as Partial<typeof health>
-      if (data.changingCount === health.changingCount && data.awaitingCount === health.awaitingCount &&
+      if (data.changingCount === health.changingCount && data.awaitingCount === health.awaitingCount && data.blockedCount === health.blockedCount &&
         data.worstStatus === health.worstStatus && data.unhealthyCount === health.unhealthyCount) return node
       changed = true
       return { ...node, data: { ...node.data, ...health } }

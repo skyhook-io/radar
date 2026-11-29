@@ -741,23 +741,29 @@ const HEALTH_PRIORITY: Record<HealthStatus, number> = { unhealthy: 0, degraded: 
 // GROUP_ACTIVITY_WIDTH keeps room in a collapsed group's header for the
 // in-progress and waiting counts (GroupNode's GroupActivityCounts), which come
 // and go without a re-layout and must never squeeze the name.
-const GROUP_ACTIVITY_WIDTH = 88
+const GROUP_ACTIVITY_WIDTH = 120
 
-export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number; changingCount: number; awaitingCount: number } {
+export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number; changingCount: number; awaitingCount: number; blockedCount: number } {
   let worstPriority = Infinity
   let worstStatus: HealthStatus = 'healthy'
   let unhealthyCount = 0
-  // What is in progress and what waits for approval, so a collapsed group still
-  // says so (utils/node-activity).
+  // What is in progress, what waits for approval and what can't proceed, so a
+  // collapsed group still says so (utils/node-activity): a blocked rollout
+  // whose old Pods keep it healthy shows nowhere else.
   let changingCount = 0
   let awaitingCount = 0
+  let blockedCount = 0
   const now = Date.now()
   for (const id of memberIds) {
     const node = nodeMap.get(id)
     if (!node) continue
     const data = node.data as Record<string, unknown> | undefined
     if (nodeChanging(data, now)) changingCount++
-    else if (nodeActivity(data, now)?.kind === 'awaiting') awaitingCount++
+    else {
+      const kind = nodeActivity(data, now)?.kind
+      if (kind === 'awaiting') awaitingCount++
+      else if (kind === 'blocked') blockedCount++
+    }
     const priority = HEALTH_PRIORITY[node.status] ?? 2
     if (priority < worstPriority) {
       worstPriority = priority
@@ -767,7 +773,7 @@ export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, Top
       unhealthyCount++
     }
   }
-  return { worstStatus, unhealthyCount, changingCount, awaitingCount }
+  return { worstStatus, unhealthyCount, changingCount, awaitingCount, blockedCount }
 }
 
 // Compute workload cards for a card-grid group by finding connected subgraphs.
@@ -959,7 +965,7 @@ export async function applyHierarchicalLayout(
 
       positions.set(group.groupId, pos)
 
-      const { worstStatus, unhealthyCount, changingCount, awaitingCount } = computeGroupHealth(memberIds, nodeMap)
+      const { worstStatus, unhealthyCount, changingCount, awaitingCount, blockedCount } = computeGroupHealth(memberIds, nodeMap)
       // Display level derives from the SAME source of truth as ELK node placement:
       // group.isCollapsed reflects buildHierarchicalElkGraph's isGroupEffectivelyCollapsed
       // decision (an expanded group was laid out with its children). Recomputing a
@@ -1005,6 +1011,7 @@ export async function applyHierarchicalLayout(
             unhealthyCount,
             changingCount,
             awaitingCount,
+            blockedCount,
             kindCounts,
             workloadCards,
             gridColumns,
