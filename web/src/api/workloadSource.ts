@@ -29,9 +29,15 @@ const GITOPS_SOURCE_MANAGER_KINDS: Readonly<Record<string, string>> = {
   helmreleases: 'helm.toolkit.fluxcd.io',
   gitrepositories: 'source.toolkit.fluxcd.io',
   ocirepositories: 'source.toolkit.fluxcd.io',
+  buckets: 'source.toolkit.fluxcd.io',
+  helmrepositories: 'source.toolkit.fluxcd.io',
+  helmcharts: 'source.toolkit.fluxcd.io',
+  externalartifacts: 'source.toolkit.fluxcd.io',
+  artifactgenerators: 'source.extensions.fluxcd.io',
 }
 
 export const WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS = 5_000
+export const WORKLOAD_SOURCE_REFETCH_INTERVAL_MS = 120_000
 
 // Mirrors backend workloadSourceTargets in internal/server/workload_source.go.
 export function supportsWorkloadSource(kind: string, group?: string): boolean {
@@ -112,9 +118,12 @@ export function createWorkloadSourceInvalidator(
   >()
 
   const invalidateTarget = (queryClient: QueryClient, target: WorkloadSourceTarget) => {
-    void queryClient.invalidateQueries({
-      queryKey: ['workload-source', target.apiBase, target.kind, target.namespace, target.name],
-    })
+    void queryClient.invalidateQueries(
+      {
+        queryKey: ['workload-source', target.apiBase, target.kind, target.namespace, target.name],
+      },
+      { cancelRefetch: false },
+    )
   }
 
   return {
@@ -215,6 +224,13 @@ export function useWorkloadSource(
       ),
     placeholderData: () => sameWorkloadCached,
     staleTime: 60_000,
+    // Fallback for large clusters where namespace-scoped SSE streams filter out
+    // cross-namespace GitOps manager or Flux source events.
+    refetchInterval: (q) =>
+      support === 'unsupported' || isRadarFeatureUnsupported(q.state.error, 'workloadSource')
+        ? false
+        : WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
+    refetchIntervalInBackground: false,
     retry: shouldRetryRadarQuery,
     enabled: enabled && Boolean(normalizedKind && namespace && name),
   })

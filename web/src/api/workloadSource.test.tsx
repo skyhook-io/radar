@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getApiBase } from './config'
 import {
@@ -10,6 +10,7 @@ import {
   toWorkloadSourceState,
   useWorkloadSource,
   WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS,
+  WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
   workloadSourceInvalidationScope,
 } from './workloadSource'
 
@@ -424,6 +425,227 @@ describe('useWorkloadSource capability gating', () => {
     expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
     release?.()
   })
+
+  it('refetches every 2 minutes while mounted and visible, but not while backgrounded or disabled', async () => {
+    vi.useFakeTimers()
+    const flushReactQuery = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+    }
+    const wasFocused = focusManager.isFocused()
+    focusManager.setFocused(true)
+    try {
+      let call = 0
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL) => {
+          const url = String(input)
+          requested.push(url)
+          if (url.endsWith('/workloads/deployments/shop/web/source')) {
+            call += 1
+            return Promise.resolve(
+              Response.json({
+                workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                observedAt: `2026-11-29T00:0${call}:00Z`,
+                images: [
+                  {
+                    container: 'web',
+                    kind: 'container',
+                    image: `ghcr.io/skyhook-io/web:v${call}`,
+                    pods: 1,
+                    source: { revision: { value: `rev${call}000000`, from: 'provenance' } },
+                    provenance: 'read',
+                  },
+                ],
+              }),
+            )
+          }
+          return new Promise<Response>(() => {})
+        }),
+      )
+
+      client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+      client.setQueryData(['version-check', getApiBase()], {})
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <Probe uid="uid-1" />
+          </QueryClientProvider>,
+        )
+      })
+      await flushReactQuery()
+      expect(call).toBe(1)
+      expect(element.querySelector('[data-rev]')?.textContent).toBe('rev1000000')
+
+      // Not yet 2 minutes -> no background refetch.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKLOAD_SOURCE_REFETCH_INTERVAL_MS - 1_000)
+      })
+      await flushReactQuery()
+      expect(call).toBe(1)
+
+      // At 2 minutes while visible -> refetches and updates.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      await flushReactQuery()
+      expect(call).toBe(2)
+      expect(element.querySelector('[data-rev]')?.textContent).toBe('rev2000000')
+
+      // Hidden / backgrounded tab -> refetchIntervalInBackground: false prevents polling.
+      focusManager.setFocused(false)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKLOAD_SOURCE_REFETCH_INTERVAL_MS * 2)
+      })
+      await flushReactQuery()
+      expect(call).toBe(2)
+
+      // Visible again, but disabled (e.g. switched off Overview tab) -> no polling.
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <Probe uid="uid-1" enabled={false} />
+          </QueryClientProvider>,
+        )
+      })
+      focusManager.setFocused(true)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WORKLOAD_SOURCE_REFETCH_INTERVAL_MS * 2)
+      })
+      await flushReactQuery()
+      expect(call).toBe(2)
+    } finally {
+      focusManager.setFocused(wasFocused)
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not abort a slow in-flight fetch under continuous SSE invalidation events', async () => {
+    vi.useFakeTimers()
+    const flushReactQuery = async () => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+    }
+    const invalidator = createWorkloadSourceInvalidator(WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS)
+    try {
+      let call = 0
+      let abortedCount = 0
+      let resolveSlowFetch: (() => void) | undefined
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+          const url = String(input)
+          requested.push(url)
+          if (url.endsWith('/workloads/deployments/shop/web/source')) {
+            call += 1
+            if (call === 1) {
+              return Promise.resolve(
+                Response.json({
+                  workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                  observedAt: '2026-11-29T00:00:00Z',
+                  images: [
+                    {
+                      container: 'web',
+                      kind: 'container',
+                      image: 'ghcr.io/skyhook-io/web:v1',
+                      pods: 1,
+                      source: { revision: { value: 'aaaaaaa1111111', from: 'provenance' } },
+                      provenance: 'read',
+                    },
+                  ],
+                }),
+              )
+            }
+            return new Promise<Response>((resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                abortedCount += 1
+                reject(new DOMException('Aborted', 'AbortError'))
+              })
+              resolveSlowFetch = () =>
+                resolve(
+                  Response.json({
+                    workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                    observedAt: '2026-11-29T00:00:12Z',
+                    images: [
+                      {
+                        container: 'web',
+                        kind: 'container',
+                        image: 'ghcr.io/skyhook-io/web:v2',
+                        pods: 1,
+                        source: { revision: { value: 'ccccccc3333333', from: 'provenance' } },
+                        provenance: 'read',
+                      },
+                    ],
+                  }),
+                )
+            })
+          }
+          return new Promise<Response>(() => {})
+        }),
+      )
+
+      client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+      client.setQueryData(['version-check', getApiBase()], {})
+
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={client}>
+            <Probe uid="uid-1" />
+          </QueryClientProvider>,
+        )
+      })
+      await flushReactQuery()
+      expect(call).toBe(1)
+      expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
+
+      // Leading-edge Pod event starts the slow refresh (call 2).
+      await act(async () => {
+        invalidator.handleEvent(client, {
+          kind: 'Pod',
+          group: '',
+          namespace: 'shop',
+          name: 'web-1',
+          operation: 'update',
+        })
+      })
+      await flushReactQuery()
+      expect(call).toBe(2)
+
+      // Continuous Pod churn every 2s across multiple 5s throttle windows
+      // (fires both trailing-edge timers and subsequent leading-edge invalidations).
+      for (let i = 0; i < 6; i += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_000)
+          invalidator.handleEvent(client, {
+            kind: 'Pod',
+            group: '',
+            namespace: 'shop',
+            name: `web-${i + 2}`,
+            operation: 'update',
+          })
+        })
+        await flushReactQuery()
+      }
+
+      // The slow in-flight fetch was never aborted or restarted.
+      expect(abortedCount).toBe(0)
+      expect(call).toBe(2)
+
+      // When the slow fetch finally completes, the screen updates with the new revision.
+      await act(async () => {
+        resolveSlowFetch?.()
+      })
+      await flushReactQuery()
+      expect(element.querySelector('[data-rev]')?.textContent).toBe('ccccccc3333333')
+    } finally {
+      invalidator.reset()
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('createWorkloadSourceInvalidator', () => {
@@ -544,9 +766,12 @@ describe('createWorkloadSourceInvalidator', () => {
       operation: 'update',
     })
     expect(invalidateSpy).toHaveBeenCalledTimes(1)
-    expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ['workload-source', getApiBase(), 'deployments', 'shop', 'web'],
-    })
+    expect(invalidateSpy).toHaveBeenCalledWith(
+      {
+        queryKey: ['workload-source', getApiBase(), 'deployments', 'shop', 'web'],
+      },
+      { cancelRefetch: false },
+    )
 
     // A different Deployment in billing does not invalidate billing/ledger.
     invalidator.handleEvent(client, {
@@ -564,6 +789,9 @@ describe('createWorkloadSourceInvalidator', () => {
       { kind: 'PodMetrics', group: 'metrics.k8s.io', namespace: 'shop', name: 'web-1', operation: 'update' as const },
       { kind: 'Application', group: 'app.k8s.io', namespace: 'argocd', name: 'web', operation: 'update' as const },
       { kind: 'Kustomization', group: 'kustomize.config.k8s.io', namespace: 'flux-system', name: 'web', operation: 'update' as const },
+      { kind: 'HelmChart', group: 'helm.cattle.io', namespace: 'kube-system', name: 'traefik', operation: 'update' as const },
+      { kind: 'Bucket', group: 's3.aws.upbound.io', namespace: 'shop', name: 'assets', operation: 'update' as const },
+      { kind: 'ArtifactGenerator', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'gen', operation: 'update' as const },
     ]) {
       invalidator.handleEvent(client, event)
     }
@@ -583,6 +811,11 @@ describe('createWorkloadSourceInvalidator', () => {
       { kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', namespace: 'flux-system', name: 'shop', operation: 'update' as const },
       { kind: 'GitRepository', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'fleet', operation: 'update' as const },
       { kind: 'OCIRepository', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'manifests', operation: 'update' as const },
+      { kind: 'Bucket', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'manifests-s3', operation: 'update' as const },
+      { kind: 'HelmRepository', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'charts', operation: 'update' as const },
+      { kind: 'HelmChart', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'shop-chart', operation: 'update' as const },
+      { kind: 'ExternalArtifact', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'ext-art', operation: 'update' as const },
+      { kind: 'ArtifactGenerator', group: 'source.extensions.fluxcd.io', namespace: 'flux-system', name: 'gen', operation: 'update' as const },
     ]
 
     for (const [idx, event] of gitopsEvents.entries()) {

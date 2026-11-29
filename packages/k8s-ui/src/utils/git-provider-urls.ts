@@ -189,6 +189,37 @@ export function buildForgeRepoBrowseUrl(repoURL: string | undefined | null): str
   return `https://${forge.hostname}/${forge.owner}/${forge.repo}`
 }
 
+// Path browse URL for GitHub, GitLab, and Bitbucket only.
+// Refuses SCP/SSH forms, Azure DevOps, unknown hosts, and malformed paths.
+export function buildForgePathBrowseUrl(
+  repoURL: string | undefined | null,
+  path: string | undefined | null,
+  revision?: string | undefined | null,
+): string | null {
+  const forge = parseKnownForge(repoURL)
+  if (!forge || !path) return null
+  const cleaned = path.trim().replace(/^\.\/+/, '').replace(/^\/+/, '').replace(/\/+$/, '')
+  if (!cleaned || cleaned === '.') return null
+  const segments = cleaned.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) return null
+  const encodedPath = segments.map(encodeURIComponent).join('/')
+
+  const rawRef = (revision ?? '').trim()
+  const hasExplicitRef = rawRef !== '' && rawRef.toUpperCase() !== 'HEAD'
+  const ref = hasExplicitRef ? rawRef : 'HEAD'
+  const base = `https://${forge.hostname}/${forge.owner}/${forge.repo}`
+
+  switch (forge.provider) {
+    case 'github':
+      return `${base}/tree/${encodeRef(ref)}/${encodedPath}`
+    case 'gitlab':
+      return `${base}/-/tree/${encodeRef(ref)}/${encodedPath}`
+    case 'bitbucket':
+      if (!hasExplicitRef) return null
+      return `${base}/src/${encodeRef(ref)}/${encodedPath}`
+  }
+}
+
 // Commit browse URL for GitHub, GitLab, and Bitbucket only.
 // Refuses SCP/SSH forms, Azure DevOps, unknown hosts, and non-commit revisions.
 export function buildCommitBrowseUrl(
