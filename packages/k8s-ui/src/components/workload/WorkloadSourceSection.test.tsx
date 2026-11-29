@@ -206,6 +206,66 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Built from a modified checkout')
   })
 
+  it('renders unpaired lower facts as unverified with a muted note instead of linking cross-origin', () => {
+    const provSha = '1111111111111111111111111111111111111111'
+    const labelSha = '2222222222222222222222222222222222222222'
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'repo-unpaired',
+          digest: 'sha256:repo-unpaired',
+          source: {
+            repository: {
+              value: 'https://github.com/acme/repo-from-label',
+              from: 'oci-label',
+              suspect: 'unpaired',
+            },
+            revision: {
+              value: provSha,
+              from: 'provenance',
+            },
+          },
+        }),
+        makeImage({
+          container: 'rev-unpaired',
+          digest: 'sha256:rev-unpaired',
+          source: {
+            repository: {
+              value: 'https://github.com/acme/repo-from-prov',
+              from: 'provenance',
+            },
+            revision: {
+              value: labelSha,
+              from: 'oci-label',
+              suspect: 'unpaired',
+            },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-container-kind]')]
+    expect(rows).toHaveLength(2)
+
+    // Repo unpaired: neither repo nor cross-origin commit URL is linked; muted note shown.
+    expect(rows[0].textContent).toContain('acme/repo-from-label')
+    expect(rows[0].textContent).toContain('1111111')
+    expect(rows[0].textContent).toContain('Repository from a different source than the commit')
+    expect(rows[0].querySelectorAll('a')).toHaveLength(0)
+    expect(rows[0].querySelector('.text-warning-text')).toBeNull()
+
+    // Commit unpaired: repo stays linked, commit is not linked as confirmed; muted note shown.
+    expect(rows[1].textContent).toContain('acme/repo-from-prov')
+    expect(rows[1].textContent).toContain('2222222')
+    expect(rows[1].textContent).toContain('Commit from a different source than the repository')
+    const revRowLinks = [...rows[1].querySelectorAll('a')].map((a) => a.getAttribute('href'))
+    expect(revRowLinks).toEqual(['https://github.com/acme/repo-from-prov'])
+    expect(rows[1].querySelector('.text-warning-text')).toBeNull()
+  })
+
   it('groups alternatives by field inside a Collapse disclosure (not native <details>)', () => {
     const data = makeResponse({
       images: [
@@ -348,13 +408,14 @@ describe('WorkloadSourceSection', () => {
 
   it.each([
     ['no_source_metadata', "doesn't say which commit it was built from", 'docs/workload-source.md'],
+    ['platform_unknown', "Radar can't tell which platform build these Pods run; the builds name different commits.", null],
     ['registry_auth_required', "can't read this private image's metadata", '#authorization-and-private-registry-credentials'],
     ['rate_limited', 'rate-limited', null],
     ['registry_unavailable', "Couldn't reach the image registry", null],
     ['registry_blocked', 'blocked this registry address', '#authorization-and-private-registry-credentials'],
     ['budget_exhausted', 'timed out', null],
     ['image_not_found', "wasn't found in the registry", null],
-    ['image_identity_unknown', 'Waiting for the container runtime to report an image digest', null],
+    ['image_identity_unknown', "This Pod hasn't pulled its image yet, so there's no digest to look up.", null],
   ] as const)('renders honest copy for unknown reason %s', (reason, expectedText, expectedHrefPart) => {
     const data = makeResponse({
       images: [makeImage({ unknown: { reason } })],
@@ -441,9 +502,11 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Synced revision 18.1.0')
   })
 
-  it('shows muted OutOfSync latestRevision note and Not synced yet when sources is empty', () => {
+  it('shows muted Out of sync / branch moved notes, sourceCurrent: false, multi-source ref alias, and keeps revision+time nowrap', () => {
     const deployedSha = 'abc1234567890abcdef1234567890abcdef12345'
-    const headSha = 'def5678901234567890abcdef1234567890abcde'
+    const headSha = 'd55b1e0901234567890abcdef1234567890abcde'
+    const syncedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
+
     const outOfSyncData = makeResponse({
       deployment: {
         scope: 'manager',
@@ -451,6 +514,7 @@ describe('WorkloadSourceSection', () => {
         tool: 'argocd',
         syncStatus: 'OutOfSync',
         latestRevision: headSha,
+        syncedAt,
         sources: [
           {
             repoURL: 'https://github.com/acme/gitops',
@@ -465,7 +529,84 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: outOfSyncData }} />)
     })
     expect(host.textContent).toContain('Synced revision abc1234')
-    expect(host.textContent).toContain('OutOfSync: the source is at def5678')
+    expect(host.textContent).toContain('Out of sync: the source is at d55b1e0.')
+    const nowrapGroup = [...host.querySelectorAll<HTMLElement>('.whitespace-nowrap')].find((el) =>
+      el.textContent?.includes('Synced revision abc1234'),
+    )
+    expect(nowrapGroup).toBeDefined()
+    expect(nowrapGroup!.textContent).toMatch(/Synced revision abc1234 · \d+d ago/)
+
+    const syncedBranchMoved = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'demo-app' },
+        tool: 'argocd',
+        syncStatus: 'Synced',
+        latestRevision: headSha,
+        syncedAt,
+        sources: [
+          {
+            repoURL: 'https://github.com/acme/gitops',
+            path: 'apps/demo-app',
+            revision: deployedSha,
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: syncedBranchMoved }} />)
+    })
+    expect(host.textContent).toContain('The branch has moved to d55b1e0 with no changes for this app.')
+    expect(host.textContent).not.toContain('The source is at')
+
+    const sourceNotCurrentData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'cluster' },
+        tool: 'flux',
+        syncStatus: 'Reconciling',
+        syncedAt,
+        sourceCurrent: false,
+        sources: [{ ref: 'main', revision: 'fedcba9876543210' }],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: sourceNotCurrentData }} />)
+    })
+    expect(host.textContent).toContain('Flux Kustomization cluster')
+    expect(host.textContent).toContain('Synced revision fedcba9')
+    expect(host.textContent).toMatch(/· \d+d ago/)
+    expect(host.textContent).toContain('Source may have changed since this was applied.')
+
+    const multiSourceRefData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'storefront' },
+        tool: 'argocd',
+        syncStatus: 'Synced',
+        syncedAt,
+        sources: [
+          {
+            chart: 'storefront',
+            revision: '2.4.0',
+          },
+          {
+            ref: 'values',
+            repoURL: 'https://github.com/acme/gitops-values',
+            revision: deployedSha,
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: multiSourceRefData }} />)
+    })
+    expect(host.textContent).toContain('storefront@2.4.0')
+    expect(host.textContent).toContain('values')
+    expect(host.textContent).toContain('acme/gitops-values@abc1234')
 
     const notSyncedData = makeResponse({
       deployment: {
@@ -499,7 +640,7 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: neverSyncedOutOfSync }} />)
     })
     expect(host.textContent).toContain('Not synced yet')
-    expect(host.textContent).toContain('OutOfSync: the source is at def5678')
+    expect(host.textContent).toContain('Out of sync: the source is at d55b1e0.')
   })
 
   it('omits Deployed by line for no_manager and shows muted copy for other deploymentUnknown reasons', () => {
@@ -510,7 +651,8 @@ describe('WorkloadSourceSection', () => {
     expect(noManagerHtml).not.toContain('Synced revision')
 
     for (const [reason, snippet] of [
-      ['manager_ambiguous', 'ambiguous GitOps manager'],
+      ['manager_unknown', "Radar couldn't tell what deployed this."],
+      ['manager_ambiguous', 'More than one GitOps tool claims this workload.'],
       ['manager_unreadable', 'current permissions'],
       ['manager_unsupported', "doesn't expose a synced revision"],
       ['manager_unavailable', "Radar couldn't read ownership right now"],

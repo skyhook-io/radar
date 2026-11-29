@@ -65,12 +65,16 @@ export function originLabel(from: ImageSourceOrigin): string {
   }
 }
 
-function suspectText(suspect: ImageSourceSuspect): string {
+function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField): string {
   switch (suspect) {
     case 'may_be_inherited':
       return 'This label may come from the base image'
     case 'dirty_checkout':
       return 'Built from a modified checkout'
+    case 'unpaired':
+      if (field === 'repository') return 'Repository from a different source than the commit'
+      if (field === 'revision') return 'Commit from a different source than the repository'
+      return 'Repository and commit come from different sources'
   }
 }
 
@@ -90,6 +94,10 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
           </>
         ),
         docsUrl: DOCS_URL,
+      }
+    case 'platform_unknown':
+      return {
+        content: "Radar can't tell which platform build these Pods run; the builds name different commits.",
       }
     case 'registry_auth_required':
       return {
@@ -119,7 +127,7 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
       }
     case 'image_identity_unknown':
       return {
-        content: 'Waiting for the container runtime to report an image digest.',
+        content: "This Pod hasn't pulled its image yet, so there's no digest to look up.",
       }
     default:
       return {
@@ -132,8 +140,10 @@ function deploymentUnknownText(reason: string): string | null {
   switch (reason) {
     case 'no_manager':
       return null
+    case 'manager_unknown':
+      return "Radar couldn't tell what deployed this."
     case 'manager_ambiguous':
-      return 'Deployed by an ambiguous GitOps manager; synced revision unavailable.'
+      return 'More than one GitOps tool claims this workload.'
     case 'manager_unreadable':
       return "GitOps manager couldn't be read with your current permissions."
     case 'manager_unsupported':
@@ -193,12 +203,21 @@ function rowOriginSummary(row: WorkloadImageSource): string | null {
   return null
 }
 
-function collectSuspects(row: WorkloadImageSource): ImageSourceSuspect[] {
-  const seen = new Set<ImageSourceSuspect>()
+function collectWarningSuspects(row: WorkloadImageSource): Array<Exclude<ImageSourceSuspect, 'unpaired'>> {
+  const seen = new Set<Exclude<ImageSourceSuspect, 'unpaired'>>()
   for (const fact of [row.source.repository, row.source.revision]) {
-    if (fact?.suspect) seen.add(fact.suspect)
+    if (fact?.suspect && fact.suspect !== 'unpaired') seen.add(fact.suspect)
   }
   return Array.from(seen)
+}
+
+function unpairedNote(row: WorkloadImageSource): string | null {
+  const repoUnpaired = row.source.repository?.suspect === 'unpaired'
+  const revUnpaired = row.source.revision?.suspect === 'unpaired'
+  if (repoUnpaired && revUnpaired) return suspectText('unpaired')
+  if (repoUnpaired) return suspectText('unpaired', 'repository')
+  if (revUnpaired) return suspectText('unpaired', 'revision')
+  return null
 }
 
 function SourceSkeleton() {
@@ -294,7 +313,11 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
     <li className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-theme-text-secondary">
       {truncated ? <Tooltip content={alt.value}>{valueNode}</Tooltip> : valueNode}
       <span className="text-theme-text-tertiary">({originLabel(alt.from)})</span>
-      {alt.suspect && <span className="text-warning-text">· {suspectText(alt.suspect)}</span>}
+      {alt.suspect && (
+        <span className={alt.suspect === 'unpaired' ? 'text-theme-text-tertiary' : 'text-warning-text'}>
+          · {suspectText(alt.suspect, alt.field)}
+        </span>
+      )}
     </li>
   )
 }
@@ -313,11 +336,14 @@ function ImageSourceRow({
   const repo = row.source.repository
   const rev = row.source.revision
   const candidate = !rev ? row.source.revisionCandidate : undefined
+  const repoUnpaired = repo?.suspect === 'unpaired'
+  const revUnpaired = rev?.suspect === 'unpaired'
   const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
-  const repoUrl = repo ? buildForgeRepoBrowseUrl(repo.value) : null
+  const repoUrl = repo && !repoUnpaired ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
-  const suspects = collectSuspects(row)
+  const warningSuspects = collectWarningSuspects(row)
+  const unpairedMessage = unpairedNote(row)
   const alternatives = row.source.alternatives ?? []
   const groupedAlternatives = groupAlternatives(alternatives)
   const unknown = row.unknown ? unknownReasonCopy(row.unknown.reason) : null
@@ -356,7 +382,12 @@ function ImageSourceRow({
                   {repoDisplay}
                 </ExternalLinkAnchor>
               ) : (
-                <span className="break-all font-mono text-xs text-theme-text-primary">
+                <span
+                  className={clsx(
+                    'break-all font-mono text-xs',
+                    repoUnpaired ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+                  )}
+                >
                   {repoDisplay}
                 </span>
               )
@@ -365,7 +396,11 @@ function ImageSourceRow({
             {rev ? (
               <>
                 {repo && <span className="text-theme-text-tertiary">@</span>}
-                <CommitValue repoURL={repo?.value} revision={rev.value} />
+                <CommitValue
+                  repoURL={repoUnpaired ? undefined : repo?.value}
+                  revision={rev.value}
+                  unverified={revUnpaired}
+                />
               </>
             ) : candidate ? (
               <>
@@ -383,12 +418,18 @@ function ImageSourceRow({
         )}
       </div>
 
-      {suspects.map((s) => (
+      {warningSuspects.map((s) => (
         <div key={s} className="flex items-start gap-1.5 text-xs text-warning-text">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
           <span>{suspectText(s)}</span>
         </div>
       ))}
+
+      {unpairedMessage && (
+        <div className="text-xs text-theme-text-tertiary">
+          {unpairedMessage}
+        </div>
+      )}
 
       {unknown && (
         <div className="text-xs text-theme-text-tertiary">
@@ -460,27 +501,37 @@ function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
 }
 
 function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
+  const refAlias = entry.ref?.trim() || ''
   const { label: targetLabel, browseUrl: repoBrowseUrl } = deploymentTargetInfo(entry)
   const hasRevision = Boolean(entry.revision)
 
-  if (!targetLabel && !hasRevision) return null
+  if (!refAlias && !targetLabel && !hasRevision) return null
 
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5 font-mono text-xs">
-      {targetLabel && (
-        repoBrowseUrl ? (
-          <ExternalLinkAnchor href={repoBrowseUrl} className="break-all font-mono text-xs">
-            {targetLabel}
-          </ExternalLinkAnchor>
-        ) : (
-          <span className="break-all text-theme-text-primary">{targetLabel}</span>
-        )
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs">
+      {refAlias && (
+        <Badge tone="structural" size="sm">
+          {refAlias}
+        </Badge>
       )}
-      {hasRevision && (
-        <>
-          {targetLabel && <span className="text-theme-text-tertiary">@</span>}
-          <DeploymentRevisionValue entry={entry} />
-        </>
+      {(targetLabel || hasRevision) && (
+        <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5">
+          {targetLabel && (
+            repoBrowseUrl ? (
+              <ExternalLinkAnchor href={repoBrowseUrl} className="break-all font-mono text-xs">
+                {targetLabel}
+              </ExternalLinkAnchor>
+            ) : (
+              <span className="break-all text-theme-text-primary">{targetLabel}</span>
+            )
+          )}
+          {hasRevision && (
+            <>
+              {targetLabel && <span className="text-theme-text-tertiary">@</span>}
+              <DeploymentRevisionValue entry={entry} />
+            </>
+          )}
+        </span>
       )}
     </span>
   )
@@ -541,33 +592,37 @@ function DeploymentSourceLine({
                   )}
                 </>
               )}
-              {singleSource.revision && (
+              {singleSource.revision ? (
                 <>
                   <span className="text-theme-text-tertiary">·</span>
-                  <span>
+                  <span className="whitespace-nowrap">
                     <span className="text-theme-text-tertiary">Synced revision</span>{' '}
                     <DeploymentRevisionValue entry={singleSource} />
+                    {deployment.syncedAt && (
+                      <span className="text-theme-text-tertiary">
+                        {' '}· {formatRelativeAgeTime(deployment.syncedAt)}
+                      </span>
+                    )}
                   </span>
                 </>
-              )}
-              {deployment.syncedAt && (
-                <span className="text-theme-text-tertiary">
+              ) : deployment.syncedAt ? (
+                <span className="whitespace-nowrap text-theme-text-tertiary">
                   · {formatRelativeAgeTime(deployment.syncedAt)}
                 </span>
-              )}
+              ) : null}
             </>
           ) : (
             <>
               {sources.map((entry, idx) => (
                 <span
-                  key={`${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`}
+                  key={`${entry.ref ?? ''}-${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`}
                   className="inline-flex flex-wrap items-baseline gap-1.5"
                 >
                   <span className="text-theme-text-tertiary">·</span>
                   <DeploymentSourceItem entry={entry} />
                 </span>
               ))}
-              <span className="text-theme-text-tertiary">
+              <span className="whitespace-nowrap text-theme-text-tertiary">
                 (Synced revision
                 {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
               </span>
@@ -575,29 +630,39 @@ function DeploymentSourceLine({
           )}
         </div>
 
+        {deployment.sourceCurrent === false && (
+          <div className="text-theme-text-tertiary">
+            Source may have changed since this was applied.
+          </div>
+        )}
+
         {showStatusNote && (
           <div className="text-theme-text-tertiary">
             {syncStatus === 'OutOfSync' ? (
               latestRevision ? (
                 <>
-                  OutOfSync: the source is at{' '}
-                  <LatestRevisionSpan raw={latestRevision} />
+                  Out of sync: the source is at{' '}
+                  <LatestRevisionSpan raw={latestRevision} />.
                 </>
               ) : (
-                'OutOfSync'
+                'Out of sync.'
               )
-            ) : syncStatus && syncStatus !== 'Synced' ? (
+            ) : syncStatus === 'Synced' ? (
+              <>
+                The branch has moved to <LatestRevisionSpan raw={latestRevision} /> with no changes for this app.
+              </>
+            ) : syncStatus ? (
               latestRevision ? (
                 <>
                   {syncStatus}: the source is at{' '}
-                  <LatestRevisionSpan raw={latestRevision} />
+                  <LatestRevisionSpan raw={latestRevision} />.
                 </>
               ) : (
                 syncStatus
               )
             ) : (
               <>
-                The source is at <LatestRevisionSpan raw={latestRevision} />
+                Latest source revision is <LatestRevisionSpan raw={latestRevision} />.
               </>
             )}
           </div>
