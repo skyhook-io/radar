@@ -75,7 +75,7 @@ func TestCNPGReadAdapterRequiresTypedInitialSync(t *testing.T) {
 		permissions.SetCanI("list", kind.group, kind.resource, "", false)
 		permissions.SetCanI("list", kind.group, kind.resource, "pg", false)
 	}
-	deniedServer.permCache.Set("denied", nil, permissions)
+	deniedServer.seedUserPerms("denied", nil, permissions)
 	deniedRequest := requestWithUser(http.MethodGet, "/", &auth.User{Username: "denied"})
 	deniedReader := deniedServer.cnpgReader(deniedRequest).Reader
 	for _, stage := range []struct {

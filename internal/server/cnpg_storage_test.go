@@ -321,7 +321,7 @@ func TestCNPGClusterStorage_ReadingTheClusterDoesNotImplyItsClaims(t *testing.T)
 	perms.SetCanI("get", cnpgsvc.Group, "clusters", "pgst3", true)
 	allow(perms, "", "persistentvolumeclaims", "pgst3", false)
 	allow(perms, "", "pods", "pgst3", false)
-	env.srv.permCache.Set("dba", nil, perms)
+	env.srv.seedUserPerms("dba", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/clusters/pgst3/pg-orders/storage", "dba", "")
 	defer resp.Body.Close()
@@ -347,7 +347,7 @@ func TestCNPGClusterStorage_ReadingTheClusterDoesNotImplyItsClaims(t *testing.T)
 
 	perms2 := &auth.UserPermissions{AllowedNamespaces: []string{"pgst3"}}
 	perms2.SetCanI("get", cnpgsvc.Group, "clusters", "pgst3", false)
-	env.srv.permCache.Set("nobody", nil, perms2)
+	env.srv.seedUserPerms("nobody", nil, perms2)
 	denied := env.authGet(t, "/api/cnpg/clusters/pgst3/pg-orders/storage", "nobody", "")
 	denied.Body.Close()
 	if denied.StatusCode != http.StatusForbidden {

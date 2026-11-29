@@ -98,7 +98,7 @@ func (s *Server) handleUpdateLocalConnection(w http.ResponseWriter, r *http.Requ
 	var edit connectionruntime.Edit
 	var probe func(context.Context) error
 	prepare := func() error {
-		build = k8s.Current()
+		build = k8s.BoundOrCurrent(r.Context())
 		target, err := k8s.ProfileTargetFor(build)
 		if err != nil && !metadata {
 			return err

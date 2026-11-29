@@ -583,6 +583,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 	r.Route("/api", func(r chi.Router) {
 		r.Use(s.requireSameOrigin)
 		r.Use(s.refreshIntegrationProfiles)
+		r.Use(bindRequestConnection)
 		// Streaming endpoints (SSE/WebSocket) - no timeout
 		r.Get("/events/stream", s.handleSSE)
 		r.Get("/pods/{namespace}/{name}/logs/stream", s.handlePodLogsStream)
@@ -1138,7 +1139,7 @@ func (s *Server) openCostRouteScope() opencost.RouteScope {
 		AllowedNamespaces: func(req *http.Request, requested []string) []string {
 			if requested != nil {
 				if k8s.ForceNamespaceScope {
-					target := k8s.GetNamespaceScopeTarget()
+					target := k8s.BoundOrCurrent(req.Context()).NamespaceScopeTarget()
 					if target == "" || !slices.Contains(requested, target) {
 						return []string{}
 					}
@@ -1519,7 +1520,8 @@ func (s *Server) Stop() {
 // Handlers
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	status := "healthy"
 	if cache == nil {
 		status = "degraded"
@@ -1547,7 +1549,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Get informer counts for diagnostics
 	dynamicInformerCount := 0
-	if dynCache := k8s.GetDynamicResourceCache(); dynCache != nil {
+	if dynCache := conn.DynamicResourceCache(); dynCache != nil {
 		dynamicInformerCount = dynCache.GetInformerCount()
 	}
 	runtimeStats["typedInformers"] = 16 // Fixed count of typed informers in cache.go
@@ -1555,7 +1557,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 
 	// Get metrics collection health
 	var metricsHealth *k8s.MetricsCollectionHealth
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		h := store.CollectionHealth()
 		metricsHealth = &h
 	}
@@ -1660,11 +1662,8 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	// Every check below reads one connection, so a switch mid-request can't
 	// combine one cluster's grants with another's visibility.
-	conn := k8s.ConnectionFrom(r.Context())
-	if conn == nil {
-		conn = k8s.Current()
-		r = r.WithContext(k8s.WithConnection(r.Context(), conn))
-	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	var caps *k8s.Capabilities
 	var err error
 
@@ -1910,15 +1909,6 @@ func (s *Server) resolveHelmNamespacesForScope(r *http.Request, namespaces []str
 	return upgrade.ResolveHelmNamespaces(r.Context(), httpUpgradeAuthorizer{s: s, r: r}, namespaces)
 }
 
-// allNamespaceNames returns every namespace name from the shared cache lister,
-// or nil when the namespace informer isn't available. Used as the candidate
-// pool for per-user secrets-SAR filtering — the SAR is the authorization gate,
-// so the (cluster-wide) pool only needs to be a superset of what the user can
-// read.
-func allNamespaceNames() []string {
-	return namespaceNamesInCache(k8s.GetResourceCache())
-}
-
 func namespaceNamesInCache(cache *k8s.ResourceCache) []string {
 	if cache == nil {
 		return nil
@@ -2062,7 +2052,9 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 // already up to the cache TTL old be re-cached under the SSE memo's own TTL,
 // stacking staleness — and the shared entry's connection stamping wouldn't help,
 // because the SSE memo, not the shared cache, is what a long-lived stream reads.
-// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone.
+// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone. It
+// asks the installed cluster, not the subscription's: a stream outlives a
+// switch, and its memo is keyed by the current context.
 func (s *Server) canReadUserSAR(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
 	return canReadUserSARWith(ctx, k8s.GetClient(), user, group, resource, namespace, verb)
 }
@@ -2132,7 +2124,7 @@ func (s *Server) partitionNamespacesByCanRead(r *http.Request, group, resource, 
 // are filtered by their exact API group and resource below.
 func (s *Server) deniedClusterScopedTopoKinds(r *http.Request) map[topology.NodeKind]bool {
 	deny := make(map[topology.NodeKind]bool)
-	disc := k8s.GetResourceDiscovery()
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	for _, ck := range topology.ClusterScopedKinds {
 		if ck.Kind == topology.KindNodeClass {
 			continue
@@ -2258,7 +2250,8 @@ func (s *Server) handleTopology(w http.ResponseWriter, r *http.Request) {
 		opts.IncludeReplicaSets = true
 	}
 
-	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	conn := k8s.BoundOrCurrent(r.Context())
+	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 	topo, err := builder.Build(opts)
 	if err != nil {
 		s.writeError(w, http.StatusInternalServerError, err.Error())
@@ -2288,7 +2281,7 @@ func (s *Server) handleNamespaces(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -2393,8 +2386,9 @@ func filterDynamicObservationNamespaces(observation k8score.DynamicResourceObser
 	return observation
 }
 
-func (s *Server) writeIfDiscoveryPending(w http.ResponseWriter) bool {
-	if !k8s.GetResourceCache().CustomResourcesPending() {
+func (s *Server) writeIfDiscoveryPending(w http.ResponseWriter, r *http.Request) bool {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if !conn.ResourceCache().CustomResourcesPendingWith(conn.DynamicResourceCache()) {
 		return false
 	}
 	s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Kubernetes API discovery is still running")
@@ -2402,10 +2396,11 @@ func (s *Server) writeIfDiscoveryPending(w http.ResponseWriter) bool {
 }
 
 func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource discovery not available")
 		return
@@ -2425,7 +2420,7 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := make([]apiResourceResponse, 0, len(resources))
-	dynamicCache := k8s.GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	// IsCRD is a discovery/category heuristic (also true for aggregated APIs).
 	// Definition links require an observed CRD, read under the existing list
 	// permission. Use only watched inventory: discovery never starts per-kind
@@ -2468,7 +2463,7 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 		}
 		result = append(result, response)
 	}
-	if discovery != k8s.GetResourceDiscovery() {
+	if !k8s.StillBound(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource discovery changed, please retry shortly")
 		return
 	}
@@ -2477,10 +2472,11 @@ func (s *Server) handleAPIResources(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnectedOrSyncing(w) {
+	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	group := r.URL.Query().Get("group") // API group for CRD disambiguation
 	// include follows /api/search's body-verbosity vocabulary: "summary" =
@@ -2504,10 +2500,10 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 	// DiscoverNamespaces if needed). canRead below relies on it.
 	namespaces, accessCheckFailed := s.parseNamespacesForUserWithStatus(r)
 
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	authz, failure := s.preflightResourceList(r, kind, group, namespaces)
 	target := s.resourceListTarget(r, started, authz.gaps, clusterScoped)
-	if readCache() != started {
+	if readCache(conn) != started {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -2526,7 +2522,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -2929,7 +2925,7 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 		result = summarizeTypedList(kind, result)
 		result = applySummaryStrip(result)
 	}
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeReadFailure(w, kind, errReadHandlesChanged, &target)
 		return
 	}
@@ -3022,20 +3018,20 @@ func informerKeyForKind(kind string) string {
 // through with ok=true so the handlers' existing dynamic/forbidden semantics
 // apply unchanged; the dynamic path keeps the connected gate (the dynamic
 // cache exists only after full initialization).
-func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k8s.ResourceCache, bool) {
+func (s *Server) gateResourceRead(w http.ResponseWriter, conn *k8s.Connection, kind, group string) (*k8s.ResourceCache, bool) {
 	key := informerKeyForKind(kind)
 	if key == "" || (group != "" && !k8s.TypedKindOwnsGroup(kind, group)) {
 		if !s.requireConnected(w) {
 			return nil, false
 		}
-		cache := k8s.GetResourceCache()
+		cache := conn.ResourceCache()
 		if cache == nil {
 			s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 			return nil, false
 		}
 		return cache, true
 	}
-	cache, readiness := k8s.ReadableCacheForKind(key)
+	cache, readiness := conn.ReadableCacheForKind(key)
 	if cache == nil {
 		s.writeNotConnected(w)
 		return nil, false
@@ -3046,7 +3042,7 @@ func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k
 		// existing forbidden semantics need the fully-initialized stack —
 		// mid-sync there is no dynamic cache to fall through to, so answer
 		// "still loading" rather than 500 off a half-built path.
-		if k8s.GetResourceCache() == nil {
+		if conn.ResourceCache() == nil {
 			s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending),
 				fmt.Sprintf("%s are still loading, please retry shortly", key))
 			return nil, false
@@ -3061,7 +3057,7 @@ func (s *Server) gateResourceRead(w http.ResponseWriter, kind, group string) (*k
 // requireConnected: during initial sync the mid-sync cache handle stands in
 // for connectedness, and per-kind readiness (gateResourceRead) does the real
 // gating. Fully disconnected states keep the exact 503 they had before.
-func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter) bool {
+func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter, r *http.Request) bool {
 	if k8s.IsConnected() {
 		return true
 	}
@@ -3071,7 +3067,7 @@ func (s *Server) requireConnectedOrSyncing(w http.ResponseWriter) bool {
 	// initializing. A disconnected cluster keeps its 503 even though a stale
 	// handle may still exist.
 	if k8s.GetConnectionStatus().State == k8s.StateConnecting {
-		if promoted, syncing := k8s.SnapshotCaches(); promoted != nil || syncing != nil {
+		if promoted, syncing := k8s.BoundOrCurrent(r.Context()).SnapshotCaches(); promoted != nil || syncing != nil {
 			return true
 		}
 	}
@@ -3094,10 +3090,11 @@ func hpaDiagnosisFor(resource any) *hpadiag.Diagnosis {
 }
 
 func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnectedOrSyncing(w) {
+	if !s.requireConnectedOrSyncing(w, r) {
 		return
 	}
-	started := readCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	started := readCache(conn)
 	kind := normalizeKind(chi.URLParam(r, "kind"))
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
@@ -3122,7 +3119,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		// The Velero lists can be visible without general namespace access.
 		// An exact get grants the object on the row, but no related evidence.
 		if failure.code == readreason.UserNamespaceNotVisible && group == veleroGroup &&
-			slices.Contains([]string{"backups", "restores", "schedules", "backupstoragelocations"}, kind) && outsideNamespacePin(namespace) == nil {
+			slices.Contains([]string{"backups", "restores", "schedules", "backupstoragelocations"}, kind) && outsideNamespacePin(conn, namespace) == nil {
 			allowed, checked := s.canReadDecision(r, group, kind, namespace, "get")
 			objectOnly = allowed && checked
 			if !checked {
@@ -3134,15 +3131,15 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if failure := outsideNamespacePin(namespace); failure != nil {
-		if readCache() != started {
+	if failure := outsideNamespacePin(conn, namespace); failure != nil {
+		if readCache(conn) != started {
 			failure = readFailuref(readreason.ConnectionChanged, "%s", errReadHandlesChanged)
 		}
 		s.writeReadFailure(w, kind, failure, nil)
 		return
 	}
 
-	cache, ok := s.gateResourceRead(w, kind, group)
+	cache, ok := s.gateResourceRead(w, conn, kind, group)
 	if !ok {
 		return
 	}
@@ -3158,7 +3155,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// A found object proves existence before its store can prove a miss.
 	var readable any
 	if key := informerKeyForKind(kind); key != "" && (group == "" || k8s.TypedKindOwnsGroup(kind, group)) {
-		clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+		clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 		target := []string{namespace}
 		if clusterScoped {
 			target = nil
@@ -3220,7 +3217,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// its own group must still take the typed path below. Without this guard,
 	// deployments?group=apps fell through to the dynamic cache and 400'd with
 	// "unknown resource kind: deployments (group: apps)". Cluster-scoped gating
-	// is already done at the top of this handler via k8s.ClassifyKindScope.
+	// is already done at the top of this handler via conn.Discovery().ClassifyKindScope.
 	if group != "" && !k8s.TypedKindOwnsGroup(kind, group) {
 		resource, err = readDynamicResourceGet(r.Context(), cache, kind, group, namespace, name)
 		if err != nil {
@@ -3244,10 +3241,10 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		read := topology.ResourceWithRelationships{Resource: resource}
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
-			read.RelatedFindings = issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 			read.HPADiagnosis = hpaDiagnosisFor(resource)
 		}
-		if readCache() != cache {
+		if readCache(conn) != cache {
 			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 			return
 		}
@@ -3482,7 +3479,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
 	response := topology.ResourceWithRelationships{
-		RelatedFindings: issues.CachedStrimziEvidence(resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
+		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
 		Resource:        resource,
 		Relationships:   s.relationshipsFor(r, resource),
 		HPADiagnosis:    hpaDiagnosisFor(resource),
@@ -3492,7 +3489,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		response.CertificateInfo = topology.ParseSecretCertificates(secret)
 	}
 
-	if readCache() != cache {
+	if readCache(conn) != cache {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
@@ -3557,7 +3554,8 @@ func (s *Server) handlePodMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetPodMetrics(r.Context(), namespace, name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetPodMetrics(r.Context(), namespace, name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Pod metrics not found (metrics-server may not be installed)")
@@ -3578,7 +3576,8 @@ func (s *Server) handleNodeMetrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	metrics, err := k8s.GetNodeMetrics(r.Context(), name)
+	conn := k8s.BoundOrCurrent(r.Context())
+	metrics, err := conn.GetNodeMetrics(r.Context(), name)
 	if err != nil {
 		if k8score.MetricsAPIUnavailable(err) {
 			s.writeError(w, http.StatusNotFound, "Node metrics not found (metrics-server may not be installed)")
@@ -3685,12 +3684,12 @@ func metricsHistoryCollectionError(ctx context.Context, source, errMsg string, i
 }
 
 func metricsUnavailableDiagnosis(ctx context.Context, includeAPIServiceConditionMessage bool) string {
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return ""
 	}
 
-	conn := k8s.Current()
 	contextName := conn.ContextName()
 	metricsVersion := ""
 	if discovery := conn.Discovery(); discovery != nil {
@@ -3800,7 +3799,8 @@ func (s *Server) handlePodMetricsHistory(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return
@@ -3841,7 +3841,8 @@ func (s *Server) handleNodeMetricsHistory(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	store := k8s.GetMetricsHistory()
+	conn := k8s.BoundOrCurrent(r.Context())
+	store := conn.MetricsHistory()
 	if store == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Metrics history not available")
 		return
@@ -3876,10 +3877,11 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Build metrics lookup (may be empty if metrics-server is unavailable)
 	metricsMap := make(map[string]*k8s.TopPodMetrics)
 	var containerUsage map[string]map[string]k8s.ContainerResourceMetrics
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		raw := store.GetAllPodMetricsLatest()
 		for i := range raw {
 			metricsMap[raw[i].Namespace+"/"+raw[i].Name] = &raw[i]
@@ -3888,7 +3890,7 @@ func (s *Server) handleTopPods(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get pod lister from cache to enrich with requests/limits
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		// No cache — return metrics-only data
 		result := make([]k8s.TopPodMetrics, 0, len(metricsMap))
@@ -3968,9 +3970,10 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	// Build metrics lookup (may be empty if metrics-server is unavailable)
 	metricsMap := make(map[string]*k8s.TopNodeMetrics)
-	if store := k8s.GetMetricsHistory(); store != nil {
+	if store := conn.MetricsHistory(); store != nil {
 		raw := store.GetAllNodeMetricsLatest()
 		for i := range raw {
 			metricsMap[raw[i].Name] = &raw[i]
@@ -3978,7 +3981,7 @@ func (s *Server) handleTopNodes(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Count running pods per node
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	podCounts := make(map[string]int)
 	if cache != nil {
 		if podLister := cache.Pods(); podLister != nil {
@@ -4057,6 +4060,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		Limit:     parseLimit(q.Get("limit")),
 	})
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	if opts.Kind == k8s.TopMetricsKindNodes {
 		if !s.canRead(r, "", "nodes", "", "list") {
 			s.writeJSON(w, k8s.TopMetricsResponse{
@@ -4066,7 +4070,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 
@@ -4081,7 +4085,7 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if readscope.NoNamespaceAccess(namespaces) {
@@ -4089,12 +4093,12 @@ func (s *Server) handleTopResources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if namespaces == nil {
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	if len(namespaces) == 1 {
 		opts.Namespace = namespaces[0]
-		s.writeJSON(w, k8s.BuildTopMetrics(opts))
+		s.writeJSON(w, k8s.BuildTopMetrics(conn, opts))
 		return
 	}
 	s.writeError(w, http.StatusBadRequest, "namespace is required when access is limited to multiple namespaces")
@@ -4118,7 +4122,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	namespaces := s.parseNamespacesForUser(r)
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -4237,7 +4241,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		FilterPreset:     filterPreset,
 		// The persistent store retains events from previously-connected
 		// clusters; the timeline view answers for the current one only.
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(k8s.BoundOrCurrent(r.Context()).ContextName()),
 	}
 	if r.URL.Query().Has("group") {
 		group := r.URL.Query().Get("group")
@@ -4385,8 +4389,9 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 	}
 	resolved := make([]resolution, len(events))
 	distinct := make(map[key]struct{})
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	for i, e := range events {
-		g, res, clusterScoped, ok := k8s.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
+		g, res, clusterScoped, ok := disc.ResolveChangeGVR(e.Kind, resourceid.GroupFromAPIVersion(e.APIVersion))
 		// Cluster-scoped kinds authorize at namespace "": the event row may carry
 		// a namespace (a K8s Event about a Node stores the Event's own namespace),
 		// and a namespaced SAR is strictly broader than the cluster-scoped read.
@@ -4402,7 +4407,7 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 
 	// Prime the parent UserPermissions entry once so the parallel canReadUser
 	// calls below share its SAR memo instead of racing to populate it.
-	if s.permCache.Get(user.Username, user.Groups) == nil {
+	if k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 
@@ -4460,9 +4465,10 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 		return events
 	}
 	authz := s.changeAuthorizerForCtx(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	out := events[:0]
 	for _, e := range events {
-		if k8s.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
+		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
 			out = append(out, e)
 		}
 	}
@@ -4759,7 +4765,7 @@ func (s *Server) handleCascadeDeletePreview(w http.ResponseWriter, r *http.Reque
 	stop := context.AfterFunc(operation, cancel)
 	defer stop()
 	r = r.WithContext(ctx)
-	discovery := k8s.GetResourceDiscovery()
+	discovery := k8s.BoundOrCurrent(r.Context()).Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource discovery unavailable")
 		return
@@ -5514,7 +5520,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Query().Get("check") == "namespaces" {
 				s.getUserNamespaces(r, nil)
 			}
-			if perms := s.permCache.Get(user.Username, user.Groups); perms != nil {
+			if perms := k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups); perms != nil {
 				resp["noNamespaceAccess"] = readscope.NoNamespaceAccess(auth.FilterNamespacesForUser(nil, user, perms))
 			}
 		}
@@ -5531,19 +5537,9 @@ func (s *Server) getDynamicClientForRequest(r *http.Request) dynamic.Interface {
 }
 
 func (s *Server) getDynamicClientSnapshotForRequest(r *http.Request) (dynamic.Interface, string) {
-	if bound := k8s.ConnectionFrom(r.Context()); bound != nil {
-		return k8s.DynamicClientFromContext(r.Context()), k8s.TimelineClusterContext(bound.ContextName())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, contextName, err := k8s.UserDynamicClientSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return client, contextName
-	}
-	conn := k8s.Current()
-	return conn.Dynamic(), k8s.TimelineClusterContext(conn.ContextName())
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.DynamicClientFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getConfigForRequest returns an impersonated REST config when auth is enabled,
@@ -5555,60 +5551,22 @@ func (s *Server) getConfigForRequest(r *http.Request) *rest.Config {
 }
 
 func (s *Server) getConfigSnapshotForRequest(r *http.Request) (*rest.Config, string) {
-	if bound := k8s.ConnectionFrom(r.Context()); bound != nil {
-		if user := auth.UserFromContext(r.Context()); user != nil && bound.Config() != nil {
-			return k8s.UserRESTConfig(bound.Config(), user), k8s.TimelineClusterContext(bound.ContextName())
-		}
-		return bound.ConfigCopy(), k8s.TimelineClusterContext(bound.ContextName())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		cfg, contextName, err := k8s.UserConfigSnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, contextName
-		}
-		return cfg, contextName
-	}
-	conn := k8s.Current()
-	return conn.ConfigCopy(), k8s.TimelineClusterContext(conn.ContextName())
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ConfigFromContext(ctx), k8s.TimelineClusterContext(conn.ContextName())
 }
 
 // getClientForRequest returns an impersonated typed client when auth is enabled,
 // or the shared client when auth is disabled. Returns nil if impersonation fails
 // (never falls back to the ServiceAccount client). Callers must handle nil.
 func (s *Server) getClientForRequest(r *http.Request) kubernetes.Interface {
-	if k8s.ConnectionFrom(r.Context()) != nil {
-		return k8s.ClientFromContext(r.Context())
-	}
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, err := k8s.UserClient(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil
-		}
-		return client
-	}
-	// Typed-nil guard: k8s.GetClient returns *Clientset, and wrapping a nil
-	// pointer in kubernetes.Interface produces a non-nil interface. Callers
-	// do `if client == nil { ... }`, which would slip past and NPE on the
-	// first method call.
-	if c := k8s.GetClient(); c != nil {
-		return c
-	}
-	return nil
+	return k8s.ClientFromContext(r.Context())
 }
 
 func (s *Server) getClientSafetySnapshotForRequest(r *http.Request) (kubernetes.Interface, string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		client, binding, err := k8s.Current().UserClientSafetySnapshot(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", k8s.SanitizeForLog(user.Username), err)
-			return nil, binding
-		}
-		return client, binding
-	}
-	conn := k8s.Current()
-	return conn.ClientInterface(), conn.ContextBinding()
+	ctx := k8s.CaptureConnection(r.Context())
+	conn := k8s.BoundOrCurrent(ctx)
+	return k8s.ClientFromContext(ctx), conn.ContextBinding()
 }
 
 func currentPermissionConnection() string {
@@ -5739,7 +5697,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// available) so the closure's canReadUser calls hit the memo. When auth is
 	// off, UserFromContext is nil and canReadUser short-circuits to allow.
 	user := auth.UserFromContext(r.Context())
-	if user != nil && s.permCache != nil && s.permCache.Get(user.Username, user.Groups) == nil {
+	if user != nil && s.permCache != nil && k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups) == nil {
 		_ = s.getUserNamespaces(r, []string{})
 	}
 	s.broadcaster.HandleSSE(w, r, deny, s.newSSEChangeAuthorizer(r.Context(), user))
@@ -6221,7 +6179,7 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	if s.currencyManaged {
 		err = persist()
 	} else {
-		edit := s.integrationRuntime.PrepareShared(k8s.Current(), s.integrationRuntime.Snapshot(), func(next *connectionruntime.Settings) {
+		edit := s.integrationRuntime.PrepareShared(k8s.BoundOrCurrent(r.Context()), s.integrationRuntime.Snapshot(), func(next *connectionruntime.Settings) {
 			next.Currency = normalizedCurrency
 		})
 		err = edit.Commit(persist)
@@ -6298,7 +6256,7 @@ func (s *Server) handleApplyPrometheusURL(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	conn := k8s.Current()
+	conn := k8s.BoundOrCurrent(r.Context())
 	base := s.integrationRuntime.Snapshot()
 	currentURL, currentHeaders := base.Metrics.URL, base.Metrics.Headers
 	previous := config.Load()
@@ -6409,7 +6367,7 @@ func (s *Server) handleDebugEvents(w http.ResponseWriter, r *http.Request) {
 	// Compose both protections: scope to the active cluster (a straggler drop from
 	// a previous cluster, recorded in the async informer-shutdown window, must not
 	// surface here) AND per-user RBAC (drop records name resources).
-	response.RecentDrops = s.filterDropsByRBAC(r, timeline.DropsForCluster(response.RecentDrops, k8s.ActiveClusterContext()))
+	response.RecentDrops = s.filterDropsByRBAC(r, timeline.DropsForCluster(response.RecentDrops, k8s.TimelineClusterContext(k8s.BoundOrCurrent(r.Context()).ContextName())))
 	s.writeJSON(w, response)
 }
 
@@ -6420,9 +6378,10 @@ func (s *Server) filterDropsByRBAC(r *http.Request, drops []timeline.DropRecord)
 	if auth.UserFromContext(r.Context()) == nil {
 		return drops
 	}
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	out := drops[:0]
 	for _, d := range drops {
-		group, resource, clusterScoped, ok := k8s.ResolveChangeGVR(d.Kind, "")
+		group, resource, clusterScoped, ok := disc.ResolveChangeGVR(d.Kind, "")
 		if !ok {
 			continue // unresolved kind → fail closed
 		}
@@ -6454,20 +6413,22 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.
+	conn := k8s.BoundOrCurrent(r.Context())
 	var allow func(kind, apiVersion, namespace string) bool
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
 		authz := s.changeAuthorizerForCtx(r.Context())
+		disc := conn.Discovery()
 		allow = func(kind, apiVersion, namespace string) bool {
-			return k8s.ChangeReadAllowed(kind, apiVersion, namespace, authz)
+			return disc.ChangeReadAllowed(kind, apiVersion, namespace, authz)
 		}
 	}
-	response := timeline.GetDiagnosis(kind, namespace, name, k8s.ActiveClusterContext(), allow)
+	response := timeline.GetDiagnosis(kind, namespace, name, k8s.TimelineClusterContext(conn.ContextName()), allow)
 	s.writeJSON(w, response)
 }
 
 // handleDebugInformers returns the list of dynamic informers currently running
 func (s *Server) handleDebugInformers(w http.ResponseWriter, r *http.Request) {
-	dynCache := k8s.GetDynamicResourceCache()
+	dynCache := k8s.BoundOrCurrent(r.Context()).DynamicResourceCache()
 	if dynCache == nil {
 		s.writeJSON(w, map[string]any{
 			"typedInformers":   16,

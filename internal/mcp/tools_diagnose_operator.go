@@ -63,7 +63,8 @@ func handleOperatorDiagnose(ctx context.Context, input diagnoseInput, kind, reso
 	if !checkNamespaceAccess(ctx, input.Namespace) || !canReadInNamespace(ctx, input.Group, resource, input.Namespace, "get") {
 		return nil, nil, fmt.Errorf("forbidden: cannot get %s.%s in namespace %q", resource, input.Group, input.Namespace)
 	}
-	cache, dynamic := k8s.GetResourceCache(), k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache, dynamic := conn.ResourceCache(), conn.DynamicResourceCache()
 	if cache == nil || dynamic == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -80,7 +81,7 @@ func handleOperatorDiagnose(ctx context.Context, input diagnoseInput, kind, reso
 		return nil, nil, err
 	}
 	issueSummary, related, _ := computeMCPIssueContext(ctx, cache, input.Group, kind, input.Namespace, input.Name, true)
-	children := k8s.OperatorChildrenForObject(u, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
+	children := k8s.OperatorChildrenForObject(conn, u, func(c *ownership.Catalog) ownership.Access { return ownershipAccess(ctx, c) })
 	rc := buildMCPResourceContextWithOperatorChildren(ctx, u, kind, input.Namespace, input.Name, resourcecontext.TierDiagnostic, k8s.FindStaleSecretEnvChecksForObject(ctx, cache, u), issueSummary, children, "")
 	resp := operatorDiagnoseResponse{Resource: minified, ResourceContext: rc, RelatedIssues: related, Warnings: resourceContextWarnings(u, rc, "")}
 	events, total, excluded, eventErr := fetchEventsForResource(cache, kind, input.Group, input.Namespace, input.Name, u.GetUID(), "", nil, 10)
@@ -144,13 +145,10 @@ func handleOperatorDiagnose(ctx context.Context, input diagnoseInput, kind, reso
 			}
 		}
 	}
-	// Refuse a mixed-cluster answer or one whose root was recreated while
-	// collecting child evidence. The ownership session separately validates
-	// its own cache snapshot before publishing the child references.
-	if k8s.GetResourceCache() != cache || k8s.GetDynamicResourceCache() != dynamic {
-		return nil, nil, fmt.Errorf("connection changed while collecting operator evidence; retry diagnose")
-	}
-	discovery := k8s.GetResourceDiscovery()
+	// Refuse an answer whose root was recreated while collecting child
+	// evidence. The ownership session separately validates its own cache
+	// snapshot before publishing the child references.
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, nil, fmt.Errorf("resource discovery unavailable; retry diagnose")
 	}

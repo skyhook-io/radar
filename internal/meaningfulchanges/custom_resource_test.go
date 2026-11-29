@@ -392,7 +392,7 @@ func TestQueryCandidatesCustomMerge(t *testing.T) {
 					APIVersion: apiVersion, Kind: tt.kind, Name: "target", EventType: timeline.EventTypeUpdate,
 				})
 			}
-			q := normalizeQuery(Query{Kinds: []string{tt.kind}, Name: "target"})
+			q := normalizeQuery(k8s.GetResourceDiscovery(), Query{Kinds: []string{tt.kind}, Name: "target"})
 			got, saturated, err := queryCandidates(context.Background(), store, q, q.Kinds, updateEventTypes, 3)
 			if err != nil {
 				t.Fatal(err)
@@ -431,9 +431,9 @@ func TestQueryCandidatesCustomMergePreservesStoreOrder(t *testing.T) {
 					APIVersion: apiVersion, Kind: "Service", Name: "target", EventType: timeline.EventTypeUpdate,
 				})
 			}
-			q := normalizeQuery(Query{Kinds: []string{"Service"}, Name: "target"})
+			q := normalizeQuery(k8s.GetResourceDiscovery(), Query{Kinds: []string{"Service"}, Name: "target"})
 			ordered, err := store.Query(context.Background(), timeline.QueryOptions{
-				Namespaces: q.Namespaces, Kinds: compactKinds(q.Kinds), Names: compactNames(q.Name),
+				Namespaces: q.Namespaces, Kinds: compactKinds(k8s.GetResourceDiscovery(), q.Kinds), Names: compactNames(q.Name),
 				Since: q.start, Sources: []timeline.EventSource{timeline.SourceInformer}, EventTypes: updateEventTypes,
 				ClusterContext: k8s.ActiveClusterContext(), Limit: 13, IncludeManaged: true, IncludeK8sEvents: false,
 			})

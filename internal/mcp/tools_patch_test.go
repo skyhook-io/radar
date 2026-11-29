@@ -329,11 +329,11 @@ func TestParsePatchType(t *testing.T) {
 
 func TestStrategicPatchSupportedOnlyForBuiltins(t *testing.T) {
 	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
-	if !strategicPatchSupported("Deployment", "apps", deployGVR) {
+	if !strategicPatchSupported(context.Background(), "Deployment", "apps", deployGVR) {
 		t.Fatal("Deployment/apps should support strategic patch")
 	}
 	crdGVR := schema.GroupVersionResource{Group: "example.com", Version: "v1", Resource: "widgets"}
-	if strategicPatchSupported("Widget", "example.com", crdGVR) {
+	if strategicPatchSupported(context.Background(), "Widget", "example.com", crdGVR) {
 		t.Fatal("CRD should not support strategic patch")
 	}
 }

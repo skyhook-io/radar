@@ -32,7 +32,7 @@ type OperatorChildren struct {
 // OperatorChildrenForObject returns nil for unsupported kinds, or a nonnil
 // unavailable observation when current ownership could not be established.
 // access must be nonnil and authorize reads within the session catalog.
-func OperatorChildrenForObject(obj runtime.Object, access func(*ownership.Catalog) ownership.Access) *OperatorChildren {
+func OperatorChildrenForObject(conn *Connection, obj runtime.Object, access func(*ownership.Catalog) ownership.Access) *OperatorChildren {
 	if obj == nil {
 		return nil
 	}
@@ -46,7 +46,7 @@ func OperatorChildrenForObject(obj runtime.Object, access func(*ownership.Catalo
 	if !ok || fetched.UID == "" {
 		return &OperatorChildren{Unavailable: string(readreason.ReadError)}
 	}
-	return operatorChildrenFromSource(ownershipSource, fetched, access)
+	return operatorChildrenFromSource(ownershipSourceFor(conn), fetched, access)
 }
 
 func operatorChildrenFromSource(source ownership.Source, fetched ownership.Observation, access func(*ownership.Catalog) ownership.Access) *OperatorChildren {

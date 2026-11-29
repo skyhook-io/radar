@@ -214,7 +214,7 @@ func TestSecretGet_HelmReleaseLiveReadImpersonatesCaller(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestConfig(prevConfig) })
 
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 	seedServerSecretGetCanI(t, env, "bob", []string{"default"}, nil)
 
 	resp := env.authGet(t, "/api/resources/secrets/default/"+helmSecretTestName, "bob", "")

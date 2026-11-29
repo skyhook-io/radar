@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,7 +29,7 @@ func setupOpenObserveTest(t *testing.T) *Server {
 	s.listenAddress = "127.0.0.1"
 	client := fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(ooSetupUID)}})
 	previous := openObserveKubeClient
-	openObserveKubeClient = func() kubernetes.Interface { return client }
+	openObserveKubeClient = func(context.Context) kubernetes.Interface { return client }
 	t.Cleanup(func() { openObserveKubeClient = previous })
 	return s
 }
@@ -261,7 +262,7 @@ func TestOpenObserveWaitsOutAContextSwitch(t *testing.T) {
 	previousCapture, previousClient := captureClusterReads, openObserveKubeClient
 	captureClusterReads = func(func()) bool { return false }
 	clientReads := 0
-	openObserveKubeClient = func() kubernetes.Interface { clientReads++; return previousClient() }
+	openObserveKubeClient = func(ctx context.Context) kubernetes.Interface { clientReads++; return previousClient(ctx) }
 	t.Cleanup(func() { captureClusterReads, openObserveKubeClient = previousCapture, previousClient })
 
 	if v := decodeOOView(t, ooRequest(s, http.MethodGet, "/api/integrations/openobserve", "")); !strings.Contains(v.Cluster.Error, "is changing") || v.Cluster.UID != "" {

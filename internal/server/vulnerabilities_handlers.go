@@ -80,8 +80,9 @@ func (s *Server) handleVulnerabilitiesExport(w http.ResponseWriter, r *http.Requ
 	}
 	// Reading and building stop at their own deadline, just inside the
 	// route's 60s timeout, so a slow export gets a reason, not a bare 504.
-	ctx, cancel := context.WithTimeout(r.Context(), vulnerabilityExportPrepareTimeout)
+	ctx, cancel := context.WithTimeout(k8s.CaptureConnection(r.Context()), vulnerabilityExportPrepareTimeout)
 	defer cancel()
+	conn := k8s.BoundOrCurrent(ctx)
 	r = r.WithContext(ctx)
 	timedOut := func() bool {
 		if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -95,7 +96,7 @@ func (s *Server) handleVulnerabilitiesExport(w http.ResponseWriter, r *http.Requ
 		timedOut()
 		return
 	}
-	body, err := vulnerabilities.WriteCSV(ctx, resp, vulnerabilityFilter(r), k8s.GetClusterName())
+	body, err := vulnerabilities.WriteCSV(ctx, resp, vulnerabilityFilter(r), conn.ClusterName())
 	switch {
 	case ctx.Err() != nil:
 		timedOut()
@@ -169,7 +170,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 
 	namespaces, checkFailed := s.parseNamespacesForUserWithStatus(r)
 	routeNamespaces, routeCheckFailed := s.routeNamespacesForUser(r)
-	resp, err := vulnerabilities.Read(r.Context(), k8s.GetResourceCache(), vulnerabilities.Request{
+	resp, err := vulnerabilities.Read(r.Context(), k8s.BoundOrCurrent(r.Context()).ResourceCache(), vulnerabilities.Request{
 		Namespaces:           namespaces,
 		NamespaceCheckFailed: checkFailed,
 		RouteNamespaces:      routeNamespaces,
@@ -215,7 +216,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 // couldn't be worked out; the read then uses the view's namespaces.
 func (s *Server) routeNamespacesForUser(r *http.Request) (namespaces []string, failed bool) {
 	if k8s.ForceNamespaceScope {
-		target := k8s.GetNamespaceScopeTarget()
+		target := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget()
 		if target == "" {
 			return []string{}, false
 		}

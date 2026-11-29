@@ -39,8 +39,7 @@ type NamespaceLabels struct {
 
 // ReadNamespaceLabels returns namespace's cached labels when canRead allows
 // reading the Namespace object.
-func ReadNamespaceLabels(namespace string, canRead bool) NamespaceLabels {
-	cache := k8s.GetResourceCache()
+func ReadNamespaceLabels(cache *k8s.ResourceCache, namespace string, canRead bool) NamespaceLabels {
 	if !canRead || cache == nil || cache.Namespaces() == nil {
 		return NamespaceLabels{}
 	}
@@ -104,7 +103,8 @@ func ClusterScopedForNamespace(ctx context.Context, namespace string, nsLabels N
 	if timeline.HistoryEvictedThrough().After(windowStart) {
 		incomplete = append(incomplete, "Radar has evicted older change history; earlier changes in the window are unknown.")
 	}
-	q := normalizeQuery(Query{Kinds: readable, Since: since, start: windowStart, TrackedOnly: true})
+	conn := k8s.BoundOrCurrent(ctx)
+	q := normalizeQuery(conn.Discovery(), Query{Kinds: readable, Since: since, start: windowStart, TrackedOnly: true})
 	var events []timeline.TimelineEvent
 	for _, eventTypes := range [][]timeline.EventType{updateEventTypes, lifecycleEventTypes} {
 		got, full, err := queryCandidates(ctx, store, q, q.Kinds, eventTypes, FetchBound)
@@ -119,7 +119,7 @@ func ClusterScopedForNamespace(ctx context.Context, namespace string, nsLabels N
 	// Applicability is decided per changed webhook, so keep every recorded
 	// webhook row and cap fields only for display.
 	changes, _ := rankedChanges(ctx, merged, Query{Limit: len(merged), FieldLimit: clusterScopedFieldLimit})
-	current, loaded, watchedSince := currentWebhookConfigurations()
+	current, loaded, watchedSince := currentWebhookConfigurations(conn)
 	for _, kind := range readable {
 		switch {
 		case !loaded[kind]:
@@ -174,11 +174,11 @@ type webhookScope struct {
 // currentWebhookConfigurations returns the cached webhook scopes of each kind
 // whose cache is synced, and since when each has been watched; a kind missing
 // from loaded was not checked.
-func currentWebhookConfigurations() (map[string][]webhookScope, map[string]bool, map[string]time.Time) {
+func currentWebhookConfigurations(conn *k8s.Connection) (map[string][]webhookScope, map[string]bool, map[string]time.Time) {
 	out := make(map[string][]webhookScope)
 	loaded := make(map[string]bool)
 	watchedSince := make(map[string]time.Time)
-	cache, discovery := k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()
+	cache, discovery := conn.DynamicResourceCache(), conn.Discovery()
 	if cache == nil || discovery == nil {
 		return out, loaded, watchedSince
 	}
@@ -196,7 +196,7 @@ func currentWebhookConfigurations() (map[string][]webhookScope, map[string]bool,
 			watchedSince[kind] = since
 		}
 		for _, item := range items {
-			out[kind+"/"+item.GetName()] = webhookScopes(kind, item)
+			out[kind+"/"+item.GetName()] = webhookScopes(discovery, kind, item)
 		}
 	}
 	return out, loaded, watchedSince
@@ -212,8 +212,8 @@ type WebhookConfigurationRef struct {
 // that declare a webhook named webhookName (webhooks[].name, the name an
 // admission rejection quotes), sorted by kind and name. Webhook names are
 // unique only within a configuration, so more than one can match.
-func WebhookConfigurationsDeclaring(webhookName string) []WebhookConfigurationRef {
-	current, _, _ := currentWebhookConfigurations()
+func WebhookConfigurationsDeclaring(conn *k8s.Connection, webhookName string) []WebhookConfigurationRef {
+	current, _, _ := currentWebhookConfigurations(conn)
 	var out []WebhookConfigurationRef
 	for key, scopes := range current {
 		for _, scope := range scopes {
@@ -230,13 +230,13 @@ func WebhookConfigurationsDeclaring(webhookName string) []WebhookConfigurationRe
 	return out
 }
 
-func webhookScopes(kind string, item *unstructured.Unstructured) []webhookScope {
+func webhookScopes(discovery *k8s.ResourceDiscovery, kind string, item *unstructured.Unstructured) []webhookScope {
 	var scopes []webhookScope
 	add := func(name string, ns, obj *metav1.LabelSelector, rules []admissionv1.RuleWithOperations, conditions int) {
 		scope := webhookScope{name: name, namespace: ns, matchConditions: conditions > 0,
 			objectSelector: obj != nil && (len(obj.MatchLabels) > 0 || len(obj.MatchExpressions) > 0)}
 		for _, rule := range rules {
-			namespaced, unknown := ruleScope(rule)
+			namespaced, unknown := ruleScope(discovery, rule)
 			scope.namespaced = scope.namespaced || namespaced
 			scope.scopeUnknown = scope.scopeUnknown || unknown
 		}
@@ -270,11 +270,10 @@ func webhookScopes(kind string, item *unstructured.Unstructured) []webhookScope 
 // group is judged by the core group (Gatekeeper's ["*"]/["*"] covers Pods); a
 // wildcard resource in a named non-core group, or a resource discovery cannot
 // place, leaves the answer unknown.
-func ruleScope(rule admissionv1.RuleWithOperations) (namespaced, unknown bool) {
+func ruleScope(discovery *k8s.ResourceDiscovery, rule admissionv1.RuleWithOperations) (namespaced, unknown bool) {
 	if rule.Scope != nil && *rule.Scope == admissionv1.ClusterScope {
 		return false, false
 	}
-	discovery := k8s.GetResourceDiscovery()
 	for _, resource := range rule.Resources {
 		base, _, _ := strings.Cut(resource, "/")
 		for _, group := range rule.APIGroups {

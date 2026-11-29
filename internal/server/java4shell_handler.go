@@ -72,11 +72,10 @@ func (s *Server) serveJava4Shell(w http.ResponseWriter, r *http.Request, stream 
 		workload = &ref
 		requested = []string{ns}
 	}
-	cache := readCache()
-	generation := k8s.Current().ClientGeneration()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := readCache(conn)
 	current := func() bool {
-		now := k8s.Current().ClientGeneration()
-		return generation == now && readCache() == cache
+		return readCache(conn) == cache
 	}
 	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
 		s.writeCollectionFailure(w, resource, permissionFailure(false, ""))
@@ -309,8 +308,9 @@ func (s *Server) java4ShellRegistryAccess(r *http.Request, cache *k8s.ResourceCa
 
 func (s *Server) java4ShellWorkload(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) resourceid.Ref {
 	fallback := resourceid.NewRef("", "Pod", pod.Namespace, pod.Name)
+	disc := k8s.BoundOrCurrent(r.Context()).Discovery()
 	allowed := func(kind, group string) bool {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := disc.ResolveChangeGVR(kind, group)
 		return ok && !clusterScoped && resolvedGroup == group && r.Context().Err() == nil &&
 			s.canRead(r, resolvedGroup, resource, pod.Namespace, "list")
 	}

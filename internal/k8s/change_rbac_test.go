@@ -55,7 +55,8 @@ func TestResolveChangeGVR_StaticCatalogue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			g, r, cs, ok := ResolveChangeGVR(tc.kind, tc.group)
+			var disc *ResourceDiscovery
+			g, r, cs, ok := disc.ResolveChangeGVR(tc.kind, tc.group)
 			if ok != tc.wantOK || g != tc.wantG || r != tc.wantR || cs != tc.wantClusterScope {
 				t.Errorf("ResolveChangeGVR(%q, %q) = (%q, %q, cs=%v, ok=%v), want (%q, %q, cs=%v, ok=%v)",
 					tc.kind, tc.group, g, r, cs, ok, tc.wantG, tc.wantR, tc.wantClusterScope, tc.wantOK)
@@ -67,9 +68,10 @@ func TestResolveChangeGVR_StaticCatalogue(t *testing.T) {
 // ChangeReadAllowed forces namespace "" for cluster-scoped kinds and fails closed
 // on unresolved kinds; the authorize callback receives what the SAR would.
 func TestChangeReadAllowed(t *testing.T) {
+	var disc *ResourceDiscovery
 	// Node is cluster-scoped → authorize must be called with namespace "".
 	var gotNs string
-	allow := ChangeReadAllowed("Node", "v1", "default", func(group, resource, namespace string) bool {
+	allow := disc.ChangeReadAllowed("Node", "v1", "default", func(group, resource, namespace string) bool {
 		gotNs = namespace
 		return true
 	})
@@ -79,14 +81,14 @@ func TestChangeReadAllowed(t *testing.T) {
 
 	// Namespaced builtin authorizes at the row's namespace.
 	gotNs = "unset"
-	ChangeReadAllowed("Secret", "v1", "team-a", func(_, _, namespace string) bool { gotNs = namespace; return true })
+	disc.ChangeReadAllowed("Secret", "v1", "team-a", func(_, _, namespace string) bool { gotNs = namespace; return true })
 	if gotNs != "team-a" {
 		t.Fatalf("namespaced Secret: authorize ns=%q, want \"team-a\"", gotNs)
 	}
 
 	// Unresolved kind (unknown CRD, no discovery) → fail closed, authorize never consulted.
 	called := false
-	if ChangeReadAllowed("WidgetCRD", "widgets.example.com/v1", "team-a", func(_, _, _ string) bool { called = true; return true }) {
+	if disc.ChangeReadAllowed("WidgetCRD", "widgets.example.com/v1", "team-a", func(_, _, _ string) bool { called = true; return true }) {
 		t.Fatal("unresolved kind should fail closed")
 	}
 	if called {
@@ -100,6 +102,7 @@ func TestChangeReadAllowed(t *testing.T) {
 // discovery is cold; and the group must come back resolved, because topology
 // refs carry an empty group for builtins in that same window.
 func TestLookupResourceGVRResolvesBuiltinsWithoutDiscovery(t *testing.T) {
+	var disc *ResourceDiscovery
 	cases := []struct {
 		kind, group, wantGroup, want string
 	}{
@@ -114,7 +117,7 @@ func TestLookupResourceGVRResolvesBuiltinsWithoutDiscovery(t *testing.T) {
 		{"ScaledObject", "keda.sh", "", ""},
 	}
 	for _, tc := range cases {
-		gotGroup, got := LookupResourceGVR(tc.kind, tc.group)
+		gotGroup, got := disc.LookupResourceGVR(tc.kind, tc.group)
 		if got != tc.want || gotGroup != tc.wantGroup {
 			t.Errorf("LookupResourceGVR(%q, %q) = (%q, %q), want (%q, %q)", tc.kind, tc.group, gotGroup, got, tc.wantGroup, tc.want)
 		}

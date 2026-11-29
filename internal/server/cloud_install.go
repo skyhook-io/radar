@@ -134,7 +134,7 @@ type cloudInstallClients struct {
 // cloudInstallBackend is the seam between the flow manager's state machine and
 // the real discovery/prepare/preflight/provision/Hub machinery.
 type cloudInstallBackend struct {
-	captureClients func() (cloudInstallClients, string, error)
+	captureClients func(context.Context) (cloudInstallClients, string, error)
 	contextSource  func(name string) (sourceFile, inFileName string, ok bool)
 	inspectPlan    func(ctx context.Context, c cloudInstallClients, namespace, release string) (cloudinstall.InstallPlan, error)
 	// discover is the workload half of inspectPlan on its own: the chart's
@@ -295,8 +295,8 @@ func newCloudInstallManager(cfg CloudConnectConfig) *cloudInstallManager {
 	m := &cloudInstallManager{cfg: cfg}
 	m.backend = cloudInstallBackend{
 		contextSource: k8s.GetContextSource,
-		captureClients: func() (cloudInstallClients, string, error) {
-			conn := k8s.Current()
+		captureClients: func(ctx context.Context) (cloudInstallClients, string, error) {
+			conn := k8s.BoundOrCurrent(ctx)
 			base, contextName := conn.ConfigCopy(), k8s.TimelineClusterContext(conn.ContextName())
 			if base == nil {
 				return cloudInstallClients{}, "", errors.New("no Kubernetes connection is available")
@@ -438,7 +438,7 @@ type cloudInstallConnectedRadar struct {
 }
 
 func (m *cloudInstallManager) discoverConnected(ctx context.Context) (*cloudInstallDiscovered, error) {
-	clients, _, err := m.backend.captureClients()
+	clients, _, err := m.backend.captureClients(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -648,7 +648,7 @@ func attemptedFor(plan cloudinstall.InstallPlan, stage string) *cloudInstallAtte
 }
 
 func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstallFlow) (*cloudInstallBlocked, error) {
-	clients, contextName, err := m.backend.captureClients()
+	clients, contextName, err := m.backend.captureClients(ctx)
 	if err != nil {
 		return nil, err
 	}

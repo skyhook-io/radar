@@ -32,7 +32,7 @@ func TestCapabilitiesReportsIntegrationsFromBoundConnection(t *testing.T) {
 	k8s.ResetTestDynamicState()
 	perms := &auth.UserPermissions{}
 	perms.SetCanI("list", karpenterGroup, karpenterNodePoolResource, "", false)
-	s.permCache.Set(user.Username, user.Groups, perms)
+	s.seedUserPerms(user.Username, user.Groups, perms)
 
 	w := httptest.NewRecorder()
 	s.handleCapabilities(w, r)

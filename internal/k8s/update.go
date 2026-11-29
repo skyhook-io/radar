@@ -35,14 +35,11 @@ func getWorkloadManager() *k8score.WorkloadManager {
 }
 
 func getWorkloadManagerWithClient(ctx context.Context, client dynamic.Interface) *k8score.WorkloadManager {
+	conn := BoundOrCurrent(ctx)
 	if client == nil {
-		return getWorkloadManager()
+		client = conn.Dynamic()
 	}
 	var disc *k8score.ResourceDiscovery
-	conn := ConnectionFrom(ctx)
-	if conn == nil {
-		conn = Current()
-	}
 	if d := conn.Discovery(); d != nil {
 		disc = d.ResourceDiscovery
 	} else {

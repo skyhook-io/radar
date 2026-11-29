@@ -15,7 +15,7 @@ import (
 // cluster-wide; what it does not hold is unread, not empty, and not denied.
 // read is nil for "every namespace".
 func (s *Server) typedKindScope(r *http.Request, cache *k8s.ResourceCache, namespaces []string, group, resource string) (acc integration.KindAccess, read []string) {
-	return s.typedKindScopeWithCandidates(r, cache, namespaces, group, resource, allNamespaceNames)
+	return s.typedKindScopeWithCandidates(r, cache, namespaces, group, resource, func() []string { return namespaceNamesInCache(cache) })
 }
 
 func (s *Server) typedKindScopeWithCandidates(r *http.Request, cache *k8s.ResourceCache, namespaces []string, group, resource string, candidates func() []string) (acc integration.KindAccess, read []string) {

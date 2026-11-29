@@ -96,11 +96,11 @@ func (s *Server) namespaceListTarget(r *http.Request, cache *k8s.ResourceCache, 
 	return t, code
 }
 
-// readCache is the typed cache a read would use now. A handler captures it
+// readCache is the typed cache a read would use on conn. A handler captures it
 // before authorizing and checks it again before answering, so authorization,
-// coverage and rows all come from the connection the request started on.
-func readCache() *k8s.ResourceCache {
-	active, syncing := k8s.SnapshotCaches()
+// coverage and rows all come from the same cache generation.
+func readCache(conn *k8s.Connection) *k8s.ResourceCache {
+	active, syncing := conn.SnapshotCaches()
 	if active != nil {
 		return active
 	}

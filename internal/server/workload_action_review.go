@@ -64,7 +64,7 @@ func (s *Server) parseReviewedActionRequest(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusBadRequest, "a valid namespace and resource name are required")
 		return "", "", workloadActionInput{}, false
 	}
-	if failure := outsideNamespacePin(ns); failure != nil {
+	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ns); failure != nil {
 		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
 		return "", "", workloadActionInput{}, false
 	}

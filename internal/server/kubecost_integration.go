@@ -45,7 +45,7 @@ func (s *Server) handleApplyCostSource(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusConflict, "Use the cluster-scoped saved connections endpoint to change this local integration")
 		return
 	}
-	conn := k8s.Current()
+	conn := k8s.BoundOrCurrent(r.Context())
 	base := s.integrationRuntime.Snapshot()
 	if base.CostEnv {
 		s.writeError(w, http.StatusConflict, "Cost source is configured from the environment — edit the deployment to change it.")

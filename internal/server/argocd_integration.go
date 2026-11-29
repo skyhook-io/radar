@@ -98,7 +98,7 @@ func (s *Server) handleApplyArgoCDConfig(w http.ResponseWriter, r *http.Request)
 	// change the env config would override on the next probe. This is the only
 	// user-facing path that mutates the Argo connection, so gating it here makes
 	// env-managed effectively read-only.
-	conn := k8s.Current()
+	conn := k8s.BoundOrCurrent(r.Context())
 	base := s.integrationRuntime.Snapshot()
 	if base.ArgoEnv {
 		s.writeError(w, http.StatusConflict,

@@ -867,14 +867,14 @@ func portProtocol(p corev1.Protocol) corev1.Protocol {
 // backend workload in: the Service's, or "" for a cluster-scoped kind (a
 // mirror Pod's Node). ok is false when the kind can't be resolved; access
 // checks pass such kinds through, so the workload must not be named.
-func WorkloadAccessNamespace(w ServiceBackendWorkload, serviceNamespace string) (string, bool) {
+func WorkloadAccessNamespace(disc *ResourceDiscovery, w ServiceBackendWorkload, serviceNamespace string) (string, bool) {
 	if w.Kind == "Pod" {
 		return serviceNamespace, true
 	}
-	if _, resource := LookupResourceGVR(w.Kind, w.Group); resource == "" {
+	if _, resource := disc.LookupResourceGVR(w.Kind, w.Group); resource == "" {
 		return "", false
 	}
-	if clusterScoped, _, _ := ClassifyKindScope(w.Kind, w.Group); clusterScoped {
+	if clusterScoped, _, _ := disc.ClassifyKindScope(w.Kind, w.Group); clusterScoped {
 		return "", true
 	}
 	return serviceNamespace, true
@@ -883,7 +883,8 @@ func WorkloadAccessNamespace(w ServiceBackendWorkload, serviceNamespace string) 
 // ServiceBackendLookup serves resource context's Service backend lookups from
 // the cache.
 type ServiceBackendLookup struct {
-	Cache *ResourceCache
+	Cache     *ResourceCache
+	Discovery *ResourceDiscovery
 }
 
 func (l ServiceBackendLookup) PodsForServiceSelector(namespace string, selector labels.Selector) ([]*corev1.Pod, error) {
@@ -897,7 +898,7 @@ func (l ServiceBackendLookup) GroupServiceBackends(svc *corev1.Service, pods []*
 	backends := AnalyzeServiceBackends(l.Cache, svc, pods)
 	out := resourcecontext.ServiceBackendGrouping{}
 	for _, w := range backends.Workloads {
-		namespace, ok := WorkloadAccessNamespace(w, svc.Namespace)
+		namespace, ok := WorkloadAccessNamespace(l.Discovery, w, svc.Namespace)
 		if !ok {
 			return resourcecontext.ServiceBackendGrouping{}
 		}
