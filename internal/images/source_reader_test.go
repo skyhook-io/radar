@@ -2713,47 +2713,46 @@ func TestSourceReader_ProvenancePartialPreservesConfigAndPrivateHostParity(t *te
 		}
 	})
 
-	t.Run("transport allows anyPrivate only for authenticated reads against private named registries", func(t *testing.T) {
+	t.Run("authenticated reads reach a second private host only after the named registry was dialed on a private address", func(t *testing.T) {
 		prev := SetTestRegistryTransport(nil)
 		t.Cleanup(func() { SetTestRegistryTransport(prev) })
 
 		reader := newSourceReader(newGuardedTransport(true), clusterKeychain)
 
-		anonRT, closeAnon := reader.roundTripper(context.Background(), "10.0.0.10:443", true, false)
+		anonRT, closeAnon := reader.roundTripper(true, false)
 		defer closeAnon()
-		authPrivRT, closeAuthPriv := reader.roundTripper(context.Background(), "10.0.0.10:443", true, true)
-		defer closeAuthPriv()
-		authPubRT, closeAuthPub := reader.roundTripper(context.Background(), "198.51.100.10:443", true, true)
-		defer closeAuthPub()
+		authRT, closeAuth := reader.roundTripper(true, true)
+		defer closeAuth()
 
 		anonGuard, ok := anonRT.(*guardedTransport)
 		if !ok {
 			t.Fatalf("expected *guardedTransport, got %T", anonRT)
 		}
-		authGuard, ok := authPrivRT.(*guardedTransport)
+		authGuard, ok := authRT.(*guardedTransport)
 		if !ok {
-			t.Fatalf("expected *guardedTransport, got %T", authPrivRT)
+			t.Fatalf("expected *guardedTransport, got %T", authRT)
 		}
-		authPubGuard, ok := authPubRT.(*guardedTransport)
-		if !ok {
-			t.Fatalf("expected *guardedTransport, got %T", authPubRT)
+		if anonGuard.anyPrivate || anonGuard.privateAfterNamed {
+			t.Fatal("anonymous roundTripper must not allow private hosts beyond the named registry")
 		}
-		if anonGuard.anyPrivate {
-			t.Fatal("anonymous roundTripper must keep anyPrivate=false")
-		}
-		if !authGuard.anyPrivate {
-			t.Fatal("authenticated roundTripper for private named registry must set anyPrivate=true")
-		}
-		if authPubGuard.anyPrivate {
-			t.Fatal("authenticated roundTripper for public named registry must keep anyPrivate=false")
+		if authGuard.anyPrivate || !authGuard.privateAfterNamed {
+			t.Fatalf("authenticated roundTripper: anyPrivate=%v privateAfterNamed=%v, want false/true", authGuard.anyPrivate, authGuard.privateAfterNamed)
 		}
 		if !authGuard.tlsForCredentials || authGuard.requireTLS {
 			t.Fatalf("unexpected TLS settings: tlsForCredentials=%v requireTLS=%v", authGuard.tlsForCredentials, authGuard.requireTLS)
 		}
 
-		// Verify IP policy: second private host allowed only when authenticated;
-		// link-local metadata and loopback remain blocked even when authenticated.
 		secondPrivateIP := net.ParseIP("10.0.0.12")
+		// Before the named registry was reached on a private address (a public
+		// registry, or a name that answered private only to a separate lookup),
+		// a second private host stays blocked.
+		if authGuard.ipAllowed(secondPrivateIP, false) {
+			t.Fatal("authenticated guard must block a second private host until the named registry was dialed privately")
+		}
+		authGuard.namedDialedPrivate.Store(true)
+
+		// After that, a second private host is allowed only when authenticated;
+		// link-local metadata and loopback remain blocked even when authenticated.
 		linkLocalIP := net.ParseIP("169.254.169.254")
 		loopbackIP := net.ParseIP("127.0.0.1")
 

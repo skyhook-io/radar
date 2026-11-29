@@ -367,6 +367,12 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 		}
 	}
 
+	// Unknown means nothing names a manager but some managers' records couldn't
+	// be checked. With the whole controller chain read, that is "none found".
+	if answer.State == ownership.ManagerUnknown && answer.ChainEnd == "" {
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownNoManagerFound}, resourceid.Ref{}, "", false
+	}
+
 	lead, unknown := gitops.SelectDeployedManager(string(answer.State), answer.Lead, claims)
 	if unknown != nil {
 		return nil, unknown, resourceid.Ref{}, "", false
