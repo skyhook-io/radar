@@ -74,15 +74,21 @@ describe('useContextSwitchFlow', () => {
     await act(() => flow().requestSwitch(ctx('staging', false)))
     expect(mocks.mutateAsync).toHaveBeenCalledTimes(1)
 
-    mocks.mutateAsync.mockClear()
-    mocks.counts = { portForwards: 1, execSessions: 1, localTerminals: 0, total: 2 }
-    await act(() => flow().requestSwitch(ctx('staging', false)))
-    expect(mocks.mutateAsync).not.toHaveBeenCalled()
-    const host = document.createElement('div')
-    const dialog = createRoot(host)
-    act(() => dialog.render(<>{flow().confirmDialog}</>))
-    expect(host.textContent).toContain('1 port forward')
-    expect(host.textContent).toContain('1 terminal session')
-    act(() => dialog.unmount())
+    for (const counts of [
+      { portForwards: 1, execSessions: 1, localTerminals: 0, total: 2 },
+      { portForwards: 0, execSessions: 1, localTerminals: 0, total: 1 },
+    ]) {
+      mocks.mutateAsync.mockClear()
+      mocks.counts = counts
+      await act(() => flow().requestSwitch(ctx('staging', false)))
+      expect(mocks.mutateAsync).not.toHaveBeenCalled()
+      const host = document.body.appendChild(document.createElement('div'))
+      const dialog = createRoot(host)
+      act(() => dialog.render(<>{flow().confirmDialog}</>))
+      expect(document.body.textContent).toContain('1 terminal session')
+      expect(document.body.textContent?.includes('1 port forward')).toBe(counts.portForwards === 1)
+      act(() => dialog.unmount())
+      host.remove()
+    }
   })
 })

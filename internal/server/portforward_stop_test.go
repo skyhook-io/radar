@@ -214,6 +214,9 @@ func TestEndedPortForwardStaysListedUntilAdmissionRetires(t *testing.T) {
 	if got := listPortForwards(t, s); len(got) != 1 || got[0].ID != id || got[0].Status != "error" {
 		t.Fatalf("list after the tunnel ended = %+v, want [%s error]", got, id)
 	}
+	if got := s.portForwards.countForAdmission(admissionA.ID()); got != 0 {
+		t.Fatalf("ended forward counted as live: %d", got)
+	}
 	k8s.RetireServingConnection()
 	deadline := time.Now().Add(2 * time.Second)
 	for {
