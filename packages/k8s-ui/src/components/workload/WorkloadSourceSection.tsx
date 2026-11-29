@@ -29,6 +29,8 @@ import { Section } from '../ui/drawer-components'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
 const CREDENTIALS_DOCS_URL = `${DOCS_URL}#authorization-and-private-registry-credentials`
+const FOCUSABLE_TOOLTIP_CLASS =
+  'rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent'
 
 export interface WorkloadSourceSectionProps {
   state?: WorkloadSourceState
@@ -58,8 +60,9 @@ export function originLabel(from: ImageSourceOrigin): string {
     case 'label-schema':
       return 'image label (label-schema)'
     case 'pod-env':
+      return 'Pod DD_GIT_* variable'
     case 'image-env':
-      return 'DD_GIT_* variable'
+      return 'image DD_GIT_* variable'
     case 'image-tag':
       return 'tag looks like a commit (unverified)'
   }
@@ -68,7 +71,7 @@ export function originLabel(from: ImageSourceOrigin): string {
 function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField): string {
   switch (suspect) {
     case 'may_be_inherited':
-      return 'This label may come from the base image'
+      return 'This value may come from the base image'
     case 'dirty_checkout':
       return 'Built from a modified checkout'
     case 'unpaired':
@@ -97,7 +100,8 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
       }
     case 'platform_unknown':
       return {
-        content: "Radar can't tell which platform build these Pods run; the builds name different commits.",
+        content:
+          "Radar can't tell which platform build these Pods run, and the builds it checked don't agree (or there were too many to check).",
       }
     case 'registry_auth_required':
       return {
@@ -123,11 +127,13 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
       }
     case 'image_not_found':
       return {
-        content: "The running image digest wasn't found in the registry.",
+        content:
+          "The registry didn't return this image (it may be gone, or hidden behind credentials Radar can't use).",
       }
     case 'image_identity_unknown':
       return {
-        content: "This Pod hasn't pulled its image yet, so there's no digest to look up.",
+        content:
+          'No registry digest is recorded for this container (not pulled yet, or loaded onto the node directly).',
       }
     default:
       return {
@@ -143,7 +149,7 @@ function deploymentUnknownText(reason: string): string | null {
     case 'manager_unknown':
       return "Radar couldn't tell what deployed this."
     case 'manager_ambiguous':
-      return 'More than one GitOps tool claims this workload.'
+      return "Radar couldn't identify a single GitOps manager."
     case 'manager_unreadable':
       return "GitOps manager couldn't be read with your current permissions."
     case 'manager_unsupported':
@@ -211,12 +217,30 @@ function collectWarningSuspects(row: WorkloadImageSource): Array<Exclude<ImageSo
   return Array.from(seen)
 }
 
+function crossOriginPairingState(row: WorkloadImageSource): {
+  crossOriginSuspect: boolean
+  repoSideSuspect: boolean
+  revSideSuspect: boolean
+} {
+  const repo = row.source.repository
+  const rev = row.source.revision
+  const isCrossOrigin = Boolean(repo && rev && repo.from !== rev.from)
+  const repoSideSuspect =
+    repo?.suspect === 'unpaired' || (isCrossOrigin && repo?.suspect === 'may_be_inherited')
+  const revSideSuspect =
+    rev?.suspect === 'unpaired' || (isCrossOrigin && rev?.suspect === 'may_be_inherited')
+  return {
+    crossOriginSuspect: isCrossOrigin && (repoSideSuspect || revSideSuspect),
+    repoSideSuspect,
+    revSideSuspect,
+  }
+}
+
 function unpairedNote(row: WorkloadImageSource): string | null {
-  const repoUnpaired = row.source.repository?.suspect === 'unpaired'
-  const revUnpaired = row.source.revision?.suspect === 'unpaired'
-  if (repoUnpaired && revUnpaired) return suspectText('unpaired')
-  if (repoUnpaired) return suspectText('unpaired', 'repository')
-  if (revUnpaired) return suspectText('unpaired', 'revision')
+  const { repoSideSuspect, revSideSuspect } = crossOriginPairingState(row)
+  if (repoSideSuspect && revSideSuspect) return suspectText('unpaired')
+  if (repoSideSuspect) return suspectText('unpaired', 'repository')
+  if (revSideSuspect) return suspectText('unpaired', 'revision')
   return null
 }
 
@@ -248,10 +272,12 @@ function CommitValue({
   repoURL,
   revision,
   unverified = false,
+  muted = false,
 }: {
   repoURL?: string
   revision: string
   unverified?: boolean
+  muted?: boolean
 }) {
   const short = shortCommitSha(revision)
   const commitUrl = unverified ? null : buildCommitBrowseUrl(repoURL, revision)
@@ -263,9 +289,11 @@ function CommitValue({
     </ExternalLinkAnchor>
   ) : (
     <span
+      tabIndex={needsTooltip ? 0 : undefined}
       className={clsx(
         'font-mono text-xs',
-        unverified ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+        unverified || muted ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+        needsTooltip && FOCUSABLE_TOOLTIP_CLASS,
       )}
     >
       {short}
@@ -307,7 +335,17 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
   const displayValue =
     alt.field === 'repository' ? formatRepoDisplayName(alt.value) : shortCommitSha(alt.value)
   const truncated = alt.field === 'revision' && displayValue !== alt.value
-  const valueNode = <span className="break-all font-mono text-theme-text-primary">{displayValue}</span>
+  const valueNode = (
+    <span
+      tabIndex={truncated ? 0 : undefined}
+      className={clsx(
+        'break-all font-mono text-theme-text-primary',
+        truncated && FOCUSABLE_TOOLTIP_CLASS,
+      )}
+    >
+      {displayValue}
+    </span>
+  )
 
   return (
     <li className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-theme-text-secondary">
@@ -319,6 +357,31 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
         </span>
       )}
     </li>
+  )
+}
+
+function RowDetailsTooltip({ row }: { row: WorkloadImageSource }) {
+  return (
+    <div className="space-y-1 text-[11px]">
+      <div className="break-all font-mono">
+        <span className="font-sans text-theme-text-tertiary">Image: </span>
+        {row.image}
+      </div>
+      {row.digest && (
+        <div className="break-all font-mono">
+          <span className="font-sans text-theme-text-tertiary">Digest: </span>
+          {row.digest}
+        </div>
+      )}
+      {row.platformAssumed ? (
+        <div className="text-theme-text-tertiary">Platform: platform unknown</div>
+      ) : row.platform ? (
+        <div className="font-mono">
+          <span className="font-sans text-theme-text-tertiary">Platform: </span>
+          {row.platform}
+        </div>
+      ) : null}
+    </div>
   )
 }
 
@@ -338,36 +401,49 @@ function ImageSourceRow({
   const candidate = !rev ? row.source.revisionCandidate : undefined
   const repoUnpaired = repo?.suspect === 'unpaired'
   const revUnpaired = rev?.suspect === 'unpaired'
+  const { crossOriginSuspect } = crossOriginPairingState(row)
+  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect
   const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
   const repoUrl = repo && !repoUnpaired ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
   const warningSuspects = collectWarningSuspects(row)
   const unpairedMessage = unpairedNote(row)
+  const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
   const alternatives = row.source.alternatives ?? []
   const groupedAlternatives = groupAlternatives(alternatives)
   const unknown = row.unknown ? unknownReasonCopy(row.unknown.reason) : null
 
   return (
-    <div
-      data-container-kind={row.kind}
-      className={clsx(
-        'min-w-0 space-y-1',
-        isSecondary && 'opacity-75',
-      )}
-    >
+    <div data-container-kind={row.kind} className="min-w-0 space-y-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-        <span className="font-mono font-medium text-theme-text-secondary">{row.container}</span>
+        <Tooltip content={<RowDetailsTooltip row={row} />}>
+          <span
+            tabIndex={0}
+            className={clsx(
+              'font-mono font-medium',
+              isSecondary ? 'text-theme-text-tertiary' : 'text-theme-text-secondary',
+              FOCUSABLE_TOOLTIP_CLASS,
+            )}
+          >
+            {row.container}
+          </span>
+        </Tooltip>
         {kindBadge && (
           <Badge tone="structural" size="sm">
             {kindBadge}
           </Badge>
         )}
-        {showPlatform && row.platform && (
-          <Badge tone="structural" size="sm">
-            {row.platform}
-          </Badge>
-        )}
+        {showPlatform &&
+          (row.platformAssumed ? (
+            <Badge tone="structural" size="sm">
+              platform unknown
+            </Badge>
+          ) : row.platform ? (
+            <Badge tone="structural" size="sm">
+              {row.platform}
+            </Badge>
+          ) : null)}
         {showPodCount && (
           <Badge tone="structural" size="sm">
             {pluralize(row.pods, 'pod')}
@@ -385,7 +461,7 @@ function ImageSourceRow({
                 <span
                   className={clsx(
                     'break-all font-mono text-xs',
-                    repoUnpaired ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+                    repoUnpaired || isSecondary ? 'text-theme-text-secondary' : 'text-theme-text-primary',
                   )}
                 >
                   {repoDisplay}
@@ -397,15 +473,16 @@ function ImageSourceRow({
               <>
                 {repo && <span className="text-theme-text-tertiary">@</span>}
                 <CommitValue
-                  repoURL={repoUnpaired ? undefined : repo?.value}
+                  repoURL={blockCommitLink ? undefined : repo?.value}
                   revision={rev.value}
-                  unverified={revUnpaired}
+                  unverified={revUnpaired || crossOriginSuspect}
+                  muted={isSecondary}
                 />
               </>
             ) : candidate ? (
               <>
                 {repo && <span className="text-theme-text-tertiary">@</span>}
-                <CommitValue revision={candidate.value} unverified />
+                <CommitValue revision={candidate.value} unverified muted={isSecondary} />
               </>
             ) : repo ? (
               <span className="text-theme-text-tertiary">commit unknown</span>
@@ -428,6 +505,12 @@ function ImageSourceRow({
       {unpairedMessage && (
         <div className="text-xs text-theme-text-tertiary">
           {unpairedMessage}
+        </div>
+      )}
+
+      {showProvenanceUnreadable && (
+        <div className="text-xs text-theme-text-tertiary">
+          Build provenance couldn&apos;t be read; showing image metadata only.
         </div>
       )}
 
@@ -483,9 +566,32 @@ function deploymentTargetInfo(entry: DeploymentSourceEntry): { label: string; br
   return { label, browseUrl }
 }
 
+function DeploymentTargetLabel({ entry, label, browseUrl }: { entry: DeploymentSourceEntry; label: string; browseUrl: string | null }) {
+  if (browseUrl) {
+    return (
+      <ExternalLinkAnchor href={browseUrl} className="break-all font-mono text-xs">
+        {label}
+      </ExternalLinkAnchor>
+    )
+  }
+  const chartRepoTip = entry.chart && entry.repoURL?.trim() ? entry.repoURL.trim() : undefined
+  const node = (
+    <span
+      tabIndex={chartRepoTip ? 0 : undefined}
+      className={clsx(
+        'break-all font-mono text-xs text-theme-text-primary',
+        chartRepoTip && FOCUSABLE_TOOLTIP_CLASS,
+      )}
+    >
+      {label}
+    </span>
+  )
+  return chartRepoTip ? <Tooltip content={chartRepoTip}>{node}</Tooltip> : node
+}
+
 function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
   if (!entry.revision) return null
-  const commitUrl = buildCommitBrowseUrl(entry.repoURL, entry.revision)
+  const commitUrl = entry.chart ? null : buildCommitBrowseUrl(entry.repoURL, entry.revision)
   const shortRev = shortCommitSha(entry.revision)
   const revTruncated = shortRev !== entry.revision
 
@@ -494,7 +600,15 @@ function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
       {shortRev}
     </ExternalLinkAnchor>
   ) : (
-    <span className="font-mono text-xs text-theme-text-primary">{shortRev}</span>
+    <span
+      tabIndex={revTruncated ? 0 : undefined}
+      className={clsx(
+        'font-mono text-xs text-theme-text-primary',
+        revTruncated && FOCUSABLE_TOOLTIP_CLASS,
+      )}
+    >
+      {shortRev}
+    </span>
   )
 
   return revTruncated ? <Tooltip content={entry.revision}>{node}</Tooltip> : node
@@ -502,10 +616,11 @@ function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
 
 function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
   const refAlias = entry.ref?.trim() || ''
+  const targetRevision = entry.targetRevision?.trim() || ''
   const { label: targetLabel, browseUrl: repoBrowseUrl } = deploymentTargetInfo(entry)
   const hasRevision = Boolean(entry.revision)
 
-  if (!refAlias && !targetLabel && !hasRevision) return null
+  if (!refAlias && !targetLabel && !hasRevision && !targetRevision) return null
 
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs">
@@ -517,13 +632,7 @@ function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
       {(targetLabel || hasRevision) && (
         <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5">
           {targetLabel && (
-            repoBrowseUrl ? (
-              <ExternalLinkAnchor href={repoBrowseUrl} className="break-all font-mono text-xs">
-                {targetLabel}
-              </ExternalLinkAnchor>
-            ) : (
-              <span className="break-all text-theme-text-primary">{targetLabel}</span>
-            )
+            <DeploymentTargetLabel entry={entry} label={targetLabel} browseUrl={repoBrowseUrl} />
           )}
           {hasRevision && (
             <>
@@ -531,6 +640,11 @@ function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
               <DeploymentRevisionValue entry={entry} />
             </>
           )}
+        </span>
+      )}
+      {targetRevision && (
+        <span className="font-sans text-theme-text-tertiary">
+          (target <span className="font-mono">{targetRevision}</span>)
         </span>
       )}
     </span>
@@ -544,7 +658,17 @@ function LatestRevisionSpan({ raw }: { raw: string }) {
     .filter(Boolean)
   const display = parts.length > 0 ? parts.map((p) => shortCommitSha(p)).join(', ') : raw.trim()
   const truncated = display !== raw.trim()
-  const node = <span className="font-mono text-theme-text-secondary">{display}</span>
+  const node = (
+    <span
+      tabIndex={truncated ? 0 : undefined}
+      className={clsx(
+        'font-mono text-theme-text-secondary',
+        truncated && FOCUSABLE_TOOLTIP_CLASS,
+      )}
+    >
+      {display}
+    </span>
+  )
   return truncated ? <Tooltip content={raw}>{node}</Tooltip> : node
 }
 
@@ -557,8 +681,23 @@ function DeploymentSourceLine({
 }) {
   if (deployment) {
     const managerPrefix = deploymentToolPrefix(deployment.tool, deployment.manager.kind)
+    const managerDisplay = `${managerPrefix} ${deployment.manager.name}`
+    const managerNamespace = deployment.manager.namespace?.trim() || ''
+    const managerNode = (
+      <span
+        tabIndex={managerNamespace ? 0 : undefined}
+        className={clsx(
+          'font-medium text-theme-text-primary',
+          managerNamespace && FOCUSABLE_TOOLTIP_CLASS,
+        )}
+      >
+        {managerDisplay}
+      </span>
+    )
     const sources = deployment.sources ?? []
     const singleSource = sources.length === 1 ? sources[0] : null
+    const singleRef = singleSource?.ref?.trim() || ''
+    const singleTargetRevision = singleSource?.targetRevision?.trim() || ''
     const singleTarget = singleSource ? deploymentTargetInfo(singleSource) : null
     const syncStatus = deployment.syncStatus?.trim() || ''
     const latestRevision = deployment.latestRevision?.trim() || ''
@@ -567,36 +706,50 @@ function DeploymentSourceLine({
     return (
       <div className="space-y-1 border-t border-theme-border-subtle pt-2 text-xs">
         <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
-          <span className="text-theme-text-tertiary">Deployed by</span>
-          <span className="font-medium text-theme-text-primary">
-            {managerPrefix} {deployment.manager.name}
-          </span>
+          <span className="text-theme-text-tertiary">GitOps manager:</span>
+          {managerNamespace ? (
+            <Tooltip content={`Namespace: ${managerNamespace}`}>{managerNode}</Tooltip>
+          ) : (
+            managerNode
+          )}
           {sources.length === 0 ? (
             <>
               <span className="text-theme-text-tertiary">·</span>
-              <span className="text-theme-text-tertiary">Not synced yet</span>
+              <span className="text-theme-text-tertiary">No deployment recorded yet</span>
             </>
           ) : singleSource ? (
             <>
+              {singleRef && (
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  <Badge tone="structural" size="sm">
+                    {singleRef}
+                  </Badge>
+                </>
+              )}
               {singleTarget?.label && (
                 <>
                   <span className="text-theme-text-tertiary">·</span>
-                  {singleTarget.browseUrl ? (
-                    <ExternalLinkAnchor href={singleTarget.browseUrl} className="break-all font-mono text-xs">
-                      {singleTarget.label}
-                    </ExternalLinkAnchor>
-                  ) : (
-                    <span className="break-all font-mono text-xs text-theme-text-primary">
-                      {singleTarget.label}
-                    </span>
-                  )}
+                  <DeploymentTargetLabel
+                    entry={singleSource}
+                    label={singleTarget.label}
+                    browseUrl={singleTarget.browseUrl}
+                  />
+                </>
+              )}
+              {singleTargetRevision && (
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  <span className="text-theme-text-tertiary">
+                    target <span className="font-mono text-theme-text-secondary">{singleTargetRevision}</span>
+                  </span>
                 </>
               )}
               {singleSource.revision ? (
                 <>
                   <span className="text-theme-text-tertiary">·</span>
                   <span className="whitespace-nowrap">
-                    <span className="text-theme-text-tertiary">Synced revision</span>{' '}
+                    <span className="text-theme-text-tertiary">Last recorded deployment</span>{' '}
                     <DeploymentRevisionValue entry={singleSource} />
                     {deployment.syncedAt && (
                       <span className="text-theme-text-tertiary">
@@ -606,9 +759,12 @@ function DeploymentSourceLine({
                   </span>
                 </>
               ) : deployment.syncedAt ? (
-                <span className="whitespace-nowrap text-theme-text-tertiary">
-                  · {formatRelativeAgeTime(deployment.syncedAt)}
-                </span>
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  <span className="whitespace-nowrap text-theme-text-tertiary">
+                    Last recorded deployment · {formatRelativeAgeTime(deployment.syncedAt)}
+                  </span>
+                </>
               ) : null}
             </>
           ) : (
@@ -623,7 +779,7 @@ function DeploymentSourceLine({
                 </span>
               ))}
               <span className="whitespace-nowrap text-theme-text-tertiary">
-                (Synced revision
+                (Last recorded deployment
                 {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
               </span>
             </>
@@ -638,32 +794,13 @@ function DeploymentSourceLine({
 
         {showStatusNote && (
           <div className="text-theme-text-tertiary">
-            {syncStatus === 'OutOfSync' ? (
-              latestRevision ? (
-                <>
-                  Out of sync: the source is at{' '}
-                  <LatestRevisionSpan raw={latestRevision} />.
-                </>
-              ) : (
-                'Out of sync.'
-              )
-            ) : syncStatus === 'Synced' ? (
+            {latestRevision ? (
               <>
-                The branch has moved to <LatestRevisionSpan raw={latestRevision} /> with no changes for this app.
+                Compared revision <LatestRevisionSpan raw={latestRevision} />
+                {syncStatus ? ` (${syncStatus})` : ''}
               </>
-            ) : syncStatus ? (
-              latestRevision ? (
-                <>
-                  {syncStatus}: the source is at{' '}
-                  <LatestRevisionSpan raw={latestRevision} />.
-                </>
-              ) : (
-                syncStatus
-              )
             ) : (
-              <>
-                Latest source revision is <LatestRevisionSpan raw={latestRevision} />.
-              </>
+              syncStatus
             )}
           </div>
         )}
@@ -725,6 +862,13 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
     }
   }
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
+  const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
+  const observedAt = state.data.observedAt?.trim() || ''
+  const observedText = observedAt ? formatRelativeAgeTime(observedAt, '') : ''
+  const observedExact =
+    observedAt && Number.isFinite(Date.parse(observedAt))
+      ? new Date(observedAt).toLocaleString()
+      : observedAt
 
   return (
     <div className="space-y-2.5">
@@ -751,6 +895,39 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
         deployment={state.data.deployment}
         deploymentUnknown={state.data.deploymentUnknown}
       />
+
+      {(observedText || showBatchSampleNote || state.refreshError) && (
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-theme-text-tertiary">
+          {observedText && (
+            <Tooltip content={observedExact}>
+              <span tabIndex={0} className={FOCUSABLE_TOOLTIP_CLASS}>
+                observed {observedText}
+              </span>
+            </Tooltip>
+          )}
+          {showBatchSampleNote && (
+            <>
+              {observedText && <span aria-hidden>·</span>}
+              <span>based on the most recent Pods</span>
+            </>
+          )}
+          {state.refreshError && (
+            <>
+              {(observedText || showBatchSampleNote) && <span aria-hidden>·</span>}
+              <span>couldn&apos;t refresh ({state.refreshError})</span>
+              {state.onRetry && (
+                <button
+                  type="button"
+                  onClick={state.onRetry}
+                  className="font-medium text-accent-text hover:underline"
+                >
+                  Retry
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
     </div>
   )
 }

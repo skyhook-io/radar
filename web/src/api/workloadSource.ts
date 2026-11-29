@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef } from 'react'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import {
   getRadarUpgradeRequirement,
@@ -29,9 +29,57 @@ export function supportsWorkloadSource(kind: string, group?: string): boolean {
   return false
 }
 
+export interface WorkloadSourceFreshness {
+  uid?: string
+  rolloutKey?: string
+}
+
+// Extracts workload identity (UID) and rollout/run progress signals from the
+// resource object already held by WorkloadView so rollouts and same-name
+// replacements trigger a fresh source read without thrashing on unrelated ticks.
+export function workloadSourceFreshness(resource: any): WorkloadSourceFreshness {
+  if (!resource || typeof resource !== 'object') return {}
+  const meta = resource.metadata ?? {}
+  const status = resource.status ?? {}
+  const podTemplateHash =
+    resource.spec?.template?.metadata?.labels?.['pod-template-hash'] ??
+    meta.labels?.['pod-template-hash'] ??
+    ''
+  const activeCount = Array.isArray(status.active) ? status.active.length : status.active
+  const parts = [
+    meta.generation ?? '',
+    meta.annotations?.['deployment.kubernetes.io/revision'] ?? '',
+    podTemplateHash,
+    status.observedGeneration ?? '',
+    status.replicas ?? '',
+    status.updatedReplicas ?? '',
+    status.readyReplicas ?? '',
+    status.availableReplicas ?? '',
+    status.currentRevision ?? '',
+    status.updateRevision ?? '',
+    status.currentNumberScheduled ?? '',
+    status.updatedNumberScheduled ?? '',
+    status.numberReady ?? '',
+    status.currentPodHash ?? '',
+    status.stableRS ?? '',
+    activeCount ?? '',
+    status.succeeded ?? '',
+    status.failed ?? '',
+    status.lastScheduleTime ?? '',
+    status.lastSuccessfulTime ?? '',
+    status.phase ?? '',
+    status.finishedAt ?? '',
+  ]
+  return {
+    uid: typeof meta.uid === 'string' && meta.uid ? meta.uid : undefined,
+    rolloutKey: parts.join('|'),
+  }
+}
+
 export type WorkloadSourceQueryResult = UseQueryResult<WorkloadSourceResponse, Error> & {
   support: RadarFeatureSupport
   upgrade: RadarUpgradeRequirement | null
+  cachedData?: WorkloadSourceResponse
 }
 
 export function useWorkloadSource(
@@ -39,11 +87,20 @@ export function useWorkloadSource(
   namespace: string,
   name: string,
   enabled = true,
+  freshness?: WorkloadSourceFreshness,
 ): WorkloadSourceQueryResult {
   const normalizedKind = kind.toLowerCase()
+  const uid = freshness?.uid ?? ''
+  const rolloutKey = freshness?.rolloutKey ?? ''
+  const apiBase = getApiBase()
+  const workloadIdentity = `${apiBase}|${normalizedKind}|${namespace}|${name}|${uid}`
+  const lastSuccessRef = useRef<{ identity: string; data: WorkloadSourceResponse } | null>(null)
+  const sameWorkloadCached =
+    lastSuccessRef.current?.identity === workloadIdentity ? lastSuccessRef.current.data : undefined
+
   const { guard, gatedKey, support, upgrade } = useRadarFeature('workloadSource')
   const query = useQuery<WorkloadSourceResponse, Error>({
-    queryKey: ['workload-source', getApiBase(), normalizedKind, namespace, name, ...gatedKey],
+    queryKey: ['workload-source', apiBase, normalizedKind, namespace, name, uid, rolloutKey, ...gatedKey],
     queryFn: ({ signal }) =>
       guard(() =>
         fetchJSON<WorkloadSourceResponse>(
@@ -51,10 +108,19 @@ export function useWorkloadSource(
           signal,
         ),
       ),
+    placeholderData: () => sameWorkloadCached,
     staleTime: 60_000,
     retry: shouldRetryRadarQuery,
     enabled: enabled && Boolean(normalizedKind && namespace && name),
   })
+
+  useEffect(() => {
+    if (query.data && !query.isPlaceholderData) {
+      lastSuccessRef.current = { identity: workloadIdentity, data: query.data }
+    } else if (lastSuccessRef.current && lastSuccessRef.current.identity !== workloadIdentity) {
+      lastSuccessRef.current = null
+    }
+  }, [query.data, query.isPlaceholderData, workloadIdentity])
 
   const { error, refetch } = query
   useEffect(() => {
@@ -63,7 +129,12 @@ export function useWorkloadSource(
     }
   }, [support, error, refetch])
 
-  return { ...query, support, upgrade }
+  return {
+    ...query,
+    support,
+    upgrade,
+    cachedData: query.data ?? sameWorkloadCached,
+  }
 }
 
 export function toWorkloadSourceState(query: WorkloadSourceQueryResult): WorkloadSourceState {
@@ -73,8 +144,19 @@ export function toWorkloadSourceState(query: WorkloadSourceQueryResult): Workloa
       upgrade: getRadarUpgradeRequirement(query.error) ?? query.upgrade ?? undefined,
     }
   }
-  if (query.data) {
-    return { status: 'ready', data: query.data }
+  const data = query.data ?? query.cachedData
+  if (data) {
+    if (query.error) {
+      return {
+        status: 'ready',
+        data,
+        refreshError: query.error.message || 'Unknown error',
+        onRetry: () => {
+          void query.refetch()
+        },
+      }
+    }
+    return { status: 'ready', data }
   }
   if (query.error) {
     return {

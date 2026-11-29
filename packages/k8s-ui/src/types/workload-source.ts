@@ -121,4 +121,4 @@ export type WorkloadSourceState =
   | { status: 'loading' }
   | { status: 'error'; message: string; onRetry?: () => void }
   | { status: 'unsupported'; upgrade?: RadarUpgradeRequirement }
-  | { status: 'ready'; data: WorkloadSourceResponse }
+  | { status: 'ready'; data: WorkloadSourceResponse; refreshError?: string; onRetry?: () => void }

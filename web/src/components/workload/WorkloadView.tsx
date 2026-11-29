@@ -122,7 +122,12 @@ import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
 import { getApiBase } from '../../api/config'
-import { supportsWorkloadSource, toWorkloadSourceState, useWorkloadSource } from '../../api/workloadSource'
+import {
+  supportsWorkloadSource,
+  toWorkloadSourceState,
+  useWorkloadSource,
+  workloadSourceFreshness,
+} from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
@@ -1301,12 +1306,22 @@ export function WorkloadView({
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
   const workloadSourceEnabled =
     workloadSourceSupported &&
+    Boolean(resource) &&
     rest.active !== false &&
     !isNotFoundError(resourceError) &&
     (!expanded || migratedTab === 'overview')
-  const workloadSourceQuery = useWorkloadSource(apiKind, namespace, name, workloadSourceEnabled)
+  const workloadSourceKey = useMemo(() => workloadSourceFreshness(resource), [resource])
+  const workloadSourceQuery = useWorkloadSource(
+    apiKind,
+    namespace,
+    name,
+    workloadSourceEnabled,
+    workloadSourceKey,
+  )
   const workloadSource =
-    workloadSourceSupported && !isNotFoundError(resourceError) && (workloadSourceEnabled || workloadSourceQuery.data)
+    workloadSourceSupported &&
+    !isNotFoundError(resourceError) &&
+    (workloadSourceEnabled || workloadSourceQuery.data || workloadSourceQuery.cachedData)
       ? toWorkloadSourceState(workloadSourceQuery)
       : undefined
   const workloadAwaitsCapacity =
