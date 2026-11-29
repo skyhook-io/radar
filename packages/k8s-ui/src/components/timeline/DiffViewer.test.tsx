@@ -134,4 +134,34 @@ describe("DiffViewer", () => {
     expect(html).toContain("acme/api 9e01d7a");
     expect(html).not.toContain("{&quot;digest");
   });
+
+  it("includes short digests when old and new running-code sides share repo and commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: acme/api 3f2a1bc rebuilt (sha256:aaaaaaaaaaaa → sha256:bbbbbbbbbbbb)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                {
+                  digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64),
+                  repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                  revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+                },
+              ],
+              newValue: {
+                digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64),
+                repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("acme/api 3f2a1bc (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("acme/api 3f2a1bc (sha256:bbbbbbbbbbbb)");
+  });
 });
