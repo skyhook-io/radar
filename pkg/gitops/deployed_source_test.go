@@ -555,15 +555,47 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 
-	// Cross-namespace source that caller cannot read: URL is omitted, revision kept.
+	// Cross-namespace source that caller cannot read: unproven (sourceCurrent=false,
+	// spec-derived path/repoURL/targetRevision omitted, deployed revision kept).
 	ksCross := ks.DeepCopy()
 	_ = unstructured.SetNestedField(ksCross.Object, "restricted", "spec", "sourceRef", "namespace")
 	gotNoURL, unknown := ResolveDeployedSource(ksCross, func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false })
 	if unknown != nil || gotNoURL == nil || len(gotNoURL.Sources) != 1 {
 		t.Fatalf("cross-ns denied got (%+v, %+v)", gotNoURL, unknown)
 	}
-	if gotNoURL.Sources[0].RepoURL != "" || gotNoURL.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
-		t.Fatalf("cross-ns denied source = %+v, want empty RepoURL and kept Revision", gotNoURL.Sources[0])
+	if gotNoURL.SourceCurrent == nil || *gotNoURL.SourceCurrent != false {
+		t.Fatalf("cross-ns denied SourceCurrent = %v, want false", gotNoURL.SourceCurrent)
+	}
+	if gotNoURL.Sources[0].RepoURL != "" || gotNoURL.Sources[0].Path != "" || gotNoURL.Sources[0].TargetRevision != "" ||
+		gotNoURL.Sources[0].Ref != "main" || gotNoURL.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", gotNoURL.Sources[0])
+	}
+
+	// Absent source (same-namespace sourceRef not present in cache) or nil lookup:
+	// must also count as unproven.
+	for _, tc := range []struct {
+		name   string
+		lookup FluxSourceLookup
+	}{
+		{name: "absent source", lookup: func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false }},
+		{name: "nil lookup", lookup: nil},
+	} {
+		t.Run("kustomization "+tc.name, func(t *testing.T) {
+			gotAbsent, unknown := ResolveDeployedSource(ks, tc.lookup)
+			if unknown != nil || gotAbsent == nil || len(gotAbsent.Sources) != 1 {
+				t.Fatalf("got (%+v, %+v)", gotAbsent, unknown)
+			}
+			if gotAbsent.SourceCurrent == nil || *gotAbsent.SourceCurrent != false {
+				t.Fatalf("SourceCurrent = %v, want false", gotAbsent.SourceCurrent)
+			}
+			wantSrc := DeploymentSource{
+				Ref:      "main",
+				Revision: "0123456789abcdef0123456789abcdef01234567",
+			}
+			if gotAbsent.Sources[0] != wantSrc {
+				t.Fatalf("source = %+v, want %+v", gotAbsent.Sources[0], wantSrc)
+			}
+		})
 	}
 
 	// Changed sourceRef / path before reconciliation (generation > observedGeneration):
@@ -741,8 +773,88 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 		return repoEdited, true
 	})
 	if gotRepoEdited.SourceCurrent == nil || *gotRepoEdited.SourceCurrent != false ||
-		len(gotRepoEdited.Sources) != 1 || gotRepoEdited.Sources[0].RepoURL != "" || gotRepoEdited.Sources[0].Chart != "api-chart" {
+		len(gotRepoEdited.Sources) != 1 || gotRepoEdited.Sources[0].RepoURL != "" ||
+		gotRepoEdited.Sources[0].TargetRevision != "" || gotRepoEdited.Sources[0].Chart != "api-chart" {
 		t.Fatalf("in-place HelmRepository URL edit deployment = %+v", gotRepoEdited)
+	}
+
+	// Absent or unreadable source (including nil lookup, absent HelmRepository,
+	// absent status.helmChart, and HelmChart whose upstream HelmRepository is absent):
+	// must count as unproven (sourceCurrent=false, repoURL & targetRevision omitted,
+	// deployed chart & revision kept).
+	hrWithChart := hr.DeepCopy()
+	_ = unstructured.SetNestedField(hrWithChart.Object, "flux-system/apps-api", "status", "helmChart")
+	helmChart := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "source.toolkit.fluxcd.io/v1",
+			"kind":       "HelmChart",
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "apps-api", "generation": int64(1)},
+			"spec": map[string]any{
+				"sourceRef": map[string]any{"kind": "HelmRepository", "name": "internal-charts"},
+			},
+			"status": map[string]any{
+				"observedGeneration": int64(1),
+				"conditions": []any{
+					map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)},
+				},
+				"artifact": map[string]any{"revision": "1.8.2"},
+			},
+		},
+	}
+
+	unprovenCases := []struct {
+		name   string
+		obj    *unstructured.Unstructured
+		lookup FluxSourceLookup
+	}{
+		{
+			name:   "absent HelmRepository",
+			obj:    hr,
+			lookup: func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false },
+		},
+		{
+			name:   "nil lookup",
+			obj:    hr,
+			lookup: nil,
+		},
+		{
+			name: "absent or unreadable status.helmChart even when HelmRepository is readable",
+			obj:  hrWithChart,
+			lookup: func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+				if ref.Kind == "HelmRepository" {
+					return helmRepo, true
+				}
+				return nil, false
+			},
+		},
+		{
+			name: "readable HelmChart with absent or unreadable upstream HelmRepository",
+			obj:  hrWithChart,
+			lookup: func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+				if ref.Kind == "HelmChart" {
+					return helmChart, true
+				}
+				return nil, false
+			},
+		},
+	}
+	for _, tc := range unprovenCases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotUnproven, unknown := ResolveDeployedSource(tc.obj, tc.lookup)
+			if unknown != nil || gotUnproven == nil || len(gotUnproven.Sources) != 1 {
+				t.Fatalf("got (%+v, %+v)", gotUnproven, unknown)
+			}
+			if gotUnproven.SourceCurrent == nil || *gotUnproven.SourceCurrent != false {
+				t.Fatalf("SourceCurrent = %v, want false", gotUnproven.SourceCurrent)
+			}
+			wantSrc := DeploymentSource{
+				Chart:    "api-chart",
+				Revision: "1.8.2",
+			}
+			if gotUnproven.Sources[0] != wantSrc {
+				t.Fatalf("source = %+v, want %+v (TargetRevision and RepoURL must be omitted)", gotUnproven.Sources[0], wantSrc)
+			}
+		})
 	}
 }
 

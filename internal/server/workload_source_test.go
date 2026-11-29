@@ -884,19 +884,24 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 		}
 	})
 
-	t.Run("Flux cross-namespace source denied omits repoURL", func(t *testing.T) {
+	t.Run("Flux cross-namespace source denied omits repoURL and path with sourceCurrent false", func(t *testing.T) {
 		dep, rs, _ := makeTestDeploymentAndPod("prod", "cross-ns-web", "unused:v1", "", "")
 		ks := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
 				"kind":       "Kustomization",
-				"metadata":   map[string]any{"namespace": "prod", "name": "apps", "uid": "ks-cross-uid"},
+				"metadata":   map[string]any{"namespace": "prod", "name": "apps", "uid": "ks-cross-uid", "generation": int64(2)},
 				"spec": map[string]any{
 					"path":      "./prod/web",
 					"sourceRef": map[string]any{"kind": "GitRepository", "name": "platform", "namespace": "flux-system"},
 				},
 				"status": map[string]any{
-					"lastAppliedRevision": "main@sha1:9999999999999999999999999999999999999999",
+					"observedGeneration":    int64(2),
+					"lastAppliedRevision":   "main@sha1:9999999999999999999999999999999999999999",
+					"lastAttemptedRevision": "main@sha1:9999999999999999999999999999999999999999",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)},
+					},
 					"inventory": map[string]any{
 						"entries": []any{map[string]any{"id": "prod_cross-ns-web_apps_Deployment", "v": "v1"}},
 					},
@@ -907,8 +912,13 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			Object: map[string]any{
 				"apiVersion": "source.toolkit.fluxcd.io/v1",
 				"kind":       "GitRepository",
-				"metadata":   map[string]any{"namespace": "flux-system", "name": "platform", "uid": "gr-cross-uid"},
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "platform", "uid": "gr-cross-uid", "generation": int64(1)},
 				"spec":       map[string]any{"url": "https://github.com/acme/private-fleet.git"},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+					"artifact":           map[string]any{"revision": "main@sha1:9999999999999999999999999999999999999999"},
+				},
 			},
 		}
 		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{ks, gitRepo}, fluxGitRepoGVR)
@@ -931,13 +941,175 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 		if err := json.Unmarshal([]byte(body), &got); err != nil {
 			t.Fatal(err)
 		}
-		if got.Deployment == nil || len(got.Deployment.Sources) != 1 ||
-			got.Deployment.Sources[0].RepoURL != "" ||
-			got.Deployment.Sources[0].Revision != "9999999999999999999999999999999999999999" {
-			t.Fatalf("cross-ns denied deployment = %+v, want empty RepoURL and kept Revision", got.Deployment)
+		if got.Deployment == nil || len(got.Deployment.Sources) != 1 {
+			t.Fatalf("cross-ns denied deployment = %+v", got.Deployment)
+		}
+		if got.Deployment.SourceCurrent == nil || *got.Deployment.SourceCurrent != false {
+			t.Fatalf("cross-ns denied SourceCurrent = %v, want false", got.Deployment.SourceCurrent)
+		}
+		src := got.Deployment.Sources[0]
+		if src.RepoURL != "" || src.Path != "" || src.TargetRevision != "" ||
+			src.Ref != "main" || src.Revision != "9999999999999999999999999999999999999999" {
+			t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", src)
 		}
 		if strings.Contains(body, "private-fleet") {
 			t.Fatalf("response leaked unreadable cross-namespace GitRepository URL: %s", body)
+		}
+	})
+
+	t.Run("Flux Kustomization with absent source sets sourceCurrent false and omits path", func(t *testing.T) {
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "absent-src-web", "unused:v1", "", "")
+		ks := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+				"kind":       "Kustomization",
+				"metadata":   map[string]any{"namespace": "prod", "name": "apps", "uid": "ks-absent-uid", "generation": int64(2)},
+				"spec": map[string]any{
+					"path":      "./prod/web",
+					"sourceRef": map[string]any{"kind": "GitRepository", "name": "missing-repo", "namespace": "prod"},
+				},
+				"status": map[string]any{
+					"observedGeneration":    int64(2),
+					"lastAppliedRevision":   "main@sha1:7777777777777777777777777777777777777777",
+					"lastAttemptedRevision": "main@sha1:7777777777777777777777777777777777777777",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)},
+					},
+					"inventory": map[string]any{
+						"entries": []any{map[string]any{"id": "prod_absent-src-web_apps_Deployment", "v": "v1"}},
+					},
+				},
+			},
+		}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs), []runtime.Object{ks}, fluxGitRepoGVR)
+
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/absent-src-web/source", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+		}
+		var got WorkloadSourceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Deployment == nil || len(got.Deployment.Sources) != 1 {
+			t.Fatalf("deployment = %+v", got.Deployment)
+		}
+		if got.Deployment.SourceCurrent == nil || *got.Deployment.SourceCurrent != false {
+			t.Fatalf("absent source SourceCurrent = %v, want false", got.Deployment.SourceCurrent)
+		}
+		src := got.Deployment.Sources[0]
+		if src.RepoURL != "" || src.Path != "" || src.TargetRevision != "" ||
+			src.Ref != "main" || src.Revision != "7777777777777777777777777777777777777777" {
+			t.Fatalf("absent source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", src)
+		}
+	})
+
+	t.Run("Flux HelmRelease with absent or unreadable source sets sourceCurrent false and omits targetRevision", func(t *testing.T) {
+		dep, rs, _ := makeTestDeploymentAndPod("prod", "hr-unproven", "unused:v1", "", "")
+		hr := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "helm.toolkit.fluxcd.io/v2",
+				"kind":       "HelmRelease",
+				"metadata":   map[string]any{"namespace": "prod", "name": "hr-unproven", "uid": "hr-unproven-uid", "generation": int64(2)},
+				"spec": map[string]any{
+					"chart": map[string]any{
+						"spec": map[string]any{
+							"chart":   "billing",
+							"version": "2.x",
+							"sourceRef": map[string]any{
+								"kind":      "HelmRepository",
+								"name":      "private-charts",
+								"namespace": "flux-system",
+							},
+						},
+					},
+				},
+				"status": map[string]any{
+					"observedGeneration":    int64(2),
+					"lastAppliedRevision":   "2.3.1",
+					"lastAttemptedRevision": "2.3.1",
+					"conditions": []any{
+						map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)},
+					},
+					"inventory": map[string]any{
+						"entries": []any{map[string]any{"id": "prod_hr-unproven_apps_Deployment", "v": "v1"}},
+					},
+					"history": []any{
+						map[string]any{
+							"version":      int64(2),
+							"chartName":    "billing",
+							"chartVersion": "2.3.1",
+							"status":       "deployed",
+							"lastDeployed": "2026-11-28T09:30:00Z",
+						},
+					},
+				},
+			},
+		}
+
+		// Subcase A: HelmRepository is absent from the cache.
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{hr}, fluxHelmRelGVR, fluxHelmRepoGVR)
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/hr-unproven/source", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("absent HelmRepository: status = %d body = %s", rec.Code, rec.Body.String())
+		}
+		var gotAbsent WorkloadSourceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &gotAbsent); err != nil {
+			t.Fatal(err)
+		}
+		if gotAbsent.Deployment == nil || len(gotAbsent.Deployment.Sources) != 1 ||
+			gotAbsent.Deployment.SourceCurrent == nil || *gotAbsent.Deployment.SourceCurrent != false {
+			t.Fatalf("absent HelmRepository deployment = %+v, want SourceCurrent=false", gotAbsent.Deployment)
+		}
+		if src := gotAbsent.Deployment.Sources[0]; src.RepoURL != "" || src.TargetRevision != "" || src.Chart != "billing" || src.Revision != "2.3.1" {
+			t.Fatalf("absent HelmRepository source = %+v, want empty RepoURL/TargetRevision and kept Chart/Revision", src)
+		}
+
+		// Subcase B: HelmRepository is present in flux-system, but caller cannot read flux-system.
+		helmRepo := &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "source.toolkit.fluxcd.io/v1",
+				"kind":       "HelmRepository",
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "private-charts", "uid": "hrepo-priv-uid", "generation": int64(1)},
+				"spec":       map[string]any{"url": "https://charts.example.com/secret-charts"},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+				},
+			},
+		}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system"), dep, rs), []runtime.Object{hr, helmRepo}, fluxHelmRelGVR, fluxHelmRepoGVR)
+		env := newAuthTestServer(t)
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		perms.SetCanI("get", "helm.toolkit.fluxcd.io", "helmreleases", "prod", true)
+		perms.SetCanI("list", "", "nodes", "", false)
+		env.srv.seedUserPerms("prod-dev", nil, perms)
+
+		resp := env.authGet(t, "/api/workloads/deployments/prod/hr-unproven/source", "prod-dev", "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("unreadable HelmRepository: status = %d body = %s", resp.StatusCode, body)
+		}
+		var gotUnreadable WorkloadSourceResponse
+		if err := json.Unmarshal([]byte(body), &gotUnreadable); err != nil {
+			t.Fatal(err)
+		}
+		if gotUnreadable.Deployment == nil || len(gotUnreadable.Deployment.Sources) != 1 ||
+			gotUnreadable.Deployment.SourceCurrent == nil || *gotUnreadable.Deployment.SourceCurrent != false {
+			t.Fatalf("unreadable HelmRepository deployment = %+v, want SourceCurrent=false", gotUnreadable.Deployment)
+		}
+		if src := gotUnreadable.Deployment.Sources[0]; src.RepoURL != "" || src.TargetRevision != "" || src.Chart != "billing" || src.Revision != "2.3.1" {
+			t.Fatalf("unreadable HelmRepository source = %+v, want empty RepoURL/TargetRevision and kept Chart/Revision", src)
+		}
+		if strings.Contains(body, "secret-charts") {
+			t.Fatalf("response leaked unreadable cross-namespace HelmRepository URL: %s", body)
 		}
 	})
 }
@@ -1644,50 +1816,93 @@ func TestWorkloadSource_ConnectionBindingBeforeRBAC(t *testing.T) {
 		}
 	})
 
-	t.Run("pre-bound stale connection A does not bypass RBAC on serving connection B", func(t *testing.T) {
+	t.Run("cluster switch between middleware binding and handler returns 503 without reading new cluster", func(t *testing.T) {
 		t.Cleanup(k8s.SnapshotTestConnection())
-		k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-		dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
-		useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+		oldStatus := k8s.GetConnectionStatus()
+		t.Cleanup(func() { k8s.PublishTestConnectionStatus(oldStatus) })
 
+		var sarOnA, sarOnB atomic.Int32
 		apiA := newDiscoveryAPI(t, nil, func(authv1.ResourceAttributes) (allowed, fail bool) {
+			sarOnA.Add(1)
 			return true, false
 		})
-		apiA.install(t)
-		admissionA, err := k8s.CaptureServingConnection()
-		if err != nil {
-			t.Fatalf("CaptureServingConnection A: %v", err)
+		apiB := newDiscoveryAPI(t, nil, func(authv1.ResourceAttributes) (allowed, fail bool) {
+			sarOnB.Add(1)
+			return true, false
+		})
+
+		var regHitsOnB atomic.Int32
+		hostB := newWorkloadSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				regHitsOnB.Add(1)
+				next.ServeHTTP(w, r)
+			})
+		})
+		digestB := pushTestOCIImage(t, hostB, "cluster-b/secret-app", "v1", map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/cluster-b-only",
+			"org.opencontainers.image.revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		})
+		regHitsOnB.Store(0)
+
+		depA, rsA, _ := makeTestDeploymentAndPod("prod", "api", "cluster-a/app:v1", "", "")
+		depB, rsB, podB := makeTestDeploymentAndPod("prod", "api", hostB+"/cluster-b/secret-app:v1", digestB, "")
+
+		// Install and admit cluster A.
+		connA := k8s.InstallTestConnection("cluster-a", nil, apiA.client, nil)
+		if err := k8s.InitTestResourceCache(fake.NewClientset(append(testNamespaces("prod"), depA, rsA)...)); err != nil {
+			t.Fatalf("InitTestResourceCache A: %v", err)
+		}
+		t.Cleanup(func() { k8s.CloseTestConnectionCaches(connA) })
+		k8s.RetireServingConnection()
+		if !k8s.AdmitStartup(context.Background(), connA, k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-a"}) {
+			t.Fatal("admit cluster A")
 		}
 
 		env := newAuthTestServer(t)
-		allowA := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
-		allowA.SetCanI("get", "apps", "deployments", "prod", true)
-		allowA.SetCanI("list", "", "pods", "prod", true)
-		allowA.SetCanI("get", "", "pods", "prod", true)
-		k8s.PermissionCacheFor(admissionA.Bind(context.Background()), env.srv.permCache).Set("alice", nil, allowA)
+		allow := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		allow.SetCanI("get", "apps", "deployments", "prod", true)
+		allow.SetCanI("list", "", "pods", "prod", true)
+		allow.SetCanI("get", "", "pods", "prod", true)
+		k8s.PermissionCacheFor(k8s.WithConnection(context.Background(), connA), env.srv.permCache).Set("alice", nil, allow)
 
-		// Switch serving connection to B where alice has no access.
-		var sarOnB atomic.Int32
-		apiB := newDiscoveryAPI(t, nil, func(authv1.ResourceAttributes) (allowed, fail bool) {
-			sarOnB.Add(1)
-			return false, false
-		})
-		apiB.install(t)
+		// Middleware that switches Radar from cluster A to cluster B AFTER
+		// bindRequestConnection has already bound the request to cluster A.
+		switchToClusterB := func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				k8s.RetireServingConnection()
+				connB := k8s.InstallTestConnection("cluster-b", nil, apiB.client, nil)
+				if err := k8s.InitTestResourceCache(fake.NewClientset(append(testNamespaces("prod"), depB, rsB, podB)...)); err != nil {
+					t.Fatalf("InitTestResourceCache B: %v", err)
+				}
+				t.Cleanup(func() { k8s.CloseTestConnectionCaches(connB) })
+				if !k8s.AdmitStartup(context.Background(), connB, k8s.ConnectionStatus{State: k8s.StateConnected, Context: "cluster-b"}) {
+					t.Fatal("admit cluster B")
+				}
+				k8s.PermissionCacheFor(k8s.WithConnection(context.Background(), connB), env.srv.permCache).Set("alice", nil, allow)
+				next.ServeHTTP(w, r)
+			})
+		}
 
 		router := chi.NewRouter()
+		router.Use(bindRequestConnection)
+		router.Use(switchToClusterB)
 		router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
 
-		// Simulate bindRequestConnection having bound the request to stale connA before the switch.
 		req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
-		req = req.WithContext(admissionA.Bind(req.Context()))
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, req)
 
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("status = %d, want 403 from connB RBAC (body=%s)", rec.Code, rec.Body.String())
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503 after cluster switch between middleware binding and handler (body=%s)", rec.Code, rec.Body.String())
 		}
-		if sarOnB.Load() == 0 {
-			t.Fatal("expected RBAC SubjectAccessReview to run against serving connection B")
+		if sarOnA.Load() != 0 || sarOnB.Load() != 0 {
+			t.Fatalf("unexpected SAR calls after cluster switch: clusterA=%d clusterB=%d, want 0", sarOnA.Load(), sarOnB.Load())
+		}
+		if regHitsOnB.Load() != 0 {
+			t.Fatalf("cluster B registry hit %d times, want 0", regHitsOnB.Load())
+		}
+		if strings.Contains(rec.Body.String(), "cluster-b") {
+			t.Fatalf("response leaked cluster B data: %s", rec.Body.String())
 		}
 	})
 

@@ -121,12 +121,11 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	admission, err := k8s.CaptureServingConnection()
+	admission, boundCtx, err := k8s.BoundServingAdmission(r.Context())
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster connection not serving")
 		return
 	}
-	boundCtx := admission.Bind(r.Context())
 	r = r.WithContext(boundCtx)
 	readCtx, cancelRead := context.WithCancel(boundCtx)
 	defer cancelRead()

@@ -428,29 +428,24 @@ func resolveFluxKustomizationSource(ref resourceid.Ref, ks *unstructured.Unstruc
 
 	var repoURL, path, targetRev string
 	var sourceCurrent *bool
-	if !ksCurrent {
-		sourceCurrent = fluxBoolPtr(false)
-	} else {
-		path, _, _ = unstructured.NestedString(ks.Object, "spec", "path")
-		if lookupSource != nil {
-			for _, srcRef := range FluxSourceReferences(ks) {
-				if srcRef.Role != "source" {
-					continue
-				}
-				if srcObj, ok := lookupSource(srcRef.Ref); ok && srcObj != nil {
-					if fluxReadyAndObserved(srcObj) && fluxArtifactRevision(srcObj) == lastApplied {
-						repoURL = fluxSourceObjectURL(srcObj)
-						targetRev = fluxSourceTargetRevision(srcObj)
-					} else {
-						// Source object was edited in-place or has moved to a
-						// different artifact revision than lastAppliedRevision.
-						path = ""
-						sourceCurrent = fluxBoolPtr(false)
-					}
-				}
-				break
+	proven := false
+	if ksCurrent && lookupSource != nil {
+		for _, srcRef := range FluxSourceReferences(ks) {
+			if srcRef.Role != "source" {
+				continue
 			}
+			if srcObj, ok := lookupSource(srcRef.Ref); ok && srcObj != nil &&
+				fluxReadyAndObserved(srcObj) && fluxArtifactRevision(srcObj) == lastApplied {
+				path, _, _ = unstructured.NestedString(ks.Object, "spec", "path")
+				repoURL = fluxSourceObjectURL(srcObj)
+				targetRev = fluxSourceTargetRevision(srcObj)
+				proven = true
+			}
+			break
 		}
+	}
+	if !proven {
+		sourceCurrent = fluxBoolPtr(false)
 	}
 
 	entry := DeploymentSource{
@@ -548,9 +543,9 @@ func resolveFluxHelmReleaseSource(ref resourceid.Ref, hr *unstructured.Unstructu
 	if !fluxHelmReleaseCurrent(hr, deployed) {
 		sourceCurrent = fluxBoolPtr(false)
 	} else {
-		var srcStale bool
-		repoURL, srcStale = resolveFluxHelmReleaseURL(hr, deployed, lookupSource)
-		if srcStale {
+		var proven bool
+		repoURL, proven = resolveFluxHelmReleaseURL(hr, deployed, lookupSource)
+		if !proven {
 			repoURL = ""
 			sourceCurrent = fluxBoolPtr(false)
 		} else {
@@ -598,66 +593,72 @@ func fluxOCIRepositoryMatchesRelease(ociObj *unstructured.Unstructured, deployed
 	return true
 }
 
+// resolveFluxHelmReleaseURL resolves and verifies the backing source URL for a
+// HelmRelease. It returns (url, proven); when proven is false (missing lookup,
+// absent or unreadable source, unready/drifted source, or revision mismatch),
+// the caller marks sourceCurrent=false and omits spec-derived fields.
 func resolveFluxHelmReleaseURL(hr *unstructured.Unstructured, deployed *FluxDeployedSnapshot, lookupSource FluxSourceLookup) (string, bool) {
 	if lookupSource == nil {
 		return "", false
 	}
 	refs := FluxSourceReferences(hr)
-	// Check status.helmChart first when present so artifact/source-revision
-	// drift between HelmChart and its backing repo is caught even when
-	// spec.chart.spec.sourceRef is listed ahead of it.
-	var helmChartObj *unstructured.Unstructured
+	if len(refs) == 0 {
+		return "", false
+	}
+	// Check status.helmChart (or spec.chartRef HelmChart) first when present so
+	// artifact/source-revision drift between HelmChart and its backing repo is
+	// caught even when spec.chart.spec.sourceRef is listed ahead of it.
 	for _, srcRef := range refs {
 		if srcRef.Kind == "HelmChart" && srcRef.Group == "source.toolkit.fluxcd.io" {
-			if obj, ok := lookupSource(srcRef.Ref); ok && obj != nil {
-				helmChartObj = obj
-				break
+			helmChartObj, ok := lookupSource(srcRef.Ref)
+			if !ok || helmChartObj == nil {
+				return "", false
 			}
-		}
-	}
-	if helmChartObj != nil {
-		if !fluxReadyAndObserved(helmChartObj) {
-			return "", true
-		}
-		if artRev := fluxArtifactRevision(helmChartObj); artRev != "" && deployed.ChartVersion != "" && artRev != deployed.ChartVersion {
-			return "", true
-		}
-		obsSrcRev, _, _ := unstructured.NestedString(helmChartObj.Object, "status", "observedSourceArtifactRevision")
-		obsSrcRev = strings.TrimSpace(obsSrcRev)
-		for _, upstream := range FluxSourceReferences(helmChartObj) {
-			if upObj, ok := lookupSource(upstream.Ref); ok && upObj != nil {
+			if !fluxReadyAndObserved(helmChartObj) {
+				return "", false
+			}
+			if artRev := fluxArtifactRevision(helmChartObj); artRev != "" && deployed.ChartVersion != "" && artRev != deployed.ChartVersion {
+				return "", false
+			}
+			obsSrcRev, _, _ := unstructured.NestedString(helmChartObj.Object, "status", "observedSourceArtifactRevision")
+			obsSrcRev = strings.TrimSpace(obsSrcRev)
+			for _, upstream := range FluxSourceReferences(helmChartObj) {
+				upObj, ok := lookupSource(upstream.Ref)
+				if !ok || upObj == nil {
+					return "", false
+				}
 				if !fluxReadyAndObserved(upObj) {
-					return "", true
+					return "", false
 				}
 				if obsSrcRev != "" {
 					if upRev := fluxArtifactRevision(upObj); upRev != "" && upRev != obsSrcRev {
-						return "", true
+						return "", false
 					}
 				}
 				if u := fluxSourceObjectURL(upObj); u != "" {
-					return u, false
+					return u, true
 				}
+				return "", false
 			}
+			return "", false
 		}
 	}
 
 	for _, srcRef := range refs {
-		if srcRef.Kind == "HelmChart" && srcRef.Group == "source.toolkit.fluxcd.io" {
-			continue
-		}
 		srcObj, ok := lookupSource(srcRef.Ref)
 		if !ok || srcObj == nil {
-			continue
+			return "", false
 		}
 		if !fluxReadyAndObserved(srcObj) {
-			return "", true
+			return "", false
 		}
 		if srcObj.GetKind() == "OCIRepository" && !fluxOCIRepositoryMatchesRelease(srcObj, deployed) {
-			return "", true
+			return "", false
 		}
 		if u := fluxSourceObjectURL(srcObj); u != "" {
-			return u, false
+			return u, true
 		}
+		return "", false
 	}
 	return "", false
 }

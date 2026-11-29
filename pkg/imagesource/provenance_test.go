@@ -131,6 +131,50 @@ func TestParseProvenanceStatement(t *testing.T) {
 		}
 	}`)
 
+	configSourceStmt := func(uri, digestSHA1 string) []byte {
+		return []byte(`{
+			"_type": "https://in-toto.io/Statement/v1",
+			"predicateType": "https://slsa.dev/provenance/v1",
+			"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+			"predicate": {
+				"buildDefinition": {
+					"externalParameters": {
+						"configSource": {
+							"uri": "` + uri + `",
+							"digest": {"sha1": "` + digestSHA1 + `"}
+						}
+					}
+				}
+			}
+		}`)
+	}
+
+	tarballSHA1WithVCSStmt := []byte(`{
+		"_type": "https://in-toto.io/Statement/v1",
+		"predicateType": "https://slsa.dev/provenance/v1",
+		"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+		"predicate": {
+			"buildDefinition": {
+				"externalParameters": {
+					"configSource": {
+						"uri": "https://example.com/builds/context.tar.gz",
+						"digest": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+					}
+				}
+			},
+			"runDetails": {
+				"metadata": {
+					"buildkit_metadata": {
+						"vcs": {
+							"source": "https://github.com/acme/real-repo.git",
+							"revision": "` + sha40 + `"
+						}
+					}
+				}
+			}
+		}
+	}`)
+
 	wrongPredStmt := []byte(`{
 		"_type": "https://in-toto.io/Statement/v1",
 		"predicateType": "https://spdx.dev/Document",
@@ -251,6 +295,105 @@ func TestParseProvenanceStatement(t *testing.T) {
 			statement:     httpTarballConfigStmt,
 			subjectDigest: "sha256:" + radarDigest,
 			want:          nil,
+		},
+		{
+			name:          "non-git HTTP tarball configSource with sha1 digest ignored",
+			statement:     configSourceStmt("https://example.com/builds/context.tar.gz", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "tarball configSource sha1 digest does not override vcs metadata",
+			statement:     tarballSHA1WithVCSStmt,
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/real-repo",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "plain http URL without .git or #ref ignores sha1 digest",
+			statement:     configSourceStmt("https://github.com/acme/app", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "empty configSource uri ignores sha1 digest",
+			statement:     configSourceStmt("", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "http URL with empty fragment ignores sha1 digest",
+			statement:     configSourceStmt("https://example.com/builds/context.tar.gz#", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "non-git scheme ignores sha1 digest",
+			statement:     configSourceStmt("s3://bucket/context.tar.gz", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "ftp scheme with .git ignores sha1 digest",
+			statement:     configSourceStmt("ftp://example.com/acme/app.git", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "https BuildKit git context with #ref fragment accepts sha1 digest",
+			statement:     configSourceStmt("https://github.com/acme/app#main", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/app",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "http BuildKit git context with #ref:subdir fragment accepts sha1 digest",
+			statement:     configSourceStmt("http://git.internal:8080/acme/app#refs/heads/main:services/api", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "http://git.internal:8080/acme/app",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "https URL ending in .git without fragment accepts sha1 digest",
+			statement:     configSourceStmt("https://github.com/acme/app.git", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/app",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "git:// URI accepts sha1 digest",
+			statement:     configSourceStmt("git://git.internal/acme/app", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "git://git.internal/acme/app",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "ssh:// URI accepts sha1 digest",
+			statement:     configSourceStmt("ssh://git@github.com/acme/app", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/app",
+				Revision: sha40,
+			},
+		},
+		{
+			name:          "SCP git@host: URI without .git accepts sha1 digest",
+			statement:     configSourceStmt("git@github.com:acme/app", sha40),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/app",
+				Revision: sha40,
+			},
 		},
 		{
 			name:          "subject digest mismatch",

@@ -182,37 +182,49 @@ func parseConfigSource(cs *configSourceMetadata) (repo, rev string) {
 	if cs == nil {
 		return "", ""
 	}
-	if sha, dirty, ok := parseProvenanceRevision(cs.Digest.SHA1); ok && !dirty && len(sha) == 40 {
-		rev = sha
-	}
 	rawURI := strings.TrimSpace(cs.URI)
 	if rawURI == "" {
-		return "", rev
+		return "", ""
 	}
 	// BuildKit remote-Git URIs carry "#ref" or "#ref:subdir" fragments; strip
 	// before normalization so SCP-style and hierarchical Git URIs both normalize.
-	stripped, _, _ := strings.Cut(rawURI, "#")
-	if rev == "" && !looksLikeGitConfigURI(stripped) {
+	stripped, frag, hasFrag := strings.Cut(rawURI, "#")
+	if !looksLikeGitConfigURI(stripped, frag, hasFrag) {
 		return "", ""
 	}
-	if norm, ok := NormalizeRepositoryURL(stripped); ok {
-		repo = norm
+	norm, ok := NormalizeRepositoryURL(stripped)
+	if !ok {
+		return "", ""
+	}
+	repo = norm
+	if sha, dirty, ok := parseProvenanceRevision(cs.Digest.SHA1); ok && !dirty && len(sha) == 40 {
+		rev = sha
 	}
 	return repo, rev
 }
 
-func looksLikeGitConfigURI(uri string) bool {
-	lower := strings.ToLower(uri)
+func looksLikeGitConfigURI(stripped, frag string, hasFrag bool) bool {
+	lower := strings.ToLower(stripped)
 	if strings.HasPrefix(lower, "git://") || strings.HasPrefix(lower, "ssh://") {
 		return true
 	}
-	if !strings.Contains(uri, "://") {
-		// SCP-style git@host:org/repo.git
-		_, ok := scpToSSHURL(uri)
+	if !strings.Contains(stripped, "://") {
+		// SCP-style git@host:org/repo(.git)
+		_, ok := scpToSSHURL(stripped)
 		return ok
 	}
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return false
+	}
 	beforeQuery, _, _ := strings.Cut(lower, "?")
-	return strings.HasSuffix(strings.TrimRight(beforeQuery, "/"), ".git")
+	if strings.HasSuffix(strings.TrimRight(beforeQuery, "/"), ".git") {
+		return true
+	}
+	if hasFrag {
+		frag = strings.TrimSpace(frag)
+		return frag != "" && !strings.ContainsAny(frag, " \t\\") && isSafeValue(frag)
+	}
+	return false
 }
 
 func matchesSubjectSHA256(subjects []inTotoSubject, want string) bool {
