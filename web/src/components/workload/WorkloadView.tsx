@@ -124,7 +124,6 @@ import {
   supportsWorkloadSource,
   toWorkloadSourceState,
   useWorkloadSource,
-  workloadSourceFreshness,
 } from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
@@ -1297,13 +1296,14 @@ export function WorkloadView({
     rest.active !== false &&
     !isNotFoundError(resourceError) &&
     (!expanded || migratedTab === 'overview')
-  const workloadSourceKey = useMemo(() => workloadSourceFreshness(resource), [resource])
+  const workloadSourceUid =
+    typeof resource?.metadata?.uid === 'string' && resource.metadata.uid ? resource.metadata.uid : undefined
   const workloadSourceQuery = useWorkloadSource(
     apiKind,
     namespace,
     name,
     workloadSourceEnabled,
-    workloadSourceKey,
+    workloadSourceUid,
   )
   const workloadSource =
     workloadSourceSupported &&

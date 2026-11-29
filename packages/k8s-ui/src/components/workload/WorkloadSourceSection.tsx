@@ -81,6 +81,41 @@ function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternative
   }
 }
 
+function unreadableProvenanceReasonLabel(reason: string | undefined): string | null {
+  switch (reason) {
+    case 'rate_limited':
+      return 'registry rate-limited lookups'
+    case 'budget_exhausted':
+      return 'lookup timed out or hit the per-request limit'
+    case 'registry_unavailable':
+      return "couldn't reach the image registry"
+    case 'registry_auth_required':
+      return 'registry credentials required'
+    case 'registry_blocked':
+      return 'registry blocked by network policy'
+    case 'no_source_metadata':
+    case undefined:
+    case '':
+      return null
+    default:
+      return reason.replace(/_/g, ' ')
+  }
+}
+
+function unreadableProvenanceCopy(reason: string | undefined): { content: ReactNode; docsUrl?: string } {
+  const label = unreadableProvenanceReasonLabel(reason)
+  const docsUrl =
+    reason === 'registry_auth_required' || reason === 'registry_blocked'
+      ? CREDENTIALS_DOCS_URL
+      : undefined
+  return {
+    content: label
+      ? `Build provenance couldn't be read (${label}), so Radar can't tell which commit this is.`
+      : "Build provenance couldn't be read, so Radar can't tell which commit this is.",
+    docsUrl,
+  }
+}
+
 function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: string } {
   switch (reason) {
     case 'no_source_metadata':
@@ -412,7 +447,12 @@ function ImageSourceRow({
   const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
   const alternatives = row.source.alternatives ?? []
   const groupedAlternatives = groupAlternatives(alternatives)
-  const unknown = row.unknown ? unknownReasonCopy(row.unknown.reason) : null
+  const unknown =
+    !hasCodeFacts && row.provenance === 'unreadable'
+      ? unreadableProvenanceCopy(row.unknown?.reason)
+      : row.unknown
+        ? unknownReasonCopy(row.unknown.reason)
+        : null
 
   return (
     <div data-container-kind={row.kind} className="min-w-0 space-y-1">

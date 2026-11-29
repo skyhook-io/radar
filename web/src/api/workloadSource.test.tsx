@@ -5,11 +5,12 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getApiBase } from './config'
 import {
+  createWorkloadSourceInvalidator,
   supportsWorkloadSource,
   toWorkloadSourceState,
   useWorkloadSource,
-  workloadSourceFreshness,
-  type WorkloadSourceFreshness,
+  WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS,
+  workloadSourceInvalidationScope,
 } from './workloadSource'
 
 const host = vi.hoisted(() => ({ radarVersion: 'v1.20.0' as string | undefined }))
@@ -72,13 +73,19 @@ describe('useWorkloadSource capability gating', () => {
   }
 
   function Probe({
+    kind = 'deployments',
+    namespace = 'shop',
+    name = 'web',
     enabled = true,
-    freshness,
+    uid,
   }: {
+    kind?: string
+    namespace?: string
+    name?: string
     enabled?: boolean
-    freshness?: WorkloadSourceFreshness
+    uid?: string
   }) {
-    const query = useWorkloadSource('deployments', 'shop', 'web', enabled, freshness)
+    const query = useWorkloadSource(kind, namespace, name, enabled, uid)
     const state = toWorkloadSourceState(query)
     return (
       <div>
@@ -87,6 +94,7 @@ describe('useWorkloadSource capability gating', () => {
           <>
             <span data-repo>{state.data.images[0]?.source.repository?.value ?? ''}</span>
             <span data-rev>{state.data.images[0]?.source.revision?.value ?? ''}</span>
+            <span data-observed>{state.data.observedAt}</span>
             {state.refreshError && <span data-refresh-error>{state.refreshError}</span>}
             {state.onRetry && (
               <button type="button" data-retry onClick={state.onRetry}>
@@ -198,8 +206,9 @@ describe('useWorkloadSource capability gating', () => {
     expect(element.querySelector('[data-error]')?.textContent).toContain('no access to pods in namespace shop')
   })
 
-  it('refetches when rollout signal changes and surfaces refresh errors alongside cached data', async () => {
+  it('invalidates on a Pod change event in the workload namespace, keeps showing previous answer during refetch, and surfaces refresh errors alongside cached data', async () => {
     let call = 0
+    let releaseSecond: (() => void) | undefined
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL) => {
@@ -229,25 +238,28 @@ describe('useWorkloadSource capability gating', () => {
             )
           }
           if (call === 2) {
-            return Promise.resolve(
-              Response.json({
-                workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
-                observedAt: '2026-11-29T00:01:00Z',
-                images: [
-                  {
-                    container: 'web',
-                    kind: 'container',
-                    image: 'ghcr.io/skyhook-io/web:v2',
-                    pods: 1,
-                    source: {
-                      repository: { value: 'https://github.com/skyhook-io/radar', from: 'provenance' },
-                      revision: { value: 'bbbbbbb2222222', from: 'provenance' },
-                    },
-                    provenance: 'read',
-                  },
-                ],
-              }),
-            )
+            return new Promise<Response>((resolve) => {
+              releaseSecond = () =>
+                resolve(
+                  Response.json({
+                    workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                    observedAt: '2026-11-29T00:01:00Z',
+                    images: [
+                      {
+                        container: 'web',
+                        kind: 'container',
+                        image: 'ghcr.io/skyhook-io/web:v2',
+                        pods: 1,
+                        source: {
+                          repository: { value: 'https://github.com/skyhook-io/radar', from: 'provenance' },
+                          revision: { value: 'bbbbbbb2222222', from: 'provenance' },
+                        },
+                        provenance: 'read',
+                      },
+                    ],
+                  }),
+                )
+            })
           }
           return Promise.resolve(
             Response.json({ error: 'registry unavailable' }, { status: 503 }),
@@ -260,34 +272,61 @@ describe('useWorkloadSource capability gating', () => {
     client.setQueryData(['capabilities'], { features: { workloadSource: true } })
     client.setQueryData(['version-check', getApiBase()], {})
 
-    const rev1 = workloadSourceFreshness({
-      metadata: { uid: 'uid-1', generation: 1 },
-      status: { observedGeneration: 1, updatedReplicas: 1, readyReplicas: 1 },
-    })
-    await render(<Probe freshness={rev1} />)
+    await render(<Probe uid="uid-1" />)
     await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111'))
+    expect(element.querySelector('[data-observed]')?.textContent).toBe('2026-11-29T00:00:00Z')
 
-    // Rollout updates generation/replicas: must refetch despite staleTime.
-    const rev2 = workloadSourceFreshness({
-      metadata: { uid: 'uid-1', generation: 2 },
-      status: { observedGeneration: 2, updatedReplicas: 2, readyReplicas: 2 },
+    // Query key is stable: ['workload-source', apiBase, kind, namespace, name, uid, ...gatedKey]
+    const cachedQueries = client.getQueryCache().findAll({ queryKey: ['workload-source'] })
+    expect(cachedQueries).toHaveLength(1)
+    expect(cachedQueries[0].queryKey.slice(0, 6)).toEqual([
+      'workload-source',
+      getApiBase(),
+      'deployments',
+      'shop',
+      'web',
+      'uid-1',
+    ])
+
+    // Pod change in the workload's namespace invalidates and refetches despite staleTime,
+    // while keeping the previous answer visible during the in-flight refetch.
+    const invalidator = createWorkloadSourceInvalidator(0)
+    await act(async () => {
+      invalidator.handleEvent(client, {
+        kind: 'Pod',
+        group: '',
+        namespace: 'shop',
+        name: 'web-abc123',
+        operation: 'update',
+      })
     })
-    await render(<Probe freshness={rev2} />)
+    await vi.waitFor(() => expect(call).toBe(2))
+    expect(element.querySelector('[data-status]')?.textContent).toBe('ready')
+    expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
+
+    await act(async () => {
+      releaseSecond?.()
+    })
     await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('bbbbbbb2222222'))
-    expect(call).toBe(2)
+    expect(element.querySelector('[data-observed]')?.textContent).toBe('2026-11-29T00:01:00Z')
 
-    // Subsequent rollout refresh fails: keep cached data for the same UID and surface refreshError.
-    const rev3 = workloadSourceFreshness({
-      metadata: { uid: 'uid-1', generation: 3 },
-      status: { observedGeneration: 3, updatedReplicas: 1, readyReplicas: 2 },
+    // Subsequent refresh fails: keep cached data for the same UID and surface refreshError.
+    await act(async () => {
+      invalidator.handleEvent(client, {
+        kind: 'Pod',
+        group: '',
+        namespace: 'shop',
+        name: 'web-abc123',
+        operation: 'update',
+      })
     })
-    await render(<Probe freshness={rev3} />)
     await vi.waitFor(() =>
       expect(element.querySelector('[data-refresh-error]')?.textContent).toContain('registry unavailable'),
     )
     expect(element.querySelector('[data-status]')?.textContent).toBe('ready')
     expect(element.querySelector('[data-rev]')?.textContent).toBe('bbbbbbb2222222')
     expect(element.querySelector('[data-retry]')).not.toBeNull()
+    invalidator.reset()
   })
 
   it('drops cached data and refetches when workload UID changes (same-name replacement)', async () => {
@@ -328,25 +367,11 @@ describe('useWorkloadSource capability gating', () => {
     client.setQueryData(['capabilities'], { features: { workloadSource: true } })
     client.setQueryData(['version-check', getApiBase()], {})
 
-    await render(
-      <Probe
-        freshness={workloadSourceFreshness({
-          metadata: { uid: 'uid-old', generation: 1 },
-          status: { observedGeneration: 1, readyReplicas: 1 },
-        })}
-      />,
-    )
+    await render(<Probe uid="uid-old" />)
     await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111'))
 
     // Same name, new UID: must NOT carry over old workload's cached response on error.
-    await render(
-      <Probe
-        freshness={workloadSourceFreshness({
-          metadata: { uid: 'uid-new', generation: 1 },
-          status: { observedGeneration: 1, readyReplicas: 1 },
-        })}
-      />,
-    )
+    await render(<Probe uid="uid-new" />)
     await vi.waitFor(() => expect(element.querySelector('[data-status]')?.textContent).toBe('error'))
     expect(element.querySelector('[data-rev]')).toBeNull()
     expect(element.querySelector('[data-error]')?.textContent).toContain('forbidden')
@@ -389,46 +414,211 @@ describe('useWorkloadSource capability gating', () => {
     client.setQueryData(['version-check', getApiBase()], {})
 
     // First render from a list row: no UID yet.
-    await render(<Probe freshness={workloadSourceFreshness({ metadata: { generation: 1 } })} />)
+    await render(<Probe />)
     await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111'))
 
     // The full object arrives with its UID: the key changes, but the same workload's answer stays up.
-    await render(
-      <Probe
-        freshness={workloadSourceFreshness({
-          metadata: { uid: 'uid-1', generation: 1 },
-          status: { observedGeneration: 1, readyReplicas: 1 },
-        })}
-      />,
-    )
+    await render(<Probe uid="uid-1" />)
     await vi.waitFor(() => expect(call).toBe(2))
     expect(element.querySelector('[data-status]')?.textContent).toBe('ready')
     expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
     release?.()
   })
+})
 
-  it('extracts rollout signals cleanly across workload kinds without changing on unrelated metadata ticks', () => {
-    const base = workloadSourceFreshness({
-      metadata: { uid: 'u1', resourceVersion: '10', generation: 2 },
-      status: { observedGeneration: 2, updatedReplicas: 3, readyReplicas: 3 },
+describe('createWorkloadSourceInvalidator', () => {
+  let client: QueryClient
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  })
+
+  afterEach(() => {
+    client.clear()
+    vi.useRealTimers()
+  })
+
+  function seedSourceQuery(kind: string, namespace: string, name: string, uid = 'uid-1') {
+    client.setQueryData(
+      ['workload-source', getApiBase(), kind, namespace, name, uid, 'supported'],
+      {
+        workload: { group: 'apps', kind: 'Deployment', namespace, name },
+        observedAt: '2026-11-29T00:00:00Z',
+        images: [],
+      },
+    )
+  }
+
+  it('throttles bursts to at most once per 5s per workload (leading + trailing)', () => {
+    seedSourceQuery('deployments', 'shop', 'web')
+    seedSourceQuery('deployments', 'shop', 'api')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+    const invalidator = createWorkloadSourceInvalidator()
+
+    // First Pod event invalidates both workloads in the namespace immediately.
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-1',
+      operation: 'update',
     })
-    const sameTick = workloadSourceFreshness({
-      metadata: { uid: 'u1', resourceVersion: '11', generation: 2 },
-      status: { observedGeneration: 2, updatedReplicas: 3, readyReplicas: 3 },
+    expect(invalidateSpy).toHaveBeenCalledTimes(2)
+
+    // Further Pod events within the 5s window are coalesced, not immediately invalidated.
+    vi.advanceTimersByTime(1_000)
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-1',
+      operation: 'update',
     })
-    const nextRollout = workloadSourceFreshness({
-      metadata: { uid: 'u1', resourceVersion: '12', generation: 3 },
-      status: { observedGeneration: 2, updatedReplicas: 3, readyReplicas: 3 },
+    vi.advanceTimersByTime(2_000)
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-2',
+      operation: 'add',
     })
-    const podHashChanged = workloadSourceFreshness({
-      metadata: { uid: 'u1', generation: 2 },
-      spec: { template: { metadata: { labels: { 'pod-template-hash': 'abc123' } } } },
-      status: { observedGeneration: 2, updatedReplicas: 3, readyReplicas: 3 },
+    expect(invalidateSpy).toHaveBeenCalledTimes(2)
+
+    // Still inside 5s window at 4999ms.
+    vi.advanceTimersByTime(1_999)
+    expect(invalidateSpy).toHaveBeenCalledTimes(2)
+
+    // At 5000ms the trailing invalidation fires once per workload.
+    vi.advanceTimersByTime(1)
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
+
+    // No further events -> no more invalidations.
+    vi.advanceTimersByTime(WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS * 2)
+    expect(invalidateSpy).toHaveBeenCalledTimes(4)
+
+    // Independent per-workload throttling: updating only shop/web doesn't block shop/api.
+    invalidator.handleEvent(client, {
+      kind: 'Deployment',
+      group: 'apps',
+      namespace: 'shop',
+      name: 'web',
+      operation: 'update',
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(5)
+    vi.advanceTimersByTime(1_000)
+    invalidator.handleEvent(client, {
+      kind: 'Deployment',
+      group: 'apps',
+      namespace: 'shop',
+      name: 'api',
+      operation: 'update',
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(6)
+
+    invalidator.reset()
+  })
+
+  it('does not invalidate workloads in unrelated namespaces or for unrelated workloads/resources', () => {
+    seedSourceQuery('deployments', 'shop', 'web')
+    seedSourceQuery('deployments', 'billing', 'ledger')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+    const invalidator = createWorkloadSourceInvalidator()
+
+    // Pod in an unrelated namespace does not invalidate shop/web or billing/ledger.
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'payments',
+      name: 'worker-1',
+      operation: 'update',
+    })
+    expect(invalidateSpy).not.toHaveBeenCalled()
+
+    // Pod in shop invalidates only shop/web, not billing/ledger.
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-1',
+      operation: 'update',
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['workload-source', getApiBase(), 'deployments', 'shop', 'web'],
     })
 
-    expect(base.uid).toBe('u1')
-    expect(base.rolloutKey).toBe(sameTick.rolloutKey)
-    expect(nextRollout.rolloutKey).not.toBe(base.rolloutKey)
-    expect(podHashChanged.rolloutKey).not.toBe(base.rolloutKey)
+    // A different Deployment in billing does not invalidate billing/ledger.
+    invalidator.handleEvent(client, {
+      kind: 'Deployment',
+      group: 'apps',
+      namespace: 'billing',
+      name: 'invoicer',
+      operation: 'update',
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+
+    // Unrelated kinds and wrong API groups do not invalidate anything.
+    for (const event of [
+      { kind: 'ConfigMap', group: '', namespace: 'shop', name: 'cfg', operation: 'update' as const },
+      { kind: 'PodMetrics', group: 'metrics.k8s.io', namespace: 'shop', name: 'web-1', operation: 'update' as const },
+      { kind: 'Application', group: 'app.k8s.io', namespace: 'argocd', name: 'web', operation: 'update' as const },
+      { kind: 'Kustomization', group: 'kustomize.config.k8s.io', namespace: 'flux-system', name: 'web', operation: 'update' as const },
+    ]) {
+      invalidator.handleEvent(client, event)
+    }
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+
+    invalidator.reset()
+  })
+
+  it('invalidates workloads when GitOps managers or Flux sources change (even across namespaces)', () => {
+    seedSourceQuery('deployments', 'shop', 'web')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+    const invalidator = createWorkloadSourceInvalidator()
+
+    const gitopsEvents = [
+      { kind: 'Application', group: 'argoproj.io', namespace: 'argocd', name: 'shop-app', operation: 'update' as const },
+      { kind: 'Kustomization', group: 'kustomize.toolkit.fluxcd.io', namespace: 'flux-system', name: 'shop', operation: 'update' as const },
+      { kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', namespace: 'flux-system', name: 'shop', operation: 'update' as const },
+      { kind: 'GitRepository', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'fleet', operation: 'update' as const },
+      { kind: 'OCIRepository', group: 'source.toolkit.fluxcd.io', namespace: 'flux-system', name: 'manifests', operation: 'update' as const },
+    ]
+
+    for (const [idx, event] of gitopsEvents.entries()) {
+      expect(workloadSourceInvalidationScope(event)).toEqual({ scope: 'all' })
+      invalidator.handleEvent(client, event)
+      expect(invalidateSpy).toHaveBeenCalledTimes(idx + 1)
+      vi.advanceTimersByTime(WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS)
+    }
+
+    invalidator.reset()
+  })
+
+  it('cancels pending trailing invalidations on reset (context switch / unmount)', () => {
+    seedSourceQuery('deployments', 'shop', 'web')
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+    const invalidator = createWorkloadSourceInvalidator()
+
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-1',
+      operation: 'update',
+    })
+    vi.advanceTimersByTime(1_000)
+    invalidator.handleEvent(client, {
+      kind: 'Pod',
+      group: '',
+      namespace: 'shop',
+      name: 'web-2',
+      operation: 'update',
+    })
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
+
+    invalidator.reset()
+    vi.advanceTimersByTime(WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS * 2)
+    expect(invalidateSpy).toHaveBeenCalledTimes(1)
   })
 })
