@@ -167,6 +167,7 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   const isAdded = field.oldValue === null || field.oldValue === undefined
   const isRemoved = field.newValue === null || field.newValue === undefined
   const isModified = !isAdded && !isRemoved
+  const includeDigest = isModified && runningCodeSameRepoAndCommit(field)
 
   return (
     <div className="rounded bg-theme-surface/50 border border-theme-border px-3 py-2">
@@ -195,12 +196,12 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
           <>
             <span className="sr-only">Old value: </span>
             <span className="min-w-0 break-words text-red-400 line-through [overflow-wrap:anywhere]">
-              {formatValue(field.oldValue, field.path)}
+              {formatValue(field.oldValue, field.path, includeDigest)}
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" aria-hidden />
             <span className="sr-only">New value: </span>
             <span className="min-w-0 break-words text-green-400 [overflow-wrap:anywhere]">
-              {formatValue(field.newValue, field.path)}
+              {formatValue(field.newValue, field.path, includeDigest)}
             </span>
           </>
         ) : null}
@@ -209,12 +210,12 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   )
 }
 
-function formatValue(value: unknown, path?: string): string {
+function formatValue(value: unknown, path?: string, includeDigest = false): string {
   if (value === null || value === undefined) {
     return 'null'
   }
   if (path?.startsWith('running.') && typeof value === 'object') {
-    return formatRunningCodeValue(value)
+    return formatRunningCodeValue(value, includeDigest)
   }
   if (typeof value === 'object') {
     try {
@@ -242,20 +243,54 @@ interface RunningCodeSide {
   unknown?: string
 }
 
+function runningCodeRepo(side: RunningCodeSide): string {
+  return side.repository?.value?.replace(/^https?:\/\//, '').replace(/^(github\.com|gitlab\.com|bitbucket\.org)\//, '').replace(/\.git$/, '') ?? ''
+}
+
+function runningCodeShortDigest(side: RunningCodeSide): string | undefined {
+  return side.digest?.split('@').pop()?.slice(0, 19)
+}
+
+function runningCodeSides(value: unknown): RunningCodeSide[] {
+  if (!value || typeof value !== 'object') return []
+  return (Array.isArray(value) ? value : [value]) as RunningCodeSide[]
+}
+
+function runningCodeSameRepoAndCommit(field: FieldChange): boolean {
+  if (!field.path.startsWith('running.')) return false
+  const oldSides = runningCodeSides(field.oldValue)
+  const newSides = runningCodeSides(field.newValue)
+  if (oldSides.length === 0 || newSides.length !== 1) return false
+  const newSide = newSides[0]
+  const newRev = newSide.revision?.value?.toLowerCase()
+  if (!newRev) return false
+  const newRepo = runningCodeRepo(newSide).toLowerCase()
+  return oldSides.some((oldSide) => {
+    const oldRev = oldSide.revision?.value?.toLowerCase()
+    if (!oldRev) return false
+    const sameRev = oldRev === newRev || oldRev.startsWith(newRev) || newRev.startsWith(oldRev)
+    return sameRev && runningCodeRepo(oldSide).toLowerCase() === newRepo
+  })
+}
+
 // A running-code side reads as "owner/repo abc1234", falling back to the
-// digest when the image named no commit.
-function formatRunningCodeSide(side: RunningCodeSide): string {
-  const repo = side.repository?.value?.replace(/^https?:\/\//, '').replace(/^(github\.com|gitlab\.com|bitbucket\.org)\//, '').replace(/\.git$/, '')
+// digest when the image named no commit. When old and new sides share the same
+// repo and commit (a rebuild), include the short digest so both sides differ.
+function formatRunningCodeSide(side: RunningCodeSide, includeDigest = false): string {
+  const repo = runningCodeRepo(side)
   const commit = side.revision?.value?.slice(0, 7)
-  if (commit) return repo ? `${repo} ${commit}` : commit
-  const digest = side.digest?.split('@').pop()?.slice(0, 19)
+  const digest = runningCodeShortDigest(side)
+  if (commit) {
+    const base = repo ? `${repo} ${commit}` : commit
+    return includeDigest && digest ? `${base} (${digest})` : base
+  }
   const label = repo ? `${repo} ${digest ?? ''}`.trim() : digest ?? 'unknown image'
   return side.unknown ? `${label} (commit unknown)` : label
 }
 
-function formatRunningCodeValue(value: object): string {
+function formatRunningCodeValue(value: object, includeDigest = false): string {
   const sides = (Array.isArray(value) ? value : [value]) as RunningCodeSide[]
-  return sides.map(formatRunningCodeSide).join(', ')
+  return sides.map((side) => formatRunningCodeSide(side, includeDigest)).join(', ')
 }
 
 // Inline diff badge for use in event cards
