@@ -206,6 +206,14 @@ func TestEndedPortForwardStaysListedUntilAdmissionRetires(t *testing.T) {
 	if !ok {
 		t.Fatal("register under live admission returned false")
 	}
+	for _, status := range []string{"starting", "running"} {
+		s.portForwards.mu.Lock()
+		session.Status = status
+		s.portForwards.mu.Unlock()
+		if got := s.portForwards.countForAdmission(admissionA.ID()); got != 1 {
+			t.Fatalf("%s forward counted %d, want 1", status, got)
+		}
+	}
 	s.portForwards.mu.Lock()
 	session.Status, session.Error = "error", "Lost connection to pod"
 	s.portForwards.mu.Unlock()
