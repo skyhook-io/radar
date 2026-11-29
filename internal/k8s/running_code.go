@@ -29,8 +29,8 @@ import (
 const (
 	runningCodeQueueSize          = 64
 	runningCodeUnresolvedCap      = 4096
-	runningCodeMaxJobAge          = 2 * time.Minute
-	runningCodeResolveBudget      = 10 * time.Second
+	runningCodeMaxJobAge          = 5 * time.Minute
+	runningCodeResolveBudget      = 45 * time.Second
 	runningCodeBaselineSkewMargin = 30 * time.Second
 	runningCodeUnknownNotResolved = "not_resolved"
 
@@ -802,7 +802,7 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 			if newDigest != "" && newDigest == pendingRB.from {
 				delete(t.pendingRollbacks, rbKey)
 				if matured {
-					rollbackAt := pendingRB.since.Add(t.rollbackGrace)
+					rollbackAt := pendingRB.since
 					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
 					cs.lastAnnounced = pendingRB.to
 				} else {
@@ -812,7 +812,7 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 			} else if len(cs.current) != 1 || cs.current[pendingRB.to] == 0 {
 				delete(t.pendingRollbacks, rbKey)
 				if matured {
-					rollbackAt := pendingRB.since.Add(t.rollbackGrace)
+					rollbackAt := pendingRB.since
 					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
 					cs.lastAnnounced = pendingRB.to
 				}
@@ -1201,7 +1201,7 @@ func (t *runningCodeTracker) flushPendingRollbacks() {
 		if now.Sub(pr.since) < t.rollbackGrace {
 			continue
 		}
-		jobs = append(jobs, t.buildJobLocked(root.root, key.container, []string{pr.from}, pr.to, RunningCodeTransitionRolledBack, cs, now))
+		jobs = append(jobs, t.buildJobLocked(root.root, key.container, []string{pr.from}, pr.to, RunningCodeTransitionRolledBack, cs, pr.since))
 		cs.lastAnnounced = pr.to
 		delete(t.pendingRollbacks, key)
 		cs.pruneMetadata()
@@ -1227,13 +1227,13 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 		}
 		resolveCtx, cancel := context.WithTimeout(t.ctx, budget)
 		sides, err := resolver(resolveCtx, job)
-		resolveErr := resolveCtx.Err()
 		cancel()
 
 		if t.ctx.Err() != nil {
 			return
 		}
-		if err == nil && resolveErr == nil {
+		// A resolver that ran out of time returns the sides it read; keep them.
+		if err == nil {
 			resolved = sides
 		}
 	}

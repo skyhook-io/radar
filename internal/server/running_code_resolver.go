@@ -37,19 +37,26 @@ func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.Run
 			return cachedNodePlatform(job.Cache, nodeName)
 		}
 
-		rows := images.DefaultSourceReader(inCluster).Read(ctx, images.SourceRequest{
-			Pods:                pods,
-			Platform:            platformFor,
-			StrictAddressPolicy: strictPolicy,
-			Access: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
-				if reqCtx.Err() != nil {
-					return images.RegistryAccess{}
-				}
-				return backgroundRegistryAccess(authEnabled, inCluster, sharedListener, job.Cache, pod)
-			},
-		})
-		if err := ctx.Err(); err != nil {
-			return nil, err
+		// Read each version on its own so one slow or paced registry (ECR Public
+		// allows about one anonymous manifest request a second) can't use up the
+		// budget of the others; the new version goes first.
+		reader := images.DefaultSourceReader(inCluster)
+		var rows []images.ImageSource
+		for _, pod := range pods {
+			if ctx.Err() != nil {
+				break
+			}
+			rows = append(rows, reader.Read(ctx, images.SourceRequest{
+				Pods:                []*corev1.Pod{pod},
+				Platform:            platformFor,
+				StrictAddressPolicy: strictPolicy,
+				Access: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
+					if reqCtx.Err() != nil {
+						return images.RegistryAccess{}
+					}
+					return backgroundRegistryAccess(authEnabled, inCluster, sharedListener, job.Cache, pod)
+				},
+			})...)
 		}
 
 		sides := make(k8s.RunningCodeSides, len(rows))
@@ -93,9 +100,9 @@ func collectJobSnapshots(job k8s.RunningCodeJob) []*corev1.Pod {
 			pods = append(pods, pod)
 		}
 	}
+	add(job.NewDigest)
 	for _, d := range job.OldDigests {
 		add(d)
 	}
-	add(job.NewDigest)
 	return pods
 }

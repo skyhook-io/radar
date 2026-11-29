@@ -614,7 +614,7 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 		}
 	})
 
-	t.Run("stale job older than 2 minutes skips resolver", func(t *testing.T) {
+	t.Run("stale job older than 5 minutes skips resolver", func(t *testing.T) {
 		var called atomic.Bool
 		prev := SetRunningCodeResolver(func(_ context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
 			called.Store(true)
@@ -630,7 +630,7 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 			NewDigest:      digestB,
 			Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
 			Transition:     RunningCodeTransitionStarted,
-			ObservedAt:     clock.Add(-3 * time.Minute),
+			ObservedAt:     clock.Add(-6 * time.Minute),
 			Binding:        binding,
 			ClusterContext: "test-ctx",
 		}
@@ -638,7 +638,7 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 
 		events := waitRunningCodeEvents(t, binding, 1)
 		if called.Load() {
-			t.Fatal("resolver should not be called for jobs older than 2 minutes")
+			t.Fatal("resolver should not be called for jobs older than 5 minutes")
 		}
 		_, oldSides, newSide := decodeFieldSides(t, events[0])
 		if oldSides[0].Unknown != "not_resolved" || newSide.Unknown != "not_resolved" {
@@ -1173,6 +1173,7 @@ func TestRunningCodeTracker_RollbackGrace(t *testing.T) {
 
 		// Delete B -> cohort is {A}. Before grace expires (30s), no rollback row yet.
 		clock.Advance(10 * time.Second)
+		rolledBackAt := clock.Now()
 		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-b"}, podB, nil)
 		clock.Advance(30 * time.Second)
 		time.Sleep(40 * time.Millisecond)
@@ -1192,6 +1193,11 @@ func TestRunningCodeTracker_RollbackGrace(t *testing.T) {
 		_, oldSides, newSide := decodeFieldSides(t, events[0])
 		if len(oldSides) != 1 || oldSides[0].Digest != digestB || newSide.Digest != digestA || newSide.Transition != string(RunningCodeTransitionRolledBack) {
 			t.Fatalf("expected rolled_back B -> A, got old=%+v new=%+v", oldSides, newSide)
+		}
+		// The row is dated when the old version became the only one running,
+		// not when the grace period ran out.
+		if !events[0].Timestamp.Equal(rolledBackAt.UTC()) {
+			t.Fatalf("rolled_back timestamp = %v, want %v", events[0].Timestamp, rolledBackAt.UTC())
 		}
 	})
 
