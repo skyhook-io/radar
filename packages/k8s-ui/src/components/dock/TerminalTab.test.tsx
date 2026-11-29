@@ -4,15 +4,17 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TerminalTab, type TerminalTabProps } from './TerminalTab'
 
+const xterms = vi.hoisted(() => ({ created: 0, disposed: 0 }))
 vi.mock('@xterm/xterm', () => ({
   Terminal: class {
+    constructor() { xterms.created++ }
     rows = 24
     cols = 80
     loadAddon() {}
     open() {}
     resize() {}
     focus() {}
-    dispose() {}
+    dispose() { xterms.disposed++ }
     write() {}
     onData() {}
     attachCustomKeyEventHandler() {}
@@ -68,7 +70,9 @@ it('an ended terminal says why and offers Close instead of Reconnect', async () 
   await act(async () => { Socket.instances[0].onopen?.(); Socket.instances[0].close() })
   expect(buttons()).toContain('Reconnect')
 
+  const before = { ...xterms }
   await render({ onClose, endedNotice: 'The cluster connection closed.' })
+  expect(xterms).toEqual(before) // same terminal: the scrollback stays readable
   expect(element.querySelector('[role="status"]')?.textContent).toContain('The cluster connection closed.')
   expect(buttons()).not.toContain('Reconnect')
   expect(element.querySelector('select')).toBeNull()

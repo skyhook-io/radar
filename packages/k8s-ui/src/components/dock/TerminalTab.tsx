@@ -379,21 +379,26 @@ export function TerminalTab({
         )}
       </div>
 
-      <div ref={terminalRef} className={clsx('absolute top-8 left-0 right-0 bg-[#0f172a] [&_.xterm-viewport]:!bg-[#0f172a]', ended ? 'bottom-10' : 'bottom-0')} />
-      {ended && (
-        <div role="status" className="absolute bottom-0 left-0 right-0 flex min-h-10 items-center gap-3 border-t border-theme-border bg-theme-surface px-3 py-1.5">
-          <p className="min-w-0 flex-1 text-xs text-theme-text-secondary">{endedNotice}</p>
-          {onClose && (
-            <button
-              onClick={onClose}
-              aria-label="Close terminal"
-              className="shrink-0 px-3 py-1 text-xs rounded bg-theme-elevated text-theme-text-primary hover:bg-theme-hover"
-            >
-              Close
-            </button>
+      <div className="absolute top-8 left-0 right-0 bottom-0 flex flex-col">
+        <div ref={terminalRef} className="relative min-h-0 flex-1 bg-[#0f172a] [&_.xterm-viewport]:!bg-[#0f172a]" />
+        {/* Mounted before the session ends so screen readers announce the notice. */}
+        <div role="status">
+          {ended && (
+            <div className="flex min-h-10 items-center gap-3 border-t border-theme-border bg-theme-surface px-3 py-1.5">
+              <p className="min-w-0 flex-1 text-xs text-theme-text-secondary">{endedNotice}</p>
+              {onClose && (
+                <button
+                  onClick={onClose}
+                  aria-label="Close terminal"
+                  className="shrink-0 px-3 py-1 text-xs rounded bg-theme-elevated text-theme-text-primary hover:bg-theme-hover"
+                >
+                  Close
+                </button>
+              )}
+            </div>
           )}
         </div>
-      )}
+      </div>
       {error && !ended && (
         <div key="error" className="absolute top-8 left-0 right-0 bottom-0 flex flex-col items-center justify-center-safe overflow-y-auto p-4 text-center bg-theme-base">
           {errorType === 'pod_replaced' ? <>
