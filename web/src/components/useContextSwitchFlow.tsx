@@ -7,7 +7,6 @@ import { useConnection } from '../context/ConnectionContext'
 import { useContextSwitch } from '../context/ContextSwitchContext'
 import { useToast } from './ui/Toast'
 import { Tooltip } from './ui/Tooltip'
-import { useDock } from './dock'
 import type { ContextInfo, SelectedResource } from '../types'
 import { parseContextForSwitcher } from '../utils/context-name'
 
@@ -36,7 +35,6 @@ export function useContextSwitchFlow() {
   const switchContext = useSwitchContext()
   const { isSwitching, startSwitch, endSwitch, setOpenAfterSwitch, setFailedSwitch } = useContextSwitch()
   const { showError } = useToast()
-  const { tabs } = useDock()
   const [pending, setPending] = useState<PendingSwitch | null>(null)
   const [sessionCounts, setSessionCounts] = useState<SessionCounts | null>(null)
 
@@ -74,14 +72,13 @@ export function useContextSwitchFlow() {
       setFailedSwitch(null)
       return
     }
-    // Active sessions (port forwards from API + terminal tabs from dock) get
-    // a confirmation prompt — switching contexts kills both.
+    // A switch ends the connection's port forwards and Pod and node terminals,
+    // so live ones get a confirmation. Local host terminals survive it.
     try {
       const counts = await fetchSessionCounts()
-      const terminalTabs = tabs.filter(t => t.type === 'terminal').length
-      const total = counts.portForwards + terminalTabs
+      const total = counts.portForwards + counts.execSessions
       if (total > 0) {
-        setSessionCounts({ ...counts, execSessions: terminalTabs, total })
+        setSessionCounts({ ...counts, total })
         setPending({ context, openAfter })
         return
       }

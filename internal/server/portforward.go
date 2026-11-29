@@ -67,6 +67,8 @@ func newPortForwardManager() *PortForwardManager {
 
 var errPortForwardStoppedWhileStarting = errors.New("port forward stopped while starting")
 
+// countForAdmission counts the admission's live forwards. Ended ones stay
+// listed for their error but have nothing left for a switch to stop.
 func (m *PortForwardManager) countForAdmission(admissionID string) int {
 	if m == nil || admissionID == "" {
 		return 0
@@ -75,7 +77,7 @@ func (m *PortForwardManager) countForAdmission(admissionID string) int {
 	defer m.mu.RUnlock()
 	count := 0
 	for _, session := range m.sessions {
-		if session.admissionID == admissionID {
+		if session.admissionID == admissionID && (session.Status == "starting" || session.Status == "running") {
 			count++
 		}
 	}
