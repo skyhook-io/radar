@@ -54,7 +54,7 @@ func TestAgentListAndSearchBoundSlowOwnershipAuthorization(t *testing.T) {
 	})
 	for _, path := range []string{"/api/ai/resources/pods", "/api/search?q=budget-pod&limit=100&globalNs=1"} {
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("budget-reader", nil, &auth.UserPermissions{})
+		env.srv.seedUserPerms("budget-reader", nil, &auth.UserPermissions{})
 		gets.Store(0)
 		start := time.Now()
 		resp := env.authGet(t, path, "budget-reader", "")
@@ -108,7 +108,7 @@ func TestAgentOwnershipSummaryAndDetailStopAtDeniedAncestor(t *testing.T) {
 	perms.SetCanI("get", "", "pods", "default", true)
 	perms.SetCanI("get", "apps", "replicasets", "default", true)
 	perms.SetCanI("get", "apps", "deployments", "default", false)
-	env.srv.permCache.Set("limited-agent", nil, perms)
+	env.srv.seedUserPerms("limited-agent", nil, perms)
 	resp := env.authGet(t, "/api/ai/resources/pods?namespace=default", "limited-agent", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -159,7 +159,7 @@ func TestAgentOwnershipNamespaceGetWithoutList(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"default"}}
 	perms.SetCanI("get", "", "secrets", "default", true)
 	perms.SetCanI("list", "", "secrets", "default", false)
-	env.srv.permCache.Set("secret-reader", nil, perms)
+	env.srv.seedUserPerms("secret-reader", nil, perms)
 	resp := env.authGet(t, "/api/ai/resources/secrets/default/nginx-tls", "secret-reader", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -319,7 +319,7 @@ func TestResourceGetOwnershipForAUserWhoMayReadLess(t *testing.T) {
 		{"alice", true, true},
 		{"bob", false, true},
 	} {
-		env.srv.permCache.Set(tc.user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+		env.srv.seedUserPerms(tc.user, nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 		perms := env.srv.permCache.Get(tc.user, nil)
 		perms.SetCanI("list", "", "secrets", "default", tc.secrets)
 		perms.SetCanI("list", "", "limitranges", "default", true)
@@ -346,7 +346,7 @@ func TestResourceGetOwnershipForAUserWhoMayReadLess(t *testing.T) {
 // list.
 func TestRelationshipAccessFollowsTheGraphFilter(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	perms := env.srv.permCache.Get("alice", nil)
 	perms.SetCanI("list", "projectcalico.org", "networkpolicies", "alpha", false)
 	perms.SetCanI("list", "crd.projectcalico.org", "networkpolicies", "alpha", true)
@@ -398,7 +398,7 @@ func TestRelationshipAccessFollowsTheGraphFilter(t *testing.T) {
 		t.Errorf("Namespaces = %v %v", ns, all)
 	}
 	// A resource GET checks LimitRanges per namespace, so ownership does too.
-	env.srv.permCache.Set("gina", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	env.srv.seedUserPerms("gina", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	gina := env.srv.permCache.Get("gina", nil)
 	gina.SetCanI("list", "", "secrets", "alpha", true)
 	gina.SetCanI("list", "", "limitranges", "alpha", false)
@@ -412,7 +412,7 @@ func TestRelationshipAccessFollowsTheGraphFilter(t *testing.T) {
 	// kind checked per namespace by a cluster-wide grant, and otherwise
 	// undecided rather than checked namespace by namespace.
 	user := func(name string, grants map[string]bool) ownership.Access {
-		env.srv.permCache.Set(name, nil, &auth.UserPermissions{})
+		env.srv.seedUserPerms(name, nil, &auth.UserPermissions{})
 		perms := env.srv.permCache.Get(name, nil)
 		perms.SetCanI("list", "", "secrets", "", false)
 		perms.SetCanI("list", "", "limitranges", "", true)
@@ -450,7 +450,7 @@ func TestRelationshipAccessFollowsTheGraphFilter(t *testing.T) {
 // removed, is one Radar can't check, not one the user may not see.
 func TestRelationshipAccessCountsAnUnservedMemberAsUnknown(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("ivo", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	env.srv.seedUserPerms("ivo", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	b := ownershiptest.NewBuilder()
 	cm := b.Add("", "ConfigMap", "alpha", "settings")
 	gone := resourceid.Ref{Group: "gone.example.io", Kind: "Widget", Namespace: "alpha", Name: "w"}
@@ -491,7 +491,7 @@ func TestDrawerFamiliesUseRequestAccess(t *testing.T) {
 	perms.SetCanI("list", "", "secrets", "alpha", false)
 	perms.SetCanI("list", "", "persistentvolumes", "", false)
 	perms.SetCanI("list", "storage.k8s.io", "storageclasses", "", false)
-	env.srv.permCache.Set("drawer", nil, perms)
+	env.srv.seedUserPerms("drawer", nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "drawer"}))
 	answer := func(obj runtime.Object) *topology.Relationships {
@@ -564,7 +564,7 @@ func TestDrawerSaysWhyAGetOnlySubjectHasNoRelationships(t *testing.T) {
 		if tc.decided {
 			perms.SetCanI("list", "", "secrets", "alpha", false)
 		}
-		env.srv.permCache.Set(tc.user, nil, perms)
+		env.srv.seedUserPerms(tc.user, nil, perms)
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: tc.user}))
 		rel := env.srv.relationshipsFor(r, secret)
@@ -590,7 +590,7 @@ func TestDrawerWithholdsRolesWithoutRoleAccess(t *testing.T) {
 	perms.SetCanI("list", "*", "*", "", false)
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "roles", "alpha", false)
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "rolebindings", "alpha", false)
-	env.srv.permCache.Set("viewer", nil, perms)
+	env.srv.seedUserPerms("viewer", nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "viewer"}))
 	k8s.SetTypeMeta(owner)

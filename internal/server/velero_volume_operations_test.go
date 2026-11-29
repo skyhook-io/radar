@@ -95,7 +95,7 @@ func TestVeleroVolumeOperationsCoverageAndCaller(t *testing.T) {
 	perms.SetCanI("get", veleroGroup, "backups", "velero", true)
 	perms.SetCanI("list", veleroGroup, "podvolumebackups", "", false)
 	perms.SetCanI("list", veleroGroup, "podvolumebackups", "velero", false)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 	resp := env.authGet(t, "/api/velero/backups/velero/nightly/volume-operations", "reader", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -155,7 +155,7 @@ func TestVeleroVolumeOperationsPinAndSharedListener(t *testing.T) {
 	t.Run("pin first", func(t *testing.T) {
 		pinNamespaceScope(t)
 		env := newAuthTestServer(t)
-		env.srv.permCache.Set("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{}})
+		env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{}})
 		resp := env.authGet(t, "/api/velero/backups/velero/nightly/volume-operations", "reader", "")
 		defer resp.Body.Close()
 		assertOutsidePin(t, resp, readBody(t, resp))

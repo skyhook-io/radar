@@ -242,7 +242,7 @@ func TestDiagnosticsConnectionUpdatesDuringCollection(t *testing.T) {
 			}
 
 			s := &Server{broadcaster: &SSEBroadcaster{}, permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection), diagConfig: &DiagConfig{Port: 9280}}
-			s.permCache.Set("viewer", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+			s.seedUserPerms("viewer", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 			rec := httptest.NewRecorder()
 			s.handleDiagnostics(rec, requestWithUser("GET", "/api/diagnostics", &auth.User{Username: "viewer"}))
 			var snap DiagnosticsSnapshot

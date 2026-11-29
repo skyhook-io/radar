@@ -389,6 +389,9 @@ func TestTypedDeploymentRollbackEndToEndAndEdgeCases(t *testing.T) {
 		if code != http.StatusOK {
 			t.Fatalf("preview status=%d body=%s", code, rawPrev)
 		}
+		if actions := dyn.Actions(); len(actions) != 2 || actions[0].GetVerb() != "get" || actions[0].GetResource() != deployGVR || actions[1].GetVerb() != "list" || actions[1].GetResource() != rsGVR {
+			t.Fatalf("rollback preview should issue single GET deployment + LIST replicasets, got %v", actions)
+		}
 		// Never expose raw env values or annotation values in preview!
 		if strings.Contains(string(rawPrev), "secret-env-value") || strings.Contains(string(rawPrev), "secret-val") {
 			t.Fatalf("preview leaked raw env or annotation value: %s", rawPrev)

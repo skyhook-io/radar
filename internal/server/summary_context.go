@@ -30,7 +30,7 @@ import (
 // between a namespaced and a cluster-wide index — search returns mixed
 // kinds in one response, so a single index can't get both right.
 func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []string) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		return nil
 	}
@@ -50,7 +50,7 @@ func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []
 // scanNamespaces (intersection of user RBAC and the query's `ns:`
 // modifier). clusterIdx is composed cluster-wide (nil filter) so
 // namespace="" issues surface. The returned closure dispatches per-hit
-// via k8s.ClassifyKindScope(kind, group). Search-level RBAC
+// via the bound connection's Discovery().ClassifyKindScope(kind, group). Search-level RBAC
 // (CanReadClusterScoped) already gated which cluster-scoped kinds the
 // user can see, so the cluster-wide index doesn't expose unauthorized
 // rows.
@@ -59,7 +59,7 @@ func (s *Server) newResourceSummaryContextBuilder(r *http.Request, namespaces []
 // (cluster-wide user) — both indexes would be identical, so one pass
 // suffices.
 func (s *Server) newSearchSummaryContextBuilder(r *http.Request, scanNamespaces []string, statusOnly bool) summarycontext.Builder {
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		return nil
 	}
@@ -84,5 +84,5 @@ func (s *Server) summaryRefReader(r *http.Request) func(group, kind, namespace s
 // summaryAgentOwnership reads each row's controller chain as the request's
 // user, with the exact access the agent resource context reads with.
 func (s *Server) summaryAgentOwnership(r *http.Request) *k8s.AgentOwnership {
-	return k8s.NewAgentOwnership(func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
+	return k8s.NewAgentOwnership(k8s.BoundOrCurrent(r.Context()), func(c *ownership.Catalog) ownership.Access { return s.agentOwnershipAccess(r, c) })
 }

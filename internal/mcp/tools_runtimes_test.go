@@ -53,7 +53,7 @@ func TestRuntimePods_RequirePodListPermission(t *testing.T) {
 	bob.SetCanI("list", "", "pods", "alpha", false)
 	bob.SetCanI("list", "", "pods", "beta", false)
 	bob.SetCanI("list", "", "pods", "gamma", true)
-	getPermCache().Set("bob", nil, bob)
+	seedTestPermCache("bob", nil, bob)
 	if got, _ := runtimePods(ctx, cache, ""); !slices.Equal(podNames(got), []string{"gamma-pod"}) {
 		t.Fatalf("cluster-wide namespace access without cluster-wide pod list: %v", podNames(got))
 	}

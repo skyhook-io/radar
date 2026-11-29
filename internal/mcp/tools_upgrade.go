@@ -148,12 +148,13 @@ func handleGetUpgradeReadiness(ctx context.Context, req *mcp.CallToolRequest, in
 	if err := validateUpgradeReadinessInput(input); err != nil {
 		return nil, nil, err
 	}
-	if k8s.GetResourceCache() == nil {
+	conn := k8s.BoundOrCurrent(ctx)
+	if conn.ResourceCache() == nil {
 		return nil, nil, errNotConnected()
 	}
 	outcome, err := upgrade.ScanMemoized(ctx, func(ctx context.Context) upgrade.EvidenceAuthorizer { return mcpUpgradeAuthorizer{ctx: ctx} }, input.Target, input.Refresh)
 	if err != nil {
-		return nil, nil, mapUpgradeScanError(err)
+		return nil, nil, mapUpgradeScanError(conn, err)
 	}
 	result, err := shapeUpgradeReadiness(outcome, input)
 	if err != nil {
@@ -184,10 +185,10 @@ func validateUpgradeReadinessInput(input upgradeReadinessInput) error {
 	return nil
 }
 
-func mapUpgradeScanError(err error) error {
+func mapUpgradeScanError(conn *k8s.Connection, err error) error {
 	switch {
 	case errors.Is(err, upgradereadiness.ErrInvalidTargetVersion), errors.Is(err, upgradereadiness.ErrNonForwardTarget):
-		current := k8s.GetServerVersion()
+		current := k8s.ServerVersionFor(conn)
 		return fmt.Errorf("%s. The cluster is currently on %s and the check catalog is reviewed through %s — pass a forward minor version (e.g. \"1.34\") or omit target to analyze the next minor", err.Error(), current, upgradereadiness.ReviewedThrough)
 	case errors.Is(err, upgradereadiness.ErrInvalidCurrentVersion):
 		return fmt.Errorf("unable to determine the cluster's current Kubernetes version — the scan cannot run")

@@ -45,7 +45,7 @@ func TestLimitRangeResourceAccess(t *testing.T) {
 			for ns, allowed := range tt.grants {
 				perms.SetCanI(tt.verb, "", "limitranges", ns, allowed)
 			}
-			env.srv.permCache.Set("reader", nil, perms)
+			env.srv.seedUserPerms("reader", nil, perms)
 			resp := env.authGet(t, tt.path, "reader", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != tt.want {

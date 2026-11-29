@@ -24,7 +24,7 @@ type podDebugAccess struct {
 func (s *Server) handlePodDebugAccess(w http.ResponseWriter, r *http.Request) {
 	ns, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
 	w.Header().Set("Cache-Control", "no-store")
-	if outsideNamespacePin(ns) != nil {
+	if outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ns) != nil {
 		s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
 		return
 	}

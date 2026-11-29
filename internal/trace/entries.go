@@ -456,7 +456,7 @@ func buildPodsHop(deps Deps, svc *corev1.Service, pods []*corev1.Pod, unreadable
 			})
 		case len(backends.Workloads) == 1 && backends.Workloads[0].Kind != "Pod" && hop.Config != nil:
 			w := backends.Workloads[0]
-			ns, _ := k8s.WorkloadAccessNamespace(w, svc.Namespace)
+			ns, _ := k8s.WorkloadAccessNamespace(deps.Discovery, w, svc.Namespace)
 			hop.Config.Workload = &ResourceRef{Group: w.Group, Kind: w.Kind, Namespace: ns, Name: w.Name}
 		}
 	}
@@ -2343,7 +2343,7 @@ func canNameWorkloads(deps Deps, workloads []k8s.ServiceBackendWorkload, namespa
 		return false
 	}
 	for _, w := range workloads {
-		ns, ok := k8s.WorkloadAccessNamespace(w, namespace)
+		ns, ok := k8s.WorkloadAccessNamespace(deps.Discovery, w, namespace)
 		if !ok || !deps.CanReadWorkload(w.Group, w.Kind, ns) {
 			return false
 		}

@@ -660,7 +660,13 @@ func (conn *Connection) canI(ctx context.Context, namespace, group, resource, ve
 // GetCachedCapabilities returns the cached capabilities without triggering
 // RBAC checks. Returns nil if no cached result is available.
 func GetCachedCapabilities() *Capabilities {
-	state := Current().permissions()
+	return Current().CachedCapabilities()
+}
+
+// CachedCapabilities returns c's cached capabilities without triggering RBAC
+// checks, or nil if none are cached.
+func (c *Connection) CachedCapabilities() *Capabilities {
+	state := c.permissions()
 	state.capabilitiesMu.RLock()
 	defer state.capabilitiesMu.RUnlock()
 	if state.cachedCapabilities == nil {

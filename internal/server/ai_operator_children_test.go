@@ -63,7 +63,7 @@ func TestAIOperatorChildrenApplyGetBeforePreviewLimit(t *testing.T) {
 	perms.SetCanI("list", "apps", "deployments", "default", true)
 	perms.SetCanI("get", "apps", "deployments", "default", false)
 	perms.SetCanI("get", "", "configmaps", "default", true)
-	env.srv.permCache.Set("preview-reader", nil, perms)
+	env.srv.seedUserPerms("preview-reader", nil, perms)
 	resp := env.authGet(t, "/api/ai/resources/opentelemetrycollectors/default/collector?group=opentelemetry.io", "preview-reader", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

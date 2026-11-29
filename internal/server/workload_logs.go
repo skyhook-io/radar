@@ -160,14 +160,14 @@ func (s *Server) handleWorkloadPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pods, err := s.getWorkloadPods(kind, namespace, name)
+	pods, err := s.getWorkloadPods(r.Context(), kind, namespace, name)
 	if err != nil {
 		s.writeWorkloadError(w, err)
 		return
 	}
 
 	dynamicClient, contextName := s.getDynamicClientSnapshotForRequest(r)
-	target := s.workloadRevisionTargetForRequest(r, k8s.GetResourceCache(), dynamicClient, contextName, kind, namespace, name)
+	target := s.workloadRevisionTargetForRequest(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), dynamicClient, contextName, kind, namespace, name)
 	podInfos := buildPodInfosForRevision(pods, target)
 	total := len(podInfos)
 	truncated := false
@@ -297,7 +297,7 @@ func (s *Server) readableRunNamespaces(r *http.Request, group, resource string, 
 		if s.canRead(r, group, resource, "", "list") {
 			return nil, true
 		}
-		allowed := s.filterNamespacesByCanRead(r, group, resource, "list", allNamespaceNames())
+		allowed := s.filterNamespacesByCanRead(r, group, resource, "list", namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache()))
 		return allowed, len(allowed) > 0
 	}
 	allowed := s.filterNamespacesByCanRead(r, group, resource, "list", namespaces)
@@ -354,7 +354,7 @@ func (s *Server) handleWorkloadLogs(w http.ResponseWriter, r *http.Request) {
 	tailLines := podlogs.ParseTailLines(r.URL.Query().Get("tailLines"), 100)
 	sinceSeconds := podlogs.ParseSinceSeconds(r.URL.Query().Get("sinceSeconds"))
 
-	pods, err := s.getWorkloadPods(kind, namespace, name)
+	pods, err := s.getWorkloadPods(r.Context(), kind, namespace, name)
 	if err != nil {
 		s.writeWorkloadError(w, err)
 		return
@@ -415,7 +415,7 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		sendSSEError(w, flusher, "resource cache not available")
 		return
@@ -786,12 +786,12 @@ type workloadError struct {
 func (e *workloadError) Error() string { return e.message }
 
 // getWorkloadPods validates the kind, retrieves cache, and returns pods for a workload
-func (s *Server) getWorkloadPods(kind, namespace, name string) ([]*corev1.Pod, *workloadError) {
+func (s *Server) getWorkloadPods(ctx context.Context, kind, namespace, name string) ([]*corev1.Pod, *workloadError) {
 	if _, ok := workloadReadTargets[kind]; !ok {
 		return nil, &workloadError{http.StatusBadRequest, "only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, and workflows are supported"}
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
@@ -935,7 +935,7 @@ func workloadSelectorGetError(err error) *workloadError {
 }
 
 func (s *Server) getWorkloadRuns(ctx context.Context, kind, namespace, name string, runNamespaces []string, includeJobSetLauncher bool) ([]WorkloadRun, *workloadError) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
@@ -1057,7 +1057,7 @@ func (s *Server) getJobSetMemberRuns(ctx context.Context, namespace, name string
 }
 
 func loadJobSetJobs(ctx context.Context, namespace, name string) (*unstructured.Unstructured, []*batchv1.Job, *workloadError) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, &workloadError{http.StatusServiceUnavailable, "resource cache not available"}
 	}
@@ -1530,7 +1530,7 @@ func (s *Server) describeWorkloadLogEmpty(ctx context.Context, kind, namespace, 
 	case "replicaset", "replicasets":
 		return workloadLogMetadata{EmptyReason: "no-pods", EmptyMessage: "This ReplicaSet currently controls no Pods."}
 	case "job", "jobs":
-		return s.describeJobLogEmpty(namespace, name)
+		return s.describeJobLogEmpty(ctx, namespace, name)
 	case "workflow", "workflows":
 		return s.describeWorkflowLogEmpty(ctx, namespace, name)
 	default:
@@ -1541,13 +1541,13 @@ func (s *Server) describeWorkloadLogEmpty(ctx context.Context, kind, namespace, 
 	}
 }
 
-func (s *Server) describeJobLogEmpty(namespace, name string) workloadLogMetadata {
+func (s *Server) describeJobLogEmpty(ctx context.Context, namespace, name string) workloadLogMetadata {
 	metadata := workloadLogMetadata{
 		EmptyReason:  "no-pods",
 		EmptyMessage: "No pods found for this Job yet. Check the Timeline tab for scheduling or admission events.",
 		Command:      "kubectl logs job/" + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		return metadata
 	}
@@ -1574,7 +1574,7 @@ func (s *Server) describeWorkflowLogEmpty(ctx context.Context, namespace, name s
 		EmptyMessage: "No Workflow pods found yet. Check the Timeline tab for scheduling or admission events.",
 		Command:      "argo logs " + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return metadata
 	}

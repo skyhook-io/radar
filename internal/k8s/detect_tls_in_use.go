@@ -172,8 +172,8 @@ func tlsServingIndexFor(cache *ResourceCache, scope *DetectScope) *tlsServingInd
 	return scope.get("tlsServingIndex", func() any {
 		idx := &tlsServingIndex{referenced: map[string]map[string]map[string]bool{}, uncertain: map[string]bool{}}
 		addIngressTLSUses(cache, scope, idx)
-		addGatewayTLSUses(idx)
-		addTraefikIngressRouteTLSReferences(idx)
+		addGatewayTLSUses(cache.connection(), idx)
+		addTraefikIngressRouteTLSReferences(cache, idx)
 		return idx
 	}).(*tlsServingIndex)
 }

@@ -25,13 +25,15 @@ const metricsServerTimeout = 8 * time.Second
 // numbers). Extracted so /api/vitals can memoize JUST this probe while
 // computing capacity/requests fresh from the informer cache on every call.
 func (s *Server) fetchNodeUsage(ctx context.Context) (cpuMillis, memBytes int64, ok bool) {
+	ctx = k8s.CaptureConnection(ctx)
+	conn := k8s.BoundOrCurrent(ctx)
 	client := k8s.ClientFromContext(ctx)
 	if client == nil {
 		return 0, 0, false
 	}
 	mctx, cancel := context.WithTimeout(ctx, metricsServerTimeout)
 	defer cancel()
-	metricsPath, ok := k8s.MetricsAPIPath("nodes")
+	metricsPath, ok := conn.MetricsAPIPath("nodes")
 	if !ok {
 		return 0, 0, false
 	}

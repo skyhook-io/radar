@@ -78,32 +78,21 @@ func sortedActionIDsFromMap(m map[string]pkgactions.ActionID) []pkgactions.Actio
 }
 
 func manageWorkloadActionBinding() mcpToolActionBinding {
-	ids := []pkgactions.ActionID{
-		pkgactions.ActionDeploymentRestart,
-		pkgactions.ActionStatefulSetRestart,
-		pkgactions.ActionDaemonSetRestart,
-		pkgactions.ActionRolloutRestart,
-		pkgactions.ActionDeploymentScale,
-		pkgactions.ActionStatefulSetScale,
-		pkgactions.ActionRolloutScale,
-		pkgactions.ActionDeploymentPause,
-		pkgactions.ActionDeploymentResume,
-		resourceactions.ActionDeploymentRollback,
-		resourceactions.ActionStatefulSetRollback,
-		resourceactions.ActionDaemonSetRollback,
-		resourceactions.ActionRolloutRollback,
+	return mcpToolActionBinding{
+		ActionIDs: resourceactions.Default().FamilyActionIDs(
+			pkgactions.FamilyRestart,
+			pkgactions.FamilyScale,
+			pkgactions.FamilyDeploymentPause,
+			pkgactions.FamilyDeploymentRollback,
+			resourceactions.FamilyWorkloadRollback,
+		),
 	}
-	slices.Sort(ids)
-	return mcpToolActionBinding{ActionIDs: ids}
 }
 
 func manageRolloutActionBinding() mcpToolActionBinding {
-	ids := make([]pkgactions.ActionID, 0, len(rolloutActions))
-	for _, op := range rolloutActions {
-		ids = append(ids, op.ActionID)
+	return mcpToolActionBinding{
+		ActionIDs: resourceactions.Default().FamilyActionIDs(resourceactions.FamilyRolloutDelivery),
 	}
-	slices.Sort(ids)
-	return mcpToolActionBinding{ActionIDs: ids}
 }
 
 func manageCronJobActionBinding() mcpToolActionBinding {

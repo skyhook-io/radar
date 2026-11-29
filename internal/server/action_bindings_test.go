@@ -277,11 +277,13 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		resourceactions.ActionRolloutRollback,
 	})
 
-	rolloutWant := make([]pkgactions.ActionID, 0, len(rolloutOperations))
-	for action := range rolloutOperations {
-		rolloutWant = append(rolloutWant, pkgactions.ActionKey{Group: "argoproj.io", Kind: "Rollout", Action: action}.ID())
-	}
-	expectSet("POST /api/rollouts/{namespace}/{name}/{action}", rolloutWant)
+	expectSet("POST /api/rollouts/{namespace}/{name}/{action}", []pkgactions.ActionID{
+		"argoproj.io/Rollout/abort",
+		"argoproj.io/Rollout/promote",
+		"argoproj.io/Rollout/promote-full",
+		"argoproj.io/Rollout/retry",
+		"argoproj.io/Rollout/skip-step",
+	})
 
 	cnpgClusterWant := make([]pkgactions.ActionID, 0, len(cnpgsvc.ClusterActions()))
 	for _, action := range cnpgsvc.ClusterActions() {

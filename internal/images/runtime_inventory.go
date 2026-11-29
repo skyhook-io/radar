@@ -22,6 +22,8 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
+
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 // Image statuses. Anything but StatusOK means the image's runtimes are
@@ -173,7 +175,7 @@ func (c credential) id() string {
 // keychainSource builds the keychain for a credential and the identity of
 // what it holds; ok=false when the credential has nothing for this registry
 // (it would pull anonymously).
-type keychainSource func(c credential, ref name.Reference) (kc authn.Keychain, identity string, ok bool)
+type keychainSource func(ctx context.Context, c credential, ref name.Reference) (kc authn.Keychain, identity string, ok bool)
 
 // RuntimeInventory reads declared runtime versions of running images. It is
 // process-wide: the cache, the registry concurrency limit and rate-limit
@@ -288,10 +290,11 @@ func newRuntimeInventory(lookup configLookup, keychain keychainSource, slots int
 
 // clusterKeychain resolves a credential against the cluster: one pull secret
 // read from Radar's cache, or Radar's own keychains.
-func clusterKeychain(c credential, ref name.Reference) (authn.Keychain, string, bool) {
+func clusterKeychain(ctx context.Context, c credential, ref name.Reference) (authn.Keychain, string, bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	switch {
 	case c.radar:
-		keychain := GetAuthenticatedKeychain(ref.String(), "", nil)
+		keychain := GetAuthenticatedKeychain(cache, ref.String(), "", nil)
 		if c.advisory {
 			ecr := runtimeECRKeychain()
 			if ecr.registries[ref.Context().RegistryStr()] != nil {
@@ -307,11 +310,11 @@ func clusterKeychain(c credential, ref name.Reference) (authn.Keychain, string, 
 		auth, err := kc.Resolve(ref.Context())
 		return kc, c.identity, err == nil && auth != authn.Anonymous
 	}
-	identity, ok := pullSecretIdentity(c.namespace, c.secret)
+	identity, ok := pullSecretIdentity(cache, c.namespace, c.secret)
 	if !ok {
 		return nil, "", false
 	}
-	kc := getKeychainFromSecrets(c.namespace, []string{c.secret})
+	kc := getKeychainFromSecrets(cache, c.namespace, []string{c.secret})
 	if kc == nil {
 		return nil, "", false
 	}
@@ -449,7 +452,7 @@ func (r *RuntimeInventory) lookupConfigs(ctx context.Context, items []*work, rad
 					complete(i, configResult{status: StatusNotChecked, err: "time budget for this call ran out"})
 					continue
 				}
-				creds := r.credentials(w, radarCredentials || w.radarCredentials)
+				creds := r.credentials(ctx, w, radarCredentials || w.radarCredentials)
 				res, hit, untried := r.fromCache(w, creds)
 				if !hit {
 					res = r.fetch(publicECRCtx, w, untried, nil, limiter)
@@ -478,7 +481,7 @@ func (r *RuntimeInventory) lookupConfigs(ctx context.Context, items []*work, rad
 				}
 				continue
 			}
-			creds := r.credentials(w, radarCredentials || w.radarCredentials)
+			creds := r.credentials(ctx, w, radarCredentials || w.radarCredentials)
 			res, hit, untried := r.fromCache(w, creds)
 			if hit {
 				complete(i, res)
@@ -519,7 +522,7 @@ func (r *RuntimeInventory) lookupConfigs(ctx context.Context, items []*work, rad
 
 // Advisory checks try public access first, unless this scan has explicit
 // registry credentials to prefer.
-func (r *RuntimeInventory) credentials(w *work, radar bool) []credential {
+func (r *RuntimeInventory) credentials(ctx context.Context, w *work, radar bool) []credential {
 	secretSlots := maxAttemptsPerImage - 1
 	useDockerLogin := r.usesDockerHubLogin(w)
 	if radar && !useDockerLogin {
@@ -538,7 +541,7 @@ func (r *RuntimeInventory) credentials(w *work, radar bool) []credential {
 		if secretCount == secretSlots {
 			break
 		}
-		if _, identity, ok := r.keychain(c, w.ref); ok {
+		if _, identity, ok := r.keychain(ctx, c, w.ref); ok {
 			c.identity = identity
 			out = append(out, c)
 			secretCount++
@@ -665,7 +668,7 @@ func (r *RuntimeInventory) fetch(ctx context.Context, w *work, creds []credentia
 		if budget != nil && budget.Add(-1) < 0 {
 			return configResult{status: StatusNotChecked, err: "per-call lookup limit reached before all available credentials were tried"}
 		}
-		keychain, identity, ok := r.keychain(c, w.ref)
+		keychain, identity, ok := r.keychain(ctx, c, w.ref)
 		if c.radar && r.usesDockerHubLogin(w) {
 			keychain, identity, ok = dockerHubLogin{r.dockerHubAuth}, "", true
 		}

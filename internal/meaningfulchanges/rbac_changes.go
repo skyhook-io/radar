@@ -23,13 +23,13 @@ const maxNamedGrantSubjects = 3
 // binding may have changed since. An update records no roleRef; roleRef is
 // immutable, so the cached binding's is the event's while it is the same
 // object.
-func bindingGrantReason(e timeline.TimelineEvent) string {
+func bindingGrantReason(cache *k8s.ResourceCache, e timeline.TimelineEvent) string {
 	if !isRBACBindingKind(e.Kind) || !eventGroupMatchesTracked(e.Kind, e.APIVersion) {
 		return ""
 	}
 	b := recordedBinding(e)
 	if b.oldRole == "" && b.newRole == "" {
-		b.oldRole = cachedRoleRef(e)
+		b.oldRole = cachedRoleRef(cache, e)
 		b.newRole = b.oldRole
 	}
 	var granted, removed []string
@@ -103,8 +103,7 @@ func recordedBinding(e timeline.TimelineEvent) bindingState {
 // cachedRoleRef returns the roleRef of the cached binding the event is
 // about, or "" when it is gone, not cached, or a later object under the same
 // name.
-func cachedRoleRef(e timeline.TimelineEvent) string {
-	cache := k8s.GetResourceCache()
+func cachedRoleRef(cache *k8s.ResourceCache, e timeline.TimelineEvent) string {
 	if cache == nil {
 		return ""
 	}

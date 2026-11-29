@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 )
 
@@ -42,7 +43,7 @@ func (a *trivyCountAccess) scope(gvr schema.GroupVersionResource, namespaces []s
 	}
 	// A denied canRead means auth is on, so there is a user and a cache.
 	user := auth.UserFromContext(a.r.Context())
-	perms := a.s.permCache.Get(user.Username, user.Groups)
+	perms := k8s.PermissionCacheFor(a.r.Context(), a.s.permCache).Get(user.Username, user.Groups)
 	allowed, unchecked := readscope.BudgetedNamespaceAccess(a.r.Context(), namespaces, a.budget,
 		func(ns string) (bool, bool) {
 			if perms == nil {

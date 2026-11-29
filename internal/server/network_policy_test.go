@@ -368,7 +368,7 @@ func TestEvaluateNetworkPolicies_GatedPerCaller(t *testing.T) {
 			env := newAuthTestServer(t)
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop", "trusted"}}
 			tt.setup(perms)
-			env.srv.permCache.Set("reader", nil, perms)
+			env.srv.seedUserPerms("reader", nil, perms)
 			resp := env.authGet(t, path, "reader", "")
 			defer resp.Body.Close()
 			if resp.StatusCode != tt.want {
@@ -554,7 +554,7 @@ func TestEvaluateNetworkPolicies_CiliumPresenceCapsVerdict(t *testing.T) {
 		perms.SetCanI("get", "", "namespaces", "shop", true)
 		perms.SetCanI("list", "cilium.io", "ciliumnetworkpolicies", "shop", false)
 		perms.SetCanI("list", "cilium.io", "ciliumclusterwidenetworkpolicies", "", false)
-		env.srv.permCache.Set("reader", nil, perms)
+		env.srv.seedUserPerms("reader", nil, perms)
 		resp := env.authGet(t, "/api/network-policies/evaluate?direction=ingress&namespace=shop&podName=web-0&sourceNamespace=shop&sourcePodName=api-0&sourceKind=Pod&port=8080&protocol=tcp", "reader", "")
 		defer resp.Body.Close()
 		var ev PolicyEvaluation

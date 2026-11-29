@@ -91,9 +91,16 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 func TestRegistryValidationAndGroupDisambiguation(t *testing.T) {
 	reg := NewRegistry()
 	spec, _ := pkgactions.LookupByID(pkgactions.ActionDeploymentScale)
-	entry := Entry{Spec: spec, GVR: gvrForTarget(spec.Target), Direct: directScale, Review: reviewScale}
+	entry := Entry{Spec: spec, Direct: directScale, Review: reviewScale}
 	if err := reg.Register(entry); err != nil {
 		t.Fatalf("first Register failed: %v", err)
+	}
+	wantDeployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	if gotGVR, err := entry.ResolveGVR(func(group, kind, resource string) (schema.GroupVersionResource, bool) {
+		t.Errorf("ResolveGVR unexpectedly called resolver for fixed-version target %s/%s", group, kind)
+		return schema.GroupVersionResource{}, false
+	}); err != nil || gotGVR != wantDeployGVR {
+		t.Fatalf("ResolveGVR(fixed) = %v, %v; want %v", gotGVR, err, wantDeployGVR)
 	}
 	if err := reg.Register(entry); err == nil {
 		t.Error("duplicate Register succeeded, want error")
@@ -385,7 +392,6 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 	}
 	if err := reg.Register(Entry{
 		Spec: spec,
-		GVR:  cronGVR,
 		Review: func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error) {
 			jobName := "nightly-manual-1"
 			return PreparedReview{

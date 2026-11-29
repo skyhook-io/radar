@@ -57,7 +57,7 @@ func (s *Server) handlePodEnvironment(w http.ResponseWriter, r *http.Request) {
 	response := envresolve.ResolvePod(pod, sources, node)
 	partial = partial || nodePartial
 	response.Partial = partial
-	changes, coverage := k8s.FindPodEnvChanges(r.Context(), k8s.GetResourceCache(), pod, sources)
+	changes, coverage := k8s.FindPodEnvChanges(r.Context(), k8s.BoundOrCurrent(r.Context()).ResourceCache(), pod, sources)
 	response.Coverage = coverage
 	attachPodEnvironmentEvidence(&response, changes, sources)
 	rowsTruncated := truncatePodEnvironmentRows(&response, maxPodEnvironmentRows)

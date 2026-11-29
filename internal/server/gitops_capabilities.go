@@ -63,11 +63,8 @@ func (s *Server) handleGitOpsCapabilities(w http.ResponseWriter, r *http.Request
 	if !s.requireConnected(w) {
 		return
 	}
-	conn := k8s.ConnectionFrom(r.Context())
-	if conn == nil {
-		conn = k8s.Current()
-		r = r.WithContext(k8s.WithConnection(r.Context(), conn))
-	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	kind := chi.URLParam(r, "kind")
 	user := auth.UserFromContext(r.Context())
 	useToken := user != nil && pkgauth.UserTokenMode()
@@ -170,7 +167,7 @@ func gitOpsCapabilities(ctx context.Context, client dynamic.Interface, kind, nam
 		for _, action := range []string{"reconcile", "suspend", "resume"} {
 			required[action] = []gitOpsPermission{read, patch}
 		}
-		if entry.Kind == "Kustomization" || entry.Kind == "HelmRelease" {
+		if gitops.SupportsFluxSyncWithSource(entry.Kind) {
 			required["sync-with-source"] = []gitOpsPermission{read, patch}
 		}
 	}

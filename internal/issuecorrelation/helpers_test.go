@@ -69,7 +69,7 @@ func appendChange(t *testing.T, store timeline.EventStore, e timeline.TimelineEv
 func lookbackRun(iss issuesapi.Issue, access Access) *run {
 	now := time.Now()
 	return &run{
-		ctx: context.Background(), iss: iss, access: access,
+		ctx: context.Background(), conn: k8s.Current(), iss: iss, access: access,
 		opts:    Options{Window: Window{From: now.Add(-time.Hour), To: now, OpenEnded: true}, MinWindow: 5 * time.Minute},
 		unknown: map[issuesapi.CorrelationUnknownReason][]issuesapi.UncheckedKind{},
 	}

@@ -110,7 +110,7 @@ func (credKeychain) Resolve(authn.Resource) (authn.Authenticator, error) { retur
 // fakeInventory gives every pull secret the identity in f.versions (default
 // "rv1"), so ids read "<ns>/<secret>@rv1".
 func fakeInventory(f *fakeLookup) *RuntimeInventory {
-	return newRuntimeInventory(f.lookup, func(c credential, _ name.Reference) (authn.Keychain, string, bool) {
+	return newRuntimeInventory(f.lookup, func(_ context.Context, c credential, _ name.Reference) (authn.Keychain, string, bool) {
 		if c.secret != "" && !c.radar {
 			f.mu.Lock()
 			c.identity = f.versions[c.namespace+"/"+c.secret]
@@ -1103,7 +1103,7 @@ func TestInventory_PartialCredentialBudgetIsNotChecked(t *testing.T) {
 	w := collectWork(src)[0]
 	budget := new(atomic.Int32)
 	budget.Store(1)
-	got := inv.fetch(context.Background(), w, inv.credentials(w, false), budget, nil)
+	got := inv.fetch(context.Background(), w, inv.credentials(context.Background(), w, false), budget, nil)
 	if got.status != StatusNotChecked || f.calls.Load() != 1 {
 		t.Fatalf("unfinished credential attempts must be not_checked: %+v calls=%d", got, f.calls.Load())
 	}
