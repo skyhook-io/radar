@@ -4,6 +4,7 @@ import { AlertTriangle, ExternalLink, GitCommitHorizontal } from 'lucide-react'
 import type {
   DeploymentSourceEntry,
   ImageSourceAlternative,
+  ImageSourceAlternativeField,
   ImageSourceContainerKind,
   ImageSourceOrigin,
   ImageSourceSuspect,
@@ -110,7 +111,7 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
       }
     case 'budget_exhausted':
       return {
-        content: 'Reading image metadata timed out before the registry answered.',
+        content: 'Reading image metadata timed out or hit the per-request lookup limit.',
       }
     case 'image_not_found':
       return {
@@ -137,6 +138,8 @@ function deploymentUnknownText(reason: string): string | null {
       return "GitOps manager couldn't be read with your current permissions."
     case 'manager_unsupported':
       return "Managed by a tool that doesn't expose a synced revision in Radar's cache."
+    case 'manager_unavailable':
+      return "Radar couldn't read ownership right now."
     default:
       return 'Deployment manager synced revision unavailable.'
   }
@@ -148,8 +151,6 @@ function deploymentToolPrefix(tool: string, kind: string): string {
       return `Argo CD ${kind}`
     case 'flux':
       return `Flux ${kind}`
-    case 'helm':
-      return `Helm ${kind}`
     default:
       return kind
   }
@@ -256,14 +257,42 @@ function CommitValue({
   return <Tooltip content={revision}>{node}</Tooltip>
 }
 
+const ALTERNATIVE_FIELD_ORDER: ImageSourceAlternativeField[] = ['repository', 'revision']
+
+const BATCH_WORKLOAD_KINDS = new Set(['Job', 'CronJob', 'Workflow'])
+
+function alternativeFieldLabel(field: ImageSourceAlternativeField): string {
+  return field === 'repository' ? 'Repository' : 'Commit'
+}
+
+function groupAlternatives(
+  alternatives: ImageSourceAlternative[],
+): Array<{ field: ImageSourceAlternativeField; label: string; items: ImageSourceAlternative[] }> {
+  const byField = new Map<ImageSourceAlternativeField, ImageSourceAlternative[]>()
+  for (const alt of alternatives) {
+    const list = byField.get(alt.field) ?? []
+    list.push(alt)
+    byField.set(alt.field, list)
+  }
+  const groups: Array<{ field: ImageSourceAlternativeField; label: string; items: ImageSourceAlternative[] }> = []
+  for (const field of ALTERNATIVE_FIELD_ORDER) {
+    const items = byField.get(field)
+    if (items && items.length > 0) {
+      groups.push({ field, label: alternativeFieldLabel(field), items })
+    }
+  }
+  return groups
+}
+
 function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
-  const fieldLabel = alt.field === 'repository' ? 'Repository' : 'Commit'
   const displayValue =
     alt.field === 'repository' ? formatRepoDisplayName(alt.value) : shortCommitSha(alt.value)
+  const truncated = alt.field === 'revision' && displayValue !== alt.value
+  const valueNode = <span className="break-all font-mono text-theme-text-primary">{displayValue}</span>
+
   return (
     <li className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-xs text-theme-text-secondary">
-      <span className="text-theme-text-tertiary">{fieldLabel}:</span>
-      <span className="break-all font-mono text-theme-text-primary">{displayValue}</span>
+      {truncated ? <Tooltip content={alt.value}>{valueNode}</Tooltip> : valueNode}
       <span className="text-theme-text-tertiary">({originLabel(alt.from)})</span>
       {alt.suspect && <span className="text-warning-text">· {suspectText(alt.suspect)}</span>}
     </li>
@@ -273,9 +302,11 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
 function ImageSourceRow({
   row,
   showPodCount,
+  showPlatform,
 }: {
   row: WorkloadImageSource
   showPodCount: boolean
+  showPlatform: boolean
 }) {
   const isSecondary = row.kind !== 'container'
   const kindBadge = CONTAINER_KIND_BADGE[row.kind]
@@ -288,6 +319,7 @@ function ImageSourceRow({
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
   const suspects = collectSuspects(row)
   const alternatives = row.source.alternatives ?? []
+  const groupedAlternatives = groupAlternatives(alternatives)
   const unknown = row.unknown ? unknownReasonCopy(row.unknown.reason) : null
 
   return (
@@ -303,6 +335,11 @@ function ImageSourceRow({
         {kindBadge && (
           <Badge tone="structural" size="sm">
             {kindBadge}
+          </Badge>
+        )}
+        {showPlatform && row.platform && (
+          <Badge tone="structural" size="sm">
+            {row.platform}
           </Badge>
         )}
         {showPodCount && (
@@ -367,37 +404,66 @@ function ImageSourceRow({
         </div>
       )}
 
-      {alternatives.length > 0 && (
+      {groupedAlternatives.length > 0 && (
         <Disclosure
           summary={`Other values seen (${alternatives.length})`}
           summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
           chevronClassName="h-3 w-3"
         >
-          <ul className="mt-1 space-y-1 pl-4">
-            {alternatives.map((alt, idx) => (
-              <AlternativeRow key={`${alt.field}-${alt.from}-${alt.value}-${idx}`} alt={alt} />
+          <div className="mt-1 space-y-1.5 pl-4">
+            {groupedAlternatives.map((group) => (
+              <div key={group.field} data-alternative-group={group.field} className="space-y-0.5">
+                <div className="text-[11px] font-medium text-theme-text-tertiary">
+                  {group.label}
+                </div>
+                <ul className="space-y-0.5 pl-2">
+                  {group.items.map((alt, idx) => (
+                    <AlternativeRow key={`${alt.from}-${alt.value}-${idx}`} alt={alt} />
+                  ))}
+                </ul>
+              </div>
             ))}
-          </ul>
+          </div>
         </Disclosure>
       )}
     </div>
   )
 }
 
-function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
+function deploymentTargetInfo(entry: DeploymentSourceEntry): { label: string; browseUrl: string | null } {
   const repoDisplay = entry.repoURL ? formatRepoDisplayName(entry.repoURL) : ''
   const path = cleanRepoPath(entry.path)
-  const targetLabel = entry.chart
+  const label = entry.chart
     ? entry.chart
     : repoDisplay && path
       ? `${repoDisplay}/${path}`
       : repoDisplay || path || ''
-  const repoBrowseUrl = entry.chart ? null : buildForgeRepoBrowseUrl(entry.repoURL)
-  const commitUrl = entry.revision ? buildCommitBrowseUrl(entry.repoURL, entry.revision) : null
-  const shortRev = entry.revision ? shortCommitSha(entry.revision) : ''
-  const revTruncated = Boolean(entry.revision && shortRev !== entry.revision)
+  const browseUrl = entry.chart ? null : buildForgeRepoBrowseUrl(entry.repoURL)
+  return { label, browseUrl }
+}
 
-  if (!targetLabel && !shortRev) return null
+function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
+  if (!entry.revision) return null
+  const commitUrl = buildCommitBrowseUrl(entry.repoURL, entry.revision)
+  const shortRev = shortCommitSha(entry.revision)
+  const revTruncated = shortRev !== entry.revision
+
+  const node = commitUrl ? (
+    <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
+      {shortRev}
+    </ExternalLinkAnchor>
+  ) : (
+    <span className="font-mono text-xs text-theme-text-primary">{shortRev}</span>
+  )
+
+  return revTruncated ? <Tooltip content={entry.revision}>{node}</Tooltip> : node
+}
+
+function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
+  const { label: targetLabel, browseUrl: repoBrowseUrl } = deploymentTargetInfo(entry)
+  const hasRevision = Boolean(entry.revision)
+
+  if (!targetLabel && !hasRevision) return null
 
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-0.5 font-mono text-xs">
@@ -410,32 +476,25 @@ function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
           <span className="break-all text-theme-text-primary">{targetLabel}</span>
         )
       )}
-      {shortRev && (
+      {hasRevision && (
         <>
           {targetLabel && <span className="text-theme-text-tertiary">@</span>}
-          {commitUrl ? (
-            revTruncated ? (
-              <Tooltip content={entry.revision}>
-                <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
-                  {shortRev}
-                </ExternalLinkAnchor>
-              </Tooltip>
-            ) : (
-              <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
-                {shortRev}
-              </ExternalLinkAnchor>
-            )
-          ) : revTruncated ? (
-            <Tooltip content={entry.revision}>
-              <span className="text-theme-text-primary">{shortRev}</span>
-            </Tooltip>
-          ) : (
-            <span className="text-theme-text-primary">{shortRev}</span>
-          )}
+          <DeploymentRevisionValue entry={entry} />
         </>
       )}
     </span>
   )
+}
+
+function LatestRevisionSpan({ raw }: { raw: string }) {
+  const parts = raw
+    .split(',')
+    .map((p) => p.trim())
+    .filter(Boolean)
+  const display = parts.length > 0 ? parts.map((p) => shortCommitSha(p)).join(', ') : raw.trim()
+  const truncated = display !== raw.trim()
+  const node = <span className="font-mono text-theme-text-secondary">{display}</span>
+  return truncated ? <Tooltip content={raw}>{node}</Tooltip> : node
 }
 
 function DeploymentSourceLine({
@@ -448,24 +507,101 @@ function DeploymentSourceLine({
   if (deployment) {
     const managerPrefix = deploymentToolPrefix(deployment.tool, deployment.manager.kind)
     const sources = deployment.sources ?? []
+    const singleSource = sources.length === 1 ? sources[0] : null
+    const singleTarget = singleSource ? deploymentTargetInfo(singleSource) : null
+    const syncStatus = deployment.syncStatus?.trim() || ''
+    const latestRevision = deployment.latestRevision?.trim() || ''
+    const showStatusNote = Boolean(latestRevision) || Boolean(syncStatus && syncStatus !== 'Synced')
+
     return (
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5 border-t border-theme-border-subtle pt-2 text-xs">
-        <span className="text-theme-text-tertiary">Deployed by</span>
-        <span className="font-medium text-theme-text-primary">
-          {managerPrefix} {deployment.manager.name}
-        </span>
-        {sources.length > 0 ? (
-          sources.map((entry, idx) => (
-            <span key={`${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`} className="inline-flex flex-wrap items-baseline gap-1.5">
+      <div className="space-y-1 border-t border-theme-border-subtle pt-2 text-xs">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
+          <span className="text-theme-text-tertiary">Deployed by</span>
+          <span className="font-medium text-theme-text-primary">
+            {managerPrefix} {deployment.manager.name}
+          </span>
+          {sources.length === 0 ? (
+            <>
               <span className="text-theme-text-tertiary">·</span>
-              <DeploymentSourceItem entry={entry} />
-            </span>
-          ))
-        ) : null}
-        <span className="text-theme-text-tertiary">
-          ({sources.length > 0 ? 'synced revision' : 'synced revision unavailable'}
-          {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
-        </span>
+              <span className="text-theme-text-tertiary">Not synced yet</span>
+            </>
+          ) : singleSource ? (
+            <>
+              {singleTarget?.label && (
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  {singleTarget.browseUrl ? (
+                    <ExternalLinkAnchor href={singleTarget.browseUrl} className="break-all font-mono text-xs">
+                      {singleTarget.label}
+                    </ExternalLinkAnchor>
+                  ) : (
+                    <span className="break-all font-mono text-xs text-theme-text-primary">
+                      {singleTarget.label}
+                    </span>
+                  )}
+                </>
+              )}
+              {singleSource.revision && (
+                <>
+                  <span className="text-theme-text-tertiary">·</span>
+                  <span>
+                    <span className="text-theme-text-tertiary">Synced revision</span>{' '}
+                    <DeploymentRevisionValue entry={singleSource} />
+                  </span>
+                </>
+              )}
+              {deployment.syncedAt && (
+                <span className="text-theme-text-tertiary">
+                  · {formatRelativeAgeTime(deployment.syncedAt)}
+                </span>
+              )}
+            </>
+          ) : (
+            <>
+              {sources.map((entry, idx) => (
+                <span
+                  key={`${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`}
+                  className="inline-flex flex-wrap items-baseline gap-1.5"
+                >
+                  <span className="text-theme-text-tertiary">·</span>
+                  <DeploymentSourceItem entry={entry} />
+                </span>
+              ))}
+              <span className="text-theme-text-tertiary">
+                (Synced revision
+                {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
+              </span>
+            </>
+          )}
+        </div>
+
+        {showStatusNote && (
+          <div className="text-theme-text-tertiary">
+            {syncStatus === 'OutOfSync' ? (
+              latestRevision ? (
+                <>
+                  OutOfSync: the source is at{' '}
+                  <LatestRevisionSpan raw={latestRevision} />
+                </>
+              ) : (
+                'OutOfSync'
+              )
+            ) : syncStatus && syncStatus !== 'Synced' ? (
+              latestRevision ? (
+                <>
+                  {syncStatus}: the source is at{' '}
+                  <LatestRevisionSpan raw={latestRevision} />
+                </>
+              ) : (
+                syncStatus
+              )
+            ) : (
+              <>
+                The source is at <LatestRevisionSpan raw={latestRevision} />
+              </>
+            )}
+          </div>
+        )}
       </div>
     )
   }
@@ -515,9 +651,15 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
 
   const orderedImages = orderImageRows(state.data.images ?? [])
   const containerCounts = new Map<string, number>()
+  const containerDigestCounts = new Map<string, number>()
   for (const row of orderedImages) {
     containerCounts.set(row.container, (containerCounts.get(row.container) ?? 0) + 1)
+    if (row.digest) {
+      const key = `${row.container}:${row.digest}`
+      containerDigestCounts.set(key, (containerDigestCounts.get(key) ?? 0) + 1)
+    }
   }
+  const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
 
   return (
     <div className="space-y-2.5">
@@ -525,15 +667,18 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
         <div className="space-y-2">
           {orderedImages.map((row) => (
             <ImageSourceRow
-              key={`${row.kind}:${row.container}:${row.digest || row.image}`}
+              key={`${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`}
               row={row}
               showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
+              showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
             />
           ))}
         </div>
       ) : (
         <div className="text-xs text-theme-text-tertiary">
-          No active pods to inspect for running code.
+          {isBatchWorkload
+            ? 'No pods to inspect for running code.'
+            : 'No active pods to inspect for running code.'}
         </div>
       )}
 

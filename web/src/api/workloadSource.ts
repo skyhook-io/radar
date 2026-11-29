@@ -16,15 +16,15 @@ import {
 } from './radarFeatures'
 
 const APPS_SOURCE_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'replicasets'])
+const BATCH_SOURCE_KINDS = new Set(['jobs', 'cronjobs'])
 const ARGO_SOURCE_KINDS = new Set(['rollouts', 'workflows'])
 
-// Mirrors backend workloadReadTargets in internal/server/workload_logs.go.
-// CronJob is deliberately excluded because getWorkloadPods does not cover it.
+// Mirrors backend workloadSourceTargets in internal/server/workload_source.go.
 export function supportsWorkloadSource(kind: string, group?: string): boolean {
   const k = kind.toLowerCase()
   const g = (group ?? '').toLowerCase()
   if (APPS_SOURCE_KINDS.has(k)) return !g || g === 'apps'
-  if (k === 'jobs') return !g || g === 'batch'
+  if (BATCH_SOURCE_KINDS.has(k)) return !g || g === 'batch'
   if (ARGO_SOURCE_KINDS.has(k)) return !g || g === 'argoproj.io'
   return false
 }
