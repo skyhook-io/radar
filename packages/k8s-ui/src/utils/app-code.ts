@@ -322,7 +322,7 @@ export function compareEnvironments(envs: AppCodeEnv[], viewedKey: string, envTo
 }
 
 /** The chip beside the environment pills. */
-export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload: boolean): { label: string; verdict: AppCodeVerdict } | null {
+export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload: boolean, viewed?: AppCodeEnv): { label: string; verdict: AppCodeVerdict } | null {
   if (comparisons.length === 0) return null
   const differing = comparisons.filter((c) => c.verdict === 'differs')
   if (differing.length > 0) {
@@ -333,7 +333,7 @@ export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload
     return { label: 'Differs', verdict: 'differs' }
   }
   if (comparisons.every((c) => c.verdict === 'same')) return { label: 'Same code', verdict: 'same' }
-  if (comparisons.some((c) => c.env.commits.length > 0) || comparisons[0].workloads.some((w) => w.viewed?.status === 'known')) {
+  if ((viewed?.commits.length ?? 0) > 0 || comparisons.some((c) => c.env.commits.length > 0)) {
     return { label: 'Code', verdict: 'unknown' }
   }
   return null
@@ -341,6 +341,7 @@ export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload
 
 /** Short text for an environment pill: one commit, a count, or nothing. */
 export function envCommitLabel(env: AppCodeEnv | undefined): string | null {
+  if (env?.status === 'unreadable') return '—'
   if (!env || env.commits.length === 0) return null
   if (env.commits.length === 1) return shortCommitSha(env.commits[0].revision)
   return `${env.commits.length} commits`

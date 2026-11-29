@@ -143,7 +143,10 @@ describe('compareEnvironments', () => {
   it('offers a neutral chip when nothing is decided but some code is known', () => {
     const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
     const b = env('p', 'prod', [ready('api', [row({})])])
-    expect(codeChipLabel(compareEnvironments([a, b], 's'), false)).toEqual({ label: 'Code', verdict: 'unknown' })
+    expect(codeChipLabel(compareEnvironments([a, b], 's'), false, a)).toEqual({ label: 'Code', verdict: 'unknown' })
+    const denied = env('d', 'prod', [{ workload: { kind: 'Deployment', namespace: 'prod', name: 'api' }, status: 'unreadable' }])
+    expect(codeChipLabel(compareEnvironments([a, denied], 's'), false, a)).toEqual({ label: 'Code', verdict: 'unknown' })
+    expect(envCommitLabel(denied)).toBe('—')
     const none = env('n', 'prod', [ready('api', [row({})])])
     const none2 = env('m', 'staging', [ready('api', [row({})])])
     expect(codeChipLabel(compareEnvironments([none, none2], 'n'), false)).toBeNull()

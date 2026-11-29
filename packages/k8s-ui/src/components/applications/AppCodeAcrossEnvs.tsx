@@ -1,8 +1,9 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { clsx } from "clsx";
 import { ChevronDown, ExternalLink } from "lucide-react";
 import { useAnimatedUnmount } from "../../hooks/useAnimatedUnmount";
 import { useDismissablePopover } from "../../hooks/useDismissablePopover";
+import { useKeepInViewport } from "../../hooks/useKeepInViewport";
 import {
   TRANSITION_MENU,
   overlayExitMs,
@@ -97,11 +98,11 @@ function EnvRow({
   const verdict = comparison?.verdict;
   return (
     <div className="border-b border-theme-border px-3 py-2 last:border-0">
-      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className="w-28 shrink-0 truncate font-medium text-theme-text-primary" title={env.env}>
+      <div className="grid grid-cols-[minmax(0,8rem)_minmax(0,auto)_minmax(0,1fr)_auto] items-baseline gap-x-3">
+        <span className="truncate font-medium text-theme-text-primary" title={env.env}>
           {env.env}
         </span>
-        <span className="min-w-0 flex-1">
+        <span className="min-w-0">
           {env.status === "unreadable" ? (
             <span className="text-theme-text-tertiary">—</span>
           ) : env.status === "loading" ? (
@@ -112,8 +113,8 @@ function EnvRow({
             <Commits commits={env.commits} />
           )}
         </span>
-        {by && <span className="text-theme-text-secondary">{by}</span>}
-        <span className="ml-auto shrink-0 text-theme-text-tertiary">
+        <span className="min-w-0 truncate text-theme-text-secondary" title={by ?? undefined}>{by}</span>
+        <span className="flex shrink-0 items-baseline justify-end gap-2 text-theme-text-tertiary">
           {isViewed ? (
             "viewing"
           ) : verdict && verdict !== "unknown" ? (
@@ -121,16 +122,16 @@ function EnvRow({
           ) : comparison ? (
             unknownReason(comparison, viewed)
           ) : null}
+          {!isViewed && onSwitch && (
+            <button
+              type="button"
+              onClick={() => onSwitch(env.appKey)}
+              className="text-accent-text hover:underline"
+            >
+              Switch
+            </button>
+          )}
         </span>
-        {!isViewed && onSwitch && (
-          <button
-            type="button"
-            onClick={() => onSwitch(env.appKey)}
-            className="shrink-0 text-accent-text hover:underline"
-          >
-            Switch
-          </button>
-        )}
       </div>
       {env.status === "unreadable" && (
         <p className="mt-1 text-theme-text-tertiary">You can't read this environment's workloads or Pods.</p>
@@ -248,10 +249,12 @@ export function AppCodeAcrossEnvs({
   const [open, setOpen] = useState(false);
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs("menu"));
   const rootRef = useDismissablePopover<HTMLDivElement>(open, setOpen);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useKeepInViewport(panelRef, shouldRender);
   const viewed = envs.find((e) => e.appKey === viewedKey);
   const comparisons = useMemo(() => compareEnvironments(envs, viewedKey, envTokens), [envs, viewedKey, envTokens]);
   const multiWorkload = envs.some((e) => e.workloads.length > 1);
-  const chip = codeChipLabel(comparisons, multiWorkload);
+  const chip = codeChipLabel(comparisons, multiWorkload, viewed);
   if (!viewed || !chip) return null;
   const repos = new Set(envs.flatMap((e) => e.commits.map(commitRepoLabel)).filter(Boolean));
   const ordered = [viewed, ...envs.filter((e) => e.appKey !== viewedKey)];
@@ -274,12 +277,13 @@ export function AppCodeAcrossEnvs({
         <ChevronDown aria-hidden className={clsx("h-3 w-3 transition-transform", open && "rotate-180")} />
       </button>
       {shouldRender && (
+        <div ref={panelRef} className="absolute left-0 top-full z-50 mt-1 w-[min(36rem,calc(100vw-2rem))]">
         <div
           role="dialog"
           aria-label="Code across environments"
           inert={!open}
           className={clsx(
-            "absolute left-0 top-full z-50 mt-1 w-[min(36rem,calc(100vw-2rem))] origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface text-xs shadow-theme-md",
+            "origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface text-xs shadow-theme-md",
             TRANSITION_MENU,
             isOpen ? "opacity-100 translate-y-0 scale-100" : "opacity-0 -translate-y-1 scale-[0.97]",
             !open && "pointer-events-none",
@@ -305,6 +309,7 @@ export function AppCodeAcrossEnvs({
           <div className="px-3 py-2 text-[11px] text-theme-text-tertiary">
             From the commits images record about themselves. "Same" needs a verified commit for every workload in both environments.
           </div>
+        </div>
         </div>
       )}
     </div>
