@@ -314,6 +314,7 @@ func buildScalarPreview(spec pkgactions.Spec, target pkgactions.ObservedTarget, 
 	if _, known := pkgactions.LookupByID(spec.ID); known {
 		return pkgactions.NewActionPreview(spec.ID, target, prepared.ExecuteParameters, previewToken, changePayload)
 	}
+	// Custom test registrations do not have a portable spec.
 	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
 		return pkgactions.ActionPreview{}, err
 	}
