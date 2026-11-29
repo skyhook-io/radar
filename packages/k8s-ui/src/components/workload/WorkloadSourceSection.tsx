@@ -178,8 +178,8 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
   }
 }
 
-function deploymentUnknownText(reason: string): string | null {
-  switch (reason) {
+function deploymentUnknownText(unknown: WorkloadDeploymentUnknown): string | null {
+  switch (unknown.reason) {
     case 'no_manager':
       return null
     case 'manager_unknown':
@@ -189,6 +189,9 @@ function deploymentUnknownText(reason: string): string | null {
     case 'manager_unreadable':
       return "GitOps manager couldn't be read with your current permissions."
     case 'manager_unsupported':
+      if (unknown.tool === 'helm') {
+        return "Installed with Helm. Radar doesn't show Helm release revisions here yet."
+      }
       return "Managed by a tool that doesn't expose a synced revision in Radar's cache."
     case 'manager_unavailable':
       return "Radar couldn't read ownership right now."
@@ -201,7 +204,7 @@ function deploymentToolPrefix(tool: string, kind: string): string {
   switch (tool) {
     case 'argocd':
       return `Argo CD ${kind}`
-    case 'flux':
+    case 'fluxcd':
       return `Flux ${kind}`
     default:
       return kind
@@ -425,10 +428,12 @@ function ImageSourceRow({
   row,
   showPodCount,
   showPlatform,
+  showLatestRun,
 }: {
   row: WorkloadImageSource
   showPodCount: boolean
   showPlatform: boolean
+  showLatestRun: boolean
 }) {
   const isSecondary = row.kind !== 'container'
   const kindBadge = CONTAINER_KIND_BADGE[row.kind]
@@ -443,6 +448,12 @@ function ImageSourceRow({
   const repoUrl = repo && !repoUnpaired ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
+  const newestPodAt = showLatestRun ? row.newestPodAt?.trim() || '' : ''
+  const latestRunText = newestPodAt ? formatRelativeAgeTime(newestPodAt, '') : ''
+  const latestRunExact =
+    newestPodAt && Number.isFinite(Date.parse(newestPodAt))
+      ? new Date(newestPodAt).toLocaleString()
+      : newestPodAt
   const warningSuspects = collectWarningSuspects(row)
   const unpairedMessage = unpairedNote(row)
   const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
@@ -533,6 +544,17 @@ function ImageSourceRow({
               <span className="text-theme-text-tertiary">· {originText}</span>
             )}
           </span>
+        )}
+
+        {latestRunText && (
+          <Tooltip content={latestRunExact}>
+            <span
+              tabIndex={0}
+              className={clsx('text-theme-text-tertiary', FOCUSABLE_TOOLTIP_CLASS)}
+            >
+              {hasCodeFacts ? '· ' : ''}latest run {latestRunText}
+            </span>
+          </Tooltip>
         )}
       </div>
 
@@ -659,19 +681,76 @@ function DeploymentRevisionValue({ entry }: { entry: DeploymentSourceEntry }) {
   return revTruncated ? <Tooltip content={entry.revision}>{node}</Tooltip> : node
 }
 
-function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
-  const refAlias = entry.ref?.trim() || ''
+function sourceRefBadge(tool: string, entry: DeploymentSourceEntry | null | undefined): string {
+  if (!entry) return ''
+  return tool === 'fluxcd' ? entry.appliedRef?.trim() || '' : entry.ref?.trim() || ''
+}
+
+function ComparedRevisionValue({ raw }: { raw: string }) {
+  const trimmed = raw.trim()
+  const display = shortCommitSha(trimmed)
+  const truncated = display !== trimmed
+  const node = (
+    <span
+      tabIndex={truncated ? 0 : undefined}
+      className={clsx(
+        'font-mono text-theme-text-secondary',
+        truncated && FOCUSABLE_TOOLTIP_CLASS,
+      )}
+    >
+      {display}
+    </span>
+  )
+  return truncated ? <Tooltip content={trimmed}>{node}</Tooltip> : node
+}
+
+function ComparedRevisionNote({
+  tool,
+  comparedRevision,
+  syncStatus,
+}: {
+  tool: string
+  comparedRevision: string
+  syncStatus: string
+}) {
+  if (tool === 'fluxcd') {
+    return (
+      <>
+        Last attempted <ComparedRevisionValue raw={comparedRevision} />
+        {syncStatus && syncStatus !== 'Synced' ? ` (${syncStatus})` : ''}
+      </>
+    )
+  }
+  return (
+    <>
+      Compared revision <ComparedRevisionValue raw={comparedRevision} />
+      {syncStatus ? ` (${syncStatus})` : ''}
+    </>
+  )
+}
+
+function DeploymentSourceItem({
+  entry,
+  tool,
+  syncStatus,
+}: {
+  entry: DeploymentSourceEntry
+  tool: string
+  syncStatus: string
+}) {
+  const refBadge = sourceRefBadge(tool, entry)
   const targetRevision = entry.targetRevision?.trim() || ''
+  const comparedRevision = entry.comparedRevision?.trim() || ''
   const { label: targetLabel, browseUrl: repoBrowseUrl } = deploymentTargetInfo(entry)
   const hasRevision = Boolean(entry.revision)
 
-  if (!refAlias && !targetLabel && !hasRevision && !targetRevision) return null
+  if (!refBadge && !targetLabel && !hasRevision && !targetRevision && !comparedRevision) return null
 
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs">
-      {refAlias && (
+      {refBadge && (
         <Badge tone="structural" size="sm">
-          {refAlias}
+          {refBadge}
         </Badge>
       )}
       {(targetLabel || hasRevision) && (
@@ -692,29 +771,13 @@ function DeploymentSourceItem({ entry }: { entry: DeploymentSourceEntry }) {
           (target <span className="font-mono">{targetRevision}</span>)
         </span>
       )}
-    </span>
-  )
-}
-
-function LatestRevisionSpan({ raw }: { raw: string }) {
-  const parts = raw
-    .split(',')
-    .map((p) => p.trim())
-    .filter(Boolean)
-  const display = parts.length > 0 ? parts.map((p) => shortCommitSha(p)).join(', ') : raw.trim()
-  const truncated = display !== raw.trim()
-  const node = (
-    <span
-      tabIndex={truncated ? 0 : undefined}
-      className={clsx(
-        'font-mono text-theme-text-secondary',
-        truncated && FOCUSABLE_TOOLTIP_CLASS,
+      {comparedRevision && (
+        <span className="font-sans text-theme-text-tertiary">
+          · <ComparedRevisionNote tool={tool} comparedRevision={comparedRevision} syncStatus={syncStatus} />
+        </span>
       )}
-    >
-      {display}
     </span>
   )
-  return truncated ? <Tooltip content={raw}>{node}</Tooltip> : node
 }
 
 function DeploymentSourceLine({
@@ -741,12 +804,16 @@ function DeploymentSourceLine({
     )
     const sources = deployment.sources ?? []
     const singleSource = sources.length === 1 ? sources[0] : null
-    const singleRef = singleSource?.ref?.trim() || ''
+    const singleRef = sourceRefBadge(deployment.tool, singleSource)
     const singleTargetRevision = singleSource?.targetRevision?.trim() || ''
     const singleTarget = singleSource ? deploymentTargetInfo(singleSource) : null
+    const singleCompared = singleSource?.comparedRevision?.trim() || ''
+    const anyMultiCompared =
+      sources.length > 1 && sources.some((entry) => Boolean(entry.comparedRevision?.trim()))
+    const hasReadableRepo = sources.some((entry) => Boolean(entry.repoURL?.trim()))
     const syncStatus = deployment.syncStatus?.trim() || ''
-    const latestRevision = deployment.latestRevision?.trim() || ''
-    const showStatusNote = Boolean(latestRevision) || Boolean(syncStatus && syncStatus !== 'Synced')
+    const showStatusNote =
+      Boolean(singleCompared) || (!anyMultiCompared && Boolean(syncStatus && syncStatus !== 'Synced'))
 
     return (
       <div className="space-y-1 border-t border-theme-border-subtle pt-2 text-xs">
@@ -816,11 +883,15 @@ function DeploymentSourceLine({
             <>
               {sources.map((entry, idx) => (
                 <span
-                  key={`${entry.ref ?? ''}-${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`}
+                  key={`${entry.ref ?? entry.appliedRef ?? ''}-${entry.repoURL ?? ''}-${entry.path ?? ''}-${entry.chart ?? ''}-${idx}`}
                   className="inline-flex flex-wrap items-baseline gap-1.5"
                 >
                   <span className="text-theme-text-tertiary">·</span>
-                  <DeploymentSourceItem entry={entry} />
+                  <DeploymentSourceItem
+                    entry={entry}
+                    tool={deployment.tool}
+                    syncStatus={syncStatus}
+                  />
                 </span>
               ))}
               <span className="whitespace-nowrap text-theme-text-tertiary">
@@ -833,17 +904,20 @@ function DeploymentSourceLine({
 
         {deployment.sourceCurrent === false && (
           <div className="text-theme-text-tertiary">
-            Source may have changed since this was applied.
+            {hasReadableRepo
+              ? 'Source has changed since this was applied.'
+              : 'Source may have changed since this was applied.'}
           </div>
         )}
 
         {showStatusNote && (
           <div className="text-theme-text-tertiary">
-            {latestRevision ? (
-              <>
-                Compared revision <LatestRevisionSpan raw={latestRevision} />
-                {syncStatus ? ` (${syncStatus})` : ''}
-              </>
+            {singleCompared ? (
+              <ComparedRevisionNote
+                tool={deployment.tool}
+                comparedRevision={singleCompared}
+                syncStatus={syncStatus}
+              />
             ) : (
               syncStatus
             )}
@@ -854,7 +928,7 @@ function DeploymentSourceLine({
   }
 
   if (deploymentUnknown) {
-    const note = deploymentUnknownText(deploymentUnknown.reason)
+    const note = deploymentUnknownText(deploymentUnknown)
     if (!note) return null
     return (
       <div className="border-t border-theme-border-subtle pt-2 text-xs text-theme-text-tertiary">
@@ -925,6 +999,7 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
               row={row}
               showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
               showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
+              showLatestRun={isBatchWorkload}
             />
           ))}
         </div>

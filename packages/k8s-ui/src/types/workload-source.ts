@@ -61,6 +61,7 @@ export interface WorkloadImageSource {
   platform?: string
   platformAssumed?: boolean
   pods: number
+  newestPodAt?: string
   source: ImageSourceEvidence
   provenance: ImageProvenanceStatus
   unknown?: ImageSourceUnknown
@@ -73,7 +74,7 @@ export interface WorkloadSourceRef {
   name: string
 }
 
-export type DeploymentTool = 'argocd' | 'flux'
+export type DeploymentTool = 'argocd' | 'fluxcd'
 
 export type DeploymentSyncStatus = 'Synced' | 'OutOfSync' | 'Reconciling' | (string & {})
 
@@ -82,7 +83,9 @@ export interface DeploymentSourceEntry {
   path?: string
   chart?: string
   ref?: string
+  appliedRef?: string
   revision?: string
+  comparedRevision?: string
   targetRevision?: string
 }
 
@@ -93,7 +96,6 @@ export interface WorkloadDeploymentSource {
   syncStatus?: DeploymentSyncStatus
   sources: DeploymentSourceEntry[]
   syncedAt?: string
-  latestRevision?: string
   sourceCurrent?: boolean
 }
 
@@ -107,6 +109,7 @@ export type DeploymentUnknownReason =
 
 export interface WorkloadDeploymentUnknown {
   reason: DeploymentUnknownReason | (string & {})
+  tool?: string
 }
 
 export interface WorkloadSourceResponse {

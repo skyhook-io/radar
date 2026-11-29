@@ -598,12 +598,13 @@ describe('WorkloadSourceSection', () => {
       deployment: {
         scope: 'manager',
         manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'cluster' },
-        tool: 'flux',
+        tool: 'fluxcd',
         syncStatus: 'Synced',
         sources: [
           {
             repoURL: 'https://gitlab.com/acme/fleet',
             path: './clusters/prod',
+            appliedRef: 'main',
             revision: 'fedcba9876543210',
           },
         ],
@@ -614,6 +615,7 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: fluxData }} />)
     })
     expect(host.textContent).toContain('Flux Kustomization cluster')
+    expect(host.textContent).toContain('main')
     expect(host.textContent).toContain('acme/fleet/clusters/prod')
     expect(host.textContent).toContain('Last recorded deployment fedcba9')
     expect(
@@ -667,7 +669,7 @@ describe('WorkloadSourceSection', () => {
       deployment: {
         scope: 'manager',
         manager: { group: 'helm.toolkit.fluxcd.io', kind: 'HelmRelease', namespace: 'shop', name: 'redis' },
-        tool: 'flux',
+        tool: 'fluxcd',
         syncStatus: 'Synced',
         sources: [
           {
@@ -690,7 +692,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.querySelector('a')).toBeNull()
   })
 
-  it('shows Compared revision wording, single-source ref, sourceCurrent: false, multi-source ref/targetRevision, and No deployment recorded yet', () => {
+  it('shows per-source comparedRevision (Argo and Flux Last attempted), appliedRef, sourceCurrent: false, multi-source ref/comparedRevision, and No deployment recorded yet', () => {
     const deployedSha = 'abc1234567890abcdef1234567890abcdef12345'
     const headSha = 'd55b1e0901234567890abcdef1234567890abcde'
     const syncedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
@@ -701,13 +703,13 @@ describe('WorkloadSourceSection', () => {
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments' },
         tool: 'argocd',
         syncStatus: 'OutOfSync',
-        latestRevision: headSha,
         syncedAt,
         sources: [
           {
             repoURL: 'https://github.com/acme/gitops',
             path: 'apps/payments',
             revision: deployedSha,
+            comparedRevision: headSha,
           },
         ],
       },
@@ -730,13 +732,13 @@ describe('WorkloadSourceSection', () => {
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'demo-app' },
         tool: 'argocd',
         syncStatus: 'Synced',
-        latestRevision: headSha,
         syncedAt,
         sources: [
           {
             repoURL: 'https://github.com/acme/gitops',
             path: 'apps/demo-app',
             revision: deployedSha,
+            comparedRevision: headSha,
           },
         ],
       },
@@ -754,7 +756,6 @@ describe('WorkloadSourceSection', () => {
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'selective-app' },
         tool: 'argocd',
         syncStatus: 'Synced',
-        latestRevision: headSha,
         sources: [],
       },
       deploymentUnknown: undefined,
@@ -764,36 +765,75 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('No deployment recorded yet')
     expect(host.textContent).not.toContain('Not synced yet')
-    expect(host.textContent).toContain('Compared revision d55b1e0 (Synced)')
     expect(host.textContent).not.toContain('branch has moved')
 
-    const sourceNotCurrentData = makeResponse({
+    // Flux sourceCurrent: false with unreadable source (no repoURL, keeps path)
+    const sourceUnconfirmedData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'cluster' },
-        tool: 'flux',
+        tool: 'fluxcd',
         syncStatus: 'Reconciling',
         syncedAt,
         sourceCurrent: false,
-        sources: [{ ref: 'main', revision: 'fedcba9876543210' }],
+        sources: [{ path: './clusters/prod', appliedRef: 'main', revision: 'fedcba9876543210' }],
       },
       deploymentUnknown: undefined,
     })
     act(() => {
-      root.render(<WorkloadSourceSection state={{ status: 'ready', data: sourceNotCurrentData }} />)
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: sourceUnconfirmedData }} />)
     })
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('main')
+    expect(host.textContent).toContain('clusters/prod')
     expect(host.textContent).toContain('Last recorded deployment fedcba9')
     expect(host.textContent).toMatch(/· \d+d ago/)
     expect(host.textContent).toContain('Source may have changed since this was applied.')
+    expect(host.querySelector('a')).toBeNull()
+
+    // Flux sourceCurrent: false with readable repoURL/path/targetRevision and failing/pending comparedRevision
+    const fluxAttemptedData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'payments' },
+        tool: 'fluxcd',
+        syncStatus: 'Reconciling',
+        syncedAt,
+        sourceCurrent: false,
+        sources: [
+          {
+            repoURL: 'https://github.com/acme/fleet',
+            path: './apps/payments',
+            appliedRef: 'main',
+            targetRevision: 'main',
+            revision: deployedSha,
+            comparedRevision: headSha,
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: fluxAttemptedData }} />)
+    })
+    expect(host.textContent).toContain('Flux Kustomization payments')
+    expect(host.textContent).toContain('main')
+    expect(host.textContent).toContain('acme/fleet/apps/payments')
+    expect(host.textContent).toContain('target main')
+    expect(host.textContent).toContain('Last recorded deployment abc1234')
+    expect(host.textContent).toContain('Source has changed since this was applied.')
+    expect(host.textContent).toContain('Last attempted d55b1e0 (Reconciling)')
+    expect(host.textContent).not.toContain('Compared revision')
+    expect(
+      host.querySelector(`a[href="https://github.com/acme/fleet/tree/${deployedSha}/apps/payments"]`),
+    ).not.toBeNull()
 
     const multiSourceRefData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'storefront' },
         tool: 'argocd',
-        syncStatus: 'Synced',
+        syncStatus: 'OutOfSync',
         syncedAt,
         sources: [
           {
@@ -805,6 +845,7 @@ describe('WorkloadSourceSection', () => {
             repoURL: 'https://github.com/acme/gitops-values',
             targetRevision: 'release-2',
             revision: deployedSha,
+            comparedRevision: headSha,
           },
         ],
       },
@@ -817,12 +858,13 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('values')
     expect(host.textContent).toContain('acme/gitops-values@abc1234')
     expect(host.textContent).toContain('(target release-2)')
+    expect(host.textContent).toContain('Compared revision d55b1e0 (OutOfSync)')
 
     const notSyncedData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'bootstrap' },
-        tool: 'flux',
+        tool: 'fluxcd',
         syncStatus: 'Reconciling',
         sources: [],
       },
@@ -841,7 +883,6 @@ describe('WorkloadSourceSection', () => {
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'new-app' },
         tool: 'argocd',
         syncStatus: 'OutOfSync',
-        latestRevision: headSha,
         sources: [],
       },
       deploymentUnknown: undefined,
@@ -850,10 +891,10 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: neverSyncedOutOfSync }} />)
     })
     expect(host.textContent).toContain('No deployment recorded yet')
-    expect(host.textContent).toContain('Compared revision d55b1e0 (OutOfSync)')
+    expect(host.textContent).toContain('OutOfSync')
   })
 
-  it('omits GitOps manager line for no_manager and shows honest copy for other deploymentUnknown reasons', () => {
+  it('omits GitOps manager line for no_manager and shows honest copy for other deploymentUnknown reasons including native Helm', () => {
     const noManagerHtml = renderToStaticMarkup(
       <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager' } }) }} />,
     )
@@ -874,6 +915,19 @@ describe('WorkloadSourceSection', () => {
       })
       expect(host.textContent).toContain(snippet)
     }
+
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({ deploymentUnknown: { reason: 'manager_unsupported', tool: 'helm' } }),
+          }}
+        />,
+      )
+    })
+    expect(host.textContent).toContain("Installed with Helm. Radar doesn't show Helm release revisions here yet.")
+    expect(host.textContent).not.toContain("doesn't expose a synced revision")
   })
 
   it('shows observed age, refresh error alongside cached data, and batch sample note when applicable', () => {
@@ -906,15 +960,62 @@ describe('WorkloadSourceSection', () => {
     act(() => retry!.click())
     expect(onRetry).toHaveBeenCalledTimes(1)
 
+    const threeMinutesAgo = new Date(Date.now() - 3 * 60 * 1000).toISOString()
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
     const cronWithImages = makeResponse({
       workload: { group: 'batch', kind: 'CronJob', namespace: 'shop', name: 'nightly' },
       observedAt: twoMinutesAgo,
-      images: [makeImage()],
+      images: [
+        makeImage({
+          container: 'nightly',
+          digest: 'sha256:newest',
+          pods: 1,
+          newestPodAt: threeMinutesAgo,
+          source: {
+            repository: { value: 'https://github.com/acme/nightly', from: 'provenance' },
+            revision: { value: '1111111aaaaaaa', from: 'provenance' },
+          },
+        }),
+        makeImage({
+          container: 'nightly',
+          digest: 'sha256:older',
+          pods: 3,
+          newestPodAt: twoHoursAgo,
+          source: {
+            repository: { value: 'https://github.com/acme/nightly', from: 'provenance' },
+            revision: { value: '2222222bbbbbbb', from: 'provenance' },
+          },
+        }),
+      ],
     })
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: cronWithImages }} />)
     })
     expect(host.textContent).toContain('based on the most recent Pods')
+    const batchRows = [...host.querySelectorAll<HTMLElement>('[data-container-kind]')]
+    expect(batchRows).toHaveLength(2)
+    expect(batchRows[0].textContent).toContain('1111111')
+    expect(batchRows[0].textContent).toContain('latest run 3m ago')
+    expect(batchRows[1].textContent).toContain('2222222')
+    expect(batchRows[1].textContent).toContain('latest run 2h ago')
+
+    // Replicated workloads do not display "latest run" even when newestPodAt is present.
+    const deployWithNewestPodAt = makeResponse({
+      observedAt: twoMinutesAgo,
+      images: [
+        makeImage({
+          newestPodAt: threeMinutesAgo,
+          source: {
+            repository: { value: 'https://github.com/acme/web', from: 'provenance' },
+            revision: { value: 'abcdef1234567890', from: 'provenance' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: deployWithNewestPodAt }} />)
+    })
+    expect(host.textContent).not.toContain('latest run')
   })
 
   it('exposes row details (image, digest, platform unknown), manager namespace tooltip, and keyboard-focusable truncated SHAs', () => {
@@ -945,8 +1046,7 @@ describe('WorkloadSourceSection', () => {
           manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd-prod', name: 'api-app' },
           tool: 'argocd',
           syncStatus: 'OutOfSync',
-          latestRevision: fullComparedSha,
-          sources: [{ revision: fullDeploySha }],
+          sources: [{ revision: fullDeploySha, comparedRevision: fullComparedSha }],
         },
         deploymentUnknown: undefined,
       })
