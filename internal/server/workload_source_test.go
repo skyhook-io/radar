@@ -723,7 +723,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 		}
 		src := got.Deployment.Sources[0]
 		if src.RepoURL != "https://github.com/acme/platform.git" || src.Path != "./prod/web" ||
-			src.Ref != "main" || src.Revision != "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ||
+			src.Ref != "" || src.AppliedRef != "main" || src.Revision != "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee" ||
 			got.Deployment.SyncedAt != "2026-11-28T12:00:00Z" {
 			t.Fatalf("unexpected Flux Kustomization source = %+v (syncedAt=%q)", src, got.Deployment.SyncedAt)
 		}
@@ -896,7 +896,7 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 		}
 	})
 
-	t.Run("Flux cross-namespace source denied omits repoURL and path with sourceCurrent false", func(t *testing.T) {
+	t.Run("Flux cross-namespace source denied omits repoURL and keeps path with sourceCurrent false", func(t *testing.T) {
 		dep, rs, _ := makeTestDeploymentAndPod("prod", "cross-ns-web", "unused:v1", "", "")
 		ks := &unstructured.Unstructured{
 			Object: map[string]any{
@@ -960,16 +960,16 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			t.Fatalf("cross-ns denied SourceCurrent = %v, want false", got.Deployment.SourceCurrent)
 		}
 		src := got.Deployment.Sources[0]
-		if src.RepoURL != "" || src.Path != "" || src.TargetRevision != "" ||
-			src.Ref != "main" || src.Revision != "9999999999999999999999999999999999999999" {
-			t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", src)
+		if src.RepoURL != "" || src.Path != "./prod/web" || src.TargetRevision != "" ||
+			src.Ref != "" || src.AppliedRef != "main" || src.Revision != "9999999999999999999999999999999999999999" {
+			t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/TargetRevision and kept Path/AppliedRef/Revision", src)
 		}
 		if strings.Contains(body, "private-fleet") {
 			t.Fatalf("response leaked unreadable cross-namespace GitRepository URL: %s", body)
 		}
 	})
 
-	t.Run("Flux Kustomization with absent source sets sourceCurrent false and omits path", func(t *testing.T) {
+	t.Run("Flux Kustomization with absent source sets sourceCurrent false and keeps path", func(t *testing.T) {
 		dep, rs, _ := makeTestDeploymentAndPod("prod", "absent-src-web", "unused:v1", "", "")
 		ks := &unstructured.Unstructured{
 			Object: map[string]any{
@@ -1012,9 +1012,9 @@ func TestWorkloadSource_DeploymentBlocks(t *testing.T) {
 			t.Fatalf("absent source SourceCurrent = %v, want false", got.Deployment.SourceCurrent)
 		}
 		src := got.Deployment.Sources[0]
-		if src.RepoURL != "" || src.Path != "" || src.TargetRevision != "" ||
-			src.Ref != "main" || src.Revision != "7777777777777777777777777777777777777777" {
-			t.Fatalf("absent source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", src)
+		if src.RepoURL != "" || src.Path != "./prod/web" || src.TargetRevision != "" ||
+			src.Ref != "" || src.AppliedRef != "main" || src.Revision != "7777777777777777777777777777777777777777" {
+			t.Fatalf("absent source = %+v, want empty RepoURL/TargetRevision and kept Path/AppliedRef/Revision", src)
 		}
 	})
 
@@ -1973,4 +1973,139 @@ func TestWorkloadSource_ConnectionBindingBeforeRBAC(t *testing.T) {
 			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
 		}
 	})
+}
+
+func TestWorkloadSource_ConnectionRetirementCancelsInFlightSAR(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+	useTestResourceCache(t, fake.NewClientset(append(testNamespaces("prod"), dep, rs)...))
+
+	// Hold every SAR open until the HTTP request context is canceled (or cleanup).
+	gate := make(chan struct{})
+	api := newDiscoveryAPI(t, gate, func(authv1.ResourceAttributes) (allowed, fail bool) {
+		return true, false
+	})
+	t.Cleanup(func() { close(gate) })
+	api.install(t)
+
+	env := newAuthTestServer(t)
+	// Leave AllowedNamespaces empty so authorizeWorkloadSourceRead triggers a SAR
+	// that blocks on `gate` inside newDiscoveryAPI until canceled by readCtx.
+	rec := httptest.NewRecorder()
+	router := chi.NewRouter()
+	router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+	req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		router.ServeHTTP(rec, req)
+	}()
+
+	select {
+	case <-api.arrived:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for SAR request")
+	}
+
+	// Retire the connection WITHOUT closing gate: readCtx must cancel the in-flight SAR!
+	k8s.RetireServingConnection()
+
+	select {
+	case <-done:
+	case <-time.After(1 * time.Second):
+		t.Fatal("handler blocked on in-flight SAR after connection retirement (r.WithContext(readCtx) missing)")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (body=%s)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestWorkloadSource_TransientManagerCheckReturnsUnavailable(t *testing.T) {
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+	argoApp := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "api-prod", "uid": "argo-uid-1"},
+			"spec": map[string]any{
+				"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+			},
+			"status": map[string]any{
+				"reconciledAt": "2026-11-28T10:00:00Z",
+				"sync": map[string]any{
+					"status":   "Synced",
+					"revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+					"comparedTo": map[string]any{
+						"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+					},
+				},
+				"resources": []any{
+					map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "api"},
+				},
+			},
+		},
+	}
+	initWorkloadSourceCaches(t, append(testNamespaces("prod", "argocd"), dep, rs), []runtime.Object{argoApp}, argoAppGVR)
+
+	// Fail the exact `get applications` SAR in argocd while allowing `list applications`
+	// so ownership resolves the lead but exact manager check returns ownership.Undecided.
+	api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+		if attrs.Group == "argoproj.io" && attrs.Resource == "applications" && attrs.Namespace == "argocd" && attrs.Verb == "get" {
+			return false, true
+		}
+		return true, false
+	})
+	api.install(t)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod", "argocd"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	perms.SetCanI("list", "", "nodes", "", false)
+	env.srv.seedUserPerms("alice", nil, perms)
+
+	resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", "alice", "")
+	body := readBody(t, resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", resp.StatusCode, body)
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if got.Deployment != nil || got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
+		t.Fatalf("transient manager SAR failure got (%+v, %+v), want %s", got.Deployment, got.DeploymentUnknown, gitops.DeploymentUnknownManagerUnavailable)
+	}
+}
+
+func TestWorkloadSource_CacheControlOnErrors(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("prod")...))
+
+	s := &Server{listenAddress: "127.0.0.1"}
+	router := newUnauthWorkloadSourceRouter(s)
+
+	// Unsupported kind -> 400 must still carry Cache-Control: private, no-store.
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/configmaps/prod/cm/source", nil))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("400 error Cache-Control = %q, want private, no-store", cc)
+	}
+
+	// Not found workload -> 404 must still carry Cache-Control: private, no-store.
+	rec404 := httptest.NewRecorder()
+	router.ServeHTTP(rec404, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/missing/source", nil))
+	if rec404.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", rec404.Code)
+	}
+	if cc := rec404.Header().Get("Cache-Control"); cc != "private, no-store" {
+		t.Fatalf("404 error Cache-Control = %q, want private, no-store", cc)
+	}
 }

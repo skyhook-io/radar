@@ -22,6 +22,7 @@ func TestSelectDeployedManager(t *testing.T) {
 		claims     []ManagerClaimSummary
 		wantRef    resourceid.Ref
 		wantReason string
+		wantTool   string
 	}{
 		{name: "none", state: "none", wantReason: DeploymentUnknownNoManager},
 		{name: "shared", state: "shared", lead: &argoLead, wantReason: DeploymentUnknownManagerAmbiguous},
@@ -113,6 +114,7 @@ func TestSelectDeployedManager(t *testing.T) {
 			lead:       &helmLead,
 			claims:     []ManagerClaimSummary{{Source: ClaimHelmRelease, Check: "not-recording"}},
 			wantReason: DeploymentUnknownManagerUnsupported,
+			wantTool:   "helm",
 		},
 	}
 
@@ -120,8 +122,8 @@ func TestSelectDeployedManager(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gotRef, gotUnknown := SelectDeployedManager(tc.state, tc.lead, tc.claims)
 			if tc.wantReason != "" {
-				if gotUnknown == nil || gotUnknown.Reason != tc.wantReason {
-					t.Fatalf("SelectDeployedManager = (%+v, %+v), want unknown reason %q", gotRef, gotUnknown, tc.wantReason)
+				if gotUnknown == nil || gotUnknown.Reason != tc.wantReason || gotUnknown.Tool != tc.wantTool {
+					t.Fatalf("SelectDeployedManager = (%+v, %+v), want unknown {Reason:%q Tool:%q}", gotRef, gotUnknown, tc.wantReason, tc.wantTool)
 				}
 				return
 			}
@@ -355,12 +357,12 @@ func TestResolveDeployedSource_ArgoSelectiveSyncComparisonAndRefAliases(t *testi
 		if len(got.Sources) != 0 || got.SyncedAt != "" {
 			t.Fatalf("selective sync must not become deployment: Sources=%+v SyncedAt=%q", got.Sources, got.SyncedAt)
 		}
-		if got.SyncStatus != "OutOfSync" || got.LatestRevision != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
-			t.Fatalf("comparison fields: SyncStatus=%q LatestRevision=%q", got.SyncStatus, got.LatestRevision)
+		if got.SyncStatus != "OutOfSync" {
+			t.Fatalf("comparison fields: SyncStatus=%q", got.SyncStatus)
 		}
 	})
 
-	t.Run("no history with Synced comparison stays in syncStatus and latestRevision only", func(t *testing.T) {
+	t.Run("no history with Synced comparison stays in syncStatus only", func(t *testing.T) {
 		app := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "argoproj.io/v1alpha1",
@@ -388,8 +390,8 @@ func TestResolveDeployedSource_ArgoSelectiveSyncComparisonAndRefAliases(t *testi
 		if got.Sources == nil || len(got.Sources) != 0 || got.SyncedAt != "" {
 			t.Fatalf("comparison must not become deployed source: Sources=%#v SyncedAt=%q", got.Sources, got.SyncedAt)
 		}
-		if got.SyncStatus != "Synced" || got.LatestRevision != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
-			t.Fatalf("SyncStatus=%q LatestRevision=%q", got.SyncStatus, got.LatestRevision)
+		if got.SyncStatus != "Synced" {
+			t.Fatalf("SyncStatus=%q", got.SyncStatus)
 		}
 	})
 
@@ -540,12 +542,12 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	want := &Deployment{
 		Scope:      DeploymentScopeManager,
 		Manager:    resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps"),
-		Tool:       DeploymentToolFlux,
+		Tool:       "fluxcd",
 		SyncStatus: "Synced",
 		Sources: []DeploymentSource{{
 			RepoURL:        "https://github.com/acme/fleet-infra.git",
 			Path:           "./clusters/prod/apps",
-			Ref:            "main",
+			AppliedRef:     "main",
 			Revision:       "0123456789abcdef0123456789abcdef01234567",
 			TargetRevision: "main",
 		}},
@@ -555,8 +557,8 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 
-	// Cross-namespace source that caller cannot read: unproven (sourceCurrent=false,
-	// spec-derived path/repoURL/targetRevision omitted, deployed revision kept).
+	// Cross-namespace source that caller cannot read: sourceCurrent=false,
+	// repoURL and targetRevision omitted, Kustomization's own path and deployed revision kept.
 	ksCross := ks.DeepCopy()
 	_ = unstructured.SetNestedField(ksCross.Object, "restricted", "spec", "sourceRef", "namespace")
 	gotNoURL, unknown := ResolveDeployedSource(ksCross, func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false })
@@ -566,13 +568,13 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	if gotNoURL.SourceCurrent == nil || *gotNoURL.SourceCurrent != false {
 		t.Fatalf("cross-ns denied SourceCurrent = %v, want false", gotNoURL.SourceCurrent)
 	}
-	if gotNoURL.Sources[0].RepoURL != "" || gotNoURL.Sources[0].Path != "" || gotNoURL.Sources[0].TargetRevision != "" ||
-		gotNoURL.Sources[0].Ref != "main" || gotNoURL.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
-		t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/Path/TargetRevision and kept Ref/Revision", gotNoURL.Sources[0])
+	if gotNoURL.Sources[0].RepoURL != "" || gotNoURL.Sources[0].Path != "./clusters/prod/apps" || gotNoURL.Sources[0].TargetRevision != "" ||
+		gotNoURL.Sources[0].Ref != "" || gotNoURL.Sources[0].AppliedRef != "main" || gotNoURL.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("cross-ns denied source = %+v, want empty RepoURL/TargetRevision and kept Path/AppliedRef/Revision", gotNoURL.Sources[0])
 	}
 
 	// Absent source (same-namespace sourceRef not present in cache) or nil lookup:
-	// must also count as unproven.
+	// sourceCurrent=false, repoURL/targetRevision omitted, Kustomization path kept.
 	for _, tc := range []struct {
 		name   string
 		lookup FluxSourceLookup
@@ -589,8 +591,9 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 				t.Fatalf("SourceCurrent = %v, want false", gotAbsent.SourceCurrent)
 			}
 			wantSrc := DeploymentSource{
-				Ref:      "main",
-				Revision: "0123456789abcdef0123456789abcdef01234567",
+				Path:       "./clusters/prod/apps",
+				AppliedRef: "main",
+				Revision:   "0123456789abcdef0123456789abcdef01234567",
 			}
 			if gotAbsent.Sources[0] != wantSrc {
 				t.Fatalf("source = %+v, want %+v", gotAbsent.Sources[0], wantSrc)
@@ -599,7 +602,7 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	}
 
 	// Changed sourceRef / path before reconciliation (generation > observedGeneration):
-	// keep revision + syncedAt, omit repoURL/path/targetRevision, set sourceCurrent=false.
+	// keep revision + syncedAt + current path, omit unreadable new-repo URL, set sourceCurrent=false.
 	ksChanged := ks.DeepCopy()
 	_ = unstructured.SetNestedField(ksChanged.Object, int64(3), "metadata", "generation")
 	_ = unstructured.SetNestedField(ksChanged.Object, "./clusters/other", "spec", "path")
@@ -608,14 +611,15 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	if gotChanged.SourceCurrent == nil || *gotChanged.SourceCurrent != false {
 		t.Fatalf("changed sourceRef SourceCurrent = %v, want false", gotChanged.SourceCurrent)
 	}
-	if len(gotChanged.Sources) != 1 || gotChanged.Sources[0].RepoURL != "" || gotChanged.Sources[0].Path != "" ||
-		gotChanged.Sources[0].TargetRevision != "" || gotChanged.Sources[0].Ref != "main" ||
+	if len(gotChanged.Sources) != 1 || gotChanged.Sources[0].RepoURL != "" || gotChanged.Sources[0].Path != "./clusters/other" ||
+		gotChanged.Sources[0].TargetRevision != "" || gotChanged.Sources[0].AppliedRef != "main" ||
 		gotChanged.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" || gotChanged.SyncedAt != "2026-11-28T14:00:00Z" {
 		t.Fatalf("changed sourceRef deployment = %+v", gotChanged)
 	}
 
-	// In-place URL edit on GitRepository while Kustomization is still Ready=True:
+	// In-place URL edit on readable GitRepository while Kustomization is still Ready=True:
 	// (a) GitRepository generation drifted, or (b) GitRepository reconciled a new artifact revision.
+	// Readable source keeps current repoURL/path/targetRevision qualified by sourceCurrent=false.
 	repoEdited := gitRepo.DeepCopy()
 	_ = unstructured.SetNestedField(repoEdited.Object, int64(2), "metadata", "generation")
 	_ = unstructured.SetNestedField(repoEdited.Object, "https://github.com/acme/repo-b.git", "spec", "url")
@@ -625,7 +629,7 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	if gotEdited.SourceCurrent == nil || *gotEdited.SourceCurrent != false {
 		t.Fatalf("in-place URL edit (gen drift) SourceCurrent = %v, want false", gotEdited.SourceCurrent)
 	}
-	if len(gotEdited.Sources) != 1 || gotEdited.Sources[0].RepoURL != "" || gotEdited.Sources[0].Path != "" ||
+	if len(gotEdited.Sources) != 1 || gotEdited.Sources[0].RepoURL != "https://github.com/acme/repo-b.git" || gotEdited.Sources[0].Path != "./clusters/prod/apps" ||
 		gotEdited.Sources[0].Revision != "0123456789abcdef0123456789abcdef01234567" {
 		t.Fatalf("in-place URL edit (gen drift) deployment = %+v", gotEdited)
 	}
@@ -637,7 +641,7 @@ func TestResolveDeployedSource_FluxKustomization(t *testing.T) {
 	gotNewArt, _ := ResolveDeployedSource(ks, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
 		return repoNewArtifact, true
 	})
-	if gotNewArt.SourceCurrent == nil || *gotNewArt.SourceCurrent != false || gotNewArt.Sources[0].RepoURL != "" {
+	if gotNewArt.SourceCurrent == nil || *gotNewArt.SourceCurrent != false || gotNewArt.Sources[0].RepoURL != "https://github.com/acme/repo-b.git" {
 		t.Fatalf("in-place URL edit (artifact mismatch) deployment = %+v", gotNewArt)
 	}
 }
@@ -758,14 +762,17 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 		t.Fatalf("failed upgrade SourceCurrent = %v, want false", gotFailed.SourceCurrent)
 	}
 	wantFailedSrc := []DeploymentSource{{
-		Chart:    "api-chart",
-		Revision: "1.8.2",
+		RepoURL:          "oci://registry.example.com/charts",
+		Chart:            "api-chart",
+		Revision:         "1.8.2",
+		ComparedRevision: "1.9.0",
+		TargetRevision:   "2.x",
 	}}
 	if !reflect.DeepEqual(gotFailed.Sources, wantFailedSrc) || gotFailed.SyncedAt != "2026-11-28T13:00:00Z" {
 		t.Fatalf("failed upgrade deployment = %+v, want sources=%+v syncedAt=2026-11-28T13:00:00Z", gotFailed, wantFailedSrc)
 	}
 
-	// In-place URL edit on HelmRepository: source URL omitted and sourceCurrent=false.
+	// In-place URL edit on readable HelmRepository: source URL kept with sourceCurrent=false.
 	repoEdited := helmRepo.DeepCopy()
 	_ = unstructured.SetNestedField(repoEdited.Object, int64(2), "metadata", "generation")
 	_ = unstructured.SetNestedField(repoEdited.Object, "oci://other-registry.example.com/charts", "spec", "url")
@@ -773,15 +780,15 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 		return repoEdited, true
 	})
 	if gotRepoEdited.SourceCurrent == nil || *gotRepoEdited.SourceCurrent != false ||
-		len(gotRepoEdited.Sources) != 1 || gotRepoEdited.Sources[0].RepoURL != "" ||
-		gotRepoEdited.Sources[0].TargetRevision != "" || gotRepoEdited.Sources[0].Chart != "api-chart" {
+		len(gotRepoEdited.Sources) != 1 || gotRepoEdited.Sources[0].RepoURL != "oci://other-registry.example.com/charts" ||
+		gotRepoEdited.Sources[0].TargetRevision != "1.x" || gotRepoEdited.Sources[0].Chart != "api-chart" {
 		t.Fatalf("in-place HelmRepository URL edit deployment = %+v", gotRepoEdited)
 	}
 
-	// Absent or unreadable source (including nil lookup, absent HelmRepository,
-	// absent status.helmChart, and HelmChart whose upstream HelmRepository is absent):
-	// must count as unproven (sourceCurrent=false, repoURL & targetRevision omitted,
-	// deployed chart & revision kept).
+	// Absent or unreadable backing source (nil lookup, absent HelmRepository,
+	// or readable HelmChart with absent upstream HelmRepository): omit repoURL & targetRevision
+	// with sourceCurrent=false; when HelmRepository is readable but status.helmChart is absent,
+	// keep repoURL & targetRevision qualified with sourceCurrent=false.
 	hrWithChart := hr.DeepCopy()
 	_ = unstructured.SetNestedField(hrWithChart.Object, "flux-system/apps-api", "status", "helmChart")
 	helmChart := &unstructured.Unstructured{
@@ -803,28 +810,43 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 	}
 
 	unprovenCases := []struct {
-		name   string
-		obj    *unstructured.Unstructured
-		lookup FluxSourceLookup
+		name    string
+		obj     *unstructured.Unstructured
+		lookup  FluxSourceLookup
+		wantSrc DeploymentSource
 	}{
 		{
 			name:   "absent HelmRepository",
 			obj:    hr,
 			lookup: func(resourceid.Ref) (*unstructured.Unstructured, bool) { return nil, false },
+			wantSrc: DeploymentSource{
+				Chart:    "api-chart",
+				Revision: "1.8.2",
+			},
 		},
 		{
 			name:   "nil lookup",
 			obj:    hr,
 			lookup: nil,
+			wantSrc: DeploymentSource{
+				Chart:    "api-chart",
+				Revision: "1.8.2",
+			},
 		},
 		{
-			name: "absent or unreadable status.helmChart even when HelmRepository is readable",
+			name: "absent or unreadable status.helmChart when HelmRepository is readable",
 			obj:  hrWithChart,
 			lookup: func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
 				if ref.Kind == "HelmRepository" {
 					return helmRepo, true
 				}
 				return nil, false
+			},
+			wantSrc: DeploymentSource{
+				RepoURL:        "oci://registry.example.com/charts",
+				Chart:          "api-chart",
+				Revision:       "1.8.2",
+				TargetRevision: "1.x",
 			},
 		},
 		{
@@ -835,6 +857,10 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 					return helmChart, true
 				}
 				return nil, false
+			},
+			wantSrc: DeploymentSource{
+				Chart:    "api-chart",
+				Revision: "1.8.2",
 			},
 		},
 	}
@@ -847,12 +873,8 @@ func TestResolveDeployedSource_FluxHelmRelease(t *testing.T) {
 			if gotUnproven.SourceCurrent == nil || *gotUnproven.SourceCurrent != false {
 				t.Fatalf("SourceCurrent = %v, want false", gotUnproven.SourceCurrent)
 			}
-			wantSrc := DeploymentSource{
-				Chart:    "api-chart",
-				Revision: "1.8.2",
-			}
-			if gotUnproven.Sources[0] != wantSrc {
-				t.Fatalf("source = %+v, want %+v (TargetRevision and RepoURL must be omitted)", gotUnproven.Sources[0], wantSrc)
+			if gotUnproven.Sources[0] != tc.wantSrc {
+				t.Fatalf("source = %+v, want %+v", gotUnproven.Sources[0], tc.wantSrc)
 			}
 		})
 	}
@@ -917,13 +939,13 @@ func TestResolveDeployedSource_ArgoOutOfSyncAndSourceChange(t *testing.T) {
 			Tool:       DeploymentToolArgoCD,
 			SyncStatus: "OutOfSync",
 			Sources: []DeploymentSource{{
-				RepoURL:        "https://github.com/acme/gitops.git",
-				Path:           "apps/api/prod",
-				Revision:       "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-				TargetRevision: "main",
+				RepoURL:          "https://github.com/acme/gitops.git",
+				Path:             "apps/api/prod",
+				Revision:         "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				ComparedRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				TargetRevision:   "main",
 			}},
-			SyncedAt:       "2026-11-28T10:00:00Z",
-			LatestRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+			SyncedAt: "2026-11-28T10:00:00Z",
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("got %+v\nwant %+v", got, want)
@@ -968,15 +990,15 @@ func TestResolveDeployedSource_ArgoOutOfSyncAndSourceChange(t *testing.T) {
 		if unknown != nil || got == nil {
 			t.Fatalf("got (%+v, %+v)", got, unknown)
 		}
-		if got.SyncStatus != "OutOfSync" || got.LatestRevision != "" || got.SyncedAt != "2026-11-28T10:00:00Z" {
+		if got.SyncStatus != "OutOfSync" || got.SyncedAt != "2026-11-28T10:00:00Z" {
 			t.Fatalf("unexpected deployment metadata = %+v", got)
 		}
-		if len(got.Sources) != 1 || got.Sources[0].Path != "apps/staging" || got.Sources[0].Revision != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
-			t.Fatalf("Sources = %+v, want deployed path apps/staging", got.Sources)
+		if len(got.Sources) != 1 || got.Sources[0].Path != "apps/staging" || got.Sources[0].Revision != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || got.Sources[0].ComparedRevision != "" {
+			t.Fatalf("Sources = %+v, want deployed path apps/staging and empty ComparedRevision", got.Sources)
 		}
 	})
 
-	t.Run("multi-source OutOfSync reports deployed history sources and latestRevision", func(t *testing.T) {
+	t.Run("multi-source OutOfSync reports deployed history sources and per-source comparedRevision", func(t *testing.T) {
 		app := &unstructured.Unstructured{
 			Object: map[string]any{
 				"apiVersion": "argoproj.io/v1alpha1",
@@ -1012,13 +1034,12 @@ func TestResolveDeployedSource_ArgoOutOfSyncAndSourceChange(t *testing.T) {
 		if unknown != nil || got == nil {
 			t.Fatalf("got (%+v, %+v)", got, unknown)
 		}
-		if got.SyncStatus != "OutOfSync" || got.SyncedAt != "2026-11-28T12:00:00Z" ||
-			got.LatestRevision != "2.5.0, bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" {
+		if got.SyncStatus != "OutOfSync" || got.SyncedAt != "2026-11-28T12:00:00Z" {
 			t.Fatalf("unexpected multi-source OutOfSync deployment = %+v", got)
 		}
 		wantSources := []DeploymentSource{
-			{RepoURL: "https://charts.example.com", Chart: "payments", Revision: "2.4.1", TargetRevision: "2.4.*"},
-			{RepoURL: "https://github.com/acme/values.git", Path: "prod", Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", TargetRevision: "main"},
+			{RepoURL: "https://charts.example.com", Chart: "payments", Revision: "2.4.1", ComparedRevision: "2.5.0", TargetRevision: "2.4.*"},
+			{RepoURL: "https://github.com/acme/values.git", Path: "prod", Revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ComparedRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", TargetRevision: "main"},
 		}
 		if !reflect.DeepEqual(got.Sources, wantSources) {
 			t.Fatalf("Sources = %+v\nwant %+v", got.Sources, wantSources)
@@ -1213,6 +1234,21 @@ func TestRedactDeploymentURL(t *testing.T) {
 			raw:  "https://git.internal/org/repo%00",
 			want: "",
 		},
+		{
+			name: "argo host-only OCI repoURL docker hub accepted",
+			raw:  "registry-1.docker.io",
+			want: "registry-1.docker.io",
+		},
+		{
+			name: "argo host-only OCI repoURL private ECR accepted",
+			raw:  "123456789012.dkr.ecr.us-east-1.amazonaws.com",
+			want: "123456789012.dkr.ecr.us-east-1.amazonaws.com",
+		},
+		{
+			name: "schemeless single-label word without path still rejected",
+			raw:  "not-an-fqdn",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
@@ -1226,4 +1262,225 @@ func TestRedactDeploymentURL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSelectDeployedManager_PreInventoryAndDeletedFluxHelmRelease(t *testing.T) {
+	fluxHR := resourceid.NewRef("helm.toolkit.fluxcd.io", "HelmRelease", "apps", "api")
+	fluxKS := resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps")
+
+	// Pre-v2.7 Flux HelmRelease (no status.inventory -> unreadable) plus native Helm annotations written by helm-controller.
+	gotRef, gotUnknown := SelectDeployedManager("claimed", &fluxHR, []ManagerClaimSummary{
+		{Source: ClaimFluxHelmRelease, Check: "unreadable"},
+		{Source: ClaimHelmRelease, Check: "not-recording"},
+	})
+	if gotUnknown != nil || gotRef != fluxHR {
+		t.Fatalf("pre-inventory Flux HelmRelease = (%+v, %+v), want (%+v, nil)", gotRef, gotUnknown, fluxHR)
+	}
+
+	// Flux Kustomization with unreadable/unchecked claim is accepted.
+	gotKS, gotKSUnknown := SelectDeployedManager("claimed", &fluxKS, []ManagerClaimSummary{
+		{Source: ClaimFluxKustomization, Check: "unreadable"},
+	})
+	if gotKSUnknown != nil || gotKS != fluxKS {
+		t.Fatalf("claimed Flux Kustomization = (%+v, %+v), want (%+v, nil)", gotKS, gotKSUnknown, fluxKS)
+	}
+
+	// Deleted Flux HelmRelease (missing) plus leftover native Helm annotation -> no_manager (not manager_ambiguous).
+	gotDelRef, gotDelUnknown := SelectDeployedManager("claimed", &fluxHR, []ManagerClaimSummary{
+		{Source: ClaimFluxHelmRelease, Check: "missing"},
+		{Source: ClaimHelmRelease, Check: "not-recording"},
+	})
+	if gotDelUnknown == nil || gotDelUnknown.Reason != DeploymentUnknownNoManager {
+		t.Fatalf("deleted Flux HelmRelease = (%+v, %+v), want reason %q", gotDelRef, gotDelUnknown, DeploymentUnknownNoManager)
+	}
+}
+
+func TestResolveDeployedSource_FluxHelmReleaseFromGitAndBucket(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		sourceKind string
+		specChart  string
+		srcObj     *unstructured.Unstructured
+		wantURL    string
+	}{
+		{
+			name:       "GitRepository chart path",
+			sourceKind: "GitRepository",
+			specChart:  "./charts/podinfo",
+			srcObj: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "source.toolkit.fluxcd.io/v1",
+				"kind":       "GitRepository",
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "podinfo-git", "generation": int64(1)},
+				"spec":       map[string]any{"url": "https://github.com/stefanprodan/podinfo.git"},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+				},
+			}},
+			wantURL: "https://github.com/stefanprodan/podinfo.git",
+		},
+		{
+			name:       "Bucket chart path",
+			sourceKind: "Bucket",
+			specChart:  "charts/podinfo",
+			srcObj: &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "source.toolkit.fluxcd.io/v1",
+				"kind":       "Bucket",
+				"metadata":   map[string]any{"namespace": "flux-system", "name": "podinfo-bucket", "generation": int64(1)},
+				"spec":       map[string]any{"endpoint": "s3.amazonaws.com", "bucketName": "helm-charts"},
+				"status": map[string]any{
+					"observedGeneration": int64(1),
+					"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+				},
+			}},
+			wantURL: "s3.amazonaws.com/helm-charts",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hr := &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "helm.toolkit.fluxcd.io/v2",
+					"kind":       "HelmRelease",
+					"metadata":   map[string]any{"namespace": "apps", "name": "podinfo", "generation": int64(1)},
+					"spec": map[string]any{
+						"chart": map[string]any{
+							"spec": map[string]any{
+								"chart": tc.specChart,
+								"sourceRef": map[string]any{
+									"kind":      tc.sourceKind,
+									"name":      tc.srcObj.GetName(),
+									"namespace": "flux-system",
+								},
+							},
+						},
+					},
+					"status": map[string]any{
+						"observedGeneration":    int64(1),
+						"lastAppliedRevision":   "6.5.0",
+						"lastAttemptedRevision": "6.5.0",
+						"conditions":            []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+						"history": []any{
+							map[string]any{
+								"version":      int64(1),
+								"chartName":    "podinfo",
+								"chartVersion": "6.5.0",
+								"status":       "deployed",
+								"lastDeployed": "2026-11-28T13:00:00Z",
+							},
+						},
+					},
+				},
+			}
+			got, unknown := ResolveDeployedSource(hr, func(ref resourceid.Ref) (*unstructured.Unstructured, bool) {
+				if ref.Kind == tc.sourceKind && ref.Name == tc.srcObj.GetName() {
+					return tc.srcObj, true
+				}
+				return nil, false
+			})
+			if unknown != nil || got == nil || len(got.Sources) != 1 {
+				t.Fatalf("got (%+v, %+v)", got, unknown)
+			}
+			if got.SourceCurrent != nil {
+				t.Fatalf("SourceCurrent = %v, want nil (current)", *got.SourceCurrent)
+			}
+			if got.Sources[0].RepoURL != tc.wantURL || got.Sources[0].Chart != "podinfo" || got.Sources[0].Revision != "6.5.0" {
+				t.Fatalf("source = %+v, want RepoURL=%q Chart=podinfo Revision=6.5.0", got.Sources[0], tc.wantURL)
+			}
+		})
+	}
+}
+
+func TestParseFluxRevision_RefContainingAt(t *testing.T) {
+	ref, rev := parseFluxRevision("release/v1.0@prod@sha1:0123456789abcdef0123456789abcdef01234567")
+	if ref != "release/v1.0@prod" || rev != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("parseFluxRevision = (%q, %q), want (%q, %q)", ref, rev, "release/v1.0@prod", "0123456789abcdef0123456789abcdef01234567")
+	}
+}
+
+func TestResolveDeployedSource_FluxSourceWithQualifier(t *testing.T) {
+	ks := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+			"kind":       "Kustomization",
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "apps", "generation": int64(2)},
+			"spec": map[string]any{
+				"path":      "./clusters/prod/apps",
+				"sourceRef": map[string]any{"kind": "GitRepository", "name": "fleet-infra"},
+			},
+			"status": map[string]any{
+				"observedGeneration":    int64(2),
+				"lastAppliedRevision":   "main@sha1:1111111111111111111111111111111111111111",
+				"lastAttemptedRevision": "main@sha1:1111111111111111111111111111111111111111",
+				"conditions":            []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(2)}},
+			},
+		},
+	}
+	gitRepoMoved := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "source.toolkit.fluxcd.io/v1",
+			"kind":       "GitRepository",
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "fleet-infra", "generation": int64(1)},
+			"spec": map[string]any{
+				"url": "https://github.com/acme/fleet-infra.git",
+				"ref": map[string]any{"branch": "main"},
+			},
+			"status": map[string]any{
+				"observedGeneration": int64(1),
+				"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+				"artifact":           map[string]any{"revision": "main@sha1:2222222222222222222222222222222222222222"},
+			},
+		},
+	}
+
+	t.Run("monorepo lag keeps repoURL, path, targetRevision with sourceCurrent=false", func(t *testing.T) {
+		got, unknown := ResolveDeployedSource(ks, func(resourceid.Ref) (*unstructured.Unstructured, bool) {
+			return gitRepoMoved, true
+		})
+		if unknown != nil || got == nil || len(got.Sources) != 1 {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.SourceCurrent == nil || *got.SourceCurrent != false {
+			t.Fatalf("SourceCurrent = %v, want false", got.SourceCurrent)
+		}
+		src := got.Sources[0]
+		if src.RepoURL != "https://github.com/acme/fleet-infra.git" || src.Path != "./clusters/prod/apps" || src.TargetRevision != "main" {
+			t.Fatalf("monorepo lag stripped readable source fields: %+v", src)
+		}
+	})
+
+	t.Run("failing reconcile keeps readable repoURL and path with sourceCurrent=false", func(t *testing.T) {
+		ksFail := ks.DeepCopy()
+		_ = unstructured.SetNestedField(ksFail.Object, "main@sha1:2222222222222222222222222222222222222222", "status", "lastAttemptedRevision")
+		_ = unstructured.SetNestedSlice(ksFail.Object, []any{map[string]any{"type": "Ready", "status": "False", "observedGeneration": int64(2)}}, "status", "conditions")
+		got, unknown := ResolveDeployedSource(ksFail, func(resourceid.Ref) (*unstructured.Unstructured, bool) {
+			return gitRepoMoved, true
+		})
+		if unknown != nil || got == nil || len(got.Sources) != 1 {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.SourceCurrent == nil || *got.SourceCurrent != false {
+			t.Fatalf("SourceCurrent = %v, want false", got.SourceCurrent)
+		}
+		src := got.Sources[0]
+		if src.RepoURL != "https://github.com/acme/fleet-infra.git" || src.Path != "./clusters/prod/apps" || src.TargetRevision != "main" ||
+			src.AppliedRef != "main" || src.Ref != "" || src.ComparedRevision != "2222222222222222222222222222222222222222" {
+			t.Fatalf("failing reconcile source = %+v, want readable fields + AppliedRef=main + ComparedRevision=2222...", src)
+		}
+	})
+
+	t.Run("RBAC-denied source keeps Kustomization path and omits repoURL with sourceCurrent=false", func(t *testing.T) {
+		got, unknown := ResolveDeployedSource(ks, func(resourceid.Ref) (*unstructured.Unstructured, bool) {
+			return nil, false
+		})
+		if unknown != nil || got == nil || len(got.Sources) != 1 {
+			t.Fatalf("got (%+v, %+v)", got, unknown)
+		}
+		if got.SourceCurrent == nil || *got.SourceCurrent != false {
+			t.Fatalf("SourceCurrent = %v, want false", got.SourceCurrent)
+		}
+		src := got.Sources[0]
+		if src.RepoURL != "" || src.TargetRevision != "" || src.Path != "./clusters/prod/apps" {
+			t.Fatalf("RBAC-denied source = %+v, want empty RepoURL/TargetRevision and kept Path", src)
+		}
+	})
 }
