@@ -29,10 +29,6 @@ const connectionProbeTimeoutHeadroom = time.Second
 // ContextSwitchCallback is called when the context is switched
 type ContextSwitchCallback func(newContext string)
 
-// NamespaceRescopeCallback is called when the active cache namespace changes
-// without switching kubeconfig contexts.
-type NamespaceRescopeCallback func(namespace string)
-
 // ContextSwitchProgressCallback is called with progress updates during context switch
 type ContextSwitchProgressCallback func(message string)
 
@@ -48,7 +44,6 @@ type TimelineReinitFunc func() error
 var (
 	beforeContextSwitchCallbacks   []ContextSwitchCallback
 	contextSwitchCallbacks         []func(string, string)
-	namespaceRescopeCallbacks      []NamespaceRescopeCallback
 	contextSwitchProgressCallbacks []ContextSwitchProgressCallback
 	contextSwitchMu                sync.RWMutex
 	timelineResetFunc              TimelineResetFunc
@@ -160,14 +155,6 @@ func OnContextSwitchComplete(callback func(name, switchID string)) {
 	contextSwitchMu.Lock()
 	defer contextSwitchMu.Unlock()
 	contextSwitchCallbacks = append(contextSwitchCallbacks, callback)
-}
-
-// OnNamespaceRescope registers a callback for local --namespace-scope cache
-// rescope completion.
-func OnNamespaceRescope(callback NamespaceRescopeCallback) {
-	contextSwitchMu.Lock()
-	defer contextSwitchMu.Unlock()
-	namespaceRescopeCallbacks = append(namespaceRescopeCallbacks, callback)
 }
 
 // OnContextSwitchProgress registers a callback for progress updates during context switch
@@ -922,12 +909,11 @@ func PerformNamespaceRescope(namespace string) error {
 		if !Admit(operation, rollback, ConnectionStatus{State: StateConnected, Context: rollback.ContextName(), ClusterName: rollback.ClusterName()}) {
 			return context.Canceled
 		}
-		notifyNamespaceRescopeCallbacks(previousNamespace)
 		return fmt.Errorf("subsystem init failed: %w; restored previous namespace %q", err, previousNamespace)
 	}
 
 	// A newer operation may have started after our init completed; it now owns
-	// the cache, so don't announce our (now-stale) namespace to callbacks.
+	// the cache, so don't admit the superseded build.
 	if currentOperationGen() != myGen {
 		log.Printf("[ops] Namespace rescope to %q superseded by a newer operation after init", safeNamespace)
 		return fmt.Errorf("namespace rescope to %q superseded by a newer operation", namespace)
@@ -939,7 +925,6 @@ func PerformNamespaceRescope(namespace string) error {
 	if !Admit(operation, build, ConnectionStatus{State: StateConnected, Context: build.ContextName(), ClusterName: build.ClusterName()}) {
 		return context.Canceled
 	}
-	notifyNamespaceRescopeCallbacks(namespace)
 
 	return nil
 }
@@ -963,15 +948,4 @@ func reinitializeNamespaceScope(namespace, resetMessage string) (*Connection, er
 	}
 	logTiming("   [ops] InitAllSubsystems: %v", time.Since(t))
 	return build, nil
-}
-
-func notifyNamespaceRescopeCallbacks(namespace string) {
-	contextSwitchMu.RLock()
-	callbacks := make([]NamespaceRescopeCallback, len(namespaceRescopeCallbacks))
-	copy(callbacks, namespaceRescopeCallbacks)
-	contextSwitchMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(namespace)
-	}
 }

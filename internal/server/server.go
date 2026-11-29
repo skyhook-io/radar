@@ -2026,23 +2026,15 @@ func (s *Server) canReadUserDecision(ctx context.Context, user *auth.User, group
 	})
 }
 
-// canReadUserSAR runs a single fresh SubjectAccessReview for (group, resource,
-// namespace, verb) against the current apiserver, bypassing the shared
-// permission cache entirely. It returns (allowed, authoritative): authoritative
-// is false when the apiserver couldn't be consulted (no client, SAR error,
-// timeout), in which case allowed is a fail-closed false that callers must not
-// cache — the next call retries.
-//
-// canReadUser wraps this behind the shared cache. The SSE change authorizer
-// calls it directly instead: reusing the shared cache there would let a decision
-// already up to the cache TTL old be re-cached under the SSE memo's own TTL,
-// stacking staleness — and the shared entry's connection stamping wouldn't help,
-// because the SSE memo, not the shared cache, is what a long-lived stream reads.
-// A fresh SAR keeps the SSE staleness bounded to that memo's TTL alone. It
-// asks the installed cluster, not the subscription's: a stream outlives a
-// switch, and its memo is keyed by the current context.
+// canReadUserSAR runs a fresh SubjectAccessReview on the serving admission's
+// client so the SSE memo's TTL does not stack with the shared permission cache's
+// TTL. If nothing is serving or the review fails, it returns a non-authoritative denial.
 func (s *Server) canReadUserSAR(ctx context.Context, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
-	return canReadUserSARWith(ctx, k8s.GetClient(), user, group, resource, namespace, verb)
+	adm, ok := k8s.ServingAdmission()
+	if !ok {
+		return false, false
+	}
+	return canReadUserSARWith(ctx, adm.Connection().Client(), user, group, resource, namespace, verb)
 }
 
 func canReadUserSARWith(ctx context.Context, client *kubernetes.Clientset, user *auth.User, group, resource, namespace, verb string) (allowed bool, authoritative bool) {
@@ -5709,23 +5701,14 @@ const (
 var accessReviewTimeout = 10 * time.Second
 
 // newSSEChangeAuthorizer returns the per-kind authorizer for one SSE client's
-// change frames, backed by a connection-lived memo.
-//
-// Without the memo, every qualifying change frame for a long-lived client would
-// run a fresh, UNCACHED SubjectAccessReview serially inside the single broadcast
-// goroutine (canReadUser only writes back to the shared permission cache when
-// that entry exists, and the SSE path primes it only once at subscribe, so it
-// TTLs out): stalling every client and multiplying apiserver SAR load by
-// client × (kind, namespace). The memo survives that cache expiry; its own TTL
-// preserves RBAC-change propagation; and the bounded SAR context stops a hung
-// apiserver call from wedging the broadcast loop.
-//
-// The memo keys on the current context name so a kubeconfig context switch —
-// which leaves SSE connections open (they receive a context_changed frame, not
-// a disconnect) — can't authorize new-cluster frames with the previous
-// cluster's decisions; post-switch keys miss and re-run against the new
-// apiserver, mirroring the shared cache's own connection stamping. nil user
-// (auth off) is a passthrough.
+// change frames, backed by a stream-lived memo. Without it, every qualifying
+// frame would run an uncached SubjectAccessReview serially in the single
+// broadcast goroutine, stalling every client; the memo's TTL still lets RBAC
+// changes through, and the bounded SAR context stops a hung apiserver call from
+// wedging the loop. The memo keys on the serving admission's ID because a
+// stream survives switches and a reconnect can reuse the same context name.
+// When nothing is serving, it denies without memoizing. A nil user is a
+// passthrough.
 func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) func(group, resource, namespace, verb string) bool {
 	if user == nil || s.permCache == nil {
 		return func(_, _, _, _ string) bool { return true }
@@ -5735,7 +5718,7 @@ func (s *Server) newSSEChangeAuthorizer(ctx context.Context, user *auth.User) fu
 		defer cancel()
 		return s.canReadUserSAR(sarCtx, user, group, resource, namespace, verb)
 	}
-	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.GetContextName, time.Now)
+	return memoizedAuthorizer(base, sseChangeAuthTTL, sseChangeAuthNegativeTTL, sseChangeAuthMemoCap, k8s.ServingConnectionID, time.Now)
 }
 
 // authMemoEntry is one cached authorization decision in an SSE connection's memo.
@@ -5758,10 +5741,10 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 	return removed
 }
 
-// memoizedAuthorizer wraps an authorization predicate with a per-(context, verb,
+// memoizedAuthorizer wraps an authorization predicate with a per-(admission, verb,
 // group, resource, namespace) TTL memo so repeated lookups don't re-issue the
-// SAR. Keying on contextName scopes decisions to the cluster they were made
-// against. base returns (allowed, authoritative):
+// SAR. If admissionID is provided, an empty ID denies without a review or a
+// memo entry. base returns (allowed, authoritative):
 //
 //   - An authoritative allow/deny is cached for the full ttl.
 //   - A non-authoritative result (transient SAR failure: no client, error, or
@@ -5769,23 +5752,25 @@ func sweepExpiredAuthMemo(memo map[string]authMemoEntry, now time.Time) int {
 //     enough that a degraded apiserver doesn't re-pay the SAR timeout on every
 //     frame for the same tuple in the single broadcast goroutine, short enough
 //     that a momentary blip can't deny a readable tuple for the whole ttl.
-//   - If the cluster context changes while base() is in flight, the verdict was
-//     decided against a different apiserver than key names: the frame fails
+//   - If the admission changes while base() is in flight, the frame fails
 //     closed and nothing is cached, so the next frame re-evaluates cleanly.
 //
 // maxEntries soft-bounds the memo: past it, expired entries are swept (time-gated
 // so a large live working set doesn't trigger an O(n) sweep every frame) before
-// the next insert. contextName and now are injectable for tests.
-func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, contextName func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
+// the next insert. admissionID and now are injectable for tests.
+func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool, bool), ttl, negativeTTL time.Duration, maxEntries int, admissionID func() string, now func() time.Time) func(group, resource, namespace, verb string) bool {
 	var mu sync.Mutex
 	memo := make(map[string]authMemoEntry)
 	var lastSweep time.Time
 	return func(group, resource, namespace, verb string) bool {
-		ctxName := ""
-		if contextName != nil {
-			ctxName = contextName()
+		id := ""
+		if admissionID != nil {
+			id = admissionID()
+			if id == "" {
+				return false
+			}
 		}
-		key := ctxName + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
+		key := id + "\x00" + verb + "\x00" + group + "\x00" + resource + "\x00" + namespace
 		t := now()
 
 		mu.Lock()
@@ -5797,10 +5782,7 @@ func memoizedAuthorizer(base func(group, resource, namespace, verb string) (bool
 
 		allowed, authoritative := base(group, resource, namespace, verb)
 
-		// A context switch that landed while base() ran decided this verdict
-		// against a different apiserver than key names. Fail closed for the frame
-		// and don't cache; the next frame re-evaluates against the new cluster.
-		if contextName != nil && contextName() != ctxName {
+		if admissionID != nil && admissionID() != id {
 			return false
 		}
 

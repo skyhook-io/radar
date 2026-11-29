@@ -748,7 +748,6 @@ func ResetTestState() {
 	contextSwitchMu.Lock()
 	beforeContextSwitchCallbacks = nil
 	contextSwitchCallbacks = nil
-	namespaceRescopeCallbacks = nil
 	contextSwitchProgressCallbacks = nil
 	contextSwitchMu.Unlock()
 

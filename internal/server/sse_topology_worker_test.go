@@ -1,11 +1,18 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/topology"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 // The topology worker exists so that a multi-second topology build never runs
@@ -162,42 +169,33 @@ func waitFor(t *testing.T, limit time.Duration, done func() bool) {
 // not reach clients, or the UI shows the old cluster's graph after it has
 // already been told the context changed.
 func TestBroadcastFromThePreviousClusterIsNotPublished(t *testing.T) {
-	if k8s.GetResourceCache() == nil {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	adm, ok := k8s.ServingAdmission()
+	if !ok || adm.Connection().ResourceCache() == nil {
 		t.Fatal("package fixture cache missing")
 	}
 
 	b := NewSSEBroadcaster()
-	go b.run()
-	t.Cleanup(b.Stop)
-
-	ch := b.Subscribe(nil, "resources", nil, nil)
-	t.Cleanup(func() { b.Unsubscribe(ch) })
-	for range 100 {
-		if b.ClientCount() > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if b.ClientCount() == 0 {
-		t.Fatal("client never registered")
-	}
+	ch := make(chan SSEEvent, 1)
+	b.clients[ch] = ClientInfo{}
 
 	// Control: with no switch, this same cycle does publish. Without it the
 	// assertion below would hold for a broadcaster that never publishes at all.
-	b.broadcastTopologyUpdate()
+	b.topoBuild()
 	if !drainForTopologyFrame(ch) {
 		t.Fatal("no topology frame published without a context switch; the test below would prove nothing")
 	}
 
-	// The switch lands the instant the cycle captures its epoch, which is the
-	// worst case and the one a sleep can only approximate.
-	b.topoEpochAtCycleStart = func() uint64 {
-		epoch := b.topoEpoch.Load()
-		b.topoEpoch.Add(1)
-		return epoch
+	if !b.broadcastTopologyUpdate(func(builder *topology.Builder, opts topology.BuildOptions) (*topology.Topology, error) {
+		topo, err := builder.Build(opts)
+		if err != nil {
+			t.Fatalf("build topology for retiring admission: %v", err)
+		}
+		k8s.RetireServingConnection()
+		return topo, nil
+	}) {
+		t.Fatal("a cycle built against a retiring admission should leave the next trigger to the new admission")
 	}
-
-	b.broadcastTopologyUpdate()
 
 	if drainForTopologyFrame(ch) {
 		t.Fatal("published a topology frame built against the previous cluster; " +
@@ -206,21 +204,138 @@ func TestBroadcastFromThePreviousClusterIsNotPublished(t *testing.T) {
 }
 
 func TestSSETopologyBroadcastDuringAndAfterWarmup(t *testing.T) {
-	b := NewSSEBroadcaster()
-	go b.run()
-	t.Cleanup(b.Stop)
-	ch := b.Subscribe(nil, "resources", nil, nil)
-	t.Cleanup(func() { b.Unsubscribe(ch) })
-	waitFor(t, 2*time.Second, func() bool { return b.ClientCount() > 0 })
+	t.Cleanup(k8s.SnapshotTestConnection())
+	client := fake.NewClientset()
+	listCtx, releaseList := context.WithCancel(t.Context())
+	defer releaseList()
+	client.PrependReactor("list", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		<-listCtx.Done()
+		return false, nil, nil
+	})
+	adm := admitSSETestCache(t, k8score.CacheConfig{
+		Client:        client,
+		ResourceTypes: map[string]bool{k8score.Secrets: true},
+		DeferredTypes: map[string]bool{k8score.Secrets: true},
+	})
 
-	for _, warming := range []bool{true, false} {
-		if !warming {
-			close(b.warmupDone)
+	b := NewSSEBroadcaster()
+	t.Cleanup(b.Stop)
+	ch := make(chan SSEEvent, 2)
+	b.clients[ch] = ClientInfo{}
+	warmupDone := b.watchDeferredSync(adm)
+
+	if !b.topoBuild() || !drainForTopologyFrame(ch) {
+		t.Fatal("no display topology frame during warmup")
+	}
+	releaseList()
+	select {
+	case <-warmupDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("deferred sync did not complete warmup")
+	}
+	select {
+	case event := <-ch:
+		if event.Event != "deferred_ready" {
+			t.Fatalf("deferred sync frame = %q, want deferred_ready", event.Event)
 		}
-		if !b.broadcastTopologyUpdate() || !drainForTopologyFrame(ch) {
-			t.Fatalf("no display topology frame with warming=%v", warming)
+	default:
+		t.Fatal("deferred sync completed without a deferred_ready frame")
+	}
+	if !b.topoBuild() || !drainForTopologyFrame(ch) {
+		t.Fatal("no display topology frame after warmup")
+	}
+}
+
+func TestSSEChangeReaderFollowsServingAdmission(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	cfg := k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}}
+	admA := admitSSETestCache(t, cfg)
+
+	b := NewSSEBroadcaster()
+	t.Cleanup(b.Stop)
+	events := make(chan SSEEvent, 4)
+	b.clients[events] = ClientInfo{}
+
+	readChange := func(want string) {
+		t.Helper()
+		timeout := time.After(3 * time.Second)
+		for {
+			select {
+			case event := <-events:
+				if event.Event != "k8s_event" {
+					continue
+				}
+				data := event.Data.(json.RawMessage)
+				var change struct{ Name string }
+				if err := json.Unmarshal(data, &change); err != nil || change.Name != want {
+					t.Fatalf("change frame = %s, want name %q (decode error: %v)", data, want, err)
+				}
+				return
+			case <-timeout:
+				t.Fatalf("no change frame for %q", want)
+			}
 		}
 	}
+
+	readerDone := make(chan struct{})
+	warmupDone := b.watchDeferredSync(admA)
+	go func() {
+		defer close(readerDone)
+		b.watchResourceChanges(admA, warmupDone)
+	}()
+	changesA := admA.Connection().ResourceCache().ChangesRaw()
+	changesA <- k8s.ResourceChange{Kind: "Pod", Name: "before-retirement", Operation: "add"}
+	readChange("before-retirement")
+
+	k8s.RetireServingConnection()
+	select {
+	case <-readerDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("admission A's reader did not exit on retirement")
+	}
+	changesA <- k8s.ResourceChange{Kind: "Pod", Name: "after-retirement", Operation: "add"}
+
+	admB := admitSSETestCache(t, cfg)
+	b.startAdmissionWorkers()
+	admB.Connection().ResourceCache().ChangesRaw() <- k8s.ResourceChange{Kind: "Pod", Name: "on-new-admission", Operation: "add"}
+	readChange("on-new-admission")
+	if len(changesA) != 1 {
+		t.Fatal("a reader consumed a change from admission A after retirement")
+	}
+}
+
+func TestSSEWarmupCompletesImmediatelyWithoutDeferredInformers(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.InstallTestConnection("sse-test", nil, nil, nil)
+	cache := &k8s.ResourceCache{ResourceCache: &k8score.ResourceCache{}}
+	t.Cleanup(k8s.SwapResourceCacheForTest(cache))
+	adm := admitTestConnection(t, "sse-test")
+	t.Cleanup(k8s.RetireServingConnection)
+	if adm.Connection().ResourceCache() != cache || cache.DeferredDone() != nil {
+		t.Fatal("expected an admission whose cache has no deferred sync channel")
+	}
+
+	b := NewSSEBroadcaster()
+	select {
+	case <-b.watchDeferredSync(adm):
+	default:
+		t.Fatal("the change reader's first debounce would still use the warmup duration")
+	}
+}
+
+func admitSSETestCache(t *testing.T, cfg k8score.CacheConfig) k8s.Admission {
+	t.Helper()
+	conn := k8s.InstallTestConnection("sse-test", nil, nil, nil)
+	t.Cleanup(func() { k8s.CloseTestConnectionCaches(conn) })
+	if err := k8s.InitTestResourceCacheFromConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	adm := admitTestConnection(t, conn.ContextName())
+	t.Cleanup(k8s.RetireServingConnection)
+	if adm.Connection() != conn {
+		t.Fatal("test connection was not admitted")
+	}
+	return adm
 }
 
 func drainForTopologyFrame(ch chan SSEEvent) bool {
