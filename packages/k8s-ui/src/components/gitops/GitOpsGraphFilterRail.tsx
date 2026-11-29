@@ -204,7 +204,7 @@ function healthTone(value: string): 'neutral' | 'success' | 'warning' | 'error' 
   if (value === 'Healthy') return 'success'
   if (value === 'Degraded' || value === 'Missing') return 'error'
   if (value === 'Progressing') return 'info'
-  if (value === 'Suspended') return 'warning'
+  if (value === 'Suspended') return 'info'
   return 'neutral'
 }
 
