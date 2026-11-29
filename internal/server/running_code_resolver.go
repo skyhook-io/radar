@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/imagesource"
 )
 
 // backgroundRegistryAccess implements the process-wide credential policy for
@@ -37,17 +39,10 @@ func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.Run
 			return cachedNodePlatform(job.Cache, nodeName)
 		}
 
-		// Read each version on its own so one slow or paced registry (ECR Public
-		// allows about one anonymous manifest request a second) can't use up the
-		// budget of the others; the new version goes first.
 		reader := images.DefaultSourceReader(inCluster)
-		var rows []images.ImageSource
-		for _, pod := range pods {
-			if ctx.Err() != nil {
-				break
-			}
-			rows = append(rows, reader.Read(ctx, images.SourceRequest{
-				Pods:                []*corev1.Pod{pod},
+		read := func(pods []*corev1.Pod) []images.ImageSource {
+			return reader.Read(ctx, images.SourceRequest{
+				Pods:                pods,
 				Platform:            platformFor,
 				StrictAddressPolicy: strictPolicy,
 				Access: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
@@ -56,7 +51,37 @@ func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.Run
 					}
 					return backgroundRegistryAccess(authEnabled, inCluster, sharedListener, job.Cache, pod)
 				},
-			})...)
+			})
+		}
+		// One read of every version first returns cached answers at once. A
+		// version that read ran out of time for is then read on its own, the
+		// new version first, so one slow or paced registry (ECR Public allows
+		// about one anonymous manifest request a second) can't cost the others
+		// their commit.
+		rows := read(pods)
+		got := make(map[string]images.ImageSource, len(rows))
+		for _, row := range rows {
+			if row.Digest != "" {
+				got[row.Digest] = row
+			}
+		}
+		for _, pod := range pods {
+			if ctx.Err() != nil {
+				break
+			}
+			digest := snapshotDigest(pod)
+			if row, ok := got[digest]; ok && !retryAlone(row) {
+				continue
+			}
+			for _, row := range read([]*corev1.Pod{pod}) {
+				if row.Digest != "" {
+					got[row.Digest] = row
+				}
+			}
+		}
+		rows = rows[:0]
+		for _, row := range got {
+			rows = append(rows, row)
 		}
 
 		sides := make(k8s.RunningCodeSides, len(rows))
@@ -105,4 +130,26 @@ func collectJobSnapshots(job k8s.RunningCodeJob) []*corev1.Pod {
 		add(d)
 	}
 	return pods
+}
+
+// retryAlone reports whether a version's read stopped short for lack of time,
+// so reading it on its own may still find its commit.
+func retryAlone(row images.ImageSource) bool {
+	if row.Unknown != nil && row.Unknown.Reason == images.SourceUnknownBudgetExhausted {
+		return true
+	}
+	return row.Source.Revision == nil && row.Provenance == images.ProvenanceUnreadable
+}
+
+// snapshotDigest returns the registry digest a trimmed job snapshot runs.
+func snapshotDigest(pod *corev1.Pod) string {
+	for _, cs := range pod.Status.ContainerStatuses {
+		if repo, digest, ok := imagesource.ParseImageIDDigest(cs.ImageID); ok {
+			// Same normalization as the reader's row digests.
+			if ref, err := name.NewDigest(repo + "@" + digest); err == nil {
+				return ref.Name()
+			}
+		}
+	}
+	return ""
 }
