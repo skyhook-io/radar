@@ -11,13 +11,14 @@ import { ApplicationsView } from './ApplicationsView'
 export interface ApplicationsListProps {
   apps: AppRow[]
   onSelect: (key: string) => void
+  onSelectGroup?: (memberKey: string) => void
   /** Leading element in the header actions (e.g. a freshness control). */
   headerActions?: ReactNode
   /** First fetch in flight — chassis renders its shape-stable skeleton. */
   loading?: boolean
 }
 
-export function ApplicationsList({ apps, onSelect, headerActions, loading }: ApplicationsListProps) {
+export function ApplicationsList({ apps, onSelect, onSelectGroup, headerActions, loading }: ApplicationsListProps) {
   // Env tokens this CLUSTER proved (identity classifications on the wire) feed
   // the namespace heuristic, so sibling-less rows in discovered env namespaces
   // still label without any hardcoded vocabulary.
@@ -30,6 +31,7 @@ export function ApplicationsList({ apps, onSelect, headerActions, loading }: App
       variant="single"
       entries={entries}
       onSelect={onSelect}
+      onSelectGroup={onSelectGroup}
       headerActions={headerActions}
       title="Applications"
       description="Deployable software in this cluster — your services, workers, and jobs, grouped by app/release evidence."

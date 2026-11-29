@@ -163,6 +163,9 @@ export interface ApplicationsViewProps {
   entries: AppEntry[]
   variant: 'single' | 'fleet'
   onSelect: (key: string) => void
+  /** Open a grouped app across all its environments, given one member's key.
+   *  Without it, clicking a group row expands it. */
+  onSelectGroup?: (memberKey: string) => void
   title?: string
   description?: string
   /** Rendered instead of the built-in EmptyState when there are zero entries
@@ -192,7 +195,7 @@ const APPS_FILTER_SCHEMA = defineFilterSchema({
   system: { param: 'system', type: 'boolean' },
 })
 
-export function ApplicationsView({ entries: allEntries, variant, onSelect, title = 'Applications', description, emptySlot, headerActions, loading, renderRowLeading, pinnedSection }: ApplicationsViewProps) {
+export function ApplicationsView({ entries: allEntries, variant, onSelect, onSelectGroup, title = 'Applications', description, emptySlot, headerActions, loading, renderRowLeading, pinnedSection }: ApplicationsViewProps) {
   // Facets + search + show-system live in the URL (shareable, bookmarkable) via
   // the shared filter-state contract. Sort stays local: it's a compound
   // {key, dir} view-preference, not a result-narrowing filter, so it isn't
@@ -546,7 +549,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                         'group/row cursor-pointer border-b-subtle',
                         idx === highlightedIndex ? 'selection selection-ring' : 'hover:bg-theme-hover',
                       )}
-                      onClick={() => toggleGroup(r.key)}
+                      onClick={() => (onSelectGroup ? onSelectGroup(r.members[0].row.key) : toggleGroup(r.key))}
                     >
                       <td className="py-2.5 pl-3 pr-2">
                         <span className="flex items-center gap-2">
@@ -555,7 +558,14 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                           <Tooltip content={applicationRuntimeLabel(r.members.map((member) => member.row), r.workloadClass, r.health)} delay={150}>
                             <span className={clsx('h-8 w-1 shrink-0 rounded-full', HEALTH_META[r.health].bar)} />
                           </Tooltip>
-                          <CollapseChevron open={r.expanded} className="h-3.5 w-3.5" />
+                          <button
+                            type="button"
+                            aria-label={r.expanded ? 'Collapse environments' : 'Expand environments'}
+                            onClick={(ev) => { ev.stopPropagation(); toggleGroup(r.key) }}
+                            className="rounded p-0.5 hover:bg-theme-elevated"
+                          >
+                            <CollapseChevron open={r.expanded} className="h-3.5 w-3.5" />
+                          </button>
                           {renderRowLeading && <RowLeading>{renderRowLeading(r.members[0], r.members)}</RowLeading>}
                           <span className="truncate font-semibold text-theme-text-primary">{r.label}</span>
                           {isHostManagedSource(r.members[0].source) && r.members.every((member) => member.source === r.members[0].source) && (

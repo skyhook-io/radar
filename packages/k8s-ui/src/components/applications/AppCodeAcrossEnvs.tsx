@@ -74,20 +74,27 @@ function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv):
   return "can't compare";
 }
 
+export interface AppEnvIssues {
+  count: number;
+  critical: number;
+}
+
 function EnvRow({
   env,
   viewed,
   comparison,
   multiWorkload,
   onSwitch,
+  issues,
 }: {
   env: AppCodeEnv;
-  viewed: AppCodeEnv;
+  viewed?: AppCodeEnv;
   comparison?: AppCodeEnvComparison;
   multiWorkload: boolean;
   onSwitch?: (appKey: string) => void;
+  issues?: AppEnvIssues | null;
 }) {
-  const isViewed = env.appKey === viewed.appKey;
+  const isViewed = !!viewed && env.appKey === viewed.appKey;
   const by = deployedBy(env);
   const health = env.health ? healthOf(env.health) : undefined;
   const state = [health ? HEALTH_META[health].label : null, env.desired ? `${env.ready ?? 0}/${env.desired} ready` : null]
@@ -124,10 +131,24 @@ function EnvRow({
       </td>
       <td className="whitespace-nowrap py-2.5 pr-4 text-xs text-theme-text-secondary">{state}</td>
       <td className="py-2.5 pr-4 text-xs text-theme-text-secondary">{by}</td>
+      {issues !== undefined && (
+        <td className="whitespace-nowrap py-2.5 pr-4 text-xs">
+          {issues == null ? (
+            <span className="text-theme-text-tertiary">—</span>
+          ) : issues.count === 0 ? (
+            <span className="text-theme-text-tertiary">No issues</span>
+          ) : (
+            <span className={`${CHIP} ${issues.critical > 0 ? CHIP_TONE.rose : CHIP_TONE.amber}`}>
+              {issues.critical > 0 ? `${issues.critical} critical` : `${issues.count} warning${issues.count === 1 ? "" : "s"}`}
+              {issues.critical > 0 && issues.count > issues.critical ? ` · ${issues.count - issues.critical} more` : ""}
+            </span>
+          )}
+        </td>
+      )}
       <td className="whitespace-nowrap py-2.5 text-right text-xs text-theme-text-tertiary">
         {!isViewed && (
           <span className="inline-flex items-baseline gap-3">
-            {verdictText(comparison, viewed)}
+            {viewed && verdictText(comparison, viewed)}
             {onSwitch && (
               <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
                 Open
@@ -203,31 +224,53 @@ export function AppEnvironmentsPanel({
   viewedKey,
   envTokens,
   onSwitch,
+  issues,
 }: {
   envs: AppCodeEnv[];
-  viewedKey: string;
+  /** The environment the page shows. Omit on an all-environments page: the
+   *  rows are then compared with each other, not with one of them. */
+  viewedKey?: string;
   envTokens: ReadonlySet<string>;
   onSwitch?: (appKey: string) => void;
+  /** Current issues per environment (by appKey); null when unknown. Adds an Issues column. */
+  issues?: Map<string, AppEnvIssues | null>;
 }) {
-  const viewed = envs.find((e) => e.appKey === viewedKey);
-  const comparisons = useMemo(() => compareEnvironments(envs, viewedKey, envTokens), [envs, viewedKey, envTokens]);
-  if (!viewed || envs.length < 2) return null;
+  const baseKey = viewedKey ?? envs[0]?.appKey ?? "";
+  const viewed = viewedKey ? envs.find((e) => e.appKey === viewedKey) : undefined;
+  const base = envs.find((e) => e.appKey === baseKey);
+  const comparisons = useMemo(() => compareEnvironments(envs, baseKey, envTokens), [envs, baseKey, envTokens]);
+  if (!base || envs.length < 2 || (viewedKey && !viewed)) return null;
   const multiWorkload = envs.some((e) => e.workloads.length > 1);
   const repos = new Set(envs.flatMap((e) => e.commits.map(commitRepoLabel)).filter(Boolean));
   const differing = comparisons.filter((c) => c.verdict === "differs");
   const allSame = comparisons.length > 0 && comparisons.every((c) => c.verdict === "same");
   const summary =
     differing.length > 0
-      ? `${differing.map((c) => c.env.env).join(", ")} ${differing.length === 1 ? "runs" : "run"} different code from ${viewed.env}`
+      ? viewed
+        ? `${differing.map((c) => c.env.env).join(", ")} ${differing.length === 1 ? "runs" : "run"} different code from ${viewed.env}`
+        : envs.length === 2
+          ? `${envs[0].env} and ${envs[1].env} run different code`
+          : "Environments run different code"
       : allSame
         ? "Same code in every environment"
         : null;
+  const pairCompare = !viewed && envs.length === 2 && differing.length === 1 ? differing[0].compareUrl : undefined;
   return (
     <section aria-label="Environments" className="rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
       <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
         <h2 className="text-sm font-semibold text-theme-text-primary">Environments</h2>
         {repos.size === 1 && <span className="text-xs text-theme-text-tertiary">{[...repos][0]}</span>}
-        {summary && <span className="ml-auto text-xs text-theme-text-secondary">{summary}</span>}
+        {summary && (
+          <span className="ml-auto text-xs text-theme-text-secondary">
+            {summary}
+            {pairCompare && (
+              <>
+                {" · "}
+                <a href={pairCompare} target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">compare</a>
+              </>
+            )}
+          </span>
+        )}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
@@ -237,7 +280,8 @@ export function AppEnvironmentsPanel({
               <th>Running code</th>
               <th>Status</th>
               <th>Deployed by</th>
-              <th>Compared with {viewed.env}</th>
+              {issues && <th>Issues</th>}
+              <th>{viewed ? `Compared with ${viewed.env}` : "Actions"}</th>
             </tr>
           </thead>
           <tbody>
@@ -249,12 +293,13 @@ export function AppEnvironmentsPanel({
                 comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
                 multiWorkload={multiWorkload}
                 onSwitch={onSwitch}
+                issues={issues ? (issues.get(env.appKey) ?? null) : undefined}
               />
             ))}
           </tbody>
         </table>
       </div>
-      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} />}
+      {multiWorkload && <WorkloadGrid envs={envs} viewed={base} comparisons={comparisons} />}
     </section>
   );
 }

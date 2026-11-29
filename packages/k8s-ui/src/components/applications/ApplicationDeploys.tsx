@@ -102,7 +102,7 @@ function CodeSideLabel({ side }: { side: AppCodeSide }) {
   return <span className="text-theme-text-tertiary" title={side.digest}>{digest ? `image ${digest}` : "image"} (commit not known)</span>;
 }
 
-export function CodeChangeRow({ change, multiWorkload }: { change: AppCodeChange; multiWorkload?: boolean }) {
+export function CodeChangeRow({ change, multiWorkload, label }: { change: AppCodeChange; multiWorkload?: boolean; label?: string }) {
   const to = change.to;
   const single = change.from.length === 1 ? change.from[0] : undefined;
   const compare = single?.revision && to.revision && single.repository && to.repository &&
@@ -113,6 +113,7 @@ export function CodeChangeRow({ change, multiWorkload }: { change: AppCodeChange
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-theme-border bg-theme-elevated/40 px-4 py-3 text-sm last:border-0">
       <span className={`${CHIP} ${CHIP_TONE.sky}`}>Code</span>
+      {label && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>{label}</span>}
       {multiWorkload && <span className="font-medium text-theme-text-primary">{change.workload.name}</span>}
       <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 text-theme-text-secondary">
         {change.from.length === 0 ? (

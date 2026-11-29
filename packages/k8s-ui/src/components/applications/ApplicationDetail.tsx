@@ -637,7 +637,8 @@ export function ApplicationDetail({
     [identityInstances],
   );
   const environmentsPanel =
-    unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
+    // With an "All environments" entry, the comparison lives on that page.
+    unavailable == null && identityInstances && identityInstances.length > 1 && !identityInstances.some((i) => i.aggregate) && environmentCode && environmentCode.length > 1 ? (
       <AppEnvironmentsPanel
         envs={environmentCode}
         viewedKey={activeInstanceKey ?? app.key}
@@ -3739,7 +3740,7 @@ function InstanceVersion({ instance }: { instance: AppIdentityInstance }) {
   );
 }
 
-function EnvSwitcher({
+export function EnvSwitcher({
   instances,
   identityKey,
   activeKey,
