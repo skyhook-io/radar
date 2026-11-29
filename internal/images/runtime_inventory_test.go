@@ -724,6 +724,76 @@ func TestRegistryIPAllowed(t *testing.T) {
 	}
 }
 
+func TestRegistryIPAllowed_AlwaysBlocked(t *testing.T) {
+	alwaysBlocked := []struct {
+		name string
+		ip   string
+	}{
+		{"aws ipv6 imds", "fd00:ec2::254"},
+		{"alibaba imds", "100.100.100.200"},
+		{"alibaba imds ipv4-mapped", "::ffff:100.100.100.200"},
+		{"this-network 0.0.0.1", "0.0.0.1"},
+		{"this-network 0.255.255.255", "0.255.255.255"},
+		{"nat64 well-known imds", "64:ff9b::169.254.169.254"},
+		{"nat64 well-known rfc1918", "64:ff9b::10.0.0.1"},
+		{"nat64 local prefix", "64:ff9b:1::10.0.0.1"},
+		{"ipv4 link-local imds", "169.254.169.254"},
+		{"ipv6 link-local", "fe80::1"},
+		{"ipv4 unspecified", "0.0.0.0"},
+		{"ipv6 unspecified", "::"},
+		{"multicast", "224.0.0.1"},
+	}
+
+	gAny := newGuardedTransport(false)
+	gAny.anyPrivate = true
+
+	for _, tc := range alwaysBlocked {
+		t.Run(tc.name, func(t *testing.T) {
+			ip := net.ParseIP(tc.ip)
+			if ip == nil {
+				t.Fatalf("failed to parse IP %q", tc.ip)
+			}
+			if registryIPAllowed(ip, false, true) {
+				t.Errorf("registryIPAllowed(%s, false, true) = true, want false", tc.ip)
+			}
+			if registryIPAllowed(ip, true, true) {
+				t.Errorf("registryIPAllowed(%s, true, true) = true, want false", tc.ip)
+			}
+			if gAny.ipAllowed(ip, true) {
+				t.Errorf("guardedTransport(anyPrivate=true).ipAllowed(%s, true) = true, want false", tc.ip)
+			}
+			if gAny.ipAllowed(ip, false) {
+				t.Errorf("guardedTransport(anyPrivate=true).ipAllowed(%s, false) = true, want false", tc.ip)
+			}
+
+			// RoundTrip with anyPrivate=false must report errBlockedAddress, never errBlockedPrivateHost.
+			gAnon := newGuardedTransport(true)
+			host := tc.ip
+			if strings.Contains(host, ":") {
+				host = "[" + host + "]"
+			}
+			req, err := http.NewRequestWithContext(withRegistryHost(context.Background(), "10.0.0.10:443"), http.MethodGet, "https://"+host+"/v2/", nil)
+			if err != nil {
+				t.Fatalf("NewRequest: %v", err)
+			}
+			_, rtErr := gAnon.RoundTrip(req)
+			if !errors.Is(rtErr, errBlockedAddress) {
+				t.Errorf("RoundTrip(%s) err = %v, want errBlockedAddress", tc.ip, rtErr)
+			}
+			if errors.Is(rtErr, errBlockedPrivateHost) {
+				t.Errorf("RoundTrip(%s) err = %v, must not wrap errBlockedPrivateHost", tc.ip, rtErr)
+			}
+		})
+	}
+
+	// Non-IMDS private/CGNAT addresses remain allowed under anyPrivate=true.
+	for _, allowed := range []string{"10.0.0.5", "100.64.0.1", "fd12::1"} {
+		if !gAny.ipAllowed(net.ParseIP(allowed), false) {
+			t.Errorf("guardedTransport(anyPrivate=true).ipAllowed(%s, false) = false, want true", allowed)
+		}
+	}
+}
+
 func TestCappedBody(t *testing.T) {
 	read := func(n int) error {
 		b := &cappedBody{ReadCloser: io.NopCloser(strings.NewReader(strings.Repeat("x", n))), left: 8}

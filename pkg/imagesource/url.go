@@ -2,6 +2,7 @@ package imagesource
 
 import (
 	"net"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -197,11 +198,46 @@ func scpToSSHURL(raw string) (string, bool) {
 }
 
 func isValidHost(host string) bool {
-	if host == "" || strings.ContainsAny(host, "/@?#\\ ") {
+	if host == "" {
 		return false
 	}
-	if strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+	if addr, err := netip.ParseAddr(host); err == nil {
+		return addr.Zone() == ""
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		addr, err := netip.ParseAddr(host[1 : len(host)-1])
+		return err == nil && addr.Is6() && addr.Zone() == ""
+	}
+	if h, p, err := net.SplitHostPort(host); err == nil {
+		num, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || num == 0 {
+			return false
+		}
+		if addr, err := netip.ParseAddr(h); err == nil {
+			return addr.Zone() == ""
+		}
+		return isValidDNSHost(h)
+	}
+	return isValidDNSHost(host)
+}
+
+func isValidDNSHost(host string) bool {
+	if host == "" || len(host) > 253 || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
 		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-') {
+				return false
+			}
+		}
 	}
 	return true
 }

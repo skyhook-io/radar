@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -113,7 +114,11 @@ type guardedTransport struct {
 // to the registry it named (maybe on a private address) must never carry
 // another lookup's request, even after that name resolves elsewhere.
 func (g *guardedTransport) forLookup() *guardedTransport {
-	return newGuardedTransportWith(g.inCluster, g.proxy, g.resolver)
+	out := newGuardedTransportWith(g.inCluster, g.proxy, g.resolver)
+	if g.pinned.TLSClientConfig != nil {
+		out.pinned.TLSClientConfig = g.pinned.TLSClientConfig.Clone()
+	}
+	return out
 }
 
 func (g *guardedTransport) closeIdle() {
@@ -181,13 +186,21 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		return nil, lookupErr
 	}
 	named := isNamed(ctx, host, port)
+	blockedOnlyPrivate := true
+	sawDisallowed := false
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
-			if !g.anyPrivate && !named && ip != nil && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
-				return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
+			sawDisallowed = true
+			if g.anyPrivate || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+				blockedOnlyPrivate = false
 			}
-			return nil, fmt.Errorf("%w: %s", errBlockedAddress, host)
 		}
+	}
+	if sawDisallowed {
+		if blockedOnlyPrivate {
+			return nil, fmt.Errorf("%w: %s", errBlockedPrivateHost, host)
+		}
+		return nil, fmt.Errorf("%w: %s", errBlockedAddress, host)
 	}
 	if proxyURL == nil {
 		return g.send(g.pinned, req)
@@ -270,7 +283,7 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
 			sawDisallowed = true
-			if g.anyPrivate || named || ip == nil || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+			if g.anyPrivate || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
 				blockedOnlyPrivate = false
 			}
 			continue
@@ -360,8 +373,53 @@ func (g *guardedTransport) lookup(ctx context.Context, host string) ([]net.IP, e
 	return ips, nil
 }
 
+var alwaysBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS EC2 IPv6 IMDS
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud IMDS
+	netip.MustParsePrefix("0.0.0.0/8"),          // RFC 1122 "this network"
+	netip.MustParsePrefix("64:ff9b::/96"),       // RFC 6052 well-known NAT64
+	netip.MustParsePrefix("64:ff9b:1::/48"),     // RFC 8215 local-use NAT64
+}
+
+func alwaysBlockedIP(ip net.IP) bool {
+	if ip == nil || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+		return true
+	}
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return true
+	}
+	addr = addr.Unmap()
+	for _, prefix := range alwaysBlockedPrefixes {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *guardedTransport) hostIsPrivate(ctx context.Context, registry string) bool {
+	host, _ := splitHostPort(registry)
+	if host == "" {
+		return false
+	}
+	ips, err := g.lookup(ctx, host)
+	if err != nil || len(ips) == 0 {
+		return false
+	}
+	for _, ip := range ips {
+		if alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+			return false
+		}
+	}
+	return true
+}
+
 func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {
-	if g.anyPrivate && ip != nil && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
+	if alwaysBlockedIP(ip) {
+		return false
+	}
+	if g.anyPrivate && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
 		return true
 	}
 	return registryIPAllowed(ip, g.inCluster, named)
@@ -369,9 +427,10 @@ func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {
 
 // registryIPAllowed is the address policy; see guardedTransport.
 func registryIPAllowed(ip net.IP, inCluster, namedRegistry bool) bool {
-	switch {
-	case ip == nil, ip.IsLinkLocalUnicast(), ip.IsLinkLocalMulticast(), ip.IsUnspecified(), ip.IsMulticast():
+	if alwaysBlockedIP(ip) {
 		return false
+	}
+	switch {
 	case ip.IsLoopback():
 		return !inCluster && namedRegistry
 	case ip.IsPrivate(), isSharedAddressSpace(ip):
