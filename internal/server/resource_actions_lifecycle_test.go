@@ -1,0 +1,671 @@
+package server
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	authv1 "k8s.io/api/authorization/v1"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+)
+
+func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
+	objects := map[string]map[string]any{
+		"/apis/apps/v1/namespaces/shop/deployments/web": {
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "uid-dep", "resourceVersion": "10", "generation": int64(1)},
+			"spec": map[string]any{
+				"template": map[string]any{"metadata": map[string]any{"annotations": map[string]any{}}},
+			},
+		},
+		"/apis/apps/v1/namespaces/shop/deployments/paused": {
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "shop", "name": "paused", "uid": "uid-paused", "resourceVersion": "10"},
+			"spec":     map[string]any{"paused": true},
+		},
+		"/apis/apps/v1/namespaces/shop/statefulsets/db": {
+			"apiVersion": "apps/v1", "kind": "StatefulSet",
+			"metadata": map[string]any{"namespace": "shop", "name": "db", "uid": "uid-sts", "resourceVersion": "20", "generation": int64(1)},
+			"spec":     map[string]any{"updateStrategy": map[string]any{"type": "RollingUpdate"}, "template": map[string]any{"metadata": map[string]any{}}},
+		},
+		"/apis/apps/v1/namespaces/shop/statefulsets/partitioned": {
+			"apiVersion": "apps/v1", "kind": "StatefulSet",
+			"metadata": map[string]any{"namespace": "shop", "name": "partitioned", "uid": "uid-sts-p", "resourceVersion": "20"},
+			"spec": map[string]any{
+				"updateStrategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(2)}},
+			},
+		},
+		"/apis/apps/v1/namespaces/shop/daemonsets/agent": {
+			"apiVersion": "apps/v1", "kind": "DaemonSet",
+			"metadata": map[string]any{"namespace": "shop", "name": "agent", "uid": "uid-ds", "resourceVersion": "30", "generation": int64(1)},
+			"spec":     map[string]any{"updateStrategy": map[string]any{"type": "RollingUpdate"}, "template": map[string]any{"metadata": map[string]any{}}},
+		},
+		"/apis/apps/v1/namespaces/shop/daemonsets/ondelete": {
+			"apiVersion": "apps/v1", "kind": "DaemonSet",
+			"metadata": map[string]any{"namespace": "shop", "name": "ondelete", "uid": "uid-ds-od", "resourceVersion": "30"},
+			"spec":     map[string]any{"updateStrategy": map[string]any{"type": "OnDelete"}},
+		},
+		"/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary": {
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+			"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro", "resourceVersion": "40", "generation": int64(1)},
+			"spec":     map[string]any{},
+		},
+		"/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/future-cutoff": {
+			"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+			"metadata": map[string]any{"namespace": "shop", "name": "future-cutoff", "uid": "uid-ro-f", "resourceVersion": "41", "generation": int64(1)},
+			"spec":     map[string]any{"restartAt": "2099-01-01T00:00:00Z"},
+		},
+	}
+
+	var mu sync.Mutex
+	stripMarkerNext := false
+	patchCount := 0
+	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		obj, ok := objects[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+			return
+		}
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(obj)
+			return
+		}
+		if r.Method == http.MethodPatch {
+			patchCount++
+			body, _ := io.ReadAll(r.Body)
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			if !stripMarkerNext {
+				if specPatch, ok := patch["spec"].(map[string]any); ok {
+					spec := obj["spec"].(map[string]any)
+					if ra, ok := specPatch["restartAt"].(string); ok {
+						spec["restartAt"] = ra
+					}
+					if tmplPatch, ok := specPatch["template"].(map[string]any); ok {
+						if metaPatch, ok := tmplPatch["metadata"].(map[string]any); ok {
+							if annPatch, ok := metaPatch["annotations"].(map[string]any); ok {
+								tmpl, _ := spec["template"].(map[string]any)
+								if tmpl == nil {
+									tmpl = map[string]any{}
+									spec["template"] = tmpl
+								}
+								tmeta, _ := tmpl["metadata"].(map[string]any)
+								if tmeta == nil {
+									tmeta = map[string]any{}
+									tmpl["metadata"] = tmeta
+								}
+								tann, _ := tmeta["annotations"].(map[string]any)
+								if tann == nil {
+									tann = map[string]any{}
+									tmeta["annotations"] = tann
+								}
+								for k, v := range annPatch {
+									tann[k] = v
+								}
+							}
+						}
+					}
+				}
+			}
+			meta := obj["metadata"].(map[string]any)
+			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
+			if g, ok := meta["generation"].(int64); ok {
+				meta["generation"] = g + 1
+			}
+			_ = json.NewEncoder(w).Encode(obj)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+
+	// 1. Applicability refusals -> 422 action_not_applicable.
+	for _, tc := range []struct{ id, name string }{
+		{"apps/Deployment/restart", "paused"},
+		{"apps/StatefulSet/restart", "partitioned"},
+		{"apps/DaemonSet/restart", "ondelete"},
+	} {
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.id+"/preview",
+			map[string]any{"target": map[string]string{"namespace": "shop", "name": tc.name}}, nil)
+		if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
+			t.Fatalf("%s (%s): status=%d body=%s", tc.id, tc.name, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 2. Native Deployment restart: preview -> execute -> replay (no 2nd patch) -> conflict -> observe -> overwrite -> unknown.
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/preview",
+		`{"target":{"namespace":"shop","name":"web"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prev1 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev1)
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart execute = %d: %s", rec.Code, rec.Body.String())
+	}
+	if patchCount != 1 {
+		t.Fatalf("patchCount = %d, want 1", patchCount)
+	}
+
+	// Replay with same executionId & same fromPreview recovers applied without another PATCH.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || patchCount != 1 {
+		t.Fatalf("restart replay status=%d patchCount=%d body=%s", rec.Code, patchCount, rec.Body.String())
+	}
+
+	// Replay with same executionId & different digest -> 409 execution_conflict.
+	badFP := prev1.FromPreview
+	badFP.Digest = "v1:sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &badFP,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeExecutionConflict {
+		t.Fatalf("restart conflict status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Observe matching executionId -> landed.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("restart observe status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var obs pkgactions.ObserveResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateLanded || !obs.Dispatch.Terminal {
+		t.Fatalf("observe = %+v, want landed/terminal", obs)
+	}
+
+	// Next preview has a DIFFERENT digest (because before restartedAt changed!), and executing it overwrites marker.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/preview",
+		`{"target":{"namespace":"shop","name":"web"}}`, nil)
+	var prev2 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev2)
+	if prev2.FromPreview.Digest == prev1.FromPreview.Digest {
+		t.Fatalf("second restart preview reused same digest despite updated restartedAt")
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-2", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second restart execute status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Observing the overwritten executionId "restart-1" now returns unknown (non-terminal).
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev1.FromPreview,
+	}, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateUnknown || obs.Dispatch.Terminal {
+		t.Fatalf("overwritten observe = %+v, want unknown/false", obs)
+	}
+
+	// 3. Admission stripping restart marker -> 503 dispatch_unknown, retry: none.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/StatefulSet/restart/preview",
+		`{"target":{"namespace":"shop","name":"db"}}`, nil)
+	var stsPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &stsPrev)
+	mu.Lock()
+	stripMarkerNext = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/StatefulSet/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "db"}, ExecutionID: "sts-stripped", FromPreview: &stsPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stripped restart status=%d, want 503", rec.Code)
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
+		t.Fatalf("stripped restart error = %+v", e)
+	}
+	mu.Lock()
+	stripMarkerNext = false
+	mu.Unlock()
+
+	// DaemonSet restart succeeds.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/DaemonSet/restart/preview",
+		`{"target":{"namespace":"shop","name":"agent"}}`, nil)
+	var dsPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &dsPrev)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/DaemonSet/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "agent"}, ExecutionID: "ds-1", FromPreview: &dsPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("daemonset restart = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Argo Rollout restart: sets ONLY spec.restartAt, leaves NO marker, observe=false, future cutoff -> noop.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+		`{"target":{"namespace":"shop","name":"canary"}}`, nil)
+	var roPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &roPrev)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, ExecutionID: "ro-1", FromPreview: &roPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollout restart = %d: %s", rec.Code, rec.Body.String())
+	}
+	lastCall := (*calls)[len(*calls)-1]
+	if !strings.Contains(lastCall.Body, `"restartAt"`) || strings.Contains(lastCall.Body, "execution-id") || strings.Contains(lastCall.Body, "template") {
+		t.Fatalf("rollout restart patch must only set spec.restartAt, got: %s", lastCall.Body)
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "ro-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, FromPreview: &roPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
+		t.Fatalf("rollout observe status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Future cutoff -> noop with no PATCH.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+		`{"target":{"namespace":"shop","name":"future-cutoff"}}`, nil)
+	var roNoopPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &roNoopPrev)
+	beforeNoop := patchCount
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "future-cutoff"}, ExecutionID: "ro-noop", FromPreview: &roNoopPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || patchCount != beforeNoop {
+		t.Fatalf("rollout noop status=%d patchCount=%d/%d body=%s", rec.Code, patchCount, beforeNoop, rec.Body.String())
+	}
+	var noopResp pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &noopResp)
+	if noopResp.Outcome != pkgactions.OutcomeNoop {
+		t.Fatalf("rollout noop outcome = %q", noopResp.Outcome)
+	}
+}
+
+func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testing.T) {
+	deploy := map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{
+			"namespace": "shop", "name": "web", "uid": "uid-dep", "resourceVersion": "10", "generation": int64(3),
+			"annotations": map[string]any{
+				"deployment.kubernetes.io/revision": "3",
+				"kubernetes.io/change-cause":        "SECRET_LIVE_CAUSE",
+			},
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":  "app",
+						"image": "app:v3",
+						"env":   []any{map[string]any{"name": "API_SECRET", "value": "SUPER_SECRET_LIVE_VALUE"}},
+					}},
+				},
+			},
+		},
+	}
+	rsRev2 := map[string]any{
+		"apiVersion": "apps/v1", "kind": "ReplicaSet",
+		"metadata": map[string]any{
+			"namespace": "shop", "name": "web-rs-2", "uid": "uid-rs-2",
+			"annotations": map[string]any{
+				"deployment.kubernetes.io/revision": "2",
+				"kubernetes.io/change-cause":        "SECRET_TARGET_CAUSE",
+			},
+			"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "uid-dep", "controller": true}},
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "abc123"}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":  "app",
+						"image": "app:v2",
+						"env":   []any{map[string]any{"name": "API_SECRET", "value": "SUPER_SECRET_TARGET_VALUE"}},
+					}},
+				},
+			},
+		},
+	}
+	rsRev3Same := map[string]any{
+		"apiVersion": "apps/v1", "kind": "ReplicaSet",
+		"metadata": map[string]any{
+			"namespace": "shop", "name": "web-rs-3", "uid": "uid-rs-3",
+			"annotations": map[string]any{
+				"deployment.kubernetes.io/revision": "3",
+				"kubernetes.io/change-cause":        "DIFFERENT_METADATA_ONLY",
+			},
+			"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "uid-dep", "controller": true}},
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "def456"}},
+				"spec": map[string]any{
+					"containers": []any{map[string]any{
+						"name":  "app",
+						"image": "app:v3",
+						"env":   []any{map[string]any{"name": "API_SECRET", "value": "SUPER_SECRET_LIVE_VALUE"}},
+					}},
+				},
+			},
+		},
+	}
+
+	var mu sync.Mutex
+	patchCalls := 0
+	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
+			_ = json.NewEncoder(w).Encode(deploy)
+		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/replicasets":
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "ReplicaSetList", "items": []any{rsRev2, rsRev3Same}})
+		case r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
+			patchCalls++
+			body, _ := io.ReadAll(r.Body)
+			var ops []map[string]any
+			_ = json.Unmarshal(body, &ops)
+			for _, op := range ops {
+				switch op["path"] {
+				case "/spec/template":
+					deploy["spec"].(map[string]any)["template"] = op["value"]
+				case "/metadata/annotations":
+					deploy["metadata"].(map[string]any)["annotations"] = op["value"]
+				}
+			}
+			meta := deploy["metadata"].(map[string]any)
+			meta["resourceVersion"] = "11"
+			meta["generation"] = int64(4)
+			_ = json.NewEncoder(w).Encode(deploy)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+		}
+	})
+
+	// 1. Preview revision 2: check strict redaction (no secrets, no annotation values, no templateDigest).
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"revision":2}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollback preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	rawBody := rec.Body.String()
+	for _, forbidden := range []string{"SUPER_SECRET_LIVE_VALUE", "SUPER_SECRET_TARGET_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "templateDigest"} {
+		if strings.Contains(rawBody, forbidden) {
+			t.Fatalf("rollback preview leaked %q in payload: %s", forbidden, rawBody)
+		}
+	}
+	var prev2 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev2)
+	if prev2.FromPreview.Preconditions[0].Strategy != pkgactions.PreconditionResourceVersion {
+		t.Fatalf("rollback strategy = %q, want resource_version", prev2.FromPreview.Preconditions[0].Strategy)
+	}
+
+	// 2. Mutating an unknown unstructured field on target ReplicaSet changes digest -> 409 preview_mismatch.
+	mu.Lock()
+	rsRev2["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["xUnknownField"] = "changed"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
+		ExecutionID: "rb-unknown-field", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
+		t.Fatalf("unstructured unknown field change should cause preview_mismatch: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	delete(rsRev2["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any), "xUnknownField")
+	mu.Unlock()
+
+	// 3. Metadata-only rollback (revision 3 matches live template) -> 200 noop, zero PATCHes.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"revision":3}}`, nil)
+	var prev3 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev3)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":3}`),
+		ExecutionID: "rb-noop", FromPreview: &prev3.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || patchCalls != 0 {
+		t.Fatalf("noop rollback status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
+	}
+	var noopResp pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &noopResp)
+	if noopResp.Outcome != pkgactions.OutcomeNoop {
+		t.Fatalf("outcome = %q, want noop", noopResp.Outcome)
+	}
+
+	// 4. Execute revision 2 -> 200 applied, JSON Patch on Deployment only (no write to ReplicaSet).
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
+		ExecutionID: "rb-apply", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || patchCalls != 1 {
+		t.Fatalf("rollback execute status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
+	}
+	lastCall := (*calls)[len(*calls)-1]
+	if lastCall.ContentType != "application/json-patch+json" || !strings.Contains(lastCall.Body, `"/metadata/uid"`) || !strings.Contains(lastCall.Body, `"/metadata/resourceVersion"`) {
+		t.Fatalf("rollback patch = %+v", lastCall)
+	}
+}
+
+func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
+	cronJob := map[string]any{
+		"apiVersion": "batch/v1", "kind": "CronJob",
+		"metadata": map[string]any{"namespace": "ops", "name": "nightly", "uid": "uid-cj", "resourceVersion": "5"},
+		"spec": map[string]any{
+			"schedule": "0 0 * * *",
+			"jobTemplate": map[string]any{
+				"spec": map[string]any{
+					"template": map[string]any{
+						"spec": map[string]any{
+							"restartPolicy": "Never",
+							"containers":    []any{map[string]any{"name": "run", "image": "busybox:1.36", "env": []any{map[string]any{"name": "TOKEN", "value": "CRON_SECRET_TOKEN"}}}},
+						},
+					},
+				},
+			},
+		},
+	}
+
+	var mu sync.Mutex
+	jobs := map[string]map[string]any{}
+	createCount := 0
+	cronJobDeleted := false
+	denyJobGetSAR := false
+
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			var sar authv1.SelfSubjectAccessReview
+			_ = json.NewDecoder(r.Body).Decode(&sar)
+			allowed := true
+			if denyJobGetSAR && sar.Spec.ResourceAttributes != nil && sar.Spec.ResourceAttributes.Resource == "jobs" && sar.Spec.ResourceAttributes.Verb == "get" {
+				allowed = false
+			}
+			sar.APIVersion = authv1.SchemeGroupVersion.String()
+			sar.Kind = "SelfSubjectAccessReview"
+			sar.Status.Allowed = allowed
+			_ = json.NewEncoder(w).Encode(sar)
+			return
+		}
+		if r.URL.Path == "/apis/batch/v1/namespaces/ops/cronjobs/nightly" && r.Method == http.MethodGet {
+			if cronJobDeleted {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(cronJob)
+			return
+		}
+		if r.URL.Path == "/apis/batch/v1/namespaces/ops/jobs" && r.Method == http.MethodPost {
+			createCount++
+			var job map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&job)
+			meta := job["metadata"].(map[string]any)
+			name := meta["name"].(string)
+			if _, exists := jobs[name]; exists {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "AlreadyExists", "code": 409})
+				return
+			}
+			meta["uid"] = "uid-job-" + name
+			meta["resourceVersion"] = "100"
+			meta["generation"] = int64(1)
+			jobs[name] = job
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(job)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/") && r.Method == http.MethodGet {
+			name := strings.TrimPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/")
+			job, ok := jobs[name]
+			if !ok {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(job)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	})
+
+	// 1. Access must check batch/jobs GET as well as CREATE.
+	denyJobGetSAR = true
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/access",
+		`{"target":{"namespace":"ops","name":"nightly"}}`, nil)
+	var acc pkgactions.AccessResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &acc)
+	if acc.Access != pkgactions.AccessDenied {
+		t.Fatalf("access when batch/jobs get denied = %q, want denied", acc.Access)
+	}
+	denyJobGetSAR = false
+
+	// 2. Preview redacts raw template & secret env values.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/preview",
+		`{"target":{"namespace":"ops","name":"nightly"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cronjob trigger preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "CRON_SECRET_TOKEN") {
+		t.Fatalf("cronjob trigger preview leaked secret value: %s", rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	// 3. Execute creates exactly one Job.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-exec-1", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || createCount != 1 {
+		t.Fatalf("trigger execute status=%d createCount=%d body=%s", rec.Code, createCount, rec.Body.String())
+	}
+	var execResp pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &execResp)
+	wantJobName := k8score.DeriveCronJobTriggerJobName("ops", "nightly", "cj-exec-1")
+	if len(execResp.Effects) != 1 || execResp.Effects[0].Object.Name != wantJobName {
+		t.Fatalf("effects = %+v, want job %q", execResp.Effects, wantJobName)
+	}
+
+	// 4. Edit/delete the CronJob source AFTER create -> replay with SAME executionId + provenance STILL recovers applied without a second Create!
+	mu.Lock()
+	cronJobDeleted = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-exec-1", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || createCount != 1 {
+		t.Fatalf("replay after source deletion status=%d createCount=%d body=%s", rec.Code, createCount, rec.Body.String())
+	}
+
+	// 5. Same executionId with different digest -> 409 execution_conflict.
+	badFP := prev.FromPreview
+	badFP.Digest = "v1:sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-exec-1", FromPreview: &badFP,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeExecutionConflict {
+		t.Fatalf("replay mismatch status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 6. Occupied Job name (unrelated Job with same derived name) -> 409 execution_conflict.
+	occupiedName := k8score.DeriveCronJobTriggerJobName("ops", "nightly", "cj-occupied")
+	mu.Lock()
+	cronJobDeleted = false
+	jobs[occupiedName] = map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"namespace": "ops", "name": occupiedName, "uid": "uid-other"},
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, ExecutionID: "cj-occupied", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeExecutionConflict {
+		t.Fatalf("occupied name status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Observe: matching Job -> landed; deleted Job -> unknown.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
+		ExecutionID: "cj-exec-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, nil)
+	var obs pkgactions.ObserveResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateLanded || !obs.Dispatch.Terminal {
+		t.Fatalf("observe landed = %+v", obs)
+	}
+	mu.Lock()
+	delete(jobs, wantJobName)
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
+		ExecutionID: "cj-exec-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, nil)
+	_ = json.Unmarshal(rec.Body.Bytes(), &obs)
+	if obs.Dispatch.State != pkgactions.ObserveStateUnknown || obs.Dispatch.Terminal {
+		t.Fatalf("observe after loss = %+v, want unknown/false", obs)
+	}
+}
+
+func TestLegacyHTTPPatchOnlyParityForStatefulSetAndDaemonSetRestart(t *testing.T) {
+	var mu sync.Mutex
+	getCount := 0
+	patchCount := 0
+
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet {
+			getCount++
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Forbidden", "code": 403})
+			return
+		}
+		if r.Method == http.MethodPatch {
+			patchCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "metadata": map[string]any{"name": "x", "namespace": "shop"}})
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+
+	user := &auth.User{Username: "patch-only-user", Groups: []string{"ops"}}
+	for _, path := range []string{
+		"/api/workloads/statefulsets/shop/db/restart",
+		"/api/workloads/daemonsets/shop/agent/restart",
+	} {
+		rec := doD4Request(t, s.router, http.MethodPost, path, nil, user)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST %s status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+	}
+	if getCount != 0 || patchCount != 2 {
+		t.Fatalf("legacy unconditional StatefulSet/DaemonSet restart: getCount=%d patchCount=%d, want 0/2", getCount, patchCount)
+	}
+}
