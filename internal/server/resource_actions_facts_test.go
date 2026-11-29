@@ -25,6 +25,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -462,5 +463,64 @@ func TestMountedD4PreviewFactsIncompleteWhenDynamicKindsNotCollected(t *testing.
 		if _, hasValue := f["value"]; hasValue {
 			t.Fatalf("incomplete %s fact must omit value: %v", key, f)
 		}
+	}
+}
+
+func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SetTestLocalMode())
+	s, deployGets := setupMountedPreviewFactsCluster(t, true, false, nil)
+	body := `{"target":{"namespace":"prod","name":"web"},"parameters":{"replicas":5}}`
+
+	// 1. Stale X-Radar-Connection fails admission before target GET or fact collection.
+	deployGets.Store(0)
+	staleReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/preview", strings.NewReader(body))
+	staleReq.Header.Set("Content-Type", "application/json")
+	staleReq.Header.Set(connectionHeader, "stale-connection-id")
+	staleRec := httptest.NewRecorder()
+	s.router.ServeHTTP(staleRec, staleReq)
+	if staleRec.Code != http.StatusConflict {
+		t.Fatalf("stale connection preview status = %d, want 409; body=%s", staleRec.Code, staleRec.Body.String())
+	}
+	if errResp := decodeD4Error(t, staleRec); errResp.Code != pkgactions.ErrCodePreviewMismatch {
+		t.Fatalf("stale connection error = %+v, want preview_mismatch", errResp)
+	}
+	if got := deployGets.Load(); got != 0 {
+		t.Fatalf("stale connection preview issued %d target GETs, want 0", got)
+	}
+
+	// 2. Authenticated tunnel request without permCache fails closed via requiresAuthenticatedIdentity(req).
+	tunnelReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/preview", strings.NewReader(body))
+	tunnelReq.Header.Set("Content-Type", "application/json")
+	tunnelReq = tunnelReq.WithContext(auth.ContextWithUser(tunnelReq.Context(), &auth.User{Username: "alice", Groups: []string{"devs"}}))
+	tunnelRec := httptest.NewRecorder()
+	cloud.AuthenticatedTunnelHandler(s.router).ServeHTTP(tunnelRec, tunnelReq)
+	_, tunnelFacts := decodeRawPreview(t, tunnelRec)
+	if strings.Contains(tunnelRec.Body.String(), "web-hpa") || strings.Contains(tunnelRec.Body.String(), "web-app") {
+		t.Fatalf("tunneled preview without permCache leaked controller names: %s", tunnelRec.Body.String())
+	}
+	wantFailClosed := `"` + string(readreason.UserPermissionCheckFailed) + `"`
+	for _, key := range []string{pkgactions.FactAutoscaler, pkgactions.FactGitOps} {
+		f := tunnelFacts[key]
+		if string(f["state"]) != `"incomplete"` || string(f["reason"]) != wantFailClosed {
+			t.Fatalf("tunneled %s fact = %v, want incomplete/%s", key, f, readreason.UserPermissionCheckFailed)
+		}
+		if _, hasValue := f["value"]; hasValue {
+			t.Fatalf("incomplete %s fact must omit value: %v", key, f)
+		}
+	}
+
+	// 3. Retired serving connection fails CaptureServingConnection admission before target GET or facts.
+	deployGets.Store(0)
+	k8s.RetireServingConnection()
+	retiredRec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", body, nil)
+	if retiredRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("retired serving connection preview status = %d, want 503; body=%s", retiredRec.Code, retiredRec.Body.String())
+	}
+	if errResp := decodeD4Error(t, retiredRec); errResp.Code != pkgactions.ErrCodeTemporarilyUnavailable {
+		t.Fatalf("retired serving connection error = %+v, want temporarily_unavailable", errResp)
+	}
+	if got := deployGets.Load(); got != 0 {
+		t.Fatalf("retired serving connection preview issued %d target GETs, want 0", got)
 	}
 }
