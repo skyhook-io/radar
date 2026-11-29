@@ -584,7 +584,7 @@ func TestLiveResourceValueValidation(t *testing.T) {
 		{"memory", "1280Mi", "1280Mi"},
 		{"memory", "2G", "2G"},
 		{"memory", "1536", "1536"},
-		{"memory", "8Ei", ""},
+		{"memory", "9223372036854775808", ""},
 		{"memory", "1e999999999", ""},
 		{"memory", "400m", ""},
 		{"cpu", "-100m", ""},
