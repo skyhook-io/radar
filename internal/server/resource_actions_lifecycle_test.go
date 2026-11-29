@@ -363,6 +363,7 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 
 	var mu sync.Mutex
 	patchCalls := 0
+	var patchErrStatus map[string]any
 	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -373,6 +374,11 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 			_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "apps/v1", "kind": "ReplicaSetList", "items": []any{rsRev2, rsRev3Same}})
 		case r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
 			patchCalls++
+			if patchErrStatus != nil {
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_ = json.NewEncoder(w).Encode(patchErrStatus)
+				return
+			}
 			body, _ := io.ReadAll(r.Body)
 			var ops []map[string]any
 			_ = json.Unmarshal(body, &ops)
@@ -445,12 +451,34 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 		t.Fatalf("outcome = %q, want noop", noopResp.Outcome)
 	}
 
-	// 4. Execute revision 2 -> 200 applied, JSON Patch on Deployment only (no write to ReplicaSet).
+	// 4. Policy-shaped cause-less 422 with unchanged UID stays 422 action_not_applicable (retry: none, no false preview_mismatch).
+	mu.Lock()
+	patchErrStatus = map[string]any{
+		"kind": "Status", "apiVersion": "v1", "status": "Failure",
+		"message": "ValidatingAdmissionPolicy 'no-legacy-images' denied request: image app:v2 is disallowed",
+		"reason":  "Invalid", "code": 422,
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
+		ExecutionID: "rb-policy-422", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusUnprocessableEntity || patchCalls != 1 {
+		t.Fatalf("rollback policy 422 status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || strings.Contains(rec.Body.String(), "no-legacy-images") {
+		t.Fatalf("rollback policy 422 error = %+v body=%s", e, rec.Body.String())
+	}
+	mu.Lock()
+	patchErrStatus = nil
+	mu.Unlock()
+
+	// 5. Execute revision 2 -> 200 applied, JSON Patch on Deployment only (no write to ReplicaSet).
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
 		ExecutionID: "rb-apply", FromPreview: &prev2.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusOK || patchCalls != 1 {
+	if rec.Code != http.StatusOK || patchCalls != 2 {
 		t.Fatalf("rollback execute status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
 	}
 	lastCall := (*calls)[len(*calls)-1]

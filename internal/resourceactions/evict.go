@@ -2,6 +2,7 @@ package resourceactions
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
@@ -115,6 +116,9 @@ func registerPodEvictAction(e *Engine) error {
 			// Kubernetes eviction may update PDB status before returning a
 			// conflict or rejection; report dispatch:unknown with no automatic retry
 			// for every error after dispatch.
+			if errors.Is(err, k8score.ErrPodEvictionPDBDenied) {
+				return nil, ErrDispatchUnknown("Kubernetes reported a PodDisruptionBudget refusal for "+targetDesc+"; inspect the Pod and PodDisruptionBudget before retrying", err)
+			}
 			return nil, ErrDispatchUnknown("eviction request for "+targetDesc+" did not return an accepted confirmation; inspect the Pod and PDB before retrying", err)
 		}
 		return &ExecuteResult{

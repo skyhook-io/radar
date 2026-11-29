@@ -330,8 +330,11 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 	// Kubernetes apiserver reports failed RFC 6902 JSON Patch test ops as HTTP 422
 	// StatusReasonInvalid with Details:nil and generic message (no causes).
+	// Admission/policy denials can also return cause-less HTTP 422 Invalid; the
+	// follow-up GET must prove a changed guard before classifying preview_mismatch.
 	var mu sync.Mutex
 	uid := "dep-uid-1"
+	replicas := int64(2)
 	patchCalls := 0
 	var patchResp map[string]any
 
@@ -343,11 +346,14 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"apiVersion": "apps/v1", "kind": "Deployment",
 				"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": uid, "resourceVersion": "10"},
-				"spec":     map[string]any{"replicas": int64(2)},
+				"spec":     map[string]any{"replicas": replicas},
 			})
 		case http.MethodPatch:
 			patchCalls++
-			// Simulate concurrent change right before PATCH arrives on apiserver:
+			// Simulate concurrent cluster state transitions right before PATCH arrives on apiserver:
+			if nextReplicas, ok := patchResp["__setReplicas"].(int64); ok {
+				replicas = nextReplicas
+			}
 			if patchResp["__swapUID"] == true {
 				uid = "dep-uid-replaced"
 			}
@@ -366,9 +372,10 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 	var prev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
 
-	// 1. Cause-less 422 with same UID -> 409 preview_mismatch (retry: reapprove).
+	// 1. Cause-less 422 when guarded field actually changed in the gap (2 -> 4) -> 409 preview_mismatch (retry: reapprove).
 	mu.Lock()
 	patchResp = map[string]any{
+		"__setReplicas": int64(4),
 		"status": map[string]any{
 			"kind": "Status", "apiVersion": "v1", "status": "Failure",
 			"message": "the server rejected our request due to an error in our request",
@@ -387,7 +394,29 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 		t.Fatalf("field race error = %+v", e)
 	}
 
-	// 2. Cause-less 422 when object was replaced in the gap -> 409 target_replaced (retry: reapprove).
+	// 2. Policy-shaped generic cause-less 422 with unchanged UID and unchanged guarded field -> 422 action_not_applicable (retry: none).
+	mu.Lock()
+	replicas = 2
+	patchResp = map[string]any{
+		"status": map[string]any{
+			"kind": "Status", "apiVersion": "v1", "status": "Failure",
+			"message": "ValidatingAdmissionPolicy 'max-replicas' denied request: replicas must be <= 3",
+			"reason":  "Invalid", "code": 422,
+		},
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "policy-422-unchanged", FromPreview: &prev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("policy 422 status=%d, want 422: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || strings.Contains(rec.Body.String(), "max-replicas") {
+		t.Fatalf("policy 422 error = %+v body=%s", e, rec.Body.String())
+	}
+
+	// 3. Cause-less 422 when object was replaced in the gap -> 409 target_replaced (retry: reapprove).
 	mu.Lock()
 	patchResp = map[string]any{
 		"__swapUID": true,
@@ -409,7 +438,7 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 		t.Fatalf("uid race error = %+v", e)
 	}
 
-	// 3. Real 422 with validation Details.Causes stays 422 action_not_applicable (retry: none).
+	// 4. Real 422 with validation Details.Causes stays 422 action_not_applicable (retry: none).
 	mu.Lock()
 	uid = "dep-uid-1"
 	patchResp = map[string]any{
@@ -425,11 +454,14 @@ func TestMountedD4JSONPatchRealApiserver422TestFailureMapping(t *testing.T) {
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
 		ExecutionID: "real-invalid", FromPreview: &prev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
-		t.Fatalf("real validation error: status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("real validation error status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if patchCalls != 3 {
-		t.Fatalf("patchCalls = %d, want 3", patchCalls)
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("real validation error = %+v", e)
+	}
+	if patchCalls != 4 {
+		t.Fatalf("patchCalls = %d, want 4", patchCalls)
 	}
 }
 

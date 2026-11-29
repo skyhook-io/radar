@@ -1,6 +1,7 @@
 package resourceactions
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -8,6 +9,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 
@@ -197,16 +199,25 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	}
 }
 
+// JSONPatchFieldGuard names one known field path and its previewed before-value
+// asserted by a Radar-built RFC 6902 JSON Patch test op.
+type JSONPatchFieldGuard struct {
+	Path  []string
+	Value any
+}
+
 // ClassifyJSONPatchWriteError classifies errors from Radar-built RFC 6902 JSON
 // Patches carrying /metadata/uid and/or field test ops. Kubernetes apiserver
 // reports failed JSON Patch test ops as HTTP 422 Invalid with no Details.Causes
-// and a generic message, so a cause-less 422 triggers a read-only GET to
-// distinguish target_replaced from preview_mismatch.
+// and a generic message, so a cause-less 422 triggers a caller-bound read-only
+// GET to prove whether the target disappeared, was replaced, or its guarded
+// field changed; unchanged guards fall through as validation/admission refusals.
 func ClassifyJSONPatchWriteError(
 	ctx context.Context,
 	client dynamic.Interface,
 	gvr schema.GroupVersionResource,
 	namespace, name, expectedUID string,
+	fieldGuard *JSONPatchFieldGuard,
 	err error,
 	targetDesc string,
 ) *Error {
@@ -222,13 +233,27 @@ func ClassifyJSONPatchWriteError(
 			if apierrors.IsNotFound(getErr) {
 				return ErrTargetNotFound(targetDesc+" was not found", getErr)
 			}
-			if getErr == nil && live != nil && string(live.GetUID()) != expectedUID {
-				return ErrTargetReplaced(targetDesc + " was replaced after preview")
+			if getErr == nil && live != nil {
+				if string(live.GetUID()) != expectedUID {
+					return ErrTargetReplaced(targetDesc + " was replaced after preview")
+				}
+				if fieldGuard != nil && len(fieldGuard.Path) > 0 && !liveFieldMatches(live.Object, fieldGuard.Path, fieldGuard.Value) {
+					return ErrPreviewMismatch(targetDesc + " changed after preview")
+				}
 			}
 		}
-		return ErrPreviewMismatch(targetDesc + " changed after preview")
 	}
 	return ClassifyPreconditionedWriteError(err, targetDesc)
+}
+
+func liveFieldMatches(obj map[string]any, path []string, expected any) bool {
+	liveVal, found, err := unstructured.NestedFieldNoCopy(obj, path...)
+	if err != nil || !found {
+		return false
+	}
+	gotCanonical, errGot := CanonicalJSON(liveVal)
+	wantCanonical, errWant := CanonicalJSON(expected)
+	return errGot == nil && errWant == nil && bytes.Equal(gotCanonical, wantCanonical)
 }
 
 func hasNoValidationCauses(err error) bool {

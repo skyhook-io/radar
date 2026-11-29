@@ -142,7 +142,7 @@ func registerRollbackAction(e *Engine) error {
 			st.plan.RestoredAnnotations,
 		)
 		if err != nil {
-			return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, string(st.targetUID), err, targetDesc)
+			return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, string(st.targetUID), nil, err, targetDesc)
 		}
 		if !k8score.ConfirmDeploymentRollbackStored(updated, st.targetUID, st.plan.TargetTemplate, st.plan.RestoredAnnotations) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected template and annotations", nil)

@@ -275,15 +275,55 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 		t.Fatalf("eviction POST body = %s, want UID only without resourceVersion", lastEvictionBody)
 	}
 
-	// 6. EVERY post-dispatch failure (429 PDB denied, 409 Conflict, 500 Internal) -> 503 dispatch_unknown, retry: none, dispatch: unknown, zero retries.
+	// 6. EVERY post-dispatch failure (429 PDB denied, 429 generic, 409 Conflict, 500 Internal) -> 503 dispatch_unknown, retry: none, dispatch: unknown, zero retries.
+	// Only a structured DisruptionBudget cause gets the static PDB refusal message, and raw Kubernetes cause/names are never echoed.
 	for _, tc := range []struct {
-		name   string
-		status int
-		body   map[string]any
+		name            string
+		status          int
+		body            map[string]any
+		wantMsgContains []string
+		forbidInBody    []string
 	}{
-		{"pdb_429", http.StatusTooManyRequests, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "message": "pdb blocked", "reason": "TooManyRequests", "code": 429, "details": map[string]any{"causes": []any{map[string]any{"reason": "DisruptionBudget"}}}}},
-		{"conflict_409", http.StatusConflict, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409}},
-		{"error_500", http.StatusInternalServerError, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "InternalError", "code": 500}},
+		{
+			name:   "pdb_429",
+			status: http.StatusTooManyRequests,
+			body: map[string]any{
+				"kind": "Status", "apiVersion": "v1", "status": "Failure",
+				"message": "Cannot evict pod as it would violate the pod's disruption budget: secret-pdb-name",
+				"reason":  "TooManyRequests", "code": 429,
+				"details": map[string]any{"causes": []any{map[string]any{
+					"reason":  "DisruptionBudget",
+					"message": "The disruption budget secret-pdb-name needs 2 healthy pods",
+				}}},
+			},
+			wantMsgContains: []string{"Kubernetes reported a PodDisruptionBudget refusal", "Pod shop/web-abc", "inspect the Pod and PodDisruptionBudget"},
+			forbidInBody:    []string{"secret-pdb-name", "needs 2 healthy pods", "Cannot evict pod"},
+		},
+		{
+			name:   "throttle_429",
+			status: http.StatusTooManyRequests,
+			body: map[string]any{
+				"kind": "Status", "apiVersion": "v1", "status": "Failure",
+				"message": "apiserver rate limit: secret-throttle-detail",
+				"reason":  "TooManyRequests", "code": 429,
+			},
+			wantMsgContains: []string{"did not return an accepted confirmation"},
+			forbidInBody:    []string{"PodDisruptionBudget refusal", "secret-throttle-detail"},
+		},
+		{
+			name:            "conflict_409",
+			status:          http.StatusConflict,
+			body:            map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "code": 409},
+			wantMsgContains: []string{"did not return an accepted confirmation"},
+			forbidInBody:    []string{"PodDisruptionBudget refusal"},
+		},
+		{
+			name:            "error_500",
+			status:          http.StatusInternalServerError,
+			body:            map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "InternalError", "code": 500},
+			wantMsgContains: []string{"did not return an accepted confirmation"},
+			forbidInBody:    []string{"PodDisruptionBudget refusal"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
@@ -297,8 +337,20 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 			if rec.Code != http.StatusServiceUnavailable {
 				t.Fatalf("status=%d, want 503: %s", rec.Code, rec.Body.String())
 			}
-			if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown || e.ExecutionID != "evict-"+tc.name {
+			e := decodeD4Error(t, rec)
+			if e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown || e.ExecutionID != "evict-"+tc.name {
 				t.Fatalf("error = %+v", e)
+			}
+			for _, want := range tc.wantMsgContains {
+				if !strings.Contains(e.Message, want) {
+					t.Fatalf("error message %q missing %q", e.Message, want)
+				}
+			}
+			rawBody := rec.Body.String()
+			for _, forbid := range tc.forbidInBody {
+				if strings.Contains(rawBody, forbid) {
+					t.Fatalf("wire body leaked %q: %s", forbid, rawBody)
+				}
 			}
 			if evictPostCount != before+1 {
 				t.Fatalf("eviction retried: postCount=%d, want %d", evictPostCount, before+1)

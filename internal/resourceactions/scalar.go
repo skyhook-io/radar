@@ -197,7 +197,8 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 		updated, err := k8score.ApplyScalarFieldPatch(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, patchPre, st.after, st.path...)
 		if err != nil {
 			if patchPre.HasFieldTest {
-				return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, st.targetUID, err, targetDesc)
+				guard := &JSONPatchFieldGuard{Path: st.path, Value: patchPre.FieldTestValue}
+				return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, st.targetUID, guard, err, targetDesc)
 			}
 			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
 		}
