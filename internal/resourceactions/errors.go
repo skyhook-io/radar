@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -186,10 +185,8 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 		return ErrForbidden("caller is not permitted to modify "+targetDesc, err)
 	case apierrors.IsUnauthorized(err):
 		return ErrIdentityRequired(http.StatusUnauthorized, "Kubernetes rejected caller credentials")
-	case workloadrestart.IsImmutableUID(err) || IsJSONPatchUIDTestFailure(err):
+	case workloadrestart.IsImmutableUID(err):
 		return ErrTargetReplaced(targetDesc + " was replaced after preview")
-	case IsJSONPatchTestFailure(err):
-		return ErrPreviewMismatch(targetDesc + " changed after preview")
 	case apierrors.IsConflict(err):
 		return ErrPreviewStale(targetDesc + " changed version after preview; refresh preview if unchanged")
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
@@ -224,22 +221,17 @@ func ClassifyJSONPatchWriteError(
 	if err == nil {
 		return nil
 	}
-	if IsJSONPatchUIDTestFailure(err) {
-		return ErrTargetReplaced(targetDesc + " was replaced after preview")
-	}
-	if (apierrors.IsInvalid(err) && hasNoValidationCauses(err)) || IsJSONPatchTestFailure(err) {
-		if client != nil && expectedUID != "" {
-			live, getErr := client.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(getErr) {
-				return ErrTargetNotFound(targetDesc+" was not found", getErr)
+	if apierrors.IsInvalid(err) && hasNoValidationCauses(err) && client != nil && expectedUID != "" {
+		live, getErr := client.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(getErr) {
+			return ErrTargetNotFound(targetDesc+" was not found", getErr)
+		}
+		if getErr == nil && live != nil {
+			if string(live.GetUID()) != expectedUID {
+				return ErrTargetReplaced(targetDesc + " was replaced after preview")
 			}
-			if getErr == nil && live != nil {
-				if string(live.GetUID()) != expectedUID {
-					return ErrTargetReplaced(targetDesc + " was replaced after preview")
-				}
-				if fieldGuard != nil && len(fieldGuard.Path) > 0 && !liveFieldMatches(live.Object, fieldGuard.Path, fieldGuard.Value) {
-					return ErrPreviewMismatch(targetDesc + " changed after preview")
-				}
+			if fieldGuard != nil && len(fieldGuard.Path) > 0 && !liveFieldMatches(live.Object, fieldGuard.Path, fieldGuard.Value) {
+				return ErrPreviewMismatch(targetDesc + " changed after preview")
 			}
 		}
 	}
@@ -263,35 +255,4 @@ func hasNoValidationCauses(err error) bool {
 	}
 	details := status.Status().Details
 	return details == nil || len(details.Causes) == 0
-}
-
-// IsJSONPatchUIDTestFailure reports whether a Kubernetes JSON Patch error
-// specifically indicates a failed test operation on /metadata/uid.
-func IsJSONPatchUIDTestFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "/metadata/uid") && (strings.Contains(msg, "test") || strings.Contains(msg, "does not match"))
-}
-
-// IsJSONPatchTestFailure reports whether a Kubernetes error indicates a failed
-// RFC 6902 JSON Patch test operation.
-func IsJSONPatchTestFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	if strings.Contains(msg, "test operation") || (strings.Contains(msg, "test") && strings.Contains(msg, "does not match")) {
-		return true
-	}
-	var status apierrors.APIStatus
-	if errors.As(err, &status) && status.Status().Details != nil {
-		for _, c := range status.Status().Details.Causes {
-			if c.Type == metav1.CauseTypeFieldValueInvalid && strings.Contains(strings.ToLower(c.Message), "test") {
-				return true
-			}
-		}
-	}
-	return false
 }

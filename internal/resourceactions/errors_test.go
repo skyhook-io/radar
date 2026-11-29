@@ -136,6 +136,47 @@ func TestClassifyJSONPatchWriteError(t *testing.T) {
 			wantRetry:    pkgactions.RetryNone,
 			wantCauseErr: true,
 		},
+		{
+			name:  "validation cause containing test does not trigger follow-up GET or preview_mismatch",
+			live:  makeDeploy("uid-2", map[string]any{"replicas": int64(9)}),
+			guard: &JSONPatchFieldGuard{Path: []string{"spec", "replicas"}, Value: float64(2)},
+			patchErr: &apierrors.StatusError{
+				ErrStatus: metav1.Status{
+					Status:  metav1.StatusFailure,
+					Message: `Deployment.apps "web" is invalid: spec.template.spec.containers[0].image: Invalid value: "app:latest": must not use latest tag in test env`,
+					Reason:  metav1.StatusReasonInvalid,
+					Code:    http.StatusUnprocessableEntity,
+					Details: &metav1.StatusDetails{
+						Causes: []metav1.StatusCause{{
+							Type:    metav1.CauseTypeFieldValueInvalid,
+							Field:   "spec.template.spec.containers[0].image",
+							Message: `Invalid value: "app:latest": must not use latest tag in test env`,
+						}},
+					},
+				},
+			},
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantCode:     pkgactions.ErrCodeActionNotApplicable,
+			wantRetry:    pkgactions.RetryNone,
+			wantCauseErr: true,
+		},
+		{
+			name:  "cause-less admission refusal mentioning latest and does not match with unchanged guard -> action_not_applicable",
+			live:  makeDeploy("uid-1", map[string]any{"replicas": int64(2)}),
+			guard: &JSONPatchFieldGuard{Path: []string{"spec", "replicas"}, Value: float64(2)},
+			patchErr: &apierrors.StatusError{
+				ErrStatus: metav1.Status{
+					Status:  metav1.StatusFailure,
+					Message: "ValidatingAdmissionPolicy 'guard' denied request: latest image tag does not match policy",
+					Reason:  metav1.StatusReasonInvalid,
+					Code:    http.StatusUnprocessableEntity,
+				},
+			},
+			wantStatus:   http.StatusUnprocessableEntity,
+			wantCode:     pkgactions.ErrCodeActionNotApplicable,
+			wantRetry:    pkgactions.RetryNone,
+			wantCauseErr: true,
+		},
 	}
 
 	for _, tc := range tests {
@@ -175,5 +216,30 @@ func TestClassifyJSONPatchWriteError(t *testing.T) {
 				t.Fatalf("expected original patch error as cause, got %v", got.Cause)
 			}
 		})
+	}
+}
+
+func TestClassifyPreconditionedWriteErrorValidationVsTestWord(t *testing.T) {
+	errValidation := &apierrors.StatusError{
+		ErrStatus: metav1.Status{
+			Status:  metav1.StatusFailure,
+			Message: `Deployment.apps "web" is invalid: spec.replicas: Invalid value: 5: test environment cap`,
+			Reason:  metav1.StatusReasonInvalid,
+			Code:    http.StatusUnprocessableEntity,
+			Details: &metav1.StatusDetails{
+				Causes: []metav1.StatusCause{{
+					Type:    metav1.CauseTypeFieldValueInvalid,
+					Field:   "spec.replicas",
+					Message: "test environment cap",
+				}},
+			},
+		},
+	}
+	got := ClassifyPreconditionedWriteError(errValidation, "Deployment shop/web")
+	if got.Status != http.StatusUnprocessableEntity || got.Code != pkgactions.ErrCodeActionNotApplicable || got.Retry != pkgactions.RetryNone {
+		t.Fatalf("got status=%d code=%q retry=%q, want 422 action_not_applicable none", got.Status, got.Code, got.Retry)
+	}
+	if !errors.Is(got, errValidation) {
+		t.Fatalf("expected original validation error as cause, got %v", got.Cause)
 	}
 }

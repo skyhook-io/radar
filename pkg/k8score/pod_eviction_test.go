@@ -52,10 +52,18 @@ func TestAssessPodEvictionSafetyAndPDBs(t *testing.T) {
 	}{
 		{"succeeded", func() corev1.Pod { p := managedPod("p", "ReplicaSet"); p.Status.Phase = corev1.PodSucceeded; return p }(), PodEvictionRefusalTerminal},
 		{"failed", func() corev1.Pod { p := managedPod("p", "ReplicaSet"); p.Status.Phase = corev1.PodFailed; return p }(), PodEvictionRefusalTerminal},
-		{"mirror", func() corev1.Pod { p := managedPod("p", "Node"); p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "hash"}; return p }(), PodEvictionRefusalMirror},
+		{"mirror", func() corev1.Pod {
+			p := managedPod("p", "Node")
+			p.Annotations = map[string]string{corev1.MirrorPodAnnotationKey: "hash"}
+			return p
+		}(), PodEvictionRefusalMirror},
 		{"terminating", func() corev1.Pod { p := managedPod("p", "ReplicaSet"); p.DeletionTimestamp = &now; return p }(), PodEvictionRefusalTerminating},
 		{"unmanaged", corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "bare", UID: "u1"}, Status: corev1.PodStatus{Phase: corev1.PodRunning}}, PodEvictionRefusalUnmanaged},
-		{"emptyDir", func() corev1.Pod { p := managedPod("p", "ReplicaSet"); p.Spec.Volumes = []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}; return p }(), PodEvictionRefusalLocalData},
+		{"emptyDir", func() corev1.Pod {
+			p := managedPod("p", "ReplicaSet")
+			p.Spec.Volumes = []corev1.Volume{{Name: "tmp", VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
+			return p
+		}(), PodEvictionRefusalLocalData},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := AssessPodEviction(tc.pod, nil)

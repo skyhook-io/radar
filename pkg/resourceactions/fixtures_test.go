@@ -19,7 +19,7 @@ type contractFixtureFile struct {
 		Request  json.RawMessage `json:"request"`
 		Response json.RawMessage `json:"response"`
 	} `json:"preview"`
-	Facts map[string]json.RawMessage `json:"facts"`
+	Facts   map[string]json.RawMessage `json:"facts"`
 	Execute struct {
 		Request          json.RawMessage `json:"request"`
 		AppliedResponse  json.RawMessage `json:"appliedResponse"`

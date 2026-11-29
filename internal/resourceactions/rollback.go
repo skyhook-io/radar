@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -74,14 +76,7 @@ func registerRollbackAction(e *Engine) error {
 
 		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
 		objRef := targetObjectRef(apiVersion, "Deployment", call.Target.Namespace, call.Target.Name, uid)
-		deltas := make([]pkgactions.Delta, 0, len(plan.Diff.ImageChanges))
-		for _, img := range plan.Diff.ImageChanges {
-			deltas = append(deltas, pkgactions.Delta{
-				Path:   "/spec/template/spec/containers/" + img.Container + "/image",
-				Before: img.Before,
-				After:  img.After,
-			})
-		}
+		deltas := rollbackImageDeltas(plan)
 
 		summary := fmt.Sprintf("Roll back Deployment %s/%s to revision %d (ReplicaSet %s)", call.Target.Namespace, call.Target.Name, params.Revision, plan.ReplicaSetName)
 		if plan.SameTemplate {
@@ -154,4 +149,36 @@ func registerRollbackAction(e *Engine) error {
 	}
 
 	return e.Register(def)
+}
+
+// rollbackImageDeltas reports image edits with the same field on both templates.
+// Named image transitions, including additions and moves, are kept in the detail.
+func rollbackImageDeltas(plan *k8score.DeploymentRollbackPlan) []pkgactions.Delta {
+	deltas := make([]pkgactions.Delta, 0, len(plan.Diff.ImageChanges))
+	images := make(map[string]k8score.DeploymentRollbackImageChange, len(plan.Diff.ImageChanges))
+	for _, change := range plan.Diff.ImageChanges {
+		images[change.Container] = change
+	}
+
+	for _, field := range []string{"containers", "initContainers"} {
+		live, _, _ := unstructured.NestedFieldNoCopy(plan.LiveTemplate, "spec", field)
+		target, _, _ := unstructured.NestedFieldNoCopy(plan.TargetTemplate, "spec", field)
+		before, _ := live.([]any)
+		after, _ := target.([]any)
+		for i := range min(len(before), len(after)) {
+			old, _ := before[i].(map[string]any)
+			next, _ := after[i].(map[string]any)
+			name, _ := old["name"].(string)
+			change, changed := images[name]
+			if !changed || next["name"] != name || old["image"] != change.Before || next["image"] != change.After {
+				continue
+			}
+			deltas = append(deltas, pkgactions.Delta{
+				Path:   k8score.JSONPointer("spec", "template", "spec", field, strconv.Itoa(i), "image"),
+				Before: change.Before,
+				After:  change.After,
+			})
+		}
+	}
+	return deltas
 }

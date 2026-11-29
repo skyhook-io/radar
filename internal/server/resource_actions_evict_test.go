@@ -72,20 +72,20 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 	}
 
 	wantObserve := map[pkgactions.ActionID]bool{
-		"apps/Deployment/scale":     false,
-		"apps/StatefulSet/scale":    false,
-		"argoproj.io/Rollout/scale": false,
-		"apps/Deployment/pause":     false,
-		"apps/Deployment/resume":    false,
-		"batch/CronJob/suspend":     false,
-		"batch/CronJob/resume":      false,
-		"apps/Deployment/restart":   true,
-		"apps/StatefulSet/restart":  true,
-		"apps/DaemonSet/restart":    true,
+		"apps/Deployment/scale":       false,
+		"apps/StatefulSet/scale":      false,
+		"argoproj.io/Rollout/scale":   false,
+		"apps/Deployment/pause":       false,
+		"apps/Deployment/resume":      false,
+		"batch/CronJob/suspend":       false,
+		"batch/CronJob/resume":        false,
+		"apps/Deployment/restart":     true,
+		"apps/StatefulSet/restart":    true,
+		"apps/DaemonSet/restart":      true,
 		"argoproj.io/Rollout/restart": false,
-		"apps/Deployment/rollback":  false,
-		"batch/CronJob/trigger":     true,
-		"core/Pod/evict":            false,
+		"apps/Deployment/rollback":    false,
+		"batch/CronJob/trigger":       true,
+		"core/Pod/evict":              false,
 	}
 	if len(cat.Actions) != len(wantObserve) {
 		t.Fatalf("catalog count = %d, want %d (%+v)", len(cat.Actions), len(wantObserve), cat.Actions)
@@ -116,8 +116,10 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 		t.Fatalf("GET /api/capabilities = %d: %s", capRec.Code, capRec.Body.String())
 	}
 	var caps struct {
-		Features        struct{ ResourceActions bool `json:"resourceActions"` } `json:"features"`
-		ReviewedActions *pkgactions.ReviewedActionsCapability                  `json:"reviewedActions"`
+		Features struct {
+			ResourceActions bool `json:"resourceActions"`
+		} `json:"features"`
+		ReviewedActions *pkgactions.ReviewedActionsCapability `json:"reviewedActions"`
 	}
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatal(err)

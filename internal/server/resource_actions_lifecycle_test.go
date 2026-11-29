@@ -11,8 +11,8 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 
 	"github.com/skyhook-io/radar/internal/auth"
-	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -414,6 +414,11 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	}
 	var prev2 pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev2)
+	if len(prev2.Changes) != 1 || len(prev2.Changes[0].Deltas) != 1 ||
+		prev2.Changes[0].Deltas[0].Path != "/spec/template/spec/containers/0/image" ||
+		prev2.Changes[0].Deltas[0].Before != "app:v3" || prev2.Changes[0].Deltas[0].After != "app:v2" {
+		t.Fatalf("rollback deltas = %+v, want /spec/template/spec/containers/0/image app:v3 -> app:v2", prev2.Changes)
+	}
 	if pre := decodeTestPrecondition(t, prev2.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion {
 		t.Fatalf("rollback strategy = %q, want resource_version", pre.Strategy)
 	}
