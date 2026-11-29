@@ -68,8 +68,8 @@ func TestDefaultEngineCatalogMatchesSharedFixtureAndRegistry(t *testing.T) {
 		if regEntry.Family != entry.Family {
 			t.Errorf("D4 action %q family = %q, internal Registry family = %q", entry.ID, entry.Family, regEntry.Family)
 		}
-		if regEntry.Key.Action != entry.Verb {
-			t.Errorf("D4 action %q verb = %q, internal Registry verb = %q", entry.ID, entry.Verb, regEntry.Key.Action)
+		if regEntry.Key.Verb != entry.Verb {
+			t.Errorf("D4 action %q verb = %q, internal Registry verb = %q", entry.ID, entry.Verb, regEntry.Key.Verb)
 		}
 	}
 }

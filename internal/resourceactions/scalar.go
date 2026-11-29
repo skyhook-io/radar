@@ -260,7 +260,7 @@ func readBoolField(obj map[string]any, path ...string) (bool, bool, error) {
 
 func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool) string {
 	if before == after {
-		return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Action)
+		return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Verb)
 	}
 	switch key.ID() {
 	case ActionDeploymentPause:
@@ -272,6 +272,6 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 	case ActionCronJobResume:
 		return fmt.Sprintf("Resume CronJob %s/%s", namespace, name)
 	default:
-		return fmt.Sprintf("%s %s %s/%s", key.Action, key.Kind, namespace, name)
+		return fmt.Sprintf("%s %s %s/%s", key.Verb, key.Kind, namespace, name)
 	}
 }

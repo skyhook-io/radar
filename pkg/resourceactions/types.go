@@ -42,7 +42,7 @@ func ActionKeyFromPath(group, kind, verb string) (ActionKey, bool) {
 	if group == "core" {
 		group = ""
 	}
-	key := ActionKey{Group: group, Kind: kind, Action: verb}
+	key := ActionKey{Group: group, Kind: kind, Verb: verb}
 	return key, key.Valid()
 }
 

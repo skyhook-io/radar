@@ -105,7 +105,7 @@ func (d ActionDefinition) CatalogEntry() pkgactions.CatalogEntry {
 		ID:               d.ID,
 		ActionVersion:    d.ActionVersion,
 		Family:           d.Family,
-		Verb:             d.Key.Action,
+		Verb:             d.Key.Verb,
 		Scope:            d.Scope,
 		ParametersSchema: schema,
 		Reviewable:       true,

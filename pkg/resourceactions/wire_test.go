@@ -7,7 +7,7 @@ import (
 
 func TestActionKeyFromPathAndParseActionID(t *testing.T) {
 	key, ok := ActionKeyFromPath("core", "Pod", "evict")
-	if !ok || key != (ActionKey{Group: "", Kind: "Pod", Action: "evict"}) {
+	if !ok || key != (ActionKey{Group: "", Kind: "Pod", Verb: "evict"}) {
 		t.Fatalf("ActionKeyFromPath core = (%+v, %v)", key, ok)
 	}
 	if key.ID() != "core/Pod/evict" {
@@ -15,7 +15,7 @@ func TestActionKeyFromPathAndParseActionID(t *testing.T) {
 	}
 
 	parsed, ok := ParseActionID("apps/Deployment/scale")
-	if !ok || parsed != (ActionKey{Group: "apps", Kind: "Deployment", Action: "scale"}) {
+	if !ok || parsed != (ActionKey{Group: "apps", Kind: "Deployment", Verb: "scale"}) {
 		t.Fatalf("ParseActionID = (%+v, %v)", parsed, ok)
 	}
 
