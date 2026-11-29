@@ -812,6 +812,41 @@ func TestRequestLifecycleSecurityAndCacheValidation(t *testing.T) {
 	})
 }
 
+type controllerSwapSession struct {
+	relations.Session
+	replacementRef resourceid.Ref
+	replacement    *unstructured.Unstructured
+}
+
+func (s controllerSwapSession) Borrow(ref resourceid.Ref) (runtime.Object, ownership.ObjectRead) {
+	if ref == s.replacementRef {
+		return s.replacement, ownership.ObjectRead{State: ownership.Present, Object: ownership.Observe(ref, s.replacement)}
+	}
+	return s.Session.Borrow(ref)
+}
+
+func TestGitOpsControllerReplacementDoesNotMixPolicies(t *testing.T) {
+	target := resourceid.NewRef("apps", "Deployment", "prod", "web")
+	f := newFixture(servedArgo)
+	dep := makeDeployment("prod", "web", "uid-web", nil, nil)
+	f.add(target, "apps/v1", dep, nil, nil)
+
+	appRef := resourceid.NewRef("argoproj.io", "Application", "argocd", "web-app")
+	f.addManager(appRef, ownership.MembersRecorded, makeArgoApp("argocd", "web-app", nil), target)
+	replacement := makeArgoApp("argocd", "web-app", map[string]any{"selfHeal": true, "prune": true})
+	replacement.SetUID("uid-web-app-replacement")
+	session := controllerSwapSession{Session: f.session(t), replacementRef: appRef, replacement: replacement}
+
+	res := readerFor(session, nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: dep})
+	if !res.GitOps.Present() || len(res.GitOps.Value.Controllers) != 1 {
+		t.Fatalf("GitOps = %+v, want one confirmed recorder", res.GitOps)
+	}
+	controller := res.GitOps.Value.Controllers[0]
+	if controller.Ref != appRef || controller.Policy.SelfHeal != nil || controller.Policy.Prune != nil {
+		t.Fatalf("controller = %+v, want original recorder without replacement policy", controller)
+	}
+}
+
 func TestNewExactAccessAndBoundReaderLifecycle(t *testing.T) {
 	ambiguous := []ownership.ServedResource{
 		{Group: "ambig.io", Version: "v1", Kind: "Thing", Resource: "things", Namespaced: true, Verbs: gcVerbs},

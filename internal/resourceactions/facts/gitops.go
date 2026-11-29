@@ -69,14 +69,18 @@ func readGitOps(
 
 	// Only controllers whose local status or inventory records the workload (or
 	// its controller ancestor) qualify as confirmed managers.
-	if recorders := orderedRecorders(evidence.Recorders, answer.Lead); len(recorders) > 0 {
-		controllers := make([]GitOpsController, 0, len(recorders))
-		for _, ref := range recorders {
-			controllers = append(controllers, borrowGitOpsController(relSession, ref))
-		}
-		return &Fact[GitOpsValue]{
-			State: StateKnown,
-			Value: &GitOpsValue{Controllers: controllers, Via: viaRef},
+	if len(evidence.Recorders) > 0 {
+		// view.Manager already memoized RecordingManagers(evidence.Object); reuse
+		// those observations to match the recorded controller by UID without extra reads.
+		if recorders := orderedRecorders(view.RecordingManagers(evidence.Object).Managers, answer.Lead); len(recorders) > 0 {
+			controllers := make([]GitOpsController, 0, len(recorders))
+			for _, rec := range recorders {
+				controllers = append(controllers, borrowGitOpsController(relSession, rec))
+			}
+			return &Fact[GitOpsValue]{
+				State: StateKnown,
+				Value: &GitOpsValue{Controllers: controllers, Via: viaRef},
+			}
 		}
 	}
 
@@ -86,13 +90,15 @@ func readGitOps(
 	return &Fact[GitOpsValue]{State: StateKnown}
 }
 
-func orderedRecorders(recorders []resourceid.Ref, lead *resourceid.Ref) []resourceid.Ref {
-	out := make([]resourceid.Ref, 0, len(recorders))
-	if lead != nil && ownership.IsRecordingManager(lead.GroupKind()) && slices.Contains(recorders, *lead) {
-		out = append(out, *lead)
+func orderedRecorders(recorders []ownership.Observation, lead *resourceid.Ref) []ownership.Observation {
+	out := make([]ownership.Observation, 0, len(recorders))
+	if lead != nil && ownership.IsRecordingManager(lead.GroupKind()) {
+		if i := slices.IndexFunc(recorders, func(r ownership.Observation) bool { return r.Ref == *lead }); i >= 0 {
+			out = append(out, recorders[i])
+		}
 	}
 	for _, r := range recorders {
-		if ownership.IsRecordingManager(r.GroupKind()) && (lead == nil || r != *lead) {
+		if ownership.IsRecordingManager(r.Ref.GroupKind()) && (lead == nil || r.Ref != *lead) {
 			out = append(out, r)
 		}
 	}
@@ -189,14 +195,14 @@ func claimIncompleteReason(access ownership.Access, c ownership.CheckedClaim) re
 	}
 }
 
-func borrowGitOpsController(relSession relations.Session, ref resourceid.Ref) GitOpsController {
-	ctrl := GitOpsController{Ref: ref}
+func borrowGitOpsController(relSession relations.Session, recorder ownership.Observation) GitOpsController {
+	ctrl := GitOpsController{Ref: recorder.Ref}
 	if relSession == nil {
 		return ctrl
 	}
-	if obj, read := relSession.Borrow(ref); read.State == ownership.Present {
-		if u, ok := obj.(*unstructured.Unstructured); ok {
-			ctrl.Policy, _ = gitops.ControllerSyncPolicy(ref.Group, ref.Kind, u)
+	if obj, read := relSession.Borrow(recorder.Ref); read.State == ownership.Present {
+		if u, ok := obj.(*unstructured.Unstructured); ok && recorder.UID != "" && u.GetUID() == recorder.UID {
+			ctrl.Policy, _ = gitops.ControllerSyncPolicy(recorder.Ref.Group, recorder.Ref.Kind, u)
 		}
 	}
 	return ctrl
