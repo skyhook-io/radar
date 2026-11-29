@@ -5,6 +5,7 @@ package resourceactions
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -51,7 +52,8 @@ type DirectRestartParams struct {
 // DirectExecutor executes one concrete action directly with the caller's client.
 type DirectExecutor func(ctx context.Context, entry Entry, req DirectRequest) (DirectResult, error)
 
-// ReviewInput carries the validated inputs needed to prepare a reviewed action.
+// ReviewInput carries the validated inputs needed to prepare a scalar/field-change
+// resource action against a fetched live object.
 type ReviewInput struct {
 	Namespace string
 	Name      string
@@ -61,40 +63,46 @@ type ReviewInput struct {
 }
 
 // ReviewEvidence holds live action-specific evidence gathered after target
-// identity and expectedResourceVersion are verified, and before reviewToken
+// identity and expectedResourceVersion are verified, and before previewToken
 // comparison and execution.
 type ReviewEvidence struct {
-	ReviewToken          string
-	Facts                any
+	PreviewToken         string
+	PreviewChange        func(base pkgactions.FieldChange) any
+	ExecuteResult        func(stored *unstructured.Unstructured, base pkgactions.FieldChangeResult) any
 	TokenMismatchCode    string
 	TokenMismatchMessage string
 }
 
-// PreparedReview holds the preview facts and execution lifecycle callbacks for
-// a reviewed action. Non-scalar actions (patch, named create, eviction) supply
-// their own AlreadySatisfied predicate and Execute callback so RunReviewed does
-// not assume every write returns the original target object.
+// PreparedReview holds the preview facts, execute parameters, optional custom
+// payload hooks, and execution lifecycle callbacks for a field-change action.
+// Child action families (such as routing or container sizing) can attach custom
+// preview/result details via PreviewChange, ExecuteResult, or BindEvidence
+// while reusing the shared envelope, freshness check, and versioned patch
+// pipeline.
 type PreparedReview struct {
 	Field                string
 	Before               any
 	After                any
 	Effect               string
-	Facts                any
+	ExecuteParameters    any
+	PreviewChange        any
+	ExecuteResult        func(stored *unstructured.Unstructured, base pkgactions.FieldChangeResult) any
+	Outcome              pkgactions.ActionOutcome
 	DigestMaterial       []any
+	Plan                 func(*unstructured.Unstructured, *PreparedReview) error
 	TokenMismatchMessage string
-	Plan                 func(obj *unstructured.Unstructured, view *pkgactions.ReviewView) error
 	AlreadySatisfied     func(obj *unstructured.Unstructured) bool
 	BindEvidence         func(ctx context.Context, client dynamic.Interface, obj *unstructured.Unstructured, baseToken string) (ReviewEvidence, error)
 	CheckLive            func(obj *unstructured.Unstructured) error
-	Execute              func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, view *pkgactions.ReviewView) (auditOutcome string, err error)
+	Execute              func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, obj *unstructured.Unstructured) (stored *unstructured.Unstructured, auditOutcome string, err error)
 }
 
-// ReviewHandler prepares a reviewed action against a fetched live object.
+// ReviewHandler prepares a field-change action against a fetched live object.
 type ReviewHandler func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error)
 
-// TypedReviewInput carries the validated inputs and caller clients needed to
-// preview or execute a typed reviewed action.
-type TypedReviewInput struct {
+// ActionInput carries the validated inputs and request-local caller clients for
+// a preview or execute call on /api/resource-actions/{preview,execute}.
+type ActionInput struct {
 	Client                  dynamic.Interface
 	TypedClient             kubernetes.Interface
 	ResolveGVR              GVRResolver
@@ -105,31 +113,35 @@ type TypedReviewInput struct {
 	Now                     time.Time
 	Params                  any
 	UID                     string
-	ReviewToken             string
+	PreviewToken            string
 	ExpectedResourceVersion string
 }
 
-// TypedReviewedOutcome carries the typed preview or execute envelope and audit outcome.
-type TypedReviewedOutcome struct {
+// ActionOutcome carries the unified preview or execute envelope and audit outcome.
+type ActionOutcome struct {
 	Entry        Entry
-	Preview      *pkgactions.TypedReviewPreview
-	Result       *pkgactions.TypedReviewExecuteResult
+	Preview      *pkgactions.ActionPreview
+	Execute      *pkgactions.ActionExecuteResult
 	AuditOutcome string
 }
 
-// TypedReviewHandler executes preview (in.Execute=false) or execute (in.Execute=true)
-// for a typed reviewed action served by /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}.
-type TypedReviewHandler func(ctx context.Context, entry Entry, in TypedReviewInput) (TypedReviewedOutcome, error)
+// ActionHandler runs preview (in.Execute=false) or execute (in.Execute=true)
+// for a registered action on POST /api/resource-actions/{preview,execute}.
+type ActionHandler func(ctx context.Context, entry Entry, in ActionInput) (ActionOutcome, error)
+
+// ParamDecoder decodes and validates action-specific parameters for a stage.
+// When nil on an Entry, ResolveAction uses pkgactions.DecodeActionParameters.
+type ParamDecoder func(spec pkgactions.Spec, raw json.RawMessage, stage pkgactions.ActionStage, now time.Time) (any, error)
 
 // Entry binds one canonical ActionKey to its target resource, lookup aliases,
-// and execution/review handlers.
+// and direct / preview-and-execute handlers.
 type Entry struct {
 	Spec             pkgactions.Spec
 	Aliases          []string
 	AllowUnqualified bool
 	Direct           DirectExecutor
-	Review           ReviewHandler
-	TypedReview      TypedReviewHandler
+	Review           ActionHandler
+	DecodeParams     ParamDecoder
 }
 
 // ResolveGVR returns the live GroupVersionResource for e. Entries with a fixed
@@ -233,17 +245,8 @@ func (r *Registry) Register(entry Entry) error {
 	} else if entry.Spec.ID != expectedID {
 		return fmt.Errorf("resourceactions: action ID %q does not match key %+v (%q)", entry.Spec.ID, entry.Spec.Key, expectedID)
 	}
-	if entry.Review != nil && entry.TypedReview != nil {
-		return fmt.Errorf("resourceactions: action %q cannot register both scalar and typed review handlers", entry.Spec.ID)
-	}
-	if (entry.Review != nil || entry.TypedReview != nil) && !entry.Spec.Reviewable {
+	if entry.Review != nil && !entry.Spec.Reviewable {
 		return fmt.Errorf("resourceactions: action %q registers a review handler but Spec.Reviewable is false", entry.Spec.ID)
-	}
-	if entry.Review != nil && entry.Spec.ReviewRoute != "" && entry.Spec.ReviewRoute != pkgactions.ReviewRouteScalar && entry.Spec.ReviewRoute != pkgactions.ReviewRouteService {
-		return fmt.Errorf("resourceactions: review handler for %q requires ReviewRouteScalar or ReviewRouteService, got %q", entry.Spec.ID, entry.Spec.ReviewRoute)
-	}
-	if entry.TypedReview != nil && entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped {
-		return fmt.Errorf("resourceactions: typed review handler for %q requires ReviewRouteTyped, got %q", entry.Spec.ID, entry.Spec.ReviewRoute)
 	}
 	if _, exists := r.byKey[entry.Spec.Key]; exists {
 		return fmt.Errorf("resourceactions: duplicate action key %+v", entry.Spec.Key)
@@ -336,48 +339,27 @@ func (r *Registry) ResolveUnqualified(kind, action string) (Entry, bool) {
 	return entry, ok
 }
 
-// ReviewedCapability projects live review-capable registrations into the
-// capability descriptor advertised on /api/capabilities. Only entries with an
-// actual registered callable review implementation are advertised.
-func (r *Registry) ReviewedCapability() pkgactions.ReviewedActionsCapability {
+// ReviewedActionIDs returns the sorted live ActionIDs backed by an installed
+// preview-and-execute handler.
+func (r *Registry) ReviewedActionIDs() []pkgactions.ActionID {
 	actions := make([]pkgactions.ActionID, 0, len(r.byID))
 	for _, entry := range r.byID {
-		if entry.Spec.Reviewable && (entry.Review != nil || entry.TypedReview != nil) {
+		if entry.Spec.Reviewable && entry.Review != nil {
 			actions = append(actions, entry.Spec.ID)
 		}
 	}
 	slices.Sort(actions)
-	return pkgactions.ReviewedActionsCapability{
-		ContractVersion: pkgactions.ContractVersion,
-		Actions:         actions,
-	}
+	return actions
 }
 
-// ReviewedActionIDs returns the sorted live callable ActionIDs served by route.
-// Scalar, Service, and typed route sets are strictly disjoint.
-func (r *Registry) ReviewedActionIDs(route pkgactions.ReviewRoute) []pkgactions.ActionID {
-	actions := make([]pkgactions.ActionID, 0, len(r.byID))
-	for _, entry := range r.byID {
-		if !entry.Spec.Reviewable {
-			continue
-		}
-		switch route {
-		case pkgactions.ReviewRouteScalar:
-			if entry.Review != nil && (entry.Spec.ReviewRoute == pkgactions.ReviewRouteScalar || entry.Spec.ReviewRoute == "") {
-				actions = append(actions, entry.Spec.ID)
-			}
-		case pkgactions.ReviewRouteService:
-			if entry.Review != nil && entry.Spec.ReviewRoute == pkgactions.ReviewRouteService {
-				actions = append(actions, entry.Spec.ID)
-			}
-		case pkgactions.ReviewRouteTyped:
-			if entry.TypedReview != nil && entry.Spec.ReviewRoute == pkgactions.ReviewRouteTyped {
-				actions = append(actions, entry.Spec.ID)
-			}
-		}
+// ReviewedCapability projects live preview-and-execute registrations into the
+// capability descriptor advertised on /api/capabilities. Only entries with an
+// actual installed handler are advertised.
+func (r *Registry) ReviewedCapability() pkgactions.ReviewedActionsCapability {
+	return pkgactions.ReviewedActionsCapability{
+		ContractVersion: pkgactions.ContractVersion,
+		Actions:         r.ReviewedActionIDs(),
 	}
-	slices.Sort(actions)
-	return actions
 }
 
 // FamilyActionIDs returns sorted registered ActionIDs belonging to any of families.

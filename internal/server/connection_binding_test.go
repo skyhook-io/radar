@@ -229,6 +229,9 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 	s.setupAppRoutes(router)
 
 	for _, route := range []struct{ method, path string }{
+		{http.MethodPost, "/api/resource-actions/access"},
+		{http.MethodPost, "/api/resource-actions/preview"},
+		{http.MethodPost, "/api/resource-actions/execute"},
 		{http.MethodPost, "/api/workloads/deployments/default/web/restart"},
 		{http.MethodPost, "/api/workloads/deployments/default/web/scale"},
 		{http.MethodPost, "/api/workloads/deployments/default/web/pause"},

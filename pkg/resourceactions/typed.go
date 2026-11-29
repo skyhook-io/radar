@@ -1,12 +1,16 @@
 package resourceactions
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
@@ -18,8 +22,8 @@ const (
 	MaxEvictDisruptionBudgets = 16
 )
 
-// Stable wire error_code values emitted by Radar's reviewed action endpoints
-// and consumed by Radar Hub's typed-review client.
+// Stable wire error_code values emitted by Radar's resource action endpoints
+// and consumed by Radar Hub and standalone UI callers.
 const (
 	ErrCodeWorkloadChanged          = "workload_changed"
 	ErrCodeWorkloadTerminating      = "workload_terminating"
@@ -35,40 +39,91 @@ const (
 	ErrCodePodEvictionThrottled     = "pod_eviction_throttled"
 )
 
-// ReviewedTarget identifies the verified original Kubernetes object as observed
-// prior to mutation for a typed reviewed action preview or execute call.
-// Group is the canonical API group ("" for the core API group).
-// On execute responses, ResourceVersion and Generation retain the pre-write
-// reviewed source; any post-write stored version lives on the action-specific
-// result payload (for example DeploymentRollbackResult).
-type ReviewedTarget struct {
+// ObservedTarget identifies the verified Kubernetes object as observed prior
+// to mutation. Group is the canonical API group ("" for the core API group).
+// Namespace is omitted for cluster-scoped targets. On execute responses,
+// ResourceVersion and Generation retain the pre-write observed source;
+// post-write stored metadata lives in the action's result payload.
+type ObservedTarget struct {
 	Group           string `json:"group"`
 	Kind            string `json:"kind"`
-	Namespace       string `json:"namespace"`
+	Namespace       string `json:"namespace,omitempty"`
 	Name            string `json:"name"`
 	UID             string `json:"uid"`
 	ResourceVersion string `json:"resourceVersion"`
 	Generation      int64  `json:"generation,omitempty"`
 }
 
-// TypedReviewPreview is the wire response envelope for
-// POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/preview.
-// ActionID is the sole discriminator for the concrete payload in Change.
-type TypedReviewPreview struct {
-	ActionID    ActionID        `json:"actionId"`
-	Target      ReviewedTarget  `json:"target"`
-	ReviewToken string          `json:"reviewToken"`
-	Change      json.RawMessage `json:"change"`
+// AccessVerdict is the tri-state advisory permission result returned by
+// POST /api/resource-actions/access.
+type AccessVerdict string
+
+const (
+	AccessAllowed AccessVerdict = "allowed"
+	AccessDenied  AccessVerdict = "denied"
+	AccessUnknown AccessVerdict = "unknown"
+)
+
+// ActionAccessResponse is the wire response for POST /api/resource-actions/access.
+type ActionAccessResponse struct {
+	ActionID ActionID      `json:"actionId"`
+	Access   AccessVerdict `json:"access"`
 }
 
-// TypedReviewExecuteResult is the wire response envelope for
-// POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute.
-// Target remains the verified original pre-write source object; ActionID is the
-// sole discriminator for the concrete payload in Result.
-type TypedReviewExecuteResult struct {
+// ActionOutcome classifies what Radar verified from Kubernetes on execute.
+type ActionOutcome string
+
+const (
+	// OutcomeStored means Kubernetes persisted the reviewed change on the target object.
+	OutcomeStored ActionOutcome = "stored"
+	// OutcomeCreated means Kubernetes created (or provenance-recovered) a child object.
+	OutcomeCreated ActionOutcome = "created"
+	// OutcomeAccepted means Kubernetes accepted an asynchronous request (such as eviction).
+	OutcomeAccepted ActionOutcome = "accepted"
+)
+
+// ActionPreview is the unified wire response envelope for
+// POST /api/resource-actions/preview.
+// Parameters, when present, are the exact executable inputs to echo on execute.
+// PreviewToken is opaque preview evidence returned to execute as review.token.
+type ActionPreview struct {
+	ActionID     ActionID        `json:"actionId"`
+	Target       ObservedTarget  `json:"target"`
+	Parameters   json.RawMessage `json:"parameters,omitempty"`
+	PreviewToken string          `json:"previewToken"`
+	Change       json.RawMessage `json:"change"`
+}
+
+// ActionExecuteResult is the unified wire response envelope for
+// POST /api/resource-actions/execute.
+// Target retains the verified pre-write observed source; Outcome and Result
+// record what Kubernetes verified.
+type ActionExecuteResult struct {
 	ActionID ActionID        `json:"actionId"`
-	Target   ReviewedTarget  `json:"target"`
+	Target   ObservedTarget  `json:"target"`
+	Outcome  ActionOutcome   `json:"outcome"`
 	Result   json.RawMessage `json:"result"`
+}
+
+// FieldChange describes a single-field preview change for scalar actions
+// (scale, pause, resume, suspend, restart). Child action payloads may embed
+// FieldChange to attach additional preview details.
+type FieldChange struct {
+	Field  string `json:"field"`
+	Before any    `json:"before"`
+	After  any    `json:"after"`
+	Effect string `json:"effect,omitempty"`
+}
+
+// FieldChangeResult confirms a stored single-field mutation and records the
+// post-write stored resourceVersion and generation observed from Kubernetes.
+type FieldChangeResult struct {
+	Field           string `json:"field"`
+	Before          any    `json:"before"`
+	After           any    `json:"after"`
+	Effect          string `json:"effect,omitempty"`
+	ResourceVersion string `json:"resourceVersion"`
+	Generation      int64  `json:"generation,omitempty"`
 }
 
 // DeploymentRollbackPreviewChange holds the bounded, display-safe preview facts
@@ -108,11 +163,14 @@ type CronJobTriggerPreviewChange struct {
 
 // CronJobTriggerResult identifies the created child Job and its matching
 // payload digest provenance. The source CronJob remains in the envelope Target.
+// Recovered is true when the Job was verified by a read-only provenance lookup
+// after an ambiguous create response.
 type CronJobTriggerResult struct {
 	JobNamespace  string `json:"jobNamespace"`
 	JobName       string `json:"jobName"`
 	JobUID        string `json:"jobUID"`
 	PayloadDigest string `json:"payloadDigest"`
+	Recovered     bool   `json:"recovered,omitempty"`
 }
 
 // PodControllerRef is a display label identifying the Pod's managing controller.
@@ -150,6 +208,20 @@ type PodEvictResult struct {
 	Accepted bool `json:"accepted"`
 }
 
+// ExpectedOutcome returns the verified execute outcome for a built-in spec.
+func ExpectedOutcome(spec Spec) (ActionOutcome, bool) {
+	switch spec.Family {
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel, FamilyDeploymentContainerResources, FamilyDeploymentRollback:
+		return OutcomeStored, true
+	case FamilyCronJobTrigger:
+		return OutcomeCreated, true
+	case FamilyPodEvict:
+		return OutcomeAccepted, true
+	default:
+		return "", false
+	}
+}
+
 // ValidateDigest checks that value is a canonical lowercase "sha256:<64-hex>" digest.
 func ValidateDigest(value string) error {
 	const prefix = "sha256:"
@@ -169,32 +241,121 @@ func ValidateDigest(value string) error {
 	return nil
 }
 
-func validateReviewToken(token string) error {
+// ValidatePreviewToken checks that token is a 64-character hex sha256 digest.
+func ValidatePreviewToken(token string) error {
 	if len(token) != 2*sha256.Size {
-		return errors.New("reviewToken must be a 64-character hex sha256 digest")
+		return errors.New("previewToken must be a 64-character hex sha256 digest")
 	}
 	if _, err := hex.DecodeString(token); err != nil {
-		return errors.New("reviewToken must be a 64-character hex sha256 digest")
+		return errors.New("previewToken must be a 64-character hex sha256 digest")
 	}
 	return nil
 }
 
-func validateTypedTarget(actionID ActionID, target ReviewedTarget) error {
-	spec, ok := LookupByID(actionID)
-	if !ok || !spec.Reviewable || spec.ReviewRoute != ReviewRouteTyped {
-		return fmt.Errorf("actionId %q does not use the typed review route", actionID)
-	}
+// ValidateObservedTarget verifies that target matches spec's group, kind, and
+// scope and carries required live Kubernetes identity fields.
+func ValidateObservedTarget(spec Spec, target ObservedTarget) error {
 	if target.Group != spec.Target.Group || target.Kind != spec.Target.Kind {
-		return fmt.Errorf("target %q/%q does not match actionId %q", target.Group, target.Kind, actionID)
+		return fmt.Errorf("target %q/%q does not match actionId %q", target.Group, target.Kind, spec.ID)
 	}
-	if strings.TrimSpace(target.Namespace) == "" || strings.TrimSpace(target.Name) == "" {
-		return errors.New("target namespace and name are required")
+	switch spec.Target.Scope {
+	case ScopeCluster:
+		if target.Namespace != "" {
+			return fmt.Errorf("cluster-scoped action %q must omit target.namespace", spec.ID)
+		}
+	case ScopeNamespaced, "":
+		if strings.TrimSpace(target.Namespace) == "" {
+			return errors.New("target namespace is required")
+		}
+	default:
+		return fmt.Errorf("action %q has unknown target scope %q", spec.ID, spec.Target.Scope)
+	}
+	if strings.TrimSpace(target.Name) == "" {
+		return errors.New("target name is required")
 	}
 	if strings.TrimSpace(target.UID) == "" || strings.TrimSpace(target.ResourceVersion) == "" {
 		return errors.New("target uid and resourceVersion are required")
 	}
 	if target.Generation < 0 {
 		return errors.New("target generation must be non-negative")
+	}
+	return nil
+}
+
+func asInt64(v any) (int64, bool) {
+	switch n := v.(type) {
+	case int:
+		return int64(n), true
+	case int32:
+		return int64(n), true
+	case int64:
+		return n, true
+	case float64:
+		i := int64(n)
+		if float64(i) == n {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func validateFieldChange(spec Spec, c FieldChange) error {
+	if strings.TrimSpace(c.Field) == "" {
+		return errors.New("field change requires a nonempty field")
+	}
+	switch spec.Family {
+	case FamilyScale:
+		after, ok := asInt64(c.After)
+		if !ok || after < int64(MinScaleReplicas) || after > int64(MaxScaleReplicas) {
+			return fmt.Errorf("scale change requires integer after between %d and %d", MinScaleReplicas, MaxScaleReplicas)
+		}
+	case FamilyDeploymentPause, FamilyCronJobSuspend:
+		if _, ok := c.After.(bool); !ok {
+			return fmt.Errorf("%s change requires boolean after", spec.Key.Action)
+		}
+	case FamilyRestart:
+		after, ok := c.After.(string)
+		if !ok {
+			return errors.New("restart change requires string after timestamp")
+		}
+		if _, err := validateRestartAtFormat(after, spec.Target); err != nil {
+			return err
+		}
+	case FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
+		after, ok := c.After.(string)
+		if !ok {
+			return fmt.Errorf("%s change requires string after label value", spec.Key.Action)
+		}
+		if len(validation.IsValidLabelValue(after)) != 0 {
+			return errors.New("label change requires a valid Kubernetes label value in after")
+		}
+		if c.Before != nil {
+			if _, ok := c.Before.(string); !ok {
+				return fmt.Errorf("%s change requires string or null before label value", spec.Key.Action)
+			}
+		}
+	default:
+		if c.After == nil {
+			return errors.New("field change requires a non-nil after value")
+		}
+	}
+	return nil
+}
+
+func validateFieldChangeResult(spec Spec, r FieldChangeResult) error {
+	if err := validateFieldChange(spec, FieldChange{
+		Field:  r.Field,
+		Before: r.Before,
+		After:  r.After,
+		Effect: r.Effect,
+	}); err != nil {
+		return err
+	}
+	if strings.TrimSpace(r.ResourceVersion) == "" {
+		return errors.New("field change result requires post-write resourceVersion")
+	}
+	if r.Generation < 0 {
+		return errors.New("field change result generation must be non-negative")
 	}
 	return nil
 }
@@ -213,8 +374,8 @@ func validateRollbackPreviewChange(c DeploymentRollbackPreviewChange) error {
 		return fmt.Errorf("rollback preview changedPaths must have between 1 and %d entries", MaxRollbackChangedPaths)
 	}
 	for _, p := range c.ChangedPaths {
-		if strings.TrimSpace(p) == "" {
-			return errors.New("rollback preview changedPaths must not contain empty entries")
+		if strings.TrimSpace(p) == "" || strings.ContainsAny(p, "\r\n") {
+			return errors.New("rollback preview changedPaths must contain single-line nonempty entries")
 		}
 	}
 	return nil
@@ -246,7 +407,7 @@ func validateTriggerPreviewChange(c CronJobTriggerPreviewChange) error {
 	return nil
 }
 
-func validateTriggerResult(target ReviewedTarget, r CronJobTriggerResult) error {
+func validateTriggerResult(target ObservedTarget, r CronJobTriggerResult) error {
 	if r.JobNamespace != target.Namespace {
 		return errors.New("trigger result jobNamespace must match target namespace")
 	}
@@ -285,177 +446,250 @@ func validateEvictPreviewChange(c PodEvictPreviewChange) error {
 	return nil
 }
 
-func validateEvictResult(_ ReviewedTarget, r PodEvictResult) error {
+func validateEvictResult(_ ObservedTarget, r PodEvictResult) error {
 	if !r.Accepted {
 		return errors.New("evict result accepted must be true on success")
 	}
 	return nil
 }
 
-// NewTypedReviewPreview constructs a validated TypedReviewPreview envelope,
-// ensuring change has the exact concrete type for actionID.
-func NewTypedReviewPreview(actionID ActionID, target ReviewedTarget, reviewToken string, change any) (TypedReviewPreview, error) {
-	if err := validateTypedTarget(actionID, target); err != nil {
-		return TypedReviewPreview{}, err
+func isNoParamsValue(v any) bool {
+	if v == nil {
+		return true
 	}
-	if err := validateReviewToken(reviewToken); err != nil {
-		return TypedReviewPreview{}, err
-	}
-	switch actionID {
-	case ActionDeploymentRollback:
-		c, ok := change.(DeploymentRollbackPreviewChange)
-		if !ok {
-			return TypedReviewPreview{}, fmt.Errorf("action %q requires DeploymentRollbackPreviewChange, got %T", actionID, change)
-		}
-		if err := validateRollbackPreviewChange(c); err != nil {
-			return TypedReviewPreview{}, err
-		}
-	case ActionCronJobTrigger:
-		c, ok := change.(CronJobTriggerPreviewChange)
-		if !ok {
-			return TypedReviewPreview{}, fmt.Errorf("action %q requires CronJobTriggerPreviewChange, got %T", actionID, change)
-		}
-		if err := validateTriggerPreviewChange(c); err != nil {
-			return TypedReviewPreview{}, err
-		}
-	case ActionPodEvict:
-		c, ok := change.(PodEvictPreviewChange)
-		if !ok {
-			return TypedReviewPreview{}, fmt.Errorf("action %q requires PodEvictPreviewChange, got %T", actionID, change)
-		}
-		if err := validateEvictPreviewChange(c); err != nil {
-			return TypedReviewPreview{}, err
-		}
-	default:
-		return TypedReviewPreview{}, fmt.Errorf("actionId %q does not use the typed review route", actionID)
-	}
-	raw, err := json.Marshal(change)
-	if err != nil {
-		return TypedReviewPreview{}, err
-	}
-	return TypedReviewPreview{
-		ActionID:    actionID,
-		Target:      target,
-		ReviewToken: reviewToken,
-		Change:      raw,
-	}, nil
+	_, ok := v.(NoParams)
+	return ok
 }
 
-// NewTypedReviewExecuteResult constructs a validated TypedReviewExecuteResult
-// envelope, ensuring result has the exact concrete type for actionID.
-func NewTypedReviewExecuteResult(actionID ActionID, target ReviewedTarget, result any) (TypedReviewExecuteResult, error) {
-	if err := validateTypedTarget(actionID, target); err != nil {
-		return TypedReviewExecuteResult{}, err
-	}
-	switch actionID {
-	case ActionDeploymentRollback:
-		r, ok := result.(DeploymentRollbackResult)
-		if !ok {
-			return TypedReviewExecuteResult{}, fmt.Errorf("action %q requires DeploymentRollbackResult, got %T", actionID, result)
+// validatePreviewParameters strictly validates the executable parameters
+// returned by preview and checks consistency with the decoded change payload.
+func validatePreviewParameters(spec Spec, raw json.RawMessage, change any) error {
+	switch spec.Family {
+	case FamilyScale:
+		params, err := DecodeScaleParams(raw, ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas})
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
 		}
-		if err := validateRollbackResult(r); err != nil {
-			return TypedReviewExecuteResult{}, err
+		fc := change.(FieldChange)
+		after, _ := asInt64(fc.After)
+		if int64(params.Replicas) != after {
+			return errors.New("preview parameters.replicas must match change.after")
 		}
-	case ActionCronJobTrigger:
-		r, ok := result.(CronJobTriggerResult)
-		if !ok {
-			return TypedReviewExecuteResult{}, fmt.Errorf("action %q requires CronJobTriggerResult, got %T", actionID, result)
+		return nil
+	case FamilyDeploymentPause, FamilyCronJobSuspend, FamilyPodEvict:
+		return RequireNoParams(raw, fmt.Sprintf("preview for %q must omit parameters", spec.ID))
+	case FamilyRestart:
+		var wire struct {
+			RestartAt string `json:"restartAt"`
 		}
-		if err := validateTriggerResult(target, r); err != nil {
-			return TypedReviewExecuteResult{}, err
+		if err := DecodeStrictObject(raw, &wire); err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
 		}
-	case ActionPodEvict:
-		r, ok := result.(PodEvictResult)
-		if !ok {
-			return TypedReviewExecuteResult{}, fmt.Errorf("action %q requires PodEvictResult, got %T", actionID, result)
+		if _, err := validateRestartAtFormat(wire.RestartAt, spec.Target); err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
 		}
-		if err := validateEvictResult(target, r); err != nil {
-			return TypedReviewExecuteResult{}, err
+		fc := change.(FieldChange)
+		if after, _ := fc.After.(string); wire.RestartAt != after {
+			return errors.New("preview parameters.restartAt must match change.after")
 		}
+		return nil
+	case FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel:
+		params, err := DecodeLabelParams(raw, spec.Family == FamilyDeploymentPodTemplateLabel)
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
+		}
+		fc := change.(FieldChange)
+		after, ok := fc.After.(string)
+		if !ok || params.LabelValue != after {
+			return errors.New("preview parameters.labelValue must match change.after")
+		}
+		expectedField := `spec.selector[` + strconv.Quote(params.LabelKey) + `]`
+		if spec.Family == FamilyDeploymentPodTemplateLabel {
+			expectedField = `spec.template.metadata.labels[` + strconv.Quote(params.LabelKey) + `]`
+		}
+		if fc.Field != expectedField {
+			return fmt.Errorf("preview change.field %q does not match parameters.labelKey %q", fc.Field, params.LabelKey)
+		}
+		return nil
+	case FamilyDeploymentContainerResources:
+		params, err := DecodeContainerResourcesParams(raw)
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
+		}
+		fc := change.(FieldChange)
+		after, ok := fc.After.(map[string]any)
+		field := `spec.template.spec.containers[name=` + strconv.Quote(params.Container) + `].resources`
+		if !ok || fc.Field != field ||
+			(params.Request != "" && after["request"] != string(params.Request)) ||
+			(params.Limit != "" && after["limit"] != string(params.Limit)) {
+			return errors.New("preview parameters do not match the container resource change")
+		}
+		return nil
+	case FamilyDeploymentRollback:
+		params, err := DecodeRollbackParams(raw)
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
+		}
+		c := change.(DeploymentRollbackPreviewChange)
+		if params.Revision != c.Revision {
+			return errors.New("preview parameters.revision must match change.revision")
+		}
+		return nil
+	case FamilyCronJobTrigger:
+		params, err := DecodeCronJobTriggerExecuteParams(raw)
+		if err != nil {
+			return fmt.Errorf("preview parameters: %w", err)
+		}
+		c := change.(CronJobTriggerPreviewChange)
+		if params.JobName != c.JobName {
+			return errors.New("preview parameters.jobName must match change.jobName")
+		}
+		return nil
 	default:
-		return TypedReviewExecuteResult{}, fmt.Errorf("actionId %q does not use the typed review route", actionID)
+		return fmt.Errorf("actionId %q is not supported", spec.ID)
 	}
+}
+
+// NewActionPreview builds a preview checked by the same decoder its consumers use.
+func NewActionPreview(actionID ActionID, target ObservedTarget, parameters any, previewToken string, change any) (ActionPreview, error) {
+	rawParams, err := MarshalRawJSON(parameters)
+	if err != nil {
+		return ActionPreview{}, err
+	}
+	rawChange, err := json.Marshal(change)
+	if err != nil {
+		return ActionPreview{}, err
+	}
+	preview := ActionPreview{ActionID: actionID, Target: target, Parameters: rawParams, PreviewToken: previewToken, Change: rawChange}
+	if _, err := preview.DecodeChange(); err != nil {
+		return ActionPreview{}, err
+	}
+	return preview, nil
+}
+
+// NewActionExecuteResult builds a receipt checked by the same decoder its consumers use.
+func NewActionExecuteResult(actionID ActionID, target ObservedTarget, outcome ActionOutcome, result any) (ActionExecuteResult, error) {
 	raw, err := json.Marshal(result)
 	if err != nil {
-		return TypedReviewExecuteResult{}, err
+		return ActionExecuteResult{}, err
 	}
-	return TypedReviewExecuteResult{
-		ActionID: actionID,
-		Target:   target,
-		Result:   raw,
-	}, nil
+	receipt := ActionExecuteResult{ActionID: actionID, Target: target, Outcome: outcome, Result: raw}
+	if _, err := receipt.DecodeResult(); err != nil {
+		return ActionExecuteResult{}, err
+	}
+	return receipt, nil
 }
 
-// DecodeChange strictly decodes and validates p.Change into the concrete
-// preview change struct determined by p.ActionID.
-func (p TypedReviewPreview) DecodeChange() (any, error) {
-	if err := validateTypedTarget(p.ActionID, p.Target); err != nil {
+// DecodeChange decodes and validates p.Change into the concrete preview change
+// struct determined by p.ActionID, accepting additive response fields while
+// strictly checking duplicate keys, executable parameters, and invariants.
+func (p ActionPreview) DecodeChange() (any, error) {
+	spec, ok := LookupByID(p.ActionID)
+	if !ok || !spec.Reviewable {
+		return nil, fmt.Errorf("actionId %q is not a supported previewable action", p.ActionID)
+	}
+	if err := ValidateObservedTarget(spec, p.Target); err != nil {
 		return nil, err
 	}
-	if err := validateReviewToken(p.ReviewToken); err != nil {
+	if err := ValidatePreviewToken(p.PreviewToken); err != nil {
 		return nil, err
 	}
-	switch p.ActionID {
-	case ActionDeploymentRollback:
+
+	var decoded any
+	switch spec.Family {
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel, FamilyDeploymentContainerResources:
+		var c FieldChange
+		if err := decodeAdditiveJSONObject(p.Change, "action preview change", &c); err != nil {
+			return nil, err
+		}
+		if err := validateFieldChange(spec, c); err != nil {
+			return nil, err
+		}
+		decoded = c
+	case FamilyDeploymentRollback:
 		var c DeploymentRollbackPreviewChange
-		if err := decodeStrictJSONObject(p.Change, "typed review change", &c); err != nil {
+		if err := decodeAdditiveJSONObject(p.Change, "action preview change", &c); err != nil {
 			return nil, err
 		}
 		if err := validateRollbackPreviewChange(c); err != nil {
 			return nil, err
 		}
-		return c, nil
-	case ActionCronJobTrigger:
+		decoded = c
+	case FamilyCronJobTrigger:
 		var c CronJobTriggerPreviewChange
-		if err := decodeStrictJSONObject(p.Change, "typed review change", &c); err != nil {
+		if err := decodeAdditiveJSONObject(p.Change, "action preview change", &c); err != nil {
 			return nil, err
 		}
 		if err := validateTriggerPreviewChange(c); err != nil {
 			return nil, err
 		}
-		return c, nil
-	case ActionPodEvict:
+		decoded = c
+	case FamilyPodEvict:
 		var c PodEvictPreviewChange
-		if err := decodeStrictJSONObject(p.Change, "typed review change", &c); err != nil {
+		if err := decodeAdditiveJSONObject(p.Change, "action preview change", &c); err != nil {
 			return nil, err
 		}
 		if err := validateEvictPreviewChange(c); err != nil {
 			return nil, err
 		}
-		return c, nil
+		decoded = c
 	default:
-		return nil, fmt.Errorf("actionId %q does not use the typed review route", p.ActionID)
+		return nil, fmt.Errorf("actionId %q is not a supported previewable action", p.ActionID)
 	}
-}
 
-// DecodeResult strictly decodes and validates r.Result into the concrete
-// execute result struct determined by r.ActionID.
-func (r TypedReviewExecuteResult) DecodeResult() (any, error) {
-	if err := validateTypedTarget(r.ActionID, r.Target); err != nil {
+	if err := validatePreviewParameters(spec, p.Parameters, decoded); err != nil {
 		return nil, err
 	}
-	switch r.ActionID {
-	case ActionDeploymentRollback:
+	return decoded, nil
+}
+
+// DecodeResult decodes and validates r.Result into the concrete execute result
+// struct determined by r.ActionID, accepting additive response fields while
+// strictly checking duplicate keys, outcome, and result invariants.
+func (r ActionExecuteResult) DecodeResult() (any, error) {
+	spec, ok := LookupByID(r.ActionID)
+	if !ok || !spec.Reviewable {
+		return nil, fmt.Errorf("actionId %q is not a supported executable action", r.ActionID)
+	}
+	if err := ValidateObservedTarget(spec, r.Target); err != nil {
+		return nil, err
+	}
+	wantOutcome, ok := ExpectedOutcome(spec)
+	if !ok || r.Outcome != wantOutcome {
+		return nil, fmt.Errorf("action %q requires outcome %q, got %q", r.ActionID, wantOutcome, r.Outcome)
+	}
+
+	switch spec.Family {
+	case FamilyScale, FamilyDeploymentPause, FamilyCronJobSuspend, FamilyRestart, FamilyDeploymentPodTemplateLabel, FamilyServiceSelectorLabel, FamilyDeploymentContainerResources:
+		var out FieldChangeResult
+		if err := decodeAdditiveJSONObject(r.Result, "action execute result", &out); err != nil {
+			return nil, err
+		}
+		if err := validateFieldChangeResult(spec, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	case FamilyDeploymentRollback:
 		var out DeploymentRollbackResult
-		if err := decodeStrictJSONObject(r.Result, "typed review result", &out); err != nil {
+		if err := decodeAdditiveJSONObject(r.Result, "action execute result", &out); err != nil {
 			return nil, err
 		}
 		if err := validateRollbackResult(out); err != nil {
 			return nil, err
 		}
 		return out, nil
-	case ActionCronJobTrigger:
+	case FamilyCronJobTrigger:
 		var out CronJobTriggerResult
-		if err := decodeStrictJSONObject(r.Result, "typed review result", &out); err != nil {
+		if err := decodeAdditiveJSONObject(r.Result, "action execute result", &out); err != nil {
 			return nil, err
 		}
 		if err := validateTriggerResult(r.Target, out); err != nil {
 			return nil, err
 		}
 		return out, nil
-	case ActionPodEvict:
+	case FamilyPodEvict:
 		var out PodEvictResult
-		if err := decodeStrictJSONObject(r.Result, "typed review result", &out); err != nil {
+		if err := decodeAdditiveJSONObject(r.Result, "action execute result", &out); err != nil {
 			return nil, err
 		}
 		if err := validateEvictResult(r.Target, out); err != nil {
@@ -463,34 +697,70 @@ func (r TypedReviewExecuteResult) DecodeResult() (any, error) {
 		}
 		return out, nil
 	default:
-		return nil, fmt.Errorf("actionId %q does not use the typed review route", r.ActionID)
+		return nil, fmt.Errorf("actionId %q is not a supported executable action", r.ActionID)
 	}
 }
 
-// DecodeTypedReviewPreview strictly decodes a JSON typed preview response and
-// returns both the envelope and its concrete Change payload.
-func DecodeTypedReviewPreview(data []byte) (TypedReviewPreview, any, error) {
-	var env TypedReviewPreview
-	if err := decodeStrictJSONObject(data, "typed review preview", &env); err != nil {
-		return TypedReviewPreview{}, nil, err
+// DecodeActionPreview decodes a JSON preview response (allowing additive fields
+// while rejecting duplicate keys, invalid parameters, and violated invariants)
+// and returns both the envelope and its concrete Change payload.
+func DecodeActionPreview(data []byte) (ActionPreview, any, error) {
+	var env ActionPreview
+	if err := decodeAdditiveJSONObject(data, "action preview", &env); err != nil {
+		return ActionPreview{}, nil, err
 	}
 	change, err := env.DecodeChange()
 	if err != nil {
-		return TypedReviewPreview{}, nil, err
+		return ActionPreview{}, nil, err
 	}
 	return env, change, nil
 }
 
-// DecodeTypedReviewExecuteResult strictly decodes a JSON typed execute response
-// and returns both the envelope and its concrete Result payload.
-func DecodeTypedReviewExecuteResult(data []byte) (TypedReviewExecuteResult, any, error) {
-	var env TypedReviewExecuteResult
-	if err := decodeStrictJSONObject(data, "typed review execute result", &env); err != nil {
-		return TypedReviewExecuteResult{}, nil, err
+// DecodeActionExecuteResult decodes a JSON execute response (allowing additive
+// fields while rejecting duplicate keys, wrong outcomes, and violated
+// invariants) and returns both the envelope and its concrete Result payload.
+func DecodeActionExecuteResult(data []byte) (ActionExecuteResult, any, error) {
+	var env ActionExecuteResult
+	if err := decodeAdditiveJSONObject(data, "action execute result", &env); err != nil {
+		return ActionExecuteResult{}, nil, err
 	}
 	res, err := env.DecodeResult()
 	if err != nil {
-		return TypedReviewExecuteResult{}, nil, err
+		return ActionExecuteResult{}, nil, err
 	}
 	return env, res, nil
+}
+
+// DecodeActionAccessResponse decodes a JSON access preflight response, allowing
+// additive fields while rejecting duplicate keys and invalid verdicts.
+func DecodeActionAccessResponse(data []byte) (ActionAccessResponse, error) {
+	var resp ActionAccessResponse
+	if err := decodeAdditiveJSONObject(data, "action access response", &resp); err != nil {
+		return ActionAccessResponse{}, err
+	}
+	if _, ok := ParseActionID(resp.ActionID); !ok {
+		return ActionAccessResponse{}, fmt.Errorf("invalid actionId %q", resp.ActionID)
+	}
+	switch resp.Access {
+	case AccessAllowed, AccessDenied, AccessUnknown:
+		return resp, nil
+	default:
+		return ActionAccessResponse{}, fmt.Errorf("invalid access verdict %q", resp.Access)
+	}
+}
+
+// MarshalRawJSON marshals v into canonical compact json.RawMessage, or returns
+// nil if v is nil or NoParams.
+func MarshalRawJSON(v any) (json.RawMessage, error) {
+	if isNoParamsValue(v) {
+		return nil, nil
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return nil, nil
+	}
+	return b, nil
 }

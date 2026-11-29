@@ -19,9 +19,9 @@ func TestActionKeyAndIDRoundTrip(t *testing.T) {
 		{ActionKey{Group: "", Kind: "Pod", Action: "evict"}, ActionPodEvict},
 		{ActionKey{Group: "apps", Kind: "Deployment", Action: "rollback"}, ActionDeploymentRollback},
 		{ActionKey{Group: "batch", Kind: "CronJob", Action: "trigger"}, ActionCronJobTrigger},
+		{ActionKey{Group: "apps", Kind: "Deployment", Action: "setContainerResources"}, ActionDeploymentSetContainerResources},
 		{ActionKey{Group: "apps", Kind: "Deployment", Action: "setPodTemplateLabel"}, ActionDeploymentSetPodTemplateLabel},
 		{ActionKey{Group: "", Kind: "Service", Action: "setServiceSelectorLabel"}, ActionServiceSetSelectorLabel},
-		{ActionKey{Group: "apps", Kind: "Deployment", Action: "setContainerResources"}, ActionDeploymentSetContainerResources},
 	} {
 		if got := tc.key.ID(); got != tc.id {
 			t.Errorf("%+v.ID() = %q, want %q", tc.key, got, tc.id)
@@ -44,9 +44,6 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 	if len(specs) != 17 {
 		t.Fatalf("len(Specs()) = %d, want 17", len(specs))
 	}
-	typedCount := 0
-	scalarCount := 0
-	serviceCount := 0
 	for i, s := range specs {
 		if !s.Key.Valid() {
 			t.Errorf("spec %q has invalid key %+v", s.ID, s.Key)
@@ -66,47 +63,32 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 			t.Errorf("LookupByID(%q) = %+v, %v", s.ID, byID.Key, ok)
 		}
 		if !s.Reviewable {
-			t.Errorf("trusted reviewed spec %q is not marked Reviewable", s.ID)
+			t.Errorf("trusted spec %q is not marked Reviewable", s.ID)
 		}
-		switch s.ReviewRoute {
-		case ReviewRouteScalar:
-			scalarCount++
-			if UsesTypedReviewRoute(s.ID) {
-				t.Errorf("scalar spec %q reported UsesTypedReviewRoute=true", s.ID)
-			}
-		case ReviewRouteService:
-			serviceCount++
-			if UsesTypedReviewRoute(s.ID) {
-				t.Errorf("service spec %q reported UsesTypedReviewRoute=true", s.ID)
-			}
-		case ReviewRouteTyped:
-			typedCount++
-			if !UsesTypedReviewRoute(s.ID) {
-				t.Errorf("typed spec %q reported UsesTypedReviewRoute=false", s.ID)
-			}
-		default:
-			t.Errorf("spec %q has unexpected ReviewRoute %q", s.ID, s.ReviewRoute)
+		if _, ok := ExpectedOutcome(s); !ok {
+			t.Errorf("spec %q has no ExpectedOutcome", s.ID)
 		}
-	}
-	if scalarCount != 13 || serviceCount != 1 || typedCount != 3 {
-		t.Fatalf("scalar=%d service=%d typed=%d, want 13, 1, and 3", scalarCount, serviceCount, typedCount)
-	}
-	if UsesTypedReviewRoute("unknown/Kind/op") {
-		t.Error("UsesTypedReviewRoute accepted unknown ID")
 	}
 
-	// Reviewed-only actions (routing and sizing) keep read/evidence permissions
-	// distinct from write dispatch: no direct unreviewed permissions, read-only
-	// PreviewPermissions, and target patch only in ExecutePermissions.
+	// Routing actions keep evidence permissions distinct from write dispatch:
+	// no direct unreviewed permissions, read+evidence in PreviewPermissions,
+	// and target patch only in ExecutePermissions. Only Service selector
+	// pods/endpointslices list permissions are SelectorNarrowed; Deployment
+	// label requires an unrestricted Service list.
 	for _, tc := range []struct {
 		id              ActionID
-		wantRoute       ReviewRoute
 		wantPreview     []Permission
 		wantExecuteOnly Permission
 	}{
 		{
-			id:        ActionDeploymentSetPodTemplateLabel,
-			wantRoute: ReviewRouteScalar,
+			id: ActionDeploymentSetContainerResources,
+			wantPreview: []Permission{
+				{Group: "apps", Resource: "deployments", Verb: "get"},
+			},
+			wantExecuteOnly: Permission{Group: "apps", Resource: "deployments", Verb: "patch"},
+		},
+		{
+			id: ActionDeploymentSetPodTemplateLabel,
 			wantPreview: []Permission{
 				{Group: "apps", Resource: "deployments", Verb: "get"},
 				{Group: "", Resource: "services", Verb: "list"},
@@ -114,30 +96,18 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 			wantExecuteOnly: Permission{Group: "apps", Resource: "deployments", Verb: "patch"},
 		},
 		{
-			id:        ActionServiceSetSelectorLabel,
-			wantRoute: ReviewRouteService,
+			id: ActionServiceSetSelectorLabel,
 			wantPreview: []Permission{
 				{Group: "", Resource: "services", Verb: "get"},
-				{Group: "", Resource: "pods", Verb: "list"},
-				{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list"},
+				{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
+				{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
 			},
 			wantExecuteOnly: Permission{Group: "", Resource: "services", Verb: "patch"},
-		},
-		{
-			id:        ActionDeploymentSetContainerResources,
-			wantRoute: ReviewRouteScalar,
-			wantPreview: []Permission{
-				{Group: "apps", Resource: "deployments", Verb: "get"},
-			},
-			wantExecuteOnly: Permission{Group: "apps", Resource: "deployments", Verb: "patch"},
 		},
 	} {
 		spec, ok := LookupByID(tc.id)
 		if !ok {
 			t.Fatalf("missing spec %q", tc.id)
-		}
-		if spec.ReviewRoute != tc.wantRoute {
-			t.Errorf("%q ReviewRoute = %q, want %q", tc.id, spec.ReviewRoute, tc.wantRoute)
 		}
 		if len(spec.DirectPermissions) != 0 {
 			t.Errorf("%q should have no DirectPermissions (reviewed-only), got %+v", tc.id, spec.DirectPermissions)
@@ -181,7 +151,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 	reviewedBounds := ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas}
 	mcpBounds := ScaleBounds{Min: MinScaleReplicas, Max: math.MaxInt32}
 
-	// Explicit zero is valid on reviewed and MCP bounds.
 	for _, bounds := range []ScaleBounds{reviewedBounds, mcpBounds} {
 		got, err := DecodeScaleParams(json.RawMessage(`{"replicas":0}`), bounds)
 		if err != nil || got.Replicas != 0 {
@@ -189,7 +158,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 		}
 	}
 
-	// Missing, null, negative, non-object, duplicate, and unknown keys fail strict decoding.
 	for _, raw := range []string{
 		``,
 		`null`,
@@ -207,7 +175,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 		}
 	}
 
-	// Upper bound differences: reviewed caps at 10000; MCP preserves int32 max.
 	overCap := int32(10001)
 	if _, err := ValidateScaleReplicas(&overCap, reviewedBounds); err == nil {
 		t.Error("reviewedBounds accepted 10001")
@@ -235,77 +202,108 @@ func TestRestartParamsAndClockSkew(t *testing.T) {
 	deploySpec, _ := LookupByID(ActionDeploymentRestart)
 	rolloutSpec, _ := LookupByID(ActionRolloutRestart)
 
-	// Preview rejects any parameters.
 	for _, raw := range []string{`{}`, `null`, `{"restartAt":"2026-11-28T12:00:00Z"}`} {
-		if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(raw), false, now); err == nil {
+		if _, err := DecodeActionParameters(deploySpec, json.RawMessage(raw), StagePreview, now); err == nil {
 			t.Errorf("restart preview accepted %s", raw)
 		}
 	}
-	if _, err := DecodeReviewedParameters(deploySpec, nil, false, now); err != nil {
+	if _, err := DecodeActionParameters(deploySpec, nil, StagePreview, now); err != nil {
 		t.Fatalf("restart preview rejected empty params: %v", err)
 	}
+	if _, err := DecodeActionParameters(deploySpec, nil, StageAccess, now); err != nil {
+		t.Fatalf("restart access rejected empty params: %v", err)
+	}
 
-	// Native workload accepts RFC3339Nano UTC within +1m skew.
 	validDeploy := now.Add(time.Second).UTC().Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), true, now); err != nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), StageExecute, now); err != nil {
 		t.Fatalf("valid deploy restartAt rejected: %v", err)
 	}
-	// Scheduled future restart (>1m) is rejected.
 	futureDeploy := now.Add(2 * time.Minute).UTC().Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+futureDeploy+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+futureDeploy+`"}`), StageExecute, now); err == nil {
 		t.Error("accepted future restartAt beyond clock skew")
 	}
-	// Non-UTC offset format is rejected.
 	offset := now.In(time.FixedZone("EST", -5*3600)).Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+offset+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+offset+`"}`), StageExecute, now); err == nil {
 		t.Error("accepted non-UTC restartAt")
 	}
 
-	// Rollout requires RFC3339 (no sub-second nanos).
 	validRollout := now.Truncate(time.Second).UTC().Format(time.RFC3339)
-	if _, err := DecodeReviewedParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validRollout+`"}`), true, now); err != nil {
+	if _, err := DecodeActionParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validRollout+`"}`), StageExecute, now); err != nil {
 		t.Fatalf("valid rollout restartAt rejected: %v", err)
 	}
-	if _, err := DecodeReviewedParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), StageExecute, now); err == nil {
 		t.Error("rollout accepted fractional seconds in restartAt")
 	}
 }
 
-func TestReviewPreconditionsAndOptionalResourceVersion(t *testing.T) {
+func TestActionRequestTargetScopeAndReviewValidation(t *testing.T) {
 	validToken := strings.Repeat("ab", 32)
-
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause"}, false); err != nil {
-		t.Fatalf("preview precondition failed: %v", err)
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1"}, false); err == nil {
-		t.Error("preview accepted uid")
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", ReviewToken: validToken}, false); err == nil {
-		t.Error("preview accepted reviewToken")
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", ExpectedResourceVersion: "7"}, false); err == nil {
-		t.Error("preview accepted expectedResourceVersion")
+	pauseSpec, _ := LookupByID(ActionDeploymentPause)
+	nodeSpec := Spec{
+		ID:         "core/Node/cordon",
+		Key:        ActionKey{Group: "", Kind: "Node", Action: "cordon"},
+		Target:     TargetResource{Group: "", Version: "v1", Kind: "Node", Resource: "nodes", Scope: ScopeCluster},
+		Reviewable: true,
 	}
 
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1", ReviewToken: validToken}, true); err != nil {
-		t.Fatalf("execute precondition failed: %v", err)
+	// Namespaced preview valid; review rejected on preview & access.
+	validPreview := ActionRequest{ActionID: ActionDeploymentPause, Target: &TargetRef{Namespace: "shop", Name: "checkout"}}
+	if err := ValidateActionRequest(validPreview, pauseSpec, StagePreview); err != nil {
+		t.Fatalf("preview failed: %v", err)
 	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: " ", ReviewToken: validToken}, true); err == nil {
-		t.Error("execute accepted blank uid")
+	if err := ValidateActionRequest(validPreview, pauseSpec, StageAccess); err != nil {
+		t.Fatalf("access failed: %v", err)
 	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1", ReviewToken: "short"}, true); err == nil {
-		t.Error("execute accepted malformed reviewToken")
+	withReview := validPreview
+	withReview.Review = &ActionReview{UID: "uid-1", Token: validToken}
+	if err := ValidateActionRequest(withReview, pauseSpec, StagePreview); err == nil {
+		t.Error("preview accepted review")
+	}
+	if err := ValidateActionRequest(withReview, pauseSpec, StageAccess); err == nil {
+		t.Error("access accepted review")
+	}
+	if err := ValidateActionRequest(withReview, pauseSpec, StageExecute); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	if err := ValidateActionRequest(validPreview, pauseSpec, StageExecute); err == nil {
+		t.Error("execute accepted missing review")
 	}
 
-	for _, bad := range []string{`""`, `"   "`, `null`, `42`} {
-		var v OptionalResourceVersion
-		if err := json.Unmarshal([]byte(bad), &v); err == nil {
-			t.Errorf("OptionalResourceVersion accepted %s", bad)
+	// Namespaced action missing namespace rejected.
+	if err := ValidateTargetRef(pauseSpec, &TargetRef{Name: "checkout"}); err == nil {
+		t.Error("namespaced action accepted omitted namespace")
+	}
+
+	// Cluster-scoped action accepts omitted namespace and rejects non-empty namespace.
+	if err := ValidateTargetRef(nodeSpec, &TargetRef{Name: "worker-1.us-east-1.compute.internal"}); err != nil {
+		t.Fatalf("cluster-scoped action rejected valid node target: %v", err)
+	}
+	if err := ValidateTargetRef(nodeSpec, &TargetRef{Namespace: "default", Name: "worker-1"}); err == nil {
+		t.Error("cluster-scoped action accepted namespace")
+	}
+
+	// Strict JSON decoding rejects explicit empty/null namespace, unknown fields, duplicate keys.
+	for _, raw := range []string{
+		`{"actionId":"core/Node/cordon","target":{"namespace":"","name":"worker-1"}}`,
+		`{"actionId":"core/Node/cordon","target":{"namespace":null,"name":"worker-1"}}`,
+		`{"actionId":"core/Node/cordon","target":{"name":""}}`,
+		`{"actionId":"core/Node/cordon","target":null}`,
+		`{"actionId":"core/Node/cordon"}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web","extra":true}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"extra":1}`,
+		`{"actionId":"apps/Deployment/pause","actionId":"apps/Deployment/resume","target":{"namespace":"shop","name":"web"}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":""}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":null}}`,
+	} {
+		if _, err := DecodeActionRequest([]byte(raw)); err == nil {
+			t.Errorf("DecodeActionRequest(%s) succeeded, want error", raw)
 		}
 	}
-	var v OptionalResourceVersion
-	if err := json.Unmarshal([]byte(`"7"`), &v); err != nil || v != "7" {
-		t.Fatalf("OptionalResourceVersion(\"7\") = %q, %v", v, err)
+
+	// OptionalResourceVersion accepts non-empty string.
+	req, err := DecodeActionRequest([]byte(`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":"7"}}`))
+	if err != nil || req.Review == nil || req.Review.ResourceVersion != "7" {
+		t.Fatalf("DecodeActionRequest valid execute = %+v, %v", req, err)
 	}
 }
 
@@ -320,10 +318,10 @@ func TestLabelParamsValidation(t *testing.T) {
 		`{"labelKey":"` + longPrefix + `/track","labelValue":"v1.2_3-rc1"}`,
 	} {
 		for _, spec := range []Spec{deploySpec, serviceSpec} {
-			for _, execute := range []bool{false, true} {
-				got, err := DecodeReviewedParameters(spec, json.RawMessage(raw), execute, time.Now())
+			for _, stage := range []ActionStage{StageAccess, StagePreview, StageExecute} {
+				got, err := DecodeActionParameters(spec, json.RawMessage(raw), stage, time.Now())
 				if err != nil {
-					t.Fatalf("%s execute=%v %s: unexpected error %v", spec.ID, execute, raw, err)
+					t.Fatalf("%s stage=%s %s: unexpected error %v", spec.ID, stage, raw, err)
 				}
 				if _, ok := got.(LabelParams); !ok {
 					t.Fatalf("%s: got %T, want LabelParams", spec.ID, got)
@@ -332,11 +330,17 @@ func TestLabelParamsValidation(t *testing.T) {
 		}
 	}
 
+	for _, spec := range []Spec{deploySpec, serviceSpec} {
+		if _, err := DecodeActionParameters(spec, nil, StageAccess, time.Now()); err != nil {
+			t.Fatalf("%s access rejected omitted params: %v", spec.ID, err)
+		}
+	}
+
 	// pod-template-hash is rejected only on Deployment Pod templates.
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"labelKey":"pod-template-hash","labelValue":"abc"}`), false, time.Now()); err == nil || !strings.Contains(err.Error(), "pod-template-hash") {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"labelKey":"pod-template-hash","labelValue":"abc"}`), StagePreview, time.Now()); err == nil || !strings.Contains(err.Error(), "pod-template-hash") {
 		t.Fatalf("expected Deployment to reject pod-template-hash, got %v", err)
 	}
-	if _, err := DecodeReviewedParameters(serviceSpec, json.RawMessage(`{"labelKey":"pod-template-hash","labelValue":"abc"}`), false, time.Now()); err != nil {
+	if _, err := DecodeActionParameters(serviceSpec, json.RawMessage(`{"labelKey":"pod-template-hash","labelValue":"abc"}`), StagePreview, time.Now()); err != nil {
 		t.Fatalf("Service selector should accept valid pod-template-hash label key: %v", err)
 	}
 
@@ -354,9 +358,91 @@ func TestLabelParamsValidation(t *testing.T) {
 		`{"labelKey":"track","labelValue":"stable","extra":true}`,
 		`{"labelKey":"track","labelKey":"other","labelValue":"stable"}`,
 	} {
-		if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(bad), false, time.Now()); err == nil {
-			t.Errorf("DecodeReviewedParameters(%s) succeeded, want error", bad)
+		if _, err := DecodeActionParameters(deploySpec, json.RawMessage(bad), StagePreview, time.Now()); err == nil {
+			t.Errorf("DecodeActionParameters(%s) succeeded, want error", bad)
 		}
+	}
+
+	// Verify preview/execute decoders cover both routing action IDs while preserving
+	// additive nested routing facts and enforcing field/parameter invariants.
+	token := strings.Repeat("c", 64)
+	svcTarget := ObservedTarget{Group: "", Kind: "Service", Namespace: "prod", Name: "web", UID: "svc-1", ResourceVersion: "7"}
+	svcPreview, err := NewActionPreview(
+		ActionServiceSetSelectorLabel,
+		svcTarget,
+		LabelParams{LabelKey: "track", LabelValue: "stable"},
+		token,
+		struct {
+			FieldChange
+			RoutingImpact map[string]any `json:"routingImpact"`
+		}{
+			FieldChange:   FieldChange{Field: `spec.selector["track"]`, Before: nil, After: "stable"},
+			RoutingImpact: map[string]any{"proposedReadyPods": map[string]any{"count": 2}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionPreview(service selector): %v", err)
+	}
+	if !strings.Contains(string(svcPreview.Change), `"routingImpact"`) {
+		t.Fatalf("service preview dropped nested routingImpact: %s", svcPreview.Change)
+	}
+	svcExec, err := NewActionExecuteResult(
+		ActionServiceSetSelectorLabel,
+		svcTarget,
+		OutcomeStored,
+		struct {
+			FieldChangeResult
+			RoutingImpact map[string]any `json:"routingImpact"`
+		}{
+			FieldChangeResult: FieldChangeResult{Field: `spec.selector["track"]`, Before: nil, After: "stable", ResourceVersion: "8"},
+			RoutingImpact:     map[string]any{"verifyEndpointSlices": "/api/services/prod/web/endpointslices"},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionExecuteResult(service selector): %v", err)
+	}
+	if !strings.Contains(string(svcExec.Result), `"routingImpact"`) {
+		t.Fatalf("service execute dropped nested routingImpact: %s", svcExec.Result)
+	}
+
+	depTarget := ObservedTarget{Group: "apps", Kind: "Deployment", Namespace: "prod", Name: "web", UID: "dep-1", ResourceVersion: "7", Generation: 2}
+	depPreview, err := NewActionPreview(
+		ActionDeploymentSetPodTemplateLabel,
+		depTarget,
+		LabelParams{LabelKey: "routing.example.com/track", LabelValue: ""},
+		token,
+		struct {
+			FieldChange
+			DeploymentServiceImpact map[string]any `json:"deploymentServiceImpact"`
+		}{
+			FieldChange:             FieldChange{Field: `spec.template.metadata.labels["routing.example.com/track"]`, Before: nil, After: ""},
+			DeploymentServiceImpact: map[string]any{"existingServiceSelectors": []string{"web"}, "newServiceSelectors": []string{}},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionPreview(deployment label empty value): %v", err)
+	}
+	if !strings.Contains(string(depPreview.Change), `"deploymentServiceImpact"`) {
+		t.Fatalf("deployment preview dropped nested deploymentServiceImpact: %s", depPreview.Change)
+	}
+	if _, err := NewActionExecuteResult(
+		ActionDeploymentSetPodTemplateLabel,
+		depTarget,
+		OutcomeStored,
+		FieldChangeResult{Field: `spec.template.metadata.labels["routing.example.com/track"]`, Before: nil, After: "", ResourceVersion: "8", Generation: 3},
+	); err != nil {
+		t.Fatalf("NewActionExecuteResult(deployment label empty value): %v", err)
+	}
+
+	// Mismatched labelValue or field key or pod-template-hash in preview parameters must fail.
+	if _, err := NewActionPreview(ActionServiceSetSelectorLabel, svcTarget, LabelParams{LabelKey: "track", LabelValue: "canary"}, token, FieldChange{Field: `spec.selector["track"]`, After: "stable"}); err == nil {
+		t.Error("NewActionPreview accepted mismatched labelValue")
+	}
+	if _, err := NewActionPreview(ActionServiceSetSelectorLabel, svcTarget, LabelParams{LabelKey: "other", LabelValue: "stable"}, token, FieldChange{Field: `spec.selector["track"]`, After: "stable"}); err == nil {
+		t.Error("NewActionPreview accepted mismatched labelKey/field")
+	}
+	if _, err := NewActionPreview(ActionDeploymentSetPodTemplateLabel, depTarget, LabelParams{LabelKey: "pod-template-hash", LabelValue: "abc"}, token, FieldChange{Field: `spec.template.metadata.labels["pod-template-hash"]`, After: "abc"}); err == nil {
+		t.Error("NewActionPreview accepted reserved pod-template-hash on Deployment")
 	}
 }
 

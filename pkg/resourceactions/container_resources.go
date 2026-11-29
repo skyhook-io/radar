@@ -7,6 +7,8 @@ import (
 	"math/big"
 	"regexp"
 	"strconv"
+
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 // ContainerResourceValue represents a canonical container CPU or memory quantity.
@@ -135,29 +137,10 @@ func DesiredResourceQuantity(raw, dimension string) (ContainerResourceValue, err
 	return CanonicalResourceValue(number.Num().Int64(), dimension), nil
 }
 
-func isValidDNS1123Label(name string) bool {
-	if len(name) == 0 || len(name) > maxLabelValueLength {
-		return false
-	}
-	for i := 0; i < len(name); i++ {
-		c := name[i]
-		isLower := c >= 'a' && c <= 'z'
-		isDigit := c >= '0' && c <= '9'
-		if isLower || isDigit {
-			continue
-		}
-		if c == '-' && i > 0 && i < len(name)-1 {
-			continue
-		}
-		return false
-	}
-	return true
-}
-
 // ValidateContainerResourcesParams validates a regular container name, resource
 // dimension ("cpu" or "memory"), and at least one positive canonical quantity.
 func ValidateContainerResourcesParams(container, dimension, request, limit string) (ContainerResourcesParams, error) {
-	if !isValidDNS1123Label(container) || (dimension != "cpu" && dimension != "memory") || (request == "" && limit == "") {
+	if len(validation.IsDNS1123Label(container)) != 0 || (dimension != "cpu" && dimension != "memory") || (request == "" && limit == "") {
 		return ContainerResourcesParams{}, errors.New("setContainerResources requires a regular container name, resource cpu or memory, and a request or limit")
 	}
 	reqVal, err := DesiredResourceQuantity(request, dimension)

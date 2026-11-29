@@ -875,14 +875,11 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			s.bindAction(r, http.MethodPost, "/workflows/{namespace}/{name}/stop", resourceactions.ActionWorkflowStop, s.bindWrite(s.handleWorkflowStop))
 			s.bindAction(r, http.MethodPost, "/workflowtemplates/{namespace}/{name}/submit", resourceactions.ActionWorkflowTemplateSubmit, s.bindWrite(s.handleWorkflowTemplateSubmit))
 
-			// Workload restart, scale, rollback. Writes are bound to the connection
-			// the caller names (bindWrite in connection_binding.go).
-			r.Post("/workloads/{kind}/{namespace}/{name}/actions/preview", s.bindWrite(s.handleWorkloadActionPreview))
-			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/actions/execute", s.reviewedWorkloadActionIDs(), s.bindWrite(s.handleWorkloadActionExecute))
-			r.Post("/services/{namespace}/{name}/actions/preview", s.bindWrite(s.handleServiceActionPreview))
-			s.bindActions(r, http.MethodPost, "/services/{namespace}/{name}/actions/execute", s.reviewedServiceActionIDs(), s.bindWrite(s.handleServiceActionExecute))
-			r.Post("/resource-actions/{group}/{kind}/{namespace}/{name}/preview", s.bindWrite(s.handleTypedResourceActionPreview))
-			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{namespace}/{name}/execute", s.typedReviewedActionIDs(), s.bindWrite(s.handleTypedResourceActionExecute))
+			// Resource action access preflight, preview, and execute. All three fixed
+			// routes bind to the caller's active cluster connection (bindWrite).
+			r.Post("/resource-actions/access", s.bindWrite(s.handleResourceActionAccess))
+			r.Post("/resource-actions/preview", s.bindWrite(s.handleResourceActionPreview))
+			s.bindActions(r, http.MethodPost, "/resource-actions/execute", s.reviewedActionIDs(), s.bindWrite(s.handleResourceActionExecute))
 			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/restart", s.actions().FamilyActionIDs(pkgactions.FamilyRestart), s.bindWrite(s.handleRestartWorkload))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/pause", pkgactions.ActionDeploymentPause, s.bindWrite(s.handlePauseDeployment))
 			s.bindAction(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/resume", pkgactions.ActionDeploymentResume, s.bindWrite(s.handleResumeDeployment))
@@ -1627,9 +1624,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
 		WorkloadRestartPreconditions: true,
-		ReviewedWorkloadActions:      true,
-		ReviewedRoutingActions:       true,
-		ReviewedContainerResources:   true,
+		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
 		ServiceEndpointSlices:        true,

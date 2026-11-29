@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"k8s.io/apimachinery/pkg/util/validation"
 	kjson "sigs.k8s.io/json"
 )
 
@@ -37,18 +38,18 @@ type ScaleParams struct {
 	Replicas int32 `json:"replicas"`
 }
 
-// RestartExecuteParams are the validated parameters for a reviewed restart execution.
+// RestartExecuteParams are the validated parameters for a restart execution.
 type RestartExecuteParams struct {
 	RestartAt string `json:"restartAt"`
 }
 
-// RollbackParams are the validated parameters for a reviewed Deployment rollback.
+// RollbackParams are the validated parameters for a Deployment rollback.
 type RollbackParams struct {
 	Revision int64 `json:"revision"`
 }
 
-// CronJobTriggerExecuteParams are the validated parameters for a reviewed
-// CronJob trigger execution, echoing the exact Job name selected at preview.
+// CronJobTriggerExecuteParams are the validated parameters for a CronJob
+// trigger execution, echoing the exact Job name selected at preview.
 type CronJobTriggerExecuteParams struct {
 	JobName string `json:"jobName"`
 }
@@ -70,35 +71,97 @@ type OptionalResourceVersion string
 func (v *OptionalResourceVersion) UnmarshalJSON(data []byte) error {
 	var value string
 	if err := json.Unmarshal(data, &value); err != nil || strings.TrimSpace(value) == "" {
-		return errors.New("expectedResourceVersion must be a nonempty string")
+		return errors.New("resourceVersion must be a nonempty string")
 	}
 	*v = OptionalResourceVersion(value)
 	return nil
 }
 
-// ReviewRequest is the portable wire request envelope for reviewed preview/execute.
-type ReviewRequest struct {
-	Action                  string                  `json:"action"`
-	Parameters              json.RawMessage         `json:"parameters,omitempty"`
-	UID                     string                  `json:"uid,omitempty"`
-	ReviewToken             string                  `json:"reviewToken,omitempty"`
-	ExpectedResourceVersion OptionalResourceVersion `json:"expectedResourceVersion,omitempty"`
+// ActionStage identifies one of the three fixed resource-action endpoints.
+type ActionStage string
+
+const (
+	StageAccess  ActionStage = "access"
+	StagePreview ActionStage = "preview"
+	StageExecute ActionStage = "execute"
+)
+
+// TargetRef identifies the target Kubernetes object in a resource action request.
+// Group and Kind are supplied by ActionID. Namespace is required for namespaced
+// actions and must be omitted for cluster-scoped actions.
+type TargetRef struct {
+	Namespace string `json:"namespace,omitempty"`
+	Name      string `json:"name"`
 }
 
-// ReviewView is the wire response envelope returned by reviewed preview and execute.
-type ReviewView struct {
-	Action          string `json:"action"`
-	Kind            string `json:"kind"`
-	Namespace       string `json:"namespace"`
-	Name            string `json:"name"`
-	UID             string `json:"uid"`
-	ResourceVersion string `json:"resourceVersion"`
-	Generation      int64  `json:"generation,omitempty"`
-	ReviewToken     string `json:"reviewToken"`
-	Field           string `json:"field"`
-	Before          any    `json:"before"`
-	After           any    `json:"after"`
-	Effect          string `json:"effect"`
+func (t *TargetRef) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return errors.New("target must be a JSON object")
+	}
+	var wire struct {
+		Namespace json.RawMessage `json:"namespace,omitempty"`
+		Name      json.RawMessage `json:"name"`
+	}
+	fieldErrors, err := kjson.UnmarshalStrict(trimmed, &wire)
+	if err != nil || len(fieldErrors) > 0 {
+		return fmt.Errorf("invalid target: %s", errors.Join(append(fieldErrors, err)...))
+	}
+	var out TargetRef
+	if len(bytes.TrimSpace(wire.Namespace)) > 0 {
+		if err := json.Unmarshal(wire.Namespace, &out.Namespace); err != nil || strings.TrimSpace(out.Namespace) == "" {
+			return errors.New("target.namespace must be a nonempty string when present")
+		}
+	}
+	if len(bytes.TrimSpace(wire.Name)) == 0 {
+		return errors.New("target.name is required")
+	}
+	if err := json.Unmarshal(wire.Name, &out.Name); err != nil || strings.TrimSpace(out.Name) == "" {
+		return errors.New("target.name must be a nonempty string")
+	}
+	*t = out
+	return nil
+}
+
+// ActionReview binds an execute request to a previously observed preview.
+type ActionReview struct {
+	UID             string                  `json:"uid"`
+	Token           string                  `json:"token"`
+	ResourceVersion OptionalResourceVersion `json:"resourceVersion,omitempty"`
+}
+
+// ActionRequest is the shared wire request envelope for
+// POST /api/resource-actions/{access,preview,execute}.
+type ActionRequest struct {
+	ActionID            ActionID        `json:"actionId"`
+	Target              *TargetRef      `json:"target"`
+	Parameters          json.RawMessage `json:"parameters,omitempty"`
+	Review              *ActionReview   `json:"review,omitempty"`
+	RequireUserIdentity bool            `json:"requireUserIdentity,omitempty"`
+}
+
+// DecodeActionRequest strictly decodes a POST /api/resource-actions/{access,preview,execute}
+// request body.
+func DecodeActionRequest(data []byte) (ActionRequest, error) {
+	var wire struct {
+		ActionRequest
+		Review json.RawMessage `json:"review,omitempty"`
+	}
+	if err := decodeStrictJSONObject(data, "resource action request", &wire); err != nil {
+		return ActionRequest{}, err
+	}
+	req := wire.ActionRequest
+	if len(wire.Review) != 0 {
+		var review ActionReview
+		if err := decodeStrictJSONObject(wire.Review, "review binding", &review); err != nil {
+			return ActionRequest{}, err
+		}
+		req.Review = &review
+	}
+	if req.Target == nil {
+		return ActionRequest{}, errors.New("target is required")
+	}
+	return req, nil
 }
 
 // DecodeStrictObject decodes a JSON object strictly (rejecting null, non-objects,
@@ -119,12 +182,78 @@ func decodeStrictJSONObject(raw json.RawMessage, label string, dst any) error {
 	return nil
 }
 
+// decodeAdditiveJSONObject decodes a response JSON object allowing additive
+// unknown fields while still rejecting non-objects, duplicate keys, syntax errors,
+// and trailing tokens. Field names are matched case-sensitively.
+func decodeAdditiveJSONObject(raw json.RawMessage, label string, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return fmt.Errorf("%s must be a JSON object", label)
+	}
+	fieldErrors, err := kjson.UnmarshalStrict(trimmed, dst, kjson.DisallowDuplicateFields)
+	if err != nil || len(fieldErrors) > 0 {
+		return fmt.Errorf("invalid %s: %s", label, errors.Join(append(fieldErrors, err)...))
+	}
+	return nil
+}
+
 // RequireNoParams rejects any non-empty JSON parameters payload (including {} and null).
 func RequireNoParams(raw json.RawMessage, message string) error {
 	if len(bytes.TrimSpace(raw)) != 0 {
 		return errors.New(message)
 	}
 	return nil
+}
+
+// ValidateTargetRef validates target against spec's scope (namespaced vs cluster-scoped).
+func ValidateTargetRef(spec Spec, target *TargetRef) error {
+	if target == nil {
+		return errors.New("target is required")
+	}
+	if len(validation.IsDNS1123Subdomain(target.Name)) != 0 {
+		return errors.New("target.name must be a valid Kubernetes resource name")
+	}
+	switch spec.Target.Scope {
+	case ScopeCluster:
+		if target.Namespace != "" {
+			return fmt.Errorf("cluster-scoped action %q must omit target.namespace", spec.ID)
+		}
+	case ScopeNamespaced, "":
+		if len(validation.IsDNS1123Label(target.Namespace)) != 0 {
+			return fmt.Errorf("namespaced action %q requires a valid target.namespace", spec.ID)
+		}
+	default:
+		return fmt.Errorf("action %q has unknown target scope %q", spec.ID, spec.Target.Scope)
+	}
+	return nil
+}
+
+// ValidateActionRequest checks envelope invariants for access, preview, or execute.
+func ValidateActionRequest(req ActionRequest, spec Spec, stage ActionStage) error {
+	if req.ActionID != spec.ID {
+		return fmt.Errorf("actionId %q does not match %q", req.ActionID, spec.ID)
+	}
+	if err := ValidateTargetRef(spec, req.Target); err != nil {
+		return err
+	}
+	switch stage {
+	case StageExecute:
+		if req.Review == nil {
+			return errors.New("execution requires review.uid and review.token returned by preview")
+		}
+		digest, err := hex.DecodeString(req.Review.Token)
+		if strings.TrimSpace(req.Review.UID) == "" || err != nil || len(digest) != sha256.Size {
+			return errors.New("execution requires review.uid and review.token returned by preview")
+		}
+		return nil
+	case StagePreview, StageAccess:
+		if req.Review != nil {
+			return fmt.Errorf("%s does not accept review preconditions", stage)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported action stage %q", stage)
+	}
 }
 
 // ValidateScaleReplicas validates an explicit replica pointer against bounds.
@@ -158,12 +287,20 @@ func RestartMarkerLayout(target TargetResource) string {
 	return time.RFC3339Nano
 }
 
+func validateRestartAtFormat(restartAt string, target TargetResource) (time.Time, error) {
+	layout := RestartMarkerLayout(target)
+	t, err := time.Parse(layout, restartAt)
+	if err != nil || t.UTC().Format(layout) != restartAt {
+		return time.Time{}, errors.New("restartAt must be the UTC restart marker returned by preview")
+	}
+	return t, nil
+}
+
 // ValidateRestartAt checks that restartAt is a canonical UTC marker in the
 // target's layout and within RestartClockSkew of now.
 func ValidateRestartAt(restartAt string, target TargetResource, now time.Time) (RestartExecuteParams, error) {
-	layout := RestartMarkerLayout(target)
-	t, err := time.Parse(layout, restartAt)
-	if err != nil || t.UTC().Format(layout) != restartAt || t.After(now.Add(RestartClockSkew)) {
+	t, err := validateRestartAtFormat(restartAt, target)
+	if err != nil || t.After(now.Add(RestartClockSkew)) {
 		return RestartExecuteParams{}, errors.New("restartAt must be the UTC restart marker returned by preview")
 	}
 	return RestartExecuteParams{RestartAt: restartAt}, nil
@@ -200,86 +337,12 @@ func DecodeRollbackParams(raw json.RawMessage) (RollbackParams, error) {
 	return ValidateRollbackRevision(wire.Revision)
 }
 
-const (
-	maxDNS1123SubdomainLength = 253
-	maxQualifiedNameLength    = 63
-	maxLabelValueLength       = 63
-)
-
-func isValidDNS1123SubdomainWithMax(name string, maxLen int) bool {
-	if len(name) == 0 || len(name) > maxLen {
-		return false
-	}
-	for _, label := range strings.Split(name, ".") {
-		if len(label) == 0 {
-			return false
-		}
-		for i := 0; i < len(label); i++ {
-			c := label[i]
-			isLower := c >= 'a' && c <= 'z'
-			isDigit := c >= '0' && c <= '9'
-			if isLower || isDigit {
-				continue
-			}
-			if c == '-' && i > 0 && i < len(label)-1 {
-				continue
-			}
-			return false
-		}
-	}
-	return true
-}
-
-func isValidDNS1123Subdomain(name string) bool {
-	return isValidDNS1123SubdomainWithMax(name, MaxTriggerJobNameLength)
-}
-
-func isASCIIAlnum(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-}
-
-func isValidQualifiedNamePart(s string, maxLen int) bool {
-	if len(s) == 0 || len(s) > maxLen {
-		return false
-	}
-	if !isASCIIAlnum(s[0]) || !isASCIIAlnum(s[len(s)-1]) {
-		return false
-	}
-	for i := 1; i < len(s)-1; i++ {
-		c := s[i]
-		if !isASCIIAlnum(c) && c != '-' && c != '_' && c != '.' {
-			return false
-		}
-	}
-	return true
-}
-
-func isValidQualifiedName(value string) bool {
-	parts := strings.Split(value, "/")
-	switch len(parts) {
-	case 1:
-		return isValidQualifiedNamePart(parts[0], maxQualifiedNameLength)
-	case 2:
-		return isValidDNS1123SubdomainWithMax(parts[0], maxDNS1123SubdomainLength) &&
-			isValidQualifiedNamePart(parts[1], maxQualifiedNameLength)
-	default:
-		return false
-	}
-}
-
-func isValidLabelValue(value string) bool {
-	if value == "" {
-		return true
-	}
-	return isValidQualifiedNamePart(value, maxLabelValueLength)
-}
-
 // ValidateLabelParams validates a Kubernetes label key and explicit label value
 // pointer. Nil values are rejected; an explicit empty string "" is valid.
 // When rejectPodTemplateHash is true (Deployment Pod templates), the reserved
 // "pod-template-hash" key is rejected.
 func ValidateLabelParams(labelKey string, labelValue *string, rejectPodTemplateHash bool) (LabelParams, error) {
-	if !isValidQualifiedName(labelKey) || labelValue == nil || !isValidLabelValue(*labelValue) {
+	if len(validation.IsQualifiedName(labelKey)) != 0 || labelValue == nil || len(validation.IsValidLabelValue(*labelValue)) != 0 {
 		return LabelParams{}, errors.New("the action requires a valid Kubernetes labelKey and labelValue")
 	}
 	if rejectPodTemplateHash && labelKey == "pod-template-hash" {
@@ -303,7 +366,7 @@ func DecodeLabelParams(raw json.RawMessage, rejectPodTemplateHash bool) (LabelPa
 // ValidateTriggerJobName validates the exact Kubernetes Job name selected at
 // preview and echoed on trigger execute.
 func ValidateTriggerJobName(jobName string) (CronJobTriggerExecuteParams, error) {
-	if !isValidDNS1123Subdomain(jobName) {
+	if len(jobName) > MaxTriggerJobNameLength || len(validation.IsDNS1123Subdomain(jobName)) != 0 {
 		return CronJobTriggerExecuteParams{}, fmt.Errorf("jobName must be a valid Kubernetes Job name (DNS-1123 subdomain, max %d characters)", MaxTriggerJobNameLength)
 	}
 	return CronJobTriggerExecuteParams{JobName: jobName}, nil
@@ -323,24 +386,13 @@ func DecodeCronJobTriggerExecuteParams(raw json.RawMessage) (CronJobTriggerExecu
 	return ValidateTriggerJobName(*wire.JobName)
 }
 
-// ValidateReviewPreconditions checks preview-vs-execute envelope invariants.
-func ValidateReviewPreconditions(req ReviewRequest, execute bool) error {
-	if execute {
-		digest, err := hex.DecodeString(req.ReviewToken)
-		if strings.TrimSpace(req.UID) == "" || err != nil || len(digest) != sha256.Size {
-			return errors.New("execution requires the uid and reviewToken returned by preview")
-		}
-		return nil
+// DecodeActionParameters validates and decodes the typed parameters for an
+// action at the given stage (access, preview, or execute).
+func DecodeActionParameters(spec Spec, raw json.RawMessage, stage ActionStage, now time.Time) (any, error) {
+	if stage == StageAccess && len(bytes.TrimSpace(raw)) == 0 {
+		return NoParams{}, nil
 	}
-	if req.UID != "" || req.ReviewToken != "" || req.ExpectedResourceVersion != "" {
-		return errors.New("preview accepts only the action and its parameters")
-	}
-	return nil
-}
-
-// DecodeReviewedParameters validates and decodes the typed parameters for a
-// reviewed action at either preview (execute=false) or execute (execute=true) stage.
-func DecodeReviewedParameters(spec Spec, raw json.RawMessage, execute bool, now time.Time) (any, error) {
+	execute := stage == StageExecute
 	switch spec.Family {
 	case FamilyScale:
 		return DecodeScaleParams(raw, ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas})

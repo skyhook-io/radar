@@ -21,9 +21,7 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-// ContainerResourcesFacts attaches container and resource dimension metadata
-// to the established ReviewView response for apps/Deployment/setContainerResources.
-type ContainerResourcesFacts struct {
+type containerResourcesTarget struct {
 	Container string `json:"container"`
 	Resource  string `json:"resource"`
 }
@@ -40,10 +38,10 @@ func reviewDeploymentContainerResources(_ Entry, _ *unstructured.Unstructured, i
 	change := containerResourceChange{ContainerResourcesParams: params}
 	return PreparedReview{
 		Field:                change.field(),
-		Facts:                &ContainerResourcesFacts{Container: params.Container, Resource: params.Resource},
+		ExecuteParameters:    params,
 		DigestMaterial:       []any{params},
 		TokenMismatchMessage: "the Deployment, its version or the proposed resource settings changed. Read the current container settings and replica count before reviewing again",
-		Plan: func(live *unstructured.Unstructured, view *pkgactions.ReviewView) error {
+		Plan: func(live *unstructured.Unstructured, review *PreparedReview) error {
 			before, err := change.values(live)
 			if err != nil {
 				return err
@@ -52,42 +50,62 @@ func reviewDeploymentContainerResources(_ Entry, _ *unstructured.Unstructured, i
 			if err != nil {
 				return err
 			}
-			view.Before = before
-			view.After = after
-			view.Effect = effect
+			if before == after {
+				msg := "the target is already in the requested state"
+				if in.Execute {
+					msg = "the reviewed value is already present; no new write was sent. Check the live resource for its outcome"
+				}
+				return newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, msg, "no-write", nil)
+			}
+
+			review.Before, review.After, review.Effect = before, after, effect
+			facts := containerResourcesTarget{Container: params.Container, Resource: params.Resource}
+			review.PreviewChange = struct {
+				pkgactions.FieldChange
+				containerResourcesTarget
+			}{
+				FieldChange:              pkgactions.FieldChange{Field: review.Field, Before: before, After: after, Effect: effect},
+				containerResourcesTarget: facts,
+			}
+			review.ExecuteResult = func(_ *unstructured.Unstructured, base pkgactions.FieldChangeResult) any {
+				base.Effect = "Kubernetes stored the reviewed Deployment template. Read the rollout and replacement Pods to verify scheduling, readiness and the original symptom."
+				return struct {
+					pkgactions.FieldChangeResult
+					containerResourcesTarget
+				}{FieldChangeResult: base, containerResourcesTarget: facts}
+			}
+			review.Execute = func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured) (*unstructured.Unstructured, string, error) {
+				return change.apply(ctx, client, gvr, live, after)
+			}
 			return nil
 		},
-		Execute: func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured, view *pkgactions.ReviewView) (string, error) {
-			patch := change.patch(view.UID)
-			stored, err := integration.ApplyVersionedPatch(ctx, client, gvr, live, types.StrategicMergePatchType, patch)
-			if err != nil {
-				return "", classifyKubernetesError(err, true)
-			}
-			actual, err := change.values(stored)
-			if err != nil || actual != view.After || stored.GetUID() != live.GetUID() {
-				message := "Kubernetes accepted the request but did not return the reviewed value; check the live resource"
-				if err == nil && stored.GetUID() == live.GetUID() {
-					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", view.Field, actual, stored.GetResourceVersion())
-				}
-				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
-			}
-			if stored.GetResourceVersion() == "" || stored.GetResourceVersion() == view.ResourceVersion {
-				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned no new resource version. Inspect the live Deployment before taking further action", "unconfirmed", nil)
-			}
-			if !change.preservesSpec(live, stored) {
-				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes also changed other Deployment settings. Inspect the stored Pod template and rollout before taking further action", "reviewed-value-not-confirmed", nil)
-			}
-			beforeGen := max(live.GetGeneration(), 0)
-			storedGen := max(stored.GetGeneration(), 0)
-			if beforeGen > 0 && storedGen <= beforeGen {
-				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
-			}
-			view.Generation = storedGen
-			view.ResourceVersion = stored.GetResourceVersion()
-			view.Effect = "Kubernetes stored the reviewed Deployment template. Read the rollout and replacement Pods to verify scheduling, readiness and the original symptom."
-			return "stored", nil
-		},
 	}, nil
+}
+
+func (c containerResourceChange) apply(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured, desired pkgactions.ContainerResourcePair) (*unstructured.Unstructured, string, error) {
+	patch := c.patch(string(live.GetUID()))
+	stored, err := integration.ApplyVersionedPatch(ctx, client, gvr, live, types.StrategicMergePatchType, patch)
+	if err != nil {
+		return nil, "", classifyKubernetesError(err, true)
+	}
+	actual, err := c.values(stored)
+	if err != nil || actual != desired || stored.GetUID() != live.GetUID() {
+		message := "Kubernetes accepted the request but did not return the reviewed value; check the live resource"
+		if err == nil && stored.GetUID() == live.GetUID() {
+			message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", c.field(), actual, stored.GetResourceVersion())
+		}
+		return nil, "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+	}
+	if stored.GetResourceVersion() == "" || stored.GetResourceVersion() == live.GetResourceVersion() {
+		return nil, "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned no new resource version. Inspect the live Deployment before taking further action", "unconfirmed", nil)
+	}
+	if !c.preservesSpec(live, stored) {
+		return nil, "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "Kubernetes also changed other Deployment settings. Inspect the stored Pod template and rollout before taking further action", "reviewed-value-not-confirmed", nil)
+	}
+	if live.GetGeneration() > 0 && stored.GetGeneration() <= live.GetGeneration() {
+		return nil, "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
+	}
+	return stored, "stored", nil
 }
 
 func (c containerResourceChange) field() string {

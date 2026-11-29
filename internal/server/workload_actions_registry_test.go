@@ -33,14 +33,8 @@ func TestCapabilitiesPublishesReviewedActionsAndLegacyFeature(t *testing.T) {
 		if err := json.NewDecoder(resp.Body).Decode(&caps); err != nil {
 			t.Fatalf("decode capabilities: %v", err)
 		}
-		if !caps.Features.ReviewedWorkloadActions {
-			t.Fatal("features.reviewedWorkloadActions = false, want true")
-		}
-		if !caps.Features.ReviewedRoutingActions {
-			t.Fatal("features.reviewedRoutingActions = false, want true")
-		}
-		if !caps.Features.ReviewedContainerResources {
-			t.Fatal("features.reviewedContainerResources = false, want true")
+		if !caps.Features.ResourceActions {
+			t.Fatal("features.resourceActions = false, want true")
 		}
 		if caps.ReviewedActions == nil {
 			t.Fatal("reviewedActions is nil")
@@ -52,13 +46,13 @@ func TestCapabilitiesPublishesReviewedActionsAndLegacyFeature(t *testing.T) {
 		if !slices.Equal(caps.ReviewedActions.Actions, want.Actions) {
 			t.Fatalf("reviewedActions.actions = %v, want %v", caps.ReviewedActions.Actions, want.Actions)
 		}
-		for _, actionID := range []pkgactions.ActionID{
+		for _, routingID := range []pkgactions.ActionID{
+			pkgactions.ActionDeploymentSetContainerResources,
 			pkgactions.ActionDeploymentSetPodTemplateLabel,
 			pkgactions.ActionServiceSetSelectorLabel,
-			pkgactions.ActionDeploymentSetContainerResources,
 		} {
-			if !slices.Contains(caps.ReviewedActions.Actions, actionID) {
-				t.Fatalf("reviewedActions.actions missing %q: %v", actionID, caps.ReviewedActions.Actions)
+			if !slices.Contains(caps.ReviewedActions.Actions, routingID) {
+				t.Fatalf("reviewedActions.actions missing routing action %q: %v", routingID, caps.ReviewedActions.Actions)
 			}
 		}
 	})
@@ -266,8 +260,8 @@ func TestWorkloadActionFailedInitialGETAuditsNoWrite(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(prev) })
 
 	token := strings.Repeat("ab", 32)
-	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/Deployment/prod/web/actions/execute",
-		strings.NewReader(`{"action":"scale","parameters":{"replicas":2},"uid":"uid-1","reviewToken":"`+token+`"}`))
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/execute",
+		strings.NewReader(`{"actionId":"apps/Deployment/scale","target":{"namespace":"prod","name":"web"},"parameters":{"replicas":2},"review":{"uid":"uid-1","token":"`+token+`"}}`))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	router.ServeHTTP(w, req)

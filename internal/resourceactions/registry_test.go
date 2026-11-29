@@ -32,15 +32,15 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 	if !ok || nodeDrain.Spec.Reviewable {
 		t.Fatalf("expected non-reviewable %q in default registry, got %+v, %v", ActionNodeDrain, nodeDrain.Spec, ok)
 	}
-	// Confirm promoted entries retain their direct catalog IDs and gain typed review.
+	// Confirm promoted entries retain their direct catalog IDs and register unified Review handlers.
 	for _, id := range []pkgactions.ActionID{
 		pkgactions.ActionDeploymentRollback,
 		pkgactions.ActionCronJobTrigger,
 		pkgactions.ActionPodEvict,
 	} {
 		entry, ok := reg.LookupByID(id)
-		if !ok || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped || entry.TypedReview == nil {
-			t.Fatalf("expected typed reviewable %q in default registry, got %+v (ok=%v)", id, entry.Spec, ok)
+		if !ok || !entry.Spec.Reviewable || entry.Review == nil {
+			t.Fatalf("expected reviewable %q in default registry, got %+v (ok=%v)", id, entry.Spec, ok)
 		}
 	}
 
@@ -72,17 +72,13 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 		t.Fatalf("ReviewedCapability.Actions = %v, want %v", cap.Actions, want)
 	}
 
-	// Verify routing and sizing entries have distinct catalog registrations and route boundaries.
+	// Verify routing entries have distinct catalog registrations and lookup boundaries.
 	depLabel, ok := reg.LookupByID(pkgactions.ActionDeploymentSetPodTemplateLabel)
-	if !ok || !depLabel.Spec.Reviewable || depLabel.Spec.ReviewRoute != pkgactions.ReviewRouteScalar || depLabel.Review == nil || depLabel.TypedReview != nil {
+	if !ok || !depLabel.Spec.Reviewable || depLabel.Review == nil {
 		t.Fatalf("unexpected Deployment routing entry: %+v (ok=%v)", depLabel.Spec, ok)
 	}
-	depSizing, ok := reg.LookupByID(pkgactions.ActionDeploymentSetContainerResources)
-	if !ok || !depSizing.Spec.Reviewable || depSizing.Spec.ReviewRoute != pkgactions.ReviewRouteScalar || depSizing.Review == nil || depSizing.TypedReview != nil {
-		t.Fatalf("unexpected Deployment sizing entry: %+v (ok=%v)", depSizing.Spec, ok)
-	}
 	svcLabel, ok := reg.LookupByID(pkgactions.ActionServiceSetSelectorLabel)
-	if !ok || !svcLabel.Spec.Reviewable || svcLabel.Spec.ReviewRoute != pkgactions.ReviewRouteService || svcLabel.Review == nil || svcLabel.TypedReview != nil || svcLabel.AllowUnqualified {
+	if !ok || !svcLabel.Spec.Reviewable || svcLabel.Review == nil || svcLabel.AllowUnqualified {
 		t.Fatalf("unexpected Service routing entry: %+v (ok=%v allowUnqualified=%v)", svcLabel.Spec, ok, svcLabel.AllowUnqualified)
 	}
 	if _, ok := reg.ResolveUnqualified("Service", pkgactions.VerbSetServiceSelectorLabel); ok {
@@ -96,7 +92,7 @@ func TestRegistryReviewedCapabilityDerivedFromLiveRegistrations(t *testing.T) {
 func TestRegistryValidationAndGroupDisambiguation(t *testing.T) {
 	reg := NewRegistry()
 	spec, _ := pkgactions.LookupByID(pkgactions.ActionDeploymentScale)
-	entry := Entry{Spec: spec, Direct: directScale, Review: reviewScale}
+	entry := Entry{Spec: spec, Direct: directScale, Review: NewScalarActionHandler(reviewScale)}
 	if err := reg.Register(entry); err != nil {
 		t.Fatalf("first Register failed: %v", err)
 	}
@@ -116,7 +112,7 @@ func TestRegistryValidationAndGroupDisambiguation(t *testing.T) {
 			Key:        pkgactions.ActionKey{Group: "batch", Kind: "CronJob", Action: "trigger"},
 			Reviewable: false,
 		},
-		Review: reviewCronJobSuspend,
+		Review: NewScalarActionHandler(reviewCronJobSuspend),
 	}
 	if err := reg.Register(badReview); err == nil {
 		t.Error("Register allowed Review handler when Spec.Reviewable is false")
@@ -381,14 +377,14 @@ func TestDirectRestartModes(t *testing.T) {
 	})
 }
 
-// TestReviewLifecycleSupportsChildCreation proves the PreparedReview boundary
-// accommodates non-patch operations (such as CronJob child Job creation) without
-// changing the review lifecycle.
-func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
+// TestReviewLifecycleSupportsChildExtensionSeam proves the PreparedReview seam
+// accommodates custom preview/result details (as routing/sizing children attach)
+// and non-patch operations without changing the unified envelope lifecycle.
+func TestReviewLifecycleSupportsChildExtensionSeam(t *testing.T) {
 	reg := NewRegistry()
 	cronGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 	jobGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "jobs"}
-	triggerKey := pkgactions.ActionKey{Group: "batch", Kind: "CronJob", Action: "trigger"}
+	triggerKey := pkgactions.ActionKey{Group: "batch", Kind: "CronJob", Action: "custom-trigger"}
 	spec := pkgactions.Spec{
 		ID:         triggerKey.ID(),
 		Key:        triggerKey,
@@ -397,26 +393,47 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 	}
 	if err := reg.Register(Entry{
 		Spec: spec,
-		Review: func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error) {
+		DecodeParams: func(_ pkgactions.Spec, _ json.RawMessage, _ pkgactions.ActionStage, _ time.Time) (any, error) {
+			return pkgactions.NoParams{}, nil
+		},
+		Review: NewScalarActionHandler(func(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error) {
 			jobName := "nightly-manual-1"
 			return PreparedReview{
-				Field:          "job.metadata.name",
-				Before:         nil,
-				After:          jobName,
-				Effect:         "Creates a one-off Job from the CronJob template.",
+				Field:             "job.metadata.name",
+				Before:            nil,
+				After:             jobName,
+				Effect:            "Creates a one-off Job from the CronJob template.",
+				ExecuteParameters: map[string]string{"jobName": jobName},
+				PreviewChange: struct {
+					pkgactions.FieldChange
+					CustomDetail string `json:"customDetail"`
+				}{
+					FieldChange:  pkgactions.FieldChange{Field: "job.metadata.name", Before: nil, After: jobName},
+					CustomDetail: "child-seam-ok",
+				},
+				Outcome: pkgactions.OutcomeCreated,
+				ExecuteResult: func(_ *unstructured.Unstructured, base pkgactions.FieldChangeResult) any {
+					return struct {
+						pkgactions.FieldChangeResult
+						CreatedJob string `json:"createdJob"`
+					}{
+						FieldChangeResult: base,
+						CreatedJob:        jobName,
+					}
+				},
 				DigestMaterial: []any{jobName},
-				Execute: func(ctx context.Context, client dynamic.Interface, _ schema.GroupVersionResource, live *unstructured.Unstructured, _ *pkgactions.ReviewView) (string, error) {
+				Execute: func(ctx context.Context, client dynamic.Interface, _ schema.GroupVersionResource, live *unstructured.Unstructured) (*unstructured.Unstructured, string, error) {
 					created, err := k8score.NewWorkloadManager(client, nil).TriggerCronJobNamed(ctx, live.GetNamespace(), live.GetName(), jobName)
 					if err != nil {
-						return "", err
+						return nil, "", err
 					}
 					if created.GetName() != jobName {
-						return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
+						return nil, "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, "unexpected Job name", "reviewed-value-not-confirmed", nil)
 					}
-					return "stored", nil
+					return created, "created", nil
 				},
 			}, nil
-		},
+		}),
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -431,27 +448,42 @@ func TestReviewLifecycleSupportsChildCreation(t *testing.T) {
 	}, cj)
 
 	entry, _ := reg.Lookup(triggerKey)
-	preview, err := reg.RunReviewed(context.Background(), entry, nil, ReviewedRequest{
-		Client: dyn, Kind: "CronJob", Namespace: "prod", Name: "nightly",
-		Envelope: pkgactions.ReviewRequest{Action: "trigger"},
-		Now:      time.Now().UTC(),
+	previewOut, err := reg.RunAction(context.Background(), entry, pkgactions.NoParams{}, ActionCall{
+		Client: dyn,
+		Request: pkgactions.ActionRequest{
+			ActionID: triggerKey.ID(),
+			Target:   &pkgactions.TargetRef{Namespace: "prod", Name: "nightly"},
+		},
+		Stage: pkgactions.StagePreview,
+		Now:   time.Now().UTC(),
 	})
-	if err != nil || preview.View.After != "nightly-manual-1" {
-		t.Fatalf("preview = %+v, err = %v", preview, err)
+	if err != nil || previewOut.Preview == nil {
+		t.Fatalf("preview = %+v, err = %v", previewOut, err)
+	}
+	var changeMap map[string]any
+	if err := json.Unmarshal(previewOut.Preview.Change, &changeMap); err != nil || changeMap["customDetail"] != "child-seam-ok" {
+		t.Fatalf("preview change missing child seam field: %s (%v)", previewOut.Preview.Change, err)
 	}
 
-	execOut, err := reg.RunReviewed(context.Background(), entry, nil, ReviewedRequest{
-		Client: dyn, Kind: "CronJob", Namespace: "prod", Name: "nightly",
-		Envelope: pkgactions.ReviewRequest{
-			Action:      "trigger",
-			UID:         preview.View.UID,
-			ReviewToken: preview.View.ReviewToken,
+	execOut, err := reg.RunAction(context.Background(), entry, pkgactions.NoParams{}, ActionCall{
+		Client: dyn,
+		Request: pkgactions.ActionRequest{
+			ActionID: triggerKey.ID(),
+			Target:   &pkgactions.TargetRef{Namespace: "prod", Name: "nightly"},
+			Review: &pkgactions.ActionReview{
+				UID:   previewOut.Preview.Target.UID,
+				Token: previewOut.Preview.PreviewToken,
+			},
 		},
-		Execute: true,
-		Now:     time.Now().UTC(),
+		Stage: pkgactions.StageExecute,
+		Now:   time.Now().UTC(),
 	})
-	if err != nil || execOut.AuditOutcome != "stored" {
+	if err != nil || execOut.Execute == nil || execOut.Execute.Outcome != pkgactions.OutcomeCreated || execOut.AuditOutcome != "created" {
 		t.Fatalf("execute = %+v, err = %v", execOut, err)
+	}
+	var resMap map[string]any
+	if err := json.Unmarshal(execOut.Execute.Result, &resMap); err != nil || resMap["createdJob"] != "nightly-manual-1" {
+		t.Fatalf("execute result missing child seam field: %s (%v)", execOut.Execute.Result, err)
 	}
 	if _, err := dyn.Tracker().Get(jobGVR, "prod", "nightly-manual-1"); err != nil {
 		t.Fatalf("expected created child Job: %v", err)
@@ -481,14 +513,15 @@ func TestReviewedFailedInitialGETAuditsNoWrite(t *testing.T) {
 			dyn.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
 				return true, nil, tc.getErr
 			})
-			_, err := reg.RunReviewed(context.Background(), entry, pkgactions.ScaleParams{Replicas: 2}, ReviewedRequest{
-				Client:    dyn,
-				Kind:      "Deployment",
-				Namespace: "prod",
-				Name:      "web",
-				Envelope:  pkgactions.ReviewRequest{Action: "scale", UID: "uid-1", ReviewToken: "aa"},
-				Execute:   true,
-				Now:       time.Now().UTC(),
+			_, err := reg.RunAction(context.Background(), entry, pkgactions.ScaleParams{Replicas: 2}, ActionCall{
+				Client: dyn,
+				Request: pkgactions.ActionRequest{
+					ActionID: pkgactions.ActionDeploymentScale,
+					Target:   &pkgactions.TargetRef{Namespace: "prod", Name: "web"},
+					Review:   &pkgactions.ActionReview{UID: "uid-1", Token: "aa"},
+				},
+				Stage: pkgactions.StageExecute,
+				Now:   time.Now().UTC(),
 			})
 			var actionErr *Error
 			if !errors.As(err, &actionErr) {
