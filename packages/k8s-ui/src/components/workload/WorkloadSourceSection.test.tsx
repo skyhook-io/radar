@@ -206,7 +206,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Built from a modified checkout')
   })
 
-  it('renders alternatives inside a Collapse disclosure (not native <details>)', () => {
+  it('groups alternatives by field inside a Collapse disclosure (not native <details>)', () => {
     const data = makeResponse({
       images: [
         makeImage({
@@ -215,10 +215,21 @@ describe('WorkloadSourceSection', () => {
             revision: { value: '1111111111111111111111111111111111111111', from: 'provenance' },
             alternatives: [
               {
+                field: 'revision',
+                value: '2222222222222222222222222222222222222222',
+                from: 'oci-label',
+                suspect: 'may_be_inherited',
+              },
+              {
                 field: 'repository',
                 value: 'https://github.com/base/image',
                 from: 'oci-label',
                 suspect: 'may_be_inherited',
+              },
+              {
+                field: 'revision',
+                value: '3333333333333333333333333333333333333333',
+                from: 'image-env',
               },
             ],
           },
@@ -232,12 +243,49 @@ describe('WorkloadSourceSection', () => {
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-expanded]')
     expect(trigger).not.toBeNull()
     expect(trigger!.getAttribute('aria-expanded')).toBe('false')
-    expect(trigger!.textContent).toContain('Other values seen (1)')
+    expect(trigger!.textContent).toContain('Other values seen (3)')
 
     act(() => trigger!.click())
     expect(trigger!.getAttribute('aria-expanded')).toBe('true')
-    expect(host.textContent).toContain('base/image')
-    expect(host.textContent).toContain('image label')
+
+    const groups = [...host.querySelectorAll<HTMLElement>('[data-alternative-group]')]
+    expect(groups.map((g) => g.getAttribute('data-alternative-group'))).toEqual(['repository', 'revision'])
+    expect(groups[0].textContent).toContain('Repository')
+    expect(groups[0].textContent).toContain('base/image')
+    expect(groups[0].textContent).toContain('image label')
+    expect(groups[1].textContent).toContain('Commit')
+    expect(groups[1].textContent).toContain('2222222')
+    expect(groups[1].textContent).toContain('3333333')
+    expect(groups[1].textContent).toContain('DD_GIT_* variable')
+  })
+
+  it('keeps distinct rows and shows platform badges when the same digest runs on multiple platforms', () => {
+    const digest = 'ghcr.io/skyhook-io/web@sha256:9999999999999999999999999999999999999999999999999999999999999999'
+    const data = makeResponse({
+      images: [
+        makeImage({
+          digest,
+          platform: 'linux/amd64',
+          pods: 2,
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' } },
+        }),
+        makeImage({
+          digest,
+          platform: 'linux/arm64',
+          pods: 1,
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' } },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-container-kind]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('linux/amd64')
+    expect(rows[0].textContent).toContain('2 pods')
+    expect(rows[1].textContent).toContain('linux/arm64')
+    expect(rows[1].textContent).toContain('1 pod')
   })
 
   it('shows pod counts when the same container runs two digests (rollout skew) and orders sidecars/init lighter after main containers', () => {
@@ -324,13 +372,14 @@ describe('WorkloadSourceSection', () => {
     }
   })
 
-  it('renders Deployed by line for Argo CD, Flux, and Helm and labels synced revision', () => {
+  it('renders Deployed by line for Argo CD and Flux (Kustomization + HelmRelease) with Synced revision', () => {
     const argoSha = '0123456789abcdef0123456789abcdef01234567'
     const argoData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments' },
         tool: 'argocd',
+        syncStatus: 'Synced',
         sources: [
           {
             repoURL: 'https://github.com/acme/gitops',
@@ -346,8 +395,8 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('Argo CD Application payments')
     expect(host.textContent).toContain('acme/gitops/apps/payments')
-    expect(host.textContent).toContain('0123456')
-    expect(host.textContent).toContain('synced revision')
+    expect(host.textContent).toContain('Synced revision 0123456')
+    expect(host.textContent).not.toContain('OutOfSync')
     expect(host.querySelector(`a[href="https://github.com/acme/gitops/commit/${argoSha}"]`)).not.toBeNull()
 
     const fluxData = makeResponse({
@@ -355,6 +404,7 @@ describe('WorkloadSourceSection', () => {
         scope: 'manager',
         manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'cluster' },
         tool: 'flux',
+        syncStatus: 'Synced',
         sources: [
           {
             repoURL: 'https://gitlab.com/acme/fleet',
@@ -370,24 +420,86 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('acme/fleet/clusters/prod')
-    expect(host.textContent).toContain('fedcba9')
+    expect(host.textContent).toContain('Synced revision fedcba9')
     expect(host.querySelector('a[href="https://gitlab.com/acme/fleet/-/commit/fedcba9876543210"]')).not.toBeNull()
 
-    const helmData = makeResponse({
+    const helmReleaseData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'helm.toolkit.fluxcd.io', kind: 'HelmRelease', namespace: 'shop', name: 'redis' },
-        tool: 'helm',
+        tool: 'flux',
+        syncStatus: 'Synced',
         sources: [{ chart: 'redis', revision: '18.1.0' }],
       },
       deploymentUnknown: undefined,
     })
     act(() => {
-      root.render(<WorkloadSourceSection state={{ status: 'ready', data: helmData }} />)
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: helmReleaseData }} />)
     })
-    expect(host.textContent).toContain('Helm HelmRelease redis')
-    expect(host.textContent).toContain('redis@18.1.0')
-    expect(host.textContent).toContain('synced revision')
+    expect(host.textContent).toContain('Flux HelmRelease redis')
+    expect(host.textContent).toContain('redis')
+    expect(host.textContent).toContain('Synced revision 18.1.0')
+  })
+
+  it('shows muted OutOfSync latestRevision note and Not synced yet when sources is empty', () => {
+    const deployedSha = 'abc1234567890abcdef1234567890abcdef12345'
+    const headSha = 'def5678901234567890abcdef1234567890abcde'
+    const outOfSyncData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'payments' },
+        tool: 'argocd',
+        syncStatus: 'OutOfSync',
+        latestRevision: headSha,
+        sources: [
+          {
+            repoURL: 'https://github.com/acme/gitops',
+            path: 'apps/payments',
+            revision: deployedSha,
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: outOfSyncData }} />)
+    })
+    expect(host.textContent).toContain('Synced revision abc1234')
+    expect(host.textContent).toContain('OutOfSync: the source is at def5678')
+
+    const notSyncedData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'kustomize.toolkit.fluxcd.io', kind: 'Kustomization', namespace: 'flux-system', name: 'bootstrap' },
+        tool: 'flux',
+        syncStatus: 'Reconciling',
+        sources: [],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: notSyncedData }} />)
+    })
+    expect(host.textContent).toContain('Flux Kustomization bootstrap')
+    expect(host.textContent).toContain('Not synced yet')
+    expect(host.textContent).toContain('Reconciling')
+
+    const neverSyncedOutOfSync = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'new-app' },
+        tool: 'argocd',
+        syncStatus: 'OutOfSync',
+        latestRevision: headSha,
+        sources: [],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: neverSyncedOutOfSync }} />)
+    })
+    expect(host.textContent).toContain('Not synced yet')
+    expect(host.textContent).toContain('OutOfSync: the source is at def5678')
   })
 
   it('omits Deployed by line for no_manager and shows muted copy for other deploymentUnknown reasons', () => {
@@ -395,12 +507,13 @@ describe('WorkloadSourceSection', () => {
       <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager' } }) }} />,
     )
     expect(noManagerHtml).not.toContain('Deployed by')
-    expect(noManagerHtml).not.toContain('synced revision')
+    expect(noManagerHtml).not.toContain('Synced revision')
 
     for (const [reason, snippet] of [
       ['manager_ambiguous', 'ambiguous GitOps manager'],
       ['manager_unreadable', 'current permissions'],
       ['manager_unsupported', "doesn't expose a synced revision"],
+      ['manager_unavailable', "Radar couldn't read ownership right now"],
     ] as const) {
       act(() => {
         root.render(
@@ -409,6 +522,26 @@ describe('WorkloadSourceSection', () => {
       })
       expect(host.textContent).toContain(snippet)
     }
+  })
+
+  it('uses batch-appropriate empty-pods copy for CronJob/Job/Workflow vs replicated workloads', () => {
+    const deployHtml = renderToStaticMarkup(
+      <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ images: [] }) }} />,
+    )
+    expect(deployHtml).toContain('No active pods to inspect for running code.')
+
+    const cronHtml = renderToStaticMarkup(
+      <WorkloadSourceSection
+        state={{
+          status: 'ready',
+          data: makeResponse({
+            workload: { group: 'batch', kind: 'CronJob', namespace: 'shop', name: 'nightly' },
+            images: [],
+          }),
+        }}
+      />,
+    )
+    expect(cronHtml).toContain('No pods to inspect for running code.')
   })
 })
 
@@ -470,16 +603,23 @@ describe('WorkloadView workloadSource integration', () => {
     expect(drawerHtml).toContain('abcdef1')
   })
 
-  it('renders in Job overview next to Images and renders nothing for CronJob', () => {
+  it('renders in Job and CronJob views (expanded and drawer)', () => {
     const jobHtml = renderToStaticMarkup(
       <WorkloadView kind="jobs" group="batch" namespace="shop" name="migrate" resource={job} workloadSource={readyState} onBack={() => {}} />,
     )
     expect(jobHtml).toContain('skyhook-io/radar')
     expect(jobHtml).toContain('abcdef1')
 
-    const cronHtml = renderToStaticMarkup(
+    const cronExpandedHtml = renderToStaticMarkup(
       <WorkloadView kind="cronjobs" group="batch" namespace="shop" name="nightly" resource={cronJob} workloadSource={readyState} onBack={() => {}} />,
     )
-    expect(cronHtml).not.toContain('skyhook-io/radar')
+    expect(cronExpandedHtml).toContain('skyhook-io/radar')
+    expect(cronExpandedHtml).toContain('abcdef1')
+
+    const cronDrawerHtml = renderToStaticMarkup(
+      <WorkloadView kind="cronjobs" group="batch" namespace="shop" name="nightly" resource={cronJob} expanded={false} workloadSource={readyState} onBack={() => {}} />,
+    )
+    expect(cronDrawerHtml).toContain('skyhook-io/radar')
+    expect(cronDrawerHtml).toContain('abcdef1')
   })
 })

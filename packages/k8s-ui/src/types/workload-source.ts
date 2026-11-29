@@ -16,8 +16,10 @@ export interface ImageSourceFact {
   suspect?: ImageSourceSuspect
 }
 
+export type ImageSourceAlternativeField = 'repository' | 'revision'
+
 export interface ImageSourceAlternative extends ImageSourceFact {
-  field: 'repository' | 'revision'
+  field: ImageSourceAlternativeField
 }
 
 export interface ImageSourceEvidence {
@@ -70,7 +72,9 @@ export interface WorkloadSourceRef {
   name: string
 }
 
-export type DeploymentTool = 'argocd' | 'flux' | 'helm'
+export type DeploymentTool = 'argocd' | 'flux'
+
+export type DeploymentSyncStatus = 'Synced' | 'OutOfSync' | 'Reconciling' | (string & {})
 
 export interface DeploymentSourceEntry {
   repoURL?: string
@@ -85,8 +89,10 @@ export interface WorkloadDeploymentSource {
   scope: 'manager'
   manager: WorkloadSourceRef
   tool: DeploymentTool | (string & {})
+  syncStatus?: DeploymentSyncStatus
   sources: DeploymentSourceEntry[]
   syncedAt?: string
+  latestRevision?: string
 }
 
 export type DeploymentUnknownReason =
@@ -94,6 +100,7 @@ export type DeploymentUnknownReason =
   | 'manager_ambiguous'
   | 'manager_unreadable'
   | 'manager_unsupported'
+  | 'manager_unavailable'
 
 export interface WorkloadDeploymentUnknown {
   reason: DeploymentUnknownReason | (string & {})

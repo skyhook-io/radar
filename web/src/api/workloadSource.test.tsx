@@ -18,18 +18,19 @@ const CHI_404 = () =>
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 
 describe('supportsWorkloadSource', () => {
-  it('supports backend workloadReadTargets kinds and excludes CronJob and unrelated groups', () => {
+  it('supports backend workloadSourceTargets kinds including CronJob and excludes unrelated kinds/groups', () => {
     expect(supportsWorkloadSource('deployments', 'apps')).toBe(true)
     expect(supportsWorkloadSource('statefulsets', 'apps')).toBe(true)
     expect(supportsWorkloadSource('daemonsets', 'apps')).toBe(true)
     expect(supportsWorkloadSource('replicasets', 'apps')).toBe(true)
     expect(supportsWorkloadSource('jobs', 'batch')).toBe(true)
+    expect(supportsWorkloadSource('cronjobs', 'batch')).toBe(true)
     expect(supportsWorkloadSource('rollouts', 'argoproj.io')).toBe(true)
     expect(supportsWorkloadSource('workflows', 'argoproj.io')).toBe(true)
 
-    expect(supportsWorkloadSource('cronjobs', 'batch')).toBe(false)
     expect(supportsWorkloadSource('pods', '')).toBe(false)
     expect(supportsWorkloadSource('jobs', 'example.io')).toBe(false)
+    expect(supportsWorkloadSource('cronjobs', 'example.io')).toBe(false)
     expect(supportsWorkloadSource('rollouts', 'other.io')).toBe(false)
   })
 })

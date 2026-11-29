@@ -172,7 +172,7 @@ function parseKnownForge(repoURL: string | undefined | null): KnownForge | null 
     }
   }
 
-  if (rawParts.length < 2) return null
+  if (rawParts.length < 2 || rawParts.includes('-')) return null
   return {
     provider: 'gitlab',
     hostname,

@@ -997,9 +997,8 @@ export function WorkloadView({
   const renderOverviewLeadForState = resourceGone ? undefined : renderOverviewLead
   const renderOverviewExtraForState = resourceGone ? undefined : renderOverviewExtra
   const renderDiagnoseTabForState = resourceGone ? undefined : renderDiagnoseTab
-  // CronJob is not supported by /source (no direct Pod set) and deleted workloads have no live Pods.
-  const effectiveWorkloadSource =
-    resourceGone || apiKind.toLowerCase() === 'cronjobs' ? undefined : workloadSource
+  // Deleted workloads have no live Pods.
+  const effectiveWorkloadSource = resourceGone ? undefined : workloadSource
   // A host's summary, tabs and subheader can hold actions on the live object.
   const renderSummaryForState = resourceGone ? undefined : renderSummary
   const offeredExtraTabs = useMemo(() => {
@@ -2686,7 +2685,7 @@ function WorkloadOverviewTab({
 
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <div className="space-y-4">
-            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} workloadSource={overviewShape === 'cronjob' ? undefined : workloadSource} />
+            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} workloadSource={workloadSource} />
             <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
               {overviewShape === 'cronjob' ? (
                 <CronJobRunsCard
@@ -3293,7 +3292,7 @@ function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { re
           />
         )}
       </div>
-      {workloadSource && k !== 'cronjobs' && (
+      {workloadSource && (
         <div className="mt-3 border-t border-theme-border-subtle pt-3">
           <WorkloadSourceSection state={workloadSource} variant="inline" />
         </div>
