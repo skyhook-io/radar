@@ -1,0 +1,91 @@
+# Resource Actions API
+
+Radar exposes one generic, reviewed resource-action API alongside its frozen legacy per-action routes. The generic API puts the action identity in the URL path, the target in the request body, and links preview to execute through a copy-through `fromPreview` block carrying a canonical `v1:sha256:` digest and per-object write preconditions.
+
+## Endpoints
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /api/resource-actions` | Static, caller-independent catalog of reviewable actions with closed JSON Schema parameter definitions (`contractVersion: 1`). |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/access` | Advisory `SelfSubjectAccessReview` check for the current caller's Kubernetes permissions (`allowed`, `denied`, or `unknown`). |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/preview` | Read-only preparation of the exact change, redacted deltas/detail, warnings, facts, and `fromPreview`. |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/execute` | Re-validates `fromPreview` under the acting caller, enforces atomic write preconditions, and dispatches the write. |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/observe` | Read-only inspection of attempt-specific dispatch evidence (`landed`, `accepted`, or `unknown`) for actions with `observe: true`. |
+
+- `{group}` uses the literal `core` for the core API group (`""`), e.g. `/api/resource-actions/core/Pod/evict/preview`.
+- Request bodies are strictly decoded (closed schemas): unknown fields, duplicate keys, `null` bodies, and trailing tokens are rejected with `400 invalid_request`.
+- `target` carries `{namespace?, name}` (with optional reserved `apiVersion` for future freeform actions). `namespace` is required for namespaced actions and rejected for cluster-scoped actions. Group and kind never appear in the body.
+- `GET /api/capabilities` advertises `features.resourceActions: true` and `reviewedActions: {contractVersion: 1, actions: [...]}`.
+
+## Caller Identity and Authorization
+
+- Every preview, access, observe, and execute call runs under the caller's request-bound cluster connection and Kubernetes identity. Radar never falls back to its own ServiceAccount to satisfy a denied read or write.
+- Read-only stages (`access`, `preview`, `observe`) may run under an authorized read-only background identity (such as `radar:ai:*` / `radar:system:*`) subject to that identity's own Kubernetes RBAC.
+- `execute` requires an acting human identity whenever Radar runs with authentication enabled, in cloud mode, or over a trusted tunnel — enforced server-side with `401`/`403 identity_required`, without relying on a request flag.
+- Responses echo `previewedAs`, `executedAs`, `checkedAs`, or `observedAs` (`{user, groups}`).
+
+## Canonical Digest (v1) and Redaction
+
+The preview digest has format `v1:sha256:<64-lowercase-hex>` over the deterministic canonical JSON of `DigestInput`:
+
+- Included: digest version (`1`), `actionId`, `actionVersion`, target `(group, kind, namespace?, name, uid, apiVersion)`, normalized `parameters`, normalized `changes`, and any resolved lookup inputs that change what gets written (e.g. rollback ReplicaSet UID, exact unstructured live/target templates and non-kept annotations, CronJob `spec.jobTemplate`).
+- Excluded: `resourceVersion`, `facts`, `warnings`, display strings (`summary`, `message`), caller identity, and execute-time one-off values (generated restart timestamps, derived Job names, `executionId`).
+- Normalization rules:
+  - Object keys are sorted lexicographically by UTF-8 byte order; arrays preserve element order.
+  - Integer-valued numbers encode in base-10 without fractional or exponent parts; non-integer finite floats use shortest round-trip decimal formatting (`NaN`/`Inf` rejected).
+  - Strings use standard JSON escaping with HTML escaping disabled (`<`, `>`, `&` unescaped).
+  - Explicit `null` values encode as `null` while absent optional struct fields are omitted, distinguishing `null` from omitted.
+  - Omitted booleans (`spec.paused`, `spec.suspend`) normalize to `false` for intent while preserving storage representation for write guards. Omitted `spec.replicas` normalizes to `1` for intent while using UID + RV as its write guard.
+- Redaction by omission: raw pod templates, secret/env values, arbitrary annotation values, and per-value hashes/lengths are omitted from public `changes`, `detail`, errors, and logs. Rollback previews surface only bounded structural sections, container image transitions, and changed annotation keys.
+- Golden digest vectors and consumer wire fixtures live in `pkg/resourceactions/testdata/`.
+
+## Error Envelope and Dispatch Semantics
+
+Every error from `/api/resource-actions/...` returns:
+
+```json
+{
+  "code": "...",
+  "message": "...",
+  "retry": "none | later | reapprove | refresh_preview_if_unchanged",
+  "executionId": "...",
+  "dispatch": "not_dispatched | unknown | applied"
+}
+```
+
+| HTTP | `code` | `retry` | `dispatch` |
+| --- | --- | --- | --- |
+| 400 | `invalid_request`, `preview_required` | `none` | `not_dispatched` |
+| 401/403 | `identity_required`, `forbidden` | `none` | `not_dispatched` |
+| 404 | `action_not_found`, `target_not_found` | `none` | `not_dispatched` |
+| 409 | `preview_mismatch`, `target_replaced`, `action_version_mismatch`, `api_version_unavailable` | `reapprove` | `not_dispatched` |
+| 409 | `preview_stale` | `refresh_preview_if_unchanged` | `not_dispatched` |
+| 409 | `execution_conflict` | `none` | `not_dispatched` |
+| 422 | `action_not_applicable` | `none` | `not_dispatched` |
+| 429/503 | `temporarily_unavailable` | `later` | `not_dispatched` |
+| 503 | `dispatch_unknown` | `none` | `unknown` |
+
+`retry: later` is never emitted after a write may have been dispatched. A successful Kubernetes API response that does not confirm the expected stored values (for example, when admission mutates or strips the change) is reported as `503 dispatch_unknown` (`dispatch: unknown`, `retry: none`).
+
+## Per-Action Guarantee Sheet
+
+| Action ID | Object and Write | Guard | Evidence and Observe | No-op and Outcome |
+| --- | --- | --- | --- | --- |
+| `apps/Deployment/scale` | PATCH Deployment `spec.replicas` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/replicas` when present; UID + RV merge patch when omitted (default 1). | No attempt marker. `observe: false`. | Equal desired count -> `200 noop` (no write). Verified stored count -> `200 applied`. |
+| `apps/StatefulSet/scale` | PATCH StatefulSet `spec.replicas` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/replicas` when present; UID + RV merge patch when omitted (default 1). | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |
+| `argoproj.io/Rollout/scale` | PATCH Rollout `spec.replicas` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/replicas` when present; UID + RV merge patch when omitted (default 1). | No attempt marker. `observe: false`. | Equal desired count -> `200 noop`. Verified stored count -> `200 applied`. |
+| `apps/Deployment/pause` | PATCH Deployment `spec.paused=true` | UID + RV merge patch (starting `false` can be omitted). | No attempt marker. `observe: false`. | Already paused -> `200 noop`. Verified paused -> `200 applied`. |
+| `apps/Deployment/resume` | PATCH Deployment `spec.paused=false` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/paused` when present; UID + RV merge patch when omitted. | No attempt marker. `observe: false`. | Already unpaused -> `200 noop`. Verified unpaused (including omitted `spec.paused`) -> `200 applied`. |
+| `batch/CronJob/suspend` | PATCH CronJob `spec.suspend=true` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/suspend` when present; UID + RV merge patch when omitted. | No attempt marker. `observe: false`. | Already suspended -> `200 noop`. Verified suspended -> `200 applied`. |
+| `batch/CronJob/resume` | PATCH CronJob `spec.suspend=false` | Atomic JSON Patch `test` on `/metadata/uid` + `/spec/suspend` when present; UID + RV merge patch when omitted. | No attempt marker. `observe: false`. | Already unsuspended -> `200 noop`. Verified unsuspended -> `200 applied`. |
+| `apps/Deployment/restart` | PATCH pod-template `kubectl.kubernetes.io/restartedAt` plus attempt markers on Deployment | UID + RV merge patch. Checks termination and pause. Timestamp set at execute. | `radar.skyhook.io/execution-id` + `radar.skyhook.io/action-provenance` on pod-template annotations. `observe: true`. Replay checks marker before stale checks; overwritten/missing evidence returns `unknown`. | Fresh restart writes; verified marker -> `200 applied`. Matching replay -> `200 applied` without another write. |
+| `apps/StatefulSet/restart` | PATCH pod-template restart timestamp + attempt markers on StatefulSet | UID + RV merge patch. Checks termination, `OnDelete`, and positive partition. | Same pod-template marker and provenance. `observe: true`. | Fresh restart writes; verified marker -> `200 applied`. Matching replay -> `200 applied`. |
+| `apps/DaemonSet/restart` | PATCH pod-template restart timestamp + attempt markers on DaemonSet | UID + RV merge patch. Checks termination and `OnDelete`. | Same pod-template marker and provenance. `observe: true`. | Fresh restart writes; verified marker -> `200 applied`. Matching replay -> `200 applied`. |
+| `argoproj.io/Rollout/restart` | PATCH only `spec.restartAt` on Rollout | UID + RV merge patch. Checks termination and preserves native cutoff semantics. | No attempt marker (a pod-template annotation would change the template hash and trigger a new canary). `observe: false`. | Existing cutoff at least as recent -> `200 noop`. Verified stored cutoff -> `200 applied`. |
+| `apps/Deployment/rollback` | JSON Patch Deployment `spec.template` and merged annotations from selected owned ReplicaSet (no write to ReplicaSet) | UID + RV + `/metadata/uid` test on Deployment. Resolves revision to the same ReplicaSet UID and canonical unstructured template/annotations; uses the exact digested template. | No attempt marker. `observe: false`. | Matching deployable template -> `200 noop` (skips metadata-only rollback). Verified stored template and non-kept annotations -> `200 applied`. |
+| `batch/CronJob/trigger` | CREATE `batch/v1` Job from the checked CronJob `spec.jobTemplate` | Atomic Create on deterministic Job name derived from `(namespace, cronJobName, executionId)`. Source CronJob UID, RV, and checked template are verified before Create (cross-object check and create are not atomic together). | Deterministic Job name + controller `ownerReferences` + `radar.skyhook.io/execution-id` + `radar.skyhook.io/action-provenance`. Replay and `observe: true` inspect the Job first, recovering receipts even after source edits/deletion. `/access` checks `cronjobs get`, `jobs get`, and `jobs create`. | No ordinary no-op. Confirmed new Create or matching replay -> `200 applied`. |
+| `core/Pod/evict` | POST Pod `eviction` subresource (`policy/v1`) once with client retries disabled (`MaxRetries(0)`) | Atomic Pod UID precondition (`deleteOptions.preconditions.uid`). Kubernetes enforces PodDisruptionBudgets. | No attempt marker. `observe: false`. Every error after eviction POST reports `503 dispatch_unknown` (`dispatch: unknown`, `retry: none`) because Kubernetes may mutate PDB status before returning a conflict or rejection. | Successful eviction POST -> `202 accepted` only. |
+
+## Frozen Legacy Routes and Installed MCP Compatibility
+
+Existing per-action HTTP routes (`/api/workloads/...`, `/api/cronjobs/...`) and installed MCP tools (`manage_workload`, `manage_cronjob`) remain frozen aliases sharing the same underlying write builders (`pkg/k8score`, `pkg/rollouts`). Callers that historically PATCH without a GET (scale, pause/resume, CronJob suspend/resume, and unconditional StatefulSet/DaemonSet restart) keep their PATCH-only permission footprint, request/response shapes, and explicit legacy restart preconditions (`workloadRestartPreconditions`).

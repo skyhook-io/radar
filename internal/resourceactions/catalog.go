@@ -29,6 +29,7 @@ const (
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = "node"
 	FamilyPodSession        Family = "pod-session"
+	FamilyPodEvict          Family = "pod-evict"
 	FamilyGenericResource   Family = "generic-resource"
 	FamilyHelm              Family = "helm"
 	FamilyCAPI              Family = "capi"
@@ -92,6 +93,7 @@ const (
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       ActionID = "core/Pod/port-forward"
 	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
+	ActionPodEvict             ActionID = "core/Pod/evict"
 
 	// Generic Kubernetes resource mutations.
 	ActionResourceApply  ActionID = "k8s/Resource/apply"
@@ -248,7 +250,7 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyNode, nodeTarget, "debug"),
 		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
 
-		// Pod interactive, debug, file, env, and port-forward sessions (7).
+		// Pod interactive, debug, file, env, and port-forward sessions (7) + Pod eviction (1).
 		catalogEntry(FamilyPodSession, podTarget, "exec"),
 		catalogEntry(FamilyPodSession, podTarget, "debug"),
 		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
@@ -256,6 +258,7 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyPodSession, podTarget, "reveal-environment"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward"),
 		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop"),
+		catalogEntry(FamilyPodEvict, podTarget, "evict"),
 
 		// Generic Kubernetes resource mutations (4).
 		catalogEntry(FamilyGenericResource, genericTarget, "apply"),
