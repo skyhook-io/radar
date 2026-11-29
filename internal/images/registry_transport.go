@@ -100,6 +100,10 @@ type guardedTransport struct {
 	// keeps a rebinding name from opening private space to a public registry.
 	privateAfterNamed  bool
 	namedDialedPrivate atomic.Bool
+	// namedDialedPublic sticks once any connection to the named registry
+	// lands on a public address, or its name answers with one: a registry
+	// that is reachable in public never opens private space.
+	namedDialedPublic atomic.Bool
 	// pinnedOnly refuses proxied requests Radar can't pin to a checked
 	// address, outside a cluster too: with auth on, the caller is not the
 	// proxy's owner.
@@ -313,8 +317,8 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 			conn, err = g.dialer.DialContext(ctx, network, target)
 		}
 		if err == nil {
-			if named && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
-				g.namedDialedPrivate.Store(true)
+			if named {
+				g.noteNamedDial(ips)
 			}
 			return conn, nil
 		}
@@ -419,10 +423,22 @@ func alwaysBlockedIP(ip net.IP) bool {
 	return false
 }
 
+// noteNamedDial records how the named registry resolved when a connection to
+// it succeeded: private only if every answer is private or CGNAT space.
+func (g *guardedTransport) noteNamedDial(ips []net.IP) {
+	for _, ip := range ips {
+		if !ip.IsPrivate() && !isSharedAddressSpace(ip) {
+			g.namedDialedPublic.Store(true)
+			return
+		}
+	}
+	g.namedDialedPrivate.Store(true)
+}
+
 // privateEverywhere reports whether private addresses are allowed for every
 // host, not only the named registry.
 func (g *guardedTransport) privateEverywhere() bool {
-	return g.anyPrivate || g.privateAfterNamed && g.namedDialedPrivate.Load()
+	return g.anyPrivate || g.privateAfterNamed && g.namedDialedPrivate.Load() && !g.namedDialedPublic.Load()
 }
 
 func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {

@@ -81,8 +81,9 @@ func NormalizeRepositoryURL(raw string) (string, bool) {
 		if err != nil || num == 0 {
 			return "", false
 		}
-		// Drop ports when rewriting ssh/git to https, and drop each scheme's default port.
-		if defaultPort != 0 && num != defaultPort {
+		// Drop ports when rewriting ssh/git to https, and drop each scheme's
+		// default port, except on a dotless host, which is only valid with one.
+		if defaultPort != 0 && (num != defaultPort || !strings.Contains(host, ".")) {
 			port = strconv.FormatUint(num, 10)
 		}
 	}
@@ -413,7 +414,7 @@ func imageRefOwnerAndLeaf(ref string) (owner, leaf string, ok bool) {
 				return "", "", false
 			}
 		}
-		if !isValidHost(strings.ToLower(host)) {
+		if !isValidHost(strings.ToLower(host)) && !(host != first && isValidDNSHost(strings.ToLower(host))) {
 			return "", "", false
 		}
 		path = rest
