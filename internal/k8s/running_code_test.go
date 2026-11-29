@@ -1,0 +1,864 @@
+package k8s
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes/fake"
+
+	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/k8score"
+)
+
+func testDigest(hexChar string) string {
+	return "ghcr.io/acme/api@sha256:" + strings.Repeat(hexChar, 64)
+}
+
+func testDeploymentPod(ns, name, uid, rsName, rsUID, container, image, imageID string, running bool) *corev1.Pod {
+	controller := true
+	status := corev1.ContainerStatus{
+		Name:    container,
+		Image:   image,
+		ImageID: imageID,
+	}
+	if running {
+		status.State.Running = &corev1.ContainerStateRunning{}
+	} else {
+		status.State.Terminated = &corev1.ContainerStateTerminated{}
+	}
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      name,
+			UID:       types.UID(uid),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "ReplicaSet",
+				Name:       rsName,
+				UID:        types.UID(rsUID),
+				Controller: &controller,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			NodeName:         "node-1",
+			ImagePullSecrets: []corev1.LocalObjectReference{{Name: "regcred"}},
+			Containers: []corev1.Container{{
+				Name:  container,
+				Image: image,
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase:             corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{status},
+		},
+	}
+}
+
+func testDirectOwnerPod(ns, name, uid, ownerKind, ownerName, ownerUID, container, image, imageID string) *corev1.Pod {
+	controller := true
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: ns,
+			Name:      name,
+			UID:       types.UID(uid),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       ownerKind,
+				Name:       ownerName,
+				UID:        types.UID(ownerUID),
+				Controller: &controller,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:  container,
+				Image: image,
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    container,
+				Image:   image,
+				ImageID: imageID,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+}
+
+func newTestRunningCodeCache(t *testing.T, objects ...runtime.Object) *ResourceCache {
+	t.Helper()
+	client := fake.NewClientset(objects...)
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: client,
+		ResourceScopes: map[string]k8score.ResourceScope{
+			"deployments":  {Enabled: true},
+			"replicasets":  {Enabled: true},
+			"statefulsets": {Enabled: true},
+			"daemonsets":   {Enabled: true},
+			"pods":         {Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+	return &ResourceCache{ResourceCache: core}
+}
+
+func newTestRunningCodeHarness(t *testing.T, objects ...runtime.Object) (*runningCodeTracker, *timeline.StoreBinding, *atomic.Bool, *time.Time) {
+	t.Helper()
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+
+	binding := timeline.CaptureStore()
+	cache := newTestRunningCodeCache(t, objects...)
+	var synced atomic.Bool
+	clock := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+
+	tracker := newRunningCodeTrackerWithDeps(cache, synced.Load, binding, "test-ctx")
+	tracker.now = func() time.Time { return clock }
+	t.Cleanup(func() {
+		tracker.stop()
+		<-tracker.done
+	})
+	return tracker, binding, &synced, &clock
+}
+
+func waitRunningCodeEvents(t *testing.T, binding *timeline.StoreBinding, want int) []timeline.TimelineEvent {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		store := binding.Store()
+		if store != nil {
+			events, err := store.Query(context.Background(), timeline.QueryOptions{
+				ClusterContext: "test-ctx",
+				Reasons:        []string{timeline.ReasonRunningCodeChanged},
+				IncludeManaged: true,
+				Limit:          100,
+			})
+			if err == nil && len(events) >= want {
+				return events
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	store := binding.Store()
+	var got int
+	if store != nil {
+		events, _ := store.Query(context.Background(), timeline.QueryOptions{
+			ClusterContext: "test-ctx",
+			Reasons:        []string{timeline.ReasonRunningCodeChanged},
+			IncludeManaged: true,
+			Limit:          100,
+		})
+		got = len(events)
+	}
+	t.Fatalf("timed out waiting for %d RunningCodeChanged events; got %d", want, got)
+	return nil
+}
+
+func assertNoRunningCodeEvents(t *testing.T, binding *timeline.StoreBinding) {
+	t.Helper()
+	time.Sleep(40 * time.Millisecond)
+	events, err := binding.Store().Query(context.Background(), timeline.QueryOptions{
+		ClusterContext: "test-ctx",
+		Reasons:        []string{timeline.ReasonRunningCodeChanged},
+		IncludeManaged: true,
+		Limit:          100,
+	})
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(events) != 0 {
+		t.Fatalf("expected 0 RunningCodeChanged events, got %d: %+v", len(events), events)
+	}
+}
+
+func decodeFieldSides(t *testing.T, event timeline.TimelineEvent) (string, []RunningCodeSide, RunningCodeSide) {
+	t.Helper()
+	if event.Diff == nil || len(event.Diff.Fields) != 1 {
+		t.Fatalf("expected 1 diff field, got %+v", event.Diff)
+	}
+	field := event.Diff.Fields[0]
+	rawOld, err := json.Marshal(field.OldValue)
+	if err != nil {
+		t.Fatalf("marshal OldValue: %v", err)
+	}
+	var oldSides []RunningCodeSide
+	if err := json.Unmarshal(rawOld, &oldSides); err != nil {
+		t.Fatalf("unmarshal OldValue: %v", err)
+	}
+	rawNew, err := json.Marshal(field.NewValue)
+	if err != nil {
+		t.Fatalf("marshal NewValue: %v", err)
+	}
+	var newSide RunningCodeSide
+	if err := json.Unmarshal(rawNew, &newSide); err != nil {
+		t.Fatalf("unmarshal NewValue: %v", err)
+	}
+	return field.Path, oldSides, newSide
+}
+
+func TestRunningCodeTracker_TransitionsAndEdgeCases(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	created := metav1.NewTime(time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC))
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         "prod",
+			Name:              "api",
+			UID:               "dep-api",
+			CreationTimestamp: created,
+			Labels:            map[string]string{"app": "api"},
+		},
+	}
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api-rs1",
+			UID:       "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+				UID:        "dep-api",
+				Controller: &controller,
+			}},
+		},
+	}
+	rs2 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api-rs2",
+			UID:       "rs-2",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+				UID:        "dep-api",
+				Controller: &controller,
+			}},
+		},
+	}
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+	digestC := testDigest("c")
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t, dep, rs1, rs2)
+
+	// 1. Baseline during initial sync emits nothing.
+	podA1 := testDeploymentPod("prod", "api-a1", "pod-a1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a1"}, podA1, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// Complete initial sync.
+	synced.Store(true)
+
+	// 2. Pod terminating with same imageID (still running -> no change; then non-running while another Pod exists) emits nothing.
+	podA2 := testDeploymentPod("prod", "api-a2", "pod-a2", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a2"}, podA2, nil)
+	podA2Term := podA2.DeepCopy()
+	nowMeta := metav1.NewTime(*clock)
+	podA2Term.DeletionTimestamp = &nowMeta
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpUpdate, UID: "pod-a2"}, podA2Term, podA2)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-a2"}, podA2Term, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// 3. Started: A -> {A, B}.
+	*clock = clock.Add(time.Minute)
+	podB1 := testDeploymentPod("prod", "api-b1", "pod-b1", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b1"}, podB1, nil)
+	events := waitRunningCodeEvents(t, binding, 1)
+
+	ev := events[0]
+	wantID := fmt.Sprintf("running-code/dep-api/api/%s/%d", strings.Repeat("b", 12), clock.UnixNano())
+	if ev.ID != wantID {
+		t.Fatalf("event ID = %q, want %q", ev.ID, wantID)
+	}
+	if ev.Kind != "Deployment" || ev.APIVersion != "apps/v1" || ev.Namespace != "prod" || ev.Name != "api" || ev.UID != "dep-api" {
+		t.Fatalf("unexpected identity: %+v", ev)
+	}
+	if ev.Labels["app"] != "api" || ev.CreatedAt == nil || !ev.CreatedAt.Equal(created.Time) {
+		t.Fatalf("expected root labels and createdAt from cache, got labels=%v createdAt=%v", ev.Labels, ev.CreatedAt)
+	}
+	path, oldSides, newSide := decodeFieldSides(t, ev)
+	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Digest != digestA || oldSides[0].Unknown != "not_resolved" {
+		t.Fatalf("unexpected old side: path=%q old=%+v", path, oldSides)
+	}
+	if newSide.Digest != digestB || newSide.Transition != string(RunningCodeTransitionStarted) || newSide.Unknown != "not_resolved" {
+		t.Fatalf("unexpected new side: %+v", newSide)
+	}
+
+	// 4. More Pods on B emits nothing.
+	*clock = clock.Add(time.Second)
+	podB2 := testDeploymentPod("prod", "api-b2", "pod-b2", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b2"}, podB2, nil)
+	time.Sleep(30 * time.Millisecond)
+	if got := len(waitRunningCodeEvents(t, binding, 1)); got != 1 {
+		t.Fatalf("expected still 1 event after second Pod on B, got %d", got)
+	}
+
+	// 5. Overlap old lists both digests: {A, B} -> {A, B, C}.
+	*clock = clock.Add(time.Minute)
+	podC1 := testDeploymentPod("prod", "api-c1", "pod-c1", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v3", "docker-pullable://"+digestC, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-c1"}, podC1, nil)
+	events = waitRunningCodeEvents(t, binding, 2)
+	_, oldSides, newSide = decodeFieldSides(t, events[0])
+	if len(oldSides) != 2 || oldSides[0].Digest != digestA || oldSides[1].Digest != digestB || newSide.Digest != digestC {
+		t.Fatalf("overlap mismatch: old=%+v new=%+v", oldSides, newSide)
+	}
+	if !strings.Contains(events[0].Diff.Summary, "2 versions") {
+		t.Fatalf("expected multi-version summary, got %q", events[0].Diff.Summary)
+	}
+
+	// 6. Rollback: drop B and C so cohort becomes {A} while lastAnnounced=C -> rolled_back (old=[C], new=A).
+	*clock = clock.Add(time.Minute)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-b1"}, podB1, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-b2"}, podB2, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-c1"}, podC1, nil)
+	events = waitRunningCodeEvents(t, binding, 3)
+	_, oldSides, newSide = decodeFieldSides(t, events[0])
+	if len(oldSides) != 1 || oldSides[0].Digest != digestC || newSide.Digest != digestA || newSide.Transition != string(RunningCodeTransitionRolledBack) {
+		t.Fatalf("rollback mismatch: old=%+v new=%+v", oldSides, newSide)
+	}
+	if !strings.Contains(events[0].Diff.Summary, "rolled back to") {
+		t.Fatalf("expected rollback summary, got %q", events[0].Diff.Summary)
+	}
+
+	// 7. Recreate strategy: A -> empty -> B emits with old=[A], new=B.
+	*clock = clock.Add(time.Minute)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-a1"}, podA1, nil)
+	time.Sleep(30 * time.Millisecond)
+	if got := len(waitRunningCodeEvents(t, binding, 3)); got != 3 {
+		t.Fatalf("scaling to 0 must not emit, got %d events", got)
+	}
+	*clock = clock.Add(time.Minute)
+	podB3 := testDeploymentPod("prod", "api-b3", "pod-b3", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b3"}, podB3, nil)
+	events = waitRunningCodeEvents(t, binding, 4)
+	_, oldSides, newSide = decodeFieldSides(t, events[0])
+	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB || newSide.Transition != string(RunningCodeTransitionStarted) {
+		t.Fatalf("recreate mismatch: old=%+v new=%+v", oldSides, newSide)
+	}
+
+	// 8. A -> B -> A emits twice (no recent-event suppression): we are on B, now go back to A.
+	*clock = clock.Add(time.Minute)
+	podA3 := testDeploymentPod("prod", "api-a3", "pod-a3", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a3"}, podA3, nil)
+	events = waitRunningCodeEvents(t, binding, 5)
+	_, oldSides, newSide = decodeFieldSides(t, events[0])
+	if len(oldSides) != 1 || oldSides[0].Digest != digestB || newSide.Digest != digestA {
+		t.Fatalf("B->A mismatch: old=%+v new=%+v", oldSides, newSide)
+	}
+}
+
+func TestRunningCodeTracker_FilteringAndAttribution(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	rsReal := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "web-rs",
+			UID:       "rs-real-uid",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "web",
+				UID:        "dep-web",
+				Controller: &controller,
+			}},
+		},
+	}
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t, rsReal)
+	synced.Store(true)
+
+	// Brand-new root's first digest emits nothing.
+	pod1 := testDeploymentPod("default", "web-1", "pod-1", "web-rs", "rs-real-uid", "web", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-1"}, pod1, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// Local sha256: imageID (no repo@) is ignored.
+	podLocal := testDeploymentPod("default", "web-local", "pod-local", "web-rs", "rs-real-uid", "web", "local-dev:latest", "sha256:"+strings.Repeat("d", 64), true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-local"}, podLocal, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// RS with mismatched UID must not be attributed to dep-web.
+	podMismatch := testDeploymentPod("default", "web-mismatch", "pod-mismatch", "web-rs", "rs-wrong-uid", "web", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-mismatch"}, podMismatch, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// StatefulSet and DaemonSet direct attribution work.
+	sts1 := testDirectOwnerPod("default", "db-0", "pod-db-0", "StatefulSet", "db", "sts-db", "postgres", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-db-0"}, sts1, nil)
+	*clock = clock.Add(time.Minute)
+	sts2 := testDirectOwnerPod("default", "db-1", "pod-db-1", "StatefulSet", "db", "sts-db", "postgres", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-db-1"}, sts2, nil)
+
+	ds1 := testDirectOwnerPod("default", "agent-1", "pod-ag-1", "DaemonSet", "agent", "ds-agent", "agent", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-ag-1"}, ds1, nil)
+	*clock = clock.Add(time.Minute)
+	ds2 := testDirectOwnerPod("default", "agent-2", "pod-ag-2", "DaemonSet", "agent", "ds-agent", "agent", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-ag-2"}, ds2, nil)
+
+	events := waitRunningCodeEvents(t, binding, 2)
+	kinds := map[string]bool{events[0].Kind: true, events[1].Kind: true}
+	if !kinds["StatefulSet"] || !kinds["DaemonSet"] {
+		t.Fatalf("expected StatefulSet and DaemonSet events, got %+v", kinds)
+	}
+}
+
+func TestRunningCodeTracker_BoundsAndStop(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+	tracker.maxTrackedRoots = 1
+	tracker.maxTrackedPods = 2
+	synced.Store(true)
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	// Root 1 fills the root cap.
+	p1 := testDirectOwnerPod("default", "s1-0", "p1", "StatefulSet", "s1", "sts-1", "app", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p1"}, p1, nil)
+
+	// Root 2 is dropped by root cap.
+	p2 := testDirectOwnerPod("default", "s2-0", "p2", "StatefulSet", "s2", "sts-2", "app", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p2"}, p2, nil)
+	p2b := testDirectOwnerPod("default", "s2-1", "p2b", "StatefulSet", "s2", "sts-2", "app", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p2b"}, p2b, nil)
+
+	tracker.mu.Lock()
+	rootDrops := tracker.rootCapDrops
+	tracker.mu.Unlock()
+	if rootDrops < 2 {
+		t.Fatalf("expected rootCapDrops >= 2, got %d", rootDrops)
+	}
+	assertNoRunningCodeEvents(t, binding)
+
+	// Pod cap: add 2nd pod on root 1 (allowed), then 3rd pod on root 1 (dropped).
+	p1b := testDirectOwnerPod("default", "s1-1", "p1b", "StatefulSet", "s1", "sts-1", "app", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p1b"}, p1b, nil)
+	*clock = clock.Add(time.Minute)
+	p1c := testDirectOwnerPod("default", "s1-2", "p1c", "StatefulSet", "s1", "sts-1", "app", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p1c"}, p1c, nil)
+
+	tracker.mu.Lock()
+	podDrops := tracker.podCapDrops
+	tracker.mu.Unlock()
+	if podDrops != 1 {
+		t.Fatalf("expected podCapDrops == 1, got %d", podDrops)
+	}
+	assertNoRunningCodeEvents(t, binding)
+
+	// Stopping the tracker stops the worker goroutine and ignores further callbacks.
+	tracker.stop()
+	select {
+	case <-tracker.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("worker did not exit after stop")
+	}
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "p1"}, p1, nil)
+	assertNoRunningCodeEvents(t, binding)
+}
+
+func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testing.T) {
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	t.Run("snapshot trimmed to single container and resolver error falls back", func(t *testing.T) {
+		var capturedJob RunningCodeJob
+		var mu sync.Mutex
+		prev := SetRunningCodeResolver(func(_ context.Context, job RunningCodeJob) (RunningCodeSides, error) {
+			mu.Lock()
+			capturedJob = job
+			mu.Unlock()
+			return nil, errors.New("boom")
+		})
+		t.Cleanup(func() { SetRunningCodeResolver(prev) })
+
+		tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+		synced.Store(true)
+
+		podA := testDirectOwnerPod("default", "sts-0", "p-a", "StatefulSet", "app", "sts-uid", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+		podA.Spec.NodeName = "node-a"
+		podA.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "pull-a"}}
+		podA.Spec.Containers[0].Env = []corev1.EnvVar{
+			{Name: envDDGitRepoURL, Value: "https://github.com/acme/api"},
+			{Name: "SECRET_TOKEN", Value: "do-not-retain"},
+		}
+		podA.Spec.Containers = append(podA.Spec.Containers, corev1.Container{
+			Name:  "sidecar",
+			Image: "envoy:v1",
+			Env:   []corev1.EnvVar{{Name: envDDGitCommitSHA, Value: "1111111111111111111111111111111111111111"}},
+		})
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p-a"}, podA, nil)
+
+		*clock = clock.Add(time.Minute)
+		podB := testDirectOwnerPod("default", "sts-1", "p-b", "StatefulSet", "app", "sts-uid", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p-b"}, podB, nil)
+
+		events := waitRunningCodeEvents(t, binding, 1)
+		_, oldSides, newSide := decodeFieldSides(t, events[0])
+		if oldSides[0].Unknown != "not_resolved" || newSide.Unknown != "not_resolved" {
+			t.Fatalf("expected not_resolved on resolver error, got old=%+v new=%+v", oldSides, newSide)
+		}
+
+		mu.Lock()
+		snapA := capturedJob.Snapshots[digestA]
+		mu.Unlock()
+		if snapA == nil || len(snapA.Spec.Containers) != 1 || snapA.Spec.Containers[0].Name != "api" {
+			t.Fatalf("snapshot not trimmed to single container: %+v", snapA)
+		}
+		if snapA.Spec.NodeName != "node-a" || len(snapA.Spec.ImagePullSecrets) != 1 || snapA.Spec.ImagePullSecrets[0].Name != "pull-a" {
+			t.Fatalf("snapshot missing nodeName or pullSecrets: %+v", snapA.Spec)
+		}
+		if len(snapA.Spec.Containers[0].Env) != 1 || snapA.Spec.Containers[0].Env[0].Name != envDDGitRepoURL {
+			t.Fatalf("snapshot env should keep only DD_GIT_*: %+v", snapA.Spec.Containers[0].Env)
+		}
+	})
+
+	t.Run("retired binding is skipped", func(t *testing.T) {
+		prev := SetRunningCodeResolver(nil)
+		t.Cleanup(func() { SetRunningCodeResolver(prev) })
+
+		tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+		synced.Store(true)
+
+		podA := testDirectOwnerPod("default", "sts-0", "p-a", "StatefulSet", "app", "sts-uid", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p-a"}, podA, nil)
+
+		// Retire the captured binding (simulates context switch / ResetStore).
+		timeline.ResetStore()
+		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+			t.Fatalf("re-InitStore: %v", err)
+		}
+		newStore := timeline.GetStore()
+
+		*clock = clock.Add(time.Minute)
+		podB := testDirectOwnerPod("default", "sts-1", "p-b", "StatefulSet", "app", "sts-uid", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "p-b"}, podB, nil)
+
+		time.Sleep(50 * time.Millisecond)
+		if !binding.Retired() {
+			t.Fatal("expected captured binding to be retired")
+		}
+		got, err := newStore.Query(context.Background(), timeline.QueryOptions{IncludeManaged: true, Limit: 10})
+		if err != nil {
+			t.Fatalf("Query newStore: %v", err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("retired binding must not write into new store; got %+v", got)
+		}
+	})
+
+	t.Run("stale job older than 2 minutes skips resolver", func(t *testing.T) {
+		var called atomic.Bool
+		prev := SetRunningCodeResolver(func(_ context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+			called.Store(true)
+			return nil, nil
+		})
+		t.Cleanup(func() { SetRunningCodeResolver(prev) })
+
+		tracker, binding, _, clock := newTestRunningCodeHarness(t)
+		staleJob := RunningCodeJob{
+			Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "default", Name: "api", UID: "dep-1"},
+			Container:      "api",
+			OldDigests:     []string{digestA},
+			NewDigest:      digestB,
+			Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
+			Transition:     RunningCodeTransitionStarted,
+			ObservedAt:     clock.Add(-3 * time.Minute),
+			Binding:        binding,
+			ClusterContext: "test-ctx",
+		}
+		tracker.enqueueJob(staleJob)
+
+		events := waitRunningCodeEvents(t, binding, 1)
+		if called.Load() {
+			t.Fatal("resolver should not be called for jobs older than 2 minutes")
+		}
+		_, oldSides, newSide := decodeFieldSides(t, events[0])
+		if oldSides[0].Unknown != "not_resolved" || newSide.Unknown != "not_resolved" {
+			t.Fatalf("expected not_resolved for stale job, got old=%+v new=%+v", oldSides, newSide)
+		}
+	})
+
+	t.Run("resolver timeout falls back to not_resolved", func(t *testing.T) {
+		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		})
+		t.Cleanup(func() { SetRunningCodeResolver(prev) })
+
+		tracker, binding, _, clock := newTestRunningCodeHarness(t)
+		tracker.resolveBudget = 30 * time.Millisecond
+		tracker.enqueueJob(RunningCodeJob{
+			Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "default", Name: "api", UID: "dep-1"},
+			Container:      "api",
+			OldDigests:     []string{digestA},
+			NewDigest:      digestB,
+			Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
+			Transition:     RunningCodeTransitionStarted,
+			ObservedAt:     *clock,
+			Binding:        binding,
+			ClusterContext: "test-ctx",
+		})
+
+		events := waitRunningCodeEvents(t, binding, 1)
+		_, oldSides, newSide := decodeFieldSides(t, events[0])
+		if oldSides[0].Unknown != "not_resolved" || newSide.Unknown != "not_resolved" {
+			t.Fatalf("expected not_resolved on timeout, got old=%+v new=%+v", oldSides, newSide)
+		}
+	})
+
+	t.Run("full queue still writes unresolved row without blocking", func(t *testing.T) {
+		gate := make(chan struct{})
+		var closeGate sync.Once
+		release := func() { closeGate.Do(func() { close(gate) }) }
+		var entered atomic.Bool
+		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+			entered.Store(true)
+			select {
+			case <-gate:
+			case <-ctx.Done():
+			}
+			return nil, nil
+		})
+		t.Cleanup(func() {
+			release()
+			SetRunningCodeResolver(prev)
+		})
+
+		tracker, binding, _, clock := newTestRunningCodeHarness(t)
+		makeJob := func(idx int) RunningCodeJob {
+			return RunningCodeJob{
+				Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "default", Name: "api", UID: "dep-1"},
+				Container:      "api",
+				OldDigests:     []string{digestA},
+				NewDigest:      digestB,
+				Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
+				Transition:     RunningCodeTransitionStarted,
+				ObservedAt:     clock.Add(time.Duration(idx) * time.Nanosecond),
+				Binding:        binding,
+				ClusterContext: "test-ctx",
+			}
+		}
+
+		// First job blocks the worker in resolver; fill the 64-slot queue plus 1 overflow job.
+		tracker.enqueueJob(makeJob(0))
+		deadline := time.Now().Add(time.Second)
+		for !entered.Load() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		for i := 1; i <= runningCodeQueueSize+1; i++ {
+			tracker.enqueueJob(makeJob(i))
+		}
+
+		tracker.queueMu.Lock()
+		overflowCount := len(tracker.unresolved)
+		tracker.queueMu.Unlock()
+		if overflowCount != 1 {
+			t.Fatalf("expected 1 job in unresolved overflow buffer, got %d", overflowCount)
+		}
+
+		// Release resolver gate so worker drains overflow + queued jobs.
+		release()
+		events := waitRunningCodeEvents(t, binding, runningCodeQueueSize+2)
+		if len(events) != runningCodeQueueSize+2 {
+			t.Fatalf("expected %d events, got %d", runningCodeQueueSize+2, len(events))
+		}
+	})
+}
+
+func TestRunningCodeTracker_LateReplicaSetAttribution(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	// Start cache WITHOUT ReplicaSet present yet.
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	// Pod A arrives during initial sync while RS is not yet in cache.
+	podA := testDeploymentPod("default", "api-a", "pod-a", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a"}, podA, nil)
+
+	// Initial sync completes before deferred ReplicaSets arrive.
+	synced.Store(true)
+
+	controller := true
+	rs1 := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "api-rs1",
+			UID:       "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Name:       "api",
+				UID:        "dep-api",
+				Controller: &controller,
+			}},
+		},
+	}
+	// RS1 arrives: drains podA as baseline (no event emitted).
+	tracker.observeChange(nil, ResourceChange{Kind: "ReplicaSet", Operation: k8score.OpAdd, UID: "rs-1"}, rs1, nil)
+	assertNoRunningCodeEvents(t, binding)
+
+	// Now Pod B arrives before RS2, then RS2 arrives -> emits A -> B.
+	*clock = clock.Add(time.Minute)
+	podB := testDeploymentPod("default", "api-b", "pod-b", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b"}, podB, nil)
+	rs2 := rs1.DeepCopy()
+	rs2.Name = "api-rs2"
+	rs2.UID = "rs-2"
+	tracker.observeChange(nil, ResourceChange{Kind: "ReplicaSet", Operation: k8score.OpAdd, UID: "rs-2"}, rs2, nil)
+
+	events := waitRunningCodeEvents(t, binding, 1)
+	_, oldSides, newSide := decodeFieldSides(t, events[0])
+	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB {
+		t.Fatalf("late RS transition mismatch: old=%+v new=%+v", oldSides, newSide)
+	}
+}
+
+func TestFormatRunningCodeSummary(t *testing.T) {
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	sideV1 := RunningCodeSide{
+		Digest:     digestA,
+		Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+		Revision:   &imagesource.Fact{Value: "3f2a1bc999999999999999999999999999999999", Origin: imagesource.OriginOCILabel},
+	}
+	sideV2 := RunningCodeSide{
+		Digest:     digestB,
+		Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+		Revision:   &imagesource.Fact{Value: "9e01d7a888888888888888888888888888888888", Origin: imagesource.OriginOCILabel},
+	}
+	sideUnkA := RunningCodeSide{Digest: digestA, Unknown: "not_resolved"}
+	sideUnkB := RunningCodeSide{Digest: digestB, Unknown: "not_resolved"}
+
+	cases := []struct {
+		name       string
+		transition RunningCodeTransition
+		oldSides   []RunningCodeSide
+		newSide    RunningCodeSide
+		want       string
+	}{
+		{
+			name:       "single old to new with repo and commits",
+			transition: RunningCodeTransitionStarted,
+			oldSides:   []RunningCodeSide{sideV1},
+			newSide:    sideV2,
+			want:       "api: acme/api 3f2a1bc → 9e01d7a",
+		},
+		{
+			name:       "rollback with commit",
+			transition: RunningCodeTransitionRolledBack,
+			oldSides:   []RunningCodeSide{sideV2},
+			newSide:    sideV1,
+			want:       "api: rolled back to 3f2a1bc",
+		},
+		{
+			name:       "unknown commits",
+			transition: RunningCodeTransitionStarted,
+			oldSides:   []RunningCodeSide{sideUnkA},
+			newSide:    sideUnkB,
+			want:       "api: sha256:aaaaaaaaaaaa → sha256:bbbbbbbbbbbb (commit unknown)",
+		},
+		{
+			name:       "multiple old digests",
+			transition: RunningCodeTransitionStarted,
+			oldSides:   []RunningCodeSide{sideV1, sideUnkA},
+			newSide:    sideV2,
+			want:       "api: 2 versions → 9e01d7a",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatRunningCodeSummary("api", tc.transition, tc.oldSides, tc.newSide); got != tc.want {
+				t.Fatalf("summary = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
+	store, err := timeline.NewSQLiteStore(filepath.Join(t.TempDir(), "timeline.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+	job := RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:      "api",
+		OldDigests:     []string{digestA},
+		NewDigest:      digestB,
+		Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+		ClusterContext: "ctx-1",
+	}
+	resolved := RunningCodeSides{
+		digestA: {
+			Digest:     digestA,
+			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginProvenance},
+			Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginProvenance},
+			Provenance: "read",
+		},
+		digestB: {
+			Digest:     digestB,
+			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+			Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
+			Provenance: "none",
+		},
+	}
+
+	ev := buildRunningCodeTimelineEvent(job, resolved)
+	if err := store.Append(context.Background(), ev); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+	got, err := store.GetEvent(context.Background(), ev.ID)
+	if err != nil || got == nil {
+		t.Fatalf("GetEvent: got=%v err=%v", got, err)
+	}
+	path, oldSides, newSide := decodeFieldSides(t, *got)
+	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Revision.Value != "3f2a1bc000000000000000000000000000000000" || newSide.Revision.Value != "9e01d7a000000000000000000000000000000000" {
+		t.Fatalf("round-trip mismatch: path=%q old=%+v new=%+v", path, oldSides, newSide)
+	}
+}
