@@ -293,6 +293,7 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
+	call.CollectFacts = s.previewFactsCollector(r)
 	resp, actionErr := s.resourceActionEngine().Preview(r.Context(), def, call, req)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr)

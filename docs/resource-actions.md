@@ -85,6 +85,89 @@ The preview digest has format `v1:sha256:<64-lowercase-hex>` over the determinis
 - Native restart timestamp display: on `apps/Deployment/restart`, `apps/StatefulSet/restart`, and `apps/DaemonSet/restart`, an existing `kubectl.kubernetes.io/restartedAt` annotation appears in `changes[].deltas[].before` only when it parses as a valid RFC3339 timestamp (including fractional nanoseconds). Invalid or arbitrary strings are suppressed (`before: null`) from preview output, while the raw annotation value remains bound in the canonical digest.
 - Golden digest vectors and consumer wire fixtures live in `pkg/resourceactions/testdata/`.
 
+## Preview Facts
+
+`POST /api/resource-actions/{group}/{kind}/{verb}/preview` populates best-effort operational context in `facts` (never included in `fromPreview.digest`). Facts reuse the live target already fetched as the caller during preview preparation (no second target GET) together with the request-bound connection's informer caches and caller-authorized RBAC checks.
+
+### Applicability
+
+Keys are emitted only when applicable to the action family and omitted otherwise:
+
+| Fact key | Emitted on | Omitted on |
+| --- | --- | --- |
+| `autoscaler` | Scale actions (`apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale`) | Non-scale actions |
+| `gitops` | Workload actions (scale, restart, pause/resume, rollback, CronJob suspend/resume/trigger) | Non-workload actions (e.g. `core/Pod/evict` returns `"facts": {}`) |
+
+### Wire Shape
+
+Each entry in `facts` uses one of three closed shapes:
+
+- **Known present:** `{"state": "known", "value": { ... }}` (no `reason` field)
+- **Known absent:** `{"state": "known", "value": null}` (proven absent across all served kinds; no `reason` field)
+- **Incomplete:** `{"state": "incomplete", "reason": "<readreason.Code>"}` (no `value` field)
+
+`autoscaler` known value (`AutoscalerFactValue`):
+
+```json
+{
+  "state": "known",
+  "value": {
+    "controllers": [
+      {
+        "group": "autoscaling",
+        "kind": "HorizontalPodAutoscaler",
+        "namespace": "prod",
+        "name": "web-hpa"
+      }
+    ]
+  }
+}
+```
+
+- `controllers`: ordered list of readable `HorizontalPodAutoscaler` (`autoscaling`) and KEDA `ScaledObject` (`keda.sh`) targets matching `spec.replicas` on the workload (KEDA before HPA, then by name). Contains only identity fields (`group`, `kind`, `namespace`, `name`).
+
+`gitops` known value (`GitOpsFactValue`):
+
+```json
+{
+  "state": "known",
+  "value": {
+    "evidence": "agree",
+    "controllers": [
+      {
+        "group": "argoproj.io",
+        "kind": "Application",
+        "namespace": "argocd",
+        "name": "web-app",
+        "tool": "argocd",
+        "auto": true,
+        "selfHeal": true,
+        "prune": true
+      }
+    ],
+    "via": {
+      "group": "apps",
+      "kind": "Deployment",
+      "namespace": "prod",
+      "name": "web"
+    }
+  }
+}
+```
+
+- `evidence`: ownership evidence state (`agree`, `listed`, `shared`, `disagree`, or `claimed`).
+- `controllers`: readable Argo CD `Application` or Flux `Kustomization`/`HelmRelease` controllers with identity fields (`group`, `kind`, `namespace`, `name`), optional `tool` (`argocd` | `fluxcd`), and only the boolean reconcile policy flags that are known for that controller (`auto`, `selfHeal`, `prune`, `suspended`; omitted when inapplicable or when the controller spec is not cached; never raw objects or capability maps).
+- `via` (optional): controller ancestor identity (`group`, `kind`, `namespace`, `name`) when GitOps management is inherited through an owner reference.
+
+### When a Fact Is Incomplete
+
+A fact degrades to `{"state": "incomplete", "reason": "..."}` — never failing the preview, never leaking hidden controller names, and never reporting false known absence (`value: null`) — when:
+
+- The caller lacks permission to list the relevant autoscaler or GitOps resources (`user_forbidden`), or a permission check cannot be completed (`user_permission_check_failed`).
+- A served autoscaler or GitOps kind is not collected or not yet synced in Radar's informer caches (`radar_kind_not_collected`, `cluster_connecting`).
+- The bound cluster connection changed or caches were replaced mid-read (`connection_changed`).
+- The live target's UID disagrees with the cache entry or discovery/ownership metadata cannot be verified (`read_error`).
+
 ## Error Envelope and Dispatch Semantics
 
 Every error returned by a Resource Actions handler under `/api/resource-actions/...` uses the JSON error envelope (`code`, `message`, `retry`, and `dispatch` are always present; `executionId` is optional and appears only on `/execute` and `/observe` errors when the request carried a valid `executionId`):
