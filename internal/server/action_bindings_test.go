@@ -234,19 +234,19 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 
 	cnpgClusterWant := make([]resourceactions.ActionID, 0, len(cnpgsvc.ClusterActions()))
 	for _, action := range cnpgsvc.ClusterActions() {
-		cnpgClusterWant = append(cnpgClusterWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "Cluster", Action: action}.ID())
+		cnpgClusterWant = append(cnpgClusterWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "Cluster", Verb: action}.ID())
 	}
 	expectSet("POST /api/cnpg/clusters/{namespace}/{name}/actions/{action}", cnpgClusterWant)
 
 	cnpgSchedWant := make([]resourceactions.ActionID, 0, len(cnpgsvc.ScheduleActions()))
 	for _, action := range cnpgsvc.ScheduleActions() {
-		cnpgSchedWant = append(cnpgSchedWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "ScheduledBackup", Action: action}.ID())
+		cnpgSchedWant = append(cnpgSchedWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "ScheduledBackup", Verb: action}.ID())
 	}
 	expectSet("POST /api/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}", cnpgSchedWant)
 
 	cnpgPoolerWant := make([]resourceactions.ActionID, 0, len(cnpgsvc.PoolerActions()))
 	for _, action := range cnpgsvc.PoolerActions() {
-		cnpgPoolerWant = append(cnpgPoolerWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "Pooler", Action: action}.ID())
+		cnpgPoolerWant = append(cnpgPoolerWant, resourceactions.ActionKey{Group: cnpgsvc.Group, Kind: "Pooler", Verb: action}.ID())
 	}
 	expectSet("POST /api/cnpg/poolers/{namespace}/{name}/actions/{action}", cnpgPoolerWant)
 

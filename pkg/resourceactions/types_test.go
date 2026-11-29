@@ -11,29 +11,29 @@ func TestActionKeyValidAndID(t *testing.T) {
 	}{
 		{
 			name:      "core group maps to core prefix",
-			key:       ActionKey{Group: "", Kind: "Pod", Action: "exec"},
+			key:       ActionKey{Group: "", Kind: "Pod", Verb: "exec"},
 			wantValid: true,
 			wantID:    "core/Pod/exec",
 		},
 		{
 			name:      "named group preserved",
-			key:       ActionKey{Group: "apps", Kind: "Deployment", Action: "scale"},
+			key:       ActionKey{Group: "apps", Kind: "Deployment", Verb: "scale"},
 			wantValid: true,
 			wantID:    "apps/Deployment/scale",
 		},
 		{
 			name:      "crd group disambiguates kind",
-			key:       ActionKey{Group: "postgresql.cnpg.io", Kind: "Cluster", Action: "restart"},
+			key:       ActionKey{Group: "postgresql.cnpg.io", Kind: "Cluster", Verb: "restart"},
 			wantValid: true,
 			wantID:    "postgresql.cnpg.io/Cluster/restart",
 		},
 		{
 			name:      "missing kind is invalid",
-			key:       ActionKey{Group: "apps", Action: "scale"},
+			key:       ActionKey{Group: "apps", Verb: "scale"},
 			wantValid: false,
 		},
 		{
-			name:      "missing action is invalid",
+			name:      "missing verb is invalid",
 			key:       ActionKey{Group: "apps", Kind: "Deployment"},
 			wantValid: false,
 		},

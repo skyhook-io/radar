@@ -38,7 +38,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 			t.Errorf("ID mismatch: %q != %q", e.ID, e.Key.ID())
 		}
 		byFamily[e.Family]++
-		if e.Family == FamilyFluxCD && e.Key.Action == "sync-with-source" {
+		if e.Family == FamilyFluxCD && e.Key.Verb == "sync-with-source" {
 			registeredFluxSyncIDs = append(registeredFluxSyncIDs, e.ID)
 		}
 	}
@@ -130,7 +130,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 func TestRegistryKeepsSameKindInDifferentGroups(t *testing.T) {
 	reg := NewRegistry()
 	for _, group := range []string{"postgresql.cnpg.io", "cluster.x-k8s.io"} {
-		entry := Entry{Key: ActionKey{Group: group, Kind: "Cluster", Action: "restart"}}
+		entry := Entry{Key: ActionKey{Group: group, Kind: "Cluster", Verb: "restart"}}
 		if err := reg.Register(entry); err != nil {
 			t.Fatal(err)
 		}

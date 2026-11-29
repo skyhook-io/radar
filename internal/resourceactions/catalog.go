@@ -127,7 +127,7 @@ func FluxActionIDs(verb string) []ActionID {
 		if verb == "sync-with-source" && !gitops.SupportsFluxSyncWithSource(fk.Kind) {
 			continue
 		}
-		out = append(out, ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Action: verb}.ID())
+		out = append(out, ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Verb: verb}.ID())
 	}
 	slices.Sort(out)
 	return out
@@ -154,7 +154,7 @@ func VeleroRunArtifactActionIDs(verb string) []ActionID {
 	runKinds := velerosvc.RunKinds()
 	ids := make([]ActionID, 0, len(runKinds))
 	for _, rk := range runKinds {
-		ids = append(ids, ActionKey{Group: veleropkg.Group, Kind: rk.Kind, Action: verb}.ID())
+		ids = append(ids, ActionKey{Group: veleropkg.Group, Kind: rk.Kind, Verb: verb}.ID())
 	}
 	slices.Sort(ids)
 	return ids
@@ -163,7 +163,7 @@ func VeleroRunArtifactActionIDs(verb string) []ActionID {
 func actionIDsForVerbs(group, kind string, verbs []string) []ActionID {
 	ids := make([]ActionID, 0, len(verbs))
 	for _, verb := range verbs {
-		ids = append(ids, ActionKey{Group: group, Kind: kind, Action: verb}.ID())
+		ids = append(ids, ActionKey{Group: group, Kind: kind, Verb: verb}.ID())
 	}
 	slices.Sort(ids)
 	return ids
@@ -177,9 +177,9 @@ func builtinTarget(kind string) resourceid.GroupKind {
 	return resourceid.GroupKind{Group: b.Group, Kind: b.Kind}
 }
 
-func catalogEntry(family Family, target resourceid.GroupKind, action string) Entry {
+func catalogEntry(family Family, target resourceid.GroupKind, verb string) Entry {
 	return Entry{
-		Key:    ActionKey{Group: target.Group, Kind: target.Kind, Action: action},
+		Key:    ActionKey{Group: target.Group, Kind: target.Kind, Verb: verb},
 		Family: family,
 	}
 }

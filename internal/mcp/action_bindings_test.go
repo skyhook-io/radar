@@ -122,13 +122,13 @@ func TestMCPActionBindingsCoverAllRegisteredEffectfulToolsAndVerbs(t *testing.T)
 		for _, kind := range kinds {
 			var key resourceactions.ActionKey
 			if kind == "rollouts" {
-				key = resourceactions.ActionKey{Group: rollouts.GVR.Group, Kind: "Rollout", Action: verb}
+				key = resourceactions.ActionKey{Group: rollouts.GVR.Group, Kind: "Rollout", Verb: verb}
 			} else {
 				builtin, ok := resourceid.BuiltinForName(kind)
 				if !ok {
 					t.Fatalf("unknown builtin workload kind %q", kind)
 				}
-				key = resourceactions.ActionKey{Group: builtin.Group, Kind: builtin.Kind, Action: verb}
+				key = resourceactions.ActionKey{Group: builtin.Group, Kind: builtin.Kind, Verb: verb}
 			}
 			wantWorkloadIDs = append(wantWorkloadIDs, key.ID())
 		}

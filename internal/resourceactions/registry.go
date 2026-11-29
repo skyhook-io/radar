@@ -1,5 +1,5 @@
 // Package resourceactions owns Radar's central registry of existing Kubernetes
-// actions, pairing stable "<group>/<Kind>/<action>" IDs with canonical target
+// actions, pairing stable "<group>/<Kind>/<verb>" IDs with canonical target
 // metadata and live HTTP/MCP adapter bindings.
 package resourceactions
 
