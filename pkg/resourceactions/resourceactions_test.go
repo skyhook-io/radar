@@ -41,8 +41,6 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 	if len(specs) != 14 {
 		t.Fatalf("len(Specs()) = %d, want 14", len(specs))
 	}
-	typedCount := 0
-	scalarCount := 0
 	for i, s := range specs {
 		if !s.Key.Valid() {
 			t.Errorf("spec %q has invalid key %+v", s.ID, s.Key)
@@ -62,28 +60,11 @@ func TestTrustedSpecsConsistency(t *testing.T) {
 			t.Errorf("LookupByID(%q) = %+v, %v", s.ID, byID.Key, ok)
 		}
 		if !s.Reviewable {
-			t.Errorf("trusted reviewed spec %q is not marked Reviewable", s.ID)
+			t.Errorf("trusted spec %q is not marked Reviewable", s.ID)
 		}
-		switch s.ReviewRoute {
-		case ReviewRouteScalar:
-			scalarCount++
-			if UsesTypedReviewRoute(s.ID) {
-				t.Errorf("scalar spec %q reported UsesTypedReviewRoute=true", s.ID)
-			}
-		case ReviewRouteTyped:
-			typedCount++
-			if !UsesTypedReviewRoute(s.ID) {
-				t.Errorf("typed spec %q reported UsesTypedReviewRoute=false", s.ID)
-			}
-		default:
-			t.Errorf("spec %q has unexpected ReviewRoute %q", s.ID, s.ReviewRoute)
+		if _, ok := ExpectedOutcome(s); !ok {
+			t.Errorf("spec %q has no ExpectedOutcome", s.ID)
 		}
-	}
-	if scalarCount != 11 || typedCount != 3 {
-		t.Fatalf("scalar=%d typed=%d, want 11 and 3", scalarCount, typedCount)
-	}
-	if UsesTypedReviewRoute("unknown/Kind/op") {
-		t.Error("UsesTypedReviewRoute accepted unknown ID")
 	}
 }
 
@@ -106,7 +87,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 	reviewedBounds := ScaleBounds{Min: MinScaleReplicas, Max: MaxScaleReplicas}
 	mcpBounds := ScaleBounds{Min: MinScaleReplicas, Max: math.MaxInt32}
 
-	// Explicit zero is valid on reviewed and MCP bounds.
 	for _, bounds := range []ScaleBounds{reviewedBounds, mcpBounds} {
 		got, err := DecodeScaleParams(json.RawMessage(`{"replicas":0}`), bounds)
 		if err != nil || got.Replicas != 0 {
@@ -114,7 +94,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 		}
 	}
 
-	// Missing, null, negative, non-object, duplicate, and unknown keys fail strict decoding.
 	for _, raw := range []string{
 		``,
 		`null`,
@@ -132,7 +111,6 @@ func TestScaleParamsValidationAndBounds(t *testing.T) {
 		}
 	}
 
-	// Upper bound differences: reviewed caps at 10000; MCP preserves int32 max.
 	overCap := int32(10001)
 	if _, err := ValidateScaleReplicas(&overCap, reviewedBounds); err == nil {
 		t.Error("reviewedBounds accepted 10001")
@@ -160,76 +138,107 @@ func TestRestartParamsAndClockSkew(t *testing.T) {
 	deploySpec, _ := LookupByID(ActionDeploymentRestart)
 	rolloutSpec, _ := LookupByID(ActionRolloutRestart)
 
-	// Preview rejects any parameters.
 	for _, raw := range []string{`{}`, `null`, `{"restartAt":"2026-11-28T12:00:00Z"}`} {
-		if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(raw), false, now); err == nil {
+		if _, err := DecodeActionParameters(deploySpec, json.RawMessage(raw), StagePreview, now); err == nil {
 			t.Errorf("restart preview accepted %s", raw)
 		}
 	}
-	if _, err := DecodeReviewedParameters(deploySpec, nil, false, now); err != nil {
+	if _, err := DecodeActionParameters(deploySpec, nil, StagePreview, now); err != nil {
 		t.Fatalf("restart preview rejected empty params: %v", err)
 	}
+	if _, err := DecodeActionParameters(deploySpec, nil, StageAccess, now); err != nil {
+		t.Fatalf("restart access rejected empty params: %v", err)
+	}
 
-	// Native workload accepts RFC3339Nano UTC within +1m skew.
 	validDeploy := now.Add(time.Second).UTC().Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), true, now); err != nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), StageExecute, now); err != nil {
 		t.Fatalf("valid deploy restartAt rejected: %v", err)
 	}
-	// Scheduled future restart (>1m) is rejected.
 	futureDeploy := now.Add(2 * time.Minute).UTC().Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+futureDeploy+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+futureDeploy+`"}`), StageExecute, now); err == nil {
 		t.Error("accepted future restartAt beyond clock skew")
 	}
-	// Non-UTC offset format is rejected.
 	offset := now.In(time.FixedZone("EST", -5*3600)).Format(time.RFC3339Nano)
-	if _, err := DecodeReviewedParameters(deploySpec, json.RawMessage(`{"restartAt":"`+offset+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(deploySpec, json.RawMessage(`{"restartAt":"`+offset+`"}`), StageExecute, now); err == nil {
 		t.Error("accepted non-UTC restartAt")
 	}
 
-	// Rollout requires RFC3339 (no sub-second nanos).
 	validRollout := now.Truncate(time.Second).UTC().Format(time.RFC3339)
-	if _, err := DecodeReviewedParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validRollout+`"}`), true, now); err != nil {
+	if _, err := DecodeActionParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validRollout+`"}`), StageExecute, now); err != nil {
 		t.Fatalf("valid rollout restartAt rejected: %v", err)
 	}
-	if _, err := DecodeReviewedParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), true, now); err == nil {
+	if _, err := DecodeActionParameters(rolloutSpec, json.RawMessage(`{"restartAt":"`+validDeploy+`"}`), StageExecute, now); err == nil {
 		t.Error("rollout accepted fractional seconds in restartAt")
 	}
 }
 
-func TestReviewPreconditionsAndOptionalResourceVersion(t *testing.T) {
+func TestActionRequestTargetScopeAndReviewValidation(t *testing.T) {
 	validToken := strings.Repeat("ab", 32)
-
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause"}, false); err != nil {
-		t.Fatalf("preview precondition failed: %v", err)
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1"}, false); err == nil {
-		t.Error("preview accepted uid")
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", ReviewToken: validToken}, false); err == nil {
-		t.Error("preview accepted reviewToken")
-	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", ExpectedResourceVersion: "7"}, false); err == nil {
-		t.Error("preview accepted expectedResourceVersion")
+	pauseSpec, _ := LookupByID(ActionDeploymentPause)
+	nodeSpec := Spec{
+		ID:         "core/Node/cordon",
+		Key:        ActionKey{Group: "", Kind: "Node", Action: "cordon"},
+		Target:     TargetResource{Group: "", Version: "v1", Kind: "Node", Resource: "nodes", Scope: ScopeCluster},
+		Reviewable: true,
 	}
 
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1", ReviewToken: validToken}, true); err != nil {
-		t.Fatalf("execute precondition failed: %v", err)
+	// Namespaced preview valid; review rejected on preview & access.
+	validPreview := ActionRequest{ActionID: ActionDeploymentPause, Target: &TargetRef{Namespace: "shop", Name: "checkout"}}
+	if err := ValidateActionRequest(validPreview, pauseSpec, StagePreview); err != nil {
+		t.Fatalf("preview failed: %v", err)
 	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: " ", ReviewToken: validToken}, true); err == nil {
-		t.Error("execute accepted blank uid")
+	if err := ValidateActionRequest(validPreview, pauseSpec, StageAccess); err != nil {
+		t.Fatalf("access failed: %v", err)
 	}
-	if err := ValidateReviewPreconditions(ReviewRequest{Action: "pause", UID: "uid-1", ReviewToken: "short"}, true); err == nil {
-		t.Error("execute accepted malformed reviewToken")
+	withReview := validPreview
+	withReview.Review = &ActionReview{UID: "uid-1", Token: validToken}
+	if err := ValidateActionRequest(withReview, pauseSpec, StagePreview); err == nil {
+		t.Error("preview accepted review")
+	}
+	if err := ValidateActionRequest(withReview, pauseSpec, StageAccess); err == nil {
+		t.Error("access accepted review")
+	}
+	if err := ValidateActionRequest(withReview, pauseSpec, StageExecute); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	if err := ValidateActionRequest(validPreview, pauseSpec, StageExecute); err == nil {
+		t.Error("execute accepted missing review")
 	}
 
-	for _, bad := range []string{`""`, `"   "`, `null`, `42`} {
-		var v OptionalResourceVersion
-		if err := json.Unmarshal([]byte(bad), &v); err == nil {
-			t.Errorf("OptionalResourceVersion accepted %s", bad)
+	// Namespaced action missing namespace rejected.
+	if err := ValidateTargetRef(pauseSpec, &TargetRef{Name: "checkout"}); err == nil {
+		t.Error("namespaced action accepted omitted namespace")
+	}
+
+	// Cluster-scoped action accepts omitted namespace and rejects non-empty namespace.
+	if err := ValidateTargetRef(nodeSpec, &TargetRef{Name: "worker-1.us-east-1.compute.internal"}); err != nil {
+		t.Fatalf("cluster-scoped action rejected valid node target: %v", err)
+	}
+	if err := ValidateTargetRef(nodeSpec, &TargetRef{Namespace: "default", Name: "worker-1"}); err == nil {
+		t.Error("cluster-scoped action accepted namespace")
+	}
+
+	// Strict JSON decoding rejects explicit empty/null namespace, unknown fields, duplicate keys.
+	for _, raw := range []string{
+		`{"actionId":"core/Node/cordon","target":{"namespace":"","name":"worker-1"}}`,
+		`{"actionId":"core/Node/cordon","target":{"namespace":null,"name":"worker-1"}}`,
+		`{"actionId":"core/Node/cordon","target":{"name":""}}`,
+		`{"actionId":"core/Node/cordon","target":null}`,
+		`{"actionId":"core/Node/cordon"}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web","extra":true}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"extra":1}`,
+		`{"actionId":"apps/Deployment/pause","actionId":"apps/Deployment/resume","target":{"namespace":"shop","name":"web"}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":""}}`,
+		`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":null}}`,
+	} {
+		if _, err := DecodeActionRequest([]byte(raw)); err == nil {
+			t.Errorf("DecodeActionRequest(%s) succeeded, want error", raw)
 		}
 	}
-	var v OptionalResourceVersion
-	if err := json.Unmarshal([]byte(`"7"`), &v); err != nil || v != "7" {
-		t.Fatalf("OptionalResourceVersion(\"7\") = %q, %v", v, err)
+
+	// OptionalResourceVersion accepts non-empty string.
+	req, err := DecodeActionRequest([]byte(`{"actionId":"apps/Deployment/pause","target":{"namespace":"shop","name":"web"},"review":{"uid":"u","token":"` + validToken + `","resourceVersion":"7"}}`))
+	if err != nil || req.Review == nil || req.Review.ResourceVersion != "7" {
+		t.Fatalf("DecodeActionRequest valid execute = %+v, %v", req, err)
 	}
 }

@@ -1,29 +1,20 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
-	"github.com/skyhook-io/radar/pkg/resourceid"
-	"k8s.io/apimachinery/pkg/util/validation"
-	kjson "sigs.k8s.io/json"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
-
-// workloadActionInput extends the portable ReviewRequest with HTTP-only
-// hosted caller policy (requireUserIdentity).
-type workloadActionInput struct {
-	pkgactions.ReviewRequest
-	RequireUserIdentity bool `json:"requireUserIdentity,omitempty"`
-}
 
 func (s *Server) actions() *resourceactions.Registry {
 	if s != nil && s.actionRegistry != nil {
@@ -32,42 +23,61 @@ func (s *Server) actions() *resourceactions.Registry {
 	return resourceactions.Default()
 }
 
-func resolveWorkloadAction(kind string, in workloadActionInput, execute bool, now time.Time) (resourceactions.Entry, error) {
-	entry, _, err := resourceactions.Default().ResolveReviewed(resourceactions.ReviewedRequest{
-		Kind:     kind,
-		Envelope: in.ReviewRequest,
-		Execute:  execute,
-		Now:      now,
+func discoveryGVRResolver(disc *k8s.ResourceDiscovery) resourceactions.GVRResolver {
+	if disc == nil {
+		return nil
+	}
+	return func(group, kind, resource string) (schema.GroupVersionResource, bool) {
+		lookup := kind
+		if lookup == "" {
+			lookup = resource
+		}
+		if lookup == "" {
+			return schema.GroupVersionResource{}, false
+		}
+		if gvr, ok := disc.GetGVRWithGroup(lookup, group); ok {
+			return gvr, true
+		}
+		if resource != "" && resource != lookup {
+			return disc.GetGVRWithGroup(resource, group)
+		}
+		return schema.GroupVersionResource{}, false
+	}
+}
+
+func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Request) {
+	entry, _, req, _, ok := s.parseAndResolveResourceAction(w, r, pkgactions.StageAccess)
+	if !ok {
+		return
+	}
+	conn := k8s.BoundOrCurrent(r.Context())
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	verdict := checkResourceActionAccess(
+		ctx,
+		s.getDynamicClientForRequest(r),
+		conn.Discovery(),
+		entry,
+		req.Target.Namespace,
+		req.Target.Name,
+	)
+	s.writeJSON(w, pkgactions.ActionAccessResponse{
+		ActionID: entry.Spec.ID,
+		Access:   verdict,
 	})
-	return entry, err
 }
 
-func (s *Server) handleWorkloadActionPreview(w http.ResponseWriter, r *http.Request) {
-	s.workloadAction(w, r, false)
+func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Request) {
+	s.runResourceAction(w, r, pkgactions.StagePreview)
 }
 
-func (s *Server) handleWorkloadActionExecute(w http.ResponseWriter, r *http.Request) {
-	s.workloadAction(w, r, true)
+func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Request) {
+	s.runResourceAction(w, r, pkgactions.StageExecute)
 }
 
-func (s *Server) handleTypedResourceActionPreview(w http.ResponseWriter, r *http.Request) {
-	s.typedResourceAction(w, r, false)
-}
-
-func (s *Server) handleTypedResourceActionExecute(w http.ResponseWriter, r *http.Request) {
-	s.typedResourceAction(w, r, true)
-}
-
-func (s *Server) parseReviewedActionRequest(w http.ResponseWriter, r *http.Request) (ns, name string, in workloadActionInput, ok bool) {
-	ns, name = chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
-	if len(validation.IsDNS1123Label(ns)) != 0 || len(validation.IsDNS1123Subdomain(name)) != 0 {
-		s.writeError(w, http.StatusBadRequest, "a valid namespace and resource name are required")
-		return "", "", workloadActionInput{}, false
-	}
-	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ns); failure != nil {
-		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
-		return "", "", workloadActionInput{}, false
-	}
+func (s *Server) parseAndResolveResourceAction(w http.ResponseWriter, r *http.Request, stage pkgactions.ActionStage) (resourceactions.Entry, any, pkgactions.ActionRequest, time.Time, bool) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 2048))
 	if err != nil {
 		var large *http.MaxBytesError
@@ -76,14 +86,37 @@ func (s *Server) parseReviewedActionRequest(w http.ResponseWriter, r *http.Reque
 		} else {
 			s.writeError(w, http.StatusBadRequest, "could not read request body")
 		}
-		return "", "", workloadActionInput{}, false
+		return resourceactions.Entry{}, nil, pkgactions.ActionRequest{}, time.Time{}, false
 	}
-	fieldErrors, err := kjson.UnmarshalStrict(data, &in)
-	if err != nil || len(fieldErrors) > 0 {
-		s.writeError(w, http.StatusBadRequest, "invalid workload action: "+errors.Join(append(fieldErrors, err)...).Error())
-		return "", "", workloadActionInput{}, false
+	req, err := pkgactions.DecodeActionRequest(data)
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return resourceactions.Entry{}, nil, pkgactions.ActionRequest{}, time.Time{}, false
 	}
-	return ns, name, in, true
+
+	now := time.Now()
+	entry, params, err := s.actions().ResolveAction(resourceactions.ActionCall{
+		Request: req,
+		Stage:   stage,
+		Now:     now,
+	})
+	if err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return resourceactions.Entry{}, nil, pkgactions.ActionRequest{}, time.Time{}, false
+	}
+
+	if entry.Spec.Target.Scope != pkgactions.ScopeCluster {
+		if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), req.Target.Namespace); failure != nil {
+			s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
+			return resourceactions.Entry{}, nil, pkgactions.ActionRequest{}, time.Time{}, false
+		}
+	}
+
+	if !s.enforceReviewedUserIdentity(w, r, req.RequireUserIdentity) {
+		return resourceactions.Entry{}, nil, pkgactions.ActionRequest{}, time.Time{}, false
+	}
+
+	return entry, params, req, now, true
 }
 
 func (s *Server) enforceReviewedUserIdentity(w http.ResponseWriter, r *http.Request, requireUser bool) bool {
@@ -92,7 +125,7 @@ func (s *Server) enforceReviewedUserIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	user := auth.UserFromContext(r.Context())
 	if !s.authConfig.Enabled() || user == nil || strings.TrimSpace(user.Username) == "" || user.System || pkgauth.IsReservedPrincipal(user.Username) || pkgauth.IsBackgroundUsername(user.Username) || (pkgauth.UserTokenMode() && user.Token == "") {
-		s.writeErrorCode(w, http.StatusForbidden, "workload_action_user_required", "this reviewed change requires an authenticated Kubernetes user")
+		s.writeErrorCode(w, http.StatusForbidden, "workload_action_user_required", "this resource action requires an authenticated Kubernetes user")
 		return false
 	}
 	return true
@@ -115,99 +148,16 @@ func (s *Server) writeReviewedActionError(w http.ResponseWriter, err error, audi
 	s.writeError(w, http.StatusInternalServerError, err.Error())
 }
 
-// Both endpoints use the captured connection and caller's live Kubernetes
-// identity. Preview issues only GET. Execute applies one reviewed field using
-// the UID and current resourceVersion at the API server, with no blind retry.
-func (s *Server) workloadAction(w http.ResponseWriter, r *http.Request, execute bool) {
-	ns, name, in, ok := s.parseReviewedActionRequest(w, r)
+// runResourceAction serves POST /api/resource-actions/{preview,execute} using
+// the captured cluster connection, request-local caller identity, strict JSON
+// admission, and audit logging.
+func (s *Server) runResourceAction(w http.ResponseWriter, r *http.Request, stage pkgactions.ActionStage) {
+	entry, params, req, now, ok := s.parseAndResolveResourceAction(w, r, stage)
 	if !ok {
 		return
 	}
-	now := time.Now()
-	req := resourceactions.ReviewedRequest{
-		Kind:      chi.URLParam(r, "kind"),
-		Namespace: ns,
-		Name:      name,
-		Envelope:  in.ReviewRequest,
-		Execute:   execute,
-		Now:       now,
-	}
-	entry, params, err := s.actions().ResolveReviewed(req)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.enforceReviewedUserIdentity(w, r, in.RequireUserIdentity) {
-		return
-	}
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "cluster client unavailable")
-		return
-	}
-	audit := auth.AuditActionDetails{
-		Action:      entry.Spec.Key.Action,
-		Kind:        entry.Spec.Target.Kind,
-		Group:       entry.Spec.Target.Group,
-		Namespace:   ns,
-		Name:        name,
-		SelectedUID: in.UID,
-		Source:      "reviewed-action",
-		Outcome:     "no-write",
-	}
-	if execute {
-		defer func() { auth.AuditLogAction(r, audit) }()
-	}
-	// In-cluster replicas can serve the same Hub-bound cluster. The Hub binds
-	// the cluster ID to its approval. Desktop connections can switch locally.
-	if connectionIdentityPublished() {
-		req.ConnectionID = k8s.ConnectionFrom(r.Context()).ID()
-	}
-	req.Client = client
+	execute := stage == pkgactions.StageExecute
 
-	outcome, err := s.actions().RunReviewed(r.Context(), entry, params, req)
-	if err != nil {
-		s.writeReviewedActionError(w, err, &audit)
-		return
-	}
-	audit.Outcome = outcome.AuditOutcome
-	s.writeJSON(w, outcome.View)
-}
-
-// typedResourceAction serves POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}
-// using the same connection binding, namespace enforcement, request-local
-// Kubernetes identity, body limits, strict JSON decode, and audit rules as
-// workloadAction. Only registered typed reviewed actions are served here.
-func (s *Server) typedResourceAction(w http.ResponseWriter, r *http.Request, execute bool) {
-	rawGroup := chi.URLParam(r, "group")
-	if rawGroup == "" || strings.TrimSpace(rawGroup) != rawGroup {
-		s.writeError(w, http.StatusBadRequest, "target API group is required")
-		return
-	}
-	ns, name, in, ok := s.parseReviewedActionRequest(w, r)
-	if !ok {
-		return
-	}
-	group := resourceid.NormalizeGroup(rawGroup)
-	now := time.Now()
-	req := resourceactions.ReviewedRequest{
-		Group:     group,
-		HasGroup:  true,
-		Kind:      chi.URLParam(r, "kind"),
-		Namespace: ns,
-		Name:      name,
-		Envelope:  in.ReviewRequest,
-		Execute:   execute,
-		Now:       now,
-	}
-	entry, params, err := s.actions().ResolveTypedReviewed(req)
-	if err != nil {
-		s.writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	if !s.enforceReviewedUserIdentity(w, r, in.RequireUserIdentity) {
-		return
-	}
 	dynClient := s.getDynamicClientForRequest(r)
 	typedClient := s.getClientForRequest(r)
 	if entry.Spec.Family == pkgactions.FamilyPodEvict {
@@ -219,33 +169,48 @@ func (s *Server) typedResourceAction(w http.ResponseWriter, r *http.Request, exe
 		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable, "cluster client unavailable")
 		return
 	}
+
+	var selectedUID string
+	if req.Review != nil {
+		selectedUID = req.Review.UID
+	}
 	audit := auth.AuditActionDetails{
 		Action:      entry.Spec.Key.Action,
 		Kind:        entry.Spec.Target.Kind,
 		Group:       entry.Spec.Target.Group,
-		Namespace:   ns,
-		Name:        name,
-		SelectedUID: in.UID,
-		Source:      "reviewed-action",
+		Namespace:   req.Target.Namespace,
+		Name:        req.Target.Name,
+		SelectedUID: selectedUID,
+		Source:      "resource-action",
 		Outcome:     "no-write",
 	}
 	if execute {
 		defer func() { auth.AuditLogAction(r, audit) }()
 	}
-	if connectionIdentityPublished() {
-		req.ConnectionID = k8s.ConnectionFrom(r.Context()).ID()
-	}
-	req.Client = dynClient
-	req.TypedClient = typedClient
 
-	outcome, err := s.actions().RunTypedReviewed(r.Context(), entry, params, req)
+	conn := k8s.BoundOrCurrent(r.Context())
+	call := resourceactions.ActionCall{
+		Client:      dynClient,
+		TypedClient: typedClient,
+		ResolveGVR:  discoveryGVRResolver(conn.Discovery()),
+		Request:     req,
+		Stage:       stage,
+		Now:         now,
+	}
+	// In-cluster replicas can serve the same Hub-bound cluster. The Hub binds
+	// the cluster ID to its approval. Desktop connections can switch locally.
+	if connectionIdentityPublished() {
+		call.ConnectionID = k8s.ConnectionFrom(r.Context()).ID()
+	}
+
+	outcome, err := s.actions().RunAction(r.Context(), entry, params, call)
 	if err != nil {
 		s.writeReviewedActionError(w, err, &audit)
 		return
 	}
 	audit.Outcome = outcome.AuditOutcome
 	if execute {
-		s.writeJSON(w, outcome.Result)
+		s.writeJSON(w, outcome.Execute)
 		return
 	}
 	s.writeJSON(w, outcome.Preview)

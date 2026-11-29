@@ -1,6 +1,6 @@
 import {
-  isTypedReviewExecuteResult,
-  isTypedReviewPreview,
+  isActionExecuteResult,
+  isActionPreview,
   type PodEvictExecuteResult,
   type PodEvictPreview,
   type ReviewedActionsCapability,
@@ -9,43 +9,42 @@ import { ApiError, fetchJSON } from './client'
 import { connectionHeaders } from './connectionBinding'
 
 export const POD_EVICT_ACTION_ID = 'core/Pod/evict' as const
-const SUPPORTED_REVIEWED_CONTRACT_VERSION = 1
+const SUPPORTED_CONTRACT_VERSION = 1
 
 /**
- * Reports whether the connected Radar advertises the typed `core/Pod/evict`
- * reviewed action under the supported wire contract version. Older agents that
+ * Reports whether the connected Radar advertises the `core/Pod/evict`
+ * resource action under the supported wire contract version. Older agents that
  * omit `reviewedActions` return false.
  */
 export function supportsPodEvictAction(
   reviewedActions: ReviewedActionsCapability | undefined,
 ): boolean {
   return (
-    reviewedActions?.contractVersion === SUPPORTED_REVIEWED_CONTRACT_VERSION &&
+    reviewedActions?.contractVersion === SUPPORTED_CONTRACT_VERSION &&
     Array.isArray(reviewedActions.actions) &&
     reviewedActions.actions.includes(POD_EVICT_ACTION_ID)
   )
 }
 
-function podEvictPath(namespace: string, podName: string, stage: 'preview' | 'execute'): string {
-  return `/resource-actions/core/Pod/${encodeURIComponent(namespace)}/${encodeURIComponent(podName)}/${stage}`
-}
-
 /**
  * Fetches a live read-only eviction preview for a Pod.
- * The returned reviewToken stays ephemeral in memory and is never logged or persisted.
+ * The returned previewToken stays ephemeral in memory and is never logged or persisted.
  */
 export async function previewPodEvict(
   namespace: string,
   podName: string,
   connection: string | undefined,
 ): Promise<PodEvictPreview> {
-  const raw = await fetchJSON<unknown>(podEvictPath(namespace, podName, 'preview'), {
+  const raw = await fetchJSON<unknown>('/resource-actions/preview', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...connectionHeaders(connection) },
-    body: JSON.stringify({ action: 'evict' }),
+    body: JSON.stringify({
+      actionId: POD_EVICT_ACTION_ID,
+      target: { namespace, name: podName },
+    }),
   })
   if (
-    !isTypedReviewPreview(raw) ||
+    !isActionPreview(raw) ||
     raw.actionId !== POD_EVICT_ACTION_ID ||
     raw.target.group !== '' ||
     raw.target.kind !== 'Pod' ||
@@ -58,27 +57,31 @@ export async function previewPodEvict(
 }
 
 /**
- * Submits a single reviewed Pod eviction bound to the live preview's UID and
- * reviewToken. Omits `requireUserIdentity` for standalone user interaction.
+ * Submits a single Pod eviction bound to the live preview's UID and
+ * previewToken. Omits `requireUserIdentity` for standalone user interaction.
  */
 export async function executePodEvict(
   namespace: string,
   podName: string,
   connection: string | undefined,
-  request: { uid: string; reviewToken: string },
+  request: { uid: string; previewToken: string },
 ): Promise<PodEvictExecuteResult> {
-  const raw = await fetchJSON<unknown>(podEvictPath(namespace, podName, 'execute'), {
+  const raw = await fetchJSON<unknown>('/resource-actions/execute', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...connectionHeaders(connection) },
     body: JSON.stringify({
-      action: 'evict',
-      uid: request.uid,
-      reviewToken: request.reviewToken,
+      actionId: POD_EVICT_ACTION_ID,
+      target: { namespace, name: podName },
+      review: {
+        uid: request.uid,
+        token: request.previewToken,
+      },
     }),
   })
   if (
-    !isTypedReviewExecuteResult(raw) ||
+    !isActionExecuteResult(raw) ||
     raw.actionId !== POD_EVICT_ACTION_ID ||
+    raw.outcome !== 'accepted' ||
     raw.target.group !== '' ||
     raw.target.kind !== 'Pod' ||
     raw.target.namespace !== namespace ||

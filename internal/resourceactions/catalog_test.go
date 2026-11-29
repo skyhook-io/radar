@@ -68,22 +68,14 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		t.Errorf("family count = %d, want %d (%v)", len(byFamily), len(wantFamilies), byFamily)
 	}
 
-	// Only entries with live callable review implementations are advertised:
-	// 11 scalar workload actions + 3 typed reviewed actions = 14 total, with
-	// strictly disjoint scalar and typed route sets.
+	// Only entries with live installed preview-and-execute handlers are advertised:
+	// 11 scalar workload actions + 3 typed actions = 14 total on one unified API.
 	cap := reg.ReviewedCapability()
 	if len(cap.Actions) != 14 {
 		t.Fatalf("ReviewedCapability().Actions count = %d, want 14 (%v)", len(cap.Actions), cap.Actions)
 	}
-	scalarIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteScalar)
-	typedIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteTyped)
-	if len(scalarIDs) != 11 || len(typedIDs) != 3 {
-		t.Fatalf("scalar=%d (%v) typed=%d (%v), want 11 and 3", len(scalarIDs), scalarIDs, len(typedIDs), typedIDs)
-	}
-	for _, id := range typedIDs {
-		if slices.Contains(scalarIDs, id) {
-			t.Errorf("typed action %q overlaps scalar route IDs", id)
-		}
+	if !slices.Equal(reg.ReviewedActionIDs(), cap.Actions) {
+		t.Fatalf("ReviewedActionIDs() = %v, want %v", reg.ReviewedActionIDs(), cap.Actions)
 	}
 	for _, id := range cap.Actions {
 		if _, ok := pkgactions.LookupByID(id); !ok {

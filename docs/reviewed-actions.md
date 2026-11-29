@@ -1,126 +1,70 @@
-# Reviewed Resource Actions HTTP API
+# Resource action API
 
-Radar serves two strictly disjoint reviewed action route pairs backed by one internal action catalog:
+Radar uses one API for previewing a Kubernetes action, checking the caller's permissions, and applying the previewed change. Hub can use it for actions proposed by an agent and approved by a person. Radar UI and MCP choose which actions to expose.
 
-1. **Scalar workload reviewed routes** (`11` actions, when `features.reviewedWorkloadActions: true`):
-   - `POST /api/workloads/{kind}/{namespace}/{name}/actions/preview`
-   - `POST /api/workloads/{kind}/{namespace}/{name}/actions/execute`
-2. **Typed group-qualified reviewed routes** (`3` actions, advertised in `reviewedActions.actions`):
-   - `POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/preview`
-   - `POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute`
-   - `{group}` is required; use the literal `core` for the core API group (`""` in JSON).
+| Endpoint | Purpose |
+|---|---|
+| `POST /api/resource-actions/access` | Check the current caller's Kubernetes permissions for a particular action and target. Returns `{actionId, access}`, with `allowed`, `denied`, or `unknown`. |
+| `POST /api/resource-actions/preview` | Read the target and prepare the exact change. Returns `{actionId, target, parameters?, previewToken, change}`. |
+| `POST /api/resource-actions/execute` | Apply the previewed change as the current caller. Returns `{actionId, target, outcome, result}`. |
 
-## Capability Discovery
+## Capability discovery
 
-`GET /api/capabilities` publishes both the legacy feature flag and the live reviewed-action catalog projection:
+`GET /api/capabilities` publishes `features.resourceActions` for the endpoint family and `reviewedActions: {contractVersion, actions}` for the installed handlers. IDs use `<group>/<Kind>/<action>`, such as `apps/Deployment/scale` and `core/Pod/evict`. The capability describes agent support. The access endpoint checks one caller's permissions on one target. Kubernetes enforces permissions on each actual preview or write.
 
-- `features.reviewedWorkloadActions` (`bool`): remains `true` for existing scalar clients.
-- `reviewedActions` (`object`): computed from Radar's live review-capable registrations (currently `14` actions = `11` scalar + `3` typed; non-reviewed direct actions such as `batch/Job/suspend`, `batch/Job/resume`, and `external-secrets.io/ExternalSecret/refresh` are not advertised here):
-  - `contractVersion` (`int`): current wire contract version (`1`).
-  - `actions` (`string[]`): sorted list of supported concrete action IDs formatted as `<group>/<Kind>/<action>` (for example, `apps/Deployment/scale`, `apps/Deployment/rollback`, `batch/CronJob/trigger`, `core/Pod/evict`; `"core"` represents the core API group).
+## Request and response
 
-Clients such as Radar Hub intersect `reviewedActions` with their own trusted action definitions and policy, and fall back to `features.reviewedWorkloadActions` only for older Radar builds that omit `reviewedActions`.
+All three endpoints use the same request fields.
 
-Requests on both route pairs bind to the active cluster connection, respect `--namespace-scope`, cap bodies at 2048 bytes (`413`), and decode JSON strictly (`400` on unknown or duplicate keys, trailing tokens, `null` `parameters`, or unsupported fields). For in-cluster permissions, see [In-Cluster RBAC](in-cluster.md#rbac) and [Reviewed workload access](in-cluster.md#reviewed-workload-actions).
+| Field | Meaning |
+|---|---|
+| `actionId` | Required. Selects the operation and the target API group and kind. |
+| `target` | Required. Supply `name`, plus `namespace` for a namespaced action. Omit `namespace` for cluster-scoped actions. |
+| `parameters` | Action-specific object. On execute, send the exact `parameters` returned by preview. Omit it for stages with no arguments. |
+| `requireUserIdentity` | Optional. Hosted clients set it to `true` to require an authenticated human Kubernetes user. |
+| `review` | Required on execute. Copy `target.uid` to `review.uid` and `previewToken` to `review.token`. Set `review.resourceVersion` to require the exact preview version, including status changes. Omit `review` on preview and access. |
 
-## Request Envelope
+The response target includes the resolved group, kind, name, namespace when applicable, UID, resource version, and generation when available. Execute responses identify the pre-write target. The result gives post-write details when applicable. The preview token binds the change to observed state. Hub authorizes the human decision and Kubernetes authorizes operations under the caller's identity.
 
-| Field | Preview | Execute | Notes |
+Requests use the bound cluster connection and namespace scope. JSON inputs reject unknown and duplicate fields and request bodies over 2048 bytes return 413. Clients accept new descriptive response fields and validate the fields needed for the requested action. See [in-cluster RBAC](in-cluster.md#rbac) for caller authentication.
+
+## Actions and outcomes
+
+| Action | Supported targets | Preview input | Verified outcome |
 |---|---|---|---|
-| `action` | required | required | Action name from the tables below. |
-| `parameters` | action-specific | action-specific | Strictly decoded JSON object of action arguments. Must be omitted when the action/stage accepts no arguments. |
-| `requireUserIdentity` | optional | optional | Set `true` in hosted mode to require an authenticated human Kubernetes user before any cluster read or write. |
-| `uid` | omit | required | Target `metadata.uid` returned by preview. Nonempty values are rejected on preview. |
-| `reviewToken` | omit | required | Opaque review token returned by preview. Nonempty values are rejected on preview. |
-| `expectedResourceVersion` | omit | optional | Exact `metadata.resourceVersion` from preview (also blocks status-only updates). Empty string or `null` is rejected. |
+| Scale | Deployment, StatefulSet, Argo Rollout | `{replicas}`, 0 through 10,000 | `stored` |
+| Restart | Deployment, StatefulSet, DaemonSet, Argo Rollout | Omit parameters. Radar returns `restartAt` for execute. | `stored` |
+| Pause or resume rollout | Deployment | Omit parameters | `stored` |
+| Suspend or resume schedule | CronJob | Omit parameters | `stored` |
+| Roll back | Deployment | `{revision}` | `stored` with the verified template digest and stored version. |
+| Run now | CronJob | Omit parameters. Radar returns the exact `jobName` for execute. | `created` with verified child Job identity and provenance. A receipt can indicate recovery of an earlier create. |
+| Evict | Pod | Omit parameters | `accepted` when Kubernetes accepts the eviction. Pod termination and replacement have their own lifecycle. |
 
-## Supported Scalar Actions (`/api/workloads/.../actions/{preview|execute}`)
+For field changes, `change` includes `field`, `before`, and `after`. Execute confirms the stored resource version and generation in `result`. Rollback previews show bounded, redacted paths. CronJob execute uses the preview's fixed name and can look up provenance after an ambiguous create without sending a second write. Pod eviction uses a single eviction request pinned to the verified UID and submits the latest verified resource version. Kubernetes can replace the RV precondition in some PDB paths. The preview reports disruption budget context when available.
 
-| Action | Target kinds | Action IDs | Preview `parameters` | Execute `parameters` | Field |
-|---|---|---|---|---|---|
-| `scale` | `Deployment`, `StatefulSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/scale`, `apps/StatefulSet/scale`, `argoproj.io/Rollout/scale` | `{"replicas": <0..10000>}` | `{"replicas": <0..10000>}` | `spec.replicas` |
-| `pause` / `resume` | `Deployment` | `apps/Deployment/pause`, `apps/Deployment/resume` | omit | omit | `spec.paused` |
-| `suspend` / `resume` | `CronJob` | `batch/CronJob/suspend`, `batch/CronJob/resume` | omit | omit | `spec.suspend` |
-| `restart` | `Deployment`, `StatefulSet`, `DaemonSet`, `Rollout` (`argoproj.io`) | `apps/Deployment/restart`, `apps/StatefulSet/restart`, `apps/DaemonSet/restart`, `argoproj.io/Rollout/restart` | omit | `{"restartAt": "<preview.after>"}` | `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]` (`spec.restartAt` on `Rollout`) |
+### Scale example
 
-## Supported Typed Actions (`/api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}`)
-
-| Action | Group / Kind | Action ID | Preview `parameters` | Execute `parameters` | Effect |
-|---|---|---|---|---|---|
-| `rollback` | `apps` / `Deployment` | `apps/Deployment/rollback` | `{"revision": <int64 >= 1>}` | `{"revision": <int64 >= 1>}` | Resolves an owned ReplicaSet for the selected historical revision, summarizes redacted `changedPaths`, patches the Deployment conditionally, and verifies stored template/annotations and advancing `generation`. |
-| `trigger` | `batch` / `CronJob` | `batch/CronJob/trigger` | omit | `{"jobName": "<preview.change.jobName>"}` | Freezes one child Job name and payload digest, creates that named Job with provenance verification, and performs one read-only recovery lookup on ambiguous transport failures without sending a second write. |
-| `evict` | `core` / `Pod` | `core/Pod/evict` | omit | omit | Verifies the Pod is controller-managed and eligible (refuses terminal, mirror, terminating, unmanaged, and `emptyDir` Pods), attaches optional observational PDB context, and submits a single `policy/v1` `pods/eviction` POST (`MaxRetries(0)`). |
-
-No-argument stages (`pause`, `resume`, `suspend`, `restart` preview, `trigger` preview, and `evict` preview/execute) reject any `parameters` field (including `{}` and `null`).
-
-### Typed Response Envelopes
-
-- **Preview (`TypedReviewPreview`):** `{"actionId": "<id>", "target": {...}, "reviewToken": "<sha256-hex>", "change": {...}}`.
-  - `target` carries `group` (`""` for core), `kind`, `namespace`, `name`, `uid`, `resourceVersion`, and `generation` (when present).
-  - Hub Web never receives `reviewToken`; `@skyhook-io/k8s-ui` exposes the token-free projection `TypedReviewDetails` (`actionId`, `target`, `change`) and `isTypedReviewDetails`.
-- **Execute (`TypedReviewExecuteResult`):** `{"actionId": "<id>", "target": {...}, "result": {...}}`.
-  - `target` retains the verified pre-write source object (`resourceVersion` / `generation` just before mutation); post-write stored metadata lives in `result` (for example `DeploymentRollbackResult.resourceVersion` and `generation`; `DeploymentRollbackResult.revision` identifies the selected historical revision restored, while Kubernetes assigns the new active revision number separately).
-  - For `core/Pod/evict`, `change.controller` is required on preview, `change.disruption` is omitted when PDB status was not checked or unavailable (never representing zero matching budgets), and `result` is `{"accepted": true}`. Eviction can interrupt the workload and its controller determines what happens next (for a Job-owned Pod, eviction can cause the Job to fail rather than creating a replacement); API acceptance is separate from Pod termination, replacement, or completion.
-
-## Examples
-
-### Scale (local preview and execute)
-
-These examples work with default local auth. Hosted clients also include `"requireUserIdentity": true`.
-
-Preview:
+Preview locally:
 
 ```bash
-curl -X POST http://localhost:9280/api/workloads/Deployment/shop/checkout/actions/preview \
+curl -X POST http://localhost:9280/api/resource-actions/preview \
   -H 'Content-Type: application/json' \
-  -d '{"action":"scale","parameters":{"replicas":5}}'
+  -d '{"actionId":"apps/Deployment/scale","target":{"namespace":"shop","name":"checkout"},"parameters":{"replicas":5}}'
 ```
 
-Execute (using `uid`, `reviewToken`, and optionally `resourceVersion` from the preview response):
+Execute using the preview's values:
 
 ```bash
-curl -X POST http://localhost:9280/api/workloads/Deployment/shop/checkout/actions/execute \
+curl -X POST http://localhost:9280/api/resource-actions/execute \
   -H 'Content-Type: application/json' \
-  -d '{"action":"scale","parameters":{"replicas":5},"uid":"<preview.uid>","reviewToken":"<preview.reviewToken>","expectedResourceVersion":"<preview.resourceVersion>"}'
+  -d '{"actionId":"apps/Deployment/scale","target":{"namespace":"shop","name":"checkout"},"parameters":{"replicas":5},"review":{"uid":"<preview.target.uid>","token":"<preview.previewToken>","resourceVersion":"<preview.target.resourceVersion>"}}'
 ```
 
-### Restart
-
-Preview omits `parameters` (`{"action":"restart"}`) and returns a UTC marker in `after`; execute echoes that exact value in `parameters`: `{"action":"restart","parameters":{"restartAt":"<preview.after>"},"uid":"<preview.uid>","reviewToken":"<preview.reviewToken>"}`.
-
-### Pod Eviction (typed route)
-
-Preview:
-
-```bash
-curl -X POST http://localhost:9280/api/resource-actions/core/Pod/shop/checkout-0/preview \
-  -H 'Content-Type: application/json' \
-  -d '{"action":"evict"}'
-```
-
-Execute:
-
-```bash
-curl -X POST http://localhost:9280/api/resource-actions/core/Pod/shop/checkout-0/execute \
-  -H 'Content-Type: application/json' \
-  -d '{"action":"evict","uid":"<preview.target.uid>","reviewToken":"<preview.reviewToken>"}'
-```
-
-## Identity, Freshness, and Outcomes
-
-- **Preview is read-only:** Preview never writes to Kubernetes. Admission and write RBAC are evaluated at execute time. When relevant, consult `POST /api/gitops/write-evidence`; autoscalers or GitOps controllers may still reconcile over live changes.
-- **Caller identity:** Requests run with the caller's live Kubernetes identity (impersonation or bearer token when auth is enabled). With `requireUserIdentity: true`, Radar rejects disabled auth, local/ServiceAccount/background principals, unverified identity headers, and tokenless user-token callers before any Kubernetes call (`403 workload_action_user_required`).
-- **Freshness and staleness:** `reviewToken` is an opaque digest binding the proposal to the target's material state; it carries no permissions and is not an approval record. Clients that collect approvals should record the decision, reviewer, cluster, and exact request before dispatch. Without `expectedResourceVersion`, status-only updates between preview and execute's verified read are allowed; with `expectedResourceVersion`, any `resourceVersion` change returns `409 workload_changed`.
-- **Write outcomes and preconditions:**
-  - Scalar routes and Deployment rollback read the live target, validate preconditions, and send one versioned merge patch pinned to `metadata.uid` and `metadata.resourceVersion` without blind retries.
-  - Pod eviction reads and verifies the live Pod, then submits a single `policy/v1` eviction POST (`MaxRetries(0)`) with both the mandatory Pod `uid` and the latest verified Pod `resourceVersion` in `deleteOptions.preconditions`. Kubernetes keeps the caller's `uid` precondition across eviction paths (rejecting a replaced Pod with `409 workload_changed`), whereas Kubernetes eviction storage can overwrite a caller-supplied `resourceVersion` precondition when evicting an unhealthy Pod allowed by a PDB, so same-UID writes between Radar's read and the eviction are not guaranteed to return `409` on every path. Node drain retains its existing separate eviction loop.
-  - CronJob trigger validates the live CronJob and creates the named Job once; on ambiguous transport/5xx errors it performs at most one read-only provenance lookup (`batch/v1` Job `get`).
-
-### Stable Error Codes
+## Stable error codes
 
 | Status | `error_code` | Meaning |
 |---|---|---|
-| `400` | *(none)* | Invalid path, malformed/non-strict JSON, invalid/unexpected `parameters`, or unsupported action/kind. |
+| `400` | *(none)* | Invalid action ID, target, parameters, or request body. |
 | `403` | `workload_action_user_required` | `requireUserIdentity: true` without an authenticated human Kubernetes user. |
 | `404` | `workload_not_found` | Target resource does not exist (or Pod is already gone). |
 | `404` | `rollback_revision_not_found` | Requested historical Deployment revision was not found on preview. |

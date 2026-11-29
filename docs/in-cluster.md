@@ -776,13 +776,6 @@ helm uninstall radar -n radar
 If `radar` is a dedicated namespace and contains nothing you need to retain,
 delete it separately with `kubectl delete namespace radar`.
 
-## Reviewed Workload Actions
+## Resource action permissions
 
-When `GET /api/capabilities` reports `features.reviewedWorkloadActions: true`, Radar exposes read-only preview and versioned execute endpoints using the caller's live Kubernetes RBAC:
-
-- **Preview** is read-only and never writes to the cluster; it reads the target workload (and, where applicable, action-specific context needed for review) as the caller.
-- **Execute** reads the live target and issues a versioned `patch` on it as the caller.
-- With [authentication](authentication.md) enabled, Radar impersonates the caller or forwards their bearer token. Without authentication, requests use Radar's ServiceAccount.
-- Hosted clients set `requireUserIdentity: true`, which requires authentication and rejects ServiceAccount, background, or unverified identities before touching Kubernetes. Clusters without `features.reviewedWorkloadActions: true` need an updated Radar image.
-
-See [Reviewed Workload Actions](reviewed-actions.md) for the HTTP contract, actions, and examples.
+The [resource action API](reviewed-actions.md) checks permissions, previews a change, and executes it against the selected cluster. Access and preview use the request caller's Kubernetes identity. Execute uses that same request identity and the preview's target and state checks. With [authentication](authentication.md) enabled, Radar impersonates the caller or forwards their bearer token. Hosted clients set `requireUserIdentity: true` to require a human Kubernetes user before any cluster call.

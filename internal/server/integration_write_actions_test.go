@@ -20,14 +20,14 @@ import (
 // new family can't skip the table. Integration families act on integration
 // custom resources; workload routes also accept Argo Rollouts.
 var (
-	integrationRouteFamilies = []string{"argo", "externalsecrets", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi"}
+	integrationRouteFamilies = []string{"argo", "externalsecrets", "flux", "resource-actions", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi"}
 	// Built-in kinds (cronjobs, jobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
 	nonIntegrationRouteFamilies = []string{
 		"agent", "application-evidence", "cloud", "cluster", "config", "connection", "contexts", "cronjobs", "curl",
 		"desktop", "diagnose", "github", "helm", "integrations", "jobs", "nodes", "opencost", "pods",
-		"portforwards", "prometheus", "resource-actions", "resources", "settings", "trace", "traffic", "usage-data",
+		"portforwards", "prometheus", "resources", "settings", "trace", "traffic", "usage-data",
 		"version-check", "whats-new",
 	}
 	// Routes that write no cluster objects.
@@ -35,7 +35,8 @@ var (
 		"POST /api/gitops/write-evidence",
 		"POST /api/capi/clusters/{ns}/{name}/connect",
 		"POST /api/cnpg/clusters/{namespace}/{name}/protection/preview",
-		"POST /api/workloads/{kind}/{namespace}/{name}/actions/preview",
+		"POST /api/resource-actions/access",
+		"POST /api/resource-actions/preview",
 	}
 )
 
@@ -52,7 +53,7 @@ func integrationWriteActions(method, route string) ([]string, error) {
 		action == "POST /api/workloads/{kind}/{namespace}/{name}/pause",
 		action == "POST /api/workloads/{kind}/{namespace}/{name}/resume":
 		return nil, nil
-	case family == "workloads":
+	case family == "workloads", action == "POST /api/resource-actions/execute":
 		return []string{action + " kind=rollouts"}, nil
 	case slices.Contains(nonIntegrationRouteFamilies, family):
 		return nil, nil

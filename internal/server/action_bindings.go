@@ -19,12 +19,8 @@ func (s *Server) bindActions(r chi.Router, method, pattern string, actionIDs []p
 	r.Method(method, pattern, resourceactions.BindHTTPHandler(handler, actionIDs...))
 }
 
-func (s *Server) reviewedWorkloadActionIDs() []pkgactions.ActionID {
-	return s.actions().ReviewedActionIDs(pkgactions.ReviewRouteScalar)
-}
-
-func (s *Server) typedReviewedActionIDs() []pkgactions.ActionID {
-	return s.actions().ReviewedActionIDs(pkgactions.ReviewRouteTyped)
+func (s *Server) reviewedActionIDs() []pkgactions.ActionID {
+	return s.actions().ReviewedActionIDs()
 }
 
 func cnpgClusterActionIDs() []pkgactions.ActionID {

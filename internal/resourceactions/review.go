@@ -28,10 +28,11 @@ const (
 	ErrCodeRestartNotApplicable = "restart_not_applicable"
 )
 
-// ErrUnsupportedAction reports that an action key is not registered or not reviewable.
+// ErrUnsupportedAction reports that an action key or ID is not registered or
+// does not support preview and execute.
 var ErrUnsupportedAction = errors.New("unsupported resource action")
 
-// Error is a typed refusal or failure from the reviewed action lifecycle,
+// Error is a typed refusal or failure from the resource action lifecycle,
 // carrying HTTP status, stable wire error_code, and audit outcome.
 type Error struct {
 	Status       int
@@ -55,136 +56,99 @@ func newError(status int, code, message, auditOutcome string, cause error) *Erro
 	}
 }
 
-// ReviewedRequest carries the caller's validated reviewed preview/execute input
-// and injected cluster client and connection identity.
-type ReviewedRequest struct {
+// ActionCall carries a validated request and request-local Kubernetes clients
+// for POST /api/resource-actions/{access,preview,execute}.
+type ActionCall struct {
 	Client       dynamic.Interface
 	TypedClient  kubernetes.Interface
 	ResolveGVR   GVRResolver
 	ConnectionID string
-	Kind         string
-	Group        string // Optional explicit API group; when HasGroup is true, exact group matching is enforced.
-	HasGroup     bool
-	Namespace    string
-	Name         string
-	Envelope     pkgactions.ReviewRequest
-	Execute      bool
+	Request      pkgactions.ActionRequest
+	Stage        pkgactions.ActionStage
 	Now          time.Time
 }
 
-// ReviewedOutcome carries the response view and audit details of a reviewed call.
-type ReviewedOutcome struct {
-	Entry        Entry
-	View         pkgactions.ReviewView
-	AuditOutcome string
-}
-
-// ResolveReviewed validates the request envelope, resolves the registered
-// reviewable entry, and decodes its typed parameters without touching Kubernetes.
-func (r *Registry) ResolveReviewed(req ReviewedRequest) (Entry, any, error) {
-	now := req.Now
+// ResolveAction validates actionId, target scope, stage-specific review binding,
+// and action parameters without touching Kubernetes.
+func (r *Registry) ResolveAction(call ActionCall) (Entry, any, error) {
+	now := call.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if err := pkgactions.ValidateReviewPreconditions(req.Envelope, req.Execute); err != nil {
-		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
-	}
-	var (
-		entry Entry
-		ok    bool
-	)
-	if req.HasGroup {
-		entry, ok = r.Resolve(req.Group, req.Kind, req.Envelope.Action)
-	} else {
-		entry, ok = r.ResolveUnqualified(req.Kind, req.Envelope.Action)
-	}
-	if !ok || !entry.Spec.Reviewable || entry.Review == nil || (entry.Spec.ReviewRoute != "" && entry.Spec.ReviewRoute != pkgactions.ReviewRouteScalar) {
-		msg := fmt.Sprintf("action %q is not supported on %q", req.Envelope.Action, req.Kind)
+	entry, ok := r.LookupByID(call.Request.ActionID)
+	if !ok || !entry.Spec.Reviewable || entry.Review == nil {
+		msg := fmt.Sprintf("action %q is not supported", call.Request.ActionID)
 		return Entry{}, nil, newError(http.StatusBadRequest, "", msg, "no-write", ErrUnsupportedAction)
 	}
-	params, err := pkgactions.DecodeReviewedParameters(entry.Spec, req.Envelope.Parameters, req.Execute, now)
+	if err := pkgactions.ValidateActionRequest(call.Request, entry.Spec, call.Stage); err != nil {
+		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
+	}
+	decodeParams := entry.DecodeParams
+	if decodeParams == nil {
+		decodeParams = pkgactions.DecodeActionParameters
+	}
+	params, err := decodeParams(entry.Spec, call.Request.Parameters, call.Stage, now)
 	if err != nil {
 		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
 	}
 	return entry, params, nil
 }
 
-// ResolveTypedReviewed validates the request envelope, resolves an exact
-// group-qualified typed reviewed entry, and decodes its typed parameters without
-// touching Kubernetes.
-func (r *Registry) ResolveTypedReviewed(req ReviewedRequest) (Entry, any, error) {
-	now := req.Now
+// RunAction executes preview (StagePreview) or execute (StageExecute) for a
+// resolved entry using the caller's request-local clients.
+func (r *Registry) RunAction(ctx context.Context, entry Entry, params any, call ActionCall) (ActionOutcome, error) {
+	now := call.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if !req.HasGroup {
-		return Entry{}, nil, newError(http.StatusBadRequest, "", "explicit API group is required", "no-write", ErrUnsupportedAction)
+	if !entry.Spec.Reviewable || entry.Review == nil {
+		return ActionOutcome{}, newError(http.StatusBadRequest, "", fmt.Sprintf("action %q does not support preview and execute", entry.Spec.ID), "no-write", ErrUnsupportedAction)
 	}
-	if err := pkgactions.ValidateReviewPreconditions(req.Envelope, req.Execute); err != nil {
-		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
+	execute := call.Stage == pkgactions.StageExecute
+	var uid, token, expectedRV string
+	if call.Request.Review != nil {
+		uid = call.Request.Review.UID
+		token = call.Request.Review.Token
+		expectedRV = string(call.Request.Review.ResourceVersion)
 	}
-	entry, ok := r.Lookup(pkgactions.ActionKey{
-		Group:  req.Group,
-		Kind:   req.Kind,
-		Action: req.Envelope.Action,
-	})
-	if !ok || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped || entry.TypedReview == nil {
-		groupLabel := req.Group
-		if groupLabel == "" {
-			groupLabel = "core"
-		}
-		msg := fmt.Sprintf("action %q is not supported on %s/%s", req.Envelope.Action, groupLabel, req.Kind)
-		return Entry{}, nil, newError(http.StatusBadRequest, "", msg, "no-write", ErrUnsupportedAction)
+	var ns, name string
+	if call.Request.Target != nil {
+		ns = call.Request.Target.Namespace
+		name = call.Request.Target.Name
 	}
-	params, err := pkgactions.DecodeReviewedParameters(entry.Spec, req.Envelope.Parameters, req.Execute, now)
-	if err != nil {
-		return Entry{}, nil, newError(http.StatusBadRequest, "", err.Error(), "no-write", err)
-	}
-	return entry, params, nil
-}
 
-// RunTypedReviewed runs preview (req.Execute=false) or execute (req.Execute=true)
-// for a resolved typed reviewed entry using the caller's request-local clients.
-func (r *Registry) RunTypedReviewed(ctx context.Context, entry Entry, params any, req ReviewedRequest) (TypedReviewedOutcome, error) {
-	now := req.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	if entry.TypedReview == nil || !entry.Spec.Reviewable || entry.Spec.ReviewRoute != pkgactions.ReviewRouteTyped {
-		return TypedReviewedOutcome{}, newError(http.StatusBadRequest, "", fmt.Sprintf("action %q does not support typed review", entry.Spec.ID), "no-write", ErrUnsupportedAction)
-	}
-	outcome, err := entry.TypedReview(ctx, entry, TypedReviewInput{
-		Client:                  req.Client,
-		TypedClient:             req.TypedClient,
-		ResolveGVR:              req.ResolveGVR,
-		ConnectionID:            req.ConnectionID,
-		Namespace:               req.Namespace,
-		Name:                    req.Name,
-		Execute:                 req.Execute,
+	outcome, err := entry.Review(ctx, entry, ActionInput{
+		Client:                  call.Client,
+		TypedClient:             call.TypedClient,
+		ResolveGVR:              call.ResolveGVR,
+		ConnectionID:            call.ConnectionID,
+		Namespace:               ns,
+		Name:                    name,
+		Execute:                 execute,
 		Now:                     now,
 		Params:                  params,
-		UID:                     req.Envelope.UID,
-		ReviewToken:             req.Envelope.ReviewToken,
-		ExpectedResourceVersion: string(req.Envelope.ExpectedResourceVersion),
+		UID:                     uid,
+		PreviewToken:            token,
+		ExpectedResourceVersion: expectedRV,
 	})
 	if err != nil {
 		var actionErr *Error
 		if errors.As(err, &actionErr) {
-			return TypedReviewedOutcome{}, actionErr
+			return ActionOutcome{}, actionErr
 		}
-		return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
+		return ActionOutcome{}, newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
 	}
 	outcome.Entry = entry
-	if req.Execute {
-		if outcome.Result == nil || outcome.Result.ActionID != entry.Spec.ID {
-			return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", "typed execute handler returned an invalid result envelope", "unconfirmed", nil)
+	if execute {
+		if outcome.Execute == nil || outcome.Execute.ActionID != entry.Spec.ID {
+			return ActionOutcome{}, newError(http.StatusInternalServerError, "", "execute handler returned an invalid result envelope", "unconfirmed", nil)
 		}
 		if outcome.AuditOutcome == "" {
-			outcome.AuditOutcome = "stored"
+			outcome.AuditOutcome = string(outcome.Execute.Outcome)
 		}
 	} else {
 		if outcome.Preview == nil || outcome.Preview.ActionID != entry.Spec.ID {
-			return TypedReviewedOutcome{}, newError(http.StatusInternalServerError, "", "typed preview handler returned an invalid preview envelope", "no-write", nil)
+			return ActionOutcome{}, newError(http.StatusInternalServerError, "", "preview handler returned an invalid preview envelope", "no-write", nil)
 		}
 		if outcome.AuditOutcome == "" {
 			outcome.AuditOutcome = "no-write"
@@ -193,135 +157,210 @@ func (r *Registry) RunTypedReviewed(ctx context.Context, entry Entry, params any
 	return outcome, nil
 }
 
-// RunReviewed runs preview (req.Execute=false) or execute (req.Execute=true)
-// for a resolved entry using the caller's injected dynamic client.
-func (r *Registry) RunReviewed(ctx context.Context, entry Entry, params any, req ReviewedRequest) (ReviewedOutcome, error) {
-	now := req.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	if req.Client == nil {
-		return ReviewedOutcome{}, newError(http.StatusServiceUnavailable, "cluster_unavailable", "cluster client unavailable", "no-write", nil)
-	}
-	gvr, err := entry.ResolveGVR(req.ResolveGVR)
-	if err != nil {
-		return ReviewedOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
-	}
-	var resource dynamic.ResourceInterface
-	if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
-		resource = req.Client.Resource(gvr)
-	} else {
-		resource = req.Client.Resource(gvr).Namespace(req.Namespace)
-	}
-	obj, err := resource.Get(ctx, req.Name, metav1.GetOptions{})
-	if err != nil {
-		return ReviewedOutcome{}, classifyKubernetesError(err, false)
-	}
-	expectedNS := req.Namespace
-	if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
-		expectedNS = ""
-	}
-	if obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetName() != req.Name || obj.GetNamespace() != expectedNS || obj.GetKind() != entry.Spec.Target.Kind {
-		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a resource without the requested identity or version", "no-write", nil)
-	}
-	if !obj.GetDeletionTimestamp().IsZero() {
-		return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the workload is being deleted", "no-write", nil)
-	}
-	prepared, err := entry.Review(entry, obj, ReviewInput{
-		Namespace: req.Namespace,
-		Name:      req.Name,
-		Execute:   req.Execute,
-		Now:       now,
-		Params:    params,
-	})
-	if err != nil {
-		var actionErr *Error
-		if errors.As(err, &actionErr) {
-			return ReviewedOutcome{}, actionErr
+// NewScalarActionHandler adapts a field-change ReviewHandler onto the unified
+// ActionPreview / ActionExecuteResult lifecycle, preserving pre-write observed
+// target identity, previewToken freshness, and child preview/result extension
+// seams.
+func NewScalarActionHandler(prepare ReviewHandler) ActionHandler {
+	return func(ctx context.Context, entry Entry, in ActionInput) (ActionOutcome, error) {
+		if in.Client == nil {
+			return ActionOutcome{}, newError(http.StatusServiceUnavailable, "cluster_unavailable", "cluster client unavailable", "no-write", nil)
 		}
-		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
-	}
-	view, err := buildReviewView(entry, gvr, obj, req.ConnectionID, prepared)
-	if err != nil {
-		return ReviewedOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
-	}
-	if req.Execute && (view.UID != req.Envelope.UID || view.ReviewToken != req.Envelope.ReviewToken || (req.Envelope.ExpectedResourceVersion != "" && string(req.Envelope.ExpectedResourceVersion) != view.ResourceVersion)) {
-		if view.UID == req.Envelope.UID && prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj) {
-			return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
+		gvr, err := entry.ResolveGVR(in.ResolveGVR)
+		if err != nil {
+			return ActionOutcome{}, newError(http.StatusNotFound, pkgactions.ErrCodeWorkloadNotFound, err.Error(), "no-write", err)
 		}
-		return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
-	}
-	if prepared.CheckLive != nil {
-		if err := prepared.CheckLive(obj); err != nil {
+		var resource dynamic.ResourceInterface
+		expectedNS := in.Namespace
+		if entry.Spec.Target.Scope == pkgactions.ScopeCluster {
+			resource = in.Client.Resource(gvr)
+			expectedNS = ""
+		} else {
+			resource = in.Client.Resource(gvr).Namespace(in.Namespace)
+		}
+		obj, err := resource.Get(ctx, in.Name, metav1.GetOptions{})
+		if err != nil {
+			return ActionOutcome{}, classifyKubernetesError(err, false)
+		}
+		if obj.GetUID() == "" || obj.GetResourceVersion() == "" || obj.GetName() != in.Name || obj.GetNamespace() != expectedNS || obj.GetKind() != entry.Spec.Target.Kind {
+			return ActionOutcome{}, newError(http.StatusBadGateway, "", "Kubernetes returned a resource without the requested identity or version", "no-write", nil)
+		}
+		if !obj.GetDeletionTimestamp().IsZero() {
+			return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadTerminating, "the workload is being deleted", "no-write", nil)
+		}
+		prepared, err := prepare(entry, obj, ReviewInput{
+			Namespace: in.Namespace,
+			Name:      in.Name,
+			Execute:   in.Execute,
+			Now:       in.Now,
+			Params:    in.Params,
+		})
+		if err != nil {
 			var actionErr *Error
 			if errors.As(err, &actionErr) {
-				return ReviewedOutcome{}, actionErr
+				return ActionOutcome{}, actionErr
 			}
-			return ReviewedOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
+			return ActionOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
 		}
-	}
-	if !req.Execute {
-		return ReviewedOutcome{Entry: entry, View: view, AuditOutcome: "no-write"}, nil
-	}
-	if prepared.Execute == nil {
-		return ReviewedOutcome{}, newError(http.StatusInternalServerError, "", "action has no reviewed execute handler", "no-write", nil)
-	}
-	auditOutcome, err := prepared.Execute(ctx, req.Client, gvr, obj, &view)
-	if err != nil {
-		var actionErr *Error
-		if errors.As(err, &actionErr) {
-			return ReviewedOutcome{}, actionErr
+		previewToken, err := buildScalarPreviewToken(entry, gvr, obj, in.ConnectionID, prepared)
+		if err != nil {
+			return ActionOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
 		}
-		return ReviewedOutcome{}, classifyKubernetesError(err, true)
+		target := observedTargetFromUnstructured(entry.Spec.Target, obj)
+
+		if in.Execute && (target.UID != in.UID || previewToken != in.PreviewToken || (in.ExpectedResourceVersion != "" && in.ExpectedResourceVersion != target.ResourceVersion)) {
+			if target.UID == in.UID && prepared.AlreadySatisfied != nil && prepared.AlreadySatisfied(obj) {
+				return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeActionUnchanged, "the reviewed value is already present; no new write was sent. Check the live workload for its outcome", "no-write", nil)
+			}
+			return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, "the target or proposed change differs from the reviewed action; inspect the live workload before considering another change", "no-write", nil)
+		}
+		if prepared.CheckLive != nil {
+			if err := prepared.CheckLive(obj); err != nil {
+				var actionErr *Error
+				if errors.As(err, &actionErr) {
+					return ActionOutcome{}, actionErr
+				}
+				return ActionOutcome{}, newError(http.StatusConflict, pkgactions.ErrCodeWorkloadChanged, err.Error(), "no-write", err)
+			}
+		}
+
+		if !in.Execute {
+			preview, err := buildScalarPreview(entry.Spec, target, previewToken, prepared)
+			if err != nil {
+				return ActionOutcome{}, newError(http.StatusBadGateway, "", err.Error(), "no-write", err)
+			}
+			return ActionOutcome{Entry: entry, Preview: &preview, AuditOutcome: "no-write"}, nil
+		}
+
+		if prepared.Execute == nil {
+			return ActionOutcome{}, newError(http.StatusInternalServerError, "", "action has no execute handler", "no-write", nil)
+		}
+		stored, auditOutcome, err := prepared.Execute(ctx, in.Client, gvr, obj)
+		if err != nil {
+			var actionErr *Error
+			if errors.As(err, &actionErr) {
+				return ActionOutcome{}, actionErr
+			}
+			return ActionOutcome{}, classifyKubernetesError(err, true)
+		}
+		execRes, err := buildScalarExecuteResult(entry.Spec, target, stored, prepared)
+		if err != nil {
+			return ActionOutcome{}, newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, err.Error(), "unconfirmed", err)
+		}
+		if auditOutcome == "" {
+			auditOutcome = string(execRes.Outcome)
+		}
+		return ActionOutcome{Entry: entry, Execute: &execRes, AuditOutcome: auditOutcome}, nil
 	}
-	if auditOutcome == "" {
-		auditOutcome = "stored"
-	}
-	return ReviewedOutcome{Entry: entry, View: view, AuditOutcome: auditOutcome}, nil
 }
 
-// The digest is a stale-review check, not an authorization credential. Hub owns
-// the human decision. Exclude observed status so a rollout progressing during
-// review does not itself invalidate the intended write. Keep the spec and its
-// ownership: a target can be adopted between preview and execution.
-func buildReviewView(entry Entry, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, connectionID string, prepared PreparedReview) (pkgactions.ReviewView, error) {
-	var materialOwners []metav1.ManagedFieldsEntry
-	for _, owner := range obj.GetManagedFields() {
-		if owner.Subresource == "status" {
-			continue
+func buildScalarPreview(spec pkgactions.Spec, target pkgactions.ObservedTarget, previewToken string, prepared PreparedReview) (pkgactions.ActionPreview, error) {
+	if prepared.PreviewChange == nil {
+		if _, known := pkgactions.LookupByID(spec.ID); known {
+			return pkgactions.NewActionPreview(spec.ID, target, prepared.ExecuteParameters, previewToken, pkgactions.FieldChange{
+				Field:  prepared.Field,
+				Before: prepared.Before,
+				After:  prepared.After,
+				Effect: prepared.Effect,
+			})
 		}
-		owner.Time = nil
-		materialOwners = append(materialOwners, owner)
 	}
-	payload := make([]any, 0, 12+len(prepared.DigestMaterial))
-	payload = append(payload,
-		connectionID, gvr, obj.GetNamespace(), obj.GetName(), obj.GetUID(),
-		obj.GetGeneration(), obj.Object["spec"], obj.GetLabels(), obj.GetAnnotations(),
-		obj.GetOwnerReferences(), materialOwners, entry.Spec.Key.Action,
-	)
-	payload = append(payload, prepared.DigestMaterial...)
-	digest, err := json.Marshal(payload)
+	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
+		return pkgactions.ActionPreview{}, err
+	}
+	if err := pkgactions.ValidatePreviewToken(previewToken); err != nil {
+		return pkgactions.ActionPreview{}, err
+	}
+	rawParams, err := pkgactions.MarshalRawJSON(prepared.ExecuteParameters)
 	if err != nil {
-		return pkgactions.ReviewView{}, err
+		return pkgactions.ActionPreview{}, err
 	}
-	sum := sha256.Sum256(digest)
-	return pkgactions.ReviewView{
-		Action:          entry.Spec.Key.Action,
-		Kind:            entry.Spec.Target.Kind,
-		Namespace:       obj.GetNamespace(),
-		Name:            obj.GetName(),
-		UID:             string(obj.GetUID()),
-		ResourceVersion: obj.GetResourceVersion(),
-		Generation:      max(obj.GetGeneration(), 0),
-		ReviewToken:     hex.EncodeToString(sum[:]),
+	changePayload := prepared.PreviewChange
+	if changePayload == nil {
+		changePayload = pkgactions.FieldChange{
+			Field:  prepared.Field,
+			Before: prepared.Before,
+			After:  prepared.After,
+			Effect: prepared.Effect,
+		}
+	}
+	rawChange, err := json.Marshal(changePayload)
+	if err != nil {
+		return pkgactions.ActionPreview{}, err
+	}
+	return pkgactions.ActionPreview{
+		ActionID:     spec.ID,
+		Target:       target,
+		Parameters:   rawParams,
+		PreviewToken: previewToken,
+		Change:       rawChange,
+	}, nil
+}
+
+func buildScalarExecuteResult(spec pkgactions.Spec, target pkgactions.ObservedTarget, stored *unstructured.Unstructured, prepared PreparedReview) (pkgactions.ActionExecuteResult, error) {
+	outcome := prepared.Outcome
+	if outcome == "" {
+		outcome = pkgactions.OutcomeStored
+	}
+	var storedRV string
+	var storedGen int64
+	if stored != nil {
+		storedRV = stored.GetResourceVersion()
+		storedGen = max(stored.GetGeneration(), 0)
+	}
+	baseResult := pkgactions.FieldChangeResult{
 		Field:           prepared.Field,
 		Before:          prepared.Before,
 		After:           prepared.After,
 		Effect:          prepared.Effect,
+		ResourceVersion: storedRV,
+		Generation:      storedGen,
+	}
+	if prepared.ExecuteResult == nil {
+		if _, known := pkgactions.LookupByID(spec.ID); known {
+			return pkgactions.NewActionExecuteResult(spec.ID, target, outcome, baseResult)
+		}
+	}
+	if err := pkgactions.ValidateObservedTarget(spec, target); err != nil {
+		return pkgactions.ActionExecuteResult{}, err
+	}
+	resultPayload := any(baseResult)
+	if prepared.ExecuteResult != nil {
+		resultPayload = prepared.ExecuteResult(stored, baseResult)
+	}
+	rawResult, err := json.Marshal(resultPayload)
+	if err != nil {
+		return pkgactions.ActionExecuteResult{}, err
+	}
+	return pkgactions.ActionExecuteResult{
+		ActionID: spec.ID,
+		Target:   target,
+		Outcome:  outcome,
+		Result:   rawResult,
 	}, nil
 }
 
-// classifyKubernetesError maps Kubernetes API errors to reviewed action errors.
+// The digest is a stale-preview check, not an authorization credential. Hub owns
+// the human decision. Exclude observed status so a rollout progressing during
+// review does not itself invalidate the intended write. Keep the spec and its
+// ownership: a target can be adopted between preview and execution.
+func buildScalarPreviewToken(entry Entry, gvr schema.GroupVersionResource, obj *unstructured.Unstructured, connectionID string, prepared PreparedReview) (string, error) {
+	payload := make([]any, 0, 13+len(prepared.DigestMaterial))
+	payload = append(payload,
+		connectionID, entry.Spec.ID, gvr, obj.GetNamespace(), obj.GetName(), obj.GetUID(),
+		obj.GetGeneration(), obj.Object["spec"], obj.GetLabels(), obj.GetAnnotations(),
+		obj.GetOwnerReferences(), materialManagedFields(obj.GetManagedFields()), entry.Spec.Key.Action,
+	)
+	payload = append(payload, prepared.DigestMaterial...)
+	digest, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(digest)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// classifyKubernetesError maps Kubernetes API errors to resource action errors.
 // When attemptedWrite is false (an unsuccessful initial GET), the audit outcome
 // stays "no-write" so audit logs accurately record that no write was attempted.
 func classifyKubernetesError(err error, attemptedWrite bool) *Error {
