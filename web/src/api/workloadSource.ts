@@ -93,10 +93,14 @@ export function useWorkloadSource(
   const uid = freshness?.uid ?? ''
   const rolloutKey = freshness?.rolloutKey ?? ''
   const apiBase = getApiBase()
-  const workloadIdentity = `${apiBase}|${normalizedKind}|${namespace}|${name}|${uid}`
-  const lastSuccessRef = useRef<{ identity: string; data: WorkloadSourceResponse } | null>(null)
+  const workloadBase = `${apiBase}|${normalizedKind}|${namespace}|${name}`
+  const lastSuccessRef = useRef<{ base: string; uid: string; data: WorkloadSourceResponse } | null>(null)
+  // The resource's UID arrives after the first render (list row first, full
+  // object later). An unknown UID on either side is the same workload; only two
+  // known, different UIDs mean it was replaced and the old answer must go.
+  const last = lastSuccessRef.current
   const sameWorkloadCached =
-    lastSuccessRef.current?.identity === workloadIdentity ? lastSuccessRef.current.data : undefined
+    last && last.base === workloadBase && (last.uid === uid || last.uid === '' || uid === '') ? last.data : undefined
 
   const { guard, gatedKey, support, upgrade } = useRadarFeature('workloadSource')
   const query = useQuery<WorkloadSourceResponse, Error>({
@@ -116,11 +120,11 @@ export function useWorkloadSource(
 
   useEffect(() => {
     if (query.data && !query.isPlaceholderData) {
-      lastSuccessRef.current = { identity: workloadIdentity, data: query.data }
-    } else if (lastSuccessRef.current && lastSuccessRef.current.identity !== workloadIdentity) {
+      lastSuccessRef.current = { base: workloadBase, uid, data: query.data }
+    } else if (lastSuccessRef.current && !sameWorkloadCached) {
       lastSuccessRef.current = null
     }
-  }, [query.data, query.isPlaceholderData, workloadIdentity])
+  }, [query.data, query.isPlaceholderData, workloadBase, uid, sameWorkloadCached])
 
   const { error, refetch } = query
   useEffect(() => {

@@ -352,6 +352,61 @@ describe('useWorkloadSource capability gating', () => {
     expect(element.querySelector('[data-error]')?.textContent).toContain('forbidden')
   })
 
+  it('keeps showing the answer while the UID first arrives (no skeleton flash)', async () => {
+    let release: (() => void) | undefined
+    let call = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        requested.push(url)
+        if (url.endsWith('/workloads/deployments/shop/web/source')) {
+          call += 1
+          const body = Response.json({
+            workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+            observedAt: '2026-11-29T00:00:00Z',
+            images: [
+              {
+                container: 'web',
+                kind: 'container',
+                image: 'ghcr.io/skyhook-io/web:v1',
+                pods: 1,
+                source: { revision: { value: 'aaaaaaa1111111', from: 'provenance' } },
+                provenance: 'read',
+              },
+            ],
+          })
+          if (call === 1) return Promise.resolve(body)
+          return new Promise<Response>((resolve) => {
+            release = () => resolve(body)
+          })
+        }
+        return new Promise<Response>(() => {})
+      }),
+    )
+
+    client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+    client.setQueryData(['version-check', getApiBase()], {})
+
+    // First render from a list row: no UID yet.
+    await render(<Probe freshness={workloadSourceFreshness({ metadata: { generation: 1 } })} />)
+    await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111'))
+
+    // The full object arrives with its UID: the key changes, but the same workload's answer stays up.
+    await render(
+      <Probe
+        freshness={workloadSourceFreshness({
+          metadata: { uid: 'uid-1', generation: 1 },
+          status: { observedGeneration: 1, readyReplicas: 1 },
+        })}
+      />,
+    )
+    await vi.waitFor(() => expect(call).toBe(2))
+    expect(element.querySelector('[data-status]')?.textContent).toBe('ready')
+    expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111')
+    release?.()
+  })
+
   it('extracts rollout signals cleanly across workload kinds without changing on unrelated metadata ticks', () => {
     const base = workloadSourceFreshness({
       metadata: { uid: 'u1', resourceVersion: '10', generation: 2 },
