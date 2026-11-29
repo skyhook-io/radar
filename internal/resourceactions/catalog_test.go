@@ -14,12 +14,13 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 132
+	const wantTotal = 127
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
 
 	byFamily := map[pkgactions.Family]int{}
+	var registeredFluxSyncIDs []pkgactions.ActionID
 	for _, e := range entries {
 		if !e.Spec.Key.Valid() {
 			t.Errorf("invalid key for %q", e.Spec.ID)
@@ -28,6 +29,9 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 			t.Errorf("ID mismatch: %q != %q", e.Spec.ID, e.Spec.Key.ID())
 		}
 		byFamily[e.Spec.Family]++
+		if e.Spec.Family == FamilyFluxCD && e.Spec.Key.Action == "sync-with-source" {
+			registeredFluxSyncIDs = append(registeredFluxSyncIDs, e.Spec.ID)
+		}
 	}
 
 	wantFamilies := map[pkgactions.Family]int{
@@ -45,7 +49,7 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		FamilyRolloutDelivery:               5,
 		FamilyArgoWorkflows:                 2,
 		FamilyArgoCD:                        7,
-		FamilyFluxCD:                        31,
+		FamilyFluxCD:                        26,
 		FamilyCNPG:                          23,
 		FamilyVelero:                        12,
 		FamilyNode:                          5,
@@ -92,8 +96,15 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 	if got := FluxActionIDs("reconcile"); len(got) != len(fluxKinds) {
 		t.Errorf("FluxActionIDs(reconcile) count = %d, want %d", len(got), len(fluxKinds))
 	}
-	if got := FluxActionIDs("sync-with-source"); len(got) != len(fluxKinds)-1 {
-		t.Errorf("FluxActionIDs(sync-with-source) count = %d, want %d", len(got), len(fluxKinds)-1)
+	wantFluxSyncIDs := []pkgactions.ActionID{
+		"helm.toolkit.fluxcd.io/HelmRelease/sync-with-source",
+		"kustomize.toolkit.fluxcd.io/Kustomization/sync-with-source",
+	}
+	if got := FluxActionIDs("sync-with-source"); !slices.Equal(got, wantFluxSyncIDs) {
+		t.Errorf("FluxActionIDs(sync-with-source) = %v, want %v", got, wantFluxSyncIDs)
+	}
+	if !slices.Equal(registeredFluxSyncIDs, wantFluxSyncIDs) {
+		t.Errorf("registered Flux sync-with-source IDs = %v, want %v", registeredFluxSyncIDs, wantFluxSyncIDs)
 	}
 
 	wantRolloutIDs := []pkgactions.ActionID{

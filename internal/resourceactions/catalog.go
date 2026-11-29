@@ -155,17 +155,12 @@ const (
 	ActionCloudInstallStart   pkgactions.ActionID = "cloud.radar.skyhook.io/Install/start"
 )
 
-func fluxSupportsSyncWithSource(fk gitops.FluxKindEntry) bool {
-	return fk.Kind != "Alert"
-}
-
 // FluxActionIDs returns all registered FluxCD catalog ActionIDs for a given verb
-// ("reconcile", "sync-with-source", "suspend", or "resume"), derived from
-// pkg/gitops's authoritative Flux kind table.
+// ("reconcile", "sync-with-source", "suspend", or "resume").
 func FluxActionIDs(verb string) []pkgactions.ActionID {
 	var out []pkgactions.ActionID
 	for _, fk := range gitops.FluxKinds() {
-		if verb == "sync-with-source" && !fluxSupportsSyncWithSource(fk) {
+		if verb == "sync-with-source" && !gitops.SupportsFluxSyncWithSource(fk.Kind) {
 			continue
 		}
 		out = append(out, pkgactions.ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Action: verb}.ID())
@@ -369,7 +364,7 @@ func registerExistingCatalog(r *Registry) error {
 		entries = append(entries, catalogEntry(FamilyRolloutDelivery, rolloutTarget, op.Verb, true))
 	}
 
-	// FluxCD actions across all Flux kinds in pkg/gitops (31).
+	// FluxCD actions across the supported target kinds in pkg/gitops.
 	for _, fk := range gitops.FluxKinds() {
 		target := pkgactions.TargetResource{
 			Group:    fk.GVR.Group,
@@ -379,7 +374,7 @@ func registerExistingCatalog(r *Registry) error {
 			Scope:    pkgactions.ScopeNamespaced,
 		}
 		verbs := []string{"reconcile", "suspend", "resume"}
-		if fluxSupportsSyncWithSource(fk) {
+		if gitops.SupportsFluxSyncWithSource(fk.Kind) {
 			verbs = append(verbs, "sync-with-source")
 		}
 		for _, verb := range verbs {

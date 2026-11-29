@@ -170,7 +170,7 @@ func gitOpsCapabilities(ctx context.Context, client dynamic.Interface, kind, nam
 		for _, action := range []string{"reconcile", "suspend", "resume"} {
 			required[action] = []gitOpsPermission{read, patch}
 		}
-		if entry.Kind == "Kustomization" || entry.Kind == "HelmRelease" {
+		if gitops.SupportsFluxSyncWithSource(entry.Kind) {
 			required["sync-with-source"] = []gitOpsPermission{read, patch}
 		}
 	}
