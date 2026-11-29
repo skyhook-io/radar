@@ -351,8 +351,8 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 
 	RegisterLastContextMemory(cfg)
 
-	k8s.RegisterTimelineFuncs(timeline.ResetStore, func() error {
-		if err := timeline.ReinitStore(timelineStoreCfg); err != nil {
+	k8s.RegisterTimelineFuncs((*timeline.StoreBinding).Close, func(binding *timeline.StoreBinding) error {
+		if err := binding.InitStore(timelineStoreCfg); err != nil {
 			log.Printf("Warning: timeline init failed, continuing degraded: %v", err)
 		}
 		return nil
