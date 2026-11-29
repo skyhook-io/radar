@@ -1,9 +1,6 @@
 package resourceactions
 
-import (
-	"fmt"
-	"slices"
-)
+import "fmt"
 
 // Shared catalog families for v1 reviewable actions.
 const (
@@ -45,18 +42,18 @@ type catalogSpec struct {
 	id            ActionID
 	actionVersion int
 	family        Family
-	verb          string
 	scope         TargetScope
 	schema        parameterSchemaKind
 	observe       bool
 }
 
 func (s catalogSpec) entry() CatalogEntry {
+	key, _ := ParseActionID(s.id)
 	return CatalogEntry{
 		ID:               s.id,
 		ActionVersion:    s.actionVersion,
 		Family:           s.family,
-		Verb:             s.verb,
+		Verb:             key.Verb,
 		Scope:            s.scope,
 		ParametersSchema: buildParametersSchema(s.schema),
 		Observe:          s.observe,
@@ -64,20 +61,20 @@ func (s catalogSpec) entry() CatalogEntry {
 }
 
 var v1CatalogSpecs = []catalogSpec{
-	{id: ActionDaemonSetRestart, actionVersion: 1, family: FamilyRestart, verb: "restart", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
-	{id: ActionDeploymentPause, actionVersion: 1, family: FamilyDeploymentPause, verb: "pause", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionDeploymentRestart, actionVersion: 1, family: FamilyRestart, verb: "restart", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
-	{id: ActionDeploymentResume, actionVersion: 1, family: FamilyDeploymentPause, verb: "resume", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionDeploymentRollback, actionVersion: 1, family: FamilyWorkloadRollback, verb: "rollback", scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
-	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, verb: "scale", scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
-	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, verb: "restart", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
-	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, verb: "scale", scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
-	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, verb: "restart", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, verb: "scale", scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
-	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, verb: "resume", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, verb: "suspend", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
-	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, verb: "trigger", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
-	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, verb: "evict", scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionDaemonSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionDeploymentPause, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionDeploymentRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionDeploymentResume, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionDeploymentRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
+	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 }
 
 var catalogByID map[ActionID]catalogSpec
@@ -85,9 +82,8 @@ var catalogByID map[ActionID]catalogSpec
 func init() {
 	catalogByID = make(map[ActionID]catalogSpec, len(v1CatalogSpecs))
 	for i, spec := range v1CatalogSpecs {
-		key, ok := ParseActionID(spec.id)
-		if !ok || key.Verb != spec.verb {
-			panic(fmt.Sprintf("resourceactions: invalid catalog spec %q (verb=%q)", spec.id, spec.verb))
+		if _, ok := ParseActionID(spec.id); !ok {
+			panic(fmt.Sprintf("resourceactions: invalid catalog spec %q", spec.id))
 		}
 		if _, dup := catalogByID[spec.id]; dup {
 			panic(fmt.Sprintf("resourceactions: duplicate catalog spec %q", spec.id))
@@ -103,20 +99,14 @@ func init() {
 // catalog sorted by ActionID. Mutating the returned value cannot affect the
 // package's canonical catalog.
 func Catalog() CatalogResponse {
+	actions := make([]CatalogEntry, len(v1CatalogSpecs))
+	for i, spec := range v1CatalogSpecs {
+		actions[i] = spec.entry()
+	}
 	return CatalogResponse{
 		ContractVersion: ContractVersion,
-		Actions:         CatalogEntries(),
+		Actions:         actions,
 	}
-}
-
-// CatalogEntries returns a fresh, caller-owned slice of all static v1
-// resource-action catalog entries sorted by ActionID.
-func CatalogEntries() []CatalogEntry {
-	out := make([]CatalogEntry, len(v1CatalogSpecs))
-	for i, spec := range v1CatalogSpecs {
-		out[i] = spec.entry()
-	}
-	return out
 }
 
 // LookupCatalogEntry returns a fresh, caller-owned CatalogEntry for id if it is
@@ -127,16 +117,6 @@ func LookupCatalogEntry(id ActionID) (CatalogEntry, bool) {
 		return CatalogEntry{}, false
 	}
 	return spec.entry(), true
-}
-
-// ActionIDs returns a fresh sorted slice of all v1 reviewable ActionIDs.
-func ActionIDs() []ActionID {
-	out := make([]ActionID, len(v1CatalogSpecs))
-	for i, spec := range v1CatalogSpecs {
-		out[i] = spec.id
-	}
-	slices.Sort(out)
-	return out
 }
 
 func buildParametersSchema(kind parameterSchemaKind) map[string]any {

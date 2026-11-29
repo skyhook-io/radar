@@ -47,8 +47,12 @@ func TestDefaultEngineCatalogMatchesSharedFixtureAndRegistry(t *testing.T) {
 	if string(gotCanonical) != string(wantCanonical) {
 		t.Fatalf("live catalog drifted from pkg/resourceactions/testdata/contract_fixtures.json:\n got: %s\nwant: %s", gotCanonical, wantCanonical)
 	}
-	if !slices.Equal(eng.ActionIDs(), pkgactions.ActionIDs()) {
-		t.Fatalf("DefaultEngine().ActionIDs() = %v, want %v", eng.ActionIDs(), pkgactions.ActionIDs())
+	pubIDs := make([]ActionID, len(pub.Actions))
+	for i, entry := range pub.Actions {
+		pubIDs[i] = entry.ID
+	}
+	if !slices.Equal(eng.ActionIDs(), pubIDs) {
+		t.Fatalf("DefaultEngine().ActionIDs() = %v, want %v", eng.ActionIDs(), pubIDs)
 	}
 
 	// Pin that the shared preview fixture digest matches the canonical v1 digester.
