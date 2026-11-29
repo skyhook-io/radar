@@ -372,3 +372,26 @@ func TestWorkloadHistory_IncludesRunningCodeChangedOnlyForOwner(t *testing.T) {
 		t.Fatalf("sibling api history must not include web RunningCodeChanged row; got %+v", apiResp.Events)
 	}
 }
+
+func TestRunningCodeResolverRetryHelpers(t *testing.T) {
+	pod := &corev1.Pod{Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
+		ImageID: "docker-pullable://docker.io/library/nginx@sha256:" + strings.Repeat("a", 64),
+	}}}}
+	// Matches the reader's normalized row digest, so a cached row is found.
+	if got, want := snapshotDigest(pod), "index.docker.io/library/nginx@sha256:"+strings.Repeat("a", 64); got != want {
+		t.Fatalf("snapshotDigest = %q, want %q", got, want)
+	}
+
+	if !retryAlone(images.ImageSource{Unknown: &images.SourceUnknown{Reason: images.SourceUnknownBudgetExhausted}}) {
+		t.Fatal("a version that ran out of time is read again on its own")
+	}
+	if !retryAlone(images.ImageSource{Provenance: images.ProvenanceUnreadable}) {
+		t.Fatal("a version whose provenance couldn't be read and has no commit is read again")
+	}
+	if retryAlone(images.ImageSource{Unknown: &images.SourceUnknown{Reason: images.SourceUnknownRateLimited}}) {
+		t.Fatal("a rate-limited registry is in backoff; reading again can't help")
+	}
+	if retryAlone(images.ImageSource{Unknown: &images.SourceUnknown{Reason: images.SourceUnknownNoMetadata}}) {
+		t.Fatal("an image with no metadata is a final answer")
+	}
+}
