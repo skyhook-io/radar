@@ -179,13 +179,17 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
   for (const row of source.images) {
     if (!counted(row, template)) continue
     const ds = digests.get(row.container) ?? new Set<string>()
-    // A multi-arch index digest names different images per platform.
-    if (row.digest) ds.add(`${row.digest}@${row.platform ?? ''}`)
+    // A multi-arch index digest names a different image per platform, so a
+    // digest without a known platform can't show two Pods run the same image.
+    if (row.digest && row.platform && !row.platformAssumed) ds.add(`${row.digest}@${row.platform}`)
     digests.set(row.container, ds)
     const commit = runningRow(row, template)
     if (!commit) {
-      if (row.digest) unresolved.add(row.container)
-      else pending.add(row.container)
+      if (!row.digest) pending.add(row.container)
+      else {
+        unresolved.add(row.container)
+        if (!row.platform || row.platformAssumed) pending.add(row.container)
+      }
       continue
     }
     const list = byContainer.get(row.container) ?? []

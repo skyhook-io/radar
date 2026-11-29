@@ -126,7 +126,7 @@ describe('compareEnvironments', () => {
   })
 
   it('treats a commit-less template container as the same only with the same image digests', () => {
-    const proxy = (digest: string) => ({ ...row({ container: 'proxy' }), digest })
+    const proxy = (digest: string) => ({ ...row({ container: 'proxy' }), digest, platform: 'linux/amd64' })
     const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
     const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
     const c = env('q', 'qa', [ready('api', [row({ revision: SHA_A }), proxy('sha256:2')], ['app', 'proxy'])])
@@ -259,4 +259,11 @@ describe('round-two evidence rules', () => {
     const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
     expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
   })
+})
+
+it('never matches commit-less images whose platform is unknown', () => {
+  const img = { ...row({ container: 'proxy' }), digest: 'sha256:index', platformAssumed: true }
+  const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), img], ['app', 'proxy'])])
+  const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), img], ['app', 'proxy'])])
+  expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
 })
