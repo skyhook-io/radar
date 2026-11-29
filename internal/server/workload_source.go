@@ -227,19 +227,7 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 			if nodeName == "" || !current() {
 				return v1.Platform{}, false
 			}
-			obj, found, ok := cache.ReadableObject("nodes", "", nodeName)
-			if !ok || !found {
-				return v1.Platform{}, false
-			}
-			node, isNode := obj.(*corev1.Node)
-			if !isNode || node == nil {
-				return v1.Platform{}, false
-			}
-			info := node.Status.NodeInfo
-			if info.OperatingSystem == "" || info.Architecture == "" {
-				return v1.Platform{}, false
-			}
-			return v1.Platform{OS: info.OperatingSystem, Architecture: info.Architecture}, true
+			return cachedNodePlatform(cache, nodeName)
 		}
 	}
 
@@ -296,6 +284,27 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		DeploymentUnknown: deploymentUnknown,
 	}
 	s.writeJSON(w, resp)
+}
+
+// cachedNodePlatform looks up a Node's OS and architecture from the informer
+// cache, returning ok=false when the cache or node is absent or incomplete.
+func cachedNodePlatform(cache *k8s.ResourceCache, nodeName string) (v1.Platform, bool) {
+	if nodeName == "" || cache == nil {
+		return v1.Platform{}, false
+	}
+	obj, found, ok := cache.ReadableObject("nodes", "", nodeName)
+	if !ok || !found {
+		return v1.Platform{}, false
+	}
+	node, isNode := obj.(*corev1.Node)
+	if !isNode || node == nil {
+		return v1.Platform{}, false
+	}
+	info := node.Status.NodeInfo
+	if info.OperatingSystem == "" || info.Architecture == "" {
+		return v1.Platform{}, false
+	}
+	return v1.Platform{OS: info.OperatingSystem, Architecture: info.Architecture}, true
 }
 
 func (s *Server) managerUIDMatches(conn *k8s.Connection, cache *k8s.ResourceCache, managerRef resourceid.Ref, wantUID types.UID) bool {

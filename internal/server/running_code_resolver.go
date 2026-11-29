@@ -34,22 +34,7 @@ func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.Run
 		}
 
 		platformFor := func(nodeName string) (v1.Platform, bool) {
-			if nodeName == "" || job.Cache == nil {
-				return v1.Platform{}, false
-			}
-			obj, found, ok := job.Cache.ReadableObject("nodes", "", nodeName)
-			if !ok || !found {
-				return v1.Platform{}, false
-			}
-			node, isNode := obj.(*corev1.Node)
-			if !isNode || node == nil {
-				return v1.Platform{}, false
-			}
-			info := node.Status.NodeInfo
-			if info.OperatingSystem == "" || info.Architecture == "" {
-				return v1.Platform{}, false
-			}
-			return v1.Platform{OS: info.OperatingSystem, Architecture: info.Architecture}, true
+			return cachedNodePlatform(job.Cache, nodeName)
 		}
 
 		rows := images.DefaultSourceReader(inCluster).Read(ctx, images.SourceRequest{
