@@ -33,6 +33,14 @@ export interface TerminalTabProps {
   note?: string
   /** Executable supplied by the host session callback; pins its target container. */
   command?: string
+  /**
+   * Set by the host once this session can never be resumed (e.g. the cluster
+   * connection it ran on has closed). Shows the sentence with a Close action in
+   * place of Reconnect, and keeps the scrollback readable.
+   */
+  endedNotice?: string
+  /** Closes this terminal's tab; offered with endedNotice. */
+  onClose?: () => void
 }
 
 export function TerminalTab({
@@ -48,6 +56,8 @@ export function TerminalTab({
   podDetailsLink,
   note,
   command,
+  endedNotice,
+  onClose,
 }: TerminalTabProps) {
   const terminalRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
@@ -316,21 +326,22 @@ export function TerminalTab({
   }, [isActive, restoreFocus])
 
   const retryShell = !command && !!error && errorType === 'shell_not_found'
+  const ended = !!endedNotice
   return (
     <div className="relative h-full w-full bg-theme-base overflow-hidden">
       {/* Mini toolbar */}
       <div className="h-8 flex items-center gap-2 px-2 bg-theme-surface/50 border-b border-theme-border/50">
         <span
-          title={isConnected ? 'Connected' : isConnecting ? 'Connecting...' : 'Disconnected'}
+          title={ended ? 'Ended' : isConnected ? 'Connected' : isConnecting ? 'Connecting...' : 'Disconnected'}
           className={clsx(
             'w-2 h-2 rounded-full',
-            isConnected ? 'bg-green-500' : isConnecting ? 'bg-yellow-500 animate-pulse' : 'bg-red-500'
+            ended ? 'bg-theme-text-tertiary' : isConnected ? 'bg-green-500' : isConnecting ? 'bg-yellow-500 animate-pulse' : 'bg-red-500'
           )}
         />
         <span className="text-xs text-theme-text-tertiary">{podName}</span>
         {note && <span className="truncate text-xs text-theme-text-secondary">{note}</span>}
 
-        {!command && containers.some(name => name !== selectedContainer) && (
+        {!command && !ended && containers.some(name => name !== selectedContainer) && (
           <label className="flex min-w-0 items-center gap-1 text-xs text-theme-text-secondary">
             Container
             <span className="relative min-w-0">
@@ -349,7 +360,7 @@ export function TerminalTab({
           </label>
         )}
 
-        {(retryShell || (!isConnected && !isConnecting && errorType !== 'pod_replaced')) && (
+        {!ended && (retryShell || (!isConnected && !isConnecting && errorType !== 'pod_replaced')) && (
           <button
             onClick={connect}
             className="flex items-center gap-1 px-2 py-0.5 text-xs text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-elevated rounded"
@@ -368,8 +379,22 @@ export function TerminalTab({
         )}
       </div>
 
-      <div ref={terminalRef} className="absolute top-8 left-0 right-0 bottom-0 bg-[#0f172a] [&_.xterm-viewport]:!bg-[#0f172a]" />
-      {error && (
+      <div ref={terminalRef} className={clsx('absolute top-8 left-0 right-0 bg-[#0f172a] [&_.xterm-viewport]:!bg-[#0f172a]', ended ? 'bottom-10' : 'bottom-0')} />
+      {ended && (
+        <div role="status" className="absolute bottom-0 left-0 right-0 flex min-h-10 items-center gap-3 border-t border-theme-border bg-theme-surface px-3 py-1.5">
+          <p className="min-w-0 flex-1 text-xs text-theme-text-secondary">{endedNotice}</p>
+          {onClose && (
+            <button
+              onClick={onClose}
+              aria-label="Close terminal"
+              className="shrink-0 px-3 py-1 text-xs rounded bg-theme-elevated text-theme-text-primary hover:bg-theme-hover"
+            >
+              Close
+            </button>
+          )}
+        </div>
+      )}
+      {error && !ended && (
         <div key="error" className="absolute top-8 left-0 right-0 bottom-0 flex flex-col items-center justify-center-safe overflow-y-auto p-4 text-center bg-theme-base">
           {errorType === 'pod_replaced' ? <>
             <div className="mb-2 text-sm font-medium text-theme-text-primary">The original Pod was replaced</div>

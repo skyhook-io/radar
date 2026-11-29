@@ -1,4 +1,7 @@
+// @vitest-environment jsdom
 import { renderToString } from 'react-dom/server'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { TerminalTabProps } from '@skyhook-io/k8s-ui'
 import { TerminalTab } from './TerminalTab'
@@ -31,7 +34,24 @@ it('reconnects on the connection the tab was opened on, and says so once that co
   const { wsUrl } = await captured.props!.createSession('app')
   expect(new URL(wsUrl).searchParams.get('connection')).toBe('n-1')
   observeConnectionStatus({ connectionId: 'n-2' }) // switched since the tab opened
-  await expect(captured.props!.createSession('app')).rejects.toThrow('opened on a cluster connection that has since closed')
+  await expect(captured.props!.createSession('app')).rejects.toThrow('the cluster connection it ran on closed')
+  resetConnectionBindingForTest()
+})
+
+it('shows the ended state with Close once the connection the tab opened on is replaced', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
+  resetConnectionBindingForTest()
+  observeConnectionStatus({ connectionId: 'n-1' })
+  const onLeaveTerminal = vi.fn()
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<TerminalTab namespace="app" podName="worker" containerName="app" containers={['app']} onLeaveTerminal={onLeaveTerminal} />))
+  expect(captured.props!.endedNotice).toBeUndefined()
+  await act(async () => observeConnectionStatus({ connectionId: 'n-2' }))
+  expect(captured.props!.endedNotice).toContain('the cluster connection it ran on closed')
+  captured.props!.onClose!()
+  expect(onLeaveTerminal).toHaveBeenCalledTimes(1)
+  await act(async () => root.unmount())
   resetConnectionBindingForTest()
 })
 
@@ -43,7 +63,7 @@ it('reconnects an existing debug session to its reviewed connection without offe
   expect(new URL(wsUrl).searchParams.get('connection')).toBe('reviewed-cluster')
   expect(new URL(wsUrl).searchParams.get('uid')).toBe('reviewed')
   observeConnectionStatus({ connectionId: 'next-cluster' })
-  await expect(captured.props!.createSession('debug-1')).rejects.toThrow('has since closed')
+  await expect(captured.props!.createSession('debug-1')).rejects.toThrow('the cluster connection it ran on closed')
   expect(renderToString(captured.props!.renderDebugAction!('debug-1', 'reviewed'))).toContain('different image')
   resetConnectionBindingForTest()
 })
