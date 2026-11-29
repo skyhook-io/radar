@@ -191,6 +191,12 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			ok:   false,
 		},
 		{
+			name: "single-label host keeps its default port so it normalizes the same twice",
+			raw:  "https://gitlab:443/acme/api",
+			want: "https://gitlab:443/acme/api",
+			ok:   true,
+		},
+		{
 			name: "single-label host with a port accepted",
 			raw:  "https://gitlab:8443/acme/api",
 			want: "https://gitlab:8443/acme/api",
@@ -343,5 +349,18 @@ func TestCommitURL(t *testing.T) {
 				t.Errorf("CommitURL(%q, %q) = (%q, %v), want (%q, %v)", tc.repo, tc.rev, got, ok, tc.want, tc.ok)
 			}
 		})
+	}
+}
+
+func TestRepoOwnerMatchesImageRefAcceptsShortRegistryWithPort(t *testing.T) {
+	repo, ok := NormalizeRepositoryURL("https://github.com/acme/api")
+	if !ok {
+		t.Fatal("normalize failed")
+	}
+	if !repoOwnerMatchesImageRef(repo, "registry:5000/acme/api:v1") {
+		t.Fatal("registry:5000/acme/api should match github.com/acme/api by owner and name")
+	}
+	if repoOwnerMatchesImageRef(repo, "registry:5000/acme/base:v1") {
+		t.Fatal("a different image name must not match")
 	}
 }
