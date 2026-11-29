@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -80,9 +81,10 @@ type WorkloadSourceOptions struct {
 	Namespace            string
 	Name                 string
 	ExpectedWorkloadUID  types.UID
-	CanListNodes         bool
+	CanListNodes         func(ctx context.Context) bool
 	StrictAddressPolicy  bool
 	Budget               time.Duration
+	Deadline             time.Time
 	RegistryAccess       func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess
 	OwnershipAccess      func(catalog *ownership.Catalog) ownership.Access
 	ExactOwnershipAccess func(catalog *ownership.Catalog) ownership.Access
@@ -141,9 +143,23 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	}
 
 	var platformFor func(nodeName string) (v1.Platform, bool)
-	if opts.CanListNodes {
+	if opts.CanListNodes != nil && len(pods) > 0 {
+		var nodeAuthOnce sync.Once
+		var canListNodes bool
 		platformFor = func(nodeName string) (v1.Platform, bool) {
-			if nodeName == "" || !current() {
+			if nodeName == "" || !current() || ctx.Err() != nil {
+				return v1.Platform{}, false
+			}
+			nodeAuthOnce.Do(func() {
+				nodeCtx := ctx
+				var cancel context.CancelFunc
+				if !opts.Deadline.IsZero() {
+					nodeCtx, cancel = context.WithDeadline(ctx, opts.Deadline)
+					defer cancel()
+				}
+				canListNodes = opts.CanListNodes(nodeCtx)
+			})
+			if !canListNodes || !current() {
 				return v1.Platform{}, false
 			}
 			obj, found, ok := opts.Cache.ReadableObject("nodes", "", nodeName)
@@ -184,6 +200,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		IncludeCompleted:    includeCompleted,
 		StrictAddressPolicy: opts.StrictAddressPolicy,
 		Budget:              opts.Budget,
+		Deadline:            opts.Deadline,
 		Access:              accessFn,
 	})
 	if !current() {
@@ -339,13 +356,15 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
 
 	resp, err := AssembleWorkloadSource(readCtx, WorkloadSourceOptions{
-		Conn:                conn,
-		Cache:               cache,
-		StillCurrent:        current,
-		Kind:                kind,
-		Namespace:           namespace,
-		Name:                name,
-		CanListNodes:        s.canRead(r, "", "nodes", "", "list"),
+		Conn:         conn,
+		Cache:        cache,
+		StillCurrent: current,
+		Kind:         kind,
+		Namespace:    namespace,
+		Name:         name,
+		CanListNodes: func(ctx context.Context) bool {
+			return s.canRead(r.WithContext(ctx), "", "nodes", "", "list")
+		},
 		StrictAddressPolicy: strictPolicy,
 		RegistryAccess: func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess {
 			return s.registryAccess(r.WithContext(ctx), cache, pod)

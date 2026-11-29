@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
@@ -17,13 +18,177 @@ import (
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/server"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// mcpWorkloadSourceBudget caps total registry lookup wall time for MCP
-// get_resource include=source; rows not reached within the budget report
-// budget_exhausted. Overridable in tests.
+// mcpWorkloadSourceBudget caps total wall time for the entire MCP get_resource
+// include=source facet (admission/Pod/Node SARs, ownership, and registry reads);
+// image rows not reached within the budget report budget_exhausted. Overridable
+// in tests.
 var mcpWorkloadSourceBudget = 5 * time.Second
+
+const (
+	mcpWorkloadSourceMaxRows              = 10
+	mcpWorkloadSourceMaxDeploymentSources = 4
+	mcpWorkloadSourceMaxBytes             = 8 << 10
+)
+
+type mcpWorkloadSource struct {
+	Workload          resourceid.Ref   `json:"workload"`
+	ObservedAt        string           `json:"observedAt"`
+	Images            []mcpImageSource `json:"images"`
+	OmittedRows       int              `json:"omittedRows,omitempty"`
+	Deployment        *mcpDeployment   `json:"deployment,omitempty"`
+	DeploymentUnknown string           `json:"deploymentUnknown,omitempty"`
+}
+
+type mcpImageSource struct {
+	Container         string               `json:"container"`
+	Kind              images.ContainerKind `json:"kind"`
+	Pods              int                  `json:"pods"`
+	Repository        *mcpSourceFact       `json:"repository,omitempty"`
+	Revision          *mcpRevisionFact     `json:"revision,omitempty"`
+	RevisionCandidate *mcpRevisionFact     `json:"revisionCandidate,omitempty"`
+	Provenance        string               `json:"provenance"`
+	PlatformAssumed   bool                 `json:"platformAssumed,omitempty"`
+	Unknown           string               `json:"unknown,omitempty"`
+}
+
+type mcpSourceFact struct {
+	Value   string             `json:"value"`
+	From    imagesource.Origin `json:"from"`
+	Suspect string             `json:"suspect,omitempty"`
+}
+
+type mcpRevisionFact struct {
+	Short   string             `json:"short,omitempty"`
+	Value   string             `json:"value"`
+	From    imagesource.Origin `json:"from"`
+	Suspect string             `json:"suspect,omitempty"`
+}
+
+type mcpDeployment struct {
+	Scope          string                    `json:"scope"`
+	Manager        resourceid.Ref            `json:"manager"`
+	Tool           string                    `json:"tool"`
+	SyncStatus     string                    `json:"syncStatus,omitempty"`
+	Sources        []gitops.DeploymentSource `json:"sources"`
+	OmittedSources int                       `json:"omittedSources,omitempty"`
+	SyncedAt       string                    `json:"syncedAt,omitempty"`
+	LatestRevision string                    `json:"latestRevision,omitempty"`
+	SourceCurrent  *bool                     `json:"sourceCurrent,omitempty"`
+}
+
+func shortCommitRevision(rev string) string {
+	if len(rev) < 7 {
+		return ""
+	}
+	for i := 0; i < len(rev); i++ {
+		c := rev[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return ""
+		}
+	}
+	return rev[:7]
+}
+
+func projectMCPFact(f *imagesource.Fact) *mcpSourceFact {
+	if f == nil {
+		return nil
+	}
+	return &mcpSourceFact{
+		Value:   f.Value,
+		From:    f.Origin,
+		Suspect: f.Suspect,
+	}
+}
+
+func projectMCPRevision(f *imagesource.Fact) *mcpRevisionFact {
+	if f == nil {
+		return nil
+	}
+	return &mcpRevisionFact{
+		Short:   shortCommitRevision(f.Value),
+		Value:   f.Value,
+		From:    f.Origin,
+		Suspect: f.Suspect,
+	}
+}
+
+func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadSource {
+	if resp == nil {
+		return nil
+	}
+	limit := min(len(resp.Images), mcpWorkloadSourceMaxRows)
+	rows := make([]mcpImageSource, 0, limit)
+	for _, img := range resp.Images[:limit] {
+		row := mcpImageSource{
+			Container:         img.Container,
+			Kind:              img.Kind,
+			Pods:              img.Pods,
+			Repository:        projectMCPFact(img.Source.Repository),
+			Revision:          projectMCPRevision(img.Source.Revision),
+			RevisionCandidate: projectMCPRevision(img.Source.RevisionCandidate),
+			Provenance:        img.Provenance,
+			PlatformAssumed:   img.PlatformAssumed,
+		}
+		if img.Unknown != nil {
+			row.Unknown = img.Unknown.Reason
+		}
+		rows = append(rows, row)
+	}
+
+	proj := &mcpWorkloadSource{
+		Workload:    resp.Workload,
+		ObservedAt:  resp.ObservedAt,
+		Images:      rows,
+		OmittedRows: len(resp.Images) - limit,
+	}
+	if resp.Deployment != nil {
+		dep := resp.Deployment
+		srcLimit := min(len(dep.Sources), mcpWorkloadSourceMaxDeploymentSources)
+		sources := make([]gitops.DeploymentSource, srcLimit)
+		copy(sources, dep.Sources[:srcLimit])
+		proj.Deployment = &mcpDeployment{
+			Scope:          dep.Scope,
+			Manager:        dep.Manager,
+			Tool:           dep.Tool,
+			SyncStatus:     dep.SyncStatus,
+			Sources:        sources,
+			OmittedSources: len(dep.Sources) - srcLimit,
+			SyncedAt:       dep.SyncedAt,
+			LatestRevision: dep.LatestRevision,
+			SourceCurrent:  dep.SourceCurrent,
+		}
+	}
+	if resp.DeploymentUnknown != nil {
+		proj.DeploymentUnknown = resp.DeploymentUnknown.Reason
+	}
+
+	// Enforce the 8 KiB ceiling even under worst-case max-length URLs/paths.
+	for {
+		raw, err := json.Marshal(proj)
+		if err != nil || len(raw) <= mcpWorkloadSourceMaxBytes {
+			break
+		}
+		if len(proj.Images) > 0 {
+			proj.Images = proj.Images[:len(proj.Images)-1]
+			proj.OmittedRows++
+			continue
+		}
+		if proj.Deployment != nil && len(proj.Deployment.Sources) > 0 {
+			proj.Deployment.Sources = proj.Deployment.Sources[:len(proj.Deployment.Sources)-1]
+			proj.Deployment.OmittedSources++
+			continue
+		}
+		break
+	}
+	return proj
+}
 
 func mcpImagePodReadDecision(ctx context.Context, namespace string) (bool, bool) {
 	return canReadInNamespaceDecision(ctx, "", "pods", namespace, "get")
@@ -121,6 +286,12 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		result["sourceError"] = "cluster connection not serving"
 		return
 	}
+	// One deadline covers the entire include=source facet (admission/Pod/Node
+	// SARs, ownership, and registry reads); readCtx tracks caller disconnect
+	// (via stopsWhenCallerLeaves) and connection retirement separately so a
+	// budget timeout inside registry reads yields budget_exhausted rows rather
+	// than failing the whole facet.
+	facetDeadline := time.Now().Add(mcpWorkloadSourceBudget)
 	boundCtx := admission.Bind(ctx)
 	readCtx, cancelRead := context.WithCancel(boundCtx)
 	defer cancelRead()
@@ -133,6 +304,8 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 			}
 		}()
 	}
+	prepCtx, cancelPrep := context.WithDeadline(readCtx, facetDeadline)
+	defer cancelPrep()
 
 	conn := admission.Connection()
 	if conn == nil || conn.ResourceCache() != cache || !resourceReadCacheIsCurrent(cache) {
@@ -142,17 +315,35 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 	current := func() bool {
 		return k8s.StillBound(boundCtx) && resourceReadCacheIsCurrent(cache) && conn.ResourceCache() == cache
 	}
+	reportFacetCtxError := func() bool {
+		if !current() {
+			result["sourceError"] = "cluster connection changed during read"
+			return true
+		}
+		if readCtx.Err() != nil {
+			result["sourceError"] = "workload source lookup canceled"
+			return true
+		}
+		if prepCtx.Err() != nil {
+			result["sourceError"] = "workload source lookup timed out"
+			return true
+		}
+		return false
+	}
 
-	policy, hasPolicy := server.WorkloadSourcePolicyFromContext(boundCtx)
-	userPresent := pkgauth.UserFromContext(boundCtx) != nil
+	policy, hasPolicy := server.WorkloadSourcePolicyFromContext(readCtx)
+	userPresent := pkgauth.UserFromContext(readCtx) != nil
 	authEnabled := hasPolicy && policy.AuthEnabled
 	if authEnabled && !userPresent {
 		result["sourceError"] = "authentication required to read workload source"
 		return
 	}
 
-	ns, nsCheckFailed := filterNamespacesForUserWithStatus(boundCtx, []string{namespace})
+	ns, nsCheckFailed := filterNamespacesForUserWithStatus(prepCtx, []string{namespace})
 	if nsCheckFailed {
+		if reportFacetCtxError() {
+			return
+		}
 		result["sourceError"] = fmt.Sprintf("authorization check unavailable for namespace %s", namespace)
 		return
 	}
@@ -160,36 +351,44 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		result["sourceError"] = fmt.Sprintf("no access to namespace %s", namespace)
 		return
 	}
-	if allowed, checked := canReadInNamespaceDecision(boundCtx, targetGroup, targetResource, namespace, "get"); !allowed {
+	if allowed, checked := canReadInNamespaceDecision(prepCtx, targetGroup, targetResource, namespace, "get"); !allowed {
 		if !checked {
+			if reportFacetCtxError() {
+				return
+			}
 			result["sourceError"] = fmt.Sprintf("authorization check unavailable for %s read in namespace %s", targetResource, namespace)
 		} else {
 			result["sourceError"] = fmt.Sprintf("no access to %s in namespace %s", targetResource, namespace)
 		}
 		return
 	}
-	if allowed, checked := canReadInNamespaceDecision(boundCtx, "", "pods", namespace, "list"); !allowed {
+	if allowed, checked := canReadInNamespaceDecision(prepCtx, "", "pods", namespace, "list"); !allowed {
 		if !checked {
+			if reportFacetCtxError() {
+				return
+			}
 			result["sourceError"] = fmt.Sprintf("authorization check unavailable for pods list in namespace %s", namespace)
 		} else {
 			result["sourceError"] = fmt.Sprintf("no access to pods in namespace %s: requires list pods", namespace)
 		}
 		return
 	}
-	if allowed, checked := mcpImagePodReadDecision(boundCtx, namespace); !allowed {
+	if allowed, checked := mcpImagePodReadDecision(prepCtx, namespace); !allowed {
 		if !checked {
+			if reportFacetCtxError() {
+				return
+			}
 			result["sourceError"] = fmt.Sprintf("authorization check unavailable for pod read in namespace %s", namespace)
 		} else {
 			result["sourceError"] = fmt.Sprintf("no access to pods in namespace %s: requires get pods", namespace)
 		}
 		return
 	}
-	if !current() {
-		result["sourceError"] = "cluster connection changed during read"
+	if reportFacetCtxError() {
 		return
 	}
 
-	local, _ := boundCtx.Value(runtimeLocalCallerKey{}).(bool)
+	local, _ := readCtx.Value(runtimeLocalCallerKey{}).(bool)
 	sharedListener := !local
 	if hasPolicy {
 		sharedListener = policy.SharedListener
@@ -206,23 +405,30 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		Namespace:           namespace,
 		Name:                name,
 		ExpectedWorkloadUID: uid,
-		CanListNodes:        canReadInNamespace(boundCtx, "", "nodes", "", "list"),
+		CanListNodes: func(nodeCtx context.Context) bool {
+			return canReadInNamespace(nodeCtx, "", "nodes", "", "list")
+		},
 		StrictAddressPolicy: strictPolicy,
 		Budget:              mcpWorkloadSourceBudget,
+		Deadline:            facetDeadline,
 		RegistryAccess: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
 			return mcpRegistryAccess(reqCtx, cache, pod, authEnabled, sharedListener)
 		},
 		OwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return ownershipAccess(boundCtx, catalog)
+			return namespaceOwnershipAccess(prepCtx, catalog)
 		},
 		ExactOwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return ownershipAccess(boundCtx, catalog)
+			return ownershipAccess(prepCtx, catalog)
 		},
 	})
 	if err != nil {
 		switch {
-		case errors.Is(err, server.ErrWorkloadSourceChanged):
+		case errors.Is(err, server.ErrWorkloadSourceChanged), !current():
 			result["sourceError"] = "cluster connection or workload changed during read"
+		case errors.Is(err, context.Canceled):
+			result["sourceError"] = "workload source lookup canceled"
+		case errors.Is(err, context.DeadlineExceeded):
+			result["sourceError"] = "workload source lookup timed out"
 		case errors.Is(err, k8s.ErrWorkloadNotFound), errors.Is(err, k8s.ErrUnknownDynamicKind):
 			result["sourceError"] = "workload not found"
 		case errors.Is(err, k8s.ErrWorkloadCacheWarming):
@@ -236,5 +442,5 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		return
 	}
 
-	result["source"] = resp
+	result["source"] = projectMCPWorkloadSource(resp)
 }

@@ -163,7 +163,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"Failures return {error, error_code, next?, coverage?}; only object_not_found means it is absent. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms. " + autoInstrumentationContract,
 		Annotations: readOnly,
-	}, logToolCall("get_resource", handleGetResource))
+	}, logToolCall("get_resource", stopsWhenCallerLeaves(handleGetResource)))
 
 	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "get_topology",

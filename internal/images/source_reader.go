@@ -133,6 +133,10 @@ type SourceRequest struct {
 	// reader's default (rows not reached before it expires report
 	// budget_exhausted). Values <= 0 or larger than the reader default are ignored.
 	Budget time.Duration
+	// Deadline optionally sets an absolute cutoff for registry reads (tightened
+	// against the reader's default budget). An already-elapsed Deadline skips
+	// uncached network work and reports budget_exhausted for unreached rows.
+	Deadline time.Time
 }
 
 // SourceReader reads source evidence (labels, DD_GIT_* env, BuildKit SLSA
@@ -280,7 +284,19 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	if req.Budget > 0 && req.Budget < budget {
 		budget = req.Budget
 	}
-	readCtx, cancel := context.WithTimeout(ctx, budget)
+	var (
+		readCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if !req.Deadline.IsZero() {
+		deadline := req.Deadline
+		if maxDeadline := time.Now().Add(budget); maxDeadline.Before(deadline) {
+			deadline = maxDeadline
+		}
+		readCtx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		readCtx, cancel = context.WithTimeout(ctx, budget)
+	}
 	defer cancel()
 
 	// Resolve RegistryAccess once per distinct (namespace, pull-secret set)

@@ -1973,3 +1973,110 @@ func TestWorkloadSource_ConnectionBindingBeforeRBAC(t *testing.T) {
 		}
 	})
 }
+
+func TestWorkloadSource_LazyNodeSAR(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("prod")...))
+
+	var nodeSARCalls atomic.Int32
+	api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+		if attrs.Group == "" && attrs.Resource == "nodes" && attrs.Verb == "list" {
+			nodeSARCalls.Add(1)
+		}
+		return true, false
+	})
+	api.install(t)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	env.srv.seedUserPerms("alice", nil, perms)
+
+	router := chi.NewRouter()
+	router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+
+	req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/deleted-api/source", &auth.User{Username: "alice"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted workload: status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got := nodeSARCalls.Load(); got != 0 {
+		t.Fatalf("deleted workload triggered %d list-nodes SAR calls, want 0", got)
+	}
+}
+
+func TestWorkloadSource_TwoManagerRBACAmbiguity(t *testing.T) {
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+	makeApp := func(ns, name, uid, rev string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": ns, "name": name, "uid": uid},
+				"spec": map[string]any{
+					"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+				},
+				"status": map[string]any{
+					"sync": map[string]any{"status": "Synced", "revision": rev},
+					"operationState": map[string]any{
+						"phase":      "Succeeded",
+						"finishedAt": "2026-11-28T10:00:00Z",
+						"syncResult": map[string]any{
+							"revision": rev,
+							"source": map[string]any{
+								"repoURL": "https://github.com/acme/gitops.git",
+								"path":    "apps/api",
+							},
+						},
+					},
+					"resources": []any{
+						map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "api"},
+					},
+				},
+			},
+		}
+	}
+	appA := makeApp("argocd-a", "api-a", "argo-uid-a", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	appB := makeApp("argocd-b", "api-b", "argo-uid-b", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+	initWorkloadSourceCaches(t,
+		append(testNamespaces("prod", "argocd-a", "argocd-b"), dep, rs),
+		[]runtime.Object{appA, appB},
+		argoAppGVR,
+	)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod", "argocd-a", "argocd-b"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	// Exact get on Application only in argocd-a, denied in argocd-b.
+	perms.SetCanI("get", "argoproj.io", "applications", "argocd-a", true)
+	perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
+	env.srv.seedUserPerms("alice", nil, perms)
+
+	router := chi.NewRouter()
+	router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+	req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Deployment != nil {
+		t.Fatalf("expected ambiguous deployment, got %+v", got.Deployment)
+	}
+	if got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerAmbiguous {
+		t.Fatalf("deploymentUnknown = %+v, want %q", got.DeploymentUnknown, gitops.DeploymentUnknownManagerAmbiguous)
+	}
+}

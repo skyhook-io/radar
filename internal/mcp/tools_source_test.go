@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
@@ -285,9 +287,9 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 	}
 
 	var got struct {
-		Source       *server.WorkloadSourceResponse `json:"source"`
-		SourceError  string                         `json:"sourceError"`
-		IncludeError string                         `json:"includeError"`
+		Source       *mcpWorkloadSource `json:"source"`
+		SourceError  string             `json:"sourceError"`
+		IncludeError string             `json:"includeError"`
 	}
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatalf("decode: %v\nbody=%s", err, body)
@@ -305,20 +307,36 @@ func TestGetResourceIncludeSource_DeploymentWithFakeRegistry(t *testing.T) {
 		t.Fatalf("images len = %d, want 1", len(got.Source.Images))
 	}
 	img := got.Source.Images[0]
-	if img.Container != "app" || img.Platform != "linux/amd64" || img.PlatformAssumed {
+	if img.Container != "app" || img.Kind != images.ContainerKindContainer || img.Pods != 1 || img.PlatformAssumed {
 		t.Fatalf("unexpected image row: %+v", img)
 	}
-	if img.Source.Repository == nil || img.Source.Repository.Value != "https://github.com/acme/mcp-api" || img.Source.Repository.Origin != imagesource.OriginOCILabel {
-		t.Fatalf("repository = %+v", img.Source.Repository)
+	if img.Repository == nil || img.Repository.Value != "https://github.com/acme/mcp-api" || img.Repository.From != imagesource.OriginOCILabel {
+		t.Fatalf("repository = %+v", img.Repository)
 	}
-	if img.Source.Revision == nil || img.Source.Revision.Value != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || img.Source.Revision.Origin != imagesource.OriginOCILabel {
-		t.Fatalf("revision = %+v", img.Source.Revision)
+	if img.Revision == nil || img.Revision.Short != "aaaaaaa" || img.Revision.Value != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" || img.Revision.From != imagesource.OriginOCILabel {
+		t.Fatalf("revision = %+v", img.Revision)
+	}
+	// Verify free-form fields not needed by the model are dropped from the compact source projection.
+	var rawEnvelope map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &rawEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	var rawSource map[string]any
+	if err := json.Unmarshal(rawEnvelope["source"], &rawSource); err != nil {
+		t.Fatal(err)
+	}
+	rawImg := rawSource["images"].([]any)[0].(map[string]any)
+	for _, dropped := range []string{"image", "digest", "platform", "alternatives"} {
+		if _, exists := rawImg[dropped]; exists {
+			t.Fatalf("compact MCP image row must drop %q: %v", dropped, rawImg)
+		}
 	}
 	if got.Source.Deployment == nil || got.Source.Deployment.Tool != gitops.DeploymentToolArgoCD ||
+		got.Source.Deployment.Scope != gitops.DeploymentScopeManager ||
 		len(got.Source.Deployment.Sources) != 1 ||
 		got.Source.Deployment.Sources[0].Revision != "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ||
 		got.Source.Deployment.Sources[0].RepoURL != "https://github.com/acme/gitops.git" {
-		t.Fatalf("unexpected deployment = %+v (unknown=%+v)", got.Source.Deployment, got.Source.DeploymentUnknown)
+		t.Fatalf("unexpected deployment = %+v (unknown=%q)", got.Source.Deployment, got.Source.DeploymentUnknown)
 	}
 }
 
@@ -342,9 +360,9 @@ func TestGetResourceIncludeSource_NonWorkloadAndUnknownKind(t *testing.T) {
 	}
 	body := extractText(t, res)
 	var got struct {
-		Source       *server.WorkloadSourceResponse `json:"source"`
-		SourceError  string                         `json:"sourceError"`
-		IncludeError string                         `json:"includeError"`
+		Source       *mcpWorkloadSource `json:"source"`
+		SourceError  string             `json:"sourceError"`
+		IncludeError string             `json:"includeError"`
 	}
 	if err := json.Unmarshal([]byte(body), &got); err != nil {
 		t.Fatalf("decode: %v", err)
@@ -439,8 +457,8 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		t.Fatalf("no-pods user handleGetResource: %v", err)
 	}
 	var gotNoPods struct {
-		Source      *server.WorkloadSourceResponse `json:"source"`
-		SourceError string                         `json:"sourceError"`
+		Source      *mcpWorkloadSource `json:"source"`
+		SourceError string             `json:"sourceError"`
 	}
 	if err := json.Unmarshal([]byte(extractText(t, res)), &gotNoPods); err != nil {
 		t.Fatal(err)
@@ -452,7 +470,8 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		t.Fatalf("expected get pods denial in sourceError, got %q", gotNoPods.SourceError)
 	}
 
-	// 2. Signed-in user with pod read, no exec, no pull secret get -> registry_auth_required.
+	// 2. Signed-in user with pod read, no exec, no pull secret get -> registry_auth_required,
+	//    and list nodes denial -> platformAssumed: true.
 	aliceCtx := withRestrictedUser(t, "mcp-alice", []string{"team"})
 	alicePerms := getPermCache().Get("mcp-alice", nil)
 	alicePerms.SetCanI("get", "apps", "deployments", "team", true)
@@ -473,15 +492,15 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		t.Fatalf("alice without secret: %v", err)
 	}
 	var gotAliceDenied struct {
-		Source *server.WorkloadSourceResponse `json:"source"`
+		Source *mcpWorkloadSource `json:"source"`
 	}
 	if err := json.Unmarshal([]byte(extractText(t, res)), &gotAliceDenied); err != nil {
 		t.Fatal(err)
 	}
 	if gotAliceDenied.Source == nil || len(gotAliceDenied.Source.Images) != 1 ||
-		gotAliceDenied.Source.Images[0].Unknown == nil ||
-		gotAliceDenied.Source.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
-		t.Fatalf("alice without secret = %+v, want registry_auth_required", gotAliceDenied.Source)
+		gotAliceDenied.Source.Images[0].Unknown != images.SourceUnknownAuthRequired ||
+		!gotAliceDenied.Source.Images[0].PlatformAssumed {
+		t.Fatalf("alice without secret = %+v, want registry_auth_required + platformAssumed=true", gotAliceDenied.Source)
 	}
 
 	// 3. Same user with `get` on pull secret -> private image is read.
@@ -497,34 +516,49 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		t.Fatalf("alice with secret: %v", err)
 	}
 	var gotAliceAllowed struct {
-		Source *server.WorkloadSourceResponse `json:"source"`
+		Source *mcpWorkloadSource `json:"source"`
 	}
 	if err := json.Unmarshal([]byte(extractText(t, res)), &gotAliceAllowed); err != nil {
 		t.Fatal(err)
 	}
 	if gotAliceAllowed.Source == nil || len(gotAliceAllowed.Source.Images) != 1 ||
-		gotAliceAllowed.Source.Images[0].Unknown != nil ||
-		gotAliceAllowed.Source.Images[0].Source.Revision == nil ||
-		gotAliceAllowed.Source.Images[0].Source.Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
+		gotAliceAllowed.Source.Images[0].Unknown != "" ||
+		gotAliceAllowed.Source.Images[0].Revision == nil ||
+		gotAliceAllowed.Source.Images[0].Revision.Short != "ccccccc" ||
+		gotAliceAllowed.Source.Images[0].Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
 		t.Fatalf("alice with secret = %+v, want commit cccc...", gotAliceAllowed.Source)
 	}
 
-	// 4. Shared unauthenticated listener policy must NOT grant ambient Radar credentials.
+	// 4. `create pods/exec` grants ambient credentials unless k8s.ForceDisableExec is set.
 	prevKC := images.SetTestSourceRadarKeychain(staticMCPTestKeychain{
 		auth: &authn.Basic{Username: wantUser, Password: wantPass},
 	})
 	t.Cleanup(func() { images.SetTestSourceRadarKeychain(prevKC) })
 
-	sharedCtx := server.WithWorkloadSourcePolicy(t.Context(), server.WorkloadSourcePolicy{
-		AuthEnabled:    false,
-		SharedListener: true,
-	})
-	access := mcpRegistryAccess(sharedCtx, k8s.GetResourceCache(), pod, false, true)
-	if access.RadarCredentials {
-		t.Fatal("shared unauthenticated listener must not grant ambient Radar credentials")
+	alicePerms.SetCanI("get", "", "secrets/regcred", "team", false)
+	alicePerms.SetCanI("create", "", "pods/exec", "team", true)
+	accessWithExec := mcpRegistryAccess(aliceCtx, k8s.GetResourceCache(), pod, true, false)
+	if !accessWithExec.RadarCredentials || len(accessWithExec.PullSecrets) != 1 {
+		t.Fatalf("with create pods/exec: access = %+v, want RadarCredentials=true + pull secret", accessWithExec)
 	}
-	if len(access.PullSecrets) != 1 || access.PullSecrets[0].Name != "regcred" {
-		t.Fatalf("shared unauthenticated listener pull secrets = %+v, want [regcred]", access.PullSecrets)
+
+	prevDisableExec := k8s.ForceDisableExec
+	k8s.ForceDisableExec = true
+	accessExecDisabled := mcpRegistryAccess(aliceCtx, k8s.GetResourceCache(), pod, true, false)
+	k8s.ForceDisableExec = prevDisableExec
+	if accessExecDisabled.RadarCredentials || len(accessExecDisabled.PullSecrets) != 0 {
+		t.Fatalf("with ForceDisableExec=true: access = %+v, want no credentials", accessExecDisabled)
+	}
+
+	// 5. Auth enabled with no user in context fails closed.
+	authNoUserCtx := server.WithWorkloadSourcePolicy(t.Context(), server.WorkloadSourcePolicy{
+		AuthEnabled:    true,
+		SharedListener: false,
+	})
+	authNoUserRes := map[string]any{}
+	attachWorkloadSource(authNoUserCtx, k8s.GetResourceCache(), authNoUserRes, "Deployment", "apps", "team", "api", dep.UID)
+	if authNoUserRes["source"] != nil || !strings.Contains(fmt.Sprint(authNoUserRes["sourceError"]), "authentication required") {
+		t.Fatalf("authEnabled without user = %+v, want authentication required error", authNoUserRes)
 	}
 }
 
@@ -576,14 +610,13 @@ func TestGetResourceIncludeSource_BudgetExhausted(t *testing.T) {
 		t.Fatalf("call took %v, expected tight budget cutoff", elapsed)
 	}
 	var got struct {
-		Source *server.WorkloadSourceResponse `json:"source"`
+		Source *mcpWorkloadSource `json:"source"`
 	}
 	if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
 		t.Fatal(err)
 	}
 	if got.Source == nil || len(got.Source.Images) != 1 ||
-		got.Source.Images[0].Unknown == nil ||
-		got.Source.Images[0].Unknown.Reason != images.SourceUnknownBudgetExhausted {
+		got.Source.Images[0].Unknown != images.SourceUnknownBudgetExhausted {
 		t.Fatalf("slow registry source = %+v, want budget_exhausted", got.Source)
 	}
 }
@@ -802,4 +835,587 @@ func TestGetResourceIncludeSource_UnavailableAuthAndConnectionBinding(t *testing
 			t.Fatalf("sourceError = %q, want 'changed during read'", errMsg)
 		}
 	})
+}
+
+func makeMCPTestArgoApp(ns, name, uid, targetNS, targetName, rev string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"namespace": ns, "name": name, "uid": uid},
+			"spec": map[string]any{
+				"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": targetNS},
+			},
+			"status": map[string]any{
+				"sync": map[string]any{"status": "Synced", "revision": rev},
+				"operationState": map[string]any{
+					"phase":      "Succeeded",
+					"finishedAt": "2026-11-28T10:00:00Z",
+					"syncResult": map[string]any{
+						"revision": rev,
+						"source": map[string]any{
+							"repoURL": "https://github.com/acme/gitops.git",
+							"path":    "apps/" + targetName,
+						},
+					},
+				},
+				"resources": []any{
+					map[string]any{"group": "apps", "kind": "Deployment", "namespace": targetNS, "name": targetName},
+				},
+			},
+		},
+	}
+}
+
+func TestGetResourceIncludeSource_ManagerSelectionParity(t *testing.T) {
+	t.Run("two visible manager namespaces with get in only one reports manager_ambiguous", func(t *testing.T) {
+		dep, rs, _ := makeMCPTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		nsA := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "argocd-a"}}
+		nsB := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "argocd-b"}}
+		appA := makeMCPTestArgoApp("argocd-a", "api-a", "mcp-argo-a", "prod", "api", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		appB := makeMCPTestArgoApp("argocd-b", "api-b", "mcp-argo-b", "prod", "api", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, nsA, nsB}, []runtime.Object{appA, appB})
+		invalidateTestPermCache()
+		t.Cleanup(invalidateTestPermCache)
+
+		ctx := withRestrictedUser(t, "mcp-two-mgr", []string{"prod", "argocd-a", "argocd-b"})
+		perms := getPermCache().Get("mcp-two-mgr", nil)
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		// User can get Applications only in argocd-a, not argocd-b.
+		perms.SetCanI("get", "argoproj.io", "applications", "argocd-a", true)
+		perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
+
+		res, _, err := handleGetResource(ctx, nil, getResourceInput{
+			Kind:      "Deployment",
+			Namespace: "prod",
+			Name:      "api",
+			Include:   "source",
+			Context:   "none",
+		})
+		if err != nil {
+			t.Fatalf("handleGetResource: %v", err)
+		}
+		var got struct {
+			Source *mcpWorkloadSource `json:"source"`
+		}
+		if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Source == nil {
+			t.Fatal("expected source block")
+		}
+		if got.Source.Deployment != nil {
+			t.Fatalf("expected ambiguous deployment, got %+v", got.Source.Deployment)
+		}
+		if got.Source.DeploymentUnknown != gitops.DeploymentUnknownManagerAmbiguous {
+			t.Fatalf("deploymentUnknown = %q, want %q", got.Source.DeploymentUnknown, gitops.DeploymentUnknownManagerAmbiguous)
+		}
+	})
+
+	t.Run("single visible manager without exact get reports manager_unreadable", func(t *testing.T) {
+		dep, rs, _ := makeMCPTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		nsB := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "argocd-b"}}
+		appB := makeMCPTestArgoApp("argocd-b", "api-b", "mcp-argo-b", "prod", "api", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, nsB}, []runtime.Object{appB})
+		invalidateTestPermCache()
+		t.Cleanup(invalidateTestPermCache)
+
+		ctx := withRestrictedUser(t, "mcp-one-mgr-denied", []string{"prod", "argocd-b"})
+		perms := getPermCache().Get("mcp-one-mgr-denied", nil)
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
+
+		res, _, err := handleGetResource(ctx, nil, getResourceInput{
+			Kind:      "Deployment",
+			Namespace: "prod",
+			Name:      "api",
+			Include:   "source",
+			Context:   "none",
+		})
+		if err != nil {
+			t.Fatalf("handleGetResource: %v", err)
+		}
+		var got struct {
+			Source *mcpWorkloadSource `json:"source"`
+		}
+		if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Source == nil || got.Source.Deployment != nil || got.Source.DeploymentUnknown != gitops.DeploymentUnknownManagerUnreadable {
+			t.Fatalf("got source = %+v, want deploymentUnknown=%q", got.Source, gitops.DeploymentUnknownManagerUnreadable)
+		}
+	})
+}
+
+func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
+	host := newMCPSourceTestRegistry(t, nil)
+
+	const totalDigests = 16
+	isController := true
+	depUID := k8stypes.UID("mcp-many-dep-uid")
+	rsUID := k8stypes.UID("mcp-many-rs-uid")
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "many-digests", UID: depUID},
+		Spec:       appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "many-digests"}}},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "many-digests-rs",
+			UID:       rsUID,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "many-digests", UID: depUID, Controller: &isController,
+			}},
+		},
+	}
+	typedObjs := []runtime.Object{dep, rs}
+	for i := range totalDigests {
+		sha := fmt.Sprintf("%040x", i+1)
+		repo := fmt.Sprintf("acme/svc-%02d", i)
+		digestRef := pushMCPTestOCIImage(t, host, repo, fmt.Sprintf("v%d", i), map[string]string{
+			"org.opencontainers.image.source":   fmt.Sprintf("https://github.com/acme/service-%02d.git", i),
+			"org.opencontainers.image.revision": sha,
+		})
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "prod",
+				Name:      fmt.Sprintf("many-digests-%02d", i),
+				UID:       k8stypes.UID(fmt.Sprintf("mcp-many-pod-uid-%02d", i)),
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: "ReplicaSet", Name: rs.Name, UID: rsUID, Controller: &isController,
+				}},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{{Name: "app", Image: fmt.Sprintf("%s/%s:v%d", host, repo, i)}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:    "app",
+					Image:   fmt.Sprintf("%s/%s:v%d", host, repo, i),
+					ImageID: digestRef,
+					State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				}},
+			},
+		}
+		typedObjs = append(typedObjs, pod)
+	}
+
+	// Argo CD Application with 6 deployed sources -> capped at 4 + omittedSources=2.
+	var histSources []any
+	var histRevs []any
+	for i := range 6 {
+		histSources = append(histSources, map[string]any{
+			"repoURL":        fmt.Sprintf("https://github.com/acme/gitops-%d.git", i),
+			"path":           fmt.Sprintf("envs/prod/part-%d", i),
+			"targetRevision": "main",
+		})
+		histRevs = append(histRevs, fmt.Sprintf("%040x", 100+i))
+	}
+	argoApp := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "argoproj.io/v1alpha1",
+			"kind":       "Application",
+			"metadata":   map[string]any{"namespace": "argocd", "name": "many-app", "uid": "mcp-many-argo"},
+			"spec":       map[string]any{"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"}},
+			"status": map[string]any{
+				"sync": map[string]any{"status": "Synced", "revisions": histRevs},
+				"history": []any{map[string]any{
+					"id": int64(1), "deployedAt": "2026-11-28T10:00:00Z", "revisions": histRevs, "sources": histSources,
+				}},
+				"resources": []any{map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "many-digests"}},
+			},
+		},
+	}
+
+	initMCPWorkloadSourceCaches(t, typedObjs, []runtime.Object{argoApp})
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	res, _, err := handleGetResource(ctx, nil, getResourceInput{
+		Kind:      "Deployment",
+		Namespace: "prod",
+		Name:      "many-digests",
+		Include:   "source",
+		Context:   "none",
+	})
+	if err != nil {
+		t.Fatalf("handleGetResource: %v", err)
+	}
+	body := extractText(t, res)
+	var envelope struct {
+		Source json.RawMessage `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(body), &envelope); err != nil {
+		t.Fatalf("decode envelope: %v", err)
+	}
+	if len(envelope.Source) == 0 {
+		t.Fatalf("missing source block: %s", body)
+	}
+	if len(envelope.Source) > mcpWorkloadSourceMaxBytes {
+		t.Fatalf("source JSON size = %d bytes, exceeds %d byte cap", len(envelope.Source), mcpWorkloadSourceMaxBytes)
+	}
+	var got mcpWorkloadSource
+	if err := json.Unmarshal(envelope.Source, &got); err != nil {
+		t.Fatalf("decode source: %v", err)
+	}
+	if len(got.Images) != mcpWorkloadSourceMaxRows || got.OmittedRows != totalDigests-mcpWorkloadSourceMaxRows {
+		t.Fatalf("images len=%d omittedRows=%d, want %d and %d", len(got.Images), got.OmittedRows, mcpWorkloadSourceMaxRows, totalDigests-mcpWorkloadSourceMaxRows)
+	}
+	if got.Deployment == nil || len(got.Deployment.Sources) != mcpWorkloadSourceMaxDeploymentSources || got.Deployment.OmittedSources != 2 {
+		t.Fatalf("deployment = %+v, want 4 sources + omittedSources=2", got.Deployment)
+	}
+
+	// Worst-case max-length (512B) fields across 10 rows + 4 sources must still enforce <= 8 KiB.
+	longRepo := "https://github.com/acme/" + strings.Repeat("r", 480)
+	longRev := strings.Repeat("a", 40)
+	var bigImages []images.ImageSource
+	for i := range 12 {
+		bigImages = append(bigImages, images.ImageSource{
+			Container:  fmt.Sprintf("container-%02d", i),
+			Kind:       images.ContainerKindContainer,
+			Pods:       1,
+			Provenance: images.ProvenanceRead,
+			Source: imagesource.Evidence{
+				Repository: &imagesource.Fact{Value: longRepo, Origin: imagesource.OriginProvenance},
+				Revision:   &imagesource.Fact{Value: longRev, Origin: imagesource.OriginProvenance},
+			},
+		})
+	}
+	var bigSources []gitops.DeploymentSource
+	for range 6 {
+		bigSources = append(bigSources, gitops.DeploymentSource{
+			RepoURL:        longRepo,
+			Path:           strings.Repeat("p", 300),
+			Revision:       longRev,
+			TargetRevision: strings.Repeat("t", 100),
+		})
+	}
+	proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Workload:   resourceid.NewRef("apps", "Deployment", "prod", "huge"),
+		ObservedAt: "2026-11-28T12:00:00Z",
+		Images:     bigImages,
+		Deployment: &gitops.Deployment{
+			Scope:   gitops.DeploymentScopeManager,
+			Manager: resourceid.NewRef("argoproj.io", "Application", "argocd", "huge"),
+			Tool:    gitops.DeploymentToolArgoCD,
+			Sources: bigSources,
+		},
+	})
+	rawProj, err := json.Marshal(proj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rawProj) > mcpWorkloadSourceMaxBytes {
+		t.Fatalf("worst-case projected source = %d bytes, exceeds %d byte cap", len(rawProj), mcpWorkloadSourceMaxBytes)
+	}
+	if proj.OmittedRows <= 2 {
+		t.Fatalf("expected byte cap to trim extra rows beyond count cap, got omittedRows=%d", proj.OmittedRows)
+	}
+}
+
+func TestGetResourceIncludeSource_WholeFacetDeadlineAndDisconnect(t *testing.T) {
+	t.Run("slow Pod SAR is cut off by whole-facet deadline", func(t *testing.T) {
+		dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+		var sarCancelled atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/apis/authorization.k8s.io/v1/subjectaccessreviews" {
+				http.NotFound(w, r)
+				return
+			}
+			var review authv1.SubjectAccessReview
+			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
+				http.Error(w, "bad review", http.StatusBadRequest)
+				return
+			}
+			if review.Spec.ResourceAttributes.Resource == "pods" && review.Spec.ResourceAttributes.Verb == "get" {
+				select {
+				case <-r.Context().Done():
+					sarCancelled.Store(true)
+					return
+				case <-time.After(3 * time.Second):
+				}
+			}
+			review.Status.Allowed = true
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(review)
+		}))
+		t.Cleanup(srv.Close)
+		client, err := kubernetes.NewForConfig(&rest.Config{
+			Host:          srv.URL,
+			ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+			QPS:           -1,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		k8s.SetTestClient(client)
+		invalidateTestPermCache()
+		t.Cleanup(invalidateTestPermCache)
+
+		perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		seedTestPermCache("mcp-slow-sar", nil, perms)
+
+		prevBudget := mcpWorkloadSourceBudget
+		mcpWorkloadSourceBudget = 80 * time.Millisecond
+		t.Cleanup(func() { mcpWorkloadSourceBudget = prevBudget })
+
+		ctx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "mcp-slow-sar"})
+		res := map[string]any{}
+		start := time.Now()
+		attachWorkloadSource(ctx, k8s.GetResourceCache(), res, "Deployment", "apps", "prod", "api", dep.UID)
+		elapsed := time.Since(start)
+		if elapsed > time.Second {
+			t.Fatalf("slow Pod SAR took %v, expected whole-facet deadline cutoff", elapsed)
+		}
+		if res["source"] != nil {
+			t.Fatalf("unexpected source on slow Pod SAR timeout: %+v", res["source"])
+		}
+		if msg, _ := res["sourceError"].(string); !strings.Contains(msg, "timed out") {
+			t.Fatalf("sourceError = %q, want timed out", msg)
+		}
+	})
+
+	t.Run("caller disconnect cancels in-flight include=source on new MCP protocol", func(t *testing.T) {
+		var slow atomic.Bool
+		regCancelled := make(chan struct{}, 1)
+		host := newMCPSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if slow.Load() {
+					select {
+					case <-r.Context().Done():
+						select {
+						case regCancelled <- struct{}{}:
+						default:
+						}
+						return
+					case <-time.After(4 * time.Second):
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		digestRef := pushMCPTestOCIImage(t, host, "acme/mcp-disc", "v1", map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/mcp-disc",
+			"org.opencontainers.image.revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+		})
+		slow.Store(true)
+
+		dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "disc-api", host+"/acme/mcp-disc:v1", digestRef, "")
+		initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+		mcpSrv := newServer(false, false, "")
+		took := timeToolCalls(mcpSrv)
+		httpSrv := httptest.NewServer(handlerForServer(mcpSrv))
+		defer httpSrv.Close()
+
+		callAndGiveUp(t, httpSrv.URL, discoverProtocolVersion, "get_resource", map[string]any{
+			"kind": "Deployment", "namespace": "prod", "name": "disc-api", "include": "source", "context": "none",
+		})
+		ran := awaitDuration(t, took)
+		if ran > 1200*time.Millisecond {
+			t.Fatalf("get_resource include=source ran %v after client disconnect; want prompt cancellation", ran)
+		}
+		select {
+		case <-regCancelled:
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("expected registry request context to cancel when caller disconnected")
+		}
+	})
+}
+
+func TestGetResourceIncludeSource_LazyNodeSAR(t *testing.T) {
+	initMCPWorkloadSourceCaches(t, nil, nil)
+
+	var nodeSARCalls atomic.Int32
+	k8s.SetTestClient(newMCPSARClient(t, func(a authv1.ResourceAttributes) (allowed, fail bool) {
+		if a.Group == "" && a.Resource == "nodes" && a.Verb == "list" {
+			nodeSARCalls.Add(1)
+		}
+		return true, false
+	}))
+	invalidateTestPermCache()
+	t.Cleanup(invalidateTestPermCache)
+
+	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	seedTestPermCache("mcp-lazy-node", nil, perms)
+
+	ctx := pkgauth.ContextWithUser(t.Context(), &pkgauth.User{Username: "mcp-lazy-node"})
+	res := map[string]any{}
+	attachWorkloadSource(ctx, k8s.GetResourceCache(), res, "Deployment", "apps", "prod", "deleted-api", "")
+	if res["source"] != nil {
+		t.Fatalf("deleted workload returned source: %+v", res["source"])
+	}
+	if msg, _ := res["sourceError"].(string); msg != "workload not found" {
+		t.Fatalf("sourceError = %q, want %q", msg, "workload not found")
+	}
+	if got := nodeSARCalls.Load(); got != 0 {
+		t.Fatalf("deleted workload triggered %d list-nodes SAR calls, want 0", got)
+	}
+}
+
+func extractMCPHTTPResultText(t *testing.T, rec *httptest.ResponseRecorder) string {
+	t.Helper()
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HTTP status = %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	payload := strings.TrimSpace(rec.Body.String())
+	if strings.Contains(rec.Header().Get("Content-Type"), "text/event-stream") {
+		var dataLine string
+		for _, line := range strings.Split(payload, "\n") {
+			if rest, ok := strings.CutPrefix(line, "data:"); ok {
+				dataLine = strings.TrimSpace(rest)
+			}
+		}
+		payload = dataLine
+	}
+	var rpcResp struct {
+		Result struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+		Error any `json:"error"`
+	}
+	if err := json.Unmarshal([]byte(payload), &rpcResp); err != nil {
+		t.Fatalf("decode JSON-RPC response: %v\npayload=%s", err, payload)
+	}
+	if rpcResp.Error != nil {
+		t.Fatalf("unexpected JSON-RPC error: %v", rpcResp.Error)
+	}
+	if len(rpcResp.Result.Content) == 0 {
+		t.Fatalf("empty MCP tool result content: %s", payload)
+	}
+	return rpcResp.Result.Content[0].Text
+}
+
+func TestGetResourceIncludeSource_HTTPServerPolicyIntegration(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
+	const wantUser, wantPass = "ambient-user", "ambient-pass"
+	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":"+wantPass))
+
+	var enforceAuth atomic.Bool
+	host := newMCPSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if enforceAuth.Load() && r.Header.Get("Authorization") != wantAuth {
+				w.Header().Set("WWW-Authenticate", `Basic realm="mcp-http-policy"`)
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	digestRef := pushMCPTestOCIImage(t, host, "acme/http-policy", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/http-policy",
+		"org.opencontainers.image.revision": "ffffffffffffffffffffffffffffffffffffffff",
+	})
+	enforceAuth.Store(true)
+
+	// Pod intentionally has NO pull Secret so only ambient Radar credentials can read the private image.
+	dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "priv-api", host+"/acme/http-policy:v1", digestRef, "")
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+	prevKC := images.SetTestSourceRadarKeychain(staticMCPTestKeychain{
+		auth: &authn.Basic{Username: wantUser, Password: wantPass},
+	})
+	t.Cleanup(func() { images.SetTestSourceRadarKeychain(prevKC) })
+
+	callBody := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_resource","arguments":{"kind":"Deployment","namespace":"prod","name":"priv-api","include":"source","context":"none"}}}`
+	postToolCall := func(h http.Handler, path string, headers map[string]string) mcpWorkloadSource {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "http://localhost"+path, strings.NewReader(callBody))
+		// Explicit loopback RemoteAddr so runtimeLocalCaller sets true; wrapMCPHandler's
+		// WorkloadSourcePolicy must still override it on shared listeners and auth-enabled servers.
+		req.RemoteAddr = "127.0.0.1:12345"
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-06-18")
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		text := extractMCPHTTPResultText(t, rec)
+		var out struct {
+			Source      *mcpWorkloadSource `json:"source"`
+			SourceError string             `json:"sourceError"`
+		}
+		if err := json.Unmarshal([]byte(text), &out); err != nil {
+			t.Fatalf("decode tool text: %v\ntext=%s", err, text)
+		}
+		if out.SourceError != "" || out.Source == nil {
+			t.Fatalf("unexpected sourceError=%q source=%+v", out.SourceError, out.Source)
+		}
+		return *out.Source
+	}
+
+	// 1. Shared unauthenticated listener (ListenAddress: 0.0.0.0): wrapMCPHandler must disable
+	//    ambient Radar credentials on BOTH /mcp and /mcp-readonly even for loopback RemoteAddr.
+	sharedSrv := server.New(server.Config{
+		ListenAddress:      "0.0.0.0",
+		MCPHandler:         NewHandler(),
+		MCPReadOnlyHandler: NewReadOnlyHandler(),
+	})
+	for _, path := range []string{"/mcp", "/mcp-readonly"} {
+		src := postToolCall(sharedSrv.Handler(), path, nil)
+		if len(src.Images) != 1 || src.Images[0].Unknown != images.SourceUnknownAuthRequired {
+			t.Fatalf("shared listener %s from loopback RemoteAddr = %+v, want registry_auth_required (no ambient credentials)", path, src)
+		}
+	}
+
+	// 2. Contrast: local loopback listener (ListenAddress: 127.0.0.1, auth off) allows ambient credentials.
+	localSrv := server.New(server.Config{
+		ListenAddress: "127.0.0.1",
+		MCPHandler:    NewHandler(),
+	})
+	localSrc := postToolCall(localSrv.Handler(), "/mcp", nil)
+	if len(localSrc.Images) != 1 || localSrc.Images[0].Unknown != "" ||
+		localSrc.Images[0].Revision == nil || localSrc.Images[0].Revision.Value != "ffffffffffffffffffffffffffffffffffffffff" {
+		t.Fatalf("local loopback listener = %+v, want ambient credentials to read commit ffff...", localSrc)
+	}
+
+	// 3. Auth-enabled server (proxy auth) on loopback listener: signed-in viewer without
+	//    create pods/exec must NOT get ambient Radar credentials even from loopback RemoteAddr.
+	invalidateTestPermCache()
+	t.Cleanup(invalidateTestPermCache)
+	viewerPerms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+	viewerPerms.SetCanI("get", "apps", "deployments", "prod", true)
+	viewerPerms.SetCanI("list", "", "pods", "prod", true)
+	viewerPerms.SetCanI("get", "", "pods", "prod", true)
+	viewerPerms.SetCanI("create", "", "pods/exec", "prod", false)
+	viewerPerms.SetCanI("list", "", "nodes", "", false)
+	seedTestPermCache("mcp-viewer", nil, viewerPerms)
+
+	authSrv := server.New(server.Config{
+		ListenAddress: "127.0.0.1",
+		AuthConfig: auth.Config{
+			Mode:         "proxy",
+			Secret:       "test-secret",
+			UserHeader:   "X-Forwarded-User",
+			GroupsHeader: "X-Forwarded-Groups",
+		},
+		MCPHandler:         NewHandler(),
+		MCPReadOnlyHandler: NewReadOnlyHandler(),
+	})
+	for _, path := range []string{"/mcp", "/mcp-readonly"} {
+		src := postToolCall(authSrv.Handler(), path, map[string]string{
+			"X-Forwarded-User": "mcp-viewer",
+		})
+		if len(src.Images) != 1 || src.Images[0].Unknown != images.SourceUnknownAuthRequired {
+			t.Fatalf("auth-enabled %s viewer from loopback RemoteAddr = %+v, want registry_auth_required (no ambient credentials)", path, src)
+		}
+	}
 }
