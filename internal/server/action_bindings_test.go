@@ -21,20 +21,19 @@ import (
 // local Radar settings/config, local session/desktop management).
 var nonActionAPIRoutes = map[string]string{
 	// Read-only / preview POST queries.
-	"POST /api/workloads/{kind}/{namespace}/{name}/actions/preview":        "query: reviewed workload preview (read-only)",
-	"POST /api/services/{namespace}/{name}/actions/preview":                "query: reviewed Service routing preview (read-only)",
-	"POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/preview": "query: typed reviewed resource action preview (read-only)",
-	"POST /api/cnpg/clusters/{namespace}/{name}/protection/preview":        "query: CNPG archiving preview (read-only)",
-	"POST /api/gitops/write-evidence":                                      "query: GitOps write-evidence lookup (read-only)",
-	"POST /api/nodes/{name}/drain-plan":                                    "query: node drain plan estimate (read-only)",
-	"POST /api/resources/preview":                                          "query: dry-run YAML preview (read-only)",
-	"POST /api/resources/schemas":                                          "query: OpenAPI schema lookup (read-only)",
-	"POST /api/helm/releases/{namespace}/{name}/source/preview":            "query: Helm source values preview (read-only)",
-	"POST /api/helm/releases/{namespace}/{name}/values/preview":            "query: Helm values preview (read-only)",
-	"POST /api/opencost/application":                                       "query: OpenCost application query (read-only)",
-	"POST /api/opencost/application/trend":                                 "query: OpenCost application trend query (read-only)",
-	"POST /api/prometheus/rightsizing/scan":                                "query: Prometheus rightsizing scan start (read-only)",
-	"DELETE /api/prometheus/rightsizing/scan/{scanId}":                     "local-management: cancel/clear in-memory rightsizing scan",
+	"POST /api/resource-actions/access":                             "query: resource action permission preflight (read-only)",
+	"POST /api/resource-actions/preview":                            "query: resource action preview (read-only)",
+	"POST /api/cnpg/clusters/{namespace}/{name}/protection/preview": "query: CNPG archiving preview (read-only)",
+	"POST /api/gitops/write-evidence":                               "query: GitOps write-evidence lookup (read-only)",
+	"POST /api/nodes/{name}/drain-plan":                             "query: node drain plan estimate (read-only)",
+	"POST /api/resources/preview":                                   "query: dry-run YAML preview (read-only)",
+	"POST /api/resources/schemas":                                   "query: OpenAPI schema lookup (read-only)",
+	"POST /api/helm/releases/{namespace}/{name}/source/preview":     "query: Helm source values preview (read-only)",
+	"POST /api/helm/releases/{namespace}/{name}/values/preview":     "query: Helm values preview (read-only)",
+	"POST /api/opencost/application":                                "query: OpenCost application query (read-only)",
+	"POST /api/opencost/application/trend":                          "query: OpenCost application trend query (read-only)",
+	"POST /api/prometheus/rightsizing/scan":                         "query: Prometheus rightsizing scan start (read-only)",
+	"DELETE /api/prometheus/rightsizing/scan/{scanId}":              "local-management: cancel/clear in-memory rightsizing scan",
 
 	// Local session upgrades and local connection/context controls.
 	"GET /api/local-terminal":                "local-management: local host shell WebSocket upgrade (non-cluster)",
@@ -165,38 +164,37 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		t.Fatal("GET /api/local-terminal was not observed as an explicit local session upgrade exception")
 	}
 
-	// 2b. Scalar, Service, and typed reviewed execute routes must have strictly
-	// disjoint ActionIDs whose union matches the live ReviewedCapability projection.
-	scalarExec := boundRoutes["POST /api/workloads/{kind}/{namespace}/{name}/actions/execute"]
-	serviceExec := boundRoutes["POST /api/services/{namespace}/{name}/actions/execute"]
-	typedExec := boundRoutes["POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute"]
-	if len(scalarExec.ActionIDs) != 12 || len(serviceExec.ActionIDs) != 1 || len(typedExec.ActionIDs) != 3 {
-		t.Fatalf("scalar=%v service=%v typed=%v, want 12 scalar, 1 service, and 3 typed reviewed actions", scalarExec.ActionIDs, serviceExec.ActionIDs, typedExec.ActionIDs)
+	// 2b. Unified resource-actions mounts: exactly the three fixed endpoints
+	// exist (/access, /preview, /execute), execute binds all 16 live reviewable
+	// ActionIDs matching ReviewedCapability, and no old sibling routes remain.
+	if !seenNonAction["POST /api/resource-actions/access"] || !seenNonAction["POST /api/resource-actions/preview"] {
+		t.Fatalf("missing read-only /api/resource-actions/{access,preview} mounts")
 	}
-	if slices.Contains(scalarExec.ActionIDs, pkgactions.ActionServiceSetSelectorLabel) {
-		t.Errorf("Service-only action %q must not be bound to workload execute route: %v", pkgactions.ActionServiceSetSelectorLabel, scalarExec.ActionIDs)
+	unifiedExec, ok := boundRoutes["POST /api/resource-actions/execute"]
+	if !ok || len(unifiedExec.ActionIDs) != 16 {
+		t.Fatalf("POST /api/resource-actions/execute binding = %v (ok=%v), want 16 actions", unifiedExec.ActionIDs, ok)
 	}
-	if !slices.Contains(scalarExec.ActionIDs, pkgactions.ActionDeploymentSetPodTemplateLabel) {
-		t.Errorf("workload execute route missing %q: %v", pkgactions.ActionDeploymentSetPodTemplateLabel, scalarExec.ActionIDs)
+	gotUnified := slices.Clone(unifiedExec.ActionIDs)
+	slices.Sort(gotUnified)
+	if want := reg.ReviewedCapability().Actions; !slices.Equal(gotUnified, want) {
+		t.Fatalf("POST /api/resource-actions/execute ActionIDs = %v, want ReviewedCapability %v", gotUnified, want)
 	}
-	if !slices.Equal(serviceExec.ActionIDs, []pkgactions.ActionID{pkgactions.ActionServiceSetSelectorLabel}) {
-		t.Errorf("service execute route ActionIDs = %v, want [%s]", serviceExec.ActionIDs, pkgactions.ActionServiceSetSelectorLabel)
-	}
-	for _, id := range typedExec.ActionIDs {
-		if slices.Contains(scalarExec.ActionIDs, id) || slices.Contains(serviceExec.ActionIDs, id) {
-			t.Errorf("typed reviewed route action %q overlaps scalar/service reviewed routes", id)
+	for _, oldRoute := range []string{
+		"POST /api/workloads/{kind}/{namespace}/{name}/actions/access",
+		"POST /api/workloads/{kind}/{namespace}/{name}/actions/preview",
+		"POST /api/workloads/{kind}/{namespace}/{name}/actions/execute",
+		"POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/preview",
+		"POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute",
+		"POST /api/services/{namespace}/{name}/actions/access",
+		"POST /api/services/{namespace}/{name}/actions/preview",
+		"POST /api/services/{namespace}/{name}/actions/execute",
+	} {
+		if _, exists := boundRoutes[oldRoute]; exists {
+			t.Errorf("old sibling route %q is still bound", oldRoute)
 		}
-	}
-	for _, id := range serviceExec.ActionIDs {
-		if slices.Contains(scalarExec.ActionIDs, id) || slices.Contains(typedExec.ActionIDs, id) {
-			t.Errorf("service reviewed route action %q overlaps scalar/typed reviewed routes", id)
+		if seenNonAction[oldRoute] {
+			t.Errorf("old sibling route %q is still mounted", oldRoute)
 		}
-	}
-	combined := append(slices.Clone(scalarExec.ActionIDs), serviceExec.ActionIDs...)
-	combined = append(combined, typedExec.ActionIDs...)
-	slices.Sort(combined)
-	if want := reg.ReviewedCapability().Actions; !slices.Equal(combined, want) {
-		t.Fatalf("union of reviewed route bindings = %v, want ReviewedCapability %v", combined, want)
 	}
 
 	// 3. Mounted Helm transport aliases, CAPI connect, Job suspend/resume, and ExternalSecret refresh bindings.
@@ -250,9 +248,7 @@ func TestHTTPRouteWalkBindsAllEffectfulRoutesAndGETSessionUpgrades(t *testing.T)
 		}
 	}
 
-	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/actions/execute", reg.ReviewedActionIDs(pkgactions.ReviewRouteScalar))
-	expectSet("POST /api/services/{namespace}/{name}/actions/execute", reg.ReviewedActionIDs(pkgactions.ReviewRouteService))
-	expectSet("POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/execute", reg.ReviewedActionIDs(pkgactions.ReviewRouteTyped))
+	expectSet("POST /api/resource-actions/execute", reg.ReviewedActionIDs())
 	expectSet("POST /api/workloads/{kind}/{namespace}/{name}/restart", []pkgactions.ActionID{
 		pkgactions.ActionDeploymentRestart,
 		pkgactions.ActionStatefulSetRestart,
@@ -351,7 +347,6 @@ func TestBoundHTTPHandlersPreserveNativeBehaviorAndKindSpellings(t *testing.T) {
 		{"/api/workloads/ro/prod/web/restart", ""},
 		{"/api/workloads/deploy/prod/web/scale", `{"replicas":2}`},
 		{"/api/workloads/ro/prod/web/scale", `{"replicas":2}`},
-		{"/api/workloads/ro/prod/web/actions/preview", `{"action":"scale","parameters":{"replicas":2}}`},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1"+tc.path, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
@@ -365,14 +360,22 @@ func TestBoundHTTPHandlersPreserveNativeBehaviorAndKindSpellings(t *testing.T) {
 		t.Fatalf("rejected requests reached Kubernetes: %v", dyn.Actions())
 	}
 
-	// 4. Reviewed workload endpoint preserves BuiltinForName aliases (e.g. "deploy").
+	// 4. Unified resource-actions preview rejects noncanonical action IDs and accepts canonical actionId.
 	{
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/workloads/deploy/prod/web/actions/preview", strings.NewReader(`{"action":"pause"}`))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/preview", strings.NewReader(`{"actionId":"apps/deploy/pause","target":{"namespace":"prod","name":"web"}}`))
 		req.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
 		router.ServeHTTP(w, req)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("noncanonical actionId preview status = %d, want 400 (body %s)", w.Code, w.Body.String())
+		}
+
+		req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/preview", strings.NewReader(`{"actionId":"apps/Deployment/pause","target":{"namespace":"prod","name":"web"}}`))
+		req.Header.Set("Content-Type", "application/json")
+		w = httptest.NewRecorder()
+		router.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
-			t.Errorf("POST /api/workloads/deploy/.../actions/preview status = %d, want 200 (body %s)", w.Code, w.Body.String())
+			t.Errorf("POST /api/resource-actions/preview status = %d, want 200 (body %s)", w.Code, w.Body.String())
 		}
 	}
 

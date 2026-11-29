@@ -70,37 +70,14 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		t.Errorf("family count = %d, want %d (%v)", len(byFamily), len(wantFamilies), byFamily)
 	}
 
-	// Only entries with live callable review implementations are advertised:
-	// 12 scalar workload actions + 1 Service routing action + 3 typed reviewed actions = 16 total,
-	// with pairwise strictly disjoint route sets.
+	// Only entries with live installed preview-and-execute handlers are advertised:
+	// 11 scalar workload actions + 2 routing label actions + 3 typed actions = 16 total on one unified API.
 	cap := reg.ReviewedCapability()
 	if len(cap.Actions) != 16 {
 		t.Fatalf("ReviewedCapability().Actions count = %d, want 16 (%v)", len(cap.Actions), cap.Actions)
 	}
-	scalarIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteScalar)
-	serviceIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteService)
-	typedIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteTyped)
-	if len(scalarIDs) != 12 || len(serviceIDs) != 1 || len(typedIDs) != 3 {
-		t.Fatalf("scalar=%d (%v) service=%d (%v) typed=%d (%v), want 12, 1, and 3", len(scalarIDs), scalarIDs, len(serviceIDs), serviceIDs, len(typedIDs), typedIDs)
-	}
-	if !slices.Contains(scalarIDs, pkgactions.ActionDeploymentSetPodTemplateLabel) {
-		t.Errorf("scalar reviewed actions missing %q: %v", pkgactions.ActionDeploymentSetPodTemplateLabel, scalarIDs)
-	}
-	if slices.Contains(scalarIDs, pkgactions.ActionServiceSetSelectorLabel) {
-		t.Errorf("Service-only action %q must not be attached to scalar workload route: %v", pkgactions.ActionServiceSetSelectorLabel, scalarIDs)
-	}
-	if !slices.Equal(serviceIDs, []pkgactions.ActionID{pkgactions.ActionServiceSetSelectorLabel}) {
-		t.Errorf("service reviewed actions = %v, want [%s]", serviceIDs, pkgactions.ActionServiceSetSelectorLabel)
-	}
-	for _, id := range typedIDs {
-		if slices.Contains(scalarIDs, id) || slices.Contains(serviceIDs, id) {
-			t.Errorf("typed action %q overlaps scalar/service route IDs", id)
-		}
-	}
-	for _, id := range serviceIDs {
-		if slices.Contains(scalarIDs, id) || slices.Contains(typedIDs, id) {
-			t.Errorf("service action %q overlaps scalar/typed route IDs", id)
-		}
+	if !slices.Equal(reg.ReviewedActionIDs(), cap.Actions) {
+		t.Fatalf("ReviewedActionIDs() = %v, want %v", reg.ReviewedActionIDs(), cap.Actions)
 	}
 	for _, id := range cap.Actions {
 		if _, ok := pkgactions.LookupByID(id); !ok {

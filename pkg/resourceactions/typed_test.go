@@ -9,21 +9,23 @@ import (
 	"time"
 )
 
-type typedReviewFixturePair struct {
-	Preview TypedReviewPreview       `json:"preview"`
-	Execute TypedReviewExecuteResult `json:"execute"`
+type actionFixturePair struct {
+	Preview ActionPreview       `json:"preview"`
+	Execute ActionExecuteResult `json:"execute"`
 }
 
-type typedReviewFixtureSet struct {
-	Rollback typedReviewFixturePair `json:"rollback"`
-	Trigger  typedReviewFixturePair `json:"trigger"`
-	Evict    typedReviewFixturePair `json:"evict"`
+type actionFixtureSet struct {
+	Scale    actionFixturePair `json:"scale"`
+	Restart  actionFixturePair `json:"restart"`
+	Rollback actionFixturePair `json:"rollback"`
+	Trigger  actionFixturePair `json:"trigger"`
+	Evict    actionFixturePair `json:"evict"`
 }
 
-func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
+func representativeActionFixtures(t *testing.T) actionFixtureSet {
 	t.Helper()
 
-	rollbackTarget := ReviewedTarget{
+	deployTarget := ObservedTarget{
 		Group:           "apps",
 		Kind:            "Deployment",
 		Namespace:       "shop",
@@ -32,10 +34,77 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		ResourceVersion: "412",
 		Generation:      7,
 	}
+
+	scalePreview, err := NewActionPreview(
+		ActionDeploymentScale,
+		deployTarget,
+		ScaleParams{Replicas: 5},
+		strings.Repeat("4", 64),
+		FieldChange{
+			Field:  "spec.replicas",
+			Before: int64(2),
+			After:  int64(5),
+			Effect: "The workload controller reconciles the requested replica count.",
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionPreview(scale): %v", err)
+	}
+	scaleExec, err := NewActionExecuteResult(
+		ActionDeploymentScale,
+		deployTarget,
+		OutcomeStored,
+		FieldChangeResult{
+			Field:           "spec.replicas",
+			Before:          int64(2),
+			After:           int64(5),
+			Effect:          "The workload controller reconciles the requested replica count.",
+			ResourceVersion: "415",
+			Generation:      8,
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionExecuteResult(scale): %v", err)
+	}
+
+	restartAt := "2026-11-28T12:00:00.123456789Z"
+	restartPreview, err := NewActionPreview(
+		ActionDeploymentRestart,
+		deployTarget,
+		RestartExecuteParams{RestartAt: restartAt},
+		strings.Repeat("5", 64),
+		FieldChange{
+			Field:  `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`,
+			Before: nil,
+			After:  restartAt,
+			Effect: "The workload controller rolls Pods using its configured update strategy.",
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionPreview(restart): %v", err)
+	}
+	restartExec, err := NewActionExecuteResult(
+		ActionDeploymentRestart,
+		deployTarget,
+		OutcomeStored,
+		FieldChangeResult{
+			Field:           `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`,
+			Before:          nil,
+			After:           restartAt,
+			Effect:          "The workload controller rolls Pods using its configured update strategy.",
+			ResourceVersion: "416",
+			Generation:      8,
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewActionExecuteResult(restart): %v", err)
+	}
+
 	rollbackDigest := "sha256:" + strings.Repeat("a", 64)
-	rollbackPreview, err := NewTypedReviewPreview(
+	rollbackPreview, err := NewActionPreview(
 		ActionDeploymentRollback,
-		rollbackTarget,
+		deployTarget,
+		RollbackParams{Revision: 5},
 		strings.Repeat("1", 64),
 		DeploymentRollbackPreviewChange{
 			Revision:       5,
@@ -49,11 +118,12 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewPreview(rollback): %v", err)
+		t.Fatalf("NewActionPreview(rollback): %v", err)
 	}
-	rollbackExec, err := NewTypedReviewExecuteResult(
+	rollbackExec, err := NewActionExecuteResult(
 		ActionDeploymentRollback,
-		rollbackTarget,
+		deployTarget,
+		OutcomeStored,
 		DeploymentRollbackResult{
 			Revision:        5,
 			ReplicaSetName:  "checkout-6f8b9c7d5",
@@ -64,10 +134,10 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewExecuteResult(rollback): %v", err)
+		t.Fatalf("NewActionExecuteResult(rollback): %v", err)
 	}
 
-	triggerTarget := ReviewedTarget{
+	triggerTarget := ObservedTarget{
 		Group:           "batch",
 		Kind:            "CronJob",
 		Namespace:       "shop",
@@ -77,9 +147,10 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		Generation:      3,
 	}
 	triggerDigest := "sha256:" + strings.Repeat("b", 64)
-	triggerPreview, err := NewTypedReviewPreview(
+	triggerPreview, err := NewActionPreview(
 		ActionCronJobTrigger,
 		triggerTarget,
+		CronJobTriggerExecuteParams{JobName: "nightly-reconcile-manual-7f9k2"},
 		strings.Repeat("2", 64),
 		CronJobTriggerPreviewChange{
 			JobName:       "nightly-reconcile-manual-7f9k2",
@@ -87,11 +158,12 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewPreview(trigger): %v", err)
+		t.Fatalf("NewActionPreview(trigger): %v", err)
 	}
-	triggerExec, err := NewTypedReviewExecuteResult(
+	triggerExec, err := NewActionExecuteResult(
 		ActionCronJobTrigger,
 		triggerTarget,
+		OutcomeCreated,
 		CronJobTriggerResult{
 			JobNamespace:  "shop",
 			JobName:       "nightly-reconcile-manual-7f9k2",
@@ -100,10 +172,10 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewExecuteResult(trigger): %v", err)
+		t.Fatalf("NewActionExecuteResult(trigger): %v", err)
 	}
 
-	evictTarget := ReviewedTarget{
+	evictTarget := ObservedTarget{
 		Group:           "",
 		Kind:            "Pod",
 		Namespace:       "shop",
@@ -111,9 +183,10 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		UID:             "pod-uid-3",
 		ResourceVersion: "1205",
 	}
-	evictPreview, err := NewTypedReviewPreview(
+	evictPreview, err := NewActionPreview(
 		ActionPodEvict,
 		evictTarget,
+		nil,
 		strings.Repeat("3", 64),
 		PodEvictPreviewChange{
 			Controller: PodControllerRef{Kind: "ReplicaSet", Name: "checkout-6f8b9c7d5"},
@@ -124,28 +197,31 @@ func representativeTypedFixtures(t *testing.T) typedReviewFixtureSet {
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewPreview(evict): %v", err)
+		t.Fatalf("NewActionPreview(evict): %v", err)
 	}
-	evictExec, err := NewTypedReviewExecuteResult(
+	evictExec, err := NewActionExecuteResult(
 		ActionPodEvict,
 		evictTarget,
+		OutcomeAccepted,
 		PodEvictResult{
 			Accepted: true,
 		},
 	)
 	if err != nil {
-		t.Fatalf("NewTypedReviewExecuteResult(evict): %v", err)
+		t.Fatalf("NewActionExecuteResult(evict): %v", err)
 	}
 
-	return typedReviewFixtureSet{
-		Rollback: typedReviewFixturePair{Preview: rollbackPreview, Execute: rollbackExec},
-		Trigger:  typedReviewFixturePair{Preview: triggerPreview, Execute: triggerExec},
-		Evict:    typedReviewFixturePair{Preview: evictPreview, Execute: evictExec},
+	return actionFixtureSet{
+		Scale:    actionFixturePair{Preview: scalePreview, Execute: scaleExec},
+		Restart:  actionFixturePair{Preview: restartPreview, Execute: restartExec},
+		Rollback: actionFixturePair{Preview: rollbackPreview, Execute: rollbackExec},
+		Trigger:  actionFixturePair{Preview: triggerPreview, Execute: triggerExec},
+		Evict:    actionFixturePair{Preview: evictPreview, Execute: evictExec},
 	}
 }
 
-func TestTypedReviewFixtureAgreement(t *testing.T) {
-	want := representativeTypedFixtures(t)
+func TestActionFixtureAgreement(t *testing.T) {
+	want := representativeActionFixtures(t)
 	wantBytes, err := json.MarshalIndent(want, "", "  ")
 	if err != nil {
 		t.Fatalf("MarshalIndent: %v", err)
@@ -160,7 +236,6 @@ func TestTypedReviewFixtureAgreement(t *testing.T) {
 		t.Fatalf("testdata/typed_review_fixtures.json does not match Go-marshalled representative values\ngot:\n%s\nwant:\n%s", gotBytes, wantBytes)
 	}
 
-	// Decode every pair through the strict top-level decoders and verify concrete types.
 	var rawSet map[string]struct {
 		Preview json.RawMessage `json:"preview"`
 		Execute json.RawMessage `json:"execute"`
@@ -171,28 +246,40 @@ func TestTypedReviewFixtureAgreement(t *testing.T) {
 
 	for name, pair := range rawSet {
 		t.Run(name, func(t *testing.T) {
-			prevEnv, prevChange, err := DecodeTypedReviewPreview(pair.Preview)
+			prevEnv, prevChange, err := DecodeActionPreview(pair.Preview)
 			if err != nil {
-				t.Fatalf("DecodeTypedReviewPreview(%s): %v", name, err)
+				t.Fatalf("DecodeActionPreview(%s): %v", name, err)
 			}
-			execEnv, execRes, err := DecodeTypedReviewExecuteResult(pair.Execute)
+			execEnv, execRes, err := DecodeActionExecuteResult(pair.Execute)
 			if err != nil {
-				t.Fatalf("DecodeTypedReviewExecuteResult(%s): %v", name, err)
+				t.Fatalf("DecodeActionExecuteResult(%s): %v", name, err)
 			}
 			if prevEnv.ActionID != execEnv.ActionID || prevEnv.Target != execEnv.Target {
 				t.Fatalf("preview/execute envelope mismatch: prev=%+v exec=%+v", prevEnv, execEnv)
 			}
 			switch prevEnv.ActionID {
+			case ActionDeploymentScale:
+				c := prevChange.(FieldChange)
+				r := execRes.(FieldChangeResult)
+				if execEnv.Outcome != OutcomeStored || c.Field != r.Field || r.ResourceVersion != "415" || r.Generation != 8 {
+					t.Fatalf("scale preview/result mismatch: %+v vs %+v (outcome=%s)", c, r, execEnv.Outcome)
+				}
+			case ActionDeploymentRestart:
+				c := prevChange.(FieldChange)
+				r := execRes.(FieldChangeResult)
+				if execEnv.Outcome != OutcomeStored || c.After != r.After || r.ResourceVersion != "416" {
+					t.Fatalf("restart preview/result mismatch: %+v vs %+v (outcome=%s)", c, r, execEnv.Outcome)
+				}
 			case ActionDeploymentRollback:
 				c := prevChange.(DeploymentRollbackPreviewChange)
 				r := execRes.(DeploymentRollbackResult)
-				if c.Revision != r.Revision || c.ReplicaSetUID != r.ReplicaSetUID || c.TemplateDigest != r.TemplateDigest {
+				if execEnv.Outcome != OutcomeStored || c.Revision != r.Revision || c.ReplicaSetUID != r.ReplicaSetUID || c.TemplateDigest != r.TemplateDigest {
 					t.Fatalf("rollback preview/result mismatch: %+v vs %+v", c, r)
 				}
 			case ActionCronJobTrigger:
 				c := prevChange.(CronJobTriggerPreviewChange)
 				r := execRes.(CronJobTriggerResult)
-				if c.JobName != r.JobName || c.PayloadDigest != r.PayloadDigest || r.JobNamespace != execEnv.Target.Namespace {
+				if execEnv.Outcome != OutcomeCreated || c.JobName != r.JobName || c.PayloadDigest != r.PayloadDigest || r.JobNamespace != execEnv.Target.Namespace {
 					t.Fatalf("trigger preview/result mismatch: %+v vs %+v", c, r)
 				}
 			case ActionPodEvict:
@@ -201,8 +288,8 @@ func TestTypedReviewFixtureAgreement(t *testing.T) {
 					t.Fatalf("evict preview missing required controller: %+v", c)
 				}
 				r := execRes.(PodEvictResult)
-				if !r.Accepted {
-					t.Fatalf("evict result invalid: %+v", r)
+				if execEnv.Outcome != OutcomeAccepted || !r.Accepted {
+					t.Fatalf("evict result invalid: %+v (outcome=%s)", r, execEnv.Outcome)
 				}
 			default:
 				t.Fatalf("unexpected actionId %q", prevEnv.ActionID)
@@ -218,31 +305,34 @@ func TestTypedActionParametersValidation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing rollback spec")
 	}
-	for _, execute := range []bool{false, true} {
-		got, err := DecodeReviewedParameters(rollbackSpec, json.RawMessage(`{"revision":3}`), execute, now)
+	for _, stage := range []ActionStage{StagePreview, StageExecute} {
+		got, err := DecodeActionParameters(rollbackSpec, json.RawMessage(`{"revision":3}`), stage, now)
 		if err != nil || got != (RollbackParams{Revision: 3}) {
-			t.Fatalf("rollback execute=%v valid revision: got %+v, err %v", execute, got, err)
+			t.Fatalf("rollback stage=%s valid revision: got %+v, err %v", stage, got, err)
 		}
 		for _, bad := range []string{``, `null`, `{}`, `{"revision":0}`, `{"revision":-2}`, `{"revision":null}`, `{"revision":"3"}`, `{"revision":3,"extra":1}`, `{"revision":1,"revision":2}`} {
-			if _, err := DecodeReviewedParameters(rollbackSpec, json.RawMessage(bad), execute, now); err == nil {
-				t.Errorf("rollback execute=%v accepted %s", execute, bad)
+			if _, err := DecodeActionParameters(rollbackSpec, json.RawMessage(bad), stage, now); err == nil {
+				t.Errorf("rollback stage=%s accepted %s", stage, bad)
 			}
 		}
+	}
+	if _, err := DecodeActionParameters(rollbackSpec, nil, StageAccess, now); err != nil {
+		t.Fatalf("rollback access rejected omitted params: %v", err)
 	}
 
 	triggerSpec, ok := LookupByID(ActionCronJobTrigger)
 	if !ok {
 		t.Fatal("missing trigger spec")
 	}
-	if got, err := DecodeReviewedParameters(triggerSpec, nil, false, now); err != nil || got != (NoParams{}) {
+	if got, err := DecodeActionParameters(triggerSpec, nil, StagePreview, now); err != nil || got != (NoParams{}) {
 		t.Fatalf("trigger preview with no params: got %+v, err %v", got, err)
 	}
 	for _, bad := range []string{`{}`, `null`, `{"jobName":"nightly-manual-1"}`} {
-		if _, err := DecodeReviewedParameters(triggerSpec, json.RawMessage(bad), false, now); err == nil {
+		if _, err := DecodeActionParameters(triggerSpec, json.RawMessage(bad), StagePreview, now); err == nil {
 			t.Errorf("trigger preview accepted %s", bad)
 		}
 	}
-	if got, err := DecodeReviewedParameters(triggerSpec, json.RawMessage(`{"jobName":"nightly-manual-7f9k2"}`), true, now); err != nil || got != (CronJobTriggerExecuteParams{JobName: "nightly-manual-7f9k2"}) {
+	if got, err := DecodeActionParameters(triggerSpec, json.RawMessage(`{"jobName":"nightly-manual-7f9k2"}`), StageExecute, now); err != nil || got != (CronJobTriggerExecuteParams{JobName: "nightly-manual-7f9k2"}) {
 		t.Fatalf("trigger execute valid jobName: got %+v, err %v", got, err)
 	}
 	tooLong := strings.Repeat("a", MaxTriggerJobNameLength+1)
@@ -259,7 +349,7 @@ func TestTypedActionParametersValidation(t *testing.T) {
 		`{"jobName":"` + tooLong + `"}`,
 		`{"jobName":"nightly-1","provenance":"unused"}`,
 	} {
-		if _, err := DecodeReviewedParameters(triggerSpec, json.RawMessage(bad), true, now); err == nil {
+		if _, err := DecodeActionParameters(triggerSpec, json.RawMessage(bad), StageExecute, now); err == nil {
 			t.Errorf("trigger execute accepted %s", bad)
 		}
 	}
@@ -268,103 +358,113 @@ func TestTypedActionParametersValidation(t *testing.T) {
 	if !ok {
 		t.Fatal("missing evict spec")
 	}
-	for _, execute := range []bool{false, true} {
-		if got, err := DecodeReviewedParameters(evictSpec, nil, execute, now); err != nil || got != (NoParams{}) {
-			t.Fatalf("evict execute=%v with no params: got %+v, err %v", execute, got, err)
+	for _, stage := range []ActionStage{StageAccess, StagePreview, StageExecute} {
+		if got, err := DecodeActionParameters(evictSpec, nil, stage, now); err != nil || got != (NoParams{}) {
+			t.Fatalf("evict stage=%s with no params: got %+v, err %v", stage, got, err)
 		}
 		for _, bad := range []string{`{}`, `null`, `{"gracePeriodSeconds":10}`} {
-			if _, err := DecodeReviewedParameters(evictSpec, json.RawMessage(bad), execute, now); err == nil {
-				t.Errorf("evict execute=%v accepted %s", execute, bad)
+			if _, err := DecodeActionParameters(evictSpec, json.RawMessage(bad), stage, now); err == nil {
+				t.Errorf("evict stage=%s accepted %s", stage, bad)
 			}
 		}
 	}
 }
 
-func TestTypedReviewRejectsInvalidEnvelopesAndPayloads(t *testing.T) {
-	fixtures := representativeTypedFixtures(t)
+func TestAdditiveResponseDecodingAndStrictInvariants(t *testing.T) {
+	fixtures := representativeActionFixtures(t)
 	validRollbackPreview, _ := json.Marshal(fixtures.Rollback.Preview)
+	validScalePreview, _ := json.Marshal(fixtures.Scale.Preview)
 	validEvictExec, _ := json.Marshal(fixtures.Evict.Execute)
+	validTriggerExec, _ := json.Marshal(fixtures.Trigger.Execute)
 
-	// Unknown field on envelope or payload rejected.
-	if _, _, err := DecodeTypedReviewPreview([]byte(strings.Replace(string(validRollbackPreview), `"reviewToken"`, `"extra":1,"reviewToken"`, 1))); err == nil {
-		t.Error("DecodeTypedReviewPreview accepted unknown envelope field")
+	// Additive unknown fields on envelope, target, change, and result are accepted.
+	if _, _, err := DecodeActionPreview([]byte(strings.Replace(string(validRollbackPreview), `"previewToken"`, `"futureEnvelopeField":1,"previewToken"`, 1))); err != nil {
+		t.Errorf("DecodeActionPreview rejected additive envelope field: %v", err)
 	}
-	if _, _, err := DecodeTypedReviewPreview([]byte(strings.Replace(string(validRollbackPreview), `"revision":5`, `"revision":5,"rawTemplate":"secret"`, 1))); err == nil {
-		t.Error("DecodeTypedReviewPreview accepted unknown change field")
+	if _, _, err := DecodeActionPreview([]byte(strings.Replace(string(validScalePreview), `"field":"spec.replicas"`, `"field":"spec.replicas","routingImpact":{"matchedPods":3}`, 1))); err != nil {
+		t.Errorf("DecodeActionPreview rejected additive change field: %v", err)
 	}
-
-	// Scalar actionId rejected on typed preview envelope.
-	if _, _, err := DecodeTypedReviewPreview([]byte(strings.Replace(string(validRollbackPreview), string(ActionDeploymentRollback), string(ActionDeploymentScale), 1))); err == nil {
-		t.Error("DecodeTypedReviewPreview accepted scalar actionId")
+	if _, _, err := DecodeActionExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"accepted":true,"futureDetail":"ok"`, 1))); err != nil {
+		t.Errorf("DecodeActionExecuteResult rejected additive result field: %v", err)
 	}
-
-	// Evict result with accepted:false or legacy duplicate podUID rejected.
-	if _, _, err := DecodeTypedReviewExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"accepted":false`, 1))); err == nil {
-		t.Error("DecodeTypedReviewExecuteResult accepted evict accepted=false")
-	}
-	if _, _, err := DecodeTypedReviewExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"podUID":"pod-uid-3","accepted":true`, 1))); err == nil {
-		t.Error("DecodeTypedReviewExecuteResult accepted legacy podUID on PodEvictResult")
+	if _, err := DecodeActionAccessResponse([]byte(`{"actionId":"core/Pod/evict","access":"allowed","futureHint":"ok"}`)); err != nil {
+		t.Errorf("DecodeActionAccessResponse rejected additive field: %v", err)
 	}
 
-	// Evict preview without required controller or with nil podDisruptionBudgets or blank nodeName rejected.
-	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{}); err == nil {
-		t.Error("NewTypedReviewPreview accepted evict preview without controller")
+	// Duplicate keys are still rejected everywhere.
+	if _, _, err := DecodeActionPreview([]byte(strings.Replace(string(validRollbackPreview), `"revision":5`, `"revision":5,"revision":6`, 1))); err == nil {
+		t.Error("DecodeActionPreview accepted duplicate key in change")
 	}
-	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+	if _, _, err := DecodeActionExecuteResult([]byte(strings.Replace(string(validEvictExec), `"outcome":"accepted"`, `"outcome":"stored","outcome":"accepted"`, 1))); err == nil {
+		t.Error("DecodeActionExecuteResult accepted duplicate key in envelope")
+	}
+
+	// Executable preview.parameters remain strictly validated (unknown field or mismatch rejected).
+	if _, _, err := DecodeActionPreview([]byte(strings.Replace(string(validScalePreview), `"replicas":5`, `"replicas":5,"extraParam":true`, 1))); err == nil {
+		t.Error("DecodeActionPreview accepted unknown key in executable parameters")
+	}
+	if _, _, err := DecodeActionPreview([]byte(strings.Replace(string(validScalePreview), `"replicas":5`, `"replicas":4`, 1))); err == nil {
+		t.Error("DecodeActionPreview accepted parameters.replicas mismatching change.after")
+	}
+
+	// Wrong outcome or invalid result semantics are rejected.
+	if _, _, err := DecodeActionExecuteResult([]byte(strings.Replace(string(validEvictExec), `"outcome":"accepted"`, `"outcome":"stored"`, 1))); err == nil {
+		t.Error("DecodeActionExecuteResult accepted wrong outcome for evict")
+	}
+	if _, _, err := DecodeActionExecuteResult([]byte(strings.Replace(string(validEvictExec), `"accepted":true`, `"accepted":false`, 1))); err == nil {
+		t.Error("DecodeActionExecuteResult accepted evict accepted=false")
+	}
+	if _, _, err := DecodeActionExecuteResult([]byte(strings.Replace(string(validTriggerExec), `"outcome":"created"`, `"outcome":"stored"`, 1))); err == nil {
+		t.Error("DecodeActionExecuteResult accepted wrong outcome for trigger")
+	}
+
+	// Evict preview without required controller, blank nodeName, or nil podDisruptionBudgets rejected.
+	if _, err := NewActionPreview(ActionPodEvict, fixtures.Evict.Preview.Target, nil, strings.Repeat("3", 64), PodEvictPreviewChange{}); err == nil {
+		t.Error("NewActionPreview accepted evict preview without controller")
+	}
+	if _, err := NewActionPreview(ActionPodEvict, fixtures.Evict.Preview.Target, nil, strings.Repeat("3", 64), PodEvictPreviewChange{
 		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
 		NodeName:   "   ",
 	}); err == nil {
-		t.Error("NewTypedReviewPreview accepted evict preview with whitespace nodeName")
+		t.Error("NewActionPreview accepted evict preview with whitespace nodeName")
 	}
-	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+	if _, err := NewActionPreview(ActionPodEvict, fixtures.Evict.Preview.Target, nil, strings.Repeat("3", 64), PodEvictPreviewChange{
 		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
 		Disruption: &PodDisruptionContext{},
 	}); err == nil {
-		t.Error("NewTypedReviewPreview accepted evict preview with nil podDisruptionBudgets")
+		t.Error("NewActionPreview accepted evict preview with nil podDisruptionBudgets")
 	}
-	// Checked zero matching PDBs is valid when explicitly represented as empty slice.
-	if _, err := NewTypedReviewPreview(ActionPodEvict, fixtures.Evict.Preview.Target, strings.Repeat("3", 64), PodEvictPreviewChange{
+	if _, err := NewActionPreview(ActionPodEvict, fixtures.Evict.Preview.Target, nil, strings.Repeat("3", 64), PodEvictPreviewChange{
 		Controller: PodControllerRef{Kind: "ReplicaSet", Name: "web"},
 		Disruption: &PodDisruptionContext{PodDisruptionBudgets: []string{}},
 	}); err != nil {
-		t.Errorf("NewTypedReviewPreview rejected checked zero-PDB disruption context: %v", err)
+		t.Errorf("NewActionPreview rejected checked zero-PDB disruption context: %v", err)
 	}
 
-	// Mismatched Go concrete type rejected by constructors.
-	if _, err := NewTypedReviewPreview(ActionDeploymentRollback, fixtures.Rollback.Preview.Target, strings.Repeat("1", 64), PodEvictPreviewChange{}); err == nil {
-		t.Error("NewTypedReviewPreview accepted mismatched payload type")
+	// Mismatched Go concrete type or trigger jobUID == target.UID rejected.
+	if _, err := NewActionPreview(ActionDeploymentRollback, fixtures.Rollback.Preview.Target, RollbackParams{Revision: 5}, strings.Repeat("1", 64), PodEvictPreviewChange{}); err == nil {
+		t.Error("NewActionPreview accepted mismatched payload type")
 	}
-	if _, err := NewTypedReviewExecuteResult(ActionCronJobTrigger, fixtures.Trigger.Execute.Target, CronJobTriggerResult{
+	if _, err := NewActionExecuteResult(ActionCronJobTrigger, fixtures.Trigger.Execute.Target, OutcomeCreated, CronJobTriggerResult{
 		JobNamespace:  "shop",
 		JobName:       "nightly-manual-1",
-		JobUID:        fixtures.Trigger.Execute.Target.UID, // must differ from CronJob UID
+		JobUID:        fixtures.Trigger.Execute.Target.UID,
 		PayloadDigest: "sha256:" + strings.Repeat("b", 64),
 	}); err == nil {
-		t.Error("NewTypedReviewExecuteResult accepted trigger jobUID equal to CronJob UID")
+		t.Error("NewActionExecuteResult accepted trigger jobUID equal to CronJob UID")
 	}
-}
 
-func TestScalarReviewViewJSONPreserved(t *testing.T) {
-	view := ReviewView{
-		Action:          VerbScale,
-		Kind:            "Deployment",
-		Namespace:       "shop",
-		Name:            "checkout",
-		UID:             "deploy-uid-1",
-		ResourceVersion: "412",
-		Generation:      7,
-		ReviewToken:     strings.Repeat("ab", 32),
-		Field:           "spec.replicas",
-		Before:          int64(2),
-		After:           int64(5),
-		Effect:          "The workload controller reconciles the requested replica count.",
+	// Cluster-scoped ObservedTarget omits namespace cleanly.
+	nodeSpec := Spec{
+		ID:         "core/Node/cordon",
+		Key:        ActionKey{Group: "", Kind: "Node", Action: "cordon"},
+		Target:     TargetResource{Group: "", Version: "v1", Kind: "Node", Resource: "nodes", Scope: ScopeCluster},
+		Reviewable: true,
 	}
-	got, err := json.Marshal(view)
-	if err != nil {
-		t.Fatalf("Marshal scalar ReviewView: %v", err)
+	if err := ValidateObservedTarget(nodeSpec, ObservedTarget{Group: "", Kind: "Node", Name: "node-1", UID: "n-1", ResourceVersion: "12"}); err != nil {
+		t.Fatalf("ValidateObservedTarget(cluster) failed: %v", err)
 	}
-	want := `{"action":"scale","kind":"Deployment","namespace":"shop","name":"checkout","uid":"deploy-uid-1","resourceVersion":"412","generation":7,"reviewToken":"` + strings.Repeat("ab", 32) + `","field":"spec.replicas","before":2,"after":5,"effect":"The workload controller reconciles the requested replica count."}`
-	if string(got) != want {
-		t.Fatalf("scalar ReviewView JSON changed:\ngot:  %s\nwant: %s", got, want)
+	if err := ValidateObservedTarget(nodeSpec, ObservedTarget{Group: "", Kind: "Node", Namespace: "default", Name: "node-1", UID: "n-1", ResourceVersion: "12"}); err == nil {
+		t.Error("ValidateObservedTarget(cluster) accepted namespace")
 	}
 }

@@ -114,22 +114,6 @@ const (
 	ActionPodEvict           ActionID = "core/Pod/evict"
 )
 
-// ReviewRoute identifies which Radar HTTP review endpoint pair serves a
-// reviewable action.
-type ReviewRoute string
-
-const (
-	// ReviewRouteScalar is the established scalar workload review route pair:
-	// POST /api/workloads/{kind}/{namespace}/{name}/actions/{preview|execute}.
-	ReviewRouteScalar ReviewRoute = "scalar"
-	// ReviewRouteService is the established Service routing review route pair:
-	// POST /api/services/{namespace}/{name}/actions/{preview|execute}.
-	ReviewRouteService ReviewRoute = "service"
-	// ReviewRouteTyped is the group-qualified typed action review route pair:
-	// POST /api/resource-actions/{group}/{kind}/{namespace}/{name}/{preview|execute}.
-	ReviewRouteTyped ReviewRoute = "typed"
-)
-
 // Scope describes whether a resource action targets a namespaced or cluster-scoped object.
 type Scope string
 
@@ -141,12 +125,15 @@ const (
 // Permission describes one Kubernetes RBAC requirement for an action stage.
 // Subresource is empty for main-resource access, or the exact Kubernetes
 // subresource name (for example "eviction" for pods/eviction or "status" for
-// rollouts/status).
+// rollouts/status). SelectorNarrowed marks list permissions that live execution
+// narrows with a selector, so a denied namespace-wide SelfSubjectAccessReview
+// reports "unknown" rather than "denied".
 type Permission struct {
-	Group       string
-	Resource    string
-	Subresource string
-	Verb        string
+	Group            string
+	Resource         string
+	Subresource      string
+	Verb             string
+	SelectorNarrowed bool
 }
 
 // ResourceWithSubresource formats the Kubernetes RBAC resource string
@@ -187,7 +174,6 @@ type Spec struct {
 	Family             Family
 	Target             TargetResource
 	Reviewable         bool
-	ReviewRoute        ReviewRoute
 	DirectPermissions  []Permission
 	PreviewPermissions []Permission
 	ExecutePermissions []Permission
@@ -242,7 +228,6 @@ func patchOnlySpec(family Family, target TargetResource, action string) Spec {
 		Family:             family,
 		Target:             target,
 		Reviewable:         true,
-		ReviewRoute:        ReviewRouteScalar,
 		DirectPermissions:  []Permission{{Group: target.Group, Resource: target.Resource, Verb: "patch"}},
 		PreviewPermissions: []Permission{{Group: target.Group, Resource: target.Resource, Verb: "get"}},
 		ExecutePermissions: []Permission{
@@ -266,14 +251,13 @@ func restartSpec(target TargetResource, directNeedsGet bool) Spec {
 func deploymentPodTemplateLabelSpec() Spec {
 	key := ActionKey{Group: targetDeployment.Group, Kind: targetDeployment.Kind, Action: VerbSetPodTemplateLabel}
 	return Spec{
-		ID:          key.ID(),
-		Key:         key,
-		Family:      FamilyDeploymentPodTemplateLabel,
-		Target:      targetDeployment,
-		Reviewable:  true,
-		ReviewRoute: ReviewRouteScalar,
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyDeploymentPodTemplateLabel,
+		Target:     targetDeployment,
+		Reviewable: true,
 		// Reviewed-only operation (no direct unreviewed endpoint):
-		// preview gathers target + namespace Service evidence; execute adds the target patch.
+		// preview gathers target + unrestricted namespace Service evidence; execute adds the target patch.
 		PreviewPermissions: []Permission{
 			{Group: "apps", Resource: "deployments", Verb: "get"},
 			{Group: "", Resource: "services", Verb: "list"},
@@ -289,23 +273,22 @@ func deploymentPodTemplateLabelSpec() Spec {
 func serviceSelectorLabelSpec() Spec {
 	key := ActionKey{Group: targetService.Group, Kind: targetService.Kind, Action: VerbSetServiceSelectorLabel}
 	return Spec{
-		ID:          key.ID(),
-		Key:         key,
-		Family:      FamilyServiceSelectorLabel,
-		Target:      targetService,
-		Reviewable:  true,
-		ReviewRoute: ReviewRouteService,
-		// Reviewed-only operation served on /api/services/{namespace}/{name}/actions/{preview|execute}:
-		// preview gathers target + Pod/EndpointSlice evidence; execute adds the Service patch.
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyServiceSelectorLabel,
+		Target:     targetService,
+		Reviewable: true,
+		// Reviewed-only operation: preview gathers target + selector-narrowed
+		// Pod/EndpointSlice evidence; execute adds the Service patch.
 		PreviewPermissions: []Permission{
 			{Group: "", Resource: "services", Verb: "get"},
-			{Group: "", Resource: "pods", Verb: "list"},
-			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list"},
+			{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
+			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
 		},
 		ExecutePermissions: []Permission{
 			{Group: "", Resource: "services", Verb: "get"},
-			{Group: "", Resource: "pods", Verb: "list"},
-			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list"},
+			{Group: "", Resource: "pods", Verb: "list", SelectorNarrowed: true},
+			{Group: "discovery.k8s.io", Resource: "endpointslices", Verb: "list", SelectorNarrowed: true},
 			{Group: "", Resource: "services", Verb: "patch"},
 		},
 	}
@@ -314,12 +297,11 @@ func serviceSelectorLabelSpec() Spec {
 func deploymentRollbackSpec() Spec {
 	key := ActionKey{Group: targetDeployment.Group, Kind: targetDeployment.Kind, Action: VerbRollback}
 	return Spec{
-		ID:          key.ID(),
-		Key:         key,
-		Family:      FamilyDeploymentRollback,
-		Target:      targetDeployment,
-		Reviewable:  true,
-		ReviewRoute: ReviewRouteTyped,
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyDeploymentRollback,
+		Target:     targetDeployment,
+		Reviewable: true,
 		DirectPermissions: []Permission{
 			{Group: "apps", Resource: "deployments", Verb: "get"},
 			{Group: "apps", Resource: "deployments", Verb: "patch"},
@@ -340,12 +322,11 @@ func deploymentRollbackSpec() Spec {
 func cronJobTriggerSpec() Spec {
 	key := ActionKey{Group: targetCronJob.Group, Kind: targetCronJob.Kind, Action: VerbTrigger}
 	return Spec{
-		ID:          key.ID(),
-		Key:         key,
-		Family:      FamilyCronJobTrigger,
-		Target:      targetCronJob,
-		Reviewable:  true,
-		ReviewRoute: ReviewRouteTyped,
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyCronJobTrigger,
+		Target:     targetCronJob,
+		Reviewable: true,
 		DirectPermissions: []Permission{
 			{Group: "batch", Resource: "cronjobs", Verb: "get"},
 			{Group: "batch", Resource: "jobs", Verb: "create"},
@@ -363,12 +344,11 @@ func cronJobTriggerSpec() Spec {
 func podEvictSpec() Spec {
 	key := ActionKey{Group: targetPod.Group, Kind: targetPod.Kind, Action: VerbEvict}
 	return Spec{
-		ID:          key.ID(),
-		Key:         key,
-		Family:      FamilyPodEvict,
-		Target:      targetPod,
-		Reviewable:  true,
-		ReviewRoute: ReviewRouteTyped,
+		ID:         key.ID(),
+		Key:        key,
+		Family:     FamilyPodEvict,
+		Target:     targetPod,
+		Reviewable: true,
 		DirectPermissions: []Permission{
 			{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"},
 		},
@@ -462,11 +442,4 @@ func LookupByID(id ActionID) (Spec, bool) {
 		return Spec{}, false
 	}
 	return cloneSpec(s), true
-}
-
-// UsesTypedReviewRoute reports whether id is a trusted reviewable action
-// served by the group-qualified typed route (/api/resource-actions/...).
-func UsesTypedReviewRoute(id ActionID) bool {
-	s, ok := specsByID[id]
-	return ok && s.Reviewable && s.ReviewRoute == ReviewRouteTyped
 }

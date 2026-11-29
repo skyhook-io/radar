@@ -29,7 +29,7 @@ vi.mock('../ui/Toast', () => ({
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
-const REVIEW_TOKEN = '3'.repeat(64)
+const PREVIEW_TOKEN = '3'.repeat(64)
 const REFRESHED_TOKEN = '4'.repeat(64)
 
 const basePod: PodEvictTarget = {
@@ -56,7 +56,7 @@ function makePreview(overrides?: Partial<PodEvictPreview>): PodEvictPreview {
       uid: 'pod-uid-3',
       resourceVersion: '1205',
     },
-    reviewToken: REVIEW_TOKEN,
+    previewToken: PREVIEW_TOKEN,
     change: {
       controller: { kind: 'ReplicaSet', name: 'checkout-6f8b9c7d5' },
       nodeName: 'node-a',
@@ -150,12 +150,13 @@ describe('PodEvictAction', () => {
     expect(deleteButtons()).toHaveLength(1)
   })
 
-  it('previews, confirms with live UID/token only (no requireUserIdentity), reports Eviction accepted, invalidates queries, and never leaks reviewToken', async () => {
+  it('previews, confirms with live UID/token only (no requireUserIdentity), reports Eviction accepted, invalidates queries, and never leaks previewToken', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify(makePreview()), { status: 200 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         actionId: 'core/Pod/evict',
         target: makePreview().target,
+        outcome: 'accepted',
         result: { accepted: true },
       }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
@@ -177,11 +178,14 @@ describe('PodEvictAction', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1)
     const [prevUrl, prevInit] = fetchMock.mock.calls[0] as [string, RequestInit]
-    expect(prevUrl).toBe('/api/resource-actions/core/Pod/shop/checkout-0/preview')
+    expect(prevUrl).toBe('/api/resource-actions/preview')
     expect(new Headers(prevInit.headers).get('X-Radar-Connection')).toBe('conn-1')
-    expect(JSON.parse(String(prevInit.body))).toEqual({ action: 'evict' })
+    expect(JSON.parse(String(prevInit.body))).toEqual({
+      actionId: 'core/Pod/evict',
+      target: { namespace: 'shop', name: 'checkout-0' },
+    })
 
-    // Dialog shows specific Pod, namespace, controller, disruption note, and NEVER leaks reviewToken.
+    // Dialog shows specific Pod, namespace, controller, disruption note, and NEVER leaks previewToken.
     const bodyText = document.body.textContent ?? ''
     expect(bodyText).toContain('shop/checkout-0')
     expect(bodyText).toContain('ReplicaSet')
@@ -190,7 +194,7 @@ describe('PodEvictAction', () => {
     expect(bodyText).toContain('interrupt the workload')
     expect(bodyText).toContain('controller determines what happens next')
     expect(bodyText).not.toContain('Job to fail')
-    expect(document.body.innerHTML).not.toContain(REVIEW_TOKEN)
+    expect(document.body.innerHTML).not.toContain(PREVIEW_TOKEN)
 
     // Confirm button in dialog is the second "Evict Pod" button (after launcher).
     const confirmBtn = buttonsByText('Evict Pod').at(-1)!
@@ -200,12 +204,15 @@ describe('PodEvictAction', () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2)
     const [execUrl, execInit] = fetchMock.mock.calls[1] as [string, RequestInit]
-    expect(execUrl).toBe('/api/resource-actions/core/Pod/shop/checkout-0/execute')
+    expect(execUrl).toBe('/api/resource-actions/execute')
     const execBody = JSON.parse(String(execInit.body)) as Record<string, unknown>
     expect(execBody).toEqual({
-      action: 'evict',
-      uid: 'pod-uid-3',
-      reviewToken: REVIEW_TOKEN,
+      actionId: 'core/Pod/evict',
+      target: { namespace: 'shop', name: 'checkout-0' },
+      review: {
+        uid: 'pod-uid-3',
+        token: PREVIEW_TOKEN,
+      },
     })
     expect(execBody).not.toHaveProperty('requireUserIdentity')
 
@@ -216,7 +223,7 @@ describe('PodEvictAction', () => {
 
     for (const spy of [logSpy, warnSpy, errSpy]) {
       for (const call of spy.mock.calls) {
-        expect(JSON.stringify(call)).not.toContain(REVIEW_TOKEN)
+        expect(JSON.stringify(call)).not.toContain(PREVIEW_TOKEN)
       }
     }
     expect(localStorage.length).toBe(0)
@@ -234,7 +241,7 @@ describe('PodEvictAction', () => {
         uid: 'pod-uid-3',
         resourceVersion: '1220',
       },
-      reviewToken: REFRESHED_TOKEN,
+      previewToken: REFRESHED_TOKEN,
     })
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify(makePreview()), { status: 200 }))
@@ -297,7 +304,7 @@ describe('PodEvictAction', () => {
         uid: 'pod-uid-4',
         resourceVersion: '1220',
       },
-      reviewToken: REFRESHED_TOKEN,
+      previewToken: REFRESHED_TOKEN,
     })
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify(makePreview()), { status: 200 }))
@@ -354,6 +361,7 @@ describe('PodEvictAction', () => {
       .mockResolvedValueOnce(new Response(JSON.stringify({
         actionId: 'core/Pod/evict',
         target: { ...makePreview().target, uid: 'pod-uid-different' },
+        outcome: 'accepted',
         result: { accepted: true },
       }), { status: 200 }))
     vi.stubGlobal('fetch', fetchMock)
