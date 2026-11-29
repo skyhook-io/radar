@@ -40,6 +40,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -1393,6 +1394,16 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 	}
 	conn := admission.Connection()
 	cache := conn.ResourceCache()
+	resolve := func(srv *Server, req *http.Request, ref resourceid.Ref, uid k8stypes.UID) (*gitops.Deployment, *gitops.DeploymentUnknown, resourceid.Ref, k8stypes.UID, bool) {
+		return resolveWorkloadDeployment(
+			conn,
+			cache,
+			func(c *ownership.Catalog) ownership.Access { return srv.ownershipAccess(req, c) },
+			func(c *ownership.Catalog) ownership.Access { return srv.agentOwnershipAccess(req, c) },
+			ref,
+			uid,
+		)
+	}
 
 	t.Run("subject read state Unavailable maps to manager_unavailable", func(t *testing.T) {
 		s := &Server{listenAddress: "127.0.0.1"}
@@ -1400,7 +1411,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		// argoproj.io/Rollout is not collected in the test dynamic cache, so
 		// view.Manager returns Subject.Access=Allowed and Subject.Read.State=Unavailable.
 		uncollectedRef := resourceid.NewRef("argoproj.io", "Rollout", "prod", "api")
-		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, uncollectedRef, "")
+		depRes, unknown, _, _, changed := resolve(s, req, uncollectedRef, "")
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unavailable", depRes, unknown, changed)
 		}
@@ -1416,7 +1427,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "limited"}))
 
 		wlRef := resourceid.NewRef("apps", "Deployment", "prod", "api")
-		depRes, unknown, _, _, changed := env.srv.resolveWorkloadDeployment(req, conn, cache, wlRef, dep.UID)
+		depRes, unknown, _, _, changed := resolve(env.srv, req, wlRef, dep.UID)
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
 		}
@@ -1426,7 +1437,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		s := &Server{listenAddress: "127.0.0.1"}
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/missing/source", nil)
 		absentRef := resourceid.NewRef("apps", "Deployment", "prod", "missing")
-		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, absentRef, "")
+		depRes, unknown, _, _, changed := resolve(s, req, absentRef, "")
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
 		}

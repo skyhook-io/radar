@@ -46,6 +46,176 @@ var workloadSourceTargets = map[string]workloadReadTarget{
 	"rollouts":     {group: "argoproj.io", resource: "rollouts"},
 }
 
+// ErrWorkloadSourceChanged reports that the cluster connection, target workload,
+// or its GitOps manager changed while assembling a WorkloadSourceResponse.
+var ErrWorkloadSourceChanged = errors.New("cluster connection or workload changed during read")
+
+// ErrWorkloadSourceUnsupportedKind reports that the requested kind/group does
+// not support workload source assembly.
+var ErrWorkloadSourceUnsupportedKind = errors.New("only deployments, replicasets, statefulsets, daemonsets, rollouts, jobs, cronjobs, and workflows are supported")
+
+// WorkloadSourceTarget resolves a singular or plural workload kind (and
+// optional API group) to its canonical API group and plural resource name.
+// When group is non-empty, it must match the workload's group so a colliding
+// CRD kind in another API group is not misclassified.
+func WorkloadSourceTarget(kind, group string) (targetGroup, resource string, ok bool) {
+	target, found := workloadSourceTargets[strings.ToLower(strings.TrimSpace(kind))]
+	if !found {
+		return "", "", false
+	}
+	if group != "" && group != target.group {
+		return "", "", false
+	}
+	return target.group, target.resource, true
+}
+
+// WorkloadSourceOptions configures AssembleWorkloadSource for both the REST
+// handler and MCP get_resource include=source.
+type WorkloadSourceOptions struct {
+	Conn                 *k8s.Connection
+	Cache                *k8s.ResourceCache
+	StillCurrent         func() bool
+	Kind                 string
+	Group                string
+	Namespace            string
+	Name                 string
+	ExpectedWorkloadUID  types.UID
+	CanListNodes         bool
+	StrictAddressPolicy  bool
+	Budget               time.Duration
+	RegistryAccess       func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess
+	OwnershipAccess      func(catalog *ownership.Catalog) ownership.Access
+	ExactOwnershipAccess func(catalog *ownership.Catalog) ownership.Access
+}
+
+// AssembleWorkloadSource builds WorkloadSourceResponse (container image source
+// evidence plus cache-only GitOps manager deployment source) using caller-scoped
+// authorization callbacks. Both REST /api/workloads/.../source and MCP
+// get_resource include=source call this function.
+func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*WorkloadSourceResponse, error) {
+	kindLower := strings.ToLower(strings.TrimSpace(opts.Kind))
+	targetGroup, _, ok := WorkloadSourceTarget(kindLower, opts.Group)
+	if !ok {
+		return nil, ErrWorkloadSourceUnsupportedKind
+	}
+	if opts.Cache == nil {
+		return nil, errors.New("resource cache not available")
+	}
+	current := opts.StillCurrent
+	if current == nil {
+		current = func() bool {
+			return opts.Conn == nil || opts.Conn.ResourceCache() == opts.Cache
+		}
+	}
+
+	pods, workloadUID, err := k8s.WorkloadPodsWithUID(ctx, opts.Cache, kindLower, opts.Namespace, opts.Name)
+	if err != nil {
+		if !current() {
+			return nil, ErrWorkloadSourceChanged
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, err
+	}
+	if !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+	if opts.ExpectedWorkloadUID != "" && workloadUID != "" && workloadUID != opts.ExpectedWorkloadUID {
+		return nil, ErrWorkloadSourceChanged
+	}
+
+	canonicalKind := k8s.CanonicalWorkloadKind(kindLower)
+	workloadRef := resourceid.NewRef(targetGroup, canonicalKind, opts.Namespace, opts.Name)
+
+	deployment, deploymentUnknown, managerRef, managerUID, changed := resolveWorkloadDeployment(
+		opts.Conn,
+		opts.Cache,
+		opts.OwnershipAccess,
+		opts.ExactOwnershipAccess,
+		workloadRef,
+		workloadUID,
+	)
+	if changed || !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+
+	var platformFor func(nodeName string) (v1.Platform, bool)
+	if opts.CanListNodes {
+		platformFor = func(nodeName string) (v1.Platform, bool) {
+			if nodeName == "" || !current() {
+				return v1.Platform{}, false
+			}
+			obj, found, ok := opts.Cache.ReadableObject("nodes", "", nodeName)
+			if !ok || !found {
+				return v1.Platform{}, false
+			}
+			node, isNode := obj.(*corev1.Node)
+			if !isNode || node == nil {
+				return v1.Platform{}, false
+			}
+			info := node.Status.NodeInfo
+			if info.OperatingSystem == "" || info.Architecture == "" {
+				return v1.Platform{}, false
+			}
+			return v1.Platform{OS: info.OperatingSystem, Architecture: info.Architecture}, true
+		}
+	}
+
+	inCluster := k8s.IsInCluster()
+	includeCompleted := canonicalKind == "Job" || canonicalKind == "CronJob" || canonicalKind == "Workflow"
+	var accessFn func(context.Context, *corev1.Pod) images.RegistryAccess
+	if opts.RegistryAccess != nil {
+		accessFn = func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
+			if reqCtx.Err() != nil || !current() {
+				return images.RegistryAccess{}
+			}
+			access := opts.RegistryAccess(reqCtx, pod)
+			if reqCtx.Err() != nil || !current() {
+				return images.RegistryAccess{}
+			}
+			return access
+		}
+	}
+
+	imgSources := images.DefaultSourceReader(inCluster).Read(ctx, images.SourceRequest{
+		Pods:                pods,
+		Platform:            platformFor,
+		IncludeCompleted:    includeCompleted,
+		StrictAddressPolicy: opts.StrictAddressPolicy,
+		Budget:              opts.Budget,
+		Access:              accessFn,
+	})
+	if !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if workloadUID != "" {
+		if curUID, ok := k8s.WorkloadObjectUID(opts.Cache, canonicalKind, opts.Namespace, opts.Name); !ok || curUID != workloadUID {
+			return nil, ErrWorkloadSourceChanged
+		}
+	}
+	if managerUID != "" && !managerUIDMatches(opts.Conn, opts.Cache, managerRef, managerUID) {
+		return nil, ErrWorkloadSourceChanged
+	}
+	if !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+	if imgSources == nil {
+		imgSources = []images.ImageSource{}
+	}
+
+	return &WorkloadSourceResponse{
+		Workload:          workloadRef,
+		ObservedAt:        time.Now().UTC().Format(time.RFC3339),
+		Images:            imgSources,
+		Deployment:        deployment,
+		DeploymentUnknown: deploymentUnknown,
+	}, nil
+}
+
 // WorkloadSourceResponse is the wire shape for
 // GET /api/workloads/{kind}/{namespace}/{name}/source.
 type WorkloadSourceResponse struct {
@@ -165,10 +335,31 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	pods, workloadUID, err := k8s.WorkloadPodsWithUID(readCtx, cache, kind, namespace, name)
+	inCluster := k8s.IsInCluster()
+	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
+
+	resp, err := AssembleWorkloadSource(readCtx, WorkloadSourceOptions{
+		Conn:                conn,
+		Cache:               cache,
+		StillCurrent:        current,
+		Kind:                kind,
+		Namespace:           namespace,
+		Name:                name,
+		CanListNodes:        s.canRead(r, "", "nodes", "", "list"),
+		StrictAddressPolicy: strictPolicy,
+		RegistryAccess: func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess {
+			return s.registryAccess(r.WithContext(ctx), cache, pod)
+		},
+		OwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
+			return s.ownershipAccess(r, catalog)
+		},
+		ExactOwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
+			return s.agentOwnershipAccess(r, catalog)
+		},
+	})
 	if err != nil {
-		if !current() {
-			s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+		if errors.Is(err, ErrWorkloadSourceChanged) || !current() {
+			s.writeError(w, http.StatusServiceUnavailable, "cluster connection or workload changed during read")
 			return
 		}
 		if r.Context().Err() != nil {
@@ -187,99 +378,12 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !current() {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
-		return
-	}
 
-	canonicalKind := k8s.CanonicalWorkloadKind(kind)
-	workloadRef := resourceid.NewRef(target.group, canonicalKind, namespace, name)
-
-	deployment, deploymentUnknown, managerRef, managerUID, changed := s.resolveWorkloadDeployment(r, conn, cache, workloadRef, workloadUID)
-	if changed || !current() {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster connection or workload changed during read")
-		return
-	}
-
-	var platformFor func(nodeName string) (v1.Platform, bool)
-	if s.canRead(r, "", "nodes", "", "list") {
-		platformFor = func(nodeName string) (v1.Platform, bool) {
-			if nodeName == "" || !current() {
-				return v1.Platform{}, false
-			}
-			obj, found, ok := cache.ReadableObject("nodes", "", nodeName)
-			if !ok || !found {
-				return v1.Platform{}, false
-			}
-			node, isNode := obj.(*corev1.Node)
-			if !isNode || node == nil {
-				return v1.Platform{}, false
-			}
-			info := node.Status.NodeInfo
-			if info.OperatingSystem == "" || info.Architecture == "" {
-				return v1.Platform{}, false
-			}
-			return v1.Platform{OS: info.OperatingSystem, Architecture: info.Architecture}, true
-		}
-	}
-
-	inCluster := k8s.IsInCluster()
-	includeCompleted := canonicalKind == "Job" || canonicalKind == "CronJob" || canonicalKind == "Workflow"
-	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
-
-	imgSources := images.DefaultSourceReader(inCluster).Read(readCtx, images.SourceRequest{
-		Pods:                pods,
-		Platform:            platformFor,
-		IncludeCompleted:    includeCompleted,
-		StrictAddressPolicy: strictPolicy,
-		Access: func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess {
-			if ctx.Err() != nil || !current() {
-				return images.RegistryAccess{}
-			}
-			access := s.registryAccess(r.WithContext(ctx), cache, pod)
-			if ctx.Err() != nil || !current() {
-				return images.RegistryAccess{}
-			}
-			return access
-		},
-	})
-	if !current() {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
-		return
-	}
-	if r.Context().Err() != nil {
-		return
-	}
-	if workloadUID != "" {
-		if curUID, ok := k8s.WorkloadObjectUID(cache, canonicalKind, namespace, name); !ok || curUID != workloadUID {
-			s.writeError(w, http.StatusServiceUnavailable, "workload changed during read")
-			return
-		}
-	}
-	if managerUID != "" && !s.managerUIDMatches(conn, cache, managerRef, managerUID) {
-		s.writeError(w, http.StatusServiceUnavailable, "manager changed during read")
-		return
-	}
-	if !current() {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
-		return
-	}
-	if imgSources == nil {
-		imgSources = []images.ImageSource{}
-	}
-
-	resp := WorkloadSourceResponse{
-		Workload:          workloadRef,
-		ObservedAt:        time.Now().UTC().Format(time.RFC3339),
-		Images:            imgSources,
-		Deployment:        deployment,
-		DeploymentUnknown: deploymentUnknown,
-	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	s.writeJSON(w, resp)
 }
 
-func (s *Server) managerUIDMatches(conn *k8s.Connection, cache *k8s.ResourceCache, managerRef resourceid.Ref, wantUID types.UID) bool {
+func managerUIDMatches(conn *k8s.Connection, cache *k8s.ResourceCache, managerRef resourceid.Ref, wantUID types.UID) bool {
 	session, err := k8s.BeginOwnershipReadFor(conn, cache)
 	if err != nil {
 		return false
@@ -296,7 +400,14 @@ func (s *Server) managerUIDMatches(conn *k8s.Connection, cache *k8s.ResourceCach
 	return ok && u.GetUID() == wantUID
 }
 
-func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection, cache *k8s.ResourceCache, workloadRef resourceid.Ref, workloadUID types.UID) (*gitops.Deployment, *gitops.DeploymentUnknown, resourceid.Ref, types.UID, bool) {
+func resolveWorkloadDeployment(
+	conn *k8s.Connection,
+	cache *k8s.ResourceCache,
+	ownershipAccessFn func(*ownership.Catalog) ownership.Access,
+	exactOwnershipAccessFn func(*ownership.Catalog) ownership.Access,
+	workloadRef resourceid.Ref,
+	workloadUID types.UID,
+) (*gitops.Deployment, *gitops.DeploymentUnknown, resourceid.Ref, types.UID, bool) {
 	session, err := k8s.BeginOwnershipReadFor(conn, cache)
 	if errors.Is(err, ownership.ErrCachesReplaced) {
 		return nil, nil, resourceid.Ref{}, "", true
@@ -306,7 +417,11 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 	}
 
 	catalog := session.Catalog()
-	view := ownership.NewView(session, s.ownershipAccess(r, catalog))
+	viewAccess := ownership.Unrestricted()
+	if ownershipAccessFn != nil {
+		viewAccess = ownershipAccessFn(catalog)
+	}
+	view := ownership.NewView(session, viewAccess)
 	answer := view.Manager(workloadRef)
 	if session.ValidateCaches() != nil {
 		return nil, nil, resourceid.Ref{}, "", true
@@ -354,7 +469,10 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 		}
 	}
 
-	exactAccess := s.agentOwnershipAccess(r, catalog)
+	exactAccess := viewAccess
+	if exactOwnershipAccessFn != nil {
+		exactAccess = exactOwnershipAccessFn(catalog)
+	}
 	if exactAccess.CanRead(lead.GroupKind(), lead.Namespace) != ownership.Allowed {
 		if session.ValidateCaches() != nil {
 			return nil, nil, resourceid.Ref{}, "", true

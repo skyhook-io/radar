@@ -129,6 +129,10 @@ type SourceRequest struct {
 	// proxies only) even when Radar is running outside a cluster — used when auth
 	// is enabled or the server is bound to a shared listener.
 	StrictAddressPolicy bool
+	// Budget optionally tightens the total registry read deadline below the
+	// reader's default (rows not reached before it expires report
+	// budget_exhausted). Values <= 0 or larger than the reader default are ignored.
+	Budget time.Duration
 }
 
 // SourceReader reads source evidence (labels, DD_GIT_* env, BuildKit SLSA
@@ -272,6 +276,9 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	budget := r.readBudget
 	if budget <= 0 {
 		budget = sourceReadBudget
+	}
+	if req.Budget > 0 && req.Budget < budget {
+		budget = req.Budget
 	}
 	readCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()

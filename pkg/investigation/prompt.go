@@ -155,10 +155,17 @@ const SystemPrompt = "You are a senior Kubernetes SRE investigating one resource
 // TaskPrompt opens an investigation of target framed by Radar's own signal.
 func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 	toolGuidance := ""
-	switch strings.ToLower(strings.TrimSpace(target.Kind)) {
+	kindLower := strings.ToLower(strings.TrimSpace(target.Kind))
+	switch kindLower {
 	case "pod", "pods", "deployment", "deployments", "statefulset", "statefulsets",
 		"daemonset", "daemonsets", "rollout", "rollouts":
 		toolGuidance = " Start with Radar's `diagnose` tool for this workload, then use targeted Radar tools only where you need to deepen or verify its evidence."
+	}
+	switch kindLower {
+	case "pod", "pods", "deployment", "deployments", "replicaset", "replicasets",
+		"statefulset", "statefulsets", "daemonset", "daemonsets", "rollout", "rollouts",
+		"job", "jobs", "cronjob", "cronjobs", "workflow", "workflows":
+		toolGuidance += " When a problem started around a rollout, check `get_resource` with `include=source` for the running commit and GitOps revision, and treat a `may_be_inherited` or `image-tag` origin as unverified."
 	}
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)

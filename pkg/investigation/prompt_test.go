@@ -65,6 +65,9 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		"highest severity critical: CrashLoopBackOff",
 		"Find the specific root cause",
 		"Start with Radar's `diagnose` tool for this workload",
+		"`include=source`",
+		"`may_be_inherited`",
+		"`image-tag`",
 	} {
 		if !strings.Contains(broken, want) {
 			t.Errorf("broken prompt missing %q:\n%s", want, broken)
