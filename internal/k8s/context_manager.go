@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/internal/timeline"
 )
 
 // ContextSwitchTimeout is now defined in deadlines.go as a package variable
@@ -32,21 +33,13 @@ type ContextSwitchCallback func(newContext string)
 // ContextSwitchProgressCallback is called with progress updates during context switch
 type ContextSwitchProgressCallback func(message string)
 
-// TimelineResetFunc is called to reset the timeline store
-type TimelineResetFunc func()
-
-// TimelineReinitFunc is called to reinitialize the timeline store
-// Returns error if reinitialization fails
-type TimelineReinitFunc func() error
-
-// Returns error if reinitialization fails
+type TimelineReinitFunc func(*timeline.StoreBinding) error
 
 var (
 	beforeContextSwitchCallbacks   []ContextSwitchCallback
 	contextSwitchCallbacks         []func(string, string)
 	contextSwitchProgressCallbacks []ContextSwitchProgressCallback
 	contextSwitchMu                sync.RWMutex
-	timelineResetFunc              TimelineResetFunc
 	timelineReinitFunc             TimelineReinitFunc
 
 	// contextOpMu serializes the destructive context-changing operations
@@ -187,12 +180,11 @@ func reportProgress(message string) {
 	}
 }
 
-// RegisterTimelineFuncs registers the timeline store reset/reinit functions
-// This breaks the import cycle by allowing main to register timeline functions
-func RegisterTimelineFuncs(reset TimelineResetFunc, reinit TimelineReinitFunc) {
+// RegisterTimelineInit sets how a build initializes its timeline store. The
+// app registers it so internal/k8s needn't know the configured store type.
+func RegisterTimelineInit(reinit TimelineReinitFunc) {
 	contextSwitchMu.Lock()
 	defer contextSwitchMu.Unlock()
-	timelineResetFunc = reset
 	timelineReinitFunc = reinit
 }
 

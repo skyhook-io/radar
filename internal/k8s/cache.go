@@ -557,7 +557,10 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observe func(ResourceChange, any, any)) {
 	state := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
-	binding := timeline.CaptureStore()
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
 	cfg.ComputeDiff = state.computeDiff
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })

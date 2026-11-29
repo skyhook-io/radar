@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 
 	"github.com/skyhook-io/radar/internal/portforward"
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/ownership/cachesource"
 
 	"k8s.io/client-go/discovery"
@@ -16,7 +17,7 @@ import (
 )
 
 // Connection owns the clients, config, discovery, permissions, informer
-// caches, metrics history and automatic port-forwards for one cluster context. A switch installs a new
+// caches, metrics history, timeline and automatic port-forwards for one cluster context. A switch installs a new
 // connection, so a request that captures one keeps the same clients and resource mapping
 // even if a switch lands mid-request. A rebuild on the same clients (rescope, recovery)
 // also starts from a new one, so state built for the old admission stays there.
@@ -27,6 +28,9 @@ type Connection struct {
 	contextNamespace                         string
 	forwardOnce                              sync.Once
 	forwards                                 *portforward.Manager
+	closeOnce                                sync.Once
+	timelineOnce                             sync.Once
+	timelineBinding                          *timeline.StoreBinding
 	scopeOverride                            string // guarded by clientMu
 	perms                                    atomic.Pointer[permissionState]
 	cache                                    atomic.Pointer[connectionCache]
@@ -49,6 +53,41 @@ type Connection struct {
 
 type integrationSlot struct {
 	set io.Closer
+}
+
+// Close stops the connection's workers, in dependency order and once. Each step
+// runs even if an earlier one panics. Only the timeline waits: a persistent
+// store must finish writing before the same database or file is opened again.
+func (c *Connection) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		if slot := c.integrations.Swap(nil); slot != nil && slot.set != nil {
+			safeReset("integrations", func() { _ = slot.set.Close() })
+		}
+		safeReset("automatic port-forwards", func() { c.PortForwards().Close() })
+		safeReset("metrics history", c.closeMetricsHistory)
+		safeReset("dynamic resource cache", c.closeDynamicResourceCache)
+		safeReset("resource cache", c.closeResourceCache)
+		safeReset("timeline", func() {
+			// A build closed before it captures a binding must not claim a later one.
+			c.timelineOnce.Do(func() {})
+			c.timelineBinding.Close()
+		})
+	})
+}
+
+func (c *Connection) captureTimeline() *timeline.StoreBinding {
+	if c == nil {
+		return nil
+	}
+	c.timelineOnce.Do(func() { c.timelineBinding = timeline.CaptureStore() })
+	return c.timelineBinding
+}
+
+func (c *Connection) InitTimeline(cfg timeline.StoreConfig) error {
+	return c.captureTimeline().InitStore(cfg)
 }
 
 func (c *Connection) Integrations() io.Closer {

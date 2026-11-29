@@ -35,10 +35,11 @@ func (conn *Connection) initAllSubsystems(ctx context.Context, progress func(str
 	contextSwitchMu.RLock()
 	tlReinitFn := timelineReinitFunc
 	contextSwitchMu.RUnlock()
+	binding := conn.captureTimeline()
 	if tlReinitFn != nil {
 		progress("Initializing timeline...")
 		t := time.Now()
-		if err := tlReinitFn(); err != nil {
+		if err := tlReinitFn(binding); err != nil {
 			return fmt.Errorf("timeline init failed: %w", err)
 		}
 		logTiming("   Timeline init: %v", time.Since(t))
@@ -246,12 +247,8 @@ func runCRDWarmupSequence(ctx context.Context, deferredDone <-chan struct{}, sti
 	}
 }
 
-// ResetAllSubsystems tears down all subsystems in reverse order of init.
-// Init order: 1) timeline, 2) resource cache + API discovery, 3) dynamic cache,
-// 4) metrics history.
-// Safe to call on first boot when singletons are nil.
-// Each reset is wrapped in a panic recover so a failure in one subsystem
-// does not prevent remaining subsystems from being torn down.
+// ResetAllSubsystems retires the installed build and gives Retry and rescope
+// a fresh connection on the same clients.
 func ResetAllSubsystems() {
 	resetAllSubsystems(Current())
 }
@@ -260,23 +257,12 @@ func resetAllSubsystems(conn *Connection) {
 	// The point of no return: nothing can be admitted against the connection
 	// whose resources are about to go.
 	RetireServingConnection()
-	safeReset("automatic port-forwards", conn.PortForwards().Close)
-	safeReset("metrics history", conn.closeMetricsHistory)
-
-	safeReset("dynamic resource cache", conn.closeDynamicResourceCache)
-
-	// Readers use the installed connection's permissions to interpret the
-	// typed cache. Detach that cache before installing the fresh connection.
-	safeReset("resource cache", conn.closeResourceCache)
-	safeReset("resource discovery", ResetResourceDiscovery)
-
-	// Step 1: timeline
-	contextSwitchMu.RLock()
-	tlResetFn := timelineResetFunc
-	contextSwitchMu.RUnlock()
-	if tlResetFn != nil {
-		safeReset("timeline", tlResetFn)
-	}
+	// Install the fresh connection first, so lock-free readers never see the
+	// one being closed.
+	clientMu.Lock()
+	replaceConnectionLocked(Current().fresh())
+	clientMu.Unlock()
+	conn.Close()
 }
 
 // safeReset calls fn inside a deferred recover so a panic in one subsystem's

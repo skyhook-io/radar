@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/internal/timeline"
 )
 
 func awaitSwitchPhase(t *testing.T, tracker *ContextSwitchTracker, phase string) ContextSwitchStatus {
@@ -88,8 +89,8 @@ func TestTrackedSwitchFinishesAfterPreflightBudget(t *testing.T) {
 	})
 	release := make(chan struct{})
 	entered := make(chan struct{})
-	RegisterTimelineFuncs(nil, func() error { close(entered); <-release; return nil })
-	t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+	RegisterTimelineInit(func(*timeline.StoreBinding) error { close(entered); <-release; return nil })
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
 	var tracker ContextSwitchTracker
 	op, _ := tracker.Start("target", nil)
 	select {
@@ -114,15 +115,15 @@ func TestTrackedSwitchFinishesAfterPreflightBudget(t *testing.T) {
 }
 
 func TestTrackedSwitchInitFailureReportsTargetDisconnected(t *testing.T) {
-	for name, init := range map[string]func() error{
-		"error": func() error { return errors.New("timeline unavailable") },
-		"panic": func() error { panic("callback failed") },
+	for name, init := range map[string]TimelineReinitFunc{
+		"error": func(*timeline.StoreBinding) error { return errors.New("timeline unavailable") },
+		"panic": func(*timeline.StoreBinding) error { panic("callback failed") },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var hits atomic.Int32
 			_, stopped := setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
-			RegisterTimelineFuncs(nil, init)
-			t.Cleanup(func() { RegisterTimelineFuncs(nil, nil) })
+			RegisterTimelineInit(init)
+			t.Cleanup(func() { RegisterTimelineInit(nil) })
 			var tracker ContextSwitchTracker
 			tracker.Start("target", nil)
 			op := awaitSwitchPhase(t, &tracker, "failed")

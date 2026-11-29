@@ -19,6 +19,7 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve/oofake"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -711,13 +712,13 @@ func TestRescopeAndRollbackReplaceTheIntegrationSet(t *testing.T) {
 	runtime := New(nil, Settings{})
 	k8s.RegisterIntegrationBuilder(runtime.Build)
 	t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
-	k8s.RegisterTimelineFuncs(nil, func() error {
+	k8s.RegisterTimelineInit(func(*timeline.StoreBinding) error {
 		if k8s.GetNamespaceScopeTarget() == "refused" {
 			return errors.New("test namespace cannot initialize")
 		}
 		return nil
 	})
-	t.Cleanup(func() { k8s.RegisterTimelineFuncs(nil, nil) })
+	t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
 	before := admitRuntime(t, runtime)
 	if err := k8s.PerformNamespaceRescope("selected"); err != nil {
 		t.Fatal(err)
