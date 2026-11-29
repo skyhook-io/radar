@@ -90,3 +90,14 @@ it('says the connection changed for a debug session that never reached its termi
   expect(document.body.textContent).not.toContain('attached')
   resetConnectionBindingForTest()
 })
+
+it('replaces a running debug terminal that recorded no connection once one is adopted', async () => {
+  const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
+  resetConnectionBindingForTest()
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply({ running: {} })))
+  await mount()
+  await vi.waitFor(() => expect(document.body.textContent).toContain('attached'))
+  await act(async () => observeConnectionStatus({ connectionId: 'c-1' }))
+  expect(document.body.textContent).toContain('The cluster connection changed')
+  resetConnectionBindingForTest()
+})

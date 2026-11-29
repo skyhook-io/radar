@@ -32,7 +32,7 @@ export function TerminalTab({ namespace, podName, podUID, containerName, contain
   const base = debugSession?.apiBase ?? openedBase
   const currentConnection = useCurrentConnectionId()
   const sameConnection = currentConnection === connection && getApiBase() === base
-  const connectionClosed = !!connection && !!currentConnection && currentConnection !== connection
+  const connectionClosed = getApiBase() !== base || (!!connection && !!currentConnection && currentConnection !== connection)
   const checkTargets = !!podUID && !shell && !debugSession && containers.length > 1
   const pod = useResource<PodDebugTarget>('pods', namespace, podName, undefined, { enabled: checkTargets && sameConnection && isActive !== false })
   const currentPod = sameConnection && !pod.error && pod.data?.metadata.uid === podUID ? pod.data : undefined

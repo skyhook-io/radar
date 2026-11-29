@@ -55,6 +55,23 @@ it('shows the ended state with Close once the connection the tab opened on is re
   resetConnectionBindingForTest()
 })
 
+it('treats a changed API base as a closed connection', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+  const config = await import('../../api/config')
+  const original = config.getApiBase()
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<TerminalTab namespace="app" podName="worker" containerName="app" containers={['app']} />))
+  expect(captured.props!.endedNotice).toBeUndefined()
+  try {
+    config.setApiBase('/clusters/other/api')
+    await act(async () => root.render(<TerminalTab namespace="app" podName="worker" containerName="app" containers={['app']} />))
+    expect(captured.props!.endedNotice).toContain('closed')
+  } finally {
+    config.setApiBase(original)
+    await act(async () => root.unmount())
+  }
+})
+
 it('reconnects an existing debug session to its reviewed connection without offering another container', async () => {
   const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
   observeConnectionStatus({ connectionId: 'reviewed-cluster' })
