@@ -862,3 +862,55 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch: path=%q old=%+v new=%+v", path, oldSides, newSide)
 	}
 }
+
+func TestRunningCodeTracker_CrashLoopingNewVersionRecordsOnce(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "api", UID: "dep-api"}}
+	rs := func(name, uid string) *appsv1.ReplicaSet {
+		return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: name, UID: types.UID(uid),
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller}},
+		}}
+	}
+	digestA, digestB := testDigest("a"), testDigest("b")
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t, dep, rs("api-rs1", "rs-1"), rs("api-rs2", "rs-2"))
+
+	podA := testDeploymentPod("prod", "api-a", "pod-a", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-a"}, podA, nil)
+	synced.Store(true)
+
+	// The new version starts, then its container crashes and restarts several
+	// times. The Pod keeps its pulled imageID throughout.
+	*clock = clock.Add(time.Minute)
+	running := testDeploymentPod("prod", "api-b", "pod-b", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, true)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b"}, running, nil)
+	crashed := testDeploymentPod("prod", "api-b", "pod-b", "api-rs2", "rs-2", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestB, false)
+	prev := running
+	for i := 0; i < 3; i++ {
+		*clock = clock.Add(10 * time.Second)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpUpdate, UID: "pod-b"}, crashed, prev)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpUpdate, UID: "pod-b"}, running, crashed)
+		prev = running
+	}
+
+	events := waitRunningCodeEvents(t, binding, 1)
+	time.Sleep(40 * time.Millisecond)
+	events, err := binding.Store().Query(context.Background(), timeline.QueryOptions{
+		ClusterContext: "test-ctx", Reasons: []string{timeline.ReasonRunningCodeChanged}, IncludeManaged: true, Limit: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != 1 {
+		t.Fatalf("crash-looping new version recorded %d rows, want 1: %+v", len(events), events)
+	}
+
+	// A Pod that ends (Failed) leaves the set; with only A left, that is a rollback.
+	failed := crashed.DeepCopy()
+	failed.Status.Phase = corev1.PodFailed
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpUpdate, UID: "pod-b"}, failed, running)
+	waitRunningCodeEvents(t, binding, 2)
+}
