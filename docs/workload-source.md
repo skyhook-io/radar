@@ -126,8 +126,8 @@ To give Radar accurate, tamper-evident commit attribution:
 
 The application page reads this endpoint for every workload of every environment it groups (up to 24 workloads; beyond that it shows no comparison) and shows:
 
-- **Environment pills:** each environment's short commit, or "N commits" while a rollout runs several. Without a known commit a pill looks as before.
-- **The chip beside the pills:** "Same code", "Differs" (or "N workloads differ"), or a neutral "Code" when nothing is decided. It opens a comparison: each environment's commit, what deployed it, the rollout state when a new version is stuck, and a compare link between two full commits in one GitHub or GitLab repository. Each environment is compared with the one being viewed; no environment order (dev → prod) is assumed.
+- **Environments panel on Overview:** one row per environment with its health and readiness, the commit it runs, what deployed it, a stuck rollout, and whether its code matches the environment being viewed ("same code", or "differs" with a compare link between two full commits in one GitHub or GitLab repository). Multi-workload apps add a workload × environment grid. Single-workload apps, which open the workload page directly, show it at the top of the workload's Overview. Each environment is compared with the one being viewed; no environment order (dev → prod) is assumed.
+- **Environment pills:** unchanged, except that each pill's tooltip names its commit.
 - **One environment:** the header's Version fact becomes Code when every workload agrees on one commit; the image tag moves to its tooltip.
 
 What counts, so that "Same" is never claimed without proof:
