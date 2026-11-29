@@ -7,7 +7,6 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -118,6 +117,14 @@ func resourceActionRouter(t *testing.T, obj *unstructured.Unstructured, admissio
 	return router, dyn
 }
 
+func sizingActionRequest(parameters map[string]any) map[string]any {
+	return map[string]any{
+		"actionId":   pkgactions.ActionDeploymentSetContainerResources,
+		"target":     map[string]string{"namespace": "prod", "name": "web"},
+		"parameters": parameters,
+	}
+}
+
 func TestReviewedContainerResourcesRoute(t *testing.T) {
 	for _, tc := range []struct {
 		name, dimension     string
@@ -132,21 +139,23 @@ func TestReviewedContainerResourcesRoute(t *testing.T) {
 			router, dyn := resourceActionRouter(t, obj, nil)
 			params := map[string]any{"resource": tc.dimension, "container": "api"}
 			maps.Copy(params, tc.args)
-			in := map[string]any{"action": "setContainerResources", "parameters": params}
-			code, v := requestWorkloadAction(t, router, "Deployment", "preview", in)
-			if code != 200 || !reflect.DeepEqual(v["before"], tc.before) || !reflect.DeepEqual(v["after"], tc.after) || v["container"] != params["container"] || v["resource"] != tc.dimension || v["field"] != fmt.Sprintf("spec.template.spec.containers[name=%q].resources", params["container"]) || writes(dyn) != 0 {
+			in := sizingActionRequest(params)
+			code, v := postResourceActionFixture(t, router, "preview", in)
+			change, _ := v["change"].(map[string]any)
+			if code != 200 || !reflect.DeepEqual(change["before"], tc.before) || !reflect.DeepEqual(change["after"], tc.after) || change["container"] != params["container"] || change["resource"] != tc.dimension || change["field"] != fmt.Sprintf("spec.template.spec.containers[name=%q].resources", params["container"]) || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
-			in["uid"], in["reviewToken"], in["expectedResourceVersion"] = v["uid"], v["reviewToken"], v["resourceVersion"]
-			code, receipt := requestWorkloadAction(t, router, "Deployment", "execute", in)
-			if code != 200 || receipt["generation"] != float64(5) || receipt["resourceVersion"] != "8" || !reflect.DeepEqual(receipt["after"], tc.after) || writes(dyn) != 1 {
+			bindResourceActionFixturePreview(t, in, v)["resourceVersion"] = v["target"].(map[string]any)["resourceVersion"]
+			code, receipt := postResourceActionFixture(t, router, "execute", in)
+			result, _ := receipt["result"].(map[string]any)
+			if code != 200 || receipt["outcome"] != "stored" || result["generation"] != float64(5) || result["resourceVersion"] != "8" || !reflect.DeepEqual(result["after"], tc.after) || writes(dyn) != 1 {
 				t.Fatal(code, receipt, dyn.Actions())
 			}
 			patch := dyn.Actions()[len(dyn.Actions())-1].(clienttesting.PatchAction).GetPatch()
 			if strings.Contains(string(patch), "proxy") || strings.Contains(string(patch), "image") || (params["request"] == nil && strings.Contains(string(patch), "\"requests\"")) || (params["limit"] == nil && strings.Contains(string(patch), "\"limits\"")) {
 				t.Fatal("extra field in patch", string(patch))
 			}
-			code, replay := requestWorkloadAction(t, router, "Deployment", "execute", in)
+			code, replay := postResourceActionFixture(t, router, "execute", in)
 			if code != 409 || replay["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 1 {
 				t.Fatal(code, replay, dyn.Actions())
 			}
@@ -185,8 +194,8 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 			router, dyn := resourceActionRouter(t, obj, nil)
 			params := map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}
 			maps.Copy(params, tc.input)
-			in := map[string]any{"action": "setContainerResources", "parameters": params}
-			code, v := requestWorkloadAction(t, router, "Deployment", "preview", in)
+			in := sizingActionRequest(params)
+			code, v := postResourceActionFixture(t, router, "preview", in)
 			if code != tc.code || (tc.reason != "" && v["error_code"] != tc.reason) || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
@@ -195,12 +204,12 @@ func TestReviewedContainerResourceRefusals(t *testing.T) {
 	t.Run("strict parameter decoding", func(t *testing.T) {
 		router, dyn := resourceActionRouter(t, reviewedResourceDeployment(), nil)
 		for _, raw := range []string{
-			`{"action":"setContainerResources","container":"api","resource":"memory","limit":"512Mi"}`,
-			`{"action":"setContainerResources","parameters":null}`,
-			`{"action":"setContainerResources","parameters":{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}}`,
-			`{"action":"scale","parameters":{"replicas":2,"limit":"512Mi"}}`,
+			`{"actionId":"apps/Deployment/setContainerResources","target":{"namespace":"prod","name":"web"},"container":"api","resource":"memory","limit":"512Mi"}`,
+			`{"actionId":"apps/Deployment/setContainerResources","target":{"namespace":"prod","name":"web"},"parameters":null}`,
+			`{"actionId":"apps/Deployment/setContainerResources","target":{"namespace":"prod","name":"web"},"parameters":{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}}`,
+			`{"actionId":"apps/Deployment/scale","target":{"namespace":"prod","name":"web"},"parameters":{"replicas":2,"limit":"512Mi"}}`,
 		} {
-			code, v := requestWorkloadAction(t, router, "Deployment", "preview", raw)
+			code, v := postResourceActionFixtureRaw(t, router, "preview", raw)
 			if code != 400 || writes(dyn) != 0 {
 				t.Fatalf("%s: %d %v", raw, code, v)
 			}
@@ -231,19 +240,20 @@ func TestReviewedResourceBindingAndAdmission(t *testing.T) {
 		container["image"] = "rewritten:2"
 	})
 	params := map[string]any{"container": "api", "resource": "memory", "request": "128Mi", "limit": "512Mi"}
-	in := map[string]any{"action": "setContainerResources", "parameters": params}
-	code, preview := requestWorkloadAction(t, router, "Deployment", "preview", in)
+	in := sizingActionRequest(params)
+	code, preview := postResourceActionFixture(t, router, "preview", in)
 	if code != 200 {
 		t.Fatal(preview)
 	}
-	in["uid"], in["reviewToken"] = preview["uid"], preview["reviewToken"]
-	delete(params, "request")
-	code, v := requestWorkloadAction(t, router, "Deployment", "execute", in)
+	bindResourceActionFixturePreview(t, in, preview)
+	executeParams := in["parameters"].(map[string]any)
+	delete(executeParams, "request")
+	code, v := postResourceActionFixture(t, router, "execute", in)
 	if code != 409 || v["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 0 {
 		t.Fatal(code, v)
 	}
-	params["request"] = "128Mi"
-	code, v = requestWorkloadAction(t, router, "Deployment", "execute", in)
+	executeParams["request"] = "128Mi"
+	code, v = postResourceActionFixture(t, router, "execute", in)
 	if code != 409 || v["error_code"] != "workload_action_not_stored" || writes(dyn) != 1 {
 		t.Fatal(code, v, dyn.Actions())
 	}
@@ -266,13 +276,13 @@ func TestReviewedResourceSchedulingEffects(t *testing.T) {
 			_ = unstructured.SetNestedField(obj.Object, tc.replicas, "spec", "replicas")
 			_ = unstructured.SetNestedField(obj.Object, tc.strategy, "spec", "strategy", "type")
 			router, dyn := resourceActionRouter(t, obj, nil)
-			code, view := requestWorkloadAction(t, router, "Deployment", "preview", map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "cpu", "request": tc.request}})
+			code, view := postResourceActionFixture(t, router, "preview", sizingActionRequest(map[string]any{"container": "api", "resource": "cpu", "request": tc.request}))
 			if code != 200 || writes(dyn) != 0 {
 				t.Fatal(code, view)
 			}
 			for _, needle := range tc.want {
-				if !strings.Contains(view["effect"].(string), needle) {
-					t.Errorf("%q missing from %s", needle, view["effect"])
+				if !strings.Contains(view["change"].(map[string]any)["effect"].(string), needle) {
+					t.Errorf("%q missing from %s", needle, view["change"].(map[string]any)["effect"])
 				}
 			}
 		})
@@ -300,13 +310,13 @@ func TestReviewedResourceAdmissionReceipt(t *testing.T) {
 				c := testDeploymentContainer(t, stored, "api")
 				tc.admit(stored, c)
 			})
-			input := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
-			code, v := requestWorkloadAction(t, router, "Deployment", "preview", input)
+			input := sizingActionRequest(map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"})
+			code, v := postResourceActionFixture(t, router, "preview", input)
 			if code != 200 {
 				t.Fatal(code, v)
 			}
-			input["uid"], input["reviewToken"], input["expectedResourceVersion"] = v["uid"], v["reviewToken"], v["resourceVersion"]
-			code, v = requestWorkloadAction(t, router, "Deployment", "execute", input)
+			bindResourceActionFixturePreview(t, input, v)["resourceVersion"] = v["target"].(map[string]any)["resourceVersion"]
+			code, v = postResourceActionFixture(t, router, "execute", input)
 			if code != tc.status || tc.code != "" && v["error_code"] != tc.code || writes(dyn) != 1 {
 				t.Fatal(code, v, dyn.Actions())
 			}
@@ -314,7 +324,7 @@ func TestReviewedResourceAdmissionReceipt(t *testing.T) {
 				t.Fatal(v)
 			}
 			if code == 200 {
-				if !strings.Contains(v["effect"].(string), "stored the reviewed Deployment template") {
+				if !strings.Contains(v["result"].(map[string]any)["effect"].(string), "stored the reviewed Deployment template") {
 					t.Fatal(v)
 				}
 				stored, err := dyn.Tracker().Get(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, "prod", "web")
@@ -355,21 +365,21 @@ func TestReviewedResourceDriftPrecedesPlanning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			obj := reviewedResourceDeployment()
 			router, dyn := resourceActionRouter(t, obj, nil)
-			in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
-			code, p := requestWorkloadAction(t, router, "Deployment", "preview", in)
+			in := sizingActionRequest(map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"})
+			code, p := postResourceActionFixture(t, router, "preview", in)
 			if code != 200 {
 				t.Fatal(code, p)
 			}
-			in["uid"], in["reviewToken"] = p["uid"], p["reviewToken"]
+			review := bindResourceActionFixturePreview(t, in, p)
 			if tc.strict {
-				in["expectedResourceVersion"] = p["resourceVersion"]
+				review["resourceVersion"] = p["target"].(map[string]any)["resourceVersion"]
 			}
 			changed := obj.DeepCopy()
 			tc.mutate(changed)
 			if err := dyn.Tracker().Update(schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, changed, "prod"); err != nil {
 				t.Fatal(err)
 			}
-			code, v := requestWorkloadAction(t, router, "Deployment", "execute", in)
+			code, v := postResourceActionFixture(t, router, "execute", in)
 			if code != 409 || v["error_code"] != pkgactions.ErrCodeWorkloadChanged || writes(dyn) != 0 {
 				t.Fatal(code, v, dyn.Actions())
 			}
@@ -386,12 +396,12 @@ func TestReviewedResourceInheritedRequest(t *testing.T) {
 	c["name"] = cn
 	_ = unstructured.SetNestedField(c, "9223372036854775807", "resources", "limits", "memory")
 	router, dyn := resourceActionRouter(t, obj, nil)
-	in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": cn, "resource": "memory", "request": "32Mi", "limit": "2Gi"}}
-	code, p := requestWorkloadAction(t, router, "Deployment", "preview", in)
+	in := sizingActionRequest(map[string]any{"container": cn, "resource": "memory", "request": "32Mi", "limit": "2Gi"})
+	code, p := postResourceActionFixture(t, router, "preview", in)
 	if code != 200 || writes(dyn) != 0 {
 		t.Fatal(code, p)
 	}
-	text := p["effect"].(string)
+	text := p["change"].(map[string]any)["effect"].(string)
 	if len(text) > 1024 || !strings.Contains(text, "inherited") || !strings.Contains(text, "raises measured utilization") || !strings.Contains(text, "Guaranteed QoS") {
 		t.Fatal(text)
 	}
@@ -401,19 +411,15 @@ func TestReviewedContainerResourcesAuditAndRouteBoundary(t *testing.T) {
 	obj := reviewedResourceDeployment()
 	router, dyn := resourceActionRouter(t, obj, nil)
 
-	// Unsupported target kind on workload route and Service route both reject with 400 without touching Kubernetes.
-	in := map[string]any{"action": "setContainerResources", "parameters": map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"}}
-	if code, v := requestWorkloadAction(t, router, "StatefulSet", "preview", in); code != 400 || writes(dyn) != 0 {
-		t.Fatalf("StatefulSet sizing preview = %d %v", code, v)
+	// The action ID identifies the kind. Unregistered kinds are refused before Kubernetes reads.
+	in := sizingActionRequest(map[string]any{"container": "api", "resource": "memory", "limit": "512Mi"})
+	for _, id := range []pkgactions.ActionID{"apps/StatefulSet/setContainerResources", "core/Service/setContainerResources"} {
+		in["actionId"] = id
+		if code, v := postResourceActionFixture(t, router, "preview", in); code != 400 || len(dyn.Actions()) != 0 {
+			t.Fatalf("%s preview = %d %v (actions=%v)", id, code, v, dyn.Actions())
+		}
 	}
-	svcReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/services/prod/web/actions/preview",
-		strings.NewReader(`{"action":"setContainerResources","parameters":{"container":"api","resource":"memory","limit":"512Mi"}}`))
-	svcReq.Header.Set("Content-Type", "application/json")
-	svcW := httptest.NewRecorder()
-	router.ServeHTTP(svcW, svcReq)
-	if svcW.Code != http.StatusBadRequest || len(dyn.Actions()) != 0 {
-		t.Fatalf("Service route sizing preview = %d %s (actions=%v)", svcW.Code, svcW.Body.String(), dyn.Actions())
-	}
+	in["actionId"] = pkgactions.ActionDeploymentSetContainerResources
 
 	// Execute emits audit log with container and resource_dimension fields.
 	var buf bytes.Buffer
@@ -421,12 +427,12 @@ func TestReviewedContainerResourcesAuditAndRouteBoundary(t *testing.T) {
 	log.SetOutput(&buf)
 	t.Cleanup(func() { log.SetOutput(prev) })
 
-	code, preview := requestWorkloadAction(t, router, "Deployment", "preview", in)
+	code, preview := postResourceActionFixture(t, router, "preview", in)
 	if code != 200 {
 		t.Fatalf("preview = %d %v", code, preview)
 	}
-	in["uid"], in["reviewToken"], in["expectedResourceVersion"] = preview["uid"], preview["reviewToken"], preview["resourceVersion"]
-	code, execResp := requestWorkloadAction(t, router, "Deployment", "execute", in)
+	bindResourceActionFixturePreview(t, in, preview)["resourceVersion"] = preview["target"].(map[string]any)["resourceVersion"]
+	code, execResp := postResourceActionFixture(t, router, "execute", in)
 	if code != 200 {
 		t.Fatalf("execute = %d %v", code, execResp)
 	}

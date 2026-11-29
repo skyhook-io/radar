@@ -112,7 +112,7 @@ entries:
       - "POST /api/workloads/{kind}/{namespace}/{name}/scale kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/images kind=rollouts"
-      - "POST /api/workloads/{kind}/{namespace}/{name}/actions/execute kind=rollouts"
+      - "POST /api/resource-actions/execute kind=rollouts"
       - "MCP manage_rollout action=abort"
       - "MCP manage_rollout action=retry"
       - "MCP manage_rollout action=promote"

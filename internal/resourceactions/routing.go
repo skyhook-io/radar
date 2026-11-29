@@ -95,6 +95,26 @@ func routingReviewChangedMessage() string {
 	return "the reviewed target, selector or backing Pods changed. Preview again to inspect the current routing impact"
 }
 
+type serviceRoutingPreviewChange struct {
+	pkgactions.FieldChange
+	RoutingImpact *ServiceRoutingImpact `json:"routingImpact,omitempty"`
+}
+
+type serviceRoutingExecuteResult struct {
+	pkgactions.FieldChangeResult
+	RoutingImpact *ServiceRoutingImpact `json:"routingImpact,omitempty"`
+}
+
+type deploymentServicePreviewChange struct {
+	pkgactions.FieldChange
+	DeploymentServiceImpact *DeploymentServiceImpact `json:"deploymentServiceImpact,omitempty"`
+}
+
+type deploymentServiceExecuteResult struct {
+	pkgactions.FieldChangeResult
+	DeploymentServiceImpact *DeploymentServiceImpact `json:"deploymentServiceImpact,omitempty"`
+}
+
 func reviewDeploymentPodTemplateLabel(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (PreparedReview, error) {
 	params, ok := in.Params.(pkgactions.LabelParams)
 	if !ok {
@@ -104,7 +124,7 @@ func reviewDeploymentPodTemplateLabel(entry Entry, obj *unstructured.Unstructure
 	displayField := `spec.template.metadata.labels[` + strconv.Quote(params.LabelKey) + `]`
 	effect := "Changing the Pod template starts a Deployment rollout. Wait for the new Pods to become Ready before changing a Service selector."
 	prepared, err := prepareScalarFieldReviewWithVerify(
-		entry, obj, path, displayField, params.LabelValue, effect, nil,
+		entry, obj, path, displayField, params.LabelValue, effect, params, nil,
 		verifySiblingLabels(path[:len(path)-1], params.LabelKey, params.LabelValue),
 	)
 	if err != nil {
@@ -116,8 +136,19 @@ func reviewDeploymentPodTemplateLabel(entry Entry, obj *unstructured.Unstructure
 			return ReviewEvidence{}, classifyRoutingError(err)
 		}
 		return ReviewEvidence{
-			ReviewToken:          impact.token,
-			Facts:                impact,
+			PreviewToken: impact.token,
+			PreviewChange: func(base pkgactions.FieldChange) any {
+				return deploymentServicePreviewChange{
+					FieldChange:             base,
+					DeploymentServiceImpact: impact,
+				}
+			},
+			ExecuteResult: func(_ *unstructured.Unstructured, base pkgactions.FieldChangeResult) any {
+				return deploymentServiceExecuteResult{
+					FieldChangeResult:       base,
+					DeploymentServiceImpact: impact,
+				}
+			},
 			TokenMismatchCode:    ErrCodeRoutingReviewChanged,
 			TokenMismatchMessage: routingReviewChangedMessage(),
 		}, nil
@@ -134,7 +165,7 @@ func reviewServiceSelectorLabel(entry Entry, obj *unstructured.Unstructured, in 
 	displayField := `spec.selector[` + strconv.Quote(params.LabelKey) + `]`
 	effect := "The EndpointSlice controller reconciles Service backends to the new selector. Check published endpoints after the change."
 	prepared, err := prepareScalarFieldReviewWithVerify(
-		entry, obj, path, displayField, params.LabelValue, effect, nil,
+		entry, obj, path, displayField, params.LabelValue, effect, params, nil,
 		verifySiblingLabels(path[:len(path)-1], params.LabelKey, params.LabelValue),
 	)
 	if err != nil {
@@ -155,8 +186,19 @@ func reviewServiceSelectorLabel(entry Entry, obj *unstructured.Unstructured, in 
 			)
 		}
 		return ReviewEvidence{
-			ReviewToken:          impact.bindReview(baseToken),
-			Facts:                impact,
+			PreviewToken: impact.bindReview(baseToken),
+			PreviewChange: func(base pkgactions.FieldChange) any {
+				return serviceRoutingPreviewChange{
+					FieldChange:   base,
+					RoutingImpact: impact,
+				}
+			},
+			ExecuteResult: func(_ *unstructured.Unstructured, base pkgactions.FieldChangeResult) any {
+				return serviceRoutingExecuteResult{
+					FieldChangeResult: base,
+					RoutingImpact:     impact,
+				}
+			},
 			TokenMismatchCode:    ErrCodeRoutingReviewChanged,
 			TokenMismatchMessage: routingReviewChangedMessage(),
 		}, nil

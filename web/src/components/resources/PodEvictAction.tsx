@@ -193,7 +193,7 @@ export function PodEvictAction({
     connection ?? '',
     {
       mutationFn: ({ request }: {
-        request: { reviewedContext: string; base: string; namespace: string; name: string; uid: string; reviewToken: string }
+        request: { reviewedContext: string; base: string; namespace: string; name: string; uid: string; previewToken: string }
       }) => {
         if (getApiBase() !== request.base || (connectionHeaderValue() ?? '') !== request.reviewedContext) {
           throw new ApiError(
@@ -204,7 +204,7 @@ export function PodEvictAction({
         }
         return executePodEvict(request.namespace, request.name, request.reviewedContext || undefined, {
           uid: request.uid,
-          reviewToken: request.reviewToken,
+          previewToken: request.previewToken,
         })
       },
     },
@@ -332,7 +332,7 @@ export function PodEvictAction({
           namespace: draft.namespace,
           name: draft.name,
           uid: preview.target.uid,
-          reviewToken: preview.reviewToken,
+          previewToken: preview.previewToken,
         },
       })
       invalidatePodQueries()

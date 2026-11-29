@@ -40,8 +40,8 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		pkgactions.FamilyCronJobSuspend:               2,
 		pkgactions.FamilyRestart:                      4,
 		pkgactions.FamilyDeploymentPodTemplateLabel:   1,
-		pkgactions.FamilyServiceSelectorLabel:         1,
 		pkgactions.FamilyDeploymentContainerResources: 1,
+		pkgactions.FamilyServiceSelectorLabel:         1,
 		pkgactions.FamilyDeploymentRollback:           1,
 		pkgactions.FamilyCronJobTrigger:               1,
 		pkgactions.FamilyPodEvict:                     1,
@@ -71,40 +71,14 @@ func TestFullCatalogCountFamiliesAndReviewedCapabilityInvariant(t *testing.T) {
 		t.Errorf("family count = %d, want %d (%v)", len(byFamily), len(wantFamilies), byFamily)
 	}
 
-	// Only entries with live callable review implementations are advertised:
-	// 13 scalar workload actions + 1 Service routing action + 3 typed reviewed actions = 17 total,
-	// with pairwise strictly disjoint route sets.
+	// Only entries with live installed preview-and-execute handlers are advertised:
+	// 11 scalar workload actions + 2 routing label actions + 1 sizing action + 3 typed actions = 17 total.
 	cap := reg.ReviewedCapability()
 	if len(cap.Actions) != 17 {
 		t.Fatalf("ReviewedCapability().Actions count = %d, want 17 (%v)", len(cap.Actions), cap.Actions)
 	}
-	scalarIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteScalar)
-	serviceIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteService)
-	typedIDs := reg.ReviewedActionIDs(pkgactions.ReviewRouteTyped)
-	if len(scalarIDs) != 13 || len(serviceIDs) != 1 || len(typedIDs) != 3 {
-		t.Fatalf("scalar=%d (%v) service=%d (%v) typed=%d (%v), want 13, 1, and 3", len(scalarIDs), scalarIDs, len(serviceIDs), serviceIDs, len(typedIDs), typedIDs)
-	}
-	if !slices.Contains(scalarIDs, pkgactions.ActionDeploymentSetPodTemplateLabel) {
-		t.Errorf("scalar reviewed actions missing %q: %v", pkgactions.ActionDeploymentSetPodTemplateLabel, scalarIDs)
-	}
-	if !slices.Contains(scalarIDs, pkgactions.ActionDeploymentSetContainerResources) {
-		t.Errorf("scalar reviewed actions missing %q: %v", pkgactions.ActionDeploymentSetContainerResources, scalarIDs)
-	}
-	if slices.Contains(scalarIDs, pkgactions.ActionServiceSetSelectorLabel) {
-		t.Errorf("Service-only action %q must not be attached to scalar workload route: %v", pkgactions.ActionServiceSetSelectorLabel, scalarIDs)
-	}
-	if !slices.Equal(serviceIDs, []pkgactions.ActionID{pkgactions.ActionServiceSetSelectorLabel}) {
-		t.Errorf("service reviewed actions = %v, want [%s]", serviceIDs, pkgactions.ActionServiceSetSelectorLabel)
-	}
-	for _, id := range typedIDs {
-		if slices.Contains(scalarIDs, id) || slices.Contains(serviceIDs, id) {
-			t.Errorf("typed action %q overlaps scalar/service route IDs", id)
-		}
-	}
-	for _, id := range serviceIDs {
-		if slices.Contains(scalarIDs, id) || slices.Contains(typedIDs, id) {
-			t.Errorf("service action %q overlaps scalar/typed route IDs", id)
-		}
+	if !slices.Equal(reg.ReviewedActionIDs(), cap.Actions) {
+		t.Fatalf("ReviewedActionIDs() = %v, want %v", reg.ReviewedActionIDs(), cap.Actions)
 	}
 	for _, id := range cap.Actions {
 		if _, ok := pkgactions.LookupByID(id); !ok {
@@ -153,12 +127,10 @@ func TestCatalogPermissionBoundaryAndHTTPBinding(t *testing.T) {
 			if len(e.Spec.PreviewPermissions) == 0 || len(e.Spec.ExecutePermissions) == 0 {
 				t.Errorf("reviewed entry %q lost typed permission metadata: %+v", e.Spec.ID, e.Spec)
 			}
-			isReviewedOnly := e.Spec.ID == pkgactions.ActionDeploymentSetPodTemplateLabel ||
-				e.Spec.ID == pkgactions.ActionServiceSetSelectorLabel ||
-				e.Spec.ID == pkgactions.ActionDeploymentSetContainerResources
-			if isReviewedOnly {
+			previewOnly := e.Spec.ID == pkgactions.ActionDeploymentSetPodTemplateLabel || e.Spec.ID == pkgactions.ActionServiceSetSelectorLabel || e.Spec.ID == pkgactions.ActionDeploymentSetContainerResources
+			if previewOnly {
 				if len(e.Spec.DirectPermissions) != 0 {
-					t.Errorf("reviewed-only entry %q should not declare DirectPermissions: %+v", e.Spec.ID, e.Spec.DirectPermissions)
+					t.Errorf("preview-and-execute entry %q should not declare DirectPermissions: %+v", e.Spec.ID, e.Spec.DirectPermissions)
 				}
 			} else if len(e.Spec.DirectPermissions) == 0 {
 				t.Errorf("direct+reviewed entry %q lost DirectPermissions: %+v", e.Spec.ID, e.Spec)

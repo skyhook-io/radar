@@ -244,7 +244,7 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := pkgactions.TargetResource{Group: "cloud.radar.skyhook.io", Kind: "Install", Resource: "installs", Scope: pkgactions.ScopeCluster}
 
 	entries := []Entry{
-		// Workload rollback (3 direct-only; Deployment rollback is promoted in registerTypedReviewedActions).
+		// Workload rollback (3 direct-only; Deployment rollback is promoted in registerResourceActionSpecs).
 		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback", true),
 		catalogEntry(FamilyWorkloadRollback, dsTarget, "rollback", true),
 		catalogEntry(FamilyWorkloadRollback, rolloutTarget, "rollback", true),

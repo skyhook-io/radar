@@ -235,14 +235,8 @@ export interface FeatureCapabilities {
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
   workloadRestartPreconditions?: boolean
-  /** POST workload actions/preview and actions/execute support reviewed scalar changes. */
-  reviewedWorkloadActions?: boolean
-  /** Reviewed Deployment pod-template labels and Service selectors with routing impact. */
-  reviewedRoutingActions?: boolean
-  /** Reviewed CPU or memory changes for one named Deployment container. */
-  reviewedContainerResources?: boolean
-  /** Exact reviewed operation RBAC check under the current Kubernetes identity. */
-  reviewedActionAccess?: boolean
+  /** POST /api/resource-actions/{access,preview,execute} support preview and execute for resource actions. */
+  resourceActions?: boolean
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean

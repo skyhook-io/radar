@@ -25,12 +25,9 @@ var (
 
 const nativeRestartDisplayField = `spec.template.metadata.annotations["kubectl.kubernetes.io/restartedAt"]`
 
-func registerReviewedWorkloadFamilies(r *Registry) error {
+func registerResourceActionSpecs(r *Registry) error {
 	for _, spec := range pkgactions.Specs() {
-		if spec.ReviewRoute != pkgactions.ReviewRouteScalar && spec.ReviewRoute != pkgactions.ReviewRouteService {
-			continue
-		}
-		entry, err := buildWorkloadEntry(spec)
+		entry, err := buildResourceActionEntry(spec)
 		if err != nil {
 			return err
 		}
@@ -41,7 +38,7 @@ func registerReviewedWorkloadFamilies(r *Registry) error {
 	return nil
 }
 
-func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
+func buildResourceActionEntry(spec pkgactions.Spec) (Entry, error) {
 	entry := Entry{
 		Spec:             spec,
 		AllowUnqualified: true,
@@ -49,23 +46,30 @@ func buildWorkloadEntry(spec pkgactions.Spec) (Entry, error) {
 	switch spec.Family {
 	case pkgactions.FamilyScale:
 		entry.Direct = directScale
-		entry.Review = reviewScale
+		entry.Review = NewScalarActionHandler(reviewScale)
 	case pkgactions.FamilyDeploymentPause:
 		entry.Direct = directDeploymentPause
-		entry.Review = reviewDeploymentPause
+		entry.Review = NewScalarActionHandler(reviewDeploymentPause)
 	case pkgactions.FamilyCronJobSuspend:
 		entry.Direct = directCronJobSuspend
-		entry.Review = reviewCronJobSuspend
+		entry.Review = NewScalarActionHandler(reviewCronJobSuspend)
 	case pkgactions.FamilyRestart:
 		entry.Direct = directRestart
-		entry.Review = reviewRestart
+		entry.Review = NewScalarActionHandler(reviewRestart)
 	case pkgactions.FamilyDeploymentPodTemplateLabel:
-		entry.Review = reviewDeploymentPodTemplateLabel
+		entry.Review = NewScalarActionHandler(reviewDeploymentPodTemplateLabel)
 	case pkgactions.FamilyServiceSelectorLabel:
 		entry.AllowUnqualified = false
-		entry.Review = reviewServiceSelectorLabel
+		entry.Review = NewScalarActionHandler(reviewServiceSelectorLabel)
 	case pkgactions.FamilyDeploymentContainerResources:
-		entry.Review = reviewDeploymentContainerResources
+		entry.Review = NewScalarActionHandler(reviewDeploymentContainerResources)
+	case pkgactions.FamilyDeploymentRollback:
+		entry.Review = reviewDeploymentRollback
+	case pkgactions.FamilyCronJobTrigger:
+		entry.Review = reviewCronJobTrigger
+	case pkgactions.FamilyPodEvict:
+		entry.AllowUnqualified = false
+		entry.Review = reviewPodEvict
 	default:
 		return Entry{}, fmt.Errorf("resourceactions: unhandled family %q for %q", spec.Family, spec.ID)
 	}
@@ -104,11 +108,11 @@ func readScalarField(obj *unstructured.Unstructured, kind string, path []string,
 	return nil, fmt.Errorf("unexpected type for %s on %s", strings.Join(path, "."), kind)
 }
 
-func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, extraLiveCheck func(*unstructured.Unstructured) error) (PreparedReview, error) {
-	return prepareScalarFieldReviewWithVerify(entry, obj, path, displayField, after, effect, extraLiveCheck, nil)
+func prepareScalarFieldReview(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, executeParams any, extraLiveCheck func(*unstructured.Unstructured) error) (PreparedReview, error) {
+	return prepareScalarFieldReviewWithVerify(entry, obj, path, displayField, after, effect, executeParams, extraLiveCheck, nil)
 }
 
-func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, extraLiveCheck func(*unstructured.Unstructured) error, verifyStored func(live, stored *unstructured.Unstructured) error) (PreparedReview, error) {
+func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructured, path []string, displayField string, after any, effect string, executeParams any, extraLiveCheck func(*unstructured.Unstructured) error, verifyStored func(live, stored *unstructured.Unstructured) error) (PreparedReview, error) {
 	before, err := readScalarField(obj, entry.Spec.Target.Kind, path, after)
 	if err != nil {
 		return PreparedReview{}, err
@@ -117,11 +121,13 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 		displayField = displayFieldPath(path)
 	}
 	return PreparedReview{
-		Field:          displayField,
-		Before:         before,
-		After:          after,
-		Effect:         effect,
-		DigestMaterial: []any{path, after},
+		Field:             displayField,
+		Before:            before,
+		After:             after,
+		Effect:            effect,
+		ExecuteParameters: executeParams,
+		Outcome:           pkgactions.OutcomeStored,
+		DigestMaterial:    []any{path, after},
 		AlreadySatisfied: func(*unstructured.Unstructured) bool {
 			return before == after
 		},
@@ -136,14 +142,14 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 			}
 			return nil
 		},
-		Execute: func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured, view *pkgactions.ReviewView) (string, error) {
+		Execute: func(ctx context.Context, client dynamic.Interface, gvr schema.GroupVersionResource, live *unstructured.Unstructured) (*unstructured.Unstructured, string, error) {
 			patch, err := k8score.BuildScalarFieldMergePatch(string(live.GetUID()), after, path...)
 			if err != nil {
-				return "", newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
+				return nil, "", newError(http.StatusInternalServerError, "", err.Error(), "no-write", err)
 			}
 			stored, err := integration.ApplyVersionedMergePatch(ctx, client, gvr, live, patch)
 			if err != nil {
-				return "", classifyKubernetesError(err, true)
+				return nil, "", classifyKubernetesError(err, true)
 			}
 			actual, err := readScalarField(stored, entry.Spec.Target.Kind, path, after)
 			if err != nil || actual != after || stored.GetUID() != live.GetUID() {
@@ -151,21 +157,19 @@ func prepareScalarFieldReviewWithVerify(entry Entry, obj *unstructured.Unstructu
 				if err == nil && stored.GetUID() == live.GetUID() {
 					message = fmt.Sprintf("Kubernetes accepted the request but returned %s = %v at resourceVersion %s. Inspect the live resource", displayField, actual, stored.GetResourceVersion())
 				}
-				return "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
+				return nil, "", newError(http.StatusConflict, pkgactions.ErrCodeActionNotStored, message, "reviewed-value-not-confirmed", err)
 			}
 			if verifyStored != nil {
 				if err := verifyStored(live, stored); err != nil {
-					return "", err
+					return nil, "", err
 				}
 			}
 			beforeGen := max(live.GetGeneration(), 0)
 			storedGen := max(stored.GetGeneration(), 0)
 			if (gvr.Group == "apps" || gvr.Group == "batch") && beforeGen > 0 && storedGen <= beforeGen {
-				return "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
+				return nil, "", newError(http.StatusBadGateway, pkgactions.ErrCodeActionUnconfirmed, "Kubernetes returned the requested value without an advancing workload generation. Inspect the live workload before taking further action", "unconfirmed", nil)
 			}
-			view.Generation = storedGen
-			view.ResourceVersion = stored.GetResourceVersion()
-			return "stored", nil
+			return stored, "stored", nil
 		},
 	}, nil
 }
@@ -196,7 +200,7 @@ func reviewScale(entry Entry, obj *unstructured.Unstructured, in ReviewInput) (P
 	if params.Replicas == 0 {
 		effect = "The workload controller scales this workload to zero Pods."
 	}
-	return prepareScalarFieldReview(entry, obj, k8score.ScalePatchPath(), "spec.replicas", int64(params.Replicas), effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.ScalePatchPath(), "spec.replicas", int64(params.Replicas), effect, params, nil)
 }
 
 // --- Family 2: Deployment Pause / Resume ---
@@ -219,7 +223,7 @@ func reviewDeploymentPause(entry Entry, obj *unstructured.Unstructured, _ Review
 	if paused {
 		effect = "New Deployment rollout changes wait until the Deployment is resumed. Existing Pods keep running."
 	}
-	return prepareScalarFieldReview(entry, obj, k8score.DeploymentPausedPatchPath(), "spec.paused", paused, effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.DeploymentPausedPatchPath(), "spec.paused", paused, effect, nil, nil)
 }
 
 // --- Family 3: CronJob Suspend / Resume ---
@@ -242,7 +246,7 @@ func reviewCronJobSuspend(entry Entry, obj *unstructured.Unstructured, _ ReviewI
 	if suspend {
 		effect = "The CronJob stops scheduling new Jobs. Jobs already running continue."
 	}
-	return prepareScalarFieldReview(entry, obj, k8score.CronJobSuspendPatchPath(), "spec.suspend", suspend, effect, nil)
+	return prepareScalarFieldReview(entry, obj, k8score.CronJobSuspendPatchPath(), "spec.suspend", suspend, effect, nil, nil)
 }
 
 // --- Family 4: Restart ---
@@ -296,7 +300,8 @@ func reviewRestart(entry Entry, obj *unstructured.Unstructured, in ReviewInput) 
 		}
 		return nil
 	}
-	prepared, err := prepareScalarFieldReview(entry, obj, path, displayField, marker, effect, extraCheck)
+	execParams := pkgactions.RestartExecuteParams{RestartAt: marker}
+	prepared, err := prepareScalarFieldReview(entry, obj, path, displayField, marker, effect, execParams, extraCheck)
 	if err != nil {
 		return PreparedReview{}, err
 	}

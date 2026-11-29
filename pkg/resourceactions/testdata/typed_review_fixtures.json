@@ -1,4 +1,94 @@
 {
+  "scale": {
+    "preview": {
+      "actionId": "apps/Deployment/scale",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "parameters": {
+        "replicas": 5
+      },
+      "previewToken": "4444444444444444444444444444444444444444444444444444444444444444",
+      "change": {
+        "field": "spec.replicas",
+        "before": 2,
+        "after": 5,
+        "effect": "The workload controller reconciles the requested replica count."
+      }
+    },
+    "execute": {
+      "actionId": "apps/Deployment/scale",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "outcome": "stored",
+      "result": {
+        "field": "spec.replicas",
+        "before": 2,
+        "after": 5,
+        "effect": "The workload controller reconciles the requested replica count.",
+        "resourceVersion": "415",
+        "generation": 8
+      }
+    }
+  },
+  "restart": {
+    "preview": {
+      "actionId": "apps/Deployment/restart",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "parameters": {
+        "restartAt": "2026-11-28T12:00:00.123456789Z"
+      },
+      "previewToken": "5555555555555555555555555555555555555555555555555555555555555555",
+      "change": {
+        "field": "spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]",
+        "before": null,
+        "after": "2026-11-28T12:00:00.123456789Z",
+        "effect": "The workload controller rolls Pods using its configured update strategy."
+      }
+    },
+    "execute": {
+      "actionId": "apps/Deployment/restart",
+      "target": {
+        "group": "apps",
+        "kind": "Deployment",
+        "namespace": "shop",
+        "name": "checkout",
+        "uid": "deploy-uid-1",
+        "resourceVersion": "412",
+        "generation": 7
+      },
+      "outcome": "stored",
+      "result": {
+        "field": "spec.template.metadata.annotations[\"kubectl.kubernetes.io/restartedAt\"]",
+        "before": null,
+        "after": "2026-11-28T12:00:00.123456789Z",
+        "effect": "The workload controller rolls Pods using its configured update strategy.",
+        "resourceVersion": "416",
+        "generation": 8
+      }
+    }
+  },
   "rollback": {
     "preview": {
       "actionId": "apps/Deployment/rollback",
@@ -11,7 +101,10 @@
         "resourceVersion": "412",
         "generation": 7
       },
-      "reviewToken": "1111111111111111111111111111111111111111111111111111111111111111",
+      "parameters": {
+        "revision": 5
+      },
+      "previewToken": "1111111111111111111111111111111111111111111111111111111111111111",
       "change": {
         "revision": 5,
         "replicaSetName": "checkout-6f8b9c7d5",
@@ -34,6 +127,7 @@
         "resourceVersion": "412",
         "generation": 7
       },
+      "outcome": "stored",
       "result": {
         "revision": 5,
         "replicaSetName": "checkout-6f8b9c7d5",
@@ -56,7 +150,10 @@
         "resourceVersion": "88",
         "generation": 3
       },
-      "reviewToken": "2222222222222222222222222222222222222222222222222222222222222222",
+      "parameters": {
+        "jobName": "nightly-reconcile-manual-7f9k2"
+      },
+      "previewToken": "2222222222222222222222222222222222222222222222222222222222222222",
       "change": {
         "jobName": "nightly-reconcile-manual-7f9k2",
         "payloadDigest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
@@ -73,6 +170,7 @@
         "resourceVersion": "88",
         "generation": 3
       },
+      "outcome": "created",
       "result": {
         "jobNamespace": "shop",
         "jobName": "nightly-reconcile-manual-7f9k2",
@@ -92,7 +190,7 @@
         "uid": "pod-uid-3",
         "resourceVersion": "1205"
       },
-      "reviewToken": "3333333333333333333333333333333333333333333333333333333333333333",
+      "previewToken": "3333333333333333333333333333333333333333333333333333333333333333",
       "change": {
         "controller": {
           "kind": "ReplicaSet",
@@ -116,6 +214,7 @@
         "uid": "pod-uid-3",
         "resourceVersion": "1205"
       },
+      "outcome": "accepted",
       "result": {
         "accepted": true
       }
