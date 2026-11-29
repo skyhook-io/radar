@@ -35,12 +35,10 @@ type preparedRollbackState struct {
 }
 
 func registerRollbackAction(e *Engine) error {
-	def, err := e.newAction("apps/Deployment/rollback")
+	def, err := e.newAction(pkgactions.ActionDeploymentRollback)
 	if err != nil {
 		return err
 	}
-	def.ParametersSchema = rollbackParametersSchema
-	def.DecodeParams = decodeRollbackParams
 	def.Permissions = []Permission{
 		{Group: "apps", Resource: "deployments", Verb: "get"},
 		{Group: "apps", Resource: "replicasets", Verb: "list"},

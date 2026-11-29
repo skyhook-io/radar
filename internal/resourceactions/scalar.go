@@ -36,13 +36,13 @@ type preparedScalarState struct {
 
 func registerScalarActions(e *Engine) error {
 	specs := []scalarActionSpec{
-		{id: "apps/Deployment/scale", resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
-		{id: "apps/StatefulSet/scale", resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
-		{id: "argoproj.io/Rollout/scale", resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutFixedGV: true, scale: true},
-		{id: ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), forceRVGuard: true, boolTarget: true},
-		{id: ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
-		{id: ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
-		{id: ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
+		{id: pkgactions.ActionDeploymentScale, resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
+		{id: pkgactions.ActionStatefulSetScale, resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
+		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutFixedGV: true, scale: true},
+		{id: pkgactions.ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), forceRVGuard: true, boolTarget: true},
+		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
+		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
+		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
 	}
 
 	for _, sp := range specs {
@@ -91,10 +91,6 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 	}
 	if sp.rolloutFixedGV {
 		def.ResolveGVR = resolveRolloutGVR
-	}
-	if sp.scale {
-		def.ParametersSchema = scaleParametersSchema
-		def.DecodeParams = decodeScaleParams
 	}
 
 	def.Prepare = func(ctx context.Context, call ActionCall, rawParams any) (*PreparedAction, error) {

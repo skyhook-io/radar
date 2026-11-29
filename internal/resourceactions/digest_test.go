@@ -142,25 +142,25 @@ func TestStrictDecodeAndValidation(t *testing.T) {
 	}
 
 	// Closed parameter decoders reject quoted ints, floats, exponents, unknown fields, and out-of-range values.
-	if v, err := decodeScaleParams(json.RawMessage(`{"replicas":3}`)); err != nil || v.(pkgactions.ScaleParams).Replicas != 3 {
-		t.Fatalf("decodeScaleParams valid = (%v, %v)", v, err)
+	if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentScale, json.RawMessage(`{"replicas":3}`)); err != nil || v.(pkgactions.ScaleParams).Replicas != 3 {
+		t.Fatalf("DecodeParameters(scale) valid = (%v, %v)", v, err)
 	}
-	for _, bad := range []string{``, `{}`, `{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":"2"}`, `{"replicas":1e2}`, `{"replicas":2,"extra":1}`} {
-		if _, err := decodeScaleParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("decodeScaleParams(%s) unexpectedly succeeded", bad)
+	for _, bad := range []string{``, `{}`, `{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":"2"}`, `{"replicas":1e2}`, `{"replicas":2,"extra":1}`, `{"replicas":2,"replicas":3}`} {
+		if err := pkgactions.ValidateParameters(pkgactions.ActionDeploymentScale, json.RawMessage(bad)); err == nil {
+			t.Errorf("ValidateParameters(scale, %s) unexpectedly succeeded", bad)
 		}
 	}
-	if v, err := decodeRollbackParams(json.RawMessage(`{"revision":2}`)); err != nil || v.(pkgactions.RollbackParams).Revision != 2 {
-		t.Fatalf("decodeRollbackParams valid = (%v, %v)", v, err)
+	if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentRollback, json.RawMessage(`{"revision":2}`)); err != nil || v.(pkgactions.RollbackParams).Revision != 2 {
+		t.Fatalf("DecodeParameters(rollback) valid = (%v, %v)", v, err)
 	}
-	for _, bad := range []string{``, `{}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":"2"}`, `{"revision":2,"extra":true}`} {
-		if _, err := decodeRollbackParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("decodeRollbackParams(%s) unexpectedly succeeded", bad)
+	for _, bad := range []string{``, `{}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":"2"}`, `{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`} {
+		if err := pkgactions.ValidateParameters(pkgactions.ActionDeploymentRollback, json.RawMessage(bad)); err == nil {
+			t.Errorf("ValidateParameters(rollback, %s) unexpectedly succeeded", bad)
 		}
 	}
 	for _, bad := range []string{`null`, `{"a":1}`, `[]`} {
-		if _, err := decodeNoParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("decodeNoParams(%s) unexpectedly succeeded", bad)
+		if err := pkgactions.ValidateParameters(pkgactions.ActionDeploymentPause, json.RawMessage(bad)); err == nil {
+			t.Errorf("ValidateParameters(pause, %s) unexpectedly succeeded", bad)
 		}
 	}
 

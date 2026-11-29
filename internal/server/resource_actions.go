@@ -224,7 +224,7 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
-	if err := resourceactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
+	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
 		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
 		return
 	}

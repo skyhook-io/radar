@@ -8,6 +8,7 @@ import (
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	veleropkg "github.com/skyhook-io/radar/pkg/velero"
@@ -15,12 +16,12 @@ import (
 
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
-	FamilyRestart           Family = "restart"
-	FamilyScale             Family = "scale"
-	FamilyDeploymentPause   Family = "deployment-pause"
-	FamilyWorkloadRollback  Family = "workload-rollback"
+	FamilyRestart           Family = pkgactions.FamilyRestart
+	FamilyScale             Family = pkgactions.FamilyScale
+	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
+	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
 	FamilyWorkloadImages    Family = "workload-images"
-	FamilyCronJob           Family = "cronjob"
+	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = "rollout-delivery"
 	FamilyArgoWorkflows     Family = "argo-workflows"
 	FamilyArgoCD            Family = "argocd"
@@ -29,7 +30,7 @@ const (
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = "node"
 	FamilyPodSession        Family = "pod-session"
-	FamilyPodEvict          Family = "pod-evict"
+	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
 	FamilyGenericResource   Family = "generic-resource"
 	FamilyHelm              Family = "helm"
 	FamilyCAPI              Family = "capi"
@@ -46,13 +47,13 @@ func HelmActionID(verb string) ActionID { return ActionID(helmActionPrefix + ver
 // artifacts) derive their IDs from the provider tables directly.
 const (
 	// Deployment pause/resume.
-	ActionDeploymentPause  ActionID = "apps/Deployment/pause"
-	ActionDeploymentResume ActionID = "apps/Deployment/resume"
+	ActionDeploymentPause  ActionID = pkgactions.ActionDeploymentPause
+	ActionDeploymentResume ActionID = pkgactions.ActionDeploymentResume
 
 	// CronJob operations.
-	ActionCronJobTrigger ActionID = "batch/CronJob/trigger"
-	ActionCronJobSuspend ActionID = "batch/CronJob/suspend"
-	ActionCronJobResume  ActionID = "batch/CronJob/resume"
+	ActionCronJobTrigger ActionID = pkgactions.ActionCronJobTrigger
+	ActionCronJobSuspend ActionID = pkgactions.ActionCronJobSuspend
+	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
 	// Argo Workflows.
 	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
@@ -93,7 +94,7 @@ const (
 	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
 	ActionPodPortForward       ActionID = "core/Pod/port-forward"
 	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
-	ActionPodEvict             ActionID = "core/Pod/evict"
+	ActionPodEvict             ActionID = pkgactions.ActionPodEvict
 
 	// Generic Kubernetes resource mutations.
 	ActionResourceApply  ActionID = "k8s/Resource/apply"

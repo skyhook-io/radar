@@ -1,6 +1,7 @@
 package resourceactions
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -93,11 +94,21 @@ type ActionDefinition struct {
 	Prepare          func(ctx context.Context, call ActionCall, params any) (*PreparedAction, error)
 	Replay           func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (*ExecuteResult, bool, error)
 	Dispatch         func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error)
+	useSharedCatalog bool
 }
 
 // CatalogEntry builds the static, caller-independent D4 catalog entry for d.
 func (d ActionDefinition) CatalogEntry() pkgactions.CatalogEntry {
-	schema := emptyParametersSchema()
+	if d.useSharedCatalog {
+		if entry, ok := pkgactions.LookupCatalogEntry(d.ID); ok {
+			return entry
+		}
+	}
+	schema := map[string]any{
+		"type":                 "object",
+		"properties":           map[string]any{},
+		"additionalProperties": false,
+	}
 	if d.ParametersSchema != nil {
 		schema = d.ParametersSchema()
 	}
@@ -150,12 +161,20 @@ func (e *Engine) newAction(id ActionID) (ActionDefinition, error) {
 	if !ok {
 		return ActionDefinition{}, fmt.Errorf("resourceactions: action %q is not registered in canonical Registry", id)
 	}
+	cat, ok := pkgactions.LookupCatalogEntry(id)
+	if !ok {
+		return ActionDefinition{}, fmt.Errorf("resourceactions: action %q is not in shared public catalog", id)
+	}
+	if entry.Family != cat.Family || entry.Key.Verb != cat.Verb {
+		return ActionDefinition{}, fmt.Errorf("resourceactions: action %q metadata drifted between Registry (%s/%s) and public catalog (%s/%s)", id, entry.Family, entry.Key.Verb, cat.Family, cat.Verb)
+	}
 	return ActionDefinition{
-		ID:            entry.ID,
-		Key:           entry.Key,
-		ActionVersion: 1,
-		Family:        entry.Family,
-		Scope:         pkgactions.ScopeNamespaced,
+		ID:               entry.ID,
+		Key:              entry.Key,
+		ActionVersion:    cat.ActionVersion,
+		Family:           entry.Family,
+		Scope:            cat.Scope,
+		useSharedCatalog: true,
 	}, nil
 }
 
@@ -177,6 +196,15 @@ func (e *Engine) Register(def ActionDefinition) error {
 	}
 	if def.Scope == "" {
 		def.Scope = pkgactions.ScopeNamespaced
+	}
+	if def.useSharedCatalog {
+		cat, ok := pkgactions.LookupCatalogEntry(def.ID)
+		if !ok {
+			return fmt.Errorf("resourceactions: action %q is not in shared public catalog", def.ID)
+		}
+		if (def.Replay != nil) != cat.Observe {
+			return fmt.Errorf("resourceactions: action %q observe mismatch: Replay!=nil is %v, catalog Observe is %v", def.ID, def.Replay != nil, cat.Observe)
+		}
 	}
 	if _, dup := e.byID[def.ID]; dup {
 		return fmt.Errorf("resourceactions: duplicate engine action %q", def.ID)
@@ -254,7 +282,7 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 	if req.ActionVersion != nil && *req.ActionVersion != def.ActionVersion {
 		return nil, ErrActionVersionMismatch(fmt.Sprintf("action %s is at version %d, requested %d", def.ID, def.ActionVersion, *req.ActionVersion))
 	}
-	if err := ValidateTargetRef(req.Target, def.Scope); err != nil {
+	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
 		return nil, ErrInvalidRequest(err.Error())
 	}
 	params, err := decodeParams(def, req.Parameters)
@@ -445,10 +473,10 @@ func validateExecutionEnvelope(
 	if fp == nil {
 		return nil, ErrPreviewRequired("fromPreview is required for " + stage).WithExecutionID(executionID)
 	}
-	if err := ValidateExecutionID(executionID); err != nil {
+	if err := pkgactions.ValidateExecutionID(executionID); err != nil {
 		return nil, ErrInvalidRequest(err.Error())
 	}
-	if err := ValidateTargetRef(target, def.Scope); err != nil {
+	if err := pkgactions.ValidateTargetRef(target, def.Scope); err != nil {
 		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(executionID)
 	}
 	pres, err := ParseAndValidateFromPreview(fp)
@@ -479,7 +507,18 @@ func decodeParams(def ActionDefinition, raw json.RawMessage) (any, error) {
 	if def.DecodeParams != nil {
 		return def.DecodeParams(raw)
 	}
-	return decodeNoParams(raw)
+	if def.useSharedCatalog {
+		return pkgactions.DecodeParameters(def.ID, raw)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return struct{}{}, nil
+	}
+	var empty struct{}
+	if err := UnmarshalStrictObject(trimmed, &empty); err != nil {
+		return nil, fmt.Errorf("invalid parameters: %w", err)
+	}
+	return struct{}{}, nil
 }
 
 func validatePreconditionForTarget(def ActionDefinition, target pkgactions.TargetRef, apiVersion string, pres []Precondition) error {

@@ -37,9 +37,9 @@ func registerRestartActions(e *Engine) error {
 		id       ActionID
 		resource string
 	}{
-		{"apps/Deployment/restart", "deployments"},
-		{"apps/StatefulSet/restart", "statefulsets"},
-		{"apps/DaemonSet/restart", "daemonsets"},
+		{pkgactions.ActionDeploymentRestart, "deployments"},
+		{pkgactions.ActionStatefulSetRestart, "statefulsets"},
+		{pkgactions.ActionDaemonSetRestart, "daemonsets"},
 	} {
 		def, err := buildNativeRestartAction(e, spec.id, spec.resource)
 		if err != nil {
@@ -185,7 +185,7 @@ func confirmNativeRestartStored(updated *unstructured.Unstructured, expectedUID,
 }
 
 func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
-	def, err := e.newAction("argoproj.io/Rollout/restart")
+	def, err := e.newAction(pkgactions.ActionRolloutRestart)
 	if err != nil {
 		return ActionDefinition{}, err
 	}

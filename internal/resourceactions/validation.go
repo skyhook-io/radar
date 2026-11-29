@@ -5,19 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 
 	kjson "sigs.k8s.io/json"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
-)
-
-const (
-	minScaleReplicas  int64 = 0
-	maxScaleReplicas  int64 = 10000
-	maxExecutionIDLen       = 128
 )
 
 // PreconditionStrategy names how Radar guards a write on the API server.
@@ -44,43 +36,6 @@ type Precondition struct {
 	UID             string               `json:"uid"`
 	ResourceVersion string               `json:"resourceVersion,omitempty"`
 	FieldTests      []FieldAssertion     `json:"fieldTests,omitempty"`
-}
-
-func emptyParametersSchema() map[string]any {
-	return map[string]any{
-		"type":                 "object",
-		"properties":           map[string]any{},
-		"additionalProperties": false,
-	}
-}
-
-func scaleParametersSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"replicas": map[string]any{
-				"type":    "integer",
-				"minimum": minScaleReplicas,
-				"maximum": maxScaleReplicas,
-			},
-		},
-		"required":             []string{"replicas"},
-		"additionalProperties": false,
-	}
-}
-
-func rollbackParametersSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"revision": map[string]any{
-				"type":    "integer",
-				"minimum": 1,
-			},
-		},
-		"required":             []string{"revision"},
-		"additionalProperties": false,
-	}
 }
 
 // UnmarshalStrictObject decodes a single JSON object into dst, rejecting null,
@@ -111,44 +66,6 @@ func UnmarshalStrictObject(data []byte, dst any) error {
 	}
 	if len(strictErrs) > 0 {
 		return errors.Join(strictErrs...)
-	}
-	return nil
-}
-
-// ValidateTargetRef validates target scope and name rules (C8).
-func ValidateTargetRef(target pkgactions.TargetRef, scope pkgactions.TargetScope) error {
-	if strings.TrimSpace(target.Name) == "" || target.Name != strings.TrimSpace(target.Name) {
-		return errors.New("target.name must be a non-empty string without leading or trailing whitespace")
-	}
-	switch scope {
-	case pkgactions.ScopeNamespaced:
-		if strings.TrimSpace(target.Namespace) == "" || target.Namespace != strings.TrimSpace(target.Namespace) {
-			return errors.New("target.namespace is required for namespaced actions")
-		}
-	case pkgactions.ScopeCluster:
-		if target.Namespace != "" {
-			return errors.New("target.namespace must be omitted for cluster-scoped actions")
-		}
-	default:
-		return fmt.Errorf("unsupported target scope %q", scope)
-	}
-	return nil
-}
-
-// ValidateExecutionID validates a caller-supplied executionId.
-func ValidateExecutionID(id string) error {
-	if len(id) == 0 || len(id) > maxExecutionIDLen {
-		return fmt.Errorf("executionId must be 1 to %d characters", maxExecutionIDLen)
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		valid := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '-' || c == '_' || c == '.' || c == ':'
-		if !valid {
-			return fmt.Errorf("executionId contains disallowed character %q", c)
-		}
 	}
 	return nil
 }
@@ -246,72 +163,4 @@ func PreviewTargetUID(fp *pkgactions.FromPreview) string {
 		return ""
 	}
 	return pre.UID
-}
-
-func decodeNoParams(raw json.RawMessage) (any, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return struct{}{}, nil
-	}
-	if string(trimmed) == "null" {
-		return nil, errors.New("parameters must be an object, not null")
-	}
-	var empty struct{}
-	if err := UnmarshalStrictObject(trimmed, &empty); err != nil {
-		return nil, fmt.Errorf("invalid parameters: %w", err)
-	}
-	return struct{}{}, nil
-}
-
-func decodeScaleParams(raw json.RawMessage) (any, error) {
-	n, err := decodeBoundedIntParam(raw, "replicas", minScaleReplicas, maxScaleReplicas)
-	if err != nil {
-		return nil, err
-	}
-	return pkgactions.ScaleParams{Replicas: int32(n)}, nil
-}
-
-func decodeRollbackParams(raw json.RawMessage) (any, error) {
-	n, err := decodeBoundedIntParam(raw, "revision", 1, math.MaxInt64)
-	if err != nil {
-		return nil, err
-	}
-	return pkgactions.RollbackParams{Revision: n}, nil
-}
-
-func decodeBoundedIntParam(raw json.RawMessage, field string, minVal, maxVal int64) (int64, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return 0, fmt.Errorf("parameters.%s is required", field)
-	}
-	var fields map[string]json.RawMessage
-	if err := UnmarshalStrictObject(trimmed, &fields); err != nil {
-		return 0, fmt.Errorf("invalid parameters: %w", err)
-	}
-	valRaw, ok := fields[field]
-	if !ok {
-		return 0, fmt.Errorf("parameters.%s is required", field)
-	}
-	if len(fields) != 1 {
-		for k := range fields {
-			if k != field {
-				return 0, fmt.Errorf("invalid parameters: unknown field %q", k)
-			}
-		}
-	}
-	s := string(bytes.TrimSpace(valRaw))
-	if s == "" || s[0] == '+' {
-		return 0, fmt.Errorf("parameters.%s must be an integer", field)
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("parameters.%s must be an integer: got %s", field, s)
-	}
-	if n < minVal || n > maxVal {
-		if maxVal == math.MaxInt64 {
-			return 0, fmt.Errorf("parameters.%s must be at least %d", field, minVal)
-		}
-		return 0, fmt.Errorf("parameters.%s must be between %d and %d", field, minVal, maxVal)
-	}
-	return n, nil
 }
