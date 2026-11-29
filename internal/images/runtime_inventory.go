@@ -24,6 +24,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/imagesource"
 )
 
 // Image statuses. Anything but StatusOK means the image's runtimes are
@@ -937,8 +938,7 @@ func runningContainers(pod *corev1.Pod) []corev1.Container {
 // digest says what runs: a spec can change while the old container keeps
 // running.
 func imageRef(specImage, imageID string) (name.Reference, string, bool) {
-	id := strings.TrimPrefix(imageID, "docker-pullable://")
-	if repo, digest, ok := strings.Cut(id, "@"); ok && strings.HasPrefix(digest, "sha256:") {
+	if repo, digest, ok := imagesource.ParseImageIDDigest(imageID); ok {
 		if ref, err := name.NewDigest(repo + "@" + digest); err == nil {
 			return ref, "digest", true
 		}
