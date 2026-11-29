@@ -49,7 +49,7 @@ The endpoint responds with `Cache-Control: private, no-store`:
 - **`images`**: One entry per distinct `(container, digest, platform)` group across eligible Pods (empty array `[]` when the workload has no eligible Pods). Replicated workloads (`Deployment`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Rollout`) include only active (non-completed) Pods; batch workloads (`Job`, `CronJob`, `Workflow`) also include completed (`Succeeded`/`Failed`) Pods, newest first, capped at 20 Pods per container name:
   - `container`, `kind` (`container` | `sidecar` | `init` | `ephemeral`), `image`, `digest`, `platform`, `platformAssumed`, `pods`. Each Pod uses only its own Node's platform (never borrowed from another Pod). When a Pod's platform is unknown (`platformAssumed: true`) and an OCI index has exactly one runnable non-attestation manifest, Radar selects it and reports its real platform with `platformAssumed: false`. When the index has multiple runnable children (up to 4), Radar reads them and reports `source` only if all children agree on repository and revision; otherwise it reports `unknown.reason: "platform_unknown"`. When a Node reports a variant, descriptor selection matches it exactly and refuses ambiguous variants (`platform_unknown`).
   - `source`: `{repository?, revision?, revisionCandidate?, alternatives?}` where each fact is `{value, from, suspect?}`. Repository URLs are normalized and redacted (userinfo, query, fragment dropped; `http://` stays `http://`; SCP/SSH rewrite to `https://` only for `github.com`, `gitlab.com`, and `bitbucket.org`, keeping `ssh://host/path` for other hosts).
-  - `provenance`: `read` | `none` | `no_index` | `unreadable` | `not_checked`. When provenance retrieval fails (e.g. HTTP 429 or deadline) or hits the attestation/layer cap with matching candidates remaining, already-read image config evidence is preserved and `provenance` reports `unreadable`.
+  - `provenance`: `read` | `none` | `no_index` | `unreadable` | `not_checked`. When provenance retrieval fails (e.g. HTTP 429 or deadline) or hits the attestation/layer cap with matching candidates remaining, already-read image config evidence is preserved and `provenance` reports `unreadable`; if no source evidence was found at all, `unknown.reason` reports the provenance failure (`rate_limited`, `budget_exhausted`, or `registry_unavailable`) instead of `no_source_metadata`.
   - `unknown`: `{reason}` when no source evidence could be resolved or the registry read failed.
 - **`deployment`** (omitted when `deploymentUnknown` is set):
   - `scope`: always `"manager"` — reports the manager's last deployed state, not proof about this individual workload.
@@ -69,15 +69,15 @@ The endpoint responds with `Cache-Control: private, no-store`:
 
 | Reason | Meaning |
 |---|---|
-| `no_source_metadata` | The image config (and index provenance, if any) was read, but contained no VCS labels, provenance, `DD_GIT_*` env, or commit-like tag. |
+| `no_source_metadata` | The image config (and index provenance, if any) was read cleanly, but contained no VCS labels, provenance, `DD_GIT_*` env, or commit-like tag. |
 | `platform_unknown` | The Pod's platform is unknown (or ambiguous across variants in the OCI index) and the multi-arch index has either more than 4 runnable children or children whose source evidence disagrees. |
 | `registry_auth_required` | The registry rejected anonymous access and the caller had no authorized pull Secret or ambient credentials that could read the image. |
 | `registry_blocked` | Radar's network guard refused the registry address or redirect (loopback under strict policy — in-cluster, auth enabled, or shared listener — link-local, credentials over plain HTTP, or unpinned proxy under strict policy). |
-| `registry_unavailable` | Network, TLS, or upstream registry error. |
-| `rate_limited` | The registry returned HTTP 429 (backed off per registry host). |
+| `registry_unavailable` | Network, TLS, or upstream registry error (including unreadable or capped BuildKit provenance when no other source evidence was found). |
+| `rate_limited` | The registry returned HTTP 429 (backed off per registry host) while reading the image or its provenance (when no other source evidence was found). |
 | `image_not_found` | The recorded digest no longer exists in the registry (or is hidden behind auth). |
 | `image_identity_unknown` | The Pod has no registry digest in `status.*ContainerStatuses[].imageID` (e.g. Pending, image not yet pulled, or node-loaded tarball). |
-| `budget_exhausted` | The per-request registry lookup budget (8s), uncached group cap (32), or outstanding lookup cap elapsed before the fetch finished. |
+| `budget_exhausted` | The per-request registry lookup budget (8s), uncached group cap (32), or outstanding lookup cap elapsed before the fetch finished (including provenance reads when no other source evidence was found). |
 
 ### Deployment `deploymentUnknown.reason` values
 

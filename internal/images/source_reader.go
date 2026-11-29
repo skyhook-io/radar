@@ -176,16 +176,17 @@ type cachedSource struct {
 // inputs (never raw configs, arbitrary labels, arbitrary env vars, or raw
 // provenance JSON).
 type sourceFetchResult struct {
-	labels             map[string]string
-	imageEnv           []string
-	configCreated      time.Time
-	provenance         *imagesource.Provenance
-	provenanceStatus   string
-	resolvedPlatform   v1.Platform
-	platformResolved   bool
-	failureReason      string
-	blockedPrivateHost bool
-	skipped            bool
+	labels                  map[string]string
+	imageEnv                []string
+	configCreated           time.Time
+	provenance              *imagesource.Provenance
+	provenanceStatus        string
+	provenanceFailureReason string
+	resolvedPlatform        v1.Platform
+	platformResolved        bool
+	failureReason           string
+	blockedPrivateHost      bool
+	skipped                 bool
 }
 
 var (
@@ -413,7 +414,15 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 		case res.failureReason != "":
 			row.Unknown = &SourceUnknown{Reason: res.failureReason}
 		case ev.Repository == nil && ev.Revision == nil && ev.RevisionCandidate == nil:
-			row.Unknown = &SourceUnknown{Reason: SourceUnknownNoMetadata}
+			if provStatus == ProvenanceUnreadable {
+				reason := res.provenanceFailureReason
+				if reason == "" {
+					reason = SourceUnknownUnavailable
+				}
+				row.Unknown = &SourceUnknown{Reason: reason}
+			} else {
+				row.Unknown = &SourceUnknown{Reason: SourceUnknownNoMetadata}
+			}
 		}
 
 		out = append(out, row)
@@ -1235,11 +1244,26 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 	stopMargin()
 
 	res := derivedFromConfig(cfg, prov, provStatus)
+	res.provenanceFailureReason = provenanceFailureReason(provStatus, provRateLimited, provInterrupted)
 	if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
 		res.resolvedPlatform = resolvedPlatform
 		res.platformResolved = true
 	}
 	return res, provRateLimited, provInterrupted, nil
+}
+
+func provenanceFailureReason(provStatus string, rateLimited, interrupted bool) string {
+	if provStatus != ProvenanceUnreadable {
+		return ""
+	}
+	switch {
+	case rateLimited:
+		return SourceUnknownRateLimited
+	case interrupted:
+		return SourceUnknownBudgetExhausted
+	default:
+		return SourceUnknownUnavailable
+	}
 }
 
 func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, cancelLookup context.CancelFunc, ref name.Reference, idx v1.ImageIndex, manifests []v1.Descriptor, candidates []v1.Descriptor) (sourceFetchResult, bool, bool, error) {
@@ -1303,31 +1327,20 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	}
 
 	if !childrenEvidenceAgree(childEvs) {
-		switch {
-		case anyRateLimited:
+		if anyUnreadable {
 			return sourceFetchResult{
 				provenanceStatus: ProvenanceUnreadable,
-				failureReason:    SourceUnknownRateLimited,
-			}, true, anyInterrupted, nil
-		case anyInterrupted:
-			return sourceFetchResult{
-				provenanceStatus: ProvenanceUnreadable,
-				failureReason:    SourceUnknownBudgetExhausted,
-			}, false, true, nil
-		case anyUnreadable:
-			return sourceFetchResult{
-				provenanceStatus: ProvenanceUnreadable,
-				failureReason:    SourceUnknownUnavailable,
-			}, false, false, nil
-		default:
-			return sourceFetchResult{
-				provenanceStatus: ProvenanceNotChecked,
-				failureReason:    SourceUnknownPlatformUnknown,
-			}, false, false, nil
+				failureReason:    provenanceFailureReason(ProvenanceUnreadable, anyRateLimited, anyInterrupted),
+			}, anyRateLimited, anyInterrupted, nil
 		}
+		return sourceFetchResult{
+			provenanceStatus: ProvenanceNotChecked,
+			failureReason:    SourceUnknownPlatformUnknown,
+		}, false, false, nil
 	}
 
 	merged := mergeMultiArchEvidence(childResults, childEvs, anyUnreadable)
+	merged.provenanceFailureReason = provenanceFailureReason(merged.provenanceStatus, anyRateLimited, anyInterrupted)
 	return merged, anyRateLimited, anyInterrupted, nil
 }
 
@@ -1868,7 +1881,7 @@ func derivedFromConfig(cfg *v1.ConfigFile, prov *imagesource.Provenance, provSta
 
 func estimateCachedSourceBytes(key string, res sourceFetchResult) int64 {
 	const fixedEntryOverhead = 256
-	n := int64(fixedEntryOverhead + len(key) + len(res.provenanceStatus) + len(res.failureReason))
+	n := int64(fixedEntryOverhead + len(key) + len(res.provenanceStatus) + len(res.provenanceFailureReason) + len(res.failureReason))
 	n += int64(len(res.resolvedPlatform.OS) + len(res.resolvedPlatform.Architecture) + len(res.resolvedPlatform.Variant))
 	for k, v := range res.labels {
 		n += int64(len(k) + len(v) + 32)

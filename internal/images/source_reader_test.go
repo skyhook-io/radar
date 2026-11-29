@@ -3069,3 +3069,277 @@ func TestSourceReader_MultiArchConservativeEvidenceMerge(t *testing.T) {
 		}
 	})
 }
+
+func TestSourceReader_UnreadableProvenanceOnUnlabeledImage(t *testing.T) {
+	t.Run("single-platform unlabeled image reports provenance failure reason instead of no_source_metadata", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			mode       string // "502", "429", "deadline"
+			wantReason string
+			wantBackof bool
+		}{
+			{name: "502 maps to registry_unavailable", mode: "502", wantReason: SourceUnknownUnavailable},
+			{name: "429 maps to rate_limited", mode: "429", wantReason: SourceUnknownRateLimited, wantBackof: true},
+			{name: "deadline maps to budget_exhausted", mode: "deadline", wantReason: SourceUnknownBudgetExhausted},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var failAtt atomic.Bool
+				var attDigest atomic.Value
+
+				host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if failAtt.Load() {
+							if d, ok := attDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+								switch tc.mode {
+								case "502":
+									w.WriteHeader(http.StatusBadGateway)
+									return
+								case "429":
+									w.WriteHeader(http.StatusTooManyRequests)
+									return
+								case "deadline":
+									<-r.Context().Done()
+									return
+								}
+							}
+						}
+						next.ServeHTTP(w, r)
+					})
+				})
+
+				child := makeImageWithConfig(t, nil, nil, time.Time{})
+				childDigest, _ := child.Digest()
+				provLayer := static.NewLayer(loadRadarProvenanceForDigest(t, childDigest), types.MediaType("application/vnd.in-toto+json"))
+				att := buildAttestationManifest(t, mutate.Addendum{
+					Layer:       provLayer,
+					MediaType:   types.MediaType("application/vnd.in-toto+json"),
+					Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+				})
+				aDigest, _ := att.Digest()
+				attDigest.Store(aDigest.String())
+				indexDigest, _, _ := pushIndexWithAttestation(t, host, "acme/unlabeled-"+tc.mode, "v1", child, att)
+				failAtt.Store(true)
+
+				reader := newTestSourceReader(rt)
+				if tc.mode == "deadline" {
+					reader.readBudget = 300 * time.Millisecond
+					reader.fetchTimeout = 300 * time.Millisecond
+				}
+				pod := makePod("prod", "p1", "node-1", "app", host+"/acme/unlabeled-"+tc.mode+":v1", indexDigest)
+				got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: amd64Platform})
+				if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != tc.wantReason {
+					t.Fatalf("got %+v, want unknown.reason=%q", got, tc.wantReason)
+				}
+				if got[0].Provenance != ProvenanceUnreadable {
+					t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
+				}
+				if tc.wantBackof && !reader.rateLimited(host) {
+					t.Fatalf("expected registry host %q to be backed off after provenance 429", host)
+				}
+
+				// When fallback facts exist (commit-like tag or pod-env), Unknown stays nil and facts are kept.
+				if tc.mode == "502" {
+					podWithTag := makePod("prod", "p2", "node-1", "app", host+"/acme/unlabeled-"+tc.mode+":abcdef1", indexDigest)
+					gotTag := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{podWithTag}, Platform: amd64Platform})
+					if len(gotTag) != 1 || gotTag[0].Unknown != nil || gotTag[0].Provenance != ProvenanceUnreadable ||
+						gotTag[0].Source.RevisionCandidate == nil || gotTag[0].Source.RevisionCandidate.Value != "abcdef1" {
+						t.Fatalf("fallback tag got %+v, want RevisionCandidate=abcdef1 with unknown=nil and provenance=unreadable", gotTag)
+					}
+
+					podWithEnv := makePod("prod", "p3", "node-1", "app", host+"/acme/unlabeled-"+tc.mode+":v1", indexDigest)
+					podWithEnv.Spec.Containers[0].Env = []corev1.EnvVar{{Name: envDDGitCommitSHA, Value: "abcdef1"}}
+					gotEnv := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{podWithEnv}, Platform: amd64Platform})
+					if len(gotEnv) != 1 || gotEnv[0].Unknown != nil || gotEnv[0].Provenance != ProvenanceUnreadable ||
+						gotEnv[0].Source.Revision == nil || gotEnv[0].Source.Revision.Value != "abcdef1" {
+						t.Fatalf("fallback pod-env got %+v, want Revision=abcdef1 with unknown=nil and provenance=unreadable", gotEnv)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("multi-arch unlabeled children with unreadable provenance report provenance failure reason", func(t *testing.T) {
+		cases := []struct {
+			name       string
+			mode       string // "502", "429", "deadline"
+			wantReason string
+			wantBackof bool
+		}{
+			{name: "502 maps to registry_unavailable", mode: "502", wantReason: SourceUnknownUnavailable},
+			{name: "429 maps to rate_limited", mode: "429", wantReason: SourceUnknownRateLimited, wantBackof: true},
+			{name: "deadline maps to budget_exhausted", mode: "deadline", wantReason: SourceUnknownBudgetExhausted},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				var failAtt atomic.Bool
+				var armAttDigest atomic.Value
+
+				host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if failAtt.Load() {
+							if d, ok := armAttDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+								switch tc.mode {
+								case "502":
+									w.WriteHeader(http.StatusBadGateway)
+									return
+								case "429":
+									w.WriteHeader(http.StatusTooManyRequests)
+									return
+								case "deadline":
+									<-r.Context().Done()
+									return
+								}
+							}
+						}
+						next.ServeHTTP(w, r)
+					})
+				})
+
+				// Distinct unlabeled children (different timestamps so distinct digests).
+				amdImg := makeImageWithConfig(t, nil, nil, time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC))
+				armImg := makeImageWithConfig(t, nil, nil, time.Date(2026, 8, 27, 0, 1, 0, 0, time.UTC))
+				armD, _ := armImg.Digest()
+
+				// amd64 has no attestation (provenance=none); arm64 has an attestation that fails.
+				// Both children produce empty evidence, so childrenEvidenceAgree returns true.
+				armProv := static.NewLayer(loadRadarProvenanceForDigest(t, armD), types.MediaType("application/vnd.in-toto+json"))
+				armAtt := buildAttestationManifest(t, mutate.Addendum{
+					Layer:       armProv,
+					MediaType:   types.MediaType("application/vnd.in-toto+json"),
+					Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+				})
+				ad, _ := armAtt.Digest()
+				armAttDigest.Store(ad.String())
+
+				idx := mutate.AppendManifests(
+					mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+					mutate.IndexAddendum{
+						Add:        amdImg,
+						Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+					},
+					mutate.IndexAddendum{
+						Add:        armImg,
+						Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+					},
+					mutate.IndexAddendum{
+						Add: armAtt,
+						Descriptor: v1.Descriptor{
+							MediaType: types.OCIManifestSchema1,
+							Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+							Annotations: map[string]string{
+								"vnd.docker.reference.digest": armD.String(),
+								"vnd.docker.reference.type":   "attestation-manifest",
+							},
+						},
+					},
+				)
+				repo := "team/ma-unlabeled-" + tc.mode
+				ref, _ := name.ParseReference(host+"/"+repo+":v1", name.Insecure)
+				if err := remote.WriteIndex(ref, idx); err != nil {
+					t.Fatalf("remote.WriteIndex: %v", err)
+				}
+				idxDigest, _ := idx.Digest()
+				indexRef := host + "/" + repo + "@" + idxDigest.String()
+				failAtt.Store(true)
+
+				reader := newTestSourceReader(rt)
+				if tc.mode == "deadline" {
+					reader.readBudget = 300 * time.Millisecond
+					reader.fetchTimeout = 300 * time.Millisecond
+				}
+				pod := makePod("prod", "api-1", "node-1", "api", host+"/"+repo+":v1", indexRef)
+				got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+				if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != tc.wantReason {
+					t.Fatalf("got %+v, want unknown.reason=%q", got, tc.wantReason)
+				}
+				if got[0].Provenance != ProvenanceUnreadable {
+					t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
+				}
+				if tc.wantBackof && !reader.rateLimited(host) {
+					t.Fatalf("expected registry host %q to be backed off after provenance 429", host)
+				}
+			})
+		}
+	})
+
+	t.Run("multi-arch agreeing labeled children preserve labels when provenance fails", func(t *testing.T) {
+		var failAtt atomic.Bool
+		var armAttDigest atomic.Value
+
+		host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if failAtt.Load() {
+					if d, ok := armAttDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+
+		labels := map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/ma-labeled",
+			"org.opencontainers.image.revision": "abcdef1",
+		}
+		amdImg := makeImageWithConfig(t, labels, nil, time.Date(2026, 8, 27, 0, 0, 0, 0, time.UTC))
+		armImg := makeImageWithConfig(t, labels, nil, time.Date(2026, 8, 27, 0, 1, 0, 0, time.UTC))
+		armD, _ := armImg.Digest()
+
+		armProv := static.NewLayer(loadRadarProvenanceForDigest(t, armD), types.MediaType("application/vnd.in-toto+json"))
+		armAtt := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       armProv,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		ad, _ := armAtt.Digest()
+		armAttDigest.Store(ad.String())
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+			mutate.IndexAddendum{
+				Add: armAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": armD.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/ma-labeled:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/ma-labeled@" + idxDigest.String()
+		failAtt.Store(true)
+
+		reader := newTestSourceReader(rt)
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/ma-labeled:v1", indexRef)
+		got := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(got) != 1 || got[0].Unknown != nil {
+			t.Fatalf("got %+v, want preserved labels with unknown=nil", got)
+		}
+		if got[0].Provenance != ProvenanceUnreadable {
+			t.Fatalf("Provenance = %q, want %q", got[0].Provenance, ProvenanceUnreadable)
+		}
+		if got[0].Source.Repository == nil || got[0].Source.Repository.Value != "https://github.com/acme/ma-labeled" ||
+			got[0].Source.Revision == nil || got[0].Source.Revision.Value != "abcdef1" {
+			t.Fatalf("labels lost on provenance 502: %+v", got[0].Source)
+		}
+	})
+}
