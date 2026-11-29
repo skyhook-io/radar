@@ -9,10 +9,11 @@ const mocks = vi.hoisted(() => ({
   mutateAsync: vi.fn(),
   setFailedSwitch: vi.fn(),
   startSwitch: vi.fn(),
+  counts: { portForwards: 0, execSessions: 0, localTerminals: 0, total: 0 },
 }))
 vi.mock('../api/client', () => ({
   useSwitchContext: () => ({ mutateAsync: mocks.mutateAsync, isPending: false, isError: false, error: null }),
-  fetchSessionCounts: async () => ({ portForwards: 0 }),
+  fetchSessionCounts: async () => mocks.counts,
   SwitchContextError: class extends Error {},
 }))
 vi.mock('../context/ConnectionContext', () => ({ useConnection: () => ({ connection: mocks.connection }) }))
@@ -25,7 +26,6 @@ vi.mock('../context/ContextSwitchContext', () => ({
   }),
 }))
 vi.mock('./ui/Toast', () => ({ useToast: () => ({ showError: vi.fn() }) }))
-vi.mock('./dock', () => ({ useDock: () => ({ tabs: [] }) }))
 
 const { useContextSwitchFlow } = await import('./useContextSwitchFlow')
 
@@ -42,6 +42,7 @@ function Probe() {
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.connection.errorType = undefined
+  mocks.counts = { portForwards: 0, execSessions: 0, localTerminals: 0, total: 0 }
   root = createRoot(document.createElement('div'))
   act(() => root.render(<Probe />))
 })
@@ -66,5 +67,22 @@ describe('useContextSwitchFlow', () => {
   it('picking another cluster still switches', async () => {
     await act(() => flow().requestSwitch(ctx('staging', false)))
     expect(mocks.mutateAsync).toHaveBeenCalledWith({ name: 'staging' })
+  })
+
+  it('asks first only for the live sessions a switch ends, as the server counts them', async () => {
+    mocks.counts = { portForwards: 0, execSessions: 0, localTerminals: 2, total: 2 }
+    await act(() => flow().requestSwitch(ctx('staging', false)))
+    expect(mocks.mutateAsync).toHaveBeenCalledTimes(1)
+
+    mocks.mutateAsync.mockClear()
+    mocks.counts = { portForwards: 1, execSessions: 1, localTerminals: 0, total: 2 }
+    await act(() => flow().requestSwitch(ctx('staging', false)))
+    expect(mocks.mutateAsync).not.toHaveBeenCalled()
+    const host = document.createElement('div')
+    const dialog = createRoot(host)
+    act(() => dialog.render(<>{flow().confirmDialog}</>))
+    expect(host.textContent).toContain('1 port forward')
+    expect(host.textContent).toContain('1 terminal session')
+    act(() => dialog.unmount())
   })
 })
