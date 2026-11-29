@@ -161,14 +161,14 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
     expect(host.textContent).toContain('image label (label-schema)')
-    expect(host.textContent).toContain('DD_GIT_* variable')
+    expect(host.textContent).toContain('repo: Pod DD_GIT_* variable · commit: image DD_GIT_* variable')
     expect(host.textContent).toContain('feedfac')
     expect(host.textContent).toContain('tag looks like a commit (unverified)')
     // Unverified tag candidate must never be linked as a confirmed commit.
     expect(host.querySelector('a[href*="feedface99"]')).toBeNull()
   })
 
-  it('renders suspect warnings visibly for inherited labels and dirty checkouts', () => {
+  it('renders suspect warnings visibly for inherited values and dirty checkouts', () => {
     const data = makeResponse({
       images: [
         makeImage({
@@ -204,8 +204,90 @@ describe('WorkloadSourceSection', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
-    expect(host.textContent).toContain('This label may come from the base image')
+    expect(host.textContent).toContain('This value may come from the base image')
     expect(host.textContent).toContain('Built from a modified checkout')
+  })
+
+  it('refuses cross-origin commit links when either fact is may_be_inherited', () => {
+    const appSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+    const baseSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'pod-env-plus-inherited-rev',
+          digest: 'sha256:c1',
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'pod-env' },
+            revision: { value: baseSha, from: 'oci-label', suspect: 'may_be_inherited' },
+          },
+        }),
+        makeImage({
+          container: 'inherited-repo-plus-prov-rev',
+          digest: 'sha256:c2',
+          source: {
+            repository: {
+              value: 'https://github.com/chainguard-images/images',
+              from: 'oci-label',
+              suspect: 'may_be_inherited',
+            },
+            revision: { value: appSha, from: 'provenance' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+
+    const rows = [...host.querySelectorAll<HTMLElement>('[data-container-kind]')]
+    expect(rows).toHaveLength(2)
+
+    // Repo link alone is fine; commit link must NOT be constructed across origins.
+    expect([...rows[0].querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://github.com/acme/app',
+    ])
+    expect(rows[0].querySelector(`a[href*="${baseSha}"]`)).toBeNull()
+    expect(rows[0].textContent).toContain('This value may come from the base image')
+    expect(rows[0].textContent).toContain('Commit from a different source than the repository')
+
+    expect([...rows[1].querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
+      'https://github.com/chainguard-images/images',
+    ])
+    expect(rows[1].querySelector(`a[href*="${appSha}"]`)).toBeNull()
+    expect(rows[1].textContent).toContain('This value may come from the base image')
+    expect(rows[1].textContent).toContain('Repository from a different source than the commit')
+  })
+
+  it('shows a muted note when provenance is unreadable and image metadata evidence is shown', () => {
+    const withEvidence = makeResponse({
+      images: [
+        makeImage({
+          provenance: 'unreadable',
+          source: {
+            repository: { value: 'https://github.com/acme/app', from: 'oci-label' },
+            revision: { value: '1234567890abcdef', from: 'oci-label' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: withEvidence }} />)
+    })
+    expect(host.textContent).toContain("Build provenance couldn't be read; showing image metadata only.")
+
+    const withoutEvidence = makeResponse({
+      images: [
+        makeImage({
+          provenance: 'unreadable',
+          source: {},
+          unknown: { reason: 'no_source_metadata' },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: withoutEvidence }} />)
+    })
+    expect(host.textContent).not.toContain("Build provenance couldn't be read; showing image metadata only.")
   })
 
   it('renders unpaired lower facts as unverified with a muted note instead of linking cross-origin', () => {
@@ -318,7 +400,7 @@ describe('WorkloadSourceSection', () => {
     expect(groups[1].textContent).toContain('Commit')
     expect(groups[1].textContent).toContain('2222222')
     expect(groups[1].textContent).toContain('3333333')
-    expect(groups[1].textContent).toContain('DD_GIT_* variable')
+    expect(groups[1].textContent).toContain('image DD_GIT_* variable')
   })
 
   it('keeps distinct rows and shows platform badges when the same digest runs on multiple platforms', () => {
@@ -402,22 +484,36 @@ describe('WorkloadSourceSection', () => {
     ])
     expect(rows[0].textContent).toContain('3 pods')
     expect(rows[1].textContent).toContain('1 pod')
-    expect(rows[2].className).toContain('opacity-75')
+    expect(rows[2].className).not.toContain('opacity-75')
+    expect(rows[2].querySelector('.text-theme-text-tertiary')?.textContent).toBe('istio-proxy')
     expect(rows[2].textContent).toContain('sidecar')
-    expect(rows[3].className).toContain('opacity-75')
+    expect(rows[3].className).not.toContain('opacity-75')
+    expect(rows[3].querySelector('.text-theme-text-tertiary')?.textContent).toBe('migrate')
     expect(rows[3].textContent).toContain('init')
   })
 
   it.each([
     ['no_source_metadata', "doesn't say which commit it was built from", 'docs/workload-source.md'],
-    ['platform_unknown', "Radar can't tell which platform build these Pods run; the builds name different commits.", null],
+    [
+      'platform_unknown',
+      "Radar can't tell which platform build these Pods run, and the builds it checked don't agree (or there were too many to check).",
+      null,
+    ],
     ['registry_auth_required', "can't read this private image's metadata", '#authorization-and-private-registry-credentials'],
     ['rate_limited', 'rate-limited', null],
     ['registry_unavailable', "Couldn't reach the image registry", null],
     ['registry_blocked', 'blocked this registry address', '#authorization-and-private-registry-credentials'],
     ['budget_exhausted', 'timed out', null],
-    ['image_not_found', "wasn't found in the registry", null],
-    ['image_identity_unknown', "This Pod hasn't pulled its image yet, so there's no digest to look up.", null],
+    [
+      'image_not_found',
+      "The registry didn't return this image (it may be gone, or hidden behind credentials Radar can't use).",
+      null,
+    ],
+    [
+      'image_identity_unknown',
+      'No registry digest is recorded for this container (not pulled yet, or loaded onto the node directly).',
+      null,
+    ],
   ] as const)('renders honest copy for unknown reason %s', (reason, expectedText, expectedHrefPart) => {
     const data = makeResponse({
       images: [makeImage({ unknown: { reason } })],
@@ -435,7 +531,7 @@ describe('WorkloadSourceSection', () => {
     }
   })
 
-  it('renders Deployed by line for Argo CD and Flux (Kustomization + HelmRelease) with Synced revision', () => {
+  it('renders GitOps manager line for Argo CD and Flux (Kustomization + HelmRelease) with Last recorded deployment and targetRevision', () => {
     const argoSha = '0123456789abcdef0123456789abcdef01234567'
     const argoData = makeResponse({
       deployment: {
@@ -447,6 +543,7 @@ describe('WorkloadSourceSection', () => {
           {
             repoURL: 'https://github.com/acme/gitops',
             path: 'apps/payments',
+            targetRevision: 'main',
             revision: argoSha,
           },
         ],
@@ -456,9 +553,12 @@ describe('WorkloadSourceSection', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: argoData }} />)
     })
+    expect(host.textContent).toContain('GitOps manager:')
     expect(host.textContent).toContain('Argo CD Application payments')
     expect(host.textContent).toContain('acme/gitops/apps/payments')
-    expect(host.textContent).toContain('Synced revision 0123456')
+    expect(host.textContent).toContain('target main')
+    expect(host.textContent).toContain('Last recorded deployment 0123456')
+    expect(host.textContent).not.toContain('Deployed by')
     expect(host.textContent).not.toContain('OutOfSync')
     expect(host.querySelector(`a[href="https://github.com/acme/gitops/commit/${argoSha}"]`)).not.toBeNull()
 
@@ -483,16 +583,24 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('acme/fleet/clusters/prod')
-    expect(host.textContent).toContain('Synced revision fedcba9')
+    expect(host.textContent).toContain('Last recorded deployment fedcba9')
     expect(host.querySelector('a[href="https://gitlab.com/acme/fleet/-/commit/fedcba9876543210"]')).not.toBeNull()
 
+    // Chart entry with a hex-like numeric version and github.com repoURL must never build a /commit/ link.
     const helmReleaseData = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'helm.toolkit.fluxcd.io', kind: 'HelmRelease', namespace: 'shop', name: 'redis' },
         tool: 'flux',
         syncStatus: 'Synced',
-        sources: [{ chart: 'redis', revision: '18.1.0' }],
+        sources: [
+          {
+            chart: 'redis',
+            repoURL: 'https://github.com/bitnami/charts',
+            targetRevision: '18.x',
+            revision: '20261129',
+          },
+        ],
       },
       deploymentUnknown: undefined,
     })
@@ -501,10 +609,12 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('Flux HelmRelease redis')
     expect(host.textContent).toContain('redis')
-    expect(host.textContent).toContain('Synced revision 18.1.0')
+    expect(host.textContent).toContain('target 18.x')
+    expect(host.textContent).toContain('Last recorded deployment 2026112')
+    expect(host.querySelector('a')).toBeNull()
   })
 
-  it('shows muted Out of sync / branch moved notes, sourceCurrent: false, multi-source ref alias, and keeps revision+time nowrap', () => {
+  it('shows Compared revision wording, single-source ref, sourceCurrent: false, multi-source ref/targetRevision, and No deployment recorded yet', () => {
     const deployedSha = 'abc1234567890abcdef1234567890abcdef12345'
     const headSha = 'd55b1e0901234567890abcdef1234567890abcde'
     const syncedAt = new Date(Date.now() - 5 * 24 * 60 * 60 * 1000).toISOString()
@@ -530,15 +640,15 @@ describe('WorkloadSourceSection', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: outOfSyncData }} />)
     })
-    expect(host.textContent).toContain('Synced revision abc1234')
-    expect(host.textContent).toContain('Out of sync: the source is at d55b1e0.')
+    expect(host.textContent).toContain('Last recorded deployment abc1234')
+    expect(host.textContent).toContain('Compared revision d55b1e0 (OutOfSync)')
     const nowrapGroup = [...host.querySelectorAll<HTMLElement>('.whitespace-nowrap')].find((el) =>
-      el.textContent?.includes('Synced revision abc1234'),
+      el.textContent?.includes('Last recorded deployment abc1234'),
     )
     expect(nowrapGroup).toBeDefined()
-    expect(nowrapGroup!.textContent).toMatch(/Synced revision abc1234 · \d+d ago/)
+    expect(nowrapGroup!.textContent).toMatch(/Last recorded deployment abc1234 · \d+d ago/)
 
-    const syncedBranchMoved = makeResponse({
+    const syncedDifferentCompared = makeResponse({
       deployment: {
         scope: 'manager',
         manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'demo-app' },
@@ -557,10 +667,29 @@ describe('WorkloadSourceSection', () => {
       deploymentUnknown: undefined,
     })
     act(() => {
-      root.render(<WorkloadSourceSection state={{ status: 'ready', data: syncedBranchMoved }} />)
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: syncedDifferentCompared }} />)
     })
-    expect(host.textContent).toContain('The branch has moved to d55b1e0 with no changes for this app.')
-    expect(host.textContent).not.toContain('The source is at')
+    expect(host.textContent).toContain('Compared revision d55b1e0 (Synced)')
+    expect(host.textContent).not.toContain('branch has moved')
+
+    const emptySourcesSynced = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'selective-app' },
+        tool: 'argocd',
+        syncStatus: 'Synced',
+        latestRevision: headSha,
+        sources: [],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: emptySourcesSynced }} />)
+    })
+    expect(host.textContent).toContain('No deployment recorded yet')
+    expect(host.textContent).not.toContain('Not synced yet')
+    expect(host.textContent).toContain('Compared revision d55b1e0 (Synced)')
+    expect(host.textContent).not.toContain('branch has moved')
 
     const sourceNotCurrentData = makeResponse({
       deployment: {
@@ -578,7 +707,8 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: sourceNotCurrentData }} />)
     })
     expect(host.textContent).toContain('Flux Kustomization cluster')
-    expect(host.textContent).toContain('Synced revision fedcba9')
+    expect(host.textContent).toContain('main')
+    expect(host.textContent).toContain('Last recorded deployment fedcba9')
     expect(host.textContent).toMatch(/· \d+d ago/)
     expect(host.textContent).toContain('Source may have changed since this was applied.')
 
@@ -597,6 +727,7 @@ describe('WorkloadSourceSection', () => {
           {
             ref: 'values',
             repoURL: 'https://github.com/acme/gitops-values',
+            targetRevision: 'release-2',
             revision: deployedSha,
           },
         ],
@@ -609,6 +740,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('storefront@2.4.0')
     expect(host.textContent).toContain('values')
     expect(host.textContent).toContain('acme/gitops-values@abc1234')
+    expect(host.textContent).toContain('(target release-2)')
 
     const notSyncedData = makeResponse({
       deployment: {
@@ -624,7 +756,7 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: notSyncedData }} />)
     })
     expect(host.textContent).toContain('Flux Kustomization bootstrap')
-    expect(host.textContent).toContain('Not synced yet')
+    expect(host.textContent).toContain('No deployment recorded yet')
     expect(host.textContent).toContain('Reconciling')
 
     const neverSyncedOutOfSync = makeResponse({
@@ -641,20 +773,20 @@ describe('WorkloadSourceSection', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: neverSyncedOutOfSync }} />)
     })
-    expect(host.textContent).toContain('Not synced yet')
-    expect(host.textContent).toContain('Out of sync: the source is at d55b1e0.')
+    expect(host.textContent).toContain('No deployment recorded yet')
+    expect(host.textContent).toContain('Compared revision d55b1e0 (OutOfSync)')
   })
 
-  it('omits Deployed by line for no_manager and shows muted copy for other deploymentUnknown reasons', () => {
+  it('omits GitOps manager line for no_manager and shows honest copy for other deploymentUnknown reasons', () => {
     const noManagerHtml = renderToStaticMarkup(
       <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager' } }) }} />,
     )
-    expect(noManagerHtml).not.toContain('Deployed by')
-    expect(noManagerHtml).not.toContain('Synced revision')
+    expect(noManagerHtml).not.toContain('GitOps manager:')
+    expect(noManagerHtml).not.toContain('Last recorded deployment')
 
     for (const [reason, snippet] of [
       ['manager_unknown', "Radar couldn't tell what deployed this."],
-      ['manager_ambiguous', 'More than one GitOps tool claims this workload.'],
+      ['manager_ambiguous', "Radar couldn't identify a single GitOps manager."],
       ['manager_unreadable', 'current permissions'],
       ['manager_unsupported', "doesn't expose a synced revision"],
       ['manager_unavailable', "Radar couldn't read ownership right now"],
@@ -665,6 +797,140 @@ describe('WorkloadSourceSection', () => {
         )
       })
       expect(host.textContent).toContain(snippet)
+    }
+  })
+
+  it('shows observed age, refresh error alongside cached data, and batch sample note when applicable', () => {
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString()
+    const onRetry = vi.fn()
+    const deployData = makeResponse({
+      observedAt: twoMinutesAgo,
+      images: [
+        makeImage({
+          source: {
+            repository: { value: 'https://github.com/acme/web', from: 'provenance' },
+            revision: { value: 'abcdef1234567890', from: 'provenance' },
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data: deployData, refreshError: 'timeout', onRetry }}
+        />,
+      )
+    })
+    expect(host.textContent).toContain('acme/web')
+    expect(host.textContent).toContain('observed 2m ago')
+    expect(host.textContent).toContain("couldn't refresh (timeout)")
+    expect(host.textContent).not.toContain('based on the most recent Pods')
+    const retry = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Retry')
+    expect(retry).toBeDefined()
+    act(() => retry!.click())
+    expect(onRetry).toHaveBeenCalledTimes(1)
+
+    const cronWithImages = makeResponse({
+      workload: { group: 'batch', kind: 'CronJob', namespace: 'shop', name: 'nightly' },
+      observedAt: twoMinutesAgo,
+      images: [makeImage()],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: cronWithImages }} />)
+    })
+    expect(host.textContent).toContain('based on the most recent Pods')
+  })
+
+  it('exposes row details (image, digest, platform unknown), manager namespace tooltip, and keyboard-focusable truncated SHAs', () => {
+    vi.useFakeTimers()
+    try {
+      const fullUnverifiedSha = 'abcdef0123456789abcdef0123456789abcdef01'
+      const fullAltSha = '9999999999999999999999999999999999999999'
+      const fullDeploySha = '8888888888888888888888888888888888888888'
+      const fullComparedSha = '7777777777777777777777777777777777777777'
+      const data = makeResponse({
+        images: [
+          makeImage({
+            container: 'api',
+            image: 'ghcr.io/acme/api:2026-11-29',
+            digest: 'ghcr.io/acme/api@sha256:deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef',
+            platform: 'linux/amd64',
+            platformAssumed: true,
+            source: {
+              revisionCandidate: { value: fullUnverifiedSha, from: 'image-tag' },
+              alternatives: [
+                { field: 'revision', value: fullAltSha, from: 'oci-label' },
+              ],
+            },
+          }),
+        ],
+        deployment: {
+          scope: 'manager',
+          manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd-prod', name: 'api-app' },
+          tool: 'argocd',
+          syncStatus: 'OutOfSync',
+          latestRevision: fullComparedSha,
+          sources: [{ revision: fullDeploySha }],
+        },
+        deploymentUnknown: undefined,
+      })
+
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+      })
+
+      // Open alternatives disclosure so AlternativeRow truncated SHA is mounted and focusable.
+      const disclosureBtn = host.querySelector<HTMLButtonElement>('button[aria-expanded]')
+      expect(disclosureBtn).not.toBeNull()
+      act(() => disclosureBtn!.click())
+
+      const focusAndReadTooltip = (el: HTMLElement) => {
+        expect(el.getAttribute('tabindex')).toBe('0')
+        expect(el.className).toContain('focus-visible:')
+        act(() => {
+          el.focus()
+        })
+        expect(document.activeElement).toBe(el)
+        act(() => {
+          vi.advanceTimersByTime(350)
+        })
+        const text = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+        act(() => {
+          el.blur()
+        })
+        return text
+      }
+
+      const containerEl = [...host.querySelectorAll<HTMLElement>('span[tabindex="0"]')].find(
+        (el) => el.textContent === 'api',
+      )
+      expect(containerEl).toBeDefined()
+      const rowDetailsTip = focusAndReadTooltip(containerEl!)
+      expect(rowDetailsTip).toContain('ghcr.io/acme/api:2026-11-29')
+      expect(rowDetailsTip).toContain('sha256:deadbeef')
+      expect(rowDetailsTip).toContain('platform unknown')
+
+      const managerEl = [...host.querySelectorAll<HTMLElement>('span[tabindex="0"]')].find(
+        (el) => el.textContent === 'Argo CD Application api-app',
+      )
+      expect(managerEl).toBeDefined()
+      expect(focusAndReadTooltip(managerEl!)).toContain('argocd-prod')
+
+      // Truncated non-link SHAs: CommitValue, AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.
+      for (const [short, full] of [
+        ['abcdef0', fullUnverifiedSha],
+        ['9999999', fullAltSha],
+        ['8888888', fullDeploySha],
+        ['7777777', fullComparedSha],
+      ] as const) {
+        const shaEl = [...host.querySelectorAll<HTMLElement>('span[tabindex="0"]')].find(
+          (el) => el.textContent === short,
+        )
+        expect(shaEl).toBeDefined()
+        expect(focusAndReadTooltip(shaEl!)).toBe(full)
+      }
+    } finally {
+      vi.useRealTimers()
     }
   })
 
@@ -686,6 +952,7 @@ describe('WorkloadSourceSection', () => {
       />,
     )
     expect(cronHtml).toContain('No pods to inspect for running code.')
+    expect(cronHtml).not.toContain('based on the most recent Pods')
   })
 })
 
