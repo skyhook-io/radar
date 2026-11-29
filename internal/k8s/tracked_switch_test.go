@@ -65,7 +65,7 @@ func TestTrackedSwitchCancellationPreservesCurrentCluster(t *testing.T) {
 		t.Fatal("couldn't cancel during preflight")
 	}
 	awaitSwitchPhase(t, &tracker, "cancelled")
-	if *stopped || GetConnectionStatus().Context != "current" {
+	if stopped() || GetConnectionStatus().Context != "current" {
 		t.Fatal("cancelled preflight left previous cluster")
 	}
 }
@@ -75,8 +75,8 @@ func TestTrackedSwitchRefusalKeepsOldConnection(t *testing.T) {
 	var tracker ContextSwitchTracker
 	tracker.Start("target", nil)
 	op := awaitSwitchPhase(t, &tracker, "failed")
-	if op.ErrorType != "network" || *stopped || GetConnectionStatus().State != StateConnected {
-		t.Fatalf("refusal %+v, old sessions stopped: %t", op, *stopped)
+	if op.ErrorType != "network" || stopped() || GetConnectionStatus().State != StateConnected {
+		t.Fatalf("refusal %+v, old admission retired: %t", op, stopped())
 	}
 }
 
@@ -127,7 +127,7 @@ func TestTrackedSwitchInitFailureReportsTargetDisconnected(t *testing.T) {
 			tracker.Start("target", nil)
 			op := awaitSwitchPhase(t, &tracker, "failed")
 			status := GetConnectionStatus()
-			if !*stopped || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" {
+			if !stopped() || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" {
 				t.Fatalf("post-teardown failure: operation %+v, connection %+v", op, status)
 			}
 		})
@@ -219,7 +219,7 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	}
 	assertNoSwitchFailureLogged(t, op)
 	status := GetConnectionStatus()
-	if !*sessionsClosed || status.State != StateDisconnected || status.Context != "target" || status.ErrorType != switchStoppedErrorType || RuntimeAuthRecoveryOwed() || completed.Load() != 0 {
+	if !sessionsClosed() || status.State != StateDisconnected || status.Context != "target" || status.ErrorType != switchStoppedErrorType || RuntimeAuthRecoveryOwed() || completed.Load() != 0 {
 		t.Fatalf("stopped switch: %+v, callbacks %d", status, completed.Load())
 	}
 	if GetClient() != nil || GetResourceDiscovery() != nil || GetResourceCache() != nil || GetSyncingResourceCache() != nil {
@@ -262,7 +262,7 @@ func TestStopCommittedSwitchDuringConnectivityCheck(t *testing.T) {
 		t.Fatalf("could not stop target connectivity check: %+v", tracker.Snapshot())
 	}
 	awaitSwitchPhase(t, &tracker, "stopped")
-	if !*sessionsClosed || GetConnectionStatus().ErrorType != switchStoppedErrorType || GetClient() != nil {
+	if !sessionsClosed() || GetConnectionStatus().ErrorType != switchStoppedErrorType || GetClient() != nil {
 		t.Fatalf("stopped connectivity check: %+v", GetConnectionStatus())
 	}
 	assertNoSwitchFailureLogged(t, op)
@@ -318,8 +318,8 @@ func TestTrackedSwitchReportsSupersededPreflight(t *testing.T) {
 	CancelOngoingOperations()
 	close(release)
 	op := awaitSwitchPhase(t, &tracker, "failed")
-	if op.Error == "" || *closed || GetConnectionStatus().Context != "current" {
-		t.Fatalf("superseded preflight = %+v, previous sessions closed = %t", op, *closed)
+	if op.Error == "" || closed() || GetConnectionStatus().Context != "current" {
+		t.Fatalf("superseded preflight = %+v, previous admission retired = %t", op, closed())
 	}
 }
 

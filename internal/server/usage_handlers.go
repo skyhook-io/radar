@@ -173,12 +173,13 @@ func (s *Server) usageShared() bool {
 // kube-system namespace UID (stable per cluster, meaningless outside it); the
 // collector hashes it before storing and never sends it.
 func clusterSample() (string, usagedata.ClusterShape, bool) {
-	cache := k8s.GetResourceCache()
+	ctx, cancel := context.WithTimeout(k8s.CaptureConnection(context.Background()), 10*time.Second)
+	defer cancel()
+	conn := k8s.ConnectionFrom(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return "", usagedata.ClusterShape{}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	info, err := k8s.GetClusterInfo(ctx)
 	if err != nil {
 		return "", usagedata.ClusterShape{}, false
@@ -190,7 +191,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		}
 	}
 	if key == "" {
-		if cfg := k8s.GetConfig(); cfg != nil {
+		if cfg := conn.Config(); cfg != nil {
 			key = cfg.Host
 		}
 	}
@@ -201,7 +202,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		KubernetesVersion: usagedata.MinorVersion(info.KubernetesVersion),
 		Platform:          platformName(info.Platform),
 		Nodes:             usagedata.Bucket(info.NodeCount),
-		Integrations:      servedIntegrations(),
+		Integrations:      servedIntegrations(conn.Discovery()),
 	}, true
 }
 
@@ -311,8 +312,7 @@ func (s *Server) usageMiddleware(next http.Handler) http.Handler {
 // servedIntegrations names the known integrations whose API groups the
 // cluster serves. Only groups in the curated map are reported; an unknown
 // group can be a customer's own API and its name must never leave.
-func servedIntegrations() []string {
-	d := k8s.GetResourceDiscovery()
+func servedIntegrations(d *k8s.ResourceDiscovery) []string {
 	if d == nil {
 		return nil
 	}

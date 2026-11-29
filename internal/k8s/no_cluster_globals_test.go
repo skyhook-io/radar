@@ -82,7 +82,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	}
 	removed := map[string][]string{
 		"helm":        {"uninstallStarts"},
-		"k8s":         {"RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
+		"k8s":         {"SetSessionStopper", "sessionStopFunc", "RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
 		"portforward": {"onForwardLost", "SetOnForwardLost"},
 		"prometheus": {"discoveryGate", "RegisterRediscoverySignals", "observeResourceChange", "globalClient", "GetClient", "ClientForOperation", "clientMu",
 			"activeRelay", "relayHooks", "relayHooksMu", "notifyRelayChange", "OnRelayChange", "EnableRelay", "DisableRelay", "RelayActive", "OperatorScopeDuringRelay",
@@ -99,7 +99,8 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			"InitializeWithPortForwards", "ReinitializeWithPortForwards", "Reset"},
 		"openobserve": {"Default"},
 		"connections": {"RegisterRefresh", "Refresh", "refreshMu", "refreshOperation"},
-		"server":      {"lastUsageTrafficSource"},
+		"upgrade":     {"upgradeScanMemoSingleton", "upgradeScanMemoSingletonOnce", "getUpgradeScanMemo"},
+		"server":      {"lastUsageTrafficSource", "pfManager", "execManager", "StopAllSessions", "StopAllPortForwards", "StopAllExecSessions"},
 	}
 	for _, name := range removed[pkg.Name] {
 		switch obj := checked.Scope().Lookup(name).(type) {
@@ -351,8 +352,6 @@ func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast
 		"(*SSEBroadcaster).broadcastTopologyUpdate": true, // SSE broadcaster worker has no request context.
 		"(*SSEBroadcaster).HandleSSE":               true, // SSE broadcaster stream handler is shared across switches.
 		"(*Server).logStartupSummaryBlock":          true, // Startup banner logged once outside any request.
-		"clusterSample":                             true, // Background usage sampler has no request context.
-		"servedIntegrations":                        true, // Background usage sampler has no request context.
 	}
 	enclosingName := func(decl ast.Decl) string {
 		fn, ok := decl.(*ast.FuncDecl)

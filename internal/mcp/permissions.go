@@ -130,14 +130,14 @@ var (
 	mcpPermCacheOnce sync.Once
 )
 
+// getPermCache returns the unbound-caller fallback permission cache, keyed by
+// installed client generation so a switch or reconnect never serves another
+// cluster's permissions. Bound MCP calls read their connection's own cache via
+// k8s.PermissionCacheFor.
 func getPermCache() *pkgauth.PermissionCache {
 	mcpPermCacheOnce.Do(func() {
 		mcpPermCache = pkgauth.NewPermissionCache().WithConnectionKey(func() string {
 			return strconv.FormatUint(k8s.Current().ClientGeneration(), 10)
-		})
-		// New cluster ⇒ stale RBAC: drop everything we cached for the old one.
-		k8s.OnContextSwitch(func(_ string) {
-			mcpPermCache.Invalidate()
 		})
 	})
 	return mcpPermCache

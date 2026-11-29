@@ -15,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/openobserve"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/traffic"
+	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
@@ -26,6 +27,7 @@ type Set struct {
 	Cost             *opencost.Manager
 	Currency         *opencost.CurrencyResolver
 	Helm             *helm.UninstallMemo
+	Upgrade          *upgrade.Memo
 	settings         Settings
 	observe          *openobserve.Activator
 	unavailableScans *prometheus.RightsizingScanManager
@@ -99,7 +101,7 @@ func (s Set) RightsizingScans() *prometheus.RightsizingScanManager {
 
 func build(conn *k8s.Connection, settings Settings, previous *Set, rebuild []config.Integration) *Set {
 	if previous == nil {
-		previous = &Set{Helm: helm.NewUninstallMemo()}
+		previous = &Set{Helm: helm.NewUninstallMemo(), Upgrade: upgrade.NewMemo()}
 	}
 	s := *previous
 	s.settings = settings
@@ -204,7 +206,7 @@ func (s *Set) closeDisplaced(kept *Set) {
 		_ = s.ArgoCD.Close()
 	}
 	if s.unavailableScans != nil && s.unavailableScans != kept.unavailableScans {
-		s.unavailableScans.Invalidate()
+		s.unavailableScans.Close()
 	}
 	if s.Metrics != kept.Metrics {
 		_ = s.Metrics.Close()
