@@ -38,7 +38,7 @@ import type {
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, queryOptions, useInfiniteQuery, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -2924,24 +2924,29 @@ export function useApplications(
   });
 }
 
+export function applicationHistoryQuery(appKey: string | undefined, namespaces: string[]) {
+  const params = new URLSearchParams();
+  if (appKey) params.set("app", appKey);
+  if (namespaces.length > 0) params.set("namespaces", namespaces.join(","));
+  const queryString = params.toString();
+  return queryOptions<AppHistory>({
+    queryKey: ["application-history", appKey, namespaces],
+    queryFn: appKey
+      ? () => fetchJSON<AppHistory>(`/applications/history?${queryString}`)
+      : skipToken,
+    staleTime: 15_000,
+    refetchInterval: APPLICATIONS_REFRESH_INTERVAL_MS,
+  });
+}
+
 export function useApplicationHistory(
   appKey: string | undefined,
   namespaces: string[],
   options?: { enabled?: boolean },
 ) {
-  const params = new URLSearchParams();
-  if (appKey) params.set("app", appKey);
-  if (namespaces.length > 0) params.set("namespaces", namespaces.join(","));
-  const queryString = params.toString();
-
-  return useQuery<AppHistory>({
-    queryKey: ["application-history", appKey, namespaces],
-    queryFn: appKey
-      ? () => fetchJSON(`/applications/history?${queryString}`)
-      : skipToken,
+  return useQuery({
+    ...applicationHistoryQuery(appKey, namespaces),
     enabled: Boolean(appKey) && (options?.enabled ?? true),
-    staleTime: 15_000,
-    refetchInterval: APPLICATIONS_REFRESH_INTERVAL_MS,
   });
 }
 

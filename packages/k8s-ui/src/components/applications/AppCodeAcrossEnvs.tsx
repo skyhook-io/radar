@@ -1,6 +1,7 @@
 import { useMemo, type ReactNode } from "react";
 import { ExternalLink } from "lucide-react";
 import {
+  baselineEnv,
   commitRepoLabel,
   compareEnvironments,
   envCommitLabel,
@@ -9,11 +10,12 @@ import {
   type AppCodeWorkload,
   type AppCommit,
 } from "../../utils/app-code";
-import { CHIP, CHIP_TONE, HEALTH_META, healthOf } from "../../utils/applications";
+import { CHIP, CHIP_TONE, HEALTH_META, envRank, healthOf } from "../../utils/applications";
 import { formatRelativeAgeTime } from "../../utils/format";
 import { buildCommitBrowseUrl, shortCommitSha } from "../../utils/git-provider-urls";
 import { shortRevisionForCommit } from "../gitops/git-source-links";
 import { StatusDot, mapHealthToTone } from "../ui/status-tone";
+import { Tooltip } from "../ui/Tooltip";
 
 function CommitLink({ commit }: { commit: AppCommit }) {
   const href = buildCommitBrowseUrl(commit.repository, commit.revision);
@@ -32,9 +34,9 @@ function CommitLink({ commit }: { commit: AppCommit }) {
   );
 }
 
-function Commits({ commits }: { commits: AppCommit[] }) {
+function Commits({ commits, note }: { commits: AppCommit[]; note?: string }) {
   if (commits.length === 0) {
-    return <span className="text-theme-text-tertiary">commit not known</span>;
+    return <span className="text-theme-text-tertiary">{note ?? "commit not known"}</span>;
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-x-1.5">
@@ -55,58 +57,105 @@ function deployedBy(env: AppCodeEnv): string | null {
   return parts.filter(Boolean).join(" · ");
 }
 
-function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv): ReactNode {
+function CompareLink({ url, children }: { url: string; children: ReactNode }) {
+  return (
+    <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
+      {children}
+      <ExternalLink aria-hidden className="h-3 w-3" />
+    </a>
+  );
+}
+
+function verdictText(cmp: AppCodeEnvComparison | undefined, base: AppCodeEnv, relative: boolean): ReactNode {
   if (!cmp) return null;
-  if (cmp.verdict === "same") return "same code";
+  const against = relative ? "" : ` ${base.env}`;
+  if (cmp.verdict === "same") return relative ? "same code" : `same as${against}`;
   if (cmp.verdict === "differs") {
+    const label = relative ? "differs" : `differs from${against}`;
     return cmp.compareUrl ? (
-      <a href={cmp.compareUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
-        differs · compare
-        <ExternalLink aria-hidden className="h-3 w-3" />
-      </a>
+      <CompareLink url={cmp.compareUrl}>{label} · compare</CompareLink>
     ) : (
-      <span className="text-theme-text-primary">differs</span>
+      <span className="text-theme-text-primary">{label}</span>
     );
   }
-  const sides = [viewed, cmp.env];
+  const sides = [base, cmp.env];
   if (sides.some((e) => e.status === "loading")) return "reading…";
   if (sides.some((e) => e.status === "unreadable" || e.commits.length === 0)) return null;
   return "can't compare";
 }
 
-export interface AppEnvIssues {
-  count: number;
-  critical: number;
+/** An environment's current issues as the page knows them. `incomplete` names
+ *  why the count may be low (limited visibility, a capped result, a stale
+ *  refresh); an error replaces the count. */
+export type AppEnvIssues =
+  | { count: number; critical: number; incomplete?: string }
+  | { error: string };
+
+function IssuesCell({ issues, onOpen }: { issues: AppEnvIssues | null; onOpen?: () => void }) {
+  if (issues == null) return <span className="text-theme-text-tertiary">…</span>;
+  if ("error" in issues) {
+    return (
+      <Tooltip content={issues.error} delay={150}>
+        <span className="text-theme-text-tertiary">Couldn&apos;t load</span>
+      </Tooltip>
+    );
+  }
+  const { count, critical, incomplete } = issues;
+  const body =
+    count === 0 ? (
+      <span className="text-theme-text-tertiary">{incomplete ? "None visible" : "No issues"}</span>
+    ) : (
+      <button type="button" onClick={onOpen} className={`${CHIP} ${critical > 0 ? CHIP_TONE.rose : CHIP_TONE.amber} cursor-pointer`}>
+        {critical > 0 ? `${critical} critical` : `${count} warning${count === 1 ? "" : "s"}`}
+        {critical > 0 && count > critical ? ` · ${count - critical} warning${count - critical === 1 ? "" : "s"}` : ""}
+        {incomplete ? "+" : ""}
+      </button>
+    );
+  return incomplete ? <Tooltip content={incomplete} delay={150}>{body}</Tooltip> : body;
 }
 
 function EnvRow({
   env,
-  viewed,
+  base,
+  relative,
   comparison,
   multiWorkload,
   onSwitch,
   issues,
 }: {
   env: AppCodeEnv;
-  viewed?: AppCodeEnv;
+  base: AppCodeEnv;
+  /** Compared with the environment the page shows (vs. a baseline on an all-environments page). */
+  relative: boolean;
   comparison?: AppCodeEnvComparison;
   multiWorkload: boolean;
   onSwitch?: (appKey: string) => void;
   issues?: AppEnvIssues | null;
 }) {
-  const isViewed = !!viewed && env.appKey === viewed.appKey;
+  const isBase = env.appKey === base.appKey;
   const by = deployedBy(env);
   const health = env.health ? healthOf(env.health) : undefined;
   const state = [health ? HEALTH_META[health].label : null, env.desired ? `${env.ready ?? 0}/${env.desired} ready` : null]
     .filter(Boolean)
     .join(" · ");
+  const name = (
+    <>
+      {health && <StatusDot tone={mapHealthToTone(health)} />}
+      <span className="font-medium text-theme-text-primary">{env.env}</span>
+    </>
+  );
   return (
-    <tr className="border-t border-theme-border align-baseline first:border-t-0">
+    <tr className="border-t border-theme-border align-baseline">
       <td className="py-2.5 pr-4">
         <span className="flex items-center gap-1.5 whitespace-nowrap">
-          {health && <StatusDot tone={mapHealthToTone(health)} />}
-          <span className="font-medium text-theme-text-primary">{env.env}</span>
-          {isViewed && <span className={`${CHIP} ${CHIP_TONE.muted}`}>viewing</span>}
+          {onSwitch && !(relative && isBase) ? (
+            <button type="button" onClick={() => onSwitch(env.appKey)} className="inline-flex items-center gap-1.5 hover:underline">
+              {name}
+            </button>
+          ) : (
+            name
+          )}
+          {relative && isBase && <span className={`${CHIP} ${CHIP_TONE.muted}`}>viewing</span>}
         </span>
       </td>
       <td className="py-2.5 pr-4 text-xs">
@@ -116,12 +165,12 @@ function EnvRow({
           </span>
         ) : env.status === "loading" ? (
           <span className="text-theme-text-tertiary">Reading…</span>
-        ) : multiWorkload ? (
+        ) : multiWorkload && env.workloads.length > 0 ? (
           <span className="text-theme-text-secondary">
             {env.workloads.length} workloads{env.commits.length > 0 ? ` · ${envCommitLabel(env)}` : ""}
           </span>
         ) : (
-          <Commits commits={env.commits} />
+          <Commits commits={env.commits} note={env.codeNote} />
         )}
         {env.rolloutNote && (
           <span className="mt-1 block">
@@ -130,50 +179,32 @@ function EnvRow({
         )}
       </td>
       <td className="whitespace-nowrap py-2.5 pr-4 text-xs text-theme-text-secondary">{state}</td>
-      <td className="py-2.5 pr-4 text-xs text-theme-text-secondary">{by}</td>
+      <td className="py-2.5 pr-4 text-xs text-theme-text-secondary">{by ?? <span className="text-theme-text-tertiary">{env.deliveryNote ?? "—"}</span>}</td>
       {issues !== undefined && (
         <td className="whitespace-nowrap py-2.5 pr-4 text-xs">
-          {issues == null ? (
-            <span className="text-theme-text-tertiary">—</span>
-          ) : issues.count === 0 ? (
-            <span className="text-theme-text-tertiary">No issues</span>
-          ) : (
-            <span className={`${CHIP} ${issues.critical > 0 ? CHIP_TONE.rose : CHIP_TONE.amber}`}>
-              {issues.critical > 0 ? `${issues.critical} critical` : `${issues.count} warning${issues.count === 1 ? "" : "s"}`}
-              {issues.critical > 0 && issues.count > issues.critical ? ` · ${issues.count - issues.critical} more` : ""}
-            </span>
-          )}
+          <IssuesCell issues={issues} onOpen={onSwitch ? () => onSwitch(env.appKey) : undefined} />
         </td>
       )}
       <td className="whitespace-nowrap py-2.5 text-right text-xs text-theme-text-tertiary">
-        {!isViewed && (
-          <span className="inline-flex items-baseline gap-3">
-            {viewed && verdictText(comparison, viewed)}
-            {onSwitch && (
-              <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
-                Open
-              </button>
-            )}
-          </span>
-        )}
+        {isBase ? (relative ? null : <span>baseline</span>) : verdictText(comparison, base, relative)}
       </td>
     </tr>
   );
 }
 
-function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
+function WorkloadGrid({ envs, base, comparisons }: { envs: AppCodeEnv[]; base: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
   const rowKey = (w: AppCodeWorkload) => `${w.workload.namespace}/${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
   const rows = useMemo(() => {
     const out = new Map<string, AppCodeWorkload>();
-    for (const w of viewed.workloads) out.set(rowKey(w), w);
+    for (const w of base.workloads) out.set(rowKey(w), w);
     for (const c of comparisons) for (const w of c.workloads) if (!w.viewed && w.other && !out.has(rowKey(w.other))) out.set(rowKey(w.other), w.other);
     return [...out.entries()];
-  }, [viewed, comparisons]);
+  }, [base, comparisons]);
   const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
     cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
   const cell = (env: AppCodeEnv, key: string): ReactNode => {
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
-    const w = env.appKey === viewed.appKey ? viewed.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
+    const w = env.appKey === base.appKey ? base.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
     if (!w || w.status === "unreadable") return <span className="text-theme-text-tertiary">—</span>;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     return <Commits commits={w.containers.flatMap((c) => c.commits)} />;
@@ -182,9 +213,7 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
     const vs = comparisons.map((c) => pairFor(c, key));
     if (vs.some((v) => v?.verdict === "differs")) {
       const url = vs.find((v) => v?.verdict === "differs" && v.compareUrl)?.compareUrl;
-      return url ? (
-        <a href={url} target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">differs · compare</a>
-      ) : "differs";
+      return url ? <CompareLink url={url}>differs · compare</CompareLink> : "differs";
     }
     if (vs.length > 0 && vs.every((v) => v?.verdict === "same")) return "same";
     return null;
@@ -217,8 +246,33 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
   );
 }
 
+function summaryLine(base: AppCodeEnv, comparisons: AppCodeEnvComparison[], relative: boolean): ReactNode {
+  const same = comparisons.filter((c) => c.verdict === "same").map((c) => c.env.env);
+  const differing = comparisons.filter((c) => c.verdict === "differs");
+  if (differing.length === 0) return comparisons.length > 0 && same.length === comparisons.length ? "Same code in every environment" : null;
+  if (relative) {
+    return `${differing.map((c) => c.env.env).join(", ")} ${differing.length === 1 ? "runs" : "run"} different code from ${base.env}`;
+  }
+  const matching = [base.env, ...same];
+  const link = differing.length === 1 ? differing[0].compareUrl : undefined;
+  return (
+    <>
+      {matching.length > 1 ? `${matching.join(" and ")} match; ` : ""}
+      {differing.map((c) => c.env.env).join(", ")} {differing.length === 1 ? "differs" : "differ"} from {base.env}
+      {link && (
+        <>
+          {" · "}
+          <CompareLink url={link}>compare</CompareLink>
+        </>
+      )}
+    </>
+  );
+}
+
 /** What runs in each environment of the application, its state, and whether
- *  its code matches the environment being viewed. Shown on the Overview tab. */
+ *  its code matches. With `viewedKey` (a page showing one environment), rows
+ *  compare with that environment; without it (the all-environments page), with
+ *  a baseline: prod when its code is known, else the first environment known. */
 export function AppEnvironmentsPanel({
   envs,
   viewedKey,
@@ -227,61 +281,40 @@ export function AppEnvironmentsPanel({
   issues,
 }: {
   envs: AppCodeEnv[];
-  /** The environment the page shows. Omit on an all-environments page: the
-   *  rows are then compared with each other, not with one of them. */
   viewedKey?: string;
   envTokens: ReadonlySet<string>;
   onSwitch?: (appKey: string) => void;
-  /** Current issues per environment (by appKey); null when unknown. Adds an Issues column. */
+  /** Current issues per environment (by appKey); null while loading. Adds an Issues column. */
   issues?: Map<string, AppEnvIssues | null>;
 }) {
-  const baseKey = viewedKey ?? envs[0]?.appKey ?? "";
-  const viewed = viewedKey ? envs.find((e) => e.appKey === viewedKey) : undefined;
-  const base = envs.find((e) => e.appKey === baseKey);
-  const comparisons = useMemo(() => compareEnvironments(envs, baseKey, envTokens), [envs, baseKey, envTokens]);
-  if (!base || envs.length < 2 || (viewedKey && !viewed)) return null;
+  const relative = viewedKey !== undefined;
+  const base = relative ? envs.find((e) => e.appKey === viewedKey) : baselineEnv(envs, envRank);
+  const comparisons = useMemo(
+    () => (base ? compareEnvironments(envs, base.appKey, envTokens) : []),
+    [envs, base, envTokens],
+  );
+  if (!base || envs.length < 2) return null;
   const multiWorkload = envs.some((e) => e.workloads.length > 1);
   const repos = new Set(envs.flatMap((e) => e.commits.map(commitRepoLabel)).filter(Boolean));
-  const differing = comparisons.filter((c) => c.verdict === "differs");
-  const allSame = comparisons.length > 0 && comparisons.every((c) => c.verdict === "same");
-  const summary =
-    differing.length > 0
-      ? viewed
-        ? `${differing.map((c) => c.env.env).join(", ")} ${differing.length === 1 ? "runs" : "run"} different code from ${viewed.env}`
-        : envs.length === 2
-          ? `${envs[0].env} and ${envs[1].env} run different code`
-          : "Environments run different code"
-      : allSame
-        ? "Same code in every environment"
-        : null;
-  const pairCompare = !viewed && envs.length === 2 && differing.length === 1 ? differing[0].compareUrl : undefined;
+  const summary = summaryLine(base, comparisons, relative);
+  const th = "pb-1.5 pr-4 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary";
   return (
     <section aria-label="Environments" className="rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
-      <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
+      <div className="mb-2 flex flex-wrap items-baseline gap-x-2">
         <h2 className="text-sm font-semibold text-theme-text-primary">Environments</h2>
         {repos.size === 1 && <span className="text-xs text-theme-text-tertiary">{[...repos][0]}</span>}
-        {summary && (
-          <span className="ml-auto text-xs text-theme-text-secondary">
-            {summary}
-            {pairCompare && (
-              <>
-                {" · "}
-                <a href={pairCompare} target="_blank" rel="noopener noreferrer" className="text-accent-text hover:underline">compare</a>
-              </>
-            )}
-          </span>
-        )}
+        {summary && <span className="ml-auto text-xs text-theme-text-secondary">{summary}</span>}
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-left text-sm">
-          <thead className="sr-only">
+          <thead>
             <tr>
-              <th>Environment</th>
-              <th>Running code</th>
-              <th>Status</th>
-              <th>Deployed by</th>
-              {issues && <th>Issues</th>}
-              <th>{viewed ? `Compared with ${viewed.env}` : "Actions"}</th>
+              <th className={th}>Environment</th>
+              <th className={th}>Running code</th>
+              <th className={th}>Health</th>
+              <th className={th}>Delivery</th>
+              {issues && <th className={th}>Issues</th>}
+              <th className={`${th} pr-0 text-right`}>{relative ? "" : "Compared"}</th>
             </tr>
           </thead>
           <tbody>
@@ -289,7 +322,8 @@ export function AppEnvironmentsPanel({
               <EnvRow
                 key={env.appKey}
                 env={env}
-                viewed={viewed}
+                base={base}
+                relative={relative}
                 comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
                 multiWorkload={multiWorkload}
                 onSwitch={onSwitch}
@@ -299,7 +333,7 @@ export function AppEnvironmentsPanel({
           </tbody>
         </table>
       </div>
-      {multiWorkload && <WorkloadGrid envs={envs} viewed={base} comparisons={comparisons} />}
+      {multiWorkload && <WorkloadGrid envs={envs} base={base} comparisons={comparisons} />}
     </section>
   );
 }

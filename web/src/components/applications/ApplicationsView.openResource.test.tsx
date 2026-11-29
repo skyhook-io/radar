@@ -21,7 +21,7 @@ vi.mock('../../api/client', () => ({
 }))
 vi.mock('../../api/workloadSource', () => ({
   supportsWorkloadSource: () => true,
-  useWorkloadSources: () => null,
+  useWorkloadSources: () => ({ reads: new Map() }),
   workloadSourceTargetKey: () => '',
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))

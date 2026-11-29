@@ -884,7 +884,7 @@ describe('useWorkloadSources', () => {
   })
 
   function Probe() {
-    const reads = useWorkloadSources(targets)
+    const { reads } = useWorkloadSources(targets)
     return <div data-reads>{JSON.stringify(reads ? targets.map((t) => { const r = reads.get(workloadSourceTargetKey(t)); return r?.status === 'unreadable' ? `unreadable:${r.denied}` : r?.status }) : null)}</div>
   }
 

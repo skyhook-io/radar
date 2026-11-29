@@ -44,6 +44,8 @@ export interface AppCodeEnvInput {
   rolloutNote?: string
   /** A source read failed to refresh, so what's shown may be out of date. */
   stale?: boolean
+  /** Why no code can be read for this environment (shown in place of a commit). */
+  codeNote?: string
   /** The environment instance's health and serving readiness, for display. */
   health?: string
   ready?: number
@@ -91,9 +93,13 @@ export interface AppCodeEnv {
   /** Distinct running commits across the environment's workloads. */
   commits: AppCommit[]
   deployment?: WorkloadDeploymentSource
+  /** Why there's no deployment source, when the reads say: "Not managed by
+   *  GitOps", "Installed with Helm", or "Unknown". */
+  deliveryNote?: string
   rolloutNote?: string
   /** Every workload of the environment has a source read. */
   complete: boolean
+  codeNote?: string
   health?: string
   ready?: number
   desired?: number
@@ -245,8 +251,10 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     workloads,
     commits,
     deployment: workloads.find((w) => w.deployment)?.deployment,
+    deliveryNote: deliveryNote(input.workloads),
     rolloutNote: input.rolloutNote,
     complete: input.complete !== false && !input.stale,
+    codeNote: input.codeNote,
     health: input.health,
     ready: input.ready,
     desired: input.desired,
@@ -506,4 +514,22 @@ export function appCodeChangesFromEvents(events: RecordedEvent[], workloads: App
     }
   }
   return out.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+}
+
+/** The environment others are compared with: the highest-ranked one (prod
+ *  before staging before dev) whose code is known, else the first known, else
+ *  the first. */
+export function baselineEnv(envs: AppCodeEnv[], rank: (env: string) => number | null): AppCodeEnv | undefined {
+  const known = envs.filter((e) => e.commits.length > 0 && e.status !== 'unreadable' && e.status !== 'loading')
+  const ranked = [...known].sort((a, b) => (rank(b.env) ?? -1) - (rank(a.env) ?? -1))
+  return ranked[0] ?? envs[0]
+}
+
+function deliveryNote(reads: AppCodeWorkloadRead[]): string | undefined {
+  const ready = reads.filter((r): r is Extract<AppCodeWorkloadRead, { status: 'ready' }> => r.status === 'ready')
+  if (ready.length === 0 || ready.some((r) => r.source.deployment)) return undefined
+  const reasons = ready.map((r) => r.source.deploymentUnknown)
+  if (reasons.every((u) => u?.reason === 'no_manager' || u?.reason === 'no_manager_found')) return 'Not managed by GitOps'
+  if (reasons.some((u) => u?.tool === 'helm')) return 'Installed with Helm'
+  return 'Unknown'
 }

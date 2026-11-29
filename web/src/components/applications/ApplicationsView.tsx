@@ -48,6 +48,8 @@ import {
   type AppSourceRef,
   type Issue,
   type IssueResourceRef,
+  type AppEnvIssues,
+  type AppEnvironmentChange,
   type SelectedAppWorkload,
   type SelectedResource,
 } from "@skyhook-io/k8s-ui";
@@ -55,6 +57,7 @@ import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
 import { AlertTriangle, Boxes } from "lucide-react";
 import { SEVERITY_TEXT } from "@skyhook-io/k8s-ui/utils/badge-colors";
 import {
+  applicationHistoryQuery,
   useApplicationHistory,
   useApplications,
   useGitOpsTree,
@@ -66,7 +69,8 @@ import {
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
-import { supportsWorkloadSource, useWorkloadSources, workloadSourceTargetKey } from "../../api/workloadSource";
+import { supportsWorkloadSource, useWorkloadSources, workloadSourceTargetKey, type WorkloadSourcesUnavailable } from "../../api/workloadSource";
+import { useQueries } from "@tanstack/react-query";
 import { WorkloadView } from "../workload/WorkloadView";
 import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
@@ -140,23 +144,27 @@ export function ApplicationsView({
       params.delete("view");
       params.delete("workload");
       params.delete("tab");
-      params.delete("envs");
+      params.delete("run");
+      params.delete("appGroup");
       setSearchParams(params);
     },
     [searchParams, setSearchParams],
   );
+  // An app running in several environments: open it across all of them,
+  // keyed by its identity so the link survives any one instance going away.
   const selectGroup = useCallback(
     (memberKey: string) => {
+      const identity = apps.find((a) => a.key === memberKey)?.identity?.key;
+      if (!identity) return selectApp(memberKey);
       const params = new URLSearchParams(searchParams);
-      params.set("app", memberKey);
-      params.set("envs", "all");
-      params.delete("view");
-      params.delete("workload");
-      params.delete("tab");
+      for (const p of ["app", "view", "workload", "tab", "run"]) params.delete(p);
+      params.set("appGroup", identity);
       setSearchParams(params);
     },
-    [searchParams, setSearchParams],
+    [apps, searchParams, selectApp, setSearchParams],
   );
+  const groupKey = searchParams.get("appGroup");
+  const group = useMemo(() => identityGroup(groupKey, apps), [apps, groupKey]);
 
   // A stale ?app= (uninstalled/renamed app, or a link from another cluster)
   // would leave the URL lying under the list view — clear it once data is
@@ -171,13 +179,21 @@ export function ApplicationsView({
       setSearchParams(params, { replace: true });
     }
   }, [selectedKey, selected, query.isSuccess, searchParams, setSearchParams]);
+  // An all-environments link whose app no longer runs in two environments:
+  // open the one left, or drop the link.
+  useEffect(() => {
+    if (!groupKey || group || !query.isSuccess) return;
+    const params = new URLSearchParams(searchParams);
+    params.delete("appGroup");
+    const only = apps.find((a) => a.identity?.key === groupKey);
+    if (only) params.set("app", only.key);
+    setSearchParams(params, { replace: true });
+  }, [apps, group, groupKey, query.isSuccess, searchParams, setSearchParams]);
 
-  const allEnvironments = searchParams.get("envs") === "all" && selected ? identitySiblings(selected, apps) : null;
-  if (selectedKey && selected && allEnvironments) {
+  if (groupKey && group) {
     return (
       <AppEnvironmentsRoute
-        app={selected}
-        siblings={allEnvironments}
+        siblings={group}
         apps={apps}
         completeInventory={namespaces.length === 0 && query.data?.access?.restricted === false}
         onBack={() => selectApp(null)}
@@ -668,12 +684,10 @@ function AppDetailRoute({
   const switchInstance = useCallback(
     (targetKey: string) => {
       if (targetKey === ALL_ENVIRONMENTS_KEY) {
+        if (!app.identity?.key) return;
         const params = new URLSearchParams(searchParams);
-        params.set("envs", "all");
-        params.delete("workload");
-        params.delete("view");
-        params.delete("tab");
-        params.delete("run");
+        for (const p of INSTANCE_PARAMS) params.delete(p);
+        params.set("appGroup", app.identity.key);
         setSearchParams(params);
         return;
       }
@@ -770,6 +784,7 @@ function AppDetailRoute({
         deploymentInventory={deploymentInventory}
         identityInstances={identityInstances}
         environmentCode={environmentCode}
+        showEnvironmentsPanel={false}
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}
@@ -854,47 +869,59 @@ function sourceWorkloadsOf(a: AppRow) {
   return a.workloads.filter((w) => supportsWorkloadSource(kindToPluralWithGroup(w.kind, w.group ?? ""), w.group));
 }
 
+const CODE_UNAVAILABLE_NOTE: Record<WorkloadSourcesUnavailable, string> = {
+  unsupported: "Needs a newer Radar to read code",
+  too_many: "Too many workloads to read code for",
+};
+
 // Which code each environment instance runs, from the per-workload source route.
-function useEnvironmentCode(codeApps: AppRow[]): AppCodeEnv[] | null {
+// Always one entry per app, so health and navigation survive when code can't be read.
+function useEnvironmentCode(codeApps: AppRow[]): AppCodeEnv[] {
   const codeTargets = useMemo(
     () => codeApps.flatMap((a) => sourceWorkloadsOf(a).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name }))),
     [codeApps],
   );
-  const sourceReads = useWorkloadSources(codeTargets);
-  return useMemo<AppCodeEnv[] | null>(() => {
-    if (!sourceReads) return null;
+  const { reads, unavailable } = useWorkloadSources(codeTargets);
+  return useMemo<AppCodeEnv[]>(() => {
     return codeApps.map((a) => {
       const supported = sourceWorkloadsOf(a);
       const rollout = rolloutSummaryForApps([a]);
       const { ready, desired } = servingReadiness(a.workloads);
+      const codeNote = unavailable
+        ? CODE_UNAVAILABLE_NOTE[unavailable]
+        : supported.length === 0
+          ? "Radar doesn't read code for these workload kinds"
+          : undefined;
       return summarizeEnv({
         appKey: a.key,
         env: a.identity?.env ?? a.name,
         health: a.health,
         ready,
         desired,
+        codeNote,
         complete: supported.length === a.workloads.length,
         rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
-        workloads: supported.map((w) => {
-          const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
-          const read = sourceReads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
-          return { workload, ...read };
-        }),
+        workloads: unavailable
+          ? []
+          : supported.map((w) => {
+              const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
+              const read = reads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
+              return { workload, ...read };
+            }),
         stale: supported.some((w) => {
-          const read = sourceReads.get(workloadSourceTargetKey(w));
+          const read = reads.get(workloadSourceTargetKey(w));
           return read?.status === "ready" && read.stale === true;
         }),
       });
     });
-  }, [codeApps, sourceReads]);
+  }, [codeApps, reads, unavailable]);
 }
 
 // The environment instances of one logical app, ladder-ordered. Null when the
 // app runs in fewer than two.
-function identitySiblings(app: AppRow, apps: AppRow[]): AppRow[] | null {
-  const fam = app.identity;
-  if (!fam) return null;
-  const sibs = apps.filter((a) => a.identity?.key === fam.key);
+function identityGroup(identityKey: string | null, apps: AppRow[]): AppRow[] | null {
+  if (!identityKey) return null;
+  const sibs = apps.filter((a) => a.identity?.key === identityKey);
   if (sibs.length < 2) return null;
   const order = orderEnvs(sibs.map((a) => a.identity!.env));
   return [...sibs].sort(
@@ -902,18 +929,42 @@ function identitySiblings(app: AppRow, apps: AppRow[]): AppRow[] | null {
   );
 }
 
+function identitySiblings(app: AppRow, apps: AppRow[]): AppRow[] | null {
+  return identityGroup(app.identity?.key ?? null, apps);
+}
+
 const ALL_ENVIRONMENTS_KEY = "__all-environments__";
 
+// Params that belong to one environment's page and must not carry into another scope.
+const INSTANCE_PARAMS = ["app", "view", "workload", "tab", "run"] as const;
+
+function appHistoryNamespacesOf(a: AppRow): string[] {
+  const ns = new Set(a.workloads.map((w) => w.namespace).filter(Boolean));
+  if (a.sourceRef?.namespace) ns.add(a.sourceRef.namespace);
+  return [...ns].sort();
+}
+
+function issueNamespacesOf(a: AppRow, completeInventory: boolean): string[] {
+  const ns = new Set(a.workloads.map((w) => w.namespace).filter(Boolean));
+  if (completeInventory) {
+    for (const [field] of appRelationshipFields) {
+      for (const ref of a.relationships?.[field] ?? []) {
+        if (ref.namespace && !ref.state) ns.add(ref.namespace);
+      }
+    }
+  }
+  return [...ns];
+}
+
 // The "All environments" scope of an app that runs in several: what runs
-// where, each environment's state and issues, and recent code changes.
+// where, each environment's state and issues, and recent deliveries and code
+// changes in any of them.
 function AppEnvironmentsRoute({
-  app,
   siblings,
   apps,
   completeInventory,
   onBack,
 }: {
-  app: AppRow;
   siblings: AppRow[];
   apps: AppRow[];
   completeInventory: boolean;
@@ -922,39 +973,82 @@ function AppEnvironmentsRoute({
   const [searchParams, setSearchParams] = useSearchParams();
   const timelineSource = useTimelineSource();
   const environmentCode = useEnvironmentCode(siblings);
-  const namespaces = useMemo(
-    () => Array.from(new Set(siblings.flatMap((a) => a.workloads.map((w) => w.namespace)).filter(Boolean))).sort(),
-    [siblings],
+
+  // Issues: one read over every environment's namespaces, attributed per app.
+  const issueNamespaces = useMemo(
+    () => [...new Set(siblings.flatMap((a) => issueNamespacesOf(a, completeInventory)))].sort(),
+    [completeInventory, siblings],
   );
-  const issuesQuery = useIssues(namespaces);
-  const issues = useMemo(() => {
-    const out = new Map<string, { count: number; critical: number } | null>();
-    for (const a of siblings) {
-      if (!issuesQuery.data) {
-        out.set(a.key, null);
-        continue;
-      }
-      const list = appIssuesForApplication(issuesQuery.data.issues ?? [], a, apps, completeInventory);
-      out.set(a.key, { count: list.length, critical: list.filter((i) => i.severity === "critical").length });
-    }
+  const issuesQuery = useIssues(issueNamespaces);
+  const issueLists = useMemo(() => {
+    const out = new Map<string, Issue[]>();
+    const all = issuesQuery.data?.issues ?? [];
+    for (const a of siblings) out.set(a.key, appIssuesForApplication(all, a, apps, completeInventory));
     return out;
   }, [apps, completeInventory, issuesQuery.data, siblings]);
+  const issues = useMemo(() => {
+    const out = new Map<string, AppEnvIssues | null>();
+    const data = issuesQuery.data;
+    const truncated = !!data && (data.total_matched ?? data.issues.length) > data.issues.length;
+    const incomplete = issuesQuery.error
+      ? "The last refresh failed; showing the previous result."
+      : data?.visibility?.impact
+        ? `${data.visibility.impact} Results may be incomplete.`
+        : truncated
+          ? "Radar reached the issue limit for these namespaces; some issues may be missing."
+          : undefined;
+    for (const a of siblings) {
+      if (!data) {
+        out.set(a.key, issuesQuery.error ? { error: issuesQuery.error.message } : null);
+        continue;
+      }
+      const list = issueLists.get(a.key) ?? [];
+      out.set(a.key, { count: list.length, critical: list.filter((i) => i.severity === "critical").length, incomplete });
+    }
+    return out;
+  }, [issueLists, issuesQuery.data, issuesQuery.error, siblings]);
+
+  // Deliveries: each environment's GitOps/Helm source history.
+  const historyResults = useQueries({
+    queries: siblings.map((a) => applicationHistoryQuery(a.key, appHistoryNamespacesOf(a))),
+  });
+  // Code changes: the timeline's recorded RunningCodeChanged rows, bounded.
+  const retained = timelineSource.capabilities.mode === "retained";
+  const namespaces = useMemo(
+    () => [...new Set(siblings.flatMap((a) => a.workloads.map((w) => w.namespace)).filter(Boolean))].sort(),
+    [siblings],
+  );
   const events = timelineSource.useEvents({
     namespaces,
-    timeRange: "all",
+    timeRange: retained ? "7d" : "all",
     filter: "all",
     includeManaged: true,
-    includeDeleted: true,
     limit: APPLICATION_HISTORY_EVENT_LIMIT,
     enabled: namespaces.length > 0,
   });
-  const changes = useMemo(
-    () =>
-      siblings
-        .flatMap((a) => appCodeChangesFromEvents(events.data ?? [], a.workloads).map((change) => ({ env: a.identity?.env ?? a.name, change })))
-        .sort((x, y) => Date.parse(y.change.timestamp) - Date.parse(x.change.timestamp)),
-    [events.data, siblings],
-  );
+  const changes = useMemo<AppEnvironmentChange[]>(() => {
+    const out: AppEnvironmentChange[] = [];
+    siblings.forEach((a, i) => {
+      const env = a.identity?.env ?? a.name;
+      const history = historyResults[i]?.data;
+      for (const record of applicationDeliveryRecords(history)) {
+        if (history?.sourceRef) out.push({ kind: "delivery", env, appKey: a.key, record, source: history.sourceRef });
+      }
+      for (const change of appCodeChangesFromEvents(events.data ?? [], a.workloads)) {
+        out.push({ kind: "code", env, appKey: a.key, change });
+      }
+    });
+    return out.sort((x, y) => Date.parse(changeTime(y)) - Date.parse(changeTime(x)));
+  }, [events.data, historyResults, siblings]);
+  const changesNotes = [
+    events.isError ? "Recorded code changes could not be loaded." : null,
+    historyResults.some((r) => r.isError) ? "Delivery history could not be loaded for some environments." : null,
+    events.truncated ? "Older events aren't loaded, so earlier code changes may be missing." : null,
+    retained
+      ? "Code changes from the last 7 days."
+      : "Code changes are recorded while Radar runs; earlier deliveries may have changed code too.",
+  ].filter((n): n is string => !!n);
+
   const instances = useMemo<AppIdentityInstance[]>(() => {
     const envs = siblings.map((a) => ({ appKey: a.key, name: a.name, env: a.identity!.env, health: healthOf(a.health), confidence: a.identity!.confidence, evidence: a.identity!.evidence }));
     return [
@@ -962,31 +1056,40 @@ function AppEnvironmentsRoute({
       ...envs,
     ];
   }, [siblings]);
-  const switchTo = useCallback(
-    (key: string) => {
+  const openEnvironment = useCallback(
+    (key: string, tab?: "deploys") => {
       if (key === ALL_ENVIRONMENTS_KEY) return;
       const params = new URLSearchParams(searchParams);
+      for (const p of INSTANCE_PARAMS) params.delete(p);
+      params.delete("appGroup");
       params.set("app", key);
-      params.delete("envs");
+      if (tab) params.set("tab", tab);
       setSearchParams(params);
     },
     [searchParams, setSearchParams],
   );
+  const first = siblings[0];
   return (
     <ApplicationEnvironmentsView
-      name={app.identity?.key ?? app.name}
-      identityKey={app.identity?.key}
+      name={first.identity!.key}
+      identityKey={first.identity?.key}
       instances={instances}
       aggregateKey={ALL_ENVIRONMENTS_KEY}
       envs={environmentCode}
       issues={issues}
+      issueLists={issueLists}
       changes={changes}
-      changesNote="Recorded while Radar runs; changes from before then aren't shown."
+      changesLoading={events.isLoading || historyResults.some((r) => r.isLoading)}
+      changesNotes={changesNotes}
       multiWorkload={siblings.some((a) => a.workloads.length > 1)}
-      onSwitch={switchTo}
+      onSwitch={openEnvironment}
       onBack={onBack}
     />
   );
+}
+
+function changeTime(c: AppEnvironmentChange): string {
+  return c.kind === "code" ? c.change.timestamp : c.record.timestamp ?? "";
 }
 
 function applicationHistoryRangeOptions(

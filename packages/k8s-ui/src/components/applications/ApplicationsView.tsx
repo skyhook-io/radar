@@ -329,9 +329,12 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, onSel
       handler: () => {
         const r = rowsRef.current[highlightedIndex]
         if (!r) return
-        // Enter on a group toggles it; on an instance, opens it.
-        if (r.kind === 'group') toggleGroup(r.key)
-        else onSelect(r.entry.row.key)
+        // Enter does what a click does: a group opens across its environments
+        // when the host offers that, otherwise it toggles; an instance opens.
+        if (r.kind === 'group') {
+          if (onSelectGroup) onSelectGroup(r.members[0].row.key)
+          else toggleGroup(r.key)
+        } else onSelect(r.entry.row.key)
       },
       enabled: highlightedIndex >= 0,
     },
@@ -544,7 +547,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, onSel
                     {r.kind === 'group' ? (
                     <tr
                       ref={idx === highlightedIndex ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
-                      aria-expanded={r.expanded}
+                      aria-expanded={onSelectGroup ? undefined : r.expanded}
                       className={clsx(
                         'group/row cursor-pointer border-b-subtle',
                         idx === highlightedIndex ? 'selection selection-ring' : 'hover:bg-theme-hover',
@@ -561,13 +564,14 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, onSel
                           <button
                             type="button"
                             aria-label={r.expanded ? 'Collapse environments' : 'Expand environments'}
+                            aria-expanded={r.expanded}
                             onClick={(ev) => { ev.stopPropagation(); toggleGroup(r.key) }}
                             className="rounded p-0.5 hover:bg-theme-elevated"
                           >
                             <CollapseChevron open={r.expanded} className="h-3.5 w-3.5" />
                           </button>
                           {renderRowLeading && <RowLeading>{renderRowLeading(r.members[0], r.members)}</RowLeading>}
-                          <span className="truncate font-semibold text-theme-text-primary">{r.label}</span>
+                          <span className={clsx('truncate font-semibold text-theme-text-primary', onSelectGroup && 'group-hover/row:underline')}>{r.label}</span>
                           {isHostManagedSource(r.members[0].source) && r.members.every((member) => member.source === r.members[0].source) && (
                             <ProvenanceBadge appKey={r.members[0].row.key} source={r.members[0].source} />
                           )}

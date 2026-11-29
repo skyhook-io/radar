@@ -319,6 +319,9 @@ type ApplicationDetailBaseProps = {
    *  fact replaces Version.
    *  Omit when the host can't read workload source. */
   environmentCode?: AppCodeEnv[] | null;
+  /** Show the Environments panel on Overview. A host with its own
+   *  all-environments page passes false. Default true. */
+  showEnvironmentsPanel?: boolean;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -458,6 +461,7 @@ export function ApplicationDetail({
   onSelectWorkloadRun,
   identityInstances,
   environmentCode,
+  showEnvironmentsPanel = true,
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
@@ -637,8 +641,7 @@ export function ApplicationDetail({
     [identityInstances],
   );
   const environmentsPanel =
-    // With an "All environments" entry, the comparison lives on that page.
-    unavailable == null && identityInstances && identityInstances.length > 1 && !identityInstances.some((i) => i.aggregate) && environmentCode && environmentCode.length > 1 ? (
+    showEnvironmentsPanel && unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
       <AppEnvironmentsPanel
         envs={environmentCode}
         viewedKey={activeInstanceKey ?? app.key}
@@ -3798,12 +3801,14 @@ export function EnvSwitcher({
   if (envCount <= 4) {
     return (
       <span className="flex flex-wrap items-center gap-1">
-        {orderedInstances.map((inst) => {
+        {orderedInstances.map((inst, i) => {
           const isActive = inst.appKey === activeKey;
           const duplicateEnv = (envCounts.get(inst.env) ?? 0) > 1;
+          // A line between the aggregate entry and the environments it spans.
+          const divider = inst.aggregate && !orderedInstances[i + 1]?.aggregate && i + 1 < orderedInstances.length;
           return (
+            <span key={inst.appKey} className="inline-flex items-center gap-1">
             <Tooltip
-              key={inst.appKey}
               content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
               delay={150}
             >
@@ -3829,6 +3834,8 @@ export function EnvSwitcher({
                 ) : null}
               </button>
             </Tooltip>
+            {divider && <span className="mx-0.5 h-4 w-px bg-theme-border" aria-hidden />}
+            </span>
           );
         })}
         {evidenceChip}

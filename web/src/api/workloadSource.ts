@@ -308,10 +308,19 @@ export type WorkloadSourcesRead =
 // rather than flooding the server.
 export const WORKLOAD_SOURCES_MAX = 24
 
-/** Source reads for several workloads, sharing the per-workload cache and
- *  invalidation of useWorkloadSource. Returns null when the feature is
- *  unsupported, disabled, or there are more than WORKLOAD_SOURCES_MAX targets. */
-export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled = true): Map<string, WorkloadSourcesRead> | null {
+/** Why the reads can't be shown: this Radar lacks the route, or the page has
+ *  more workloads than WORKLOAD_SOURCES_MAX. */
+export type WorkloadSourcesUnavailable = 'unsupported' | 'too_many'
+
+export interface WorkloadSourcesResult {
+  /** One read per target; empty while unavailable. */
+  reads: Map<string, WorkloadSourcesRead>
+  unavailable?: WorkloadSourcesUnavailable
+}
+
+/** Source reads for several workloads, polled rather than invalidated per Pod.
+ *  Reports why nothing can be read instead of failing the page. */
+export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled = true): WorkloadSourcesResult {
   const apiBase = getApiBase()
   const { guard, gatedKey, support } = useRadarFeature('workloadSource')
   const usable = enabled && support !== 'unsupported' && targets.length > 0 && targets.length <= WORKLOAD_SOURCES_MAX
@@ -337,9 +346,12 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
       enabled: usable && supportsWorkloadSource(t.plural, t.group),
     })),
   })
-  if (!usable) return null
-  if (results.some((r) => isRadarFeatureUnsupported(r.error, 'workloadSource'))) return null
   const out = new Map<string, WorkloadSourcesRead>()
+  if (support === 'unsupported' || results.some((r) => isRadarFeatureUnsupported(r.error, 'workloadSource'))) {
+    return { reads: out, unavailable: 'unsupported' }
+  }
+  if (targets.length > WORKLOAD_SOURCES_MAX) return { reads: out, unavailable: 'too_many' }
+  if (!usable) return { reads: out }
   resolved.forEach((t, i) => {
     const r = results[i]
     const key = workloadSourceTargetKey(t)
@@ -349,7 +361,7 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
     else if (r.error) out.set(key, { status: 'unreadable', denied, message: r.error.message })
     else out.set(key, { status: 'loading' })
   })
-  return out
+  return { reads: out }
 }
 
 export function workloadSourceTargetKey(t: WorkloadSourceTargetRef): string {
