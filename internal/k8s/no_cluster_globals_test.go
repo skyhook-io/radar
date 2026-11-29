@@ -18,7 +18,7 @@ import (
 
 func TestNoClusterGlobals(t *testing.T) {
 	for _, dir := range []string{
-		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server",
+		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server", "../mcp",
 		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
 	} {
 		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
@@ -119,7 +119,14 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
 		"GetClient", "GetClientInterface", "GetConfig", "Current",
 		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
+		"SnapshotCaches", "ReadableCacheForKind",
 		"UserClient", "UserDynamicClient", "UserConfig",
+	}
+	allowedGetterFuncs := map[string]map[string][]string{
+		"mcp": {
+			// Process-wide fallback permission cache keys unbound reads by installed client generation.
+			"getPermCache": {"Current"},
+		},
 	}
 	installedWrappers := []string{
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
@@ -142,7 +149,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	switch pkg.Name {
 	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
 		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
-		"servicehttp", "reachability":
+		"servicehttp", "reachability", "mcp":
 		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
 	case "helm", "prometheus", "argocd", "traffic":
 		bannedGetters = installedGetters
@@ -150,13 +157,35 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
 	}
 	if len(bannedGetters) > 0 {
-		for ident, obj := range info.Uses {
-			fn, isFunc := obj.(*types.Func)
-			if isFunc && fn.Signature().Recv() == nil &&
-				obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
-				slices.Contains(bannedGetters, obj.Name()) {
-				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		allowed := allowedGetterFuncs[pkg.Name]
+		checkIdent := func(ident *ast.Ident, enclosing string) {
+			fn, ok := info.Uses[ident].(*types.Func)
+			if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" || !slices.Contains(bannedGetters, fn.Name()) {
+				return
 			}
+			if slices.Contains(allowed[enclosing], fn.Name()) {
+				return
+			}
+			t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		}
+		for _, file := range files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.FuncDecl:
+					if node.Body != nil {
+						ast.Inspect(node.Body, func(inner ast.Node) bool {
+							if ident, ok := inner.(*ast.Ident); ok {
+								checkIdent(ident, node.Name.Name)
+							}
+							return true
+						})
+					}
+					return false
+				case *ast.Ident:
+					checkIdent(node, "")
+				}
+				return true
+			})
 		}
 	}
 	for _, name := range checked.Scope().Names() {
@@ -194,7 +223,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		if name == "helmResetFunc" || name == "helmReinitFunc" {
 			t.Errorf("%s: Helm operations use the request connection and need no switch callback", name)
 		}
-		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
+		// mcpPermCacheOnce initializes the unbound-caller fallback PermissionCache; bound requests use k8s.PermissionCacheFor.
+		cacheOnce := strings.Contains(lowerName, "cacheonce") && !(pkg.Name == "mcp" && name == "mcpPermCacheOnce")
+		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || cacheOnce || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
 			t.Errorf("%s: %s has type %s: cluster state belongs on *Connection", fset.Position(v.Pos()), name, typeName)
 		}
 	}
