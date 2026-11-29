@@ -61,6 +61,7 @@ Every error from `/api/resource-actions/...` returns:
 | 400 | `invalid_request`, `preview_required` | `none` | `not_dispatched` |
 | 401/403 | `identity_required`, `forbidden` | `none` | `not_dispatched` |
 | 404 | `action_not_found`, `target_not_found` | `none` | `not_dispatched` |
+| 409 | `invalid_request` (changed `X-Radar-Connection` on `access`/`preview`/`observe`; reload guidance) | `none` | `not_dispatched` |
 | 409 | `preview_mismatch`, `target_replaced`, `action_version_mismatch`, `api_version_unavailable` | `reapprove` | `not_dispatched` |
 | 409 | `preview_stale` | `refresh_preview_if_unchanged` | `not_dispatched` |
 | 409 | `execution_conflict` | `none` | `not_dispatched` |

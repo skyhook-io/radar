@@ -508,6 +508,15 @@
       }
     },
     {
+      "httpStatus": 409,
+      "body": {
+        "code": "invalid_request",
+        "message": "the active cluster connection changed since this view loaded; reload the page and try again",
+        "retry": "none",
+        "dispatch": "not_dispatched"
+      }
+    },
+    {
       "httpStatus": 400,
       "body": {
         "code": "preview_required",

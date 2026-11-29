@@ -79,6 +79,12 @@ func ErrInvalidRequest(msg string) *Error {
 	return newError(http.StatusBadRequest, pkgactions.ErrCodeInvalidRequest, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
+// ErrConnectionChanged reports a stale X-Radar-Connection header on read-only
+// stages (access, preview, observe) as HTTP 409 invalid_request with retry none.
+func ErrConnectionChanged(msg string) *Error {
+	return newError(http.StatusConflict, pkgactions.ErrCodeInvalidRequest, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
+}
+
 func ErrPreviewRequired(msg string) *Error {
 	return newError(http.StatusBadRequest, pkgactions.ErrCodePreviewRequired, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }

@@ -743,7 +743,8 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 	// Switch Radar's active connection to cluster B.
 	_ = install(t, "cluster-b", b)
 
-	// Refresh-preview, execute, observe, and access carrying stale idA all fail closed with 409 preview_mismatch.
+	// Read stages (access, preview, observe) carrying stale idA return 409 invalid_request
+	// with retry:none and reload guidance; execute keeps 409 preview_mismatch / reapprove.
 	execBody, _ := json.Marshal(pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
 		ExecutionID: "ctx-switch-1", FromPreview: &prev.FromPreview,
@@ -752,13 +753,17 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 		ExecutionID: "ctx-switch-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev.FromPreview,
 	})
 	for _, tc := range []struct {
-		stage string
-		body  string
+		stage      string
+		body       string
+		wantCode   pkgactions.ErrorCode
+		wantRetry  pkgactions.RetryPolicy
+		wantExecID string
+		wantReload bool
 	}{
-		{"access", `{"target":{"namespace":"shop","name":"web"}}`},
-		{"preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`},
-		{"execute", string(execBody)},
-		{"observe", string(obsBody)},
+		{"access", `{"target":{"namespace":"shop","name":"web"}}`, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "", true},
+		{"preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "", true},
+		{"observe", string(obsBody), pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "ctx-switch-1", true},
+		{"execute", string(execBody), pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove, "ctx-switch-1", false},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/"+tc.stage, strings.NewReader(tc.body))
@@ -769,8 +774,60 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 			if w.Code != http.StatusConflict {
 				t.Fatalf("%s with stale connection: status=%d, want 409: %s", tc.stage, w.Code, w.Body.String())
 			}
-			if e := decodeD4Error(t, w); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-				t.Fatalf("%s stale connection error = %+v", tc.stage, e)
+			e := decodeD4Error(t, w)
+			if e.Code != tc.wantCode || e.Retry != tc.wantRetry || e.Dispatch != pkgactions.DispatchNotDispatched || e.ExecutionID != tc.wantExecID {
+				t.Fatalf("%s stale connection error = %+v, want code=%q retry=%q execID=%q", tc.stage, e, tc.wantCode, tc.wantRetry, tc.wantExecID)
+			}
+			if tc.wantReload && !strings.Contains(strings.ToLower(e.Message), "reload") {
+				t.Fatalf("%s stale connection message %q should include reload guidance", tc.stage, e.Message)
+			}
+		})
+	}
+
+	// Authenticated caller boundaries must still run before connection mismatch checks:
+	// unauthenticated requests get 401 identity_required and background identities on execute get 403 identity_required.
+	sAuth := New(Config{
+		DevMode:      true,
+		CloudConnect: CloudConnectConfig{CloudTunnelConfigured: true},
+	})
+	sAuth.actionEngine = eng
+	bgUser := &auth.User{Username: "radar:ai:org-1", Groups: []string{"radar:ai:reader"}, System: true}
+	humanUser := &auth.User{Username: "alice@example.com", Groups: []string{"devs"}}
+
+	for _, tc := range []struct {
+		name       string
+		stage      string
+		body       string
+		user       *auth.User
+		wantStatus int
+		wantCode   pkgactions.ErrorCode
+		wantRetry  pkgactions.RetryPolicy
+	}{
+		{"unauth_access", "access", `{"target":{"namespace":"shop","name":"web"}}`, nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
+		{"unauth_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
+		{"unauth_observe", "observe", string(obsBody), nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
+		{"unauth_execute", "execute", string(execBody), nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
+		{"bg_execute", "execute", string(execBody), bgUser, http.StatusForbidden, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
+		{"bg_access", "access", `{"target":{"namespace":"shop","name":"web"}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
+		{"bg_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
+		{"bg_observe", "observe", string(obsBody), bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
+		{"human_execute", "execute", string(execBody), humanUser, http.StatusConflict, pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove},
+		{"human_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, humanUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
+	} {
+		t.Run("auth_"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/"+tc.stage, strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(connectionHeader, idA)
+			if tc.user != nil {
+				r = r.WithContext(auth.ContextWithUser(r.Context(), tc.user))
+			}
+			w := httptest.NewRecorder()
+			sAuth.router.ServeHTTP(w, r)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("%s status=%d, want %d: %s", tc.name, w.Code, tc.wantStatus, w.Body.String())
+			}
+			if e := decodeD4Error(t, w); e.Code != tc.wantCode || e.Retry != tc.wantRetry || e.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("%s error = %+v, want code=%q retry=%q", tc.name, e, tc.wantCode, tc.wantRetry)
 			}
 		})
 	}

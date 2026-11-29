@@ -162,7 +162,7 @@ func (s *Server) checkResourceActionNamespacePin(r *http.Request, scope pkgactio
 	return nil
 }
 
-func (s *Server) admitResourceAction(r *http.Request) (*http.Request, *resourceactions.Error) {
+func (s *Server) admitResourceAction(r *http.Request, execute bool) (*http.Request, *resourceactions.Error) {
 	admitted, state, err := admitConnection(r)
 	switch state {
 	case admissionUnavailable:
@@ -172,7 +172,10 @@ func (s *Server) admitResourceAction(r *http.Request) (*http.Request, *resourcea
 			err,
 		)
 	case admissionContextChanged:
-		return nil, resourceactions.ErrPreviewMismatch("the active cluster connection changed since this view loaded")
+		if execute {
+			return nil, resourceactions.ErrPreviewMismatch("the active cluster connection changed since this view loaded")
+		}
+		return nil, resourceactions.ErrConnectionChanged("the active cluster connection changed since this view loaded; reload the page and try again")
 	}
 	return r.WithContext(admitted.Bind(r.Context())), nil
 }
@@ -232,7 +235,7 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
-	admittedReq, actionErr := s.admitResourceAction(r)
+	admittedReq, actionErr := s.admitResourceAction(r, false)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr)
 		return
@@ -271,7 +274,7 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
-	admittedReq, actionErr := s.admitResourceAction(r)
+	admittedReq, actionErr := s.admitResourceAction(r, false)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr)
 		return
@@ -321,7 +324,7 @@ func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
 	}
-	admittedReq, actionErr := s.admitResourceAction(r)
+	admittedReq, actionErr := s.admitResourceAction(r, true)
 	if actionErr != nil {
 		audit.Outcome = actionErr.AuditOutcome
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
@@ -363,7 +366,7 @@ func (s *Server) handleResourceActionObserve(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
 	}
-	admittedReq, actionErr := s.admitResourceAction(r)
+	admittedReq, actionErr := s.admitResourceAction(r, false)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
