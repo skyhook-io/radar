@@ -90,19 +90,19 @@ function EnvRow({
   const isViewed = env.appKey === viewed.appKey;
   const by = deployedBy(env);
   const health = env.health ? healthOf(env.health) : undefined;
-  const state = [
-    health ? HEALTH_META[health].label : null,
-    env.desired ? `${env.ready ?? 0}/${env.desired} ready` : null,
-    by,
-  ].filter(Boolean).join(" · ");
+  const state = [health ? HEALTH_META[health].label : null, env.desired ? `${env.ready ?? 0}/${env.desired} ready` : null]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <div className="grid grid-cols-1 gap-x-4 gap-y-1 border-t border-theme-border py-2.5 text-sm first:border-t-0 sm:grid-cols-[minmax(0,10rem)_minmax(0,1fr)_minmax(0,1.3fr)_auto] sm:items-baseline">
-      <span className="flex min-w-0 items-center gap-1.5">
-        {health && <StatusDot tone={mapHealthToTone(health)} />}
-        <span className="truncate font-medium text-theme-text-primary" title={env.env}>{env.env}</span>
-        {isViewed && <span className={`${CHIP} ${CHIP_TONE.muted}`}>viewing</span>}
-      </span>
-      <span className="min-w-0 text-xs">
+    <tr className="border-t border-theme-border align-baseline first:border-t-0">
+      <td className="py-2.5 pr-4">
+        <span className="flex items-center gap-1.5 whitespace-nowrap">
+          {health && <StatusDot tone={mapHealthToTone(health)} />}
+          <span className="font-medium text-theme-text-primary">{env.env}</span>
+          {isViewed && <span className={`${CHIP} ${CHIP_TONE.muted}`}>viewing</span>}
+        </span>
+      </td>
+      <td className="py-2.5 pr-4 text-xs">
         {env.status === "unreadable" ? (
           <span className="text-theme-text-tertiary">
             {env.denied ? "You can't read this environment's Pods" : "Couldn't read right now"}
@@ -116,22 +116,27 @@ function EnvRow({
         ) : (
           <Commits commits={env.commits} />
         )}
-      </span>
-      <span className="min-w-0 truncate text-xs text-theme-text-secondary" title={state}>{state}</span>
-      <span className="flex shrink-0 items-baseline justify-end gap-3 text-xs text-theme-text-tertiary">
-        {!isViewed && verdictText(comparison, viewed)}
-        {!isViewed && onSwitch && (
-          <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
-            Open
-          </button>
+        {env.rolloutNote && (
+          <span className="mt-1 block">
+            <span className={`${CHIP} ${CHIP_TONE.amber}`}>{env.rolloutNote}</span>
+          </span>
         )}
-      </span>
-      {env.rolloutNote && (
-        <span className="sm:col-span-3 sm:col-start-2">
-          <span className={`${CHIP} ${CHIP_TONE.amber}`}>{env.rolloutNote}</span>
-        </span>
-      )}
-    </div>
+      </td>
+      <td className="whitespace-nowrap py-2.5 pr-4 text-xs text-theme-text-secondary">{state}</td>
+      <td className="py-2.5 pr-4 text-xs text-theme-text-secondary">{by}</td>
+      <td className="whitespace-nowrap py-2.5 text-right text-xs text-theme-text-tertiary">
+        {!isViewed && (
+          <span className="inline-flex items-baseline gap-3">
+            {verdictText(comparison, viewed)}
+            {onSwitch && (
+              <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
+                Open
+              </button>
+            )}
+          </span>
+        )}
+      </td>
+    </tr>
   );
 }
 
@@ -224,16 +229,31 @@ export function AppEnvironmentsPanel({
         {repos.size === 1 && <span className="text-xs text-theme-text-tertiary">{[...repos][0]}</span>}
         {summary && <span className="ml-auto text-xs text-theme-text-secondary">{summary}</span>}
       </div>
-      {envs.map((env) => (
-        <EnvRow
-          key={env.appKey}
-          env={env}
-          viewed={viewed}
-          comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
-          multiWorkload={multiWorkload}
-          onSwitch={onSwitch}
-        />
-      ))}
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead className="sr-only">
+            <tr>
+              <th>Environment</th>
+              <th>Running code</th>
+              <th>Status</th>
+              <th>Deployed by</th>
+              <th>Compared with {viewed.env}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {envs.map((env) => (
+              <EnvRow
+                key={env.appKey}
+                env={env}
+                viewed={viewed}
+                comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
+                multiWorkload={multiWorkload}
+                onSwitch={onSwitch}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
       {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} />}
     </section>
   );
