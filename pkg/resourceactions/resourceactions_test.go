@@ -469,14 +469,14 @@ func TestContainerResourcesParamsValidation(t *testing.T) {
 		}
 	}
 
-	for _, execute := range []bool{false, true} {
-		got, err := DecodeReviewedParameters(spec, json.RawMessage(`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`), execute, time.Now())
+	for _, stage := range []ActionStage{StagePreview, StageExecute} {
+		got, err := DecodeActionParameters(spec, json.RawMessage(`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`), stage, time.Now())
 		if err != nil {
-			t.Fatalf("execute=%v valid params rejected: %v", execute, err)
+			t.Fatalf("stage=%v valid params rejected: %v", stage, err)
 		}
 		want := ContainerResourcesParams{Container: "api", Resource: "cpu", Request: "500m", Limit: "1"}
 		if got != want {
-			t.Fatalf("execute=%v got %+v, want %+v", execute, got, want)
+			t.Fatalf("stage=%v got %+v, want %+v", stage, got, want)
 		}
 	}
 
@@ -493,8 +493,8 @@ func TestContainerResourcesParamsValidation(t *testing.T) {
 		`{"container":"api","resource":"memory","limit":"512Mi","extra":true}`,
 		`{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}`,
 	} {
-		if _, err := DecodeReviewedParameters(spec, json.RawMessage(bad), false, time.Now()); err == nil {
-			t.Errorf("DecodeReviewedParameters(%s) succeeded, want error", bad)
+		if _, err := DecodeActionParameters(spec, json.RawMessage(bad), StagePreview, time.Now()); err == nil {
+			t.Errorf("DecodeActionParameters(%s) succeeded, want error", bad)
 		}
 	}
 }
