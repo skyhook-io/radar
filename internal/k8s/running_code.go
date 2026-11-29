@@ -78,6 +78,7 @@ type RunningCodeSide struct {
 	Provenance        string            `json:"provenance,omitempty"`
 	Unknown           string            `json:"unknown,omitempty"`
 	Transition        string            `json:"transition,omitempty"`
+	OmittedOld        int               `json:"omittedOld,omitempty"`
 }
 
 // RunningCodeSides maps normalized image digests (repo@sha256:...) to resolved
@@ -91,6 +92,7 @@ type RunningCodeJob struct {
 	Root           RunningCodeRoot
 	Container      string
 	OldDigests     []string
+	OmittedOld     int
 	NewDigest      string
 	Images         map[string]string
 	Snapshots      map[string]*corev1.Pod
@@ -209,6 +211,7 @@ type trackedPodState struct {
 
 type pendingPodEntry struct {
 	podUID          types.UID
+	rsName          string
 	rsUID           types.UID
 	namespace       string
 	fromInitialSync bool
@@ -224,6 +227,7 @@ type runningCodeTrackerOptions struct {
 
 type runningCodeTracker struct {
 	cache          *ResourceCache
+	coreCache      atomic.Pointer[k8score.ResourceCache]
 	isSynced       func() bool
 	binding        *timeline.StoreBinding
 	clusterContext string
@@ -248,6 +252,7 @@ type runningCodeTracker struct {
 	pendingPodRS     map[types.UID]types.UID
 	pendingRollbacks map[pendingRollbackKey]*pendingRollback
 	pendingRSCount   atomic.Int32
+	syncedDrainDone  atomic.Bool
 	rootCapDrops     int64
 	podCapDrops      int64
 	rootCapLogged    bool
@@ -322,8 +327,18 @@ func newRunningCodeTrackerWithOptions(cache *ResourceCache, isSynced func() bool
 		cancel:                cancel,
 		done:                  make(chan struct{}),
 	}
+	if cache != nil && cache.ResourceCache != nil {
+		t.coreCache.Store(cache.ResourceCache)
+	}
 	go t.run()
 	return t
+}
+
+func (t *runningCodeTracker) setCoreCache(core *k8score.ResourceCache) {
+	if t == nil || core == nil {
+		return
+	}
+	t.coreCache.Store(core)
 }
 
 func (t *runningCodeTracker) stop() {
@@ -405,6 +420,8 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
 	if !hasTrackedRootOwnerHint(pod) {
 		return
 	}
+
+	t.maybeDrainPendingOnSync()
 
 	if op == k8score.OpDelete {
 		t.handlePodDelete(pod.UID)
@@ -532,6 +549,7 @@ func (t *runningCodeTracker) stashPendingPod(podUID types.UID, rsName string, rs
 	}
 	bucket[podUID] = &pendingPodEntry{
 		podUID:          podUID,
+		rsName:          rsName,
 		rsUID:           rsUID,
 		namespace:       namespace,
 		fromInitialSync: fromInitialSync,
@@ -780,12 +798,24 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 		pendingRB := t.pendingRollbacks[rbKey]
 		reappearedAnnounced := false
 		if pendingRB != nil {
+			matured := !baseline && cs.lastAnnounced == pendingRB.from && now.Sub(pendingRB.since) >= t.rollbackGrace
 			if newDigest != "" && newDigest == pendingRB.from {
 				delete(t.pendingRollbacks, rbKey)
+				if matured {
+					rollbackAt := pendingRB.since.Add(t.rollbackGrace)
+					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+					cs.lastAnnounced = pendingRB.to
+				} else {
+					reappearedAnnounced = true
+				}
 				pendingRB = nil
-				reappearedAnnounced = true
 			} else if len(cs.current) != 1 || cs.current[pendingRB.to] == 0 {
 				delete(t.pendingRollbacks, rbKey)
+				if matured {
+					rollbackAt := pendingRB.since.Add(t.rollbackGrace)
+					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+					cs.lastAnnounced = pendingRB.to
+				}
 				pendingRB = nil
 			}
 		}
@@ -905,9 +935,21 @@ func (t *runningCodeTracker) maybeCleanupRootLocked(root *runningRootState) {
 
 func (t *runningCodeTracker) evictIdleRootsLocked(now time.Time) {
 	for uid, root := range t.roots {
-		if root.activePods == 0 && now.Sub(root.lastSeen) >= t.rootIdleTTL {
-			t.clearPendingRollbacksForRootLocked(uid)
-			delete(t.roots, uid)
+		if root.activePods == 0 {
+			if now.Sub(root.lastSeen) >= t.rootIdleTTL {
+				t.clearPendingRollbacksForRootLocked(uid)
+				delete(t.roots, uid)
+			}
+			continue
+		}
+		hasRunningContainer := false
+		for _, cs := range root.containers {
+			if len(cs.current) > 0 {
+				hasRunningContainer = true
+				break
+			}
+		}
+		if !hasRunningContainer {
 			continue
 		}
 		for containerName, cs := range root.containers {
@@ -921,9 +963,21 @@ func (t *runningCodeTracker) evictIdleRootsLocked(now time.Time) {
 }
 
 func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container string, oldHashes []string, newHash string, transition RunningCodeTransition, cs *runningContainerState, now time.Time) RunningCodeJob {
-	oldRefs := make([]string, len(oldHashes))
-	images := make(map[string]string, len(oldHashes)+1)
-	snapshots := make(map[string]*corev1.Pod, len(oldHashes)+1)
+	maxOld := t.maxLastCohort
+	if maxOld <= 0 {
+		maxOld = defaultMaxLastCohort
+	}
+	sortedOld := slices.Clone(oldHashes)
+	slices.Sort(sortedOld)
+	omittedOld := 0
+	if len(sortedOld) > maxOld {
+		omittedOld = len(sortedOld) - maxOld
+		sortedOld = sortedOld[:maxOld]
+	}
+
+	oldRefs := make([]string, len(sortedOld))
+	images := make(map[string]string, len(sortedOld)+1)
+	snapshots := make(map[string]*corev1.Pod, len(sortedOld)+1)
 	addHash := func(hash string) string {
 		ref := cs.fullRefs[hash]
 		if ref == "" {
@@ -937,7 +991,7 @@ func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container stri
 		}
 		return ref
 	}
-	for i, h := range oldHashes {
+	for i, h := range sortedOld {
 		oldRefs[i] = addHash(h)
 	}
 	newRef := addHash(newHash)
@@ -947,6 +1001,7 @@ func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container stri
 		Root:           root,
 		Container:      container,
 		OldDigests:     oldRefs,
+		OmittedOld:     omittedOld,
 		NewDigest:      newRef,
 		Images:         images,
 		Snapshots:      snapshots,
@@ -971,6 +1026,28 @@ func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
 	// asynchronously with digests only (not_resolved) via the bounded fallback.
 	job.skipResolve = true
 	job.Snapshots = nil
+	maxOld := t.maxLastCohort
+	if maxOld <= 0 {
+		maxOld = defaultMaxLastCohort
+	}
+	if len(job.OldDigests) > maxOld {
+		sorted := slices.Clone(job.OldDigests)
+		slices.Sort(sorted)
+		job.OmittedOld += len(sorted) - maxOld
+		job.OldDigests = sorted[:maxOld]
+	}
+	if len(job.Images) > 0 {
+		bounded := make(map[string]string, len(job.OldDigests)+1)
+		for _, d := range job.OldDigests {
+			if img, ok := job.Images[d]; ok {
+				bounded[d] = img
+			}
+		}
+		if img, ok := job.Images[job.NewDigest]; ok {
+			bounded[job.NewDigest] = img
+		}
+		job.Images = bounded
+	}
 	t.queueMu.Lock()
 	if len(t.unresolved) >= runningCodeUnresolvedCap {
 		t.queueMu.Unlock()
@@ -1029,8 +1106,73 @@ func (t *runningCodeTracker) run() {
 			t.handleJob(job)
 		case <-t.unresolvedNotify:
 		case <-ticker.C:
+			t.flushPendingReplicaSets()
 			t.flushPendingRollbacks()
 		}
+	}
+}
+
+func (t *runningCodeTracker) maybeDrainPendingOnSync() {
+	if t.syncedDrainDone.Load() || !t.isSynced() {
+		return
+	}
+	if t.coreCache.Load() == nil {
+		return
+	}
+	if t.syncedDrainDone.CompareAndSwap(false, true) {
+		t.flushPendingReplicaSets()
+	}
+}
+
+func (t *runningCodeTracker) flushPendingReplicaSets() {
+	if t.stopped.Load() || t.pendingRSCount.Load() == 0 {
+		return
+	}
+	if t.coreCache.Load() == nil {
+		return
+	}
+	type pendingRSRef struct {
+		uid       types.UID
+		namespace string
+		name      string
+	}
+	t.mu.Lock()
+	if len(t.pendingByRS) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	refs := make([]pendingRSRef, 0, len(t.pendingByRS))
+	for rsUID, bucket := range t.pendingByRS {
+		for _, entry := range bucket {
+			if entry.rsName != "" {
+				refs = append(refs, pendingRSRef{
+					uid:       rsUID,
+					namespace: entry.namespace,
+					name:      entry.rsName,
+				})
+			}
+			break
+		}
+	}
+	slices.SortFunc(refs, func(a, b pendingRSRef) int {
+		return strings.Compare(string(a.uid), string(b.uid))
+	})
+	var jobs []RunningCodeJob
+	for _, ref := range refs {
+		root, found, validDeployment := t.resolveReplicaSetFromCache(ref.namespace, ref.name, ref.uid)
+		if !found {
+			continue
+		}
+		if validDeployment {
+			jobs = append(jobs, t.drainPendingRSLocked(ref.uid, root)...)
+		} else {
+			t.clearPendingRSLocked(ref.uid)
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
 	}
 }
 
@@ -1140,9 +1282,11 @@ func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeSides
 	for i, d := range job.OldDigests {
 		oldSides[i] = sideFor(d)
 		oldSides[i].Transition = ""
+		oldSides[i].OmittedOld = 0
 	}
 	newSide := sideFor(job.NewDigest)
 	newSide.Transition = string(job.Transition)
+	newSide.OmittedOld = job.OmittedOld
 
 	summary := formatRunningCodeSummary(job.Container, job.Transition, oldSides, newSide)
 
@@ -1249,6 +1393,29 @@ func sameRunningCodeRevision(a, b RunningCodeSide) bool {
 	return av == bv || strings.HasPrefix(av, bv) || strings.HasPrefix(bv, av)
 }
 
+func normalizedRunningCodeRepo(side RunningCodeSide) string {
+	if side.Repository == nil || side.Repository.Value == "" {
+		return ""
+	}
+	v := strings.TrimSpace(side.Repository.Value)
+	if idx := strings.Index(v, "://"); idx >= 0 {
+		v = v[idx+3:]
+	}
+	v = strings.TrimRight(v, "/")
+	v = strings.ToLower(v)
+	v = strings.TrimSuffix(v, ".git")
+	v = strings.TrimRight(v, "/")
+	return v
+}
+
+func sameRunningCodeRepo(a, b RunningCodeSide) bool {
+	return normalizedRunningCodeRepo(a) == normalizedRunningCodeRepo(b)
+}
+
+func sameRunningCodeRepoAndRevision(a, b RunningCodeSide) bool {
+	return sameRunningCodeRevision(a, b) && sameRunningCodeRepo(a, b)
+}
+
 func shortRepoLabel(side RunningCodeSide) string {
 	if side.Repository == nil || side.Repository.Value == "" {
 		return ""
@@ -1259,6 +1426,9 @@ func shortRepoLabel(side RunningCodeSide) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	path := strings.Trim(u.Path, "/")
+	if strings.HasSuffix(strings.ToLower(path), ".git") {
+		path = strings.TrimRight(path[:len(path)-4], "/")
+	}
 	if path == "" {
 		return host
 	}
@@ -1279,16 +1449,36 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 
 	if transition == RunningCodeTransitionRolledBack {
 		if newCommit != "" {
+			if len(oldSides) == 1 && sameRunningCodeRepoAndRevision(oldSides[0], newSide) {
+				return fmt.Sprintf("%s: rolled back to %s (%s → %s)", container, newCommit, shortDigestLabel(oldSides[0].Digest), shortDigestLabel(newSide.Digest))
+			}
+			if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
+				return sameRunningCodeRepoAndRevision(old, newSide)
+			}) {
+				return fmt.Sprintf("%s: rolled back to %s (%s)", container, newCommit, shortDigestLabel(newSide.Digest))
+			}
 			return fmt.Sprintf("%s: rolled back to %s", container, newCommit)
 		}
 		return fmt.Sprintf("%s: rolled back to %s (commit unknown)", container, newLabel)
 	}
 
-	if len(oldSides) > 1 {
-		if newCommit == "" {
-			return fmt.Sprintf("%s: %d versions → %s (commit unknown)", container, len(oldSides), newLabel)
+	if len(oldSides) > 1 || newSide.OmittedOld > 0 {
+		versionCount := fmt.Sprintf("%d versions", len(oldSides))
+		if len(oldSides) == 1 {
+			versionCount = "1 version"
 		}
-		return fmt.Sprintf("%s: %d versions → %s", container, len(oldSides), newLabel)
+		if newSide.OmittedOld > 0 {
+			versionCount = fmt.Sprintf("%s (+%d more)", versionCount, newSide.OmittedOld)
+		}
+		if newCommit == "" {
+			return fmt.Sprintf("%s: %s → %s (commit unknown)", container, versionCount, newLabel)
+		}
+		if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
+			return sameRunningCodeRepoAndRevision(old, newSide)
+		}) {
+			return fmt.Sprintf("%s: %s → %s (%s)", container, versionCount, newCommit, shortDigestLabel(newSide.Digest))
+		}
+		return fmt.Sprintf("%s: %s → %s", container, versionCount, newLabel)
 	}
 
 	if len(oldSides) == 1 {
@@ -1300,16 +1490,20 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 		}
 		oldRepo := shortRepoLabel(oldSide)
 		newRepo := shortRepoLabel(newSide)
-		if sameRunningCodeRevision(oldSide, newSide) && strings.EqualFold(oldRepo, newRepo) {
+		sameRepo := sameRunningCodeRepo(oldSide, newSide)
+		if sameRunningCodeRevision(oldSide, newSide) && sameRepo {
 			if newRepo != "" {
 				return fmt.Sprintf("%s: %s %s rebuilt (%s → %s)", container, newRepo, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
 			}
 			return fmt.Sprintf("%s: %s rebuilt (%s → %s)", container, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
 		}
 		switch {
-		case newRepo != "" && (oldRepo == "" || strings.EqualFold(oldRepo, newRepo)):
+		case newRepo != "" && (oldRepo == "" || sameRepo):
 			return fmt.Sprintf("%s: %s %s → %s", container, newRepo, oldLabel, newLabel)
 		case oldRepo != "" && newRepo != "":
+			if strings.EqualFold(oldRepo, newRepo) {
+				return fmt.Sprintf("%s: %s %s → %s %s", container, normalizedRunningCodeRepo(oldSide), oldLabel, normalizedRunningCodeRepo(newSide), newLabel)
+			}
 			return fmt.Sprintf("%s: %s %s → %s %s", container, oldRepo, oldLabel, newRepo, newLabel)
 		case oldRepo != "":
 			return fmt.Sprintf("%s: %s %s → %s", container, oldRepo, oldLabel, newLabel)
@@ -1352,10 +1546,11 @@ func cachedRootObject(cache *ResourceCache, root RunningCodeRoot) any {
 }
 
 func (t *runningCodeTracker) resolveReplicaSetFromCache(namespace, rsName string, rsUID types.UID) (root RunningCodeRoot, found bool, validDeployment bool) {
-	if t.cache == nil || t.cache.ResourceCache == nil || t.cache.ReplicaSets() == nil {
+	core := t.coreCache.Load()
+	if core == nil || core.ReplicaSets() == nil {
 		return RunningCodeRoot{}, false, false
 	}
-	rs, err := t.cache.ReplicaSets().ReplicaSets(namespace).Get(rsName)
+	rs, err := core.ReplicaSets().ReplicaSets(namespace).Get(rsName)
 	if err != nil || rs == nil {
 		return RunningCodeRoot{}, false, false
 	}

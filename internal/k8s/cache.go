@@ -534,6 +534,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		cfg.OnInformersStarted = func(syncing *k8score.ResourceCache) {
 			stopOnCancel = context.AfterFunc(ctx, syncing.Stop)
 			wrapped.ResourceCache = syncing
+			runningCode.setCoreCache(syncing)
 			if !state.publishSyncing(wrapped) {
 				runningCode.stop()
 				syncing.Stop()
@@ -564,12 +565,14 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		// handlers reading the published wrapper.
 		if wrapped.ResourceCache == nil {
 			wrapped.ResourceCache = core
+			runningCode.setCoreCache(core)
 		}
 
 		if !state.promote(wrapped, core.IsSyncComplete()) {
 			initErr = fmt.Errorf("cluster changed during cache initialization")
 			return
 		}
+		runningCode.maybeDrainPendingOnSync()
 	})
 	return initErr
 }
