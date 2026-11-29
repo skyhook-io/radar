@@ -1209,6 +1209,57 @@ func TestWorkloadSource_OwnershipUnavailableReason(t *testing.T) {
 	}
 }
 
+func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+	initWorkloadSourceCaches(t, append(testNamespaces("prod", "other"), dep, rs), nil)
+
+	admission, err := k8s.CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("CaptureServingConnection: %v", err)
+	}
+	conn := admission.Connection()
+	cache := conn.ResourceCache()
+
+	t.Run("subject read state Unavailable maps to manager_unavailable", func(t *testing.T) {
+		s := &Server{listenAddress: "127.0.0.1"}
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/rollouts/prod/api/source", nil)
+		// argoproj.io/Rollout is not collected in the test dynamic cache, so
+		// view.Manager returns Subject.Access=Allowed and Subject.Read.State=Unavailable.
+		uncollectedRef := resourceid.NewRef("argoproj.io", "Rollout", "prod", "api")
+		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, uncollectedRef, "")
+		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
+			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unavailable", depRes, unknown, changed)
+		}
+	})
+
+	t.Run("non-Allowed subject access maps to manager_unknown not manager_ambiguous", func(t *testing.T) {
+		env := newAuthTestServer(t)
+		// User cannot list namespaces including prod -> ownershipAccess returns Denied
+		// (Subject.Access != Allowed, Subject.Read is zero-value Unavailable).
+		perms := &auth.UserPermissions{AllowedNamespaces: []string{"other"}}
+		env.srv.seedUserPerms("limited", nil, perms)
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", nil)
+		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "limited"}))
+
+		wlRef := resourceid.NewRef("apps", "Deployment", "prod", "api")
+		depRes, unknown, _, _, changed := env.srv.resolveWorkloadDeployment(req, conn, cache, wlRef, dep.UID)
+		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
+			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
+		}
+	})
+
+	t.Run("absent subject without workloadUID maps to manager_unknown not manager_ambiguous", func(t *testing.T) {
+		s := &Server{listenAddress: "127.0.0.1"}
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/missing/source", nil)
+		absentRef := resourceid.NewRef("apps", "Deployment", "prod", "missing")
+		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, absentRef, "")
+		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
+			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
+		}
+	})
+}
+
 func TestWorkloadSource_ConnectionRetirementAndUIDChange(t *testing.T) {
 	t.Run("connection retirement cancels blocked registry read and returns 503", func(t *testing.T) {
 		t.Cleanup(func() {

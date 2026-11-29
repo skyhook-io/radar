@@ -2023,6 +2023,293 @@ func TestSourceReader_MultiArchPlatformUnknownAndVariantSelection(t *testing.T) 
 			t.Fatalf("ambiguous variant got %+v, want %s", gotAmbig, SourceUnknownPlatformUnknown)
 		}
 	})
+
+	t.Run("child manifest 502 propagates as transient registry_unavailable not 24h platform_unknown", func(t *testing.T) {
+		var failChild atomic.Bool
+		var armDigest atomic.Value
+
+		host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if failChild.Load() {
+					if d, ok := armDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		amdImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/child502",
+			"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}, nil, time.Time{})
+		armImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/child502",
+			"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		}, nil, time.Time{})
+		armD, _ := armImg.Digest()
+		armDigest.Store(armD.String())
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/child502:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/child502@" + idxDigest.String()
+		failChild.Store(true)
+
+		fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+		reader := newTestSourceReader(rt)
+		reader.now = func() time.Time { return fakeNow }
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/child502:v1", indexRef)
+
+		first := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(first) != 1 || first[0].Unknown == nil || first[0].Unknown.Reason != SourceUnknownUnavailable {
+			t.Fatalf("first Read on child 502 = %+v, want %s", first, SourceUnknownUnavailable)
+		}
+
+		// Recovery at +10s still hits the 30s transient failure cache.
+		failChild.Store(false)
+		fakeNow = fakeNow.Add(10 * time.Second)
+		hitsBefore := rt.total.Load()
+		second := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if rt.total.Load() != hitsBefore || second[0].Unknown == nil || second[0].Unknown.Reason != SourceUnknownUnavailable {
+			t.Fatalf("at +10s expected transient cache hit, hits delta=%d res=%+v", rt.total.Load()-hitsBefore, second)
+		}
+
+		// At +35s (> 30s transient TTL, << 24h), cache expires and multi-arch agreement succeeds.
+		fakeNow = fakeNow.Add(25 * time.Second)
+		third := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(third) != 1 || third[0].Unknown != nil ||
+			third[0].Source.Revision == nil || third[0].Source.Revision.Value != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" {
+			t.Fatalf("at +35s expected recovery to agreeing multi-arch source, got %+v", third)
+		}
+	})
+
+	t.Run("child errBlockedPrivateHost triggers pull-secret retry instead of platform_unknown", func(t *testing.T) {
+		host, baseRT := newSourceTestRegistry(t, nil)
+		amdImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/child-priv",
+			"org.opencontainers.image.revision": "dddddddddddddddddddddddddddddddddddddddd",
+		}, nil, time.Time{})
+		armImg := makeImageWithConfig(t, map[string]string{
+			"org.opencontainers.image.source":   "https://github.com/acme/child-priv",
+			"org.opencontainers.image.revision": "dddddddddddddddddddddddddddddddddddddddd",
+		}, nil, time.Time{})
+		armCfgDigest, _ := armImg.ConfigName()
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/childpriv:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/childpriv@" + idxDigest.String()
+
+		var authedAttempt atomic.Bool
+		var authedResolves atomic.Int32
+		rt := &childBlockingRT{
+			base:         baseRT,
+			blockedMatch: armCfgDigest.String(),
+			allow:        &authedAttempt,
+		}
+		reader := newSourceReader(newGuardedTransport(false), func(ctx context.Context, c credential, ref name.Reference) (authn.Keychain, string, bool) {
+			kc, id, ok := clusterKeychain(ctx, c, ref)
+			if !ok || c.id() == "anonymous" {
+				return kc, id, ok
+			}
+			return callbackKeychain{
+				base: kc,
+				onResolve: func() {
+					authedResolves.Add(1)
+					authedAttempt.Store(true)
+				},
+			}, id, true
+		})
+		reader.transport = rt
+
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/childpriv:v1", indexRef)
+		pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "regcred"}}
+		secret := makeDockerPullSecret("prod", "regcred", "uid-priv", "1", host, "u", "p")
+
+		// Without pull secrets, anonymous read reports registry_blocked (not platform_unknown).
+		anonGot := reader.Read(context.Background(), SourceRequest{
+			Pods:     []*corev1.Pod{pod},
+			Platform: nil,
+		})
+		if len(anonGot) != 1 || anonGot[0].Unknown == nil || anonGot[0].Unknown.Reason != SourceUnknownBlocked {
+			t.Fatalf("anonymous child errBlockedPrivateHost = %+v, want %s", anonGot, SourceUnknownBlocked)
+		}
+
+		// With pull secrets, blockedPrivateHost triggers credential retry and resolves the agreeing source.
+		authedGot := reader.Read(context.Background(), SourceRequest{
+			Pods:     []*corev1.Pod{pod},
+			Platform: nil,
+			Access: func(context.Context, *corev1.Pod) RegistryAccess {
+				return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+			},
+		})
+		if len(authedGot) != 1 || authedGot[0].Unknown != nil ||
+			authedGot[0].Source.Revision == nil || authedGot[0].Source.Revision.Value != "dddddddddddddddddddddddddddddddddddddddd" {
+			t.Fatalf("pull-secret retry after child errBlockedPrivateHost = %+v, want success", authedGot)
+		}
+		if authedResolves.Load() == 0 {
+			t.Fatal("expected pull-secret keychain to be invoked on retry")
+		}
+	})
+
+	t.Run("single child attestation 502 caches transient registry_unavailable not 24h platform_unknown", func(t *testing.T) {
+		var failAtt atomic.Bool
+		var armAttDigest atomic.Value
+
+		host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if failAtt.Load() {
+					if d, ok := armAttDigest.Load().(string); ok && strings.Contains(r.URL.Path, d) {
+						w.WriteHeader(http.StatusBadGateway)
+						return
+					}
+				}
+				next.ServeHTTP(w, r)
+			})
+		})
+		// Provenance-only multi-arch children (no OCI labels in config).
+		amdImg := makeImageWithConfig(t, nil, nil, time.Time{})
+		armImg := makeImageWithConfig(t, nil, nil, time.Time{})
+		amdD, _ := amdImg.Digest()
+		armD, _ := armImg.Digest()
+
+		amdProv := static.NewLayer(loadRadarProvenanceForDigest(t, amdD), types.MediaType("application/vnd.in-toto+json"))
+		armProv := static.NewLayer(loadRadarProvenanceForDigest(t, armD), types.MediaType("application/vnd.in-toto+json"))
+		amdAtt := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       amdProv,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		armAtt := buildAttestationManifest(t, mutate.Addendum{
+			Layer:       armProv,
+			MediaType:   types.MediaType("application/vnd.in-toto+json"),
+			Annotations: map[string]string{"in-toto.io/predicate-type": "https://slsa.dev/provenance/v1"},
+		})
+		armAttD, _ := armAtt.Digest()
+		armAttDigest.Store(armAttD.String())
+
+		idx := mutate.AppendManifests(
+			mutate.IndexMediaType(empty.Index, types.OCIImageIndex),
+			mutate.IndexAddendum{
+				Add:        amdImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+			},
+			mutate.IndexAddendum{
+				Add:        armImg,
+				Descriptor: v1.Descriptor{MediaType: types.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+			},
+			mutate.IndexAddendum{
+				Add: amdAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": amdD.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+			mutate.IndexAddendum{
+				Add: armAtt,
+				Descriptor: v1.Descriptor{
+					MediaType: types.OCIManifestSchema1,
+					Platform:  &v1.Platform{OS: "unknown", Architecture: "unknown"},
+					Annotations: map[string]string{
+						"vnd.docker.reference.digest": armD.String(),
+						"vnd.docker.reference.type":   "attestation-manifest",
+					},
+				},
+			},
+		)
+		ref, _ := name.ParseReference(host+"/team/att502:v1", name.Insecure)
+		if err := remote.WriteIndex(ref, idx); err != nil {
+			t.Fatalf("remote.WriteIndex: %v", err)
+		}
+		idxDigest, _ := idx.Digest()
+		indexRef := host + "/team/att502@" + idxDigest.String()
+		failAtt.Store(true)
+
+		fakeNow := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+		reader := newTestSourceReader(rt)
+		reader.now = func() time.Time { return fakeNow }
+		pod := makePod("prod", "api-1", "node-1", "api", host+"/team/att502:v1", indexRef)
+
+		// Child 0 provenance succeeds, child 1 attestation hits 502 -> disagreement
+		// caused by unreadable child must report registry_unavailable with transient TTL.
+		first := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(first) != 1 || first[0].Unknown == nil || first[0].Unknown.Reason != SourceUnknownUnavailable || first[0].Provenance != ProvenanceUnreadable {
+			t.Fatalf("first Read on child attestation 502 = %+v, want %s + provenance=%q", first, SourceUnknownUnavailable, ProvenanceUnreadable)
+		}
+
+		// Recovery at +10s still hits the 30s transient cache.
+		failAtt.Store(false)
+		fakeNow = fakeNow.Add(10 * time.Second)
+		hitsBefore := rt.total.Load()
+		second := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if rt.total.Load() != hitsBefore || second[0].Unknown == nil || second[0].Unknown.Reason != SourceUnknownUnavailable {
+			t.Fatalf("at +10s expected transient cache hit, hits delta=%d res=%+v", rt.total.Load()-hitsBefore, second)
+		}
+
+		// At +35s (> 30s transient TTL, << 24h), cache expires and both children agree via provenance.
+		fakeNow = fakeNow.Add(25 * time.Second)
+		third := reader.Read(context.Background(), SourceRequest{Pods: []*corev1.Pod{pod}, Platform: nil})
+		if len(third) != 1 || third[0].Unknown != nil || third[0].Provenance != ProvenanceRead ||
+			third[0].Source.Repository == nil || third[0].Source.Revision == nil {
+			t.Fatalf("at +35s expected recovery to agreeing provenance, got %+v", third)
+		}
+	})
+}
+
+type childBlockingRT struct {
+	base         http.RoundTripper
+	blockedMatch string
+	allow        *atomic.Bool
+}
+
+func (rt *childBlockingRT) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !rt.allow.Load() && strings.Contains(req.URL.Path, rt.blockedMatch) {
+		return nil, errBlockedPrivateHost
+	}
+	return rt.base.RoundTrip(req)
+}
+
+type callbackKeychain struct {
+	base      authn.Keychain
+	onResolve func()
+}
+
+func (k callbackKeychain) Resolve(res authn.Resource) (authn.Authenticator, error) {
+	if k.onResolve != nil {
+		k.onResolve()
+	}
+	return k.base.Resolve(res)
 }
 
 func TestSourceReader_AmbientCredentialFiveMinuteTTL(t *testing.T) {

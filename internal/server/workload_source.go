@@ -87,7 +87,9 @@ func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Requ
 // credentials come from s.registryAccess (same rules as Java4Shell and image
 // inspection, including shared unauthenticated listeners receiving no ambient
 // Radar credentials). Node platform lookups require `list nodes`; otherwise
-// images fall back to linux/amd64 with platformAssumed=true. The deployment
+// images leave platform empty with platformAssumed=true and resolve only when
+// the image is single-platform or all multi-arch children (up to 4) agree,
+// reporting platform_unknown otherwise. The deployment
 // block reads strictly from the connection-bound informer cache via the REST
 // ownership view (s.ownershipAccess) and verifies exact `get` access
 // (s.agentOwnershipAccess) on the manager and any Flux sources.
@@ -289,10 +291,15 @@ func (s *Server) resolveWorkloadDeployment(r *http.Request, conn *k8s.Connection
 		return nil, nil, resourceid.Ref{}, "", true
 	}
 	if !answer.Subject.Present() {
-		if workloadUID != "" && answer.Subject.Access == ownership.Allowed && answer.Subject.Read.State == ownership.Absent {
-			return nil, nil, resourceid.Ref{}, "", true
+		if answer.Subject.Access == ownership.Allowed {
+			if workloadUID != "" && answer.Subject.Read.State == ownership.Absent {
+				return nil, nil, resourceid.Ref{}, "", true
+			}
+			if answer.Subject.Read.State == ownership.Unavailable {
+				return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnavailable}, resourceid.Ref{}, "", false
+			}
 		}
-		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerAmbiguous}, resourceid.Ref{}, "", false
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnknown}, resourceid.Ref{}, "", false
 	}
 	if workloadUID != "" && answer.Subject.Read.Object.UID != workloadUID {
 		return nil, nil, resourceid.Ref{}, "", true

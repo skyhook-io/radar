@@ -1254,23 +1254,11 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	for i, childDesc := range candidates {
 		childImg, err := idx.Image(childDesc.Digest)
 		if err != nil {
-			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
-				return sourceFetchResult{}, false, false, err
-			}
-			return sourceFetchResult{
-				provenanceStatus: ProvenanceNotChecked,
-				failureReason:    SourceUnknownPlatformUnknown,
-			}, false, false, nil
+			return sourceFetchResult{}, false, false, err
 		}
 		cfg, err := readBoundedConfig(childImg)
 		if err != nil {
-			if ctx.Err() != nil || classifyFetchError(err).status == StatusRateLimited {
-				return sourceFetchResult{}, false, false, err
-			}
-			return sourceFetchResult{
-				provenanceStatus: ProvenanceNotChecked,
-				failureReason:    SourceUnknownPlatformUnknown,
-			}, false, false, nil
+			return sourceFetchResult{}, false, false, err
 		}
 		cfgs[i] = cfg
 	}
@@ -1313,10 +1301,28 @@ func (r *SourceReader) fetchMultiArchAgreement(ctx, lookupCtx context.Context, c
 	}
 
 	if !childrenEvidenceAgree(childEvs) {
-		return sourceFetchResult{
-			provenanceStatus: ProvenanceNotChecked,
-			failureReason:    SourceUnknownPlatformUnknown,
-		}, anyRateLimited, anyInterrupted, nil
+		switch {
+		case anyRateLimited:
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceUnreadable,
+				failureReason:    SourceUnknownRateLimited,
+			}, true, anyInterrupted, nil
+		case anyInterrupted:
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceUnreadable,
+				failureReason:    SourceUnknownBudgetExhausted,
+			}, false, true, nil
+		case anyUnreadable:
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceUnreadable,
+				failureReason:    SourceUnknownUnavailable,
+			}, false, false, nil
+		default:
+			return sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownPlatformUnknown,
+			}, false, false, nil
+		}
 	}
 
 	// All children agree: prefer a child whose provenance was read as the

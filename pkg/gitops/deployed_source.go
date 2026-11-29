@@ -835,6 +835,11 @@ func isSafeDeploymentPath(p string) bool {
 	if strings.ContainsAny(p, "\\ ") {
 		return false
 	}
+	for _, r := range p {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
 	for _, seg := range strings.Split(p, "/") {
 		if seg == "." || seg == ".." {
 			return false

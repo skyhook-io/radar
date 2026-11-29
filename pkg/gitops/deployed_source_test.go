@@ -1086,6 +1086,21 @@ func TestRedactDeploymentURL(t *testing.T) {
 			raw:  "https://git.internal/org/repo\nX-Inject: 1",
 			want: "",
 		},
+		{
+			name: "percent-encoded newline in path rejected",
+			raw:  "https://github.com/org/repo%0a",
+			want: "",
+		},
+		{
+			name: "percent-encoded DEL in path rejected",
+			raw:  "https://git.internal/org/repo%7f",
+			want: "",
+		},
+		{
+			name: "percent-encoded NUL in path rejected",
+			raw:  "https://git.internal/org/repo%00",
+			want: "",
+		},
 	}
 
 	for _, tc := range tests {
