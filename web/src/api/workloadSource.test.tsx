@@ -9,6 +9,8 @@ import {
   supportsWorkloadSource,
   toWorkloadSourceState,
   useWorkloadSource,
+  useWorkloadSources,
+  workloadSourceTargetKey,
   WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS,
   WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
   workloadSourceInvalidationScope,
@@ -853,5 +855,55 @@ describe('createWorkloadSourceInvalidator', () => {
     invalidator.reset()
     vi.advanceTimersByTime(WORKLOAD_SOURCE_INVALIDATION_THROTTLE_MS * 2)
     expect(invalidateSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('useWorkloadSources', () => {
+  let element: HTMLDivElement
+  let root: ReturnType<typeof createRoot>
+  let client: QueryClient
+  const targets = [
+    { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'api' },
+    { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' },
+  ]
+
+  beforeEach(() => {
+    host.radarVersion = 'v1.20.0'
+    element = document.createElement('div')
+    root = createRoot(element)
+    client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
+    client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+    client.setQueryData(['version-check', getApiBase()], {})
+  })
+
+  afterEach(async () => {
+    await act(async () => root.unmount())
+    client.clear()
+    vi.unstubAllGlobals()
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  })
+
+  function Probe() {
+    const reads = useWorkloadSources(targets)
+    return <div data-reads>{JSON.stringify(reads ? targets.map((t) => { const r = reads.get(workloadSourceTargetKey(t)); return r?.status === 'unreadable' ? `unreadable:${r.denied}` : r?.status }) : null)}</div>
+  }
+
+  it('reads each workload, reports a refusal as denied, and keeps out of the per-Pod invalidation keys', async () => {
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/workloads/deployments/staging/api/source')) {
+        return Promise.resolve(Response.json({ workload: targets[0], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      if (url.endsWith('/workloads/deployments/prod/api/source')) {
+        return Promise.resolve(Response.json({ error: 'no access to pods in namespace prod' }, { status: 403 }))
+      }
+      return new Promise<Response>(() => {})
+    }))
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+    })
+    await vi.waitFor(() => expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","unreadable:true"]'))
+    expect(client.getQueryCache().findAll({ queryKey: ['workload-source'] })).toHaveLength(0)
+    expect(client.getQueryCache().findAll({ queryKey: ['app-workload-source'] })).toHaveLength(2)
   })
 })

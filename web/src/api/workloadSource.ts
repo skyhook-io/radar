@@ -318,7 +318,10 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
   const resolved = targets.map((t) => ({ ...t, plural: kindToPluralWithGroup(t.kind, t.group ?? '').toLowerCase() }))
   const results = useQueries({
     queries: resolved.map((t) => ({
-      queryKey: ['workload-source', apiBase, t.plural, t.namespace, t.name, '', ...gatedKey],
+      // Not 'workload-source': the per-Pod SSE invalidation that keeps one
+      // workload's Source section current would refetch every workload of every
+      // environment on each Pod change. These follow the poll instead.
+      queryKey: ['app-workload-source', apiBase, t.plural, t.namespace, t.name, ...gatedKey],
       queryFn: ({ signal }: { signal: AbortSignal }) =>
         guard(() =>
           fetchJSON<WorkloadSourceResponse>(
@@ -327,7 +330,8 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
           ),
         ),
       staleTime: 60_000,
-      refetchInterval: WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
+      refetchInterval: (q: { state: { error: Error | null } }) =>
+        isRadarFeatureUnsupported(q.state.error, 'workloadSource') ? false : WORKLOAD_SOURCE_REFETCH_INTERVAL_MS,
       refetchIntervalInBackground: false,
       retry: shouldRetryRadarQuery,
       enabled: usable && supportsWorkloadSource(t.plural, t.group),
@@ -339,8 +343,10 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
   resolved.forEach((t, i) => {
     const r = results[i]
     const key = workloadSourceTargetKey(t)
-    if (r.data) out.set(key, { status: 'ready', source: r.data })
-    else if (r.error) out.set(key, { status: 'unreadable', denied: (r.error as { status?: number }).status === 403, message: r.error.message })
+    const denied = (r.error as { status?: number } | null)?.status === 403
+    // A refusal on refresh outranks the cached answer: the viewer lost access.
+    if (r.data && !denied) out.set(key, { status: 'ready', source: r.data })
+    else if (r.error) out.set(key, { status: 'unreadable', denied, message: r.error.message })
     else out.set(key, { status: 'loading' })
   })
   return out

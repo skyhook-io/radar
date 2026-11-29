@@ -76,9 +76,13 @@ describe('summarizeEnv', () => {
     expect(envCommitLabel(e)).toBe('aaaaaaa')
   })
 
-  it('counts only kind=container rows when the template is unreadable', () => {
-    const e = env('prod', 'prod', [ready('api', [row({ revision: SHA_A }), row({ container: 'proxy', kind: 'sidecar', revision: SHA_B })])])
-    expect(e.commits).toHaveLength(1)
+  it('counts regular containers and native sidecars, never init containers, when the template is unreadable', () => {
+    const e = env('prod', 'prod', [ready('api', [
+      row({ revision: SHA_A }),
+      row({ container: 'proxy', kind: 'sidecar', revision: SHA_B }),
+      row({ container: 'migrate', kind: 'init', revision: 'c'.repeat(40) }),
+    ])])
+    expect(e.commits.map((c) => c.revision)).toEqual([SHA_A, SHA_B])
   })
 
   it('reports tag-only images as unknown, never as a commit', () => {
@@ -99,7 +103,7 @@ describe('compareEnvironments', () => {
     const prod = env('p', 'prod', [ready('api-prod', [row({ revision: SHA_B })])])
     const [cmp] = compareEnvironments([staging, prod], 's', new Set(['staging', 'prod']))
     expect(cmp.verdict).toBe('differs')
-    expect(cmp.compareUrl).toBe(`${REPO}/compare/${SHA_B}...${SHA_A}`)
+    expect(cmp.compareUrl).toBe(`${REPO}/compare/${SHA_B}..${SHA_A}`)
     expect(codeChipLabel([cmp], false)).toEqual({ label: 'Differs', verdict: 'differs' })
   })
 
@@ -194,5 +198,26 @@ describe('unreadable environments', () => {
     const ref = { kind: 'Deployment', namespace: 'prod', name: 'api' }
     expect(env('d', 'prod', [{ workload: ref, status: 'unreadable', denied: true }]).denied).toBe(true)
     expect(env('e', 'prod', [{ workload: ref, status: 'unreadable', denied: false }]).denied).toBe(false)
+  })
+})
+
+describe('evidence gaps', () => {
+  it('does not call a container the same when one of its running images hides its commit', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), { ...row({}), digest: 'sha256:other' }])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    expect(a.status).toBe('partial')
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+  })
+
+  it('counts declared native sidecars when an older Radar sends no template', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), row({ container: 'agent', kind: 'sidecar', revision: SHA_A })])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), row({ container: 'agent', kind: 'sidecar', revision: SHA_B })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('differs')
+  })
+
+  it('leaves duplicate workload names unpaired instead of picking one', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })]), ready('api', [row({ revision: SHA_B })])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_B })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
   })
 })

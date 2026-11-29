@@ -3,7 +3,7 @@ import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } 
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
-import { buildCommitCompareUrl, type AppCodeChange, type AppCodeSide } from "../../utils/app-code";
+import { buildCommitCompareUrl, repoIdentity, type AppCodeChange, type AppCodeSide } from "../../utils/app-code";
 import { buildCommitBrowseUrl, formatRepoDisplayName, shortCommitSha } from "../../utils/git-provider-urls";
 
 export interface ApplicationDeploysProps {
@@ -106,7 +106,7 @@ export function CodeChangeRow({ change, multiWorkload }: { change: AppCodeChange
   const to = change.to;
   const single = change.from.length === 1 ? change.from[0] : undefined;
   const compare = single?.revision && to.revision && single.repository && to.repository &&
-    formatRepoDisplayName(single.repository) === formatRepoDisplayName(to.repository)
+    repoIdentity(single.repository) === repoIdentity(to.repository)
     ? buildCommitCompareUrl(to.repository, single.revision, to.revision)
     : undefined;
   const repo = to.repository ? formatRepoDisplayName(to.repository) : "";

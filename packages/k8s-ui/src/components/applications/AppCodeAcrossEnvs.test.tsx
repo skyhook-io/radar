@@ -54,7 +54,7 @@ describe('AppCodeAcrossEnvs', () => {
     expect(text).toContain('fixture-prod and fixture-staging run different commits')
     expect(text).toContain('Argo CD synced ccccccc')
     const compare = [...el.querySelectorAll('a')].find((a) => a.textContent?.startsWith('Compare'))
-    expect(compare?.getAttribute('href')).toBe(`${REPO}/compare/${SHA_A}...${SHA_B}`)
+    expect(compare?.getAttribute('href')).toBe(`${REPO}/compare/${SHA_A}..${SHA_B}`)
   })
 
   it('says Same code when every environment runs the verified same commit', () => {
@@ -100,7 +100,7 @@ describe('ApplicationDeploys code rows', () => {
     const order = ['ddddddd', 'aaaaaaa', 'eeeeeee'].map((s) => html.indexOf(s))
     expect(order.every((i) => i >= 0)).toBe(true)
     expect(order[0] < order[1] && order[1] < order[2]).toBe(true)
-    expect(html).toContain(`${REPO}/compare/${SHA_A}...${SHA_B}`)
+    expect(html).toContain(`${REPO}/compare/${SHA_A}..${SHA_B}`)
     expect(html).toContain('Code rows are recorded while Radar runs.')
   })
 

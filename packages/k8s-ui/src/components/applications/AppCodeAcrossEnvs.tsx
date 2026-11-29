@@ -16,6 +16,7 @@ import {
   type AppCodeEnv,
   type AppCodeEnvComparison,
   type AppCodeVerdict,
+  type AppCodeWorkload,
   type AppCommit,
 } from "../../utils/app-code";
 import { CHIP, CHIP_TONE } from "../../utils/applications";
@@ -150,24 +151,28 @@ function EnvRow({
 function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
   // Rows: the viewed environment's workloads, then workloads only other
   // environments have. Cells: each environment's commits for the paired workload.
-  const names = useMemo(() => {
-    const out: string[] = viewed.workloads.map((w) => w.workload.name);
-    for (const c of comparisons) for (const w of c.workloads) if (!w.viewed && w.other && !out.includes(w.other.workload.name)) out.push(w.other.workload.name);
-    return out;
+  const rowKey = (w: AppCodeWorkload) => `${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
+  const rows = useMemo(() => {
+    const out = new Map<string, AppCodeWorkload>();
+    for (const w of viewed.workloads) out.set(rowKey(w), w);
+    for (const c of comparisons) for (const w of c.workloads) if (!w.viewed && w.other && !out.has(rowKey(w.other))) out.set(rowKey(w.other), w.other);
+    return [...out.entries()];
   }, [viewed, comparisons]);
-  const cell = (env: AppCodeEnv, name: string): ReactNode => {
+  const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
+    cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
+  const cell = (env: AppCodeEnv, key: string): ReactNode => {
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
     const w = env.appKey === viewed.appKey
-      ? viewed.workloads.find((x) => x.workload.name === name)
-      : cmp?.workloads.find((x) => x.viewed?.workload.name === name || (!x.viewed && x.other?.workload.name === name))?.other;
+      ? viewed.workloads.find((x) => rowKey(x) === key)
+      : pairFor(cmp, key)?.other;
     if (!w) return <span className="text-theme-text-tertiary">—</span>;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     if (w.status === "unreadable") return <span className="text-theme-text-tertiary">—</span>;
     const commits: AppCommit[] = w.containers.flatMap((c) => c.commits);
     return <Commits commits={commits} />;
   };
-  const verdictFor = (name: string): ReactNode => {
-    const vs = comparisons.map((c) => c.workloads.find((x) => x.viewed?.workload.name === name || (!x.viewed && x.other?.workload.name === name)));
+  const verdictFor = (key: string): ReactNode => {
+    const vs = comparisons.map((c) => pairFor(c, key));
     if (vs.some((v) => v?.verdict === "differs")) {
       const url = vs.find((v) => v?.verdict === "differs" && v.compareUrl)?.compareUrl;
       return url ? (
@@ -190,13 +195,13 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
           </tr>
         </thead>
         <tbody>
-          {names.map((name) => (
-            <tr key={name} className="border-t border-theme-border">
-              <td className="px-3 py-1.5 font-medium text-theme-text-primary">{name}</td>
+          {rows.map(([key, w]) => (
+            <tr key={key} className="border-t border-theme-border">
+              <td className="px-3 py-1.5 font-medium text-theme-text-primary">{w.workload.name}</td>
               {envs.map((e) => (
-                <td key={e.appKey} className="px-3 py-1.5">{cell(e, name)}</td>
+                <td key={e.appKey} className="px-3 py-1.5">{cell(e, key)}</td>
               ))}
-              <td className="px-3 py-1.5 text-theme-text-tertiary">{verdictFor(name)}</td>
+              <td className="px-3 py-1.5 text-theme-text-tertiary">{verdictFor(key)}</td>
             </tr>
           ))}
         </tbody>
@@ -252,6 +257,7 @@ export function AppCodeAcrossEnvs({
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs("menu"));
   const rootRef = useDismissablePopover<HTMLDivElement>(open, setOpen);
   const panelRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   useKeepInViewport(panelRef, shouldRender);
   const viewed = envs.find((e) => e.appKey === viewedKey);
   const comparisons = useMemo(() => compareEnvironments(envs, viewedKey, envTokens), [envs, viewedKey, envTokens]);
@@ -262,8 +268,16 @@ export function AppCodeAcrossEnvs({
   const ordered = [viewed, ...envs.filter((e) => e.appKey !== viewedKey)];
   const summary = summaryLine(viewed, comparisons);
   return (
-    <div ref={rootRef} className="relative">
+    <div
+      ref={rootRef}
+      className="relative"
+      onKeyDown={(e) => {
+        // The panel turns inert as it closes; keep focus on the chip.
+        if (e.key === "Escape" && open) triggerRef.current?.focus();
+      }}
+    >
       <button
+        ref={triggerRef}
         type="button"
         onClick={() => setOpen((o) => !o)}
         aria-expanded={open}
@@ -285,7 +299,7 @@ export function AppCodeAcrossEnvs({
           aria-label="Code across environments"
           inert={!open}
           className={clsx(
-            "origin-top-left overflow-hidden rounded-md border border-theme-border bg-theme-surface text-xs shadow-theme-md",
+            "max-h-[min(32rem,70vh)] origin-top-left overflow-y-auto rounded-md border border-theme-border bg-theme-surface text-xs shadow-theme-md",
             TRANSITION_MENU,
             isOpen ? "opacity-100 translate-y-0 scale-100" : "opacity-0 -translate-y-1 scale-[0.97]",
             !open && "pointer-events-none",

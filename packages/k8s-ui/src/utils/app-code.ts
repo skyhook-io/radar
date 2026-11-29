@@ -52,6 +52,9 @@ export interface AppCommit {
 export interface AppCodeContainer {
   container: string
   commits: AppCommit[]
+  /** Some running image of this container names no verified commit, so its
+   *  code is only partly known. */
+  unresolved?: boolean
 }
 
 export type AppCodeWorkloadStatus = 'known' | 'unknown' | 'unreadable' | 'loading'
@@ -106,9 +109,15 @@ export interface AppCodeEnvComparison {
 const FULL_SHA = /^[0-9a-f]{40}$/
 const SHORT_SHA = /^[0-9a-f]{7,40}$/
 
+// Template containers when the server lists them. An older Radar doesn't: then
+// regular containers and native sidecars, which are both declared in the template.
+function counted(row: WorkloadImageSource, template: ReadonlySet<string> | null): boolean {
+  if (row.kind === 'init' || row.kind === 'ephemeral') return false
+  return template ? template.has(row.container) : true
+}
+
 function runningRow(row: WorkloadImageSource, template: ReadonlySet<string> | null): AppCommit | null {
-  if (row.kind === 'init' || row.kind === 'ephemeral') return null
-  if (template ? !template.has(row.container) : row.kind !== 'container') return null
+  if (!counted(row, template)) return null
   if (!row.digest) return null
   const revision = row.source.revision
   if (!revision || revision.suspect || !revision.value) return null
@@ -119,7 +128,8 @@ function runningRow(row: WorkloadImageSource, template: ReadonlySet<string> | nu
   }
 }
 
-function repoIdentity(repo: string | undefined): string {
+/** A repository's identity for equality: the forge URL when known. */
+export function repoIdentity(repo: string | undefined): string {
   if (!repo) return ''
   const forge = buildForgeRepoBrowseUrl(repo)
   if (forge) return forge.toLowerCase()
@@ -159,20 +169,24 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
   const template = source.templateContainers?.length ? new Set(source.templateContainers) : null
   const byContainer = new Map<string, AppCommit[]>()
   const digests = new Map<string, Set<string>>()
+  const unresolved = new Set<string>()
   for (const row of source.images) {
-    const counted = row.kind !== 'init' && row.kind !== 'ephemeral' && (template ? template.has(row.container) : row.kind === 'container')
-    if (!counted) continue
+    if (!counted(row, template)) continue
     const ds = digests.get(row.container) ?? new Set<string>()
     if (row.digest) ds.add(row.digest)
     digests.set(row.container, ds)
     const commit = runningRow(row, template)
-    if (!commit) continue
+    if (!commit) {
+      // A running image (one with a digest) that names no commit.
+      if (row.digest) unresolved.add(row.container)
+      continue
+    }
     const list = byContainer.get(row.container) ?? []
     addDistinct(list, commit)
     byContainer.set(row.container, list)
   }
   const containers = [...byContainer.entries()]
-    .map(([container, commits]) => ({ container, commits }))
+    .map(([container, commits]) => (unresolved.has(container) ? { container, commits, unresolved: true } : { container, commits }))
     .sort((a, b) => a.container.localeCompare(b.container))
   const unknownContainers = [...digests.entries()]
     .filter(([c]) => !byContainer.has(c))
@@ -195,7 +209,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
   if (workloads.some((w) => w.status === 'loading')) status = 'loading'
   else if (workloads.length > 0 && workloads.every((w) => w.status === 'unreadable')) status = 'unreadable'
   else if (commits.length === 0) status = 'unknown'
-  else if (input.complete === false || workloads.some((w) => w.status !== 'known' || w.unknownContainers.length > 0)) status = 'partial'
+  else if (input.complete === false || workloads.some((w) => w.status !== 'known' || w.unknownContainers.length > 0 || w.containers.some((c) => c.unresolved))) status = 'partial'
   else status = 'known'
   return {
     appKey: input.appKey,
@@ -223,7 +237,8 @@ function pairWorkloads(
   const pending: AppCodeWorkload[] = []
   for (const v of viewed) {
     const exact = other.filter((o) => !used.has(o) && sameKind(o.workload, v.workload) && o.workload.name === v.workload.name)
-    if (exact.length === 1) {
+    const twins = viewed.filter((x) => sameKind(x.workload, v.workload) && x.workload.name === v.workload.name)
+    if (exact.length === 1 && twins.length === 1) {
       used.add(exact[0])
       pairs.push([v, exact[0]])
     } else {
@@ -247,20 +262,23 @@ function pairWorkloads(
 
 function compareContainerSets(a: AppCodeContainer, b: AppCodeContainer): AppCodeVerdict {
   // Mid-rollout a container runs several commits; equal only when each side's
-  // commits all match the other side's.
+  // commits all match the other side's, and no running image on either side
+  // hides its commit.
   const matchAll = (xs: AppCommit[], ys: AppCommit[]) => xs.every((x) => ys.some((y) => sameCommit(x, y)))
-  if (matchAll(a.commits, b.commits) && matchAll(b.commits, a.commits)) return 'same'
+  if (matchAll(a.commits, b.commits) && matchAll(b.commits, a.commits)) return a.unresolved || b.unresolved ? 'unknown' : 'same'
   const anyUnknown = a.commits.some((x) => b.commits.some((y) => compareCommits(x, y) === 'unknown'))
   if (a.commits.length === 1 && b.commits.length === 1) return compareCommits(a.commits[0], b.commits[0])
   return anyUnknown ? 'unknown' : 'differs'
 }
 
+/** A direct comparison of two commits' trees (not from their merge base), so
+ *  a rollback to an older commit still shows what changed. */
 export function buildCommitCompareUrl(repository: string | undefined, from: string, to: string): string | undefined {
   if (!FULL_SHA.test(from) || !FULL_SHA.test(to) || from === to) return undefined
   const commitUrl = buildCommitBrowseUrl(repository, to)
   if (!commitUrl) return undefined
-  if (commitUrl.startsWith('https://github.com/')) return commitUrl.replace(`/commit/${to}`, `/compare/${from}...${to}`)
-  if (commitUrl.startsWith('https://gitlab.com/')) return commitUrl.replace(`/-/commit/${to}`, `/-/compare/${from}...${to}`)
+  if (commitUrl.startsWith('https://github.com/')) return commitUrl.replace(`/commit/${to}`, `/compare/${from}..${to}`)
+  if (commitUrl.startsWith('https://gitlab.com/')) return commitUrl.replace(`/-/commit/${to}`, `/-/compare/${from}...${to}?straight=true`)
   return undefined
 }
 

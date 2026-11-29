@@ -517,7 +517,10 @@ export function ApplicationDetail({
   const { ready, desired } = servingReadiness(workloads);
   // Without a switcher the app is seen in one environment: its Code fact.
   const singleEnvCode =
-    !(identityInstances && identityInstances.length > 1) && environmentCode?.length === 1
+    !(identityInstances && identityInstances.length > 1) &&
+    environmentCode?.length === 1 &&
+    environmentCode[0].status === "known" &&
+    environmentCode[0].commits.length === 1
       ? environmentCode[0]
       : undefined;
   const restartSignal = unavailable == null ? restartWarning(workloads) : null;
