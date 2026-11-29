@@ -118,6 +118,7 @@ import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
@@ -362,6 +363,7 @@ function useActionsBarProps(
   const showPortForward = canPortForward || !isLocal
 
   const deleteMutation = useDeleteResource()
+  const resourceActionAdapter = useResourceActionAdapter()
   const restartWorkloadMutation = useRestartWorkload()
   const pauseDeploymentMutation = usePauseDeployment()
   const resumeDeploymentMutation = useResumeDeployment()
@@ -392,8 +394,13 @@ function useActionsBarProps(
   const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
   const isAppsReplicaSet = kind === 'replicasets' && group === 'apps'
   const { support: deploymentPauseSupport } = useRadarFeature('deploymentPause')
+  const deploymentPauseAvailable =
+    deploymentPauseSupport === 'supported' ||
+    (resourceActionAdapter.support === 'supported' &&
+      resourceActionAdapter.supportsAction('apps/Deployment/pause') &&
+      resourceActionAdapter.supportsAction('apps/Deployment/resume'))
   const canPauseDeployments = !workloadWritesPending &&
-    canPauseDeployment({ name: kind, group }, workloadWrites, deploymentPauseSupport === 'supported')
+    canPauseDeployment({ name: kind, group }, workloadWrites, deploymentPauseAvailable)
   const cronJobPermissionsReady = kind === 'cronjobs' && group === 'batch' && !workloadWritesPending
   const allowCronJobTrigger = cronJobPermissionsReady && canTriggerCronJob(workloadWrites)
   const allowCronJobSuspend = cronJobPermissionsReady && canSuspendCronJob(workloadWrites)
@@ -496,6 +503,7 @@ function useActionsBarProps(
           restartWorkloadMutation.mutate(params)
       : undefined,
     isRestarting: restartWorkloadMutation.isPending,
+    resourceActionAdapter,
     onPauseDeployment: canPauseDeployments
       ? (params: Parameters<typeof pauseDeploymentMutation.mutate>[0]) =>
           pauseDeploymentMutation.mutate(params)

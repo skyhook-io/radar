@@ -35,12 +35,15 @@ import { radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import { SetImageDialog, type SetImageOwnership } from './SetImageDialog'
 import { DrainPlanDialog, DEFAULT_DRAIN_DIALOG_OPTIONS, type DrainDialogOptions, type DrainPlan } from './DrainPlanDialog'
 import { ActionConfirmDialog } from './ActionConfirmDialog'
+import { ReviewedActionDialog, useReviewedActionSession, type ReviewedActionStartConfig } from './ReviewedActionDialog'
 import { WorkflowStopAction, type WorkflowStopStrategy } from './WorkflowStopDialog'
 import { WorkflowTemplateSubmitDialog } from './WorkflowTemplateSubmitDialog'
 import type { WorkflowTemplateSubmission } from '../../utils/workflow-template-submit'
 import { Input } from '../ui/Input'
 import { jobNameError, manualJobIndexRoom, suggestManualJobName } from '../../utils/job-name'
 import type { WorkloadImageInventory, WorkloadImageUpdate } from '../../types/core'
+import type { ResourceActionClientAdapter } from '../../types/resource-actions'
+import { deriveResourceActionId, resolveReviewedActionMode } from '../../utils/resource-actions'
 import { getGitOpsTool } from '../gitops/detail-helpers'
 import { apiVersionToGroup } from '../../utils/navigation'
 import { isApiGroup } from '../resources/resource-utils-cnpg'
@@ -114,6 +117,8 @@ interface ResourceActionsBarProps {
   // Workload restart
   onRestart?: (params: { kind: string; namespace: string; name: string; uid?: string }, callbacks?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => void
   isRestarting?: boolean
+  /** Resource-action preview/execute bridge for covered workload & CronJob actions. */
+  resourceActionAdapter?: ResourceActionClientAdapter
 
   // Deployment rollout pause. A host passes both callbacks only when the caller may patch Deployments.
   onPauseDeployment?: (params: { kind: string; namespace: string; name: string }) => void
@@ -233,7 +238,7 @@ export function ResourceActionsBar({
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
   onDelete, isDeleting, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
-  onRestart, isRestarting,
+  onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
   revisions: revisionsList, revisionsLoading, revisionsError, onRollback, isRollingBack,
@@ -350,6 +355,64 @@ export function ResourceActionsBar({
   }
   const isRollbackKind = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(kind)
   const hasMultipleRevisions = (revisionsList?.length ?? 0) > 1
+
+  const resolvedActionGroup =
+    resource.group !== undefined && resource.group !== ''
+      ? resource.group
+      : data?.apiVersion
+        ? apiVersionToGroup(data.apiVersion)
+        : resource.group
+
+  const actionIdentity = `${resourceTarget.key}/${resourceTarget.uid ?? ''}`
+  const reviewedAction = useReviewedActionSession(resourceActionAdapter, actionIdentity)
+
+  const startReviewedAction = (
+    config: Omit<ReviewedActionStartConfig, 'identity' | 'kind' | 'namespace' | 'name' | 'uid'>,
+  ) => {
+    reviewedAction.start({
+      ...config,
+      identity: actionIdentity,
+      kind: resource.kind,
+      namespace: resource.namespace,
+      name: resource.name,
+      uid: data?.metadata?.uid as string | undefined,
+    })
+  }
+
+  const actionIdFor = (verb: 'restart' | 'pause' | 'resume' | 'trigger' | 'suspend') =>
+    deriveResourceActionId({
+      kind: resource.kind,
+      group: resolvedActionGroup,
+      apiVersion: data?.apiVersion,
+      verb,
+    })
+
+  const restartActionId = actionIdFor('restart')
+  const restartMode = resolveReviewedActionMode(resourceActionAdapter, restartActionId)
+  const restartUnknown = restartMode === 'unknown'
+  const pauseActionId = actionIdFor('pause')
+  const resumeActionId = actionIdFor('resume')
+  const deploymentPaused = data?.spec?.paused === true
+  const deploymentPauseActionId = deploymentPaused ? resumeActionId : pauseActionId
+  const deploymentPauseMode = resolveReviewedActionMode(resourceActionAdapter, deploymentPauseActionId)
+  const deploymentPauseUnknown = deploymentPauseMode === 'unknown'
+  const cronTriggerActionId = actionIdFor('trigger')
+  const cronSuspendActionId = actionIdFor('suspend')
+  const cronTriggerMode = resolveReviewedActionMode(resourceActionAdapter, cronTriggerActionId)
+  const cronTriggerUnknown = cronTriggerMode === 'unknown'
+  const cronResumeMode = resolveReviewedActionMode(resourceActionAdapter, resumeActionId)
+  const cronResumeUnknown = cronResumeMode === 'unknown'
+  const cronSuspendMode = resolveReviewedActionMode(resourceActionAdapter, cronSuspendActionId)
+  const cronSuspendUnknown = cronSuspendMode === 'unknown'
+  const supportUnknownReason = resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…"
+  const supportUnknownId = useId()
+
+  const effectiveRestarting = Boolean(isRestarting || reviewedAction.isBusy('restart'))
+  const effectivePausingDeployment = Boolean(isPausingDeployment || reviewedAction.isBusy('pause'))
+  const effectiveResumingDeployment = Boolean(isResumingDeployment || reviewedAction.isBusy('resume'))
+  const effectiveTriggeringCronJob = Boolean(isTriggeringCronJob || triggerPending || reviewedAction.isBusy('trigger'))
+  const effectiveSuspendingCronJob = Boolean(isSuspendingCronJob || reviewedAction.isBusy('suspend'))
+  const effectiveResumingCronJob = Boolean(isResumingCronJob || reviewedAction.isBusy('cronjob-resume'))
 
   function handleDeleteConfirm(force: boolean) {
     const target = currentDeleteTarget.current
@@ -554,32 +617,68 @@ export function ResourceActionsBar({
           )}
           {onRestart && (
             <>
-              <button
-                onClick={() => onRestart({
-                  kind: resource.kind,
-                  namespace: resource.namespace,
-                  name: resource.name,
-                  uid: data?.metadata?.uid,
-                })}
-                disabled={isRestarting}
-                aria-busy={isRestarting}
-                className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRestarting ? 'animate-spin' : ''}`} />
-                Restart
-              </button>
+              <Tooltip content={supportUnknownReason} disabled={!restartUnknown} delay={150}>
+                <button
+                  onClick={() => {
+                    if (restartUnknown) return
+                    if (restartMode === 'd4' && restartActionId) {
+                      const subjectKind = displayKindName(resource.kind, data?.kind)
+                      startReviewedAction({
+                        slot: 'restart',
+                        actionId: restartActionId,
+                        subjectKind,
+                        title: `Restart ${resource.name}`,
+                        fallbackEffect: `Triggers a rolling restart of ${subjectKind} ${resource.namespace}/${resource.name}.`,
+                        confirmLabel: 'Restart',
+                        pendingLabel: 'Restarting...',
+                      })
+                      return
+                    }
+                    onRestart({
+                      kind: resource.kind,
+                      namespace: resource.namespace,
+                      name: resource.name,
+                      uid: data?.metadata?.uid,
+                    })
+                  }}
+                  disabled={effectiveRestarting || restartUnknown}
+                  aria-busy={effectiveRestarting}
+                  aria-describedby={restartUnknown ? supportUnknownId : undefined}
+                  className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${effectiveRestarting ? 'animate-spin' : ''}`} />
+                  Restart
+                </button>
+              </Tooltip>
               <span className="sr-only" aria-live="polite">
-                {isRestarting ? 'Restarting workload' : ''}
+                {effectiveRestarting ? 'Restarting workload' : ''}
               </span>
             </>
           )}
           {onPauseDeployment && onResumeDeployment && kind === 'deployments' && isApiGroup(data?.apiVersion, 'apps') && !data?.metadata?.deletionTimestamp && (
             <DeploymentPauseButton
-              paused={data?.spec?.paused === true}
-              busy={isPausingDeployment || isResumingDeployment}
+              paused={deploymentPaused}
+              busy={effectivePausingDeployment || effectiveResumingDeployment}
+              disabledReason={deploymentPauseUnknown ? supportUnknownReason : undefined}
+              disabledReasonId={deploymentPauseUnknown ? supportUnknownId : undefined}
               onClick={() => {
+                if (deploymentPauseUnknown) return
+                if (deploymentPauseMode === 'd4' && deploymentPauseActionId) {
+                  startReviewedAction({
+                    slot: deploymentPaused ? 'resume' : 'pause',
+                    actionId: deploymentPauseActionId,
+                    subjectKind: 'Deployment',
+                    title: deploymentPaused ? `Resume rollout for ${resource.name}` : `Pause rollout for ${resource.name}`,
+                    fallbackEffect: deploymentPaused
+                      ? 'Resumes the Deployment rollout so held pod template changes take effect.'
+                      : 'Pauses the Deployment rollout so pod template changes are held until resumed.',
+                    confirmLabel: deploymentPaused ? 'Resume rollout' : 'Pause rollout',
+                    autoExecuteIfClean: true,
+                  })
+                  return
+                }
                 const target = { kind: resource.kind, namespace: resource.namespace, name: resource.name }
-                if (data?.spec?.paused === true) onResumeDeployment(target)
+                if (deploymentPaused) onResumeDeployment(target)
                 else onPauseDeployment(target)
               }}
             />
@@ -632,44 +731,100 @@ export function ResourceActionsBar({
       {kind === 'cronjobs' && (
         <>
           {onTriggerCronJob && (
-            <button
-              onClick={() => canNameTrigger
-                ? setTriggerDraft({ target: resourceTarget, jobName: suggestManualJobName(resource.name, cronJobIndexRoom) })
-                : void Promise.resolve(onTriggerCronJob({ namespace: resource.namespace, name: resource.name })).catch(() => {})}
-              disabled={isTriggeringCronJob || triggerPending}
-              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg"
-            >
-              <Play className={`w-3.5 h-3.5 ${isTriggeringCronJob ? 'animate-pulse' : ''}`} />
-              {isTriggeringCronJob ? 'Triggering...' : 'Trigger'}
-            </button>
+            <Tooltip content={supportUnknownReason} disabled={!cronTriggerUnknown} delay={150}>
+              <button
+                onClick={() => {
+                  if (cronTriggerUnknown) return
+                  if (cronTriggerMode === 'd4' && cronTriggerActionId) {
+                    startReviewedAction({
+                      slot: 'trigger',
+                      actionId: cronTriggerActionId,
+                      subjectKind: 'CronJob',
+                      title: 'Trigger CronJob',
+                      fallbackEffect: "Creates a Job from the CronJob's template now, outside its schedule.",
+                      confirmLabel: 'Trigger',
+                      autoExecuteIfClean: false,
+                    })
+                    return
+                  }
+                  if (canNameTrigger) {
+                    setTriggerDraft({ target: resourceTarget, jobName: suggestManualJobName(resource.name, cronJobIndexRoom) })
+                  } else {
+                    void Promise.resolve(onTriggerCronJob({ namespace: resource.namespace, name: resource.name })).catch(() => {})
+                  }
+                }}
+                disabled={effectiveTriggeringCronJob || cronTriggerUnknown}
+                aria-describedby={cronTriggerUnknown ? supportUnknownId : undefined}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Play className={`w-3.5 h-3.5 ${effectiveTriggeringCronJob ? 'animate-pulse' : ''}`} />
+                {effectiveTriggeringCronJob ? 'Triggering...' : 'Trigger'}
+              </button>
+            </Tooltip>
           )}
           {data?.spec?.suspend ? (
             onResumeCronJob && (
-              <button
-                onClick={() => onResumeCronJob({
-                  namespace: resource.namespace,
-                  name: resource.name,
-                })}
-                disabled={isResumingCronJob}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50"
-              >
-                <Play className="w-3.5 h-3.5" />
-                {isResumingCronJob ? 'Resuming...' : 'Resume'}
-              </button>
+              <Tooltip content={supportUnknownReason} disabled={!cronResumeUnknown} delay={150}>
+                <button
+                  onClick={() => {
+                    if (cronResumeUnknown) return
+                    if (cronResumeMode === 'd4' && resumeActionId) {
+                      startReviewedAction({
+                        slot: 'cronjob-resume',
+                        actionId: resumeActionId,
+                        subjectKind: 'CronJob',
+                        title: `Resume ${resource.name}`,
+                        fallbackEffect: 'Resumes scheduled runs for this CronJob.',
+                        confirmLabel: 'Resume',
+                        autoExecuteIfClean: true,
+                      })
+                      return
+                    }
+                    onResumeCronJob({
+                      namespace: resource.namespace,
+                      name: resource.name,
+                    })
+                  }}
+                  disabled={effectiveResumingCronJob || cronResumeUnknown}
+                  aria-describedby={cronResumeUnknown ? supportUnknownId : undefined}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-green-600 hover:bg-green-700 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {effectiveResumingCronJob ? 'Resuming...' : 'Resume'}
+                </button>
+              </Tooltip>
             )
           ) : (
             onSuspendCronJob && (
-              <button
-                onClick={() => onSuspendCronJob({
-                  namespace: resource.namespace,
-                  name: resource.name,
-                })}
-                disabled={isSuspendingCronJob}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
-              >
-                <Pause className="w-3.5 h-3.5" />
-                {isSuspendingCronJob ? 'Suspending...' : 'Suspend'}
-              </button>
+              <Tooltip content={supportUnknownReason} disabled={!cronSuspendUnknown} delay={150}>
+                <button
+                  onClick={() => {
+                    if (cronSuspendUnknown) return
+                    if (cronSuspendMode === 'd4' && cronSuspendActionId) {
+                      startReviewedAction({
+                        slot: 'suspend',
+                        actionId: cronSuspendActionId,
+                        subjectKind: 'CronJob',
+                        title: `Suspend ${resource.name}`,
+                        fallbackEffect: 'Suspends future scheduled runs for this CronJob until resumed.',
+                        confirmLabel: 'Suspend',
+                        autoExecuteIfClean: true,
+                      })
+                      return
+                    }
+                    onSuspendCronJob({
+                      namespace: resource.namespace,
+                      name: resource.name,
+                    })
+                  }}
+                  disabled={effectiveSuspendingCronJob || cronSuspendUnknown}
+                  aria-describedby={cronSuspendUnknown ? supportUnknownId : undefined}
+                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Pause className="w-3.5 h-3.5" />
+                  {effectiveSuspendingCronJob ? 'Suspending...' : 'Suspend'}
+                </button>
+              </Tooltip>
             )
           )}
         </>
@@ -898,7 +1053,12 @@ export function ResourceActionsBar({
         />
       )}
 
-      {canNameTrigger && (
+      {(restartUnknown || deploymentPauseUnknown || cronTriggerUnknown || cronResumeUnknown || cronSuspendUnknown) && (
+        <span id={supportUnknownId} className="sr-only">{supportUnknownReason}</span>
+      )}
+      <ReviewedActionDialog session={reviewedAction} adapter={resourceActionAdapter} />
+
+      {canNameTrigger && cronTriggerMode === 'legacy' && (
         <ActionConfirmDialog
           open={triggerDraft !== null}
           onClose={() => setTriggerDraft(null)}
@@ -982,6 +1142,9 @@ export function ResourceActionsBar({
       {showRevisions && isRollbackKind && (
         <RevisionHistoryDialog
           kind={resource.kind}
+          group={resolvedActionGroup}
+          apiVersion={data?.apiVersion}
+          uid={data?.metadata?.uid}
           namespace={resource.namespace}
           name={resource.name}
           open={showRevisions}
@@ -992,6 +1155,7 @@ export function ResourceActionsBar({
           onRollback={onRollback}
           isRollingBack={isRollingBack}
           onRolloutPromoteFull={onRolloutPromoteFull}
+          resourceActionAdapter={resourceActionAdapter}
         />
       )}
     </div>
@@ -1002,16 +1166,17 @@ export function ResourceActionsBar({
 // FLUX ACTIONS
 // ============================================================================
 
-function DeploymentPauseButton({ paused, busy, onClick }: { paused: boolean; busy?: boolean; onClick: () => void }) {
+function DeploymentPauseButton({ paused, busy, disabledReason, disabledReasonId, onClick }: { paused: boolean; busy?: boolean; disabledReason?: string; disabledReasonId?: string; onClick: () => void }) {
   const Icon = paused ? Play : Pause
   return (
     <>
-      <Tooltip content={paused ? 'Roll out any pod template changes held while paused' : 'Hold pod template changes until the rollout is resumed'} delay={150}>
+      <Tooltip content={disabledReason || (paused ? 'Roll out any pod template changes held while paused' : 'Hold pod template changes until the rollout is resumed')} delay={150}>
         <button
           onClick={onClick}
-          disabled={busy}
+          disabled={busy || Boolean(disabledReason)}
           aria-busy={busy}
-          className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg"
+          aria-describedby={disabledReasonId}
+          className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
         >
           <Icon className={`w-3.5 h-3.5 ${busy ? 'animate-pulse' : ''}`} />
           {paused ? 'Resume rollout' : 'Pause rollout'}
@@ -1400,8 +1565,11 @@ export async function completePromoteAfterRollback(
   }
 }
 
-export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull }: {
+export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace, name, open, onClose, revisions, isLoading, error, onRollback, isRollingBack, onRolloutPromoteFull, resourceActionAdapter }: {
   kind: string
+  group?: string
+  apiVersion?: string
+  uid?: string
   namespace: string
   name: string
   open: boolean
@@ -1412,6 +1580,7 @@ export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, re
   onRollback?: (params: { kind: string; namespace: string; name: string; revision: number }, callbacks?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => void
   isRollingBack?: boolean
   onRolloutPromoteFull?: (params: { namespace: string; name: string }) => void | Promise<unknown>
+  resourceActionAdapter?: ResourceActionClientAdapter
 }) {
   const titleId = useId()
   const [confirmRevision, setConfirmRevision] = useState<number | null>(null)
@@ -1421,11 +1590,48 @@ export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, re
   const [promoteError, setPromoteError] = useState<PromoteFailure | null>(null)
   const retryButtonRef = useRef<HTMLButtonElement>(null)
 
-  const handleClose = () => { setDiffRevision(null); onClose() }
+  const rollbackActionId = deriveResourceActionId({ kind, group, apiVersion, verb: 'rollback' })
+  const rollbackMode = resolveReviewedActionMode(resourceActionAdapter, rollbackActionId)
+  const rollbackUnknown = rollbackMode === 'unknown'
+  const reviewedRollbackActive = rollbackMode === 'd4'
+  const rollbackUnknownReason = resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…"
+  const rollbackUnknownId = useId()
+  const targetIdentity = `${kind}/${namespace}/${name}/${uid ?? ''}`
+  const rollbackSession = useReviewedActionSession(resourceActionAdapter, open ? targetIdentity : null)
+
+  const openReviewedRollback = (revision: number) => {
+    if (!rollbackActionId) return
+    rollbackSession.start({
+      identity: targetIdentity,
+      actionId: rollbackActionId,
+      kind,
+      subjectKind: 'Deployment',
+      namespace,
+      name,
+      uid,
+      parameters: { revision },
+      title: `Roll back ${name} to revision #${revision}?`,
+      fallbackEffect: `Rolls back Deployment ${namespace}/${name} to revision #${revision}.`,
+      confirmLabel: 'Rollback',
+      pendingLabel: 'Rolling back...',
+      disruptive: true,
+      onCompleted: () => {
+        setDiffRevision(null)
+        onClose()
+      },
+    })
+  }
+
+  const handleClose = () => {
+    if (rollbackSession.isExecuting) return
+    rollbackSession.close()
+    setDiffRevision(null)
+    onClose()
+  }
 
   // The dialog must not close while promote-full is still in flight, or a rollback
   // that only half-landed reads as complete.
-  const busy = Boolean(isRollingBack) || promotingFull
+  const busy = Boolean(isRollingBack) || promotingFull || rollbackSession.isExecuting
 
   const isRollout = isRolloutKind(kind)
   const canPromoteAfterRollback = offersPromoteAfterRollback(kind, Boolean(onRolloutPromoteFull))
@@ -1612,7 +1818,7 @@ export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, re
                             <span key={label} className={clsx('badge', tone)}>{label}</span>
                           )
                         )}
-                        {!onRollback || rev.isCurrent ? null : confirmRevision === rev.number ? (
+                        {!onRollback || rev.isCurrent ? null : !reviewedRollbackActive && confirmRevision === rev.number ? (
                           <>
                             <button
                               onClick={() => handleRollback(rev.number)}
@@ -1634,12 +1840,20 @@ export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, re
                             </button>
                           </>
                         ) : (
-                          <button
-                            onClick={() => setConfirmRevision(rev.number)}
-                            className="px-2 py-0.5 text-xs font-medium text-amber-400 hover:text-white hover:bg-amber-600 border border-amber-400/50 hover:border-amber-600 rounded transition-colors"
-                          >
-                            Rollback
-                          </button>
+                          <Tooltip content={rollbackUnknownReason} disabled={!rollbackUnknown} delay={150}>
+                            <button
+                              onClick={() => {
+                                if (rollbackUnknown) return
+                                if (reviewedRollbackActive) openReviewedRollback(rev.number)
+                                else setConfirmRevision(rev.number)
+                              }}
+                              disabled={busy || rollbackUnknown}
+                              aria-describedby={rollbackUnknown ? rollbackUnknownId : undefined}
+                              className="px-2 py-0.5 text-xs font-medium text-amber-400 hover:text-white hover:bg-amber-600 border border-amber-400/50 hover:border-amber-600 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                            >
+                              Rollback
+                            </button>
+                          </Tooltip>
                         )}
                       </div>
                     </td>
@@ -1709,6 +1923,8 @@ export function RevisionHistoryDialog({ kind, namespace, name, open, onClose, re
           Close
         </button>
       </div>
+      {rollbackUnknown && <span id={rollbackUnknownId} className="sr-only">{rollbackUnknownReason}</span>}
+      <ReviewedActionDialog session={rollbackSession} adapter={resourceActionAdapter} />
     </DialogPortal>
   )
 }
