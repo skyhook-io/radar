@@ -23,6 +23,7 @@ import (
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -141,9 +142,10 @@ type Capabilities struct {
 	MCPHTTPTools           bool                     `json:"mcpHttpTools"`
 	MCPApplicationEvidence bool                     `json:"mcpApplicationEvidence"`
 	MCPEnabled             bool                     `json:"mcpEnabled"`              // MCP server is running
-	Deployment             DeploymentInfo           `json:"deployment"`              // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
-	Features               FeatureCapabilities      `json:"features"`                // Versioned server features that newer embedded frontends must negotiate
-	AuthEnabled            bool                     `json:"authEnabled,omitempty"`   // Auth is enabled on the server
+	Deployment             DeploymentInfo                        `json:"deployment"`                // How / where this Radar binary is running. Tells the UI which chrome to render or suppress (e.g. embedded mode hides the cluster headline + local-MCP card because the hub already renders both).
+	Features               FeatureCapabilities                   `json:"features"`                  // Versioned server features that newer embedded frontends must negotiate
+	ReviewedActions        *pkgactions.ReviewedActionsCapability `json:"reviewedActions,omitempty"` // Review-capable D4 action IDs and contract version
+	AuthEnabled            bool                                  `json:"authEnabled,omitempty"`     // Auth is enabled on the server
 	Username               string                   `json:"username,omitempty"`      // Authenticated username (when auth enabled)
 	Resources              *ResourcePermissions     `json:"resources,omitempty"`     // Per-resource-type permissions
 	Visibility             *VisibilitySummary       `json:"visibility,omitempty"`    // Present when resource visibility is limited enough to make diagnostics incomplete
@@ -236,6 +238,7 @@ type FeatureCapabilities struct {
 	// POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion};
 	// an older Radar ignores the body and restarts unconditionally.
 	WorkloadRestartPreconditions bool `json:"workloadRestartPreconditions"`
+	ResourceActions              bool `json:"resourceActions"` // GET /api/resource-actions and POST /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe}
 	ServiceEndpointSlices        bool `json:"serviceEndpointSlices"`    // GET /api/services/{namespace}/{name}/endpointslices
 	TrafficRecords               bool `json:"trafficRecords"`           // GET /api/traffic/flows/records
 	GitOpsWriteEvidence          bool `json:"gitopsWriteEvidence"`      // POST /api/gitops/write-evidence
