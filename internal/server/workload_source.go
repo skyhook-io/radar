@@ -262,13 +262,17 @@ type WorkloadSourceResponse struct {
 	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
 }
 
-func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, target workloadReadTarget, namespace string) bool {
+func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, target workloadReadTarget, namespace string, current func() bool) bool {
 	if auth.UserFromContext(r.Context()) != nil && s.permCache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize workload read in namespace "+namespace)
 		return false
 	}
 	ns, failed := s.getUserNamespacesWithStatus(r, []string{namespace})
 	if failed {
+		if current != nil && !current() {
+			s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+			return false
+		}
 		s.writeError(w, http.StatusServiceUnavailable, "failed to authorize access to namespace "+namespace)
 		return false
 	}
@@ -278,6 +282,10 @@ func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	if allowed, checked := s.canReadDecision(r, target.group, target.resource, namespace, "get"); !allowed {
 		if !checked {
+			if current != nil && !current() {
+				s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+				return false
+			}
 			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize "+target.resource+" read in namespace "+namespace)
 			return false
 		}
@@ -286,6 +294,10 @@ func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Requ
 	}
 	if allowed, checked := s.canReadDecision(r, "", "pods", namespace, "list"); !allowed {
 		if !checked {
+			if current != nil && !current() {
+				s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+				return false
+			}
 			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pods list in namespace "+namespace)
 			return false
 		}
@@ -314,6 +326,7 @@ func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Requ
 // ownership view (s.ownershipAccess) and verifies exact `get` access
 // (s.agentOwnershipAccess) on the manager and any Flux sources.
 func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	if !s.requireConnected(w) {
 		return
 	}
@@ -346,6 +359,8 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		}()
 	}
 
+	readReq := r.WithContext(readCtx)
+
 	conn := admission.Connection()
 	cache := conn.ResourceCache()
 	if cache == nil {
@@ -356,11 +371,15 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return k8s.StillBound(boundCtx) && conn.ResourceCache() == cache
 	}
 
-	if !s.authorizeWorkloadSourceRead(w, r, target, namespace) {
+	if !s.authorizeWorkloadSourceRead(w, readReq, target, namespace, current) {
 		return
 	}
-	if allowed, checked := s.imagePodReadDecision(r, namespace); !allowed {
+	if allowed, checked := s.imagePodReadDecision(readReq, namespace); !allowed {
 		if !checked {
+			if !current() {
+				s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed during read")
+				return
+			}
 			s.writeError(w, http.StatusServiceUnavailable, "failed to authorize pod read in namespace "+namespace)
 			return
 		}
@@ -390,10 +409,10 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 			return s.workloadSourceRegistryAccess(r.WithContext(ctx), cache, pod)
 		},
 		OwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return s.ownershipAccess(r, catalog)
+			return s.ownershipAccess(readReq, catalog)
 		},
 		ExactOwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
-			return s.agentOwnershipAccess(r, catalog)
+			return s.agentOwnershipAccess(readReq, catalog)
 		},
 	})
 	if err != nil {
@@ -418,7 +437,6 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Cache-Control", "private, no-store")
 	s.writeJSON(w, resp)
 }
 
@@ -512,7 +530,14 @@ func resolveWorkloadDeployment(
 	if exactOwnershipAccessFn != nil {
 		exactAccess = exactOwnershipAccessFn(catalog)
 	}
-	if exactAccess.CanRead(lead.GroupKind(), lead.Namespace) != ownership.Allowed {
+	switch exactAccess.CanRead(lead.GroupKind(), lead.Namespace) {
+	case ownership.Allowed:
+	case ownership.Undecided:
+		if session.ValidateCaches() != nil {
+			return nil, nil, resourceid.Ref{}, "", true
+		}
+		return nil, &gitops.DeploymentUnknown{Reason: gitops.DeploymentUnknownManagerUnavailable}, resourceid.Ref{}, "", false
+	default:
 		if session.ValidateCaches() != nil {
 			return nil, nil, resourceid.Ref{}, "", true
 		}

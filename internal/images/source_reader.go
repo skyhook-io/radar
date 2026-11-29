@@ -105,6 +105,7 @@ type ImageSource struct {
 	Platform        string               `json:"platform,omitempty"`
 	PlatformAssumed bool                 `json:"platformAssumed,omitempty"`
 	Pods            int                  `json:"pods"`
+	NewestPodAt     string               `json:"newestPodAt,omitempty"`
 	Source          imagesource.Evidence `json:"source"`
 	Provenance      string               `json:"provenance"`
 	Unknown         *SourceUnknown       `json:"unknown,omitempty"`
@@ -139,6 +140,11 @@ type SourceRequest struct {
 	Deadline time.Time
 }
 
+type backoffKey struct {
+	registry      string
+	authenticated bool
+}
+
 // SourceReader reads source evidence (labels, DD_GIT_* env, BuildKit SLSA
 // provenance) for the distinct running images of a workload's Pods.
 //
@@ -162,7 +168,7 @@ type SourceReader struct {
 	cache      map[string]*list.Element
 	order      *list.List
 	cacheBytes int64
-	backoff    map[string]time.Time
+	backoff    map[backoffKey]time.Time
 	inflight   map[string]*inflightSourceFetch
 }
 
@@ -221,7 +227,7 @@ func newSourceReader(guard *guardedTransport, keychain keychainSource) *SourceRe
 		publicECRPacer: &publicECRManifestPacer{},
 		cache:          make(map[string]*list.Element),
 		order:          list.New(),
-		backoff:        make(map[string]time.Time),
+		backoff:        make(map[backoffKey]time.Time),
 		inflight:       make(map[string]*inflightSourceFetch),
 	}
 }
@@ -244,6 +250,7 @@ type sourceGroup struct {
 	platform        v1.Platform
 	platformAssumed bool
 	pods            int
+	newestPodAt     time.Time
 	podsList        []*corev1.Pod
 	podRepo         string
 	podRev          string
@@ -267,6 +274,17 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 
 	// Deterministic priority order before applying the per-Read uncached dispatch cap.
 	slices.SortFunc(groups, func(a, b *sourceGroup) int {
+		if req.IncludeCompleted {
+			return cmp.Or(
+				cmp.Compare(containerKindRank(a.kind), containerKindRank(b.kind)),
+				b.newestPodAt.Compare(a.newestPodAt),
+				cmp.Compare(b.pods, a.pods),
+				strings.Compare(a.container, b.container),
+				strings.Compare(a.digest, b.digest),
+				strings.Compare(formatPlatform(a.platform), formatPlatform(b.platform)),
+				strings.Compare(a.image, b.image),
+			)
+		}
 		return cmp.Or(
 			cmp.Compare(containerKindRank(a.kind), containerKindRank(b.kind)),
 			cmp.Compare(b.pods, a.pods),
@@ -411,14 +429,19 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 			provStatus = ProvenanceNotChecked
 		}
 
+		newestPodAt := ""
+		if !g.newestPodAt.IsZero() {
+			newestPodAt = g.newestPodAt.UTC().Format(time.RFC3339)
+		}
 		row := ImageSource{
-			Container:  g.container,
-			Kind:       g.kind,
-			Image:      g.image,
-			Digest:     g.digest,
-			Pods:       g.pods,
-			Source:     ev,
-			Provenance: provStatus,
+			Container:   g.container,
+			Kind:        g.kind,
+			Image:       g.image,
+			Digest:      g.digest,
+			Pods:        g.pods,
+			NewestPodAt: newestPodAt,
+			Source:      ev,
+			Provenance:  provStatus,
 		}
 		if g.ref != nil {
 			if res.platformResolved {
@@ -452,6 +475,17 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	}
 
 	slices.SortFunc(out, func(a, b ImageSource) int {
+		if req.IncludeCompleted {
+			return cmp.Or(
+				cmp.Compare(containerKindRank(a.Kind), containerKindRank(b.Kind)),
+				compareNewestPodAtDesc(a.NewestPodAt, b.NewestPodAt),
+				cmp.Compare(b.Pods, a.Pods),
+				strings.Compare(a.Container, b.Container),
+				strings.Compare(a.Digest, b.Digest),
+				strings.Compare(a.Platform, b.Platform),
+				strings.Compare(a.Image, b.Image),
+			)
+		}
 		return cmp.Or(
 			cmp.Compare(containerKindRank(a.Kind), containerKindRank(b.Kind)),
 			strings.Compare(a.Container, b.Container),
@@ -462,6 +496,20 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 		)
 	})
 	return out
+}
+
+func compareNewestPodAtDesc(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	// Both strings are UTC RFC3339 timestamps (YYYY-MM-DDTHH:MM:SSZ).
+	return strings.Compare(b, a)
 }
 
 func podAccessKey(pod *corev1.Pod) string {
@@ -651,6 +699,9 @@ func collectSourceGroups(pods []*corev1.Pod, platformFor func(string) (v1.Platfo
 		}
 		g.pods++
 		g.podsList = append(g.podsList, obs.pod)
+		if ts := obs.pod.CreationTimestamp.Time; !ts.IsZero() && ts.After(g.newestPodAt) {
+			g.newestPodAt = ts
+		}
 
 		repo, rev := literalDDGitEnv(obs.pc.container.Env)
 		if !g.podEnvSet {
@@ -727,14 +778,19 @@ func sourcePodContainers(pod *corev1.Pod) []podContainer {
 
 func literalDDGitEnv(env []corev1.EnvVar) (repo, rev string) {
 	for _, e := range env {
-		if e.ValueFrom != nil {
-			continue
-		}
 		switch e.Name {
 		case envDDGitRepoURL:
-			repo = e.Value
+			if e.ValueFrom != nil {
+				repo = ""
+			} else {
+				repo = e.Value
+			}
 		case envDDGitCommitSHA:
-			rev = e.Value
+			if e.ValueFrom != nil {
+				rev = ""
+			} else {
+				rev = e.Value
+			}
 		}
 	}
 	return repo, rev
@@ -813,6 +869,9 @@ func shouldTryNextCredential(c credential, res sourceFetchResult) bool {
 	if res.failureReason == SourceUnknownAuthRequired || res.failureReason == SourceUnknownImageNotFound {
 		return true
 	}
+	if c.id() == "anonymous" && res.failureReason == SourceUnknownRateLimited {
+		return true
+	}
 	// An anonymous attempt blocked only because the registry redirected to a
 	// second private token/blob host may succeed once an authorized credential
 	// enables anyPrivate (matching guarded image inspection).
@@ -820,6 +879,12 @@ func shouldTryNextCredential(c credential, res sourceFetchResult) bool {
 }
 
 func (r *SourceReader) lookupCachedGroup(g *sourceGroup, strictPolicy bool, creds []credential) (sourceFetchResult, bool) {
+	for _, c := range creds {
+		cacheKey := sourceCacheKey(g.ref, g.platform, g.platformAssumed, strictPolicy, c)
+		if cached, hit := r.getCached(cacheKey); hit && cached.failureReason == "" {
+			return cached, true
+		}
+	}
 	var lastFailure sourceFetchResult
 	haveFailure := false
 	for _, c := range creds {
@@ -871,11 +936,16 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 			}
 		}
 
-		if r.rateLimited(registry) {
-			return sourceFetchResult{
+		if r.rateLimited(registry, c.id() != "anonymous") {
+			rl := sourceFetchResult{
 				provenanceStatus: ProvenanceNotChecked,
 				failureReason:    SourceUnknownRateLimited,
 			}
+			lastFailure = rl
+			if shouldTryNextCredential(c, rl) {
+				continue
+			}
+			return rl
 		}
 
 		res, exhausted := r.fetchSingleflight(ctx, g.ref, g.platform, g.platformAssumed, strictPolicy, c, cacheKey, registry)
@@ -959,7 +1029,7 @@ func (r *SourceReader) fetchSingleflight(ctx context.Context, ref name.Reference
 		<-r.slots
 		return r.waitSingleflight(ctx, cacheKey, existing)
 	}
-	if r.rateLimitedLocked(registry) {
+	if r.rateLimitedLocked(registry, c.id() != "anonymous") {
 		r.mu.Unlock()
 		<-r.slots
 		return sourceFetchResult{
@@ -1089,7 +1159,7 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 	}
 
 	if provRateLimited {
-		r.backOff(registry)
+		r.backOff(registry, c.id() != "anonymous")
 		return res
 	}
 	if provInterrupted {
@@ -1120,13 +1190,13 @@ func (r *SourceReader) cacheFailure(cacheKey string, res sourceFetchResult, regi
 	}
 	switch res.failureReason {
 	case SourceUnknownRateLimited:
-		r.backOff(registry)
+		r.backOff(registry, c.id() != "anonymous")
 	case SourceUnknownBudgetExhausted:
 		// Never cache budget exhaustion.
 	case SourceUnknownImageNotFound, SourceUnknownBlocked, SourceUnknownAuthRequired:
 		ttl := sourceFailureTTL
-		if c.radar && ttl > sourceAmbientCredSuccessTTL {
-			ttl = sourceAmbientCredSuccessTTL
+		if c.radar {
+			ttl = sourceTransientFailureTTL
 		}
 		r.storeCached(cacheKey, res, ttl)
 	default:
@@ -1152,7 +1222,7 @@ func mapFetchErrorReason(err error) string {
 	}
 }
 
-func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.RoundTripper, func()) {
+func (r *SourceReader) roundTripper(ctx context.Context, registry string, strictPolicy, authenticated bool) (http.RoundTripper, func()) {
 	if r.transport != nil {
 		return r.transport, func() {}
 	}
@@ -1164,10 +1234,10 @@ func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.Roun
 		rt.inCluster = true
 		rt.pinnedOnly = true
 	}
-	// Match guarded image inspection (inspector.go) for authenticated private
-	// reads: self-hosted registries often serve tokens or blobs from a second
-	// private host. Anonymous reads keep anyPrivate=false.
-	rt.anyPrivate = authenticated
+	// Allow a second private token or blob host only when the request is
+	// authenticated and the Pod's named registry itself resolves to private
+	// or CGNAT space; a public registry must never pivot into private space.
+	rt.anyPrivate = authenticated && rt.hostIsPrivate(ctx, registry)
 	rt.tlsForCredentials = true
 	rt.requireTLS = false
 	return rt, rt.closeIdle
@@ -1189,7 +1259,7 @@ func armProvenanceMargin(ctx context.Context, cancelLookup context.CancelFunc) f
 
 func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, auth authn.Authenticator) (sourceFetchResult, bool, bool, error) {
 	authenticated := auth != nil && auth != authn.Anonymous
-	rt, closeIdle := r.roundTripper(strictPolicy, authenticated)
+	rt, closeIdle := r.roundTripper(ctx, ref.Context().RegistryStr(), strictPolicy, authenticated)
 	defer closeIdle()
 
 	lookupCtx, cancelLookup := context.WithCancel(withRegistryHost(ctx, ref.Context().RegistryStr()))
@@ -1235,9 +1305,7 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 
 	sel := selectPlatformDescriptor(idxManifest.Manifests, platform, platformAssumed)
 	switch sel.kind {
-	case platformSelectNoMatch:
-		return sourceFetchResult{}, false, false, fmt.Errorf("no manifest for platform %s in index", formatPlatform(platform))
-	case platformSelectAmbiguous:
+	case platformSelectNoMatch, platformSelectAmbiguous:
 		return sourceFetchResult{
 			provenanceStatus: ProvenanceNotChecked,
 			failureReason:    SourceUnknownPlatformUnknown,
@@ -1658,7 +1726,7 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 		if d.Platform.OS != target.OS || d.Platform.Architecture != target.Architecture {
 			continue
 		}
-		if target.Variant != "" && d.Platform.Variant != target.Variant {
+		if target.Variant != "" && canonicalPlatformVariant(d.Platform.Architecture, d.Platform.Variant) != canonicalPlatformVariant(target.Architecture, target.Variant) {
 			continue
 		}
 		matches = append(matches, d)
@@ -1667,7 +1735,10 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 		return platformSelection{kind: platformSelectNoMatch}
 	}
 	if len(matches) > 1 {
-		return platformSelection{kind: platformSelectAmbiguous}
+		return platformSelection{
+			kind:       platformSelectMultiple,
+			candidates: matches,
+		}
 	}
 	d := matches[0]
 	return platformSelection{
@@ -1676,6 +1747,13 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 		resolvedPlatform: *d.Platform,
 		platformKnown:    true,
 	}
+}
+
+func canonicalPlatformVariant(arch, variant string) string {
+	if arch == "arm64" && variant == "v8" {
+		return ""
+	}
+	return variant
 }
 
 func readIndexProvenance(ctx context.Context, idx v1.ImageIndex, manifests []v1.Descriptor, childDigest v1.Hash) (prov *imagesource.Provenance, status string, rateLimited, interrupted bool) {
@@ -1981,47 +2059,51 @@ func (r *SourceReader) storeCached(key string, res sourceFetchResult, ttl time.D
 	}
 }
 
-func (r *SourceReader) rateLimited(registry string) bool {
+func (r *SourceReader) rateLimited(registry string, authenticated bool) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.rateLimitedLocked(registry)
+	return r.rateLimitedLocked(registry, authenticated)
 }
 
-func (r *SourceReader) rateLimitedLocked(registry string) bool {
-	until, ok := r.backoff[registry]
+func (r *SourceReader) rateLimitedLocked(registry string, authenticated bool) bool {
+	key := backoffKey{registry: registry, authenticated: authenticated}
+	until, ok := r.backoff[key]
 	if !ok {
 		return false
 	}
 	if r.now().Before(until) {
 		return true
 	}
-	delete(r.backoff, registry)
+	delete(r.backoff, key)
 	return false
 }
 
-func (r *SourceReader) backOff(registry string) {
+func (r *SourceReader) backOff(registry string, authenticated bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
-	if _, exists := r.backoff[registry]; !exists && len(r.backoff) >= sourceBackoffMaxHosts {
-		for host, until := range r.backoff {
+	key := backoffKey{registry: registry, authenticated: authenticated}
+	if _, exists := r.backoff[key]; !exists && len(r.backoff) >= sourceBackoffMaxHosts {
+		for k, until := range r.backoff {
 			if !now.Before(until) {
-				delete(r.backoff, host)
+				delete(r.backoff, k)
 			}
 		}
 		if len(r.backoff) >= sourceBackoffMaxHosts {
-			var earliestHost string
+			var earliestKey backoffKey
 			var earliestTime time.Time
-			for host, until := range r.backoff {
-				if earliestHost == "" || until.Before(earliestTime) {
-					earliestHost = host
+			hasEarliest := false
+			for k, until := range r.backoff {
+				if !hasEarliest || until.Before(earliestTime) {
+					earliestKey = k
 					earliestTime = until
+					hasEarliest = true
 				}
 			}
-			if earliestHost != "" {
-				delete(r.backoff, earliestHost)
+			if hasEarliest {
+				delete(r.backoff, earliestKey)
 			}
 		}
 	}
-	r.backoff[registry] = now.Add(rateLimitBackoff)
+	r.backoff[key] = now.Add(rateLimitBackoff)
 }

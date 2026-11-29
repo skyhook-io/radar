@@ -440,6 +440,95 @@ func TestParseProvenanceStatement(t *testing.T) {
 			statement: []byte{0x1f, 0x8b, 0x08, 0x00},
 			anyErr:    true,
 		},
+		{
+			name: "configSource repo without digest keeps disagreeing vcs revision as hint only",
+			statement: []byte(`{
+				"_type": "https://in-toto.io/Statement/v1",
+				"predicateType": "https://slsa.dev/provenance/v1",
+				"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+				"predicate": {
+					"buildDefinition": {
+						"externalParameters": {
+							"configSource": {
+								"uri": "https://github.com/acme/actual.git#main"
+							}
+						}
+					},
+					"runDetails": {
+						"metadata": {
+							"buildkit_metadata": {
+								"vcs": {
+									"source": "https://github.com/acme/other.git",
+									"revision": "` + sha40 + `-dirty"
+								}
+							}
+						}
+					}
+				}
+			}`),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:       "https://github.com/acme/actual",
+				HintSource:   "https://github.com/acme/other",
+				HintRevision: sha40,
+				HintDirty:    true,
+			},
+		},
+		{
+			name: "configSource repo without digest promotes vcs revision when repos match",
+			statement: []byte(`{
+				"_type": "https://in-toto.io/Statement/v1",
+				"predicateType": "https://slsa.dev/provenance/v1",
+				"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+				"predicate": {
+					"buildDefinition": {
+						"externalParameters": {
+							"configSource": {
+								"uri": "https://github.com/acme/actual.git#main"
+							}
+						}
+					},
+					"runDetails": {
+						"metadata": {
+							"buildkit_metadata": {
+								"vcs": {
+									"source": "https://github.com/Acme/Actual.git",
+									"revision": "` + sha40 + `"
+								}
+							}
+						}
+					}
+				}
+			}`),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/actual",
+				Revision: sha40,
+			},
+		},
+		{
+			name: "git+https configSource URI with digest.gitCommit accepted",
+			statement: []byte(`{
+				"_type": "https://in-toto.io/Statement/v1",
+				"predicateType": "https://slsa.dev/provenance/v1",
+				"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+				"predicate": {
+					"buildDefinition": {
+						"externalParameters": {
+							"configSource": {
+								"uri": "git+https://github.com/acme/app",
+								"digest": {"gitCommit": "` + sha40 + `"}
+							}
+						}
+					}
+				}
+			}`),
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:   "https://github.com/acme/app",
+				Revision: sha40,
+			},
+		},
 	}
 
 	for _, tc := range tests {
