@@ -44,6 +44,7 @@ func setupMountedPreviewFactsCluster(
 	argoAppGVR := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}
 	kedaGVR := schema.GroupVersionResource{Group: "keda.sh", Version: "v1alpha1", Resource: "scaledobjects"}
 	deployGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	cronJobGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
 
 	depWebObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
@@ -131,6 +132,7 @@ func setupMountedPreviewFactsCluster(
 
 	listKinds := map[schema.GroupVersionResource]string{
 		deployGVR:  "DeploymentList",
+		cronJobGVR: "CronJobList",
 		argoAppGVR: "ApplicationList",
 	}
 	apiResources := []k8s.APIResource{
@@ -153,6 +155,7 @@ func setupMountedPreviewFactsCluster(
 		listKinds,
 		depWebObj.DeepCopy(),
 		depPlainObj.DeepCopy(),
+		cronJobObj.DeepCopy(),
 		argoAppObj.DeepCopy(),
 	)
 	var deployGetCount atomic.Int32
