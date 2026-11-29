@@ -1199,7 +1199,7 @@ func mapFetchErrorReason(err error) string {
 	}
 }
 
-func (r *SourceReader) roundTripper(ctx context.Context, registry string, strictPolicy, authenticated bool) (http.RoundTripper, func()) {
+func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.RoundTripper, func()) {
 	if r.transport != nil {
 		return r.transport, func() {}
 	}
@@ -1212,9 +1212,10 @@ func (r *SourceReader) roundTripper(ctx context.Context, registry string, strict
 		rt.pinnedOnly = true
 	}
 	// Allow a second private token or blob host only when the request is
-	// authenticated and the Pod's named registry itself resolves to private
-	// or CGNAT space; a public registry must never pivot into private space.
-	rt.anyPrivate = authenticated && rt.hostIsPrivate(ctx, registry)
+	// authenticated and the connection to the Pod's named registry itself
+	// landed on a private or CGNAT address; a public registry must never pivot
+	// into private space.
+	rt.privateAfterNamed = authenticated
 	rt.tlsForCredentials = true
 	rt.requireTLS = false
 	return rt, rt.closeIdle
@@ -1236,7 +1237,7 @@ func armProvenanceMargin(ctx context.Context, cancelLookup context.CancelFunc) f
 
 func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference, platform v1.Platform, platformAssumed, strictPolicy bool, auth authn.Authenticator) (sourceFetchResult, bool, bool, error) {
 	authenticated := auth != nil && auth != authn.Anonymous
-	rt, closeIdle := r.roundTripper(ctx, ref.Context().RegistryStr(), strictPolicy, authenticated)
+	rt, closeIdle := r.roundTripper(strictPolicy, authenticated)
 	defer closeIdle()
 
 	lookupCtx, cancelLookup := context.WithCancel(withRegistryHost(ctx, ref.Context().RegistryStr()))

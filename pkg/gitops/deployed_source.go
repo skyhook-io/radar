@@ -22,7 +22,13 @@ const (
 	DeploymentToolArgoCD = "argocd"
 	DeploymentToolFlux   = ToolFluxCD
 
-	DeploymentUnknownNoManager          = "no_manager"
+	DeploymentUnknownNoManager = "no_manager"
+	// DeploymentUnknownNoManagerFound: nothing names a GitOps manager (no
+	// manager's list, label or annotation), but some managers' records
+	// couldn't be checked (unreadable, remote, or without an inventory), so
+	// Radar can't rule one out. GitOps tools stamp what they apply, so this
+	// usually means none.
+	DeploymentUnknownNoManagerFound     = "no_manager_found"
 	DeploymentUnknownManagerUnknown     = "manager_unknown"
 	DeploymentUnknownManagerAmbiguous   = "manager_ambiguous"
 	DeploymentUnknownManagerUnreadable  = "manager_unreadable"
