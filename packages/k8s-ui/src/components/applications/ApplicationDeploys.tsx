@@ -144,13 +144,21 @@ type DeployItem =
 
 export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
+  // Keys stay stable as new deliveries arrive (an open row stays open); a
+  // repeated record gets its occurrence number.
+  const seen = new Map<string, number>();
   const items: DeployItem[] = [
-    ...(unavailable ? [] : records).map((record, i): DeployItem => ({
+    ...(unavailable ? [] : records).map((record): DeployItem => {
+      const base = JSON.stringify([record.type, record.title, record.timestamp, record.revision]);
+      const n = seen.get(base) ?? 0;
+      seen.set(base, n + 1);
+      return {
       type: "record",
-      key: JSON.stringify([record.type, record.title, record.timestamp, record.revision, i]),
+      key: n ? `${base}#${n}` : base,
       time: record.timestamp ? Date.parse(record.timestamp) : Number.NEGATIVE_INFINITY,
       record,
-    })),
+      };
+    }),
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   return (

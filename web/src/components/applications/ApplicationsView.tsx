@@ -659,6 +659,10 @@ function AppDetailRoute({
           const read = sourceReads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
           return { workload, ...read };
         }),
+        stale: supported.some((w) => {
+          const read = sourceReads.get(workloadSourceTargetKey(w));
+          return read?.status === "ready" && read.stale === true;
+        }),
       });
     });
   }, [codeApps, sourceReads, sourceWorkloads]);

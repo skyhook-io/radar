@@ -301,7 +301,7 @@ export interface WorkloadSourceTargetRef {
 export type WorkloadSourcesRead =
   | { status: 'loading' }
   | { status: 'unreadable'; denied: boolean; message?: string }
-  | { status: 'ready'; source: WorkloadSourceResponse }
+  | { status: 'ready'; source: WorkloadSourceResponse; stale?: boolean }
 
 // The most workloads one page reads source for at once (every workload of every
 // environment of an application). Beyond it the page shows no code comparison
@@ -345,7 +345,7 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
     const key = workloadSourceTargetKey(t)
     const denied = (r.error as { status?: number } | null)?.status === 403
     // A refusal on refresh outranks the cached answer: the viewer lost access.
-    if (r.data && !denied) out.set(key, { status: 'ready', source: r.data })
+    if (r.data && !denied) out.set(key, { status: 'ready', source: r.data, ...(r.error ? { stale: true } : {}) })
     else if (r.error) out.set(key, { status: 'unreadable', denied, message: r.error.message })
     else out.set(key, { status: 'loading' })
   })

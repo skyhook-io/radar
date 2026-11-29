@@ -151,7 +151,7 @@ function EnvRow({
 function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
   // Rows: the viewed environment's workloads, then workloads only other
   // environments have. Cells: each environment's commits for the paired workload.
-  const rowKey = (w: AppCodeWorkload) => `${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
+  const rowKey = (w: AppCodeWorkload) => `${w.workload.namespace}/${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
   const rows = useMemo(() => {
     const out = new Map<string, AppCodeWorkload>();
     for (const w of viewed.workloads) out.set(rowKey(w), w);
@@ -323,7 +323,7 @@ export function AppCodeAcrossEnvs({
           {multiWorkload && <WorkloadGrid envs={ordered} viewed={viewed} comparisons={comparisons} />}
           {summary && <div className="bg-theme-elevated px-3 py-2 text-theme-text-secondary">{summary}</div>}
           <div className="px-3 py-2 text-[11px] text-theme-text-tertiary">
-            From the commits images record about themselves. "Same" needs a verified commit for every workload in both environments.
+            From the commits images record about themselves. "Same" needs a verified commit for every workload listed here, in both environments.
           </div>
         </div>
         </div>

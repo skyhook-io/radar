@@ -221,3 +221,42 @@ describe('evidence gaps', () => {
     expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
   })
 })
+
+describe('round-two evidence rules', () => {
+  it('an image without a digest blocks Same but not a proven difference', () => {
+    const pending = { ...row({ revision: SHA_B }), digest: undefined }
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), pending])])
+    const same = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    const other = env('q', 'qa', [ready('api', [row({ revision: SHA_B })])])
+    expect(compareEnvironments([a, same], 's')[0].verdict).toBe('unknown')
+    expect(compareEnvironments([a, other], 's')[0].verdict).toBe('differs')
+  })
+
+  it('a running image with a hidden commit blocks both Same and Differs', () => {
+    const hidden = { ...row({}), digest: 'sha256:hidden' }
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), hidden])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_B })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+  })
+
+  it('compares commit-less images by digest and platform', () => {
+    const img = (platform: string) => ({ ...row({ container: 'proxy' }), digest: 'sha256:index', platform })
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), img('linux/amd64')], ['app', 'proxy'])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), img('linux/arm64')], ['app', 'proxy'])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+  })
+
+  it('offers no single compare link when two containers differ', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), row({ container: 'worker', revision: SHA_A })], ['app', 'worker'])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_B }), row({ container: 'worker', revision: SHA_B })], ['app', 'worker'])])
+    const [cmp] = compareEnvironments([a, b], 's')
+    expect(cmp.verdict).toBe('differs')
+    expect(cmp.compareUrl).toBeUndefined()
+  })
+
+  it('a stale refresh blocks Same', () => {
+    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])], { stale: true })
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+  })
+})

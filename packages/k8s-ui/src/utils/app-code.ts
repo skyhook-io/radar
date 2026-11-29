@@ -42,6 +42,8 @@ export interface AppCodeEnvInput {
   complete?: boolean
   /** A short note about the environment's rollout, e.g. "New version can't start". */
   rolloutNote?: string
+  /** A source read failed to refresh, so what's shown may be out of date. */
+  stale?: boolean
 }
 
 export interface AppCommit {
@@ -52,9 +54,12 @@ export interface AppCommit {
 export interface AppCodeContainer {
   container: string
   commits: AppCommit[]
-  /** Some running image of this container names no verified commit, so its
-   *  code is only partly known. */
+  /** Some running image of this container (one with a registry digest) names
+   *  no verified commit: its code could match or differ. */
   unresolved?: boolean
+  /** Some Pod reports this container without a registry digest (not pulled
+   *  yet, or loaded onto the node directly): the code may not be all known. */
+  pending?: boolean
 }
 
 export type AppCodeWorkloadStatus = 'known' | 'unknown' | 'unreadable' | 'loading'
@@ -64,8 +69,8 @@ export interface AppCodeWorkload {
   status: AppCodeWorkloadStatus
   /** Containers with at least one running, verified commit. */
   containers: AppCodeContainer[]
-  /** Template containers whose running commit is not known, with the image
-   *  digests their Pods run (empty when a Pod has none). */
+  /** Template containers whose running commit is not known, with the
+   *  digest@platform of each image their Pods run (empty when a Pod has none). */
   unknownContainers: Array<{ container: string; digests: string[] }>
   deployment?: WorkloadDeploymentSource
 }
@@ -170,15 +175,17 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
   const byContainer = new Map<string, AppCommit[]>()
   const digests = new Map<string, Set<string>>()
   const unresolved = new Set<string>()
+  const pending = new Set<string>()
   for (const row of source.images) {
     if (!counted(row, template)) continue
     const ds = digests.get(row.container) ?? new Set<string>()
-    if (row.digest) ds.add(row.digest)
+    // A multi-arch index digest names different images per platform.
+    if (row.digest) ds.add(`${row.digest}@${row.platform ?? ''}`)
     digests.set(row.container, ds)
     const commit = runningRow(row, template)
     if (!commit) {
-      // A running image (one with a digest) that names no commit.
       if (row.digest) unresolved.add(row.container)
+      else pending.add(row.container)
       continue
     }
     const list = byContainer.get(row.container) ?? []
@@ -186,11 +193,16 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
     byContainer.set(row.container, list)
   }
   const containers = [...byContainer.entries()]
-    .map(([container, commits]) => (unresolved.has(container) ? { container, commits, unresolved: true } : { container, commits }))
+    .map(([container, commits]): AppCodeContainer => ({
+      container,
+      commits,
+      ...(unresolved.has(container) ? { unresolved: true } : {}),
+      ...(pending.has(container) ? { pending: true } : {}),
+    }))
     .sort((a, b) => a.container.localeCompare(b.container))
   const unknownContainers = [...digests.entries()]
     .filter(([c]) => !byContainer.has(c))
-    .map(([container, ds]) => ({ container, digests: [...ds].sort() }))
+    .map(([container, ds]) => ({ container, digests: pending.has(container) ? [] : [...ds].sort() }))
     .sort((a, b) => a.container.localeCompare(b.container))
   return {
     workload: read.workload,
@@ -209,7 +221,11 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
   if (workloads.some((w) => w.status === 'loading')) status = 'loading'
   else if (workloads.length > 0 && workloads.every((w) => w.status === 'unreadable')) status = 'unreadable'
   else if (commits.length === 0) status = 'unknown'
-  else if (input.complete === false || workloads.some((w) => w.status !== 'known' || w.unknownContainers.length > 0 || w.containers.some((c) => c.unresolved))) status = 'partial'
+  else if (
+    input.complete === false ||
+    input.stale ||
+    workloads.some((w) => w.status !== 'known' || w.unknownContainers.length > 0 || w.containers.some((c) => c.unresolved || c.pending))
+  ) status = 'partial'
   else status = 'known'
   return {
     appKey: input.appKey,
@@ -219,7 +235,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     commits,
     deployment: workloads.find((w) => w.deployment)?.deployment,
     rolloutNote: input.rolloutNote,
-    complete: input.complete !== false,
+    complete: input.complete !== false && !input.stale,
     denied: status === 'unreadable' && input.workloads.every((w) => w.status !== 'unreadable' || w.denied === true),
   }
 }
@@ -265,7 +281,11 @@ function compareContainerSets(a: AppCodeContainer, b: AppCodeContainer): AppCode
   // commits all match the other side's, and no running image on either side
   // hides its commit.
   const matchAll = (xs: AppCommit[], ys: AppCommit[]) => xs.every((x) => ys.some((y) => sameCommit(x, y)))
-  if (matchAll(a.commits, b.commits) && matchAll(b.commits, a.commits)) return a.unresolved || b.unresolved ? 'unknown' : 'same'
+  if (matchAll(a.commits, b.commits) && matchAll(b.commits, a.commits)) {
+    return a.unresolved || b.unresolved || a.pending || b.pending ? 'unknown' : 'same'
+  }
+  // A running image whose commit is hidden could be the missing match.
+  if (a.unresolved || b.unresolved) return 'unknown'
   const anyUnknown = a.commits.some((x) => b.commits.some((y) => compareCommits(x, y) === 'unknown'))
   if (a.commits.length === 1 && b.commits.length === 1) return compareCommits(a.commits[0], b.commits[0])
   return anyUnknown ? 'unknown' : 'differs'
@@ -288,7 +308,7 @@ function compareWorkloads(viewed: AppCodeWorkload | undefined, other: AppCodeWor
     return { name, viewed, other, verdict: 'unknown' }
   }
   let verdict: AppCodeVerdict = 'same'
-  let compareUrl: string | undefined
+  const differing: Array<[AppCodeContainer, AppCodeContainer]> = []
   const names = new Set([
     ...viewed.containers.map((c) => c.container),
     ...other.containers.map((c) => c.container),
@@ -310,11 +330,17 @@ function compareWorkloads(viewed: AppCodeWorkload | undefined, other: AppCodeWor
     const v = compareContainerSets(a, b)
     if (v === 'differs') {
       verdict = 'differs'
-      if (a.commits.length === 1 && b.commits.length === 1 && repoIdentity(a.commits[0].repository) === repoIdentity(b.commits[0].repository)) {
-        compareUrl ??= buildCommitCompareUrl(b.commits[0].repository, b.commits[0].revision, a.commits[0].revision)
-      }
+      differing.push([a, b])
     } else if (v === 'unknown' && verdict === 'same') {
       verdict = 'unknown'
+    }
+  }
+  // One link only when one container differs; it would hide the others.
+  let compareUrl: string | undefined
+  if (differing.length === 1) {
+    const [a, b] = differing[0]
+    if (a.commits.length === 1 && b.commits.length === 1 && repoIdentity(a.commits[0].repository) === repoIdentity(b.commits[0].repository)) {
+      compareUrl = buildCommitCompareUrl(b.commits[0].repository, b.commits[0].revision, a.commits[0].revision)
     }
   }
   return { name, viewed, other, verdict, compareUrl }
@@ -348,7 +374,13 @@ export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload
   const differing = comparisons.filter((c) => c.verdict === 'differs')
   if (differing.length > 0) {
     if (multiWorkload) {
-      const names = new Set(differing.flatMap((c) => c.workloads.filter((w) => w.verdict === 'differs').map((w) => w.name)))
+      const names = new Set(
+        differing.flatMap((c) =>
+          c.workloads
+            .filter((w) => w.verdict === 'differs')
+            .map((w) => { const x = (w.viewed ?? w.other)!.workload; return `${x.namespace}/${x.group ?? ''}/${x.kind}/${x.name}` }),
+        ),
+      )
       return { label: names.size === 1 ? '1 workload differs' : `${names.size} workloads differ`, verdict: 'differs' }
     }
     return { label: 'Differs', verdict: 'differs' }
