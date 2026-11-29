@@ -2,11 +2,8 @@ package resourceactions
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"net/http"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
@@ -20,8 +17,7 @@ func init() {
 }
 
 type scalarActionSpec struct {
-	key            ActionKey
-	family         Family
+	id             ActionID
 	resource       string
 	fieldPath      []string
 	forceRVGuard   bool // true for Deployment pause where starting false can be omitted
@@ -40,61 +36,21 @@ type preparedScalarState struct {
 
 func registerScalarActions(e *Engine) error {
 	specs := []scalarActionSpec{
-		{
-			key:       ActionKey{Group: "apps", Kind: "Deployment", Action: "scale"},
-			family:    FamilyScale,
-			resource:  "deployments",
-			fieldPath: k8score.ScalePatchPath(),
-			scale:     true,
-		},
-		{
-			key:       ActionKey{Group: "apps", Kind: "StatefulSet", Action: "scale"},
-			family:    FamilyScale,
-			resource:  "statefulsets",
-			fieldPath: k8score.ScalePatchPath(),
-			scale:     true,
-		},
-		{
-			key:            ActionKey{Group: rollouts.GVR.Group, Kind: "Rollout", Action: "scale"},
-			family:         FamilyScale,
-			resource:       rollouts.GVR.Resource,
-			fieldPath:      k8score.ScalePatchPath(),
-			rolloutFixedGV: true,
-			scale:          true,
-		},
-		{
-			key:          ActionKey{Group: "apps", Kind: "Deployment", Action: "pause"},
-			family:       FamilyDeploymentPause,
-			resource:     "deployments",
-			fieldPath:    k8score.DeploymentPausedPatchPath(),
-			forceRVGuard: true,
-			boolTarget:   true,
-		},
-		{
-			key:        ActionKey{Group: "apps", Kind: "Deployment", Action: "resume"},
-			family:     FamilyDeploymentPause,
-			resource:   "deployments",
-			fieldPath:  k8score.DeploymentPausedPatchPath(),
-			boolTarget: false,
-		},
-		{
-			key:        ActionKey{Group: "batch", Kind: "CronJob", Action: "suspend"},
-			family:     FamilyCronJob,
-			resource:   "cronjobs",
-			fieldPath:  k8score.CronJobSuspendPatchPath(),
-			boolTarget: true,
-		},
-		{
-			key:        ActionKey{Group: "batch", Kind: "CronJob", Action: "resume"},
-			family:     FamilyCronJob,
-			resource:   "cronjobs",
-			fieldPath:  k8score.CronJobSuspendPatchPath(),
-			boolTarget: false,
-		},
+		{id: "apps/Deployment/scale", resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
+		{id: "apps/StatefulSet/scale", resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
+		{id: "argoproj.io/Rollout/scale", resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutFixedGV: true, scale: true},
+		{id: ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), forceRVGuard: true, boolTarget: true},
+		{id: ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
+		{id: ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
+		{id: ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
 	}
 
 	for _, sp := range specs {
-		if err := e.Register(buildScalarActionDefinition(sp)); err != nil {
+		def, err := buildScalarActionDefinition(e, sp)
+		if err != nil {
+			return err
+		}
+		if err := e.Register(def); err != nil {
 			return err
 		}
 	}
@@ -110,85 +66,54 @@ func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, strin
 	return rollouts.GVR, rollouts.GVR.GroupVersion().String(), nil
 }
 
-func buildScalarActionDefinition(sp scalarActionSpec) ActionDefinition {
+func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefinition, error) {
+	def, err := e.newAction(sp.id)
+	if err != nil {
+		return ActionDefinition{}, err
+	}
 	ptr := k8score.JSONPointer(sp.fieldPath...)
-	id := sp.key.ID()
-
-	def := ActionDefinition{
-		Key:           sp.key,
-		ActionVersion: 1,
-		Family:        sp.family,
-		Scope:         pkgactions.ScopeNamespaced,
-		Observe:       false,
-		PreviewPermissions: []Permission{
-			{Group: sp.key.Group, Resource: sp.resource, Verb: "get"},
-		},
-		ExecutePermissions: []Permission{
-			{Group: sp.key.Group, Resource: sp.resource, Verb: "patch"},
-		},
-		ValidateGuard: func(pre pkgactions.Precondition) error {
-			if sp.forceRVGuard {
-				if pre.Strategy != pkgactions.PreconditionResourceVersion {
-					return fmt.Errorf("%s requires %q precondition strategy", id, pkgactions.PreconditionResourceVersion)
-				}
-				return nil
+	def.Permissions = targetGetPatchPermissions(def.Key.Group, sp.resource)
+	def.ValidateGuard = func(pre Precondition) error {
+		if sp.forceRVGuard {
+			return requireStrategyGuard(def.ID, PreconditionResourceVersion)(pre)
+		}
+		switch pre.Strategy {
+		case PreconditionResourceVersion:
+			return nil
+		case PreconditionFieldTest:
+			if len(pre.FieldTests) != 1 || pre.FieldTests[0].Path != ptr {
+				return fmt.Errorf("%s field_test precondition must guard %s", def.ID, ptr)
 			}
-			switch pre.Strategy {
-			case pkgactions.PreconditionResourceVersion:
-				return nil
-			case pkgactions.PreconditionFieldTest:
-				if len(pre.FieldTests) != 1 || pre.FieldTests[0].Path != ptr {
-					return fmt.Errorf("%s field_test precondition must guard %s", id, ptr)
-				}
-				return nil
-			default:
-				return fmt.Errorf("%s does not allow precondition strategy %q", id, pre.Strategy)
-			}
-		},
+			return nil
+		default:
+			return fmt.Errorf("%s does not allow precondition strategy %q", def.ID, pre.Strategy)
+		}
 	}
 	if sp.rolloutFixedGV {
 		def.ResolveGVR = resolveRolloutGVR
 	}
 	if sp.scale {
-		def.ParametersSchema = pkgactions.ScaleParametersSchema
-		def.DecodeParams = func(raw json.RawMessage) (any, error) {
-			return pkgactions.DecodeScaleParams(raw)
-		}
-	} else {
-		def.ParametersSchema = pkgactions.EmptyParametersSchema
-		def.DecodeParams = func(raw json.RawMessage) (any, error) {
-			return pkgactions.DecodeNoParams(raw)
-		}
+		def.ParametersSchema = scaleParametersSchema
+		def.DecodeParams = decodeScaleParams
 	}
 
 	def.Prepare = func(ctx context.Context, call ActionCall, rawParams any) (*PreparedAction, error) {
-		gvr, apiVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
+		gvr, apiVersion, live, uid, err := fetchDynamicTarget(ctx, def, call)
 		if err != nil {
 			return nil, err
 		}
-		targetDesc := fmt.Sprintf("%s %s/%s", sp.key.Kind, call.Target.Namespace, call.Target.Name)
-		live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil, ClassifyReadError(err, targetDesc)
-		}
-		uid := string(live.GetUID())
-		if call.ExpectedUID != "" && uid != call.ExpectedUID {
-			return nil, ErrTargetReplaced(targetDesc + " was replaced after preview")
-		}
-		if uid == "" {
-			return nil, ErrActionNotApplicable(targetDesc+" has no metadata.uid", nil)
-		}
+		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		if !live.GetDeletionTimestamp().IsZero() {
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
 
 		var (
-			before          any
-			rawBefore       any
-			present         bool
-			after           any
-			digestParams    = map[string]any{}
-			summary         string
+			before       any
+			rawBefore    any
+			present      bool
+			after        any
+			digestParams = map[string]any{}
+			summary      string
 		)
 		if sp.scale {
 			scaleParams := rawParams.(pkgactions.ScaleParams)
@@ -200,84 +125,51 @@ func buildScalarActionDefinition(sp scalarActionSpec) ActionDefinition {
 			}
 			present = found
 			if found {
-				before = val
-				rawBefore = val
+				before, rawBefore = val, val
 			} else {
 				// Kubernetes defaults omitted spec.replicas to 1 for Deployment, StatefulSet, and Rollout.
 				before = int64(1)
 			}
-			summary = fmt.Sprintf("Scale %s %s/%s from %d to %d replicas", sp.key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), scaleParams.Replicas)
+			summary = fmt.Sprintf("Scale %s %s/%s from %d to %d replicas", def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), scaleParams.Replicas)
 		} else {
 			after = sp.boolTarget
 			val, found, readErr := readBoolField(live.Object, sp.fieldPath...)
 			if readErr != nil {
 				return nil, ErrActionNotApplicable(fmt.Sprintf("%s has an unreadable %s field", targetDesc, ptr), readErr)
 			}
-			present = found
-			before = val
-			rawBefore = val
-			summary = scalarBoolSummary(sp.key, call.Target.Namespace, call.Target.Name, val, sp.boolTarget)
+			present, before, rawBefore = found, val, val
+			summary = scalarBoolSummary(def.Key, call.Target.Namespace, call.Target.Name, val, sp.boolTarget)
 		}
 
-		objRef := pkgactions.ObjectRef{
-			APIVersion: apiVersion,
-			Kind:       sp.key.Kind,
+		target := pkgactions.ResolvedTarget{
 			Namespace:  call.Target.Namespace,
 			Name:       call.Target.Name,
 			UID:        uid,
+			APIVersion: apiVersion,
 		}
-		pre := pkgactions.Precondition{
-			Object: objRef,
-			UID:    uid,
-		}
+		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
+		pre := Precondition{Object: objRef, UID: uid}
 		if !sp.forceRVGuard && present {
-			pre.Strategy = pkgactions.PreconditionFieldTest
-			pre.FieldTests = []pkgactions.FieldAssertion{{Path: ptr, Value: rawBefore}}
+			pre.Strategy = PreconditionFieldTest
+			pre.FieldTests = []FieldAssertion{{Path: ptr, Value: rawBefore}}
 		} else {
-			pre.Strategy = pkgactions.PreconditionResourceVersion
+			pre.Strategy = PreconditionResourceVersion
 			pre.ResourceVersion = live.GetResourceVersion()
 		}
+		changes := []pkgactions.Change{{
+			Object:     objRef,
+			ChangeType: pkgactions.ChangeTypeUpdate,
+			Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: after}},
+		}}
 
 		return &PreparedAction{
-			Target: pkgactions.ResolvedTarget{
-				Namespace:  call.Target.Namespace,
-				Name:       call.Target.Name,
-				UID:        uid,
-				APIVersion: apiVersion,
-			},
-			Summary: summary,
-			Changes: []pkgactions.Change{{
-				Object:     objRef,
-				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: after}},
-			}},
-			Preconditions: []pkgactions.Precondition{pre},
-			DigestInput: pkgactions.DigestInput{
-				Version:       pkgactions.ContractVersion,
-				ActionID:      id,
-				ActionVersion: def.ActionVersion,
-				Target: pkgactions.DigestTarget{
-					Group:      sp.key.Group,
-					Kind:       sp.key.Kind,
-					Namespace:  call.Target.Namespace,
-					Name:       call.Target.Name,
-					UID:        uid,
-					APIVersion: apiVersion,
-				},
-				Parameters: digestParams,
-				Changes: []pkgactions.DigestChange{{
-					Object: pkgactions.DigestObject{
-						APIVersion: apiVersion,
-						Kind:       sp.key.Kind,
-						Namespace:  call.Target.Namespace,
-						Name:       call.Target.Name,
-						UID:        uid,
-					},
-					ChangeType: pkgactions.ChangeTypeUpdate,
-					Deltas:     []pkgactions.DigestDelta{{Path: ptr, Before: before, After: after}},
-				}},
-			},
-			Noop: before == after,
+			Target:        target,
+			Summary:       summary,
+			Changes:       changes,
+			Preconditions: []Precondition{pre},
+			DigestInput:   buildDigestInput(def, target, digestParams, changes, nil),
+			Noop:          before == after,
+			TargetObject:  live,
 			State: preparedScalarState{
 				gvr:        gvr,
 				apiVersion: apiVersion,
@@ -288,45 +180,37 @@ func buildScalarActionDefinition(sp scalarActionSpec) ActionDefinition {
 		}, nil
 	}
 
-	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, fromPreview pkgactions.FromPreview, _ string) (*ExecuteResult, error) {
+	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedScalarState)
-		pre := fromPreview.Preconditions[0]
+		pre := pres[0]
 		patchPre := &k8score.ScalarPatchPrecondition{
 			UID:             pre.UID,
 			ResourceVersion: pre.ResourceVersion,
 		}
-		if pre.Strategy == pkgactions.PreconditionFieldTest && len(pre.FieldTests) == 1 {
+		if pre.Strategy == PreconditionFieldTest && len(pre.FieldTests) == 1 {
 			patchPre.HasFieldTest = true
 			patchPre.FieldTestPath = pre.FieldTests[0].Path
 			patchPre.FieldTestValue = pre.FieldTests[0].Value
 		}
 
-		targetDesc := fmt.Sprintf("%s %s/%s", sp.key.Kind, call.Target.Namespace, call.Target.Name)
+		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		updated, err := k8score.ApplyScalarFieldPatch(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, patchPre, st.after, st.path...)
 		if err != nil {
+			if patchPre.HasFieldTest {
+				return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, st.targetUID, err, targetDesc)
+			}
 			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
 		}
 		if !confirmScalarStored(updated, st.targetUID, st.path, st.after, sp.scale) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the write for "+targetDesc+" but did not confirm the expected stored value", nil)
 		}
 		return &ExecuteResult{
-			HTTPStatus: http.StatusOK,
-			Outcome:    pkgactions.OutcomeApplied,
-			Effects: []pkgactions.Effect{{
-				Object: pkgactions.ObjectRef{
-					APIVersion: st.apiVersion,
-					Kind:       sp.key.Kind,
-					Namespace:  updated.GetNamespace(),
-					Name:       updated.GetName(),
-					UID:        string(updated.GetUID()),
-				},
-				ResourceVersion: updated.GetResourceVersion(),
-				Generation:      updated.GetGeneration(),
-			}},
+			Outcome: pkgactions.OutcomeApplied,
+			Effects: singleObjectEffect(st.apiVersion, def.Key.Kind, updated),
 		}, nil
 	}
 
-	return def
+	return def, nil
 }
 
 func confirmScalarStored(updated *unstructured.Unstructured, expectedUID string, path []string, want any, isScale bool) bool {
@@ -374,9 +258,8 @@ func readBoolField(obj map[string]any, path ...string) (bool, bool, error) {
 }
 
 func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool) string {
-	verb := key.Action
 	if before == after {
-		return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, verb)
+		return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Action)
 	}
 	switch key.ID() {
 	case ActionDeploymentPause:
@@ -388,6 +271,6 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 	case ActionCronJobResume:
 		return fmt.Sprintf("Resume CronJob %s/%s", namespace, name)
 	default:
-		return fmt.Sprintf("%s %s %s/%s", verb, key.Kind, namespace, name)
+		return fmt.Sprintf("%s %s %s/%s", key.Action, key.Kind, namespace, name)
 	}
 }

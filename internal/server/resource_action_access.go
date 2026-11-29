@@ -15,11 +15,6 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-type accessCheckSpec struct {
-	attributes       authv1.ResourceAttributes
-	selectorNarrowed bool
-}
-
 type accessPermKey struct {
 	group       string
 	resource    string
@@ -27,23 +22,18 @@ type accessPermKey struct {
 	verb        string
 }
 
-func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.ResourceDiscovery, ns, name string) ([]accessCheckSpec, bool) {
-	resolveGVR := discoveryGVRResolver(disc)
-	targetGVR, _, err := def.ResolveTargetGVR(resolveGVR)
+func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.ResourceDiscovery, ns, name string) ([]authv1.ResourceAttributes, bool) {
+	targetGVR, _, err := def.ResolveTargetGVR(discoveryGVRResolver(disc))
 	if err != nil {
 		return nil, false
 	}
 
-	type trackedCheck struct {
-		isTarget bool
-		index    int
-	}
-	seen := make(map[accessPermKey]trackedCheck, len(def.PreviewPermissions)+len(def.ExecutePermissions))
-	var targetChecks, auxChecks []accessCheckSpec
+	seen := make(map[accessPermKey]bool, len(def.Permissions))
+	var targetChecks, auxChecks []authv1.ResourceAttributes
 
-	add := func(perm resourceactions.Permission) bool {
+	for _, perm := range def.Permissions {
 		if perm.Resource == "" || perm.Verb == "" {
-			return false
+			return nil, false
 		}
 		key := accessPermKey{
 			group:       perm.Group,
@@ -51,17 +41,10 @@ func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.
 			subresource: perm.Subresource,
 			verb:        perm.Verb,
 		}
-		narrowed := perm.SelectorNarrowed && perm.Verb == "list"
-		if prev, dup := seen[key]; dup {
-			if !narrowed {
-				if prev.isTarget {
-					targetChecks[prev.index].selectorNarrowed = false
-				} else {
-					auxChecks[prev.index].selectorNarrowed = false
-				}
-			}
-			return true
+		if seen[key] {
+			continue
 		}
+		seen[key] = true
 
 		isTarget := perm.Group == targetGVR.Group && perm.Resource == targetGVR.Resource
 		var (
@@ -75,7 +58,7 @@ func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.
 			var ok bool
 			version, namespaced, ok = resolveAuxiliaryPermissionResource(perm.Group, perm.Resource, disc)
 			if !ok {
-				return false
+				return nil, false
 			}
 		}
 
@@ -92,28 +75,10 @@ func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.
 		if isTarget && perm.Verb != "list" && perm.Verb != "watch" && perm.Verb != "deletecollection" && (perm.Verb != "create" || perm.Subresource != "") {
 			attr.Name = name
 		}
-		check := accessCheckSpec{
-			attributes:       attr,
-			selectorNarrowed: narrowed,
-		}
 		if isTarget {
-			seen[key] = trackedCheck{isTarget: true, index: len(targetChecks)}
-			targetChecks = append(targetChecks, check)
+			targetChecks = append(targetChecks, attr)
 		} else {
-			seen[key] = trackedCheck{isTarget: false, index: len(auxChecks)}
-			auxChecks = append(auxChecks, check)
-		}
-		return true
-	}
-
-	for _, perm := range def.PreviewPermissions {
-		if !add(perm) {
-			return nil, false
-		}
-	}
-	for _, perm := range def.ExecutePermissions {
-		if !add(perm) {
-			return nil, false
+			auxChecks = append(auxChecks, attr)
 		}
 	}
 	if len(targetChecks)+len(auxChecks) == 0 {
@@ -123,21 +88,14 @@ func resourceActionAccessChecks(def resourceactions.ActionDefinition, disc *k8s.
 }
 
 func resolveAuxiliaryPermissionResource(group, resource string, disc *k8s.ResourceDiscovery) (version string, namespaced bool, ok bool) {
-	if version, namespaced, ok := builtinResourceVersion(group, resource); ok {
-		return version, namespaced, true
+	for _, b := range resourceid.Builtins {
+		if b.Group == group && b.Resource == resource && b.Version != "" {
+			return b.Version, b.Namespaced, true
+		}
 	}
 	if disc != nil {
 		if res, found := disc.GetResourceWithGroup(resource, group); found && res.Version != "" && res.Group == group && res.Name == resource {
 			return res.Version, res.Namespaced, true
-		}
-	}
-	return "", false, false
-}
-
-func builtinResourceVersion(group, resource string) (version string, namespaced bool, ok bool) {
-	for _, b := range resourceid.Builtins {
-		if b.Group == group && b.Resource == resource && b.Version != "" {
-			return b.Version, b.Namespaced, true
 		}
 	}
 	return "", false, false
@@ -156,8 +114,8 @@ func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, di
 
 	verdict := pkgactions.AccessAllowed
 	reviews := client.Resource(authv1.SchemeGroupVersion.WithResource("selfsubjectaccessreviews"))
-	for _, check := range checks {
-		attributes, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&check.attributes)
+	for _, attr := range checks {
+		attributes, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&attr)
 		if err != nil {
 			return pkgactions.AccessUnknown
 		}
@@ -179,10 +137,6 @@ func checkResourceActionAccess(ctx context.Context, client dynamic.Interface, di
 			continue
 		}
 		if !allowed {
-			if check.selectorNarrowed {
-				verdict = pkgactions.AccessUnknown
-				continue
-			}
 			return pkgactions.AccessDenied
 		}
 	}

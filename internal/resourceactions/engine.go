@@ -6,10 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -23,22 +24,27 @@ type GVRResolver func(group, kind, resource string) (schema.GroupVersionResource
 
 // Permission describes one Kubernetes RBAC requirement evaluated by /access.
 type Permission struct {
-	Group            string
-	Resource         string
-	Subresource      string
-	Verb             string
-	SelectorNarrowed bool
+	Group       string
+	Resource    string
+	Subresource string
+	Verb        string
 }
 
-// ActionCall carries request-bound clients, target, caller identity, and clock
-// into a single engine invocation.
+// FactsCollector computes best-effort preview facts (such as autoscaler or
+// gitops) using the live UID-verified object already read by Prepare, avoiding
+// an extra cluster GET. Facts never enter the digest.
+type FactsCollector func(ctx context.Context, def ActionDefinition, target pkgactions.ResolvedTarget, targetObj any) map[string]pkgactions.Fact
+
+// ActionCall carries request-bound clients, target, caller identity, clock, and
+// optional preview fact collector into a single engine invocation.
 type ActionCall struct {
-	Client      dynamic.Interface
-	TypedClient kubernetes.Interface
-	ResolveGVR  GVRResolver
-	Target      pkgactions.TargetRef
-	Caller      pkgactions.CallerIdentity
-	Now         time.Time
+	Client       dynamic.Interface
+	TypedClient  kubernetes.Interface
+	ResolveGVR   GVRResolver
+	Target       pkgactions.TargetRef
+	Caller       pkgactions.CallerIdentity
+	Now          time.Time
+	CollectFacts FactsCollector
 	// ExpectedUID is set during execute so Prepare can report target_replaced
 	// before applicability checks when the target was recreated.
 	ExpectedUID string
@@ -51,9 +57,14 @@ type PreparedAction struct {
 	Changes       []pkgactions.Change
 	Warnings      []pkgactions.Warning
 	Detail        any
-	Preconditions []pkgactions.Precondition
-	DigestInput   pkgactions.DigestInput
+	Preconditions []Precondition
+	DigestInput   DigestInput
 	Noop          bool
+	// TargetObject holds the live UID-verified object read by Prepare
+	// (*unstructured.Unstructured or typed runtime object like *corev1.Pod).
+	// It stays strictly internal (off the wire and outside pkg/resourceactions)
+	// so preview fact collectors can reuse it without another cluster GET.
+	TargetObject any
 	// State holds private write inputs built by Prepare and dispatched directly
 	// by Execute without re-crossing the wire.
 	State any
@@ -61,37 +72,32 @@ type PreparedAction struct {
 
 // ExecuteResult is returned by an action's Dispatch or Replay handler.
 type ExecuteResult struct {
-	HTTPStatus int
-	Outcome    pkgactions.ExecuteOutcome
-	Effects    []pkgactions.Effect
-	AuditState string
+	Outcome pkgactions.ExecuteOutcome
+	Effects []pkgactions.Effect
 }
 
-// ActionDefinition binds one D4 reviewable action to its static metadata,
-// closed parameter decoding, shared Prepare, optional Replay/Observe, and Dispatch.
+// ActionDefinition binds one D4 reviewable action by its canonical ActionID.
+// Key and Family are populated from the canonical Registry on Engine.Register.
 type ActionDefinition struct {
-	ID                 ActionID
-	Key                ActionKey
-	ActionVersion      int
-	Family             Family
-	Scope              pkgactions.TargetScope
-	Observe            bool
-	NeedsTypedClient   bool
-	ParametersSchema   func() map[string]any
-	PreviewPermissions []Permission
-	ExecutePermissions []Permission
-	ResolveGVR         func(resolver GVRResolver) (schema.GroupVersionResource, string, error)
-	DecodeParams       func(raw json.RawMessage) (any, error)
-	ValidateGuard      func(pre pkgactions.Precondition) error
-	Prepare            func(ctx context.Context, call ActionCall, params any) (*PreparedAction, error)
-	Replay             func(ctx context.Context, call ActionCall, fromPreview pkgactions.FromPreview, executionID string) (*ExecuteResult, bool, error)
-	Dispatch           func(ctx context.Context, call ActionCall, prepared *PreparedAction, fromPreview pkgactions.FromPreview, executionID string) (*ExecuteResult, error)
-	ObserveEvidence    func(ctx context.Context, call ActionCall, fromPreview pkgactions.FromPreview, executionID string) (pkgactions.ObserveDispatch, error)
+	ID               ActionID
+	Key              ActionKey
+	ActionVersion    int
+	Family           Family
+	Scope            pkgactions.TargetScope
+	NeedsTypedClient bool
+	ParametersSchema func() map[string]any
+	Permissions      []Permission
+	ResolveGVR       func(resolver GVRResolver) (schema.GroupVersionResource, string, error)
+	DecodeParams     func(raw json.RawMessage) (any, error)
+	ValidateGuard    func(pre Precondition) error
+	Prepare          func(ctx context.Context, call ActionCall, params any) (*PreparedAction, error)
+	Replay           func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (*ExecuteResult, bool, error)
+	Dispatch         func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error)
 }
 
 // CatalogEntry builds the static, caller-independent D4 catalog entry for d.
 func (d ActionDefinition) CatalogEntry() pkgactions.CatalogEntry {
-	schema := pkgactions.EmptyParametersSchema()
+	schema := emptyParametersSchema()
 	if d.ParametersSchema != nil {
 		schema = d.ParametersSchema()
 	}
@@ -103,7 +109,7 @@ func (d ActionDefinition) CatalogEntry() pkgactions.CatalogEntry {
 		Scope:            d.Scope,
 		ParametersSchema: schema,
 		Reviewable:       true,
-		Observe:          d.Observe,
+		Observe:          d.Replay != nil,
 		EffectClasses:    []string{},
 	}
 }
@@ -126,23 +132,48 @@ func (d ActionDefinition) ResolveTargetGVR(resolver GVRResolver) (schema.GroupVe
 }
 
 // Engine executes D4 catalog, preview, execute, and observe requests over the
-// registered reviewable actions. It stays separate from the full 123-action
-// inventory while referencing the same ActionID and Family values.
+// registered reviewable actions, sourcing canonical ID/Key/Family metadata from
+// Registry.
 type Engine struct {
-	byID map[ActionID]ActionDefinition
+	registry *Registry
+	byID     map[ActionID]ActionDefinition
 }
 
-// NewEngine creates an empty D4 action engine.
+// NewEngine creates an empty D4 action engine backed by the default canonical Registry.
 func NewEngine() *Engine {
-	return &Engine{byID: make(map[ActionID]ActionDefinition)}
+	return &Engine{
+		registry: Default(),
+		byID:     make(map[ActionID]ActionDefinition),
+	}
 }
 
-// Register adds one reviewable action definition, enforcing unique valid IDs.
-func (e *Engine) Register(def ActionDefinition) error {
-	if !def.Key.Valid() {
-		return fmt.Errorf("resourceactions: invalid action key %+v", def.Key)
+func (e *Engine) newAction(id ActionID) (ActionDefinition, error) {
+	entry, ok := e.registry.LookupByID(id)
+	if !ok {
+		return ActionDefinition{}, fmt.Errorf("resourceactions: action %q is not registered in canonical Registry", id)
 	}
-	def.ID = def.Key.ID()
+	return ActionDefinition{
+		ID:            entry.ID,
+		Key:           entry.Key,
+		ActionVersion: 1,
+		Family:        entry.Family,
+		Scope:         pkgactions.ScopeNamespaced,
+	}, nil
+}
+
+// Register adds one reviewable action definition keyed by its canonical ID in
+// the Registry, populating Key and Family from that single source of truth.
+func (e *Engine) Register(def ActionDefinition) error {
+	if def.ID == "" && def.Key.Valid() {
+		def.ID = def.Key.ID()
+	}
+	entry, ok := e.registry.LookupByID(def.ID)
+	if !ok {
+		return fmt.Errorf("resourceactions: action %q is not registered in canonical Registry", def.ID)
+	}
+	def.ID = entry.ID
+	def.Key = entry.Key
+	def.Family = entry.Family
 	if def.ActionVersion <= 0 {
 		def.ActionVersion = 1
 	}
@@ -154,9 +185,6 @@ func (e *Engine) Register(def ActionDefinition) error {
 	}
 	if def.Prepare == nil || def.Dispatch == nil {
 		return fmt.Errorf("resourceactions: action %q requires Prepare and Dispatch", def.ID)
-	}
-	if def.Observe && def.ObserveEvidence == nil {
-		return fmt.Errorf("resourceactions: observable action %q requires ObserveEvidence", def.ID)
 	}
 	e.byID[def.ID] = def
 	return nil
@@ -228,7 +256,7 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 	if req.ActionVersion != nil && *req.ActionVersion != def.ActionVersion {
 		return nil, ErrActionVersionMismatch(fmt.Sprintf("action %s is at version %d, requested %d", def.ID, def.ActionVersion, *req.ActionVersion))
 	}
-	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
+	if err := ValidateTargetRef(req.Target, def.Scope); err != nil {
 		return nil, ErrInvalidRequest(err.Error())
 	}
 	params, err := decodeParams(def, req.Parameters)
@@ -247,9 +275,13 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 	if err != nil {
 		return nil, asActionError(err)
 	}
-	digest, err := pkgactions.ComputeDigest(prepared.DigestInput)
+	digest, err := ComputeDigest(prepared.DigestInput)
 	if err != nil {
 		return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to compute preview digest", err)
+	}
+	rawPreconditions, err := MarshalPreconditions(prepared.Preconditions)
+	if err != nil {
+		return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to encode preview preconditions", err)
 	}
 	changes := prepared.Changes
 	if changes == nil {
@@ -264,6 +296,12 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 	if warnings == nil {
 		warnings = []pkgactions.Warning{}
 	}
+	facts := map[string]pkgactions.Fact{}
+	if call.CollectFacts != nil {
+		if collected := call.CollectFacts(ctx, def, prepared.Target, prepared.TargetObject); len(collected) > 0 {
+			facts = collected
+		}
+	}
 	return &pkgactions.PreviewResponse{
 		ActionID:      def.ID,
 		ActionVersion: def.ActionVersion,
@@ -271,14 +309,14 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 		PreviewedAs:   normalizeCaller(call.Caller),
 		Summary:       prepared.Summary,
 		Changes:       changes,
-		Facts:         map[string]pkgactions.Fact{},
+		Facts:         facts,
 		Warnings:      warnings,
 		Detail:        prepared.Detail,
 		FromPreview: pkgactions.FromPreview{
 			Digest:        digest,
 			ActionVersion: def.ActionVersion,
 			APIVersion:    prepared.Target.APIVersion,
-			Preconditions: prepared.Preconditions,
+			Preconditions: rawPreconditions,
 		},
 	}, nil
 }
@@ -286,68 +324,36 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 // Execute verifies fromPreview, checks attempt evidence before staleness,
 // re-runs Prepare under the acting caller, enforces guards, and dispatches.
 func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionCall, req pkgactions.ExecuteRequest) (*pkgactions.ExecuteResponse, int, string, *Error) {
-	if req.FromPreview == nil {
-		return nil, 0, "rejected", ErrPreviewRequired("fromPreview is required for execute")
-	}
-	if err := pkgactions.ValidateExecutionID(req.ExecutionID); err != nil {
-		return nil, 0, "rejected", ErrInvalidRequest(err.Error())
-	}
-	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
-		return nil, 0, "rejected", ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
-	}
-	if err := pkgactions.ValidateFromPreview(req.FromPreview); err != nil {
-		return nil, 0, "rejected", ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
-	}
-	if req.FromPreview.ActionVersion != def.ActionVersion {
-		return nil, 0, "rejected", ErrActionVersionMismatch(
-			fmt.Sprintf("action %s is at version %d, preview was version %d", def.ID, def.ActionVersion, req.FromPreview.ActionVersion),
-		).WithExecutionID(req.ExecutionID)
+	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "execute")
+	if actionErr != nil {
+		return nil, 0, "rejected", actionErr
 	}
 	params, err := decodeParams(def, req.Parameters)
 	if err != nil {
 		return nil, 0, "rejected", ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
 	}
-	_, resolvedAPIVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
-	if err != nil {
-		return nil, 0, "rejected", asActionError(err).WithExecutionID(req.ExecutionID)
-	}
-	if req.FromPreview.APIVersion != resolvedAPIVersion {
-		return nil, 0, "rejected", ErrAPIVersionUnavailable(
-			fmt.Sprintf("preview apiVersion %q does not match served %q", req.FromPreview.APIVersion, resolvedAPIVersion),
-		).WithExecutionID(req.ExecutionID)
-	}
-	if err := validatePreconditionForTarget(def, req.Target, resolvedAPIVersion, req.FromPreview.Preconditions); err != nil {
-		return nil, 0, "rejected", ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
-	}
 
 	caller := normalizeCaller(call.Caller)
 	call.Target = req.Target
-	call.ExpectedUID = req.FromPreview.Preconditions[0].UID
+	call.ExpectedUID = pres[0].UID
 	if call.Now.IsZero() {
 		call.Now = time.Now()
 	}
 
 	// Inspect attempt-specific evidence BEFORE checking staleness or source state.
+	// Recovered replies omit executedAs because Kubernetes markers do not record
+	// who originally wrote the attempt; claiming the current caller would be false.
 	if def.Replay != nil {
-		recovered, matched, replayErr := def.Replay(ctx, call, *req.FromPreview, req.ExecutionID)
+		recovered, matched, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 		if replayErr != nil {
 			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID)
 		}
 		if matched && recovered != nil {
-			status := recovered.HTTPStatus
-			if status == 0 {
-				status = http.StatusOK
-			}
-			auditState := recovered.AuditState
-			if auditState == "" {
-				auditState = string(recovered.Outcome)
-			}
 			return &pkgactions.ExecuteResponse{
 				ExecutionID: req.ExecutionID,
 				Outcome:     recovered.Outcome,
-				ExecutedAs:  caller,
 				Effects:     recovered.Effects,
-			}, status, auditState, nil
+			}, http.StatusOK, "replayed", nil
 		}
 	}
 
@@ -355,17 +361,17 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 	if err != nil {
 		return nil, 0, "rejected", asActionError(err).WithExecutionID(req.ExecutionID)
 	}
-	if prepared.Target.UID != req.FromPreview.Preconditions[0].UID {
+	if prepared.Target.UID != pres[0].UID {
 		return nil, 0, "rejected", ErrTargetReplaced("target object was replaced after preview").WithExecutionID(req.ExecutionID)
 	}
-	liveDigest, err := pkgactions.ComputeDigest(prepared.DigestInput)
+	liveDigest, err := ComputeDigest(prepared.DigestInput)
 	if err != nil {
 		return nil, 0, "no-write", ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
 	}
 	if liveDigest != req.FromPreview.Digest {
 		return nil, 0, "rejected", ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
 	}
-	if staleErr := checkPreconditionsFresh(req.FromPreview.Preconditions, prepared.Preconditions); staleErr != nil {
+	if staleErr := checkPreconditionsFresh(pres, prepared.Preconditions); staleErr != nil {
 		return nil, 0, "rejected", staleErr.WithExecutionID(req.ExecutionID)
 	}
 
@@ -373,98 +379,112 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		return &pkgactions.ExecuteResponse{
 			ExecutionID: req.ExecutionID,
 			Outcome:     pkgactions.OutcomeNoop,
-			ExecutedAs:  caller,
+			ExecutedAs:  &caller,
 			Effects:     []pkgactions.Effect{},
 		}, http.StatusOK, "noop", nil
 	}
 
-	result, err := def.Dispatch(ctx, call, prepared, *req.FromPreview, req.ExecutionID)
+	result, err := def.Dispatch(ctx, call, prepared, req.FromPreview.Digest, pres, req.ExecutionID)
 	if err != nil {
 		actionErr := asActionError(err).WithExecutionID(req.ExecutionID)
 		return nil, 0, actionErr.AuditOutcome, actionErr
 	}
-	status := result.HTTPStatus
-	if status == 0 {
-		if result.Outcome == pkgactions.OutcomeAccepted {
-			status = http.StatusAccepted
-		} else {
-			status = http.StatusOK
-		}
+	status := http.StatusOK
+	if result.Outcome == pkgactions.OutcomeAccepted {
+		status = http.StatusAccepted
 	}
-	auditState := result.AuditState
-	if auditState == "" {
-		auditState = string(result.Outcome)
-	}
-	effects := result.Effects
-	if result.Outcome != pkgactions.OutcomeAccepted && effects == nil {
-		effects = []pkgactions.Effect{}
-	}
-	return &pkgactions.ExecuteResponse{
+	resp := &pkgactions.ExecuteResponse{
 		ExecutionID: req.ExecutionID,
 		Outcome:     result.Outcome,
-		ExecutedAs:  caller,
-		Effects:     effects,
-	}, status, auditState, nil
+	}
+	if result.Outcome != pkgactions.OutcomeAccepted {
+		resp.ExecutedAs = &caller
+		resp.Effects = result.Effects
+		if resp.Effects == nil {
+			resp.Effects = []pkgactions.Effect{}
+		}
+	}
+	return resp, status, string(result.Outcome), nil
 }
 
-// Observe inspects attempt-specific dispatch evidence without writing.
+// Observe inspects attempt-specific dispatch evidence without writing by
+// reusing the action's read-only Replay evidence lookup.
 func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionCall, req pkgactions.ObserveRequest) (*pkgactions.ObserveResponse, *Error) {
-	if !def.Observe || def.ObserveEvidence == nil {
+	if def.Replay == nil {
 		return nil, ErrActionNotApplicable("observe is not supported for action "+string(def.ID), nil).WithExecutionID(req.ExecutionID)
 	}
-	if req.FromPreview == nil {
-		return nil, ErrPreviewRequired("fromPreview is required for observe").WithExecutionID(req.ExecutionID)
-	}
-	if err := pkgactions.ValidateExecutionID(req.ExecutionID); err != nil {
-		return nil, ErrInvalidRequest(err.Error())
-	}
-	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
-		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
-	}
-	if err := pkgactions.ValidateFromPreview(req.FromPreview); err != nil {
-		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
-	}
-	if req.FromPreview.ActionVersion != def.ActionVersion {
-		return nil, ErrActionVersionMismatch(
-			fmt.Sprintf("action %s is at version %d, preview was version %d", def.ID, def.ActionVersion, req.FromPreview.ActionVersion),
-		).WithExecutionID(req.ExecutionID)
-	}
-	_, resolvedAPIVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
-	if err != nil {
-		return nil, asActionError(err).WithExecutionID(req.ExecutionID)
-	}
-	if req.FromPreview.APIVersion != resolvedAPIVersion {
-		return nil, ErrAPIVersionUnavailable(
-			fmt.Sprintf("preview apiVersion %q does not match served %q", req.FromPreview.APIVersion, resolvedAPIVersion),
-		).WithExecutionID(req.ExecutionID)
-	}
-	if err := validatePreconditionForTarget(def, req.Target, resolvedAPIVersion, req.FromPreview.Preconditions); err != nil {
-		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(req.ExecutionID)
+	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "observe")
+	if actionErr != nil {
+		return nil, actionErr
 	}
 
 	call.Target = req.Target
 	if call.Now.IsZero() {
 		call.Now = time.Now()
 	}
-	dispatch, err := def.ObserveEvidence(ctx, call, *req.FromPreview, req.ExecutionID)
+	_, matched, err := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 	if err != nil {
 		return nil, asActionError(err).WithExecutionID(req.ExecutionID)
+	}
+	dispatch := pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: false}
+	if matched {
+		dispatch = pkgactions.ObserveDispatch{State: pkgactions.ObserveStateLanded, Terminal: true}
 	}
 	return &pkgactions.ObserveResponse{
 		ExecutionID: req.ExecutionID,
 		Dispatch:    dispatch,
-		ObservedAs:  normalizeCaller(call.Caller),
 	}, nil
+}
+
+func validateExecutionEnvelope(
+	def ActionDefinition,
+	call ActionCall,
+	target pkgactions.TargetRef,
+	executionID string,
+	fp *pkgactions.FromPreview,
+	stage string,
+) ([]Precondition, *Error) {
+	if fp == nil {
+		return nil, ErrPreviewRequired("fromPreview is required for " + stage).WithExecutionID(executionID)
+	}
+	if err := ValidateExecutionID(executionID); err != nil {
+		return nil, ErrInvalidRequest(err.Error())
+	}
+	if err := ValidateTargetRef(target, def.Scope); err != nil {
+		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(executionID)
+	}
+	pres, err := ParseAndValidateFromPreview(fp)
+	if err != nil {
+		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(executionID)
+	}
+	if fp.ActionVersion != def.ActionVersion {
+		return nil, ErrActionVersionMismatch(
+			fmt.Sprintf("action %s is at version %d, preview was version %d", def.ID, def.ActionVersion, fp.ActionVersion),
+		).WithExecutionID(executionID)
+	}
+	_, resolvedAPIVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
+	if err != nil {
+		return nil, asActionError(err).WithExecutionID(executionID)
+	}
+	if fp.APIVersion != resolvedAPIVersion {
+		return nil, ErrAPIVersionUnavailable(
+			fmt.Sprintf("preview apiVersion %q does not match served %q", fp.APIVersion, resolvedAPIVersion),
+		).WithExecutionID(executionID)
+	}
+	if err := validatePreconditionForTarget(def, target, resolvedAPIVersion, pres); err != nil {
+		return nil, ErrInvalidRequest(err.Error()).WithExecutionID(executionID)
+	}
+	return pres, nil
 }
 
 func decodeParams(def ActionDefinition, raw json.RawMessage) (any, error) {
 	if def.DecodeParams != nil {
 		return def.DecodeParams(raw)
 	}
-	return pkgactions.DecodeNoParams(raw)
+	return decodeNoParams(raw)
 }
 
-func validatePreconditionForTarget(def ActionDefinition, target pkgactions.TargetRef, apiVersion string, pres []pkgactions.Precondition) error {
+func validatePreconditionForTarget(def ActionDefinition, target pkgactions.TargetRef, apiVersion string, pres []Precondition) error {
 	if len(pres) != 1 {
 		return fmt.Errorf("expected exactly 1 precondition for %s, got %d", def.ID, len(pres))
 	}
@@ -481,7 +501,7 @@ func validatePreconditionForTarget(def ActionDefinition, target pkgactions.Targe
 	return nil
 }
 
-func checkPreconditionsFresh(want, live []pkgactions.Precondition) *Error {
+func checkPreconditionsFresh(want, live []Precondition) *Error {
 	if len(want) != len(live) {
 		return ErrPreviewStale("target write preconditions changed after preview; refresh preview if unchanged")
 	}
@@ -494,39 +514,34 @@ func checkPreconditionsFresh(want, live []pkgactions.Precondition) *Error {
 			return ErrPreviewStale("target storage representation changed after preview; refresh preview if unchanged")
 		}
 		switch w.Strategy {
-		case pkgactions.PreconditionResourceVersion:
+		case PreconditionResourceVersion:
 			if w.ResourceVersion != l.ResourceVersion {
 				return ErrPreviewStale("target resourceVersion changed after preview; refresh preview if unchanged")
 			}
-		case pkgactions.PreconditionFieldTest:
+		case PreconditionFieldTest:
 			if !fieldAssertionsEqual(w.FieldTests, l.FieldTests) {
 				return ErrPreviewStale("target guarded fields changed after preview; refresh preview if unchanged")
 			}
-		case pkgactions.PreconditionUIDOnly:
-			// UID already matched above.
+		case PreconditionUIDOnly:
 		}
 	}
 	return nil
 }
 
-func fieldAssertionsEqual(a, b []pkgactions.FieldAssertion) bool {
+func fieldAssertionsEqual(a, b []FieldAssertion) bool {
 	if len(a) != len(b) {
 		return false
 	}
-	ca, errA := pkgactions.CanonicalJSON(a)
-	cb, errB := pkgactions.CanonicalJSON(b)
+	ca, errA := CanonicalJSON(a)
+	cb, errB := CanonicalJSON(b)
 	return errA == nil && errB == nil && string(ca) == string(cb)
 }
 
 func normalizeCaller(c pkgactions.CallerIdentity) pkgactions.CallerIdentity {
-	user := strings.TrimSpace(c.User)
-	if user == "" {
-		user = "local-kubeconfig"
-	}
 	groups := make([]string, len(c.Groups))
 	copy(groups, c.Groups)
 	return pkgactions.CallerIdentity{
-		User:   user,
+		User:   c.User,
 		Groups: groups,
 	}
 }
@@ -539,4 +554,83 @@ func asActionError(err error) *Error {
 		return ae
 	}
 	return ErrTemporarilyUnavailable(http.StatusServiceUnavailable, err.Error(), err)
+}
+
+func requireStrategyGuard(id ActionID, want PreconditionStrategy) func(Precondition) error {
+	return func(pre Precondition) error {
+		if pre.Strategy != want {
+			return fmt.Errorf("%s requires %q precondition strategy", id, want)
+		}
+		return nil
+	}
+}
+
+func targetGetPatchPermissions(group, resource string) []Permission {
+	return []Permission{
+		{Group: group, Resource: resource, Verb: "get"},
+		{Group: group, Resource: resource, Verb: "patch"},
+	}
+}
+
+func fetchDynamicTarget(ctx context.Context, def ActionDefinition, call ActionCall) (schema.GroupVersionResource, string, *unstructured.Unstructured, string, error) {
+	gvr, apiVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
+	if err != nil {
+		return schema.GroupVersionResource{}, "", nil, "", err
+	}
+	targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
+	live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
+	if err != nil {
+		return schema.GroupVersionResource{}, "", nil, "", ClassifyReadError(err, targetDesc)
+	}
+	uid := string(live.GetUID())
+	if call.ExpectedUID != "" && uid != call.ExpectedUID {
+		return schema.GroupVersionResource{}, "", nil, "", ErrTargetReplaced(targetDesc + " was replaced after preview")
+	}
+	if uid == "" {
+		return schema.GroupVersionResource{}, "", nil, "", ErrActionNotApplicable(targetDesc+" has no metadata.uid", nil)
+	}
+	return gvr, apiVersion, live, uid, nil
+}
+
+func targetObjectRef(apiVersion, kind, namespace, name, uid string) pkgactions.ObjectRef {
+	return pkgactions.ObjectRef{
+		APIVersion: apiVersion,
+		Kind:       kind,
+		Namespace:  namespace,
+		Name:       name,
+		UID:        uid,
+	}
+}
+
+func buildDigestInput(def ActionDefinition, target pkgactions.ResolvedTarget, params map[string]any, changes []pkgactions.Change, inputs map[string]any) DigestInput {
+	return DigestInput{
+		Version:       pkgactions.ContractVersion,
+		ActionID:      def.ID,
+		ActionVersion: def.ActionVersion,
+		Target: DigestTarget{
+			Group:      def.Key.Group,
+			Kind:       def.Key.Kind,
+			Namespace:  target.Namespace,
+			Name:       target.Name,
+			UID:        target.UID,
+			APIVersion: target.APIVersion,
+		},
+		Parameters: params,
+		Changes:    changes,
+		Inputs:     inputs,
+	}
+}
+
+func singleObjectEffect(apiVersion, kind string, obj *unstructured.Unstructured) []pkgactions.Effect {
+	return []pkgactions.Effect{{
+		Object: pkgactions.ObjectRef{
+			APIVersion: apiVersion,
+			Kind:       kind,
+			Namespace:  obj.GetNamespace(),
+			Name:       obj.GetName(),
+			UID:        string(obj.GetUID()),
+		},
+		ResourceVersion: obj.GetResourceVersion(),
+		Generation:      obj.GetGeneration(),
+	}}
 }

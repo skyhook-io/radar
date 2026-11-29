@@ -7,22 +7,25 @@ Radar exposes one generic, reviewed resource-action API alongside its frozen leg
 | Endpoint | Purpose |
 | --- | --- |
 | `GET /api/resource-actions` | Static, caller-independent catalog of reviewable actions with closed JSON Schema parameter definitions (`contractVersion: 1`). |
-| `POST /api/resource-actions/{group}/{kind}/{verb}/access` | Advisory `SelfSubjectAccessReview` check for the current caller's Kubernetes permissions (`allowed`, `denied`, or `unknown`). |
-| `POST /api/resource-actions/{group}/{kind}/{verb}/preview` | Read-only preparation of the exact change, redacted deltas/detail, warnings, facts, and `fromPreview`. |
-| `POST /api/resource-actions/{group}/{kind}/{verb}/execute` | Re-validates `fromPreview` under the acting caller, enforces atomic write preconditions, and dispatches the write. |
-| `POST /api/resource-actions/{group}/{kind}/{verb}/observe` | Read-only inspection of attempt-specific dispatch evidence (`landed`, `accepted`, or `unknown`) for actions with `observe: true`. |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/access` | Advisory `SelfSubjectAccessReview` check for the current caller's Kubernetes permissions (`{"target":{...}}` -> `{"access":"allowed"|"denied"|"unknown"}`). |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/preview` | Read-only preparation of the exact change, redacted deltas/detail, warnings, facts, and opaque copy-through `fromPreview`. |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/execute` | Re-validates `fromPreview` under the acting caller, enforces atomic write preconditions, and dispatches the write (`200` `applied`/`noop` with `effects`, or `202` `accepted`). |
+| `POST /api/resource-actions/{group}/{kind}/{verb}/observe` | Read-only inspection of attempt-specific dispatch evidence (`{"executionId","dispatch":{"state","terminal"}}`) for actions with `observe: true`. |
 
 - `{group}` uses the literal `core` for the core API group (`""`), e.g. `/api/resource-actions/core/Pod/evict/preview`.
-- Request bodies are strictly decoded (closed schemas): unknown fields, duplicate keys, `null` bodies, and trailing tokens are rejected with `400 invalid_request`.
+- Request bodies are strictly decoded (closed schemas): unknown fields, duplicate keys, `null` bodies, and trailing tokens are rejected with `400 invalid_request`. `fromPreview.preconditions` entries are opaque JSON objects to clients and strictly parsed inside Radar.
 - `target` carries `{namespace?, name}` (with optional reserved `apiVersion` for future freeform actions). `namespace` is required for namespaced actions and rejected for cluster-scoped actions. Group and kind never appear in the body.
+- `facts` entries use `{"state":"known","value":...}` (with literal `value: null` for known absence) or `{"state":"incomplete","reason":"..."}` (no `value` field). `effectClasses` is reserved and `[]` in v1.
 - `GET /api/capabilities` advertises `features.resourceActions: true` and `reviewedActions: {contractVersion: 1, actions: [...]}`.
 
 ## Caller Identity and Authorization
 
-- Every preview, access, observe, and execute call runs under the caller's request-bound cluster connection and Kubernetes identity. Radar never falls back to its own ServiceAccount to satisfy a denied read or write.
+- Every preview, access, observe, and execute call runs under the caller's request-bound cluster connection (`X-Radar-Connection`) and Kubernetes identity. Radar never falls back to its own ServiceAccount to satisfy a denied read or write.
 - Read-only stages (`access`, `preview`, `observe`) may run under an authorized read-only background identity (such as `radar:ai:*` / `radar:system:*`) subject to that identity's own Kubernetes RBAC.
-- `execute` requires an acting human identity whenever Radar runs with authentication enabled, in cloud mode, or over a trusted tunnel — enforced server-side with `401`/`403 identity_required`, without relying on a request flag.
-- Responses echo `previewedAs`, `executedAs`, `checkedAs`, or `observedAs` (`{user, groups}`).
+- `execute` requires an acting human identity whenever Radar runs with authentication enabled, in cloud mode, over a configured cloud tunnel, or on a request carrying the trusted tunnel marker — enforced server-side with `401`/`403 identity_required`, without relying on a request flag.
+- `preview` echoes `previewedAs` and fresh `200` `execute` responses (`applied`/`noop`) echo `executedAs` (`{user, groups}`). In auth-disabled mode, Radar reports the request-local label `local-kubeconfig` (kubeconfig mode) or `in-cluster-serviceaccount` (in-cluster mode) rather than fabricating a Kubernetes username.
+- Recovered replay responses (`applied` recovered from a native restart marker or deterministic CronJob Job) omit `executedAs` because Kubernetes attempt markers do not record which principal originally dispatched the write.
+- Replay recovery is scoped to the action and target while matching `(actionId, targetUID, digest)` evidence survives; Hub owns global execution ID uniqueness and durable attempt records.
 
 ## Canonical Digest (v1) and Redaction
 
@@ -83,7 +86,7 @@ Every error from `/api/resource-actions/...` returns:
 | `apps/DaemonSet/restart` | PATCH pod-template restart timestamp + attempt markers on DaemonSet | UID + RV merge patch. Checks termination and `OnDelete`. | Same pod-template marker and provenance. `observe: true`. | Fresh restart writes; verified marker -> `200 applied`. Matching replay -> `200 applied`. |
 | `argoproj.io/Rollout/restart` | PATCH only `spec.restartAt` on Rollout | UID + RV merge patch. Checks termination and preserves native cutoff semantics. | No attempt marker (a pod-template annotation would change the template hash and trigger a new canary). `observe: false`. | Existing cutoff at least as recent -> `200 noop`. Verified stored cutoff -> `200 applied`. |
 | `apps/Deployment/rollback` | JSON Patch Deployment `spec.template` and merged annotations from selected owned ReplicaSet (no write to ReplicaSet) | UID + RV + `/metadata/uid` test on Deployment. Resolves revision to the same ReplicaSet UID and canonical unstructured template/annotations; uses the exact digested template. | No attempt marker. `observe: false`. | Matching deployable template -> `200 noop` (skips metadata-only rollback). Verified stored template and non-kept annotations -> `200 applied`. |
-| `batch/CronJob/trigger` | CREATE `batch/v1` Job from the checked CronJob `spec.jobTemplate` | Atomic Create on deterministic Job name derived from `(namespace, cronJobName, executionId)`. Source CronJob UID, RV, and checked template are verified before Create (cross-object check and create are not atomic together). | Deterministic Job name + controller `ownerReferences` + `radar.skyhook.io/execution-id` + `radar.skyhook.io/action-provenance`. Replay and `observe: true` inspect the Job first, recovering receipts even after source edits/deletion. `/access` checks `cronjobs get`, `jobs get`, and `jobs create`. | No ordinary no-op. Confirmed new Create or matching replay -> `200 applied`. |
+| `batch/CronJob/trigger` | CREATE `batch/v1` Job from the checked CronJob `spec.jobTemplate` | Atomic Create on deterministic Job name derived from `(namespace, cronJobName, executionId)`. Source CronJob UID (`uid_only` guard, ignoring status-only RV churn) and checked template are bound to the digest and verified before Create (cross-object check and create are not atomic together). | Deterministic Job name + controller `ownerReferences` + `radar.skyhook.io/execution-id` + `radar.skyhook.io/action-provenance`. Replay and `observe: true` inspect the Job first, recovering receipts even after source edits/deletion. `/access` checks `cronjobs get`, `jobs get`, and `jobs create`. | No ordinary no-op. Confirmed new Create or matching replay -> `200 applied`. |
 | `core/Pod/evict` | POST Pod `eviction` subresource (`policy/v1`) once with client retries disabled (`MaxRetries(0)`) | Atomic Pod UID precondition (`deleteOptions.preconditions.uid`). Kubernetes enforces PodDisruptionBudgets. | No attempt marker. `observe: false`. Every error after eviction POST reports `503 dispatch_unknown` (`dispatch: unknown`, `retry: none`) because Kubernetes may mutate PDB status before returning a conflict or rejection. | Successful eviction POST -> `202 accepted` only. |
 
 ## Frozen Legacy Routes and Installed MCP Compatibility

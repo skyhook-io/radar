@@ -19,6 +19,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -230,8 +231,8 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 	}
 	var prev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
-	if prev.FromPreview.Preconditions[0].Strategy != pkgactions.PreconditionUIDOnly || prev.FromPreview.Preconditions[0].ResourceVersion != "" {
-		t.Fatalf("evict precondition = %+v, want uid_only without RV", prev.FromPreview.Preconditions[0])
+	if pre := decodeTestPrecondition(t, prev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionUIDOnly || pre.ResourceVersion != "" {
+		t.Fatalf("evict precondition = %+v, want uid_only without RV", pre)
 	}
 	if len(prev.Warnings) == 0 || prev.Warnings[0].Code != "pdb_may_block" {
 		t.Fatalf("evict warnings = %+v, want pdb_may_block", prev.Warnings)
@@ -266,6 +267,9 @@ func TestMountedD4PodEvictionUIDGuardAcceptedAndUnknownOnAllPostDispatchErrors(t
 	_ = json.Unmarshal(rec.Body.Bytes(), &execResp)
 	if execResp.Outcome != pkgactions.OutcomeAccepted || evictPostCount != 1 {
 		t.Fatalf("execResp=%+v postCount=%d", execResp, evictPostCount)
+	}
+	if strings.TrimSpace(rec.Body.String()) != `{"executionId":"evict-1","outcome":"accepted"}` {
+		t.Fatalf("202 accepted body = %s, want minimal accepted envelope", rec.Body.String())
 	}
 	if !strings.Contains(lastEvictionBody, `"uid":"pod-uid-1"`) || strings.Contains(lastEvictionBody, `"resourceVersion"`) {
 		t.Fatalf("eviction POST body = %s, want UID only without resourceVersion", lastEvictionBody)

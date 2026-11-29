@@ -8,6 +8,8 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/dynamic"
 
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
@@ -39,7 +41,6 @@ func (e *Error) Response() pkgactions.ErrorResponse {
 	if retry == "" {
 		retry = pkgactions.RetryNone
 	}
-	// Never emit retry: later when a write may have been dispatched.
 	if dispatch != pkgactions.DispatchNotDispatched && retry == pkgactions.RetryLater {
 		retry = pkgactions.RetryNone
 	}
@@ -61,180 +62,82 @@ func (e *Error) WithExecutionID(id string) *Error {
 	return &cp
 }
 
-func ErrInvalidRequest(msg string) *Error {
+func newError(status int, code pkgactions.ErrorCode, msg string, retry pkgactions.RetryPolicy, dispatch pkgactions.DispatchState, audit string, cause error) *Error {
 	return &Error{
-		Status:       http.StatusBadRequest,
-		Code:         pkgactions.ErrCodeInvalidRequest,
+		Status:       status,
+		Code:         code,
 		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
+		Retry:        retry,
+		Dispatch:     dispatch,
+		AuditOutcome: audit,
+		Cause:        cause,
 	}
 }
 
+func ErrInvalidRequest(msg string) *Error {
+	return newError(http.StatusBadRequest, pkgactions.ErrCodeInvalidRequest, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
+}
+
 func ErrPreviewRequired(msg string) *Error {
-	return &Error{
-		Status:       http.StatusBadRequest,
-		Code:         pkgactions.ErrCodePreviewRequired,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusBadRequest, pkgactions.ErrCodePreviewRequired, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrIdentityRequired(status int, msg string) *Error {
 	if status != http.StatusUnauthorized && status != http.StatusForbidden {
 		status = http.StatusForbidden
 	}
-	return &Error{
-		Status:       status,
-		Code:         pkgactions.ErrCodeIdentityRequired,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(status, pkgactions.ErrCodeIdentityRequired, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrForbidden(msg string, cause error) *Error {
-	return &Error{
-		Status:       http.StatusForbidden,
-		Code:         pkgactions.ErrCodeForbidden,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-		Cause:        cause,
-	}
+	return newError(http.StatusForbidden, pkgactions.ErrCodeForbidden, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", cause)
 }
 
 func ErrActionNotFound(id ActionID) *Error {
-	return &Error{
-		Status:       http.StatusNotFound,
-		Code:         pkgactions.ErrCodeActionNotFound,
-		Message:      "unknown resource action " + string(id),
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusNotFound, pkgactions.ErrCodeActionNotFound, "unknown resource action "+string(id), pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrTargetNotFound(msg string, cause error) *Error {
-	return &Error{
-		Status:       http.StatusNotFound,
-		Code:         pkgactions.ErrCodeTargetNotFound,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-		Cause:        cause,
-	}
+	return newError(http.StatusNotFound, pkgactions.ErrCodeTargetNotFound, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", cause)
 }
 
 func ErrPreviewMismatch(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodePreviewMismatch,
-		Message:      msg,
-		Retry:        pkgactions.RetryReapprove,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodePreviewMismatch, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrTargetReplaced(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodeTargetReplaced,
-		Message:      msg,
-		Retry:        pkgactions.RetryReapprove,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodeTargetReplaced, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrActionVersionMismatch(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodeActionVersionMismatch,
-		Message:      msg,
-		Retry:        pkgactions.RetryReapprove,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodeActionVersionMismatch, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrAPIVersionUnavailable(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodeAPIVersionUnavailable,
-		Message:      msg,
-		Retry:        pkgactions.RetryReapprove,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrPreviewStale(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodePreviewStale,
-		Message:      msg,
-		Retry:        pkgactions.RetryRefreshPreviewIfUnchanged,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodePreviewStale, msg, pkgactions.RetryRefreshPreviewIfUnchanged, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrExecutionConflict(msg string) *Error {
-	return &Error{
-		Status:       http.StatusConflict,
-		Code:         pkgactions.ErrCodeExecutionConflict,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-	}
+	return newError(http.StatusConflict, pkgactions.ErrCodeExecutionConflict, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrActionNotApplicable(msg string, cause error) *Error {
-	return &Error{
-		Status:       http.StatusUnprocessableEntity,
-		Code:         pkgactions.ErrCodeActionNotApplicable,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "rejected",
-		Cause:        cause,
-	}
+	return newError(http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", cause)
 }
 
 func ErrTemporarilyUnavailable(status int, msg string, cause error) *Error {
 	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
 		status = http.StatusServiceUnavailable
 	}
-	return &Error{
-		Status:       status,
-		Code:         pkgactions.ErrCodeTemporarilyUnavailable,
-		Message:      msg,
-		Retry:        pkgactions.RetryLater,
-		Dispatch:     pkgactions.DispatchNotDispatched,
-		AuditOutcome: "no-write",
-		Cause:        cause,
-	}
+	return newError(status, pkgactions.ErrCodeTemporarilyUnavailable, msg, pkgactions.RetryLater, pkgactions.DispatchNotDispatched, "no-write", cause)
 }
 
 func ErrDispatchUnknown(msg string, cause error) *Error {
-	return &Error{
-		Status:       http.StatusServiceUnavailable,
-		Code:         pkgactions.ErrCodeDispatchUnknown,
-		Message:      msg,
-		Retry:        pkgactions.RetryNone,
-		Dispatch:     pkgactions.DispatchUnknown,
-		AuditOutcome: "unknown",
-		Cause:        cause,
-	}
+	return newError(http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, msg, pkgactions.RetryNone, pkgactions.DispatchUnknown, "unknown", cause)
 }
 
 // ClassifyReadError maps a Kubernetes read error (before any write is sent) to
@@ -290,10 +193,51 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	case apierrors.IsInvalid(err), apierrors.IsBadRequest(err):
 		return ErrActionNotApplicable("Kubernetes rejected the change for "+targetDesc, err)
 	default:
-		// Any 429, 5xx, timeout, or transport failure after sending the write
-		// cannot prove whether Kubernetes persisted it.
 		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
 	}
+}
+
+// ClassifyJSONPatchWriteError classifies errors from Radar-built RFC 6902 JSON
+// Patches carrying /metadata/uid and/or field test ops. Kubernetes apiserver
+// reports failed JSON Patch test ops as HTTP 422 Invalid with no Details.Causes
+// and a generic message, so a cause-less 422 triggers a read-only GET to
+// distinguish target_replaced from preview_mismatch.
+func ClassifyJSONPatchWriteError(
+	ctx context.Context,
+	client dynamic.Interface,
+	gvr schema.GroupVersionResource,
+	namespace, name, expectedUID string,
+	err error,
+	targetDesc string,
+) *Error {
+	if err == nil {
+		return nil
+	}
+	if IsJSONPatchUIDTestFailure(err) {
+		return ErrTargetReplaced(targetDesc + " was replaced after preview")
+	}
+	if (apierrors.IsInvalid(err) && hasNoValidationCauses(err)) || IsJSONPatchTestFailure(err) {
+		if client != nil && expectedUID != "" {
+			live, getErr := client.Resource(gvr).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				return ErrTargetNotFound(targetDesc+" was not found", getErr)
+			}
+			if getErr == nil && live != nil && string(live.GetUID()) != expectedUID {
+				return ErrTargetReplaced(targetDesc + " was replaced after preview")
+			}
+		}
+		return ErrPreviewMismatch(targetDesc + " changed after preview")
+	}
+	return ClassifyPreconditionedWriteError(err, targetDesc)
+}
+
+func hasNoValidationCauses(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return false
+	}
+	details := status.Status().Details
+	return details == nil || len(details.Causes) == 0
 }
 
 // IsJSONPatchUIDTestFailure reports whether a Kubernetes JSON Patch error
@@ -307,8 +251,7 @@ func IsJSONPatchUIDTestFailure(err error) bool {
 }
 
 // IsJSONPatchTestFailure reports whether a Kubernetes error indicates a failed
-// RFC 6902 JSON Patch test operation (typically HTTP 422 / StatusReasonInvalid
-// or 409 / StatusReasonConflict with test failure details).
+// RFC 6902 JSON Patch test operation.
 func IsJSONPatchTestFailure(err error) bool {
 	if err == nil {
 		return false

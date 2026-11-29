@@ -9,10 +9,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation"
-
-	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
 const cronJobDerivedNameMaxPrefix = 31
@@ -164,23 +161,4 @@ func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 		}
 	}
 	return job, nil
-}
-
-// MatchesCronJobTriggerProvenance reports whether job is a confirmed match for
-// the expected CronJob source UID, deterministic name, execution ID, and action
-// provenance digest.
-func MatchesCronJobTriggerProvenance(job *unstructured.Unstructured, namespace, jobName, sourceName string, sourceUID types.UID, executionID, provenance string) bool {
-	if job == nil || job.GetUID() == "" || job.GetNamespace() != namespace || job.GetName() != jobName {
-		return false
-	}
-	ann := job.GetAnnotations()
-	if ann[pkgactions.ExecutionIDAnnotation] != executionID || ann[pkgactions.ActionProvenanceAnnotation] != provenance {
-		return false
-	}
-	for _, ref := range job.GetOwnerReferences() {
-		if ref.UID == sourceUID && ref.Name == sourceName && ref.Kind == "CronJob" && ref.Controller != nil && *ref.Controller {
-			return true
-		}
-	}
-	return false
 }

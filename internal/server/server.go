@@ -890,11 +890,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Post("/resource-actions/{group}/{kind}/{verb}/access", s.handleResourceActionAccess)
 			r.Post("/resource-actions/{group}/{kind}/{verb}/preview", s.handleResourceActionPreview)
 			r.Post("/resource-actions/{group}/{kind}/{verb}/observe", s.handleResourceActionObserve)
-			if ids := s.resourceActionEngine().ActionIDs(); len(ids) > 0 {
-				s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{verb}/execute", ids, s.handleResourceActionExecute)
-			} else {
-				r.Post("/resource-actions/{group}/{kind}/{verb}/execute", s.handleResourceActionExecute)
-			}
+			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{verb}/execute", s.resourceActionEngine().ActionIDs(), s.handleResourceActionExecute)
 
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)

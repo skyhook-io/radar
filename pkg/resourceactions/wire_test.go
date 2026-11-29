@@ -2,7 +2,6 @@ package resourceactions
 
 import (
 	"encoding/json"
-	"strings"
 	"testing"
 )
 
@@ -27,157 +26,108 @@ func TestActionKeyFromPathAndParseActionID(t *testing.T) {
 	}
 }
 
-func TestUnmarshalStrictObjectRejectsMalformedInputs(t *testing.T) {
+func TestFactDiscriminatorJSON(t *testing.T) {
 	cases := []struct {
 		name string
-		raw  string
+		fact Fact
+		want string
 	}{
-		{"empty", ""},
-		{"null", "null"},
-		{"array", "[]"},
-		{"trailing_tokens", `{"target":{"namespace":"prod","name":"web"}}{"extra":true}`},
-		{"unknown_top_field", `{"target":{"namespace":"prod","name":"web"},"unexpected":1}`},
-		{"unknown_target_field", `{"target":{"namespace":"prod","name":"web","kind":"Deployment"}}`},
-		{"duplicate_key", `{"target":{"namespace":"prod","name":"web"},"target":{"namespace":"prod","name":"web"}}`},
+		{
+			name: "known_null_absence",
+			fact: Fact{State: FactStateKnown, Value: nil},
+			want: `{"state":"known","value":null}`,
+		},
+		{
+			name: "known_present_value",
+			fact: Fact{State: FactStateKnown, Value: map[string]any{"kind": "HorizontalPodAutoscaler"}},
+			want: `{"state":"known","value":{"kind":"HorizontalPodAutoscaler"}}`,
+		},
+		{
+			name: "incomplete_omits_value",
+			fact: Fact{State: FactStateIncomplete, Value: "ignored", Reason: "forbidden"},
+			want: `{"state":"incomplete","reason":"forbidden"}`,
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var req PreviewRequest
-			if err := UnmarshalStrictObject([]byte(tc.raw), &req); err == nil {
-				t.Fatalf("UnmarshalStrictObject(%s) succeeded, want error", tc.raw)
+			raw, err := json.Marshal(tc.fact)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tc.want {
+				t.Fatalf("Marshal(Fact) = %s, want %s", raw, tc.want)
+			}
+			var decoded Fact
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			roundTrip, err := json.Marshal(decoded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(roundTrip) != tc.want {
+				t.Fatalf("round-trip Marshal(Fact) = %s, want %s", roundTrip, tc.want)
 			}
 		})
 	}
 }
 
-func TestUnmarshalStrictExecuteRejectsUnknownFromPreviewField(t *testing.T) {
-	raw := `{
-		"target":{"namespace":"prod","name":"web"},
-		"executionId":"exec-1",
-		"fromPreview":{
-			"digest":"v1:sha256:0000000000000000000000000000000000000000000000000000000000000000",
-			"actionVersion":1,
-			"apiVersion":"apps/v1",
-			"preconditions":[{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web","uid":"u1"},"strategy":"resource_version","uid":"u1","resourceVersion":"10"}],
-			"extra":"nope"
-		}
-	}`
-	var req ExecuteRequest
-	if err := UnmarshalStrictObject([]byte(raw), &req); err == nil {
-		t.Fatal("expected unknown field in fromPreview to be rejected")
+func TestExecuteResponseEnvelopesJSON(t *testing.T) {
+	alice := &CallerIdentity{User: "alice@example.com", Groups: []string{"devs"}}
+
+	noopRaw, err := json.Marshal(ExecuteResponse{
+		ExecutionID: "exec-noop",
+		Outcome:     OutcomeNoop,
+		ExecutedAs:  alice,
+		Effects:     []Effect{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNoop := `{"executionId":"exec-noop","outcome":"noop","executedAs":{"user":"alice@example.com","groups":["devs"]},"effects":[]}`
+	if string(noopRaw) != wantNoop {
+		t.Fatalf("noop JSON = %s, want %s", noopRaw, wantNoop)
+	}
+
+	replayedRaw, err := json.Marshal(ExecuteResponse{
+		ExecutionID: "exec-replay",
+		Outcome:     OutcomeApplied,
+		Effects:     []Effect{{Object: ObjectRef{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "web", UID: "u1"}, ResourceVersion: "12"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantReplay := `{"executionId":"exec-replay","outcome":"applied","effects":[{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"u1"},"resourceVersion":"12"}]}`
+	if string(replayedRaw) != wantReplay {
+		t.Fatalf("replayed JSON = %s, want %s", replayedRaw, wantReplay)
+	}
+
+	acceptedRaw, err := json.Marshal(ExecuteResponse{
+		ExecutionID: "exec-evict",
+		Outcome:     OutcomeAccepted,
+		ExecutedAs:  alice,
+		Effects:     []Effect{{Object: ObjectRef{APIVersion: "v1", Kind: "Pod"}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAccepted := `{"executionId":"exec-evict","outcome":"accepted"}`
+	if string(acceptedRaw) != wantAccepted {
+		t.Fatalf("accepted JSON = %s, want %s", acceptedRaw, wantAccepted)
 	}
 }
 
-func TestValidateTargetRef(t *testing.T) {
-	if err := ValidateTargetRef(TargetRef{Namespace: "prod", Name: "web"}, ScopeNamespaced); err != nil {
-		t.Fatalf("valid namespaced target failed: %v", err)
+func TestFromPreviewPreservesOpaquePreconditionsVerbatim(t *testing.T) {
+	raw := `{"digest":"v1:sha256:0000000000000000000000000000000000000000000000000000000000000000","actionVersion":1,"apiVersion":"apps/v1","preconditions":[{"strategy":"future_guard","uid":"u1","opaque":{"k":1}}]}`
+	var fp FromPreview
+	if err := json.Unmarshal([]byte(raw), &fp); err != nil {
+		t.Fatal(err)
 	}
-	if err := ValidateTargetRef(TargetRef{Name: "node-1"}, ScopeCluster); err != nil {
-		t.Fatalf("valid cluster target failed: %v", err)
+	out, err := json.Marshal(fp)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name   string
-		target TargetRef
-		scope  TargetScope
-	}{
-		{"missing_namespace", TargetRef{Name: "web"}, ScopeNamespaced},
-		{"whitespace_namespace", TargetRef{Namespace: " prod ", Name: "web"}, ScopeNamespaced},
-		{"cluster_with_namespace", TargetRef{Namespace: "prod", Name: "node-1"}, ScopeCluster},
-		{"missing_name", TargetRef{Namespace: "prod"}, ScopeNamespaced},
-		{"reserved_api_version", TargetRef{Namespace: "prod", Name: "web", APIVersion: "apps/v1"}, ScopeNamespaced},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if err := ValidateTargetRef(tc.target, tc.scope); err == nil {
-				t.Fatalf("ValidateTargetRef(%+v, %q) succeeded, want error", tc.target, tc.scope)
-			}
-		})
-	}
-}
-
-func TestValidateExecutionID(t *testing.T) {
-	for _, valid := range []string{"exec-1", "01JABCD_efg.9:attempt", strings.Repeat("a", 128)} {
-		if err := ValidateExecutionID(valid); err != nil {
-			t.Errorf("ValidateExecutionID(%q) = %v, want nil", valid, err)
-		}
-	}
-	for _, invalid := range []string{"", "has space", "bad/slash", "bad\nnewline", strings.Repeat("a", 129)} {
-		if err := ValidateExecutionID(invalid); err == nil {
-			t.Errorf("ValidateExecutionID(%q) succeeded, want error", invalid)
-		}
-	}
-}
-
-func TestDecodeParametersStrict(t *testing.T) {
-	if _, err := DecodeNoParams(nil); err != nil {
-		t.Fatalf("DecodeNoParams(nil) = %v", err)
-	}
-	if _, err := DecodeNoParams(json.RawMessage(`{}`)); err != nil {
-		t.Fatalf("DecodeNoParams({}) = %v", err)
-	}
-	for _, bad := range []string{`null`, `{"a":1}`, `[]`} {
-		if _, err := DecodeNoParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("DecodeNoParams(%s) succeeded, want error", bad)
-		}
-	}
-
-	gotScale, err := DecodeScaleParams(json.RawMessage(`{"replicas":3}`))
-	if err != nil || gotScale.Replicas != 3 {
-		t.Fatalf("DecodeScaleParams = (%+v, %v)", gotScale, err)
-	}
-	for _, bad := range []string{``, `{}`, `{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":"2"}`, `{"replicas":2,"extra":1}`} {
-		if _, err := DecodeScaleParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("DecodeScaleParams(%s) succeeded, want error", bad)
-		}
-	}
-
-	gotRollback, err := DecodeRollbackParams(json.RawMessage(`{"revision":2}`))
-	if err != nil || gotRollback.Revision != 2 {
-		t.Fatalf("DecodeRollbackParams = (%+v, %v)", gotRollback, err)
-	}
-	for _, bad := range []string{``, `{}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":2,"extra":true}`} {
-		if _, err := DecodeRollbackParams(json.RawMessage(bad)); err == nil {
-			t.Errorf("DecodeRollbackParams(%s) succeeded, want error", bad)
-		}
-	}
-}
-
-func TestValidateFromPreview(t *testing.T) {
-	validDigest := "v1:sha256:" + strings.Repeat("a", 64)
-	obj := ObjectRef{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "prod", Name: "web", UID: "uid-1"}
-
-	good := []FromPreview{
-		{
-			Digest: validDigest, ActionVersion: 1, APIVersion: "apps/v1",
-			Preconditions: []Precondition{{Object: obj, Strategy: PreconditionResourceVersion, UID: "uid-1", ResourceVersion: "42"}},
-		},
-		{
-			Digest: validDigest, ActionVersion: 1, APIVersion: "apps/v1",
-			Preconditions: []Precondition{{Object: obj, Strategy: PreconditionFieldTest, UID: "uid-1", FieldTests: []FieldAssertion{{Path: "/spec/replicas", Value: int64(2)}}}},
-		},
-		{
-			Digest: validDigest, ActionVersion: 1, APIVersion: "v1",
-			Preconditions: []Precondition{{Object: ObjectRef{APIVersion: "v1", Kind: "Pod", Namespace: "prod", Name: "p1", UID: "pod-1"}, Strategy: PreconditionUIDOnly, UID: "pod-1"}},
-		},
-	}
-	for i := range good {
-		if err := ValidateFromPreview(&good[i]); err != nil {
-			t.Errorf("good[%d] failed: %v", i, err)
-		}
-	}
-
-	bad := []*FromPreview{
-		nil,
-		{Digest: "sha256:bad", ActionVersion: 1, APIVersion: "apps/v1", Preconditions: good[0].Preconditions},
-		{Digest: validDigest, ActionVersion: 0, APIVersion: "apps/v1", Preconditions: good[0].Preconditions},
-		{Digest: validDigest, ActionVersion: 1, APIVersion: "", Preconditions: good[0].Preconditions},
-		{Digest: validDigest, ActionVersion: 1, APIVersion: "apps/v1"},
-		{Digest: validDigest, ActionVersion: 1, APIVersion: "apps/v1", Preconditions: []Precondition{{Object: obj, Strategy: PreconditionResourceVersion, UID: "uid-1"}}},
-		{Digest: validDigest, ActionVersion: 1, APIVersion: "apps/v1", Preconditions: []Precondition{{Object: obj, Strategy: PreconditionFieldTest, UID: "uid-1", FieldTests: []FieldAssertion{{Path: "no-slash", Value: 1}}}}},
-		{Digest: validDigest, ActionVersion: 1, APIVersion: "v1", Preconditions: []Precondition{{Object: obj, Strategy: PreconditionUIDOnly, UID: "uid-1", ResourceVersion: "10"}}},
-	}
-	for i, fp := range bad {
-		if err := ValidateFromPreview(fp); err == nil {
-			t.Errorf("bad[%d] unexpectedly succeeded", i)
-		}
+	if string(out) != raw {
+		t.Fatalf("FromPreview round-trip = %s, want %s", out, raw)
 	}
 }

@@ -2,12 +2,10 @@ package resourceactions
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -28,57 +26,35 @@ type rollbackPreviewDetail struct {
 }
 
 type preparedRollbackState struct {
+	gvr        schema.GroupVersionResource
 	apiVersion string
 	targetUID  types.UID
 	plan       *k8score.DeploymentRollbackPlan
 }
 
 func registerRollbackAction(e *Engine) error {
-	key := ActionKey{Group: "apps", Kind: "Deployment", Action: "rollback"}
-	id := key.ID()
-
-	def := ActionDefinition{
-		Key:              key,
-		ActionVersion:    1,
-		Family:           FamilyWorkloadRollback,
-		Scope:            pkgactions.ScopeNamespaced,
-		Observe:          false,
-		ParametersSchema: pkgactions.RollbackParametersSchema,
-		PreviewPermissions: []Permission{
-			{Group: "apps", Resource: "deployments", Verb: "get"},
-			{Group: "apps", Resource: "replicasets", Verb: "list"},
-		},
-		ExecutePermissions: []Permission{
-			{Group: "apps", Resource: "deployments", Verb: "patch"},
-		},
-		DecodeParams: func(raw json.RawMessage) (any, error) {
-			return pkgactions.DecodeRollbackParams(raw)
-		},
-		ValidateGuard: func(pre pkgactions.Precondition) error {
-			if pre.Strategy != pkgactions.PreconditionResourceVersion {
-				return fmt.Errorf("%s requires %q precondition strategy", id, pkgactions.PreconditionResourceVersion)
-			}
-			return nil
-		},
+	def, err := e.newAction("apps/Deployment/rollback")
+	if err != nil {
+		return err
 	}
+	def.ParametersSchema = rollbackParametersSchema
+	def.DecodeParams = decodeRollbackParams
+	def.Permissions = []Permission{
+		{Group: "apps", Resource: "deployments", Verb: "get"},
+		{Group: "apps", Resource: "replicasets", Verb: "list"},
+		{Group: "apps", Resource: "deployments", Verb: "patch"},
+	}
+	def.ValidateGuard = requireStrategyGuard(def.ID, PreconditionResourceVersion)
 
 	def.Prepare = func(ctx context.Context, call ActionCall, rawParams any) (*PreparedAction, error) {
 		params := rawParams.(pkgactions.RollbackParams)
-		gvr, apiVersion, err := def.ResolveTargetGVR(call.ResolveGVR)
+		gvr, apiVersion, live, uid, err := fetchDynamicTarget(ctx, def, call)
 		if err != nil {
 			return nil, err
 		}
 		targetDesc := fmt.Sprintf("Deployment %s/%s", call.Target.Namespace, call.Target.Name)
-		live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil, ClassifyReadError(err, targetDesc)
-		}
-		uid := string(live.GetUID())
-		if call.ExpectedUID != "" && uid != call.ExpectedUID {
-			return nil, ErrTargetReplaced(targetDesc + " was replaced after preview")
-		}
-		if uid == "" {
-			return nil, ErrActionNotApplicable(targetDesc+" has no metadata.uid", nil)
+		if !live.GetDeletionTimestamp().IsZero() {
+			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
 
 		wm := k8score.NewWorkloadManager(call.Client, nil)
@@ -96,13 +72,8 @@ func registerRollbackAction(e *Engine) error {
 			}
 		}
 
-		objRef := pkgactions.ObjectRef{
-			APIVersion: apiVersion,
-			Kind:       "Deployment",
-			Namespace:  call.Target.Namespace,
-			Name:       call.Target.Name,
-			UID:        uid,
-		}
+		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
+		objRef := targetObjectRef(apiVersion, "Deployment", call.Target.Namespace, call.Target.Name, uid)
 		deltas := make([]pkgactions.Delta, 0, len(plan.Diff.ImageChanges))
 		for _, img := range plan.Diff.ImageChanges {
 			deltas = append(deltas, pkgactions.Delta{
@@ -117,21 +88,11 @@ func registerRollbackAction(e *Engine) error {
 			summary = fmt.Sprintf("Deployment %s/%s already runs the pod template of revision %d (no-op)", call.Target.Namespace, call.Target.Name, params.Revision)
 		}
 
-		// Hash the exact unstructured template & annotation maps the patch writes
-		// while keeping raw templates and annotation values out of all public fields.
+		digestChanges := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{}}}
 		return &PreparedAction{
-			Target: pkgactions.ResolvedTarget{
-				Namespace:  call.Target.Namespace,
-				Name:       call.Target.Name,
-				UID:        uid,
-				APIVersion: apiVersion,
-			},
+			Target:  target,
 			Summary: summary,
-			Changes: []pkgactions.Change{{
-				Object:     objRef,
-				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     deltas,
-			}},
+			Changes: []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: deltas}},
 			Detail: rollbackPreviewDetail{
 				Revision:              plan.Revision,
 				ReplicaSetName:        plan.ReplicaSetName,
@@ -140,48 +101,25 @@ func registerRollbackAction(e *Engine) error {
 				ImageChanges:          plan.Diff.ImageChanges,
 				ChangedAnnotationKeys: plan.Diff.ChangedAnnotationKeys,
 			},
-			Preconditions: []pkgactions.Precondition{{
+			Preconditions: []Precondition{{
 				Object:          objRef,
-				Strategy:        pkgactions.PreconditionResourceVersion,
+				Strategy:        PreconditionResourceVersion,
 				UID:             uid,
 				ResourceVersion: live.GetResourceVersion(),
 			}},
-			DigestInput: pkgactions.DigestInput{
-				Version:       pkgactions.ContractVersion,
-				ActionID:      id,
-				ActionVersion: def.ActionVersion,
-				Target: pkgactions.DigestTarget{
-					Group:      "apps",
-					Kind:       "Deployment",
-					Namespace:  call.Target.Namespace,
-					Name:       call.Target.Name,
-					UID:        uid,
-					APIVersion: apiVersion,
-				},
-				Parameters: map[string]any{"revision": params.Revision},
-				Changes: []pkgactions.DigestChange{{
-					Object: pkgactions.DigestObject{
-						APIVersion: apiVersion,
-						Kind:       "Deployment",
-						Namespace:  call.Target.Namespace,
-						Name:       call.Target.Name,
-						UID:        uid,
-					},
-					ChangeType: pkgactions.ChangeTypeUpdate,
-					Deltas:     []pkgactions.DigestDelta{},
-				}},
-				Inputs: map[string]any{
-					"replicaSetName":    plan.ReplicaSetName,
-					"replicaSetUid":     string(plan.ReplicaSetUID),
-					"liveTemplate":      plan.LiveTemplate,
-					"targetTemplate":    plan.TargetTemplate,
-					"liveAnnotations":   plan.LiveNonKeptAnnotations,
-					"targetAnnotations": plan.TargetNonKeptAnnotations,
-					"noop":              plan.SameTemplate,
-				},
-			},
-			Noop: plan.SameTemplate,
+			DigestInput: buildDigestInput(def, target, map[string]any{"revision": params.Revision}, digestChanges, map[string]any{
+				"replicaSetName":    plan.ReplicaSetName,
+				"replicaSetUid":     string(plan.ReplicaSetUID),
+				"liveTemplate":      plan.LiveTemplate,
+				"targetTemplate":    plan.TargetTemplate,
+				"liveAnnotations":   plan.LiveNonKeptAnnotations,
+				"targetAnnotations": plan.TargetNonKeptAnnotations,
+				"noop":              plan.SameTemplate,
+			}),
+			Noop:         plan.SameTemplate,
+			TargetObject: live,
 			State: preparedRollbackState{
+				gvr:        gvr,
 				apiVersion: apiVersion,
 				targetUID:  types.UID(uid),
 				plan:       plan,
@@ -189,9 +127,9 @@ func registerRollbackAction(e *Engine) error {
 		}, nil
 	}
 
-	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, fp pkgactions.FromPreview, _ string) (*ExecuteResult, error) {
+	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedRollbackState)
-		pre := fp.Preconditions[0]
+		pre := pres[0]
 		targetDesc := fmt.Sprintf("Deployment %s/%s", call.Target.Namespace, call.Target.Name)
 		wm := k8score.NewWorkloadManager(call.Client, nil)
 		updated, err := wm.ApplyDeploymentRollbackPatch(
@@ -204,25 +142,14 @@ func registerRollbackAction(e *Engine) error {
 			st.plan.RestoredAnnotations,
 		)
 		if err != nil {
-			return nil, ClassifyPreconditionedWriteError(err, targetDesc)
+			return nil, ClassifyJSONPatchWriteError(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, string(st.targetUID), err, targetDesc)
 		}
 		if !k8score.ConfirmDeploymentRollbackStored(updated, st.targetUID, st.plan.TargetTemplate, st.plan.RestoredAnnotations) {
 			return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected template and annotations", nil)
 		}
 		return &ExecuteResult{
-			HTTPStatus: http.StatusOK,
-			Outcome:    pkgactions.OutcomeApplied,
-			Effects: []pkgactions.Effect{{
-				Object: pkgactions.ObjectRef{
-					APIVersion: st.apiVersion,
-					Kind:       "Deployment",
-					Namespace:  updated.GetNamespace(),
-					Name:       updated.GetName(),
-					UID:        string(updated.GetUID()),
-				},
-				ResourceVersion: updated.GetResourceVersion(),
-				Generation:      updated.GetGeneration(),
-			}},
+			Outcome: pkgactions.OutcomeApplied,
+			Effects: singleObjectEffect(st.apiVersion, "Deployment", updated),
 		}, nil
 	}
 

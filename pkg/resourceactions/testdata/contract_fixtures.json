@@ -258,15 +258,24 @@
       }
     },
     "response": {
-      "actionId": "apps/Deployment/scale",
-      "actionVersion": 1,
-      "access": "allowed",
-      "checkedAs": {
-        "user": "alice@example.com",
-        "groups": [
-          "devs"
-        ]
+      "access": "allowed"
+    }
+  },
+  "facts": {
+    "knownPresent": {
+      "state": "known",
+      "value": {
+        "kind": "HorizontalPodAutoscaler",
+        "name": "checkout-hpa"
       }
+    },
+    "knownAbsent": {
+      "state": "known",
+      "value": null
+    },
+    "incomplete": {
+      "state": "incomplete",
+      "reason": "forbidden"
     }
   },
   "preview": {
@@ -401,6 +410,23 @@
         }
       ]
     },
+    "replayedResponse": {
+      "executionId": "exec-01J0000001",
+      "outcome": "applied",
+      "effects": [
+        {
+          "object": {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "shop",
+            "name": "checkout",
+            "uid": "uid-deploy-1"
+          },
+          "resourceVersion": "43",
+          "generation": 2
+        }
+      ]
+    },
     "noopResponse": {
       "executionId": "exec-01J0000002",
       "outcome": "noop",
@@ -414,13 +440,7 @@
     },
     "acceptedResponse": {
       "executionId": "exec-01J0000003",
-      "outcome": "accepted",
-      "executedAs": {
-        "user": "alice@example.com",
-        "groups": [
-          "devs"
-        ]
-      }
+      "outcome": "accepted"
     }
   },
   "observe": {
@@ -443,9 +463,8 @@
               "name": "nightly",
               "uid": "uid-cj-1"
             },
-            "strategy": "resource_version",
-            "uid": "uid-cj-1",
-            "resourceVersion": "10"
+            "strategy": "uid_only",
+            "uid": "uid-cj-1"
           }
         ]
       }
@@ -455,12 +474,6 @@
       "dispatch": {
         "state": "landed",
         "terminal": true
-      },
-      "observedAs": {
-        "user": "radar:ai:org-1",
-        "groups": [
-          "radar:ai:reader"
-        ]
       }
     },
     "unknownResponse": {
@@ -468,12 +481,6 @@
       "dispatch": {
         "state": "unknown",
         "terminal": false
-      },
-      "observedAs": {
-        "user": "radar:ai:org-1",
-        "groups": [
-          "radar:ai:reader"
-        ]
       }
     }
   },

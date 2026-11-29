@@ -1,6 +1,7 @@
 package resourceactions
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -12,27 +13,60 @@ type contractFixtureFile struct {
 	Catalog         CatalogResponse `json:"catalog"`
 	Access          struct {
 		Request  json.RawMessage `json:"request"`
-		Response AccessResponse  `json:"response"`
+		Response json.RawMessage `json:"response"`
 	} `json:"access"`
 	Preview struct {
 		Request  json.RawMessage `json:"request"`
-		Response PreviewResponse `json:"response"`
+		Response json.RawMessage `json:"response"`
 	} `json:"preview"`
+	Facts map[string]json.RawMessage `json:"facts"`
 	Execute struct {
 		Request          json.RawMessage `json:"request"`
-		AppliedResponse  ExecuteResponse `json:"appliedResponse"`
-		NoopResponse     ExecuteResponse `json:"noopResponse"`
-		AcceptedResponse ExecuteResponse `json:"acceptedResponse"`
+		AppliedResponse  json.RawMessage `json:"appliedResponse"`
+		ReplayedResponse json.RawMessage `json:"replayedResponse"`
+		NoopResponse     json.RawMessage `json:"noopResponse"`
+		AcceptedResponse json.RawMessage `json:"acceptedResponse"`
 	} `json:"execute"`
 	Observe struct {
 		Request         json.RawMessage `json:"request"`
-		LandedResponse  ObserveResponse `json:"landedResponse"`
-		UnknownResponse ObserveResponse `json:"unknownResponse"`
+		LandedResponse  json.RawMessage `json:"landedResponse"`
+		UnknownResponse json.RawMessage `json:"unknownResponse"`
 	} `json:"observe"`
 	Errors []struct {
 		HTTPStatus int           `json:"httpStatus"`
 		Body       ErrorResponse `json:"body"`
 	} `json:"errors"`
+}
+
+func assertRoundTripExact[T any](t *testing.T, label string, raw json.RawMessage) T {
+	t.Helper()
+	var dst T
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&dst); err != nil {
+		t.Fatalf("%s decode into %T failed: %v", label, dst, err)
+	}
+	reencoded, err := json.Marshal(dst)
+	if err != nil {
+		t.Fatalf("%s re-marshal failed: %v", label, err)
+	}
+	var wantCompact bytes.Buffer
+	if err := json.Compact(&wantCompact, raw); err != nil {
+		t.Fatalf("%s compact failed: %v", label, err)
+	}
+	var gotObj, wantObj any
+	if err := json.Unmarshal(reencoded, &gotObj); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(wantCompact.Bytes(), &wantObj); err != nil {
+		t.Fatal(err)
+	}
+	gotNorm, _ := json.Marshal(gotObj)
+	wantNorm, _ := json.Marshal(wantObj)
+	if string(gotNorm) != string(wantNorm) {
+		t.Fatalf("%s wire drift:\n got: %s\nwant: %s", label, gotNorm, wantNorm)
+	}
+	return dst
 }
 
 func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
@@ -48,63 +82,32 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		t.Fatalf("contractVersion=%d actions=%d, want 1/14", fx.ContractVersion, len(fx.Catalog.Actions))
 	}
 
-	var accessReq AccessRequest
-	if err := UnmarshalStrictObject(fx.Access.Request, &accessReq); err != nil {
-		t.Fatalf("access request fixture invalid: %v", err)
-	}
-	var previewReq PreviewRequest
-	if err := UnmarshalStrictObject(fx.Preview.Request, &previewReq); err != nil {
-		t.Fatalf("preview request fixture invalid: %v", err)
-	}
-	if _, err := DecodeScaleParams(previewReq.Parameters); err != nil {
-		t.Fatalf("preview scale params invalid: %v", err)
-	}
-	if err := ValidateFromPreview(&fx.Preview.Response.FromPreview); err != nil {
-		t.Fatalf("preview response fromPreview invalid: %v", err)
+	assertRoundTripExact[AccessRequest](t, "access.request", fx.Access.Request)
+	assertRoundTripExact[AccessResponse](t, "access.response", fx.Access.Response)
+	assertRoundTripExact[PreviewRequest](t, "preview.request", fx.Preview.Request)
+	prevResp := assertRoundTripExact[PreviewResponse](t, "preview.response", fx.Preview.Response)
+	if len(prevResp.FromPreview.Preconditions) != 1 {
+		t.Fatalf("preview response preconditions = %d, want 1", len(prevResp.FromPreview.Preconditions))
 	}
 
-	var executeReq ExecuteRequest
-	if err := UnmarshalStrictObject(fx.Execute.Request, &executeReq); err != nil {
-		t.Fatalf("execute request fixture invalid: %v", err)
-	}
-	if err := ValidateExecutionID(executeReq.ExecutionID); err != nil {
-		t.Fatalf("execute request executionId invalid: %v", err)
-	}
-	if err := ValidateFromPreview(executeReq.FromPreview); err != nil {
-		t.Fatalf("execute request fromPreview invalid: %v", err)
+	for _, name := range []string{"knownPresent", "knownAbsent", "incomplete"} {
+		rawFact, ok := fx.Facts[name]
+		if !ok {
+			t.Fatalf("contract_fixtures.json missing facts.%s", name)
+		}
+		assertRoundTripExact[Fact](t, "facts."+name, rawFact)
 	}
 
-	// Pin that the preview fixture's digest matches the deployment_scale golden vector.
-	wantDigest, err := ComputeDigest(DigestInput{
-		Version:       1,
-		ActionID:      "apps/Deployment/scale",
-		ActionVersion: 1,
-		Target: DigestTarget{
-			Group: "apps", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid-deploy-1", APIVersion: "apps/v1",
-		},
-		Parameters: map[string]any{"replicas": int64(5)},
-		Changes: []DigestChange{{
-			Object:     DigestObject{APIVersion: "apps/v1", Kind: "Deployment", Namespace: "shop", Name: "checkout", UID: "uid-deploy-1"},
-			ChangeType: ChangeTypeUpdate,
-			Deltas:     []DigestDelta{{Path: "/spec/replicas", Before: int64(2), After: int64(5)}},
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if fx.Preview.Response.FromPreview.Digest != wantDigest {
-		t.Fatalf("preview fixture digest = %q, want %q", fx.Preview.Response.FromPreview.Digest, wantDigest)
-	}
+	assertRoundTripExact[ExecuteRequest](t, "execute.request", fx.Execute.Request)
+	assertRoundTripExact[ExecuteResponse](t, "execute.appliedResponse", fx.Execute.AppliedResponse)
+	assertRoundTripExact[ExecuteResponse](t, "execute.replayedResponse", fx.Execute.ReplayedResponse)
+	assertRoundTripExact[ExecuteResponse](t, "execute.noopResponse", fx.Execute.NoopResponse)
+	assertRoundTripExact[ExecuteResponse](t, "execute.acceptedResponse", fx.Execute.AcceptedResponse)
 
-	var observeReq ObserveRequest
-	if err := UnmarshalStrictObject(fx.Observe.Request, &observeReq); err != nil {
-		t.Fatalf("observe request fixture invalid: %v", err)
-	}
-	if err := ValidateFromPreview(observeReq.FromPreview); err != nil {
-		t.Fatalf("observe request fromPreview invalid: %v", err)
-	}
+	assertRoundTripExact[ObserveRequest](t, "observe.request", fx.Observe.Request)
+	assertRoundTripExact[ObserveResponse](t, "observe.landedResponse", fx.Observe.LandedResponse)
+	assertRoundTripExact[ObserveResponse](t, "observe.unknownResponse", fx.Observe.UnknownResponse)
 
-	// Verify all 15 D4 error codes are represented and honor the no-retry-after-dispatch invariant.
 	seenCodes := map[ErrorCode]bool{}
 	for _, e := range fx.Errors {
 		seenCodes[e.Body.Code] = true

@@ -6,14 +6,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	authv1 "k8s.io/api/authorization/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -73,6 +76,15 @@ func decodeD4Error(t *testing.T, rec *httptest.ResponseRecorder) pkgactions.Erro
 	return out
 }
 
+func decodeTestPrecondition(t *testing.T, raw json.RawMessage) resourceactions.Precondition {
+	t.Helper()
+	var pre resourceactions.Precondition
+	if err := resourceactions.UnmarshalStrictObject(raw, &pre); err != nil {
+		t.Fatalf("decode precondition %s: %v", raw, err)
+	}
+	return pre
+}
+
 func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 	uid           string
 	rv            string
@@ -102,22 +114,26 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 	}
 
 	eng := resourceactions.NewEngine()
-	// Namespaced test action (mirrors scale/restart envelope & observe).
 	if err := eng.Register(resourceactions.ActionDefinition{
-		Key:              resourceactions.ActionKey{Group: "apps", Kind: "Deployment", Action: "scale"},
-		ActionVersion:    1,
-		Family:           resourceactions.FamilyScale,
-		Scope:            pkgactions.ScopeNamespaced,
-		Observe:          true,
-		ParametersSchema: pkgactions.ScaleParametersSchema,
-		PreviewPermissions: []resourceactions.Permission{
-			{Group: "apps", Resource: "deployments", Verb: "get"},
+		ID: "apps/Deployment/scale",
+		ParametersSchema: func() map[string]any {
+			return map[string]any{
+				"type":                 "object",
+				"properties":           map[string]any{"replicas": map[string]any{"type": "integer", "minimum": 0, "maximum": 10000}},
+				"required":             []string{"replicas"},
+				"additionalProperties": false,
+			}
 		},
-		ExecutePermissions: []resourceactions.Permission{
+		Permissions: []resourceactions.Permission{
+			{Group: "apps", Resource: "deployments", Verb: "get"},
 			{Group: "apps", Resource: "deployments", Verb: "patch"},
 		},
 		DecodeParams: func(raw json.RawMessage) (any, error) {
-			return pkgactions.DecodeScaleParams(raw)
+			var p pkgactions.ScaleParams
+			if err := resourceactions.UnmarshalStrictObject(raw, &p); err != nil {
+				return nil, err
+			}
+			return p, nil
 		},
 		Prepare: func(_ context.Context, call resourceactions.ActionCall, p any) (*resourceactions.PreparedAction, error) {
 			if call.ExpectedUID != "" && state.uid != call.ExpectedUID {
@@ -128,102 +144,56 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 			}
 			sp := p.(pkgactions.ScaleParams)
 			objRef := pkgactions.ObjectRef{
-				APIVersion: "apps/v1",
-				Kind:       "Deployment",
-				Namespace:  call.Target.Namespace,
-				Name:       call.Target.Name,
-				UID:        state.uid,
+				APIVersion: "apps/v1", Kind: "Deployment", Namespace: call.Target.Namespace, Name: call.Target.Name, UID: state.uid,
 			}
+			changes := []pkgactions.Change{{
+				Object:     objRef,
+				ChangeType: pkgactions.ChangeTypeUpdate,
+				Deltas:     []pkgactions.Delta{{Path: "/spec/replicas", Before: state.replicas, After: int64(sp.Replicas)}},
+			}}
 			return &resourceactions.PreparedAction{
-				Target: pkgactions.ResolvedTarget{
-					Namespace:  call.Target.Namespace,
-					Name:       call.Target.Name,
-					UID:        state.uid,
-					APIVersion: "apps/v1",
-				},
-				Summary: "Scale deployment",
-				Changes: []pkgactions.Change{{
-					Object:     objRef,
-					ChangeType: pkgactions.ChangeTypeUpdate,
-					Deltas:     []pkgactions.Delta{{Path: "/spec/replicas", Before: state.replicas, After: int64(sp.Replicas)}},
-				}},
-				Preconditions: []pkgactions.Precondition{{
-					Object:          objRef,
-					Strategy:        pkgactions.PreconditionResourceVersion,
-					UID:             state.uid,
-					ResourceVersion: state.rv,
-				}},
-				DigestInput: pkgactions.DigestInput{
+				Target:        pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: state.uid, APIVersion: "apps/v1"},
+				Summary:       "Scale deployment",
+				Changes:       changes,
+				Preconditions: []resourceactions.Precondition{{Object: objRef, Strategy: resourceactions.PreconditionResourceVersion, UID: state.uid, ResourceVersion: state.rv}},
+				DigestInput: resourceactions.DigestInput{
 					Version:       1,
 					ActionID:      "apps/Deployment/scale",
 					ActionVersion: 1,
-					Target: pkgactions.DigestTarget{
-						Group:      "apps",
-						Kind:       "Deployment",
-						Namespace:  call.Target.Namespace,
-						Name:       call.Target.Name,
-						UID:        state.uid,
-						APIVersion: "apps/v1",
-					},
-					Parameters: map[string]any{"replicas": int64(sp.Replicas)},
-					Changes: []pkgactions.DigestChange{{
-						Object:     pkgactions.DigestObject{APIVersion: "apps/v1", Kind: "Deployment", Namespace: call.Target.Namespace, Name: call.Target.Name, UID: state.uid},
-						ChangeType: pkgactions.ChangeTypeUpdate,
-						Deltas:     []pkgactions.DigestDelta{{Path: "/spec/replicas", Before: state.replicas, After: int64(sp.Replicas)}},
-					}},
+					Target:        resourceactions.DigestTarget{Group: "apps", Kind: "Deployment", Namespace: call.Target.Namespace, Name: call.Target.Name, UID: state.uid, APIVersion: "apps/v1"},
+					Parameters:    map[string]any{"replicas": int64(sp.Replicas)},
+					Changes:       changes,
 				},
 				Noop: state.replicas == int64(sp.Replicas),
 			}, nil
 		},
-		Replay: func(_ context.Context, call resourceactions.ActionCall, fp pkgactions.FromPreview, executionID string) (*resourceactions.ExecuteResult, bool, error) {
+		Replay: func(_ context.Context, _ resourceactions.ActionCall, digest string, pres []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, bool, error) {
 			if state.landedID == "" || state.landedID != executionID {
 				return nil, false, nil
 			}
-			if state.landedDigest != fp.Digest {
+			if state.landedDigest != digest {
 				return nil, false, resourceactions.ErrExecutionConflict("executionId already used for a different attempt")
 			}
 			return &resourceactions.ExecuteResult{
-				HTTPStatus: http.StatusOK,
-				Outcome:    pkgactions.OutcomeApplied,
-				Effects: []pkgactions.Effect{{
-					Object:          fp.Preconditions[0].Object,
-					ResourceVersion: state.rv,
-					Generation:      2,
-				}},
+				Outcome: pkgactions.OutcomeApplied,
+				Effects: []pkgactions.Effect{{Object: pres[0].Object, ResourceVersion: state.rv, Generation: 2}},
 			}, true, nil
 		},
-		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, fp pkgactions.FromPreview, executionID string) (*resourceactions.ExecuteResult, error) {
+		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, digest string, _ []resourceactions.Precondition, executionID string) (*resourceactions.ExecuteResult, error) {
 			state.dispatchCount++
 			if state.dispatchErr != nil {
 				return nil, state.dispatchErr
 			}
 			if state.accepted {
-				return &resourceactions.ExecuteResult{
-					HTTPStatus: http.StatusAccepted,
-					Outcome:    pkgactions.OutcomeAccepted,
-				}, nil
+				return &resourceactions.ExecuteResult{Outcome: pkgactions.OutcomeAccepted}, nil
 			}
 			state.landedID = executionID
-			state.landedDigest = fp.Digest
+			state.landedDigest = digest
 			state.rv = "11"
 			return &resourceactions.ExecuteResult{
-				HTTPStatus: http.StatusOK,
-				Outcome:    pkgactions.OutcomeApplied,
-				Effects: []pkgactions.Effect{{
-					Object:          prepared.Preconditions[0].Object,
-					ResourceVersion: state.rv,
-					Generation:      2,
-				}},
+				Outcome: pkgactions.OutcomeApplied,
+				Effects: []pkgactions.Effect{{Object: prepared.Preconditions[0].Object, ResourceVersion: state.rv, Generation: 2}},
 			}, nil
-		},
-		ObserveEvidence: func(_ context.Context, _ resourceactions.ActionCall, fp pkgactions.FromPreview, executionID string) (pkgactions.ObserveDispatch, error) {
-			if state.landedID == executionID {
-				if state.landedDigest != fp.Digest {
-					return pkgactions.ObserveDispatch{}, resourceactions.ErrExecutionConflict("executionId mismatch")
-				}
-				return pkgactions.ObserveDispatch{State: pkgactions.ObserveStateLanded, Terminal: true}, nil
-			}
-			return pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: false}, nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -231,15 +201,10 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 
 	// Cluster-scoped test action to verify namespace rejection on cluster scope.
 	if err := eng.Register(resourceactions.ActionDefinition{
-		Key:           resourceactions.ActionKey{Group: "", Kind: "Node", Action: "cordon"},
-		ActionVersion: 1,
-		Family:        resourceactions.FamilyNode,
-		Scope:         pkgactions.ScopeCluster,
-		Observe:       false,
-		PreviewPermissions: []resourceactions.Permission{
+		ID:    "core/Node/cordon",
+		Scope: pkgactions.ScopeCluster,
+		Permissions: []resourceactions.Permission{
 			{Group: "", Resource: "nodes", Verb: "get"},
-		},
-		ExecutePermissions: []resourceactions.Permission{
 			{Group: "", Resource: "nodes", Verb: "patch"},
 		},
 		Prepare: func(_ context.Context, call resourceactions.ActionCall, _ any) (*resourceactions.PreparedAction, error) {
@@ -248,17 +213,17 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 				Target:        pkgactions.ResolvedTarget{Name: call.Target.Name, UID: "node-uid-1", APIVersion: "v1"},
 				Summary:       "Cordon node",
 				Changes:       []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{{Path: "/spec/unschedulable", Before: false, After: true}}}},
-				Preconditions: []pkgactions.Precondition{{Object: objRef, Strategy: pkgactions.PreconditionResourceVersion, UID: "node-uid-1", ResourceVersion: "1"}},
-				DigestInput: pkgactions.DigestInput{
+				Preconditions: []resourceactions.Precondition{{Object: objRef, Strategy: resourceactions.PreconditionResourceVersion, UID: "node-uid-1", ResourceVersion: "1"}},
+				DigestInput: resourceactions.DigestInput{
 					Version:       1,
 					ActionID:      "core/Node/cordon",
 					ActionVersion: 1,
-					Target:        pkgactions.DigestTarget{Group: "", Kind: "Node", Name: call.Target.Name, UID: "node-uid-1", APIVersion: "v1"},
+					Target:        resourceactions.DigestTarget{Group: "", Kind: "Node", Name: call.Target.Name, UID: "node-uid-1", APIVersion: "v1"},
 				},
 			}, nil
 		},
-		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, _ pkgactions.FromPreview, _ string) (*resourceactions.ExecuteResult, error) {
-			return &resourceactions.ExecuteResult{HTTPStatus: http.StatusOK, Outcome: pkgactions.OutcomeApplied, Effects: []pkgactions.Effect{{Object: prepared.Preconditions[0].Object, ResourceVersion: "2"}}}, nil
+		Dispatch: func(_ context.Context, _ resourceactions.ActionCall, prepared *resourceactions.PreparedAction, _ string, _ []resourceactions.Precondition, _ string) (*resourceactions.ExecuteResult, error) {
+			return &resourceactions.ExecuteResult{Outcome: pkgactions.OutcomeApplied, Effects: []pkgactions.Effect{{Object: prepared.Preconditions[0].Object, ResourceVersion: "2"}}}, nil
 		},
 	}); err != nil {
 		t.Fatal(err)
@@ -268,6 +233,7 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 }
 
 func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
+	t.Cleanup(k8s.SetTestLocalMode())
 	eng, state := newContractTestEngine(t)
 	s := setupMountedD4TestServer(t, Config{}, eng, nil, nil)
 
@@ -443,10 +409,13 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 		t.Fatalf("execute resp=%+v dispatchCount=%d", execResp, state.dispatchCount)
 	}
 
-	// Replay same executionId + same digest succeeds without incrementing dispatchCount.
+	// Replay same executionId + same digest succeeds without incrementing dispatchCount and omits executedAs.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", execReq, nil)
 	if rec.Code != http.StatusOK || state.dispatchCount != beforeDispatch+1 {
 		t.Fatalf("replay status=%d dispatchCount=%d body=%s", rec.Code, state.dispatchCount, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("replay must not claim executedAs when source actor evidence is absent: %s", rec.Body.String())
 	}
 
 	// Replay same executionId + different digest -> 409 execution_conflict.
@@ -478,6 +447,9 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	if obsResp.Dispatch.State != pkgactions.ObserveStateLanded || !obsResp.Dispatch.Terminal {
 		t.Fatalf("observe resp = %+v", obsResp)
 	}
+	if strings.Contains(rec.Body.String(), `"observedAs"`) {
+		t.Fatalf("observe must use minimal envelope without observedAs: %s", rec.Body.String())
+	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/observe", pkgactions.ObserveRequest{
 		ExecutionID: "exec-node-1",
 		Target:      pkgactions.TargetRef{Name: "node-1"},
@@ -503,8 +475,11 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	if accResp.Outcome != pkgactions.OutcomeAccepted || accResp.ExecutionID != "exec-accepted" {
 		t.Fatalf("accepted resp = %+v", accResp)
 	}
+	if strings.Contains(rec.Body.String(), `"effects"`) || strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("202 accepted envelope must contain only executionId and outcome: %s", rec.Body.String())
+	}
 
-	// Noop path (replicas already 2) -> 200 noop with zero dispatch.
+	// Noop path (replicas already 2) -> 200 noop with zero dispatch and explicit empty effects [].
 	state.accepted = false
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":2}}`, nil)
 	var noopPreview pkgactions.PreviewResponse
@@ -520,6 +495,9 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	}, nil)
 	if rec.Code != http.StatusOK || state.dispatchCount != beforeNoop {
 		t.Fatalf("noop status=%d dispatchCount=%d body=%s", rec.Code, state.dispatchCount, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"effects":[]`) {
+		t.Fatalf("noop response must include empty effects array: %s", rec.Body.String())
 	}
 	var noopResp pkgactions.ExecuteResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &noopResp); err != nil {
@@ -569,16 +547,17 @@ func TestMountedD4IdentityAndAccessEnforcement(t *testing.T) {
 
 	// Read-only background identity CAN preview and access, CANNOT execute (even with no request flag!).
 	bgUser := &auth.User{Username: "radar:ai:org-1", Groups: []string{"radar:ai:reader"}, System: true}
+	// Access request is target-only (rejects extra actionVersion).
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/access", `{"target":{"namespace":"shop","name":"web"},"actionVersion":1}`, bgUser)
+	if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
+		t.Fatalf("access with extra field: status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/access", `{"target":{"namespace":"shop","name":"web"}}`, bgUser)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("bg access status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	var acc pkgactions.AccessResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &acc); err != nil {
-		t.Fatal(err)
-	}
-	if acc.Access != pkgactions.AccessAllowed || acc.CheckedAs.User != "radar:ai:org-1" || lastImpersonateUser != "radar:ai:org-1" {
-		t.Fatalf("bg access = %+v (impersonated=%q)", acc, lastImpersonateUser)
+	if strings.TrimSpace(rec.Body.String()) != `{"access":"allowed"}` || lastImpersonateUser != "radar:ai:org-1" {
+		t.Fatalf("bg access body=%q (impersonated=%q), want minimal verdict", rec.Body.String(), lastImpersonateUser)
 	}
 
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, bgUser)
@@ -623,7 +602,7 @@ func TestMountedD4IdentityAndAccessEnforcement(t *testing.T) {
 		t.Fatalf("user-token without token execute: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Human with token succeeds!
+	// Human executes -> executedAs echoes Alice; Bob replaying the same executionId must NOT claim Bob wrote it.
 	pkgauth.SetCredentialMode(pkgauth.CredentialsImpersonate)
 	human := &auth.User{Username: "alice@example.com", Groups: []string{"devs"}}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
@@ -639,8 +618,22 @@ func TestMountedD4IdentityAndAccessEnforcement(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &execResp); err != nil {
 		t.Fatal(err)
 	}
-	if execResp.ExecutedAs.User != "alice@example.com" {
+	if execResp.ExecutedAs == nil || execResp.ExecutedAs.User != "alice@example.com" {
 		t.Fatalf("executedAs = %+v", execResp.ExecutedAs)
+	}
+
+	bob := &auth.User{Username: "bob@example.com", Groups: []string{"ops"}}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "shop", Name: "web"},
+		Parameters:  json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "exec-human-ok",
+		FromPreview: &preview.FromPreview,
+	}, bob)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bob replay status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "bob@example.com") || strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("replay falsely attributed old attempt: %s", rec.Body.String())
 	}
 
 	// Access denied verdict.
@@ -649,10 +642,253 @@ func TestMountedD4IdentityAndAccessEnforcement(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("denied access status=%d", rec.Code)
 	}
+	var acc pkgactions.AccessResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &acc); err != nil {
 		t.Fatal(err)
 	}
 	if acc.Access != pkgactions.AccessDenied {
 		t.Fatalf("access verdict = %q, want denied", acc.Access)
+	}
+}
+
+func TestMountedD4TrustedTunnelMarkerAndInClusterIdentity(t *testing.T) {
+	eng, _ := newContractTestEngine(t)
+	// Neither auth.enabled nor CloudTunnelConfigured is set.
+	s := setupMountedD4TestServer(t, Config{}, eng, nil, nil)
+	prevCfg := k8s.SetTestConfig(&rest.Config{
+		Host: "http://apiserver.test",
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			return rec.Result(), nil
+		}),
+	})
+	t.Cleanup(func() { k8s.SetTestConfig(prevCfg) })
+
+	// 1. Trusted tunnel request marker alone MUST enforce human identity on execute.
+	tunneled := cloud.AuthenticatedTunnelHandler(s.router)
+	bgUser := &auth.User{Username: "radar:ai:org-1", Groups: []string{"radar:ai:reader"}, System: true}
+	rec := doD4Request(t, tunneled, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, nil)
+	if rec.Code != http.StatusUnauthorized || decodeD4Error(t, rec).Code != pkgactions.ErrCodeIdentityRequired {
+		t.Fatalf("unauth tunneled preview: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rec = doD4Request(t, tunneled, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, bgUser)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bg tunneled preview: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	rec = doD4Request(t, tunneled, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "tunnel-bg", FromPreview: &prev.FromPreview,
+	}, bgUser)
+	if rec.Code != http.StatusForbidden || decodeD4Error(t, rec).Code != pkgactions.ErrCodeIdentityRequired {
+		t.Fatalf("bg tunneled execute: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Auth-disabled in-cluster mode must NOT report "local-kubeconfig".
+	prevInCluster := k8s.ForceInCluster
+	k8s.ForceInCluster = true
+	t.Cleanup(func() { k8s.ForceInCluster = prevInCluster })
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("in-cluster preview: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var inClusterPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &inClusterPrev)
+	if inClusterPrev.PreviewedAs.User != "in-cluster-serviceaccount" {
+		t.Fatalf("in-cluster previewedAs = %+v, want in-cluster-serviceaccount", inClusterPrev.PreviewedAs)
+	}
+}
+
+func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SetTestLocalMode())
+
+	a, b := fakeCluster(t), fakeCluster(t)
+	idA := install(t, "cluster-a", a)
+
+	eng, _ := newContractTestEngine(t)
+	s := New(Config{DevMode: true})
+	s.actionEngine = eng
+
+	// Preview on cluster A succeeds with X-Radar-Connection: idA.
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/preview",
+		strings.NewReader(`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(connectionHeader, idA)
+	rec := httptest.NewRecorder()
+	s.router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview on cluster A: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var prev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+
+	// Switch Radar's active connection to cluster B.
+	_ = install(t, "cluster-b", b)
+
+	// Refresh-preview, execute, observe, and access carrying stale idA all fail closed with 409 preview_mismatch.
+	execBody, _ := json.Marshal(pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "ctx-switch-1", FromPreview: &prev.FromPreview,
+	})
+	obsBody, _ := json.Marshal(pkgactions.ObserveRequest{
+		ExecutionID: "ctx-switch-1", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev.FromPreview,
+	})
+	for _, tc := range []struct {
+		stage string
+		body  string
+	}{
+		{"access", `{"target":{"namespace":"shop","name":"web"}}`},
+		{"preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`},
+		{"execute", string(execBody)},
+		{"observe", string(obsBody)},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/"+tc.stage, strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			r.Header.Set(connectionHeader, idA)
+			w := httptest.NewRecorder()
+			s.router.ServeHTTP(w, r)
+			if w.Code != http.StatusConflict {
+				t.Fatalf("%s with stale connection: status=%d, want 409: %s", tc.stage, w.Code, w.Body.String())
+			}
+			if e := decodeD4Error(t, w); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("%s stale connection error = %+v", tc.stage, e)
+			}
+		})
+	}
+	if len(b.Actions()) != 0 {
+		t.Fatalf("stale connection calls touched cluster B: %v", b.Actions())
+	}
+}
+
+func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *testing.T) {
+	dep := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "Deployment",
+		"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "dep-uid-1", "resourceVersion": "10"},
+		"spec":     map[string]any{"replicas": int64(2)},
+	}}
+	getCount := 0
+	s, _ := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web" {
+			getCount++
+			_ = json.NewEncoder(w).Encode(dep.Object)
+			return
+		}
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	})
+
+	// 1. PR3 facts seam: Engine.Preview passes live UID-verified TargetObject to CollectFacts with zero extra GETs.
+	def, ok := resourceactions.DefaultEngine().Lookup("apps/Deployment/scale")
+	if !ok {
+		t.Fatal("scale action missing")
+	}
+	var seenObj any
+	prevResp, actErr := resourceactions.DefaultEngine().Preview(t.Context(), def, resourceactions.ActionCall{
+		Client: s.getDynamicClientForRequest(httptest.NewRequest(http.MethodPost, "/", nil)),
+		Caller: pkgactions.CallerIdentity{User: "alice", Groups: []string{"devs"}},
+		CollectFacts: func(_ context.Context, _ resourceactions.ActionDefinition, _ pkgactions.ResolvedTarget, targetObj any) map[string]pkgactions.Fact {
+			seenObj = targetObj
+			return map[string]pkgactions.Fact{
+				"autoscaler": {State: pkgactions.FactStateKnown, Value: nil},
+				"gitops":     {State: pkgactions.FactStateIncomplete, Reason: "forbidden"},
+			}
+		},
+	}, pkgactions.PreviewRequest{
+		Target:     pkgactions.TargetRef{Namespace: "shop", Name: "web"},
+		Parameters: json.RawMessage(`{"replicas":5}`),
+	})
+	if actErr != nil {
+		t.Fatalf("Preview failed: %v", actErr)
+	}
+	if getCount != 1 {
+		t.Fatalf("GET count = %d, want 1 (no extra GET for facts)", getCount)
+	}
+	liveObj, ok := seenObj.(*unstructured.Unstructured)
+	if !ok || string(liveObj.GetUID()) != "dep-uid-1" {
+		t.Fatalf("CollectFacts received %T (%v), want live UID-verified *unstructured.Unstructured", seenObj, seenObj)
+	}
+	rawPreview, _ := json.Marshal(prevResp)
+	if !strings.Contains(string(rawPreview), `"autoscaler":{"state":"known","value":null}`) ||
+		!strings.Contains(string(rawPreview), `"gitops":{"state":"incomplete","reason":"forbidden"}`) {
+		t.Fatalf("facts JSON = %s", rawPreview)
+	}
+
+	// 2. Guard strategy downgrade/tampering with identical digest is rejected before any write.
+	for _, tc := range []struct {
+		name       string
+		action     string
+		params     string
+		tamperPre  string
+		wantStatus int
+		wantCode   pkgactions.ErrorCode
+	}{
+		{
+			name:       "scale_downgrade_to_uid_only",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"uid_only","uid":"dep-uid-1"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_swap_field_test_to_rv_with_same_digest",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusConflict,
+			wantCode:   pkgactions.ErrCodePreviewStale,
+		},
+		{
+			name:       "scale_tamper_field_test_path",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/metadata/name","value":"web"}]}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_unknown_field_in_opaque_precondition",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/spec/replicas","value":2}],"extra":1}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "pause_swap_rv_to_field_test",
+			action:     "apps/Deployment/pause",
+			params:     `{}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"field_test","uid":"dep-uid-1","fieldTests":[{"path":"/spec/paused","value":false}]}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/preview",
+				map[string]any{"target": map[string]string{"namespace": "shop", "name": "web"}, "parameters": json.RawMessage(tc.params)}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
+			}
+			var p pkgactions.PreviewResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &p)
+			fp := p.FromPreview
+			fp.Preconditions = []json.RawMessage{json.RawMessage(tc.tamperPre)}
+
+			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/execute", pkgactions.ExecuteRequest{
+				Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(tc.params),
+				ExecutionID: "tamper-" + tc.name, FromPreview: &fp,
+			}, nil)
+			if rec.Code != tc.wantStatus || decodeD4Error(t, rec).Code != tc.wantCode {
+				t.Fatalf("%s: status=%d (want %d) body=%s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
+			}
+		})
 	}
 }

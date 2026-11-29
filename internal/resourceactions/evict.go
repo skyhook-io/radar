@@ -3,7 +3,6 @@ package resourceactions
 import (
 	"context"
 	"fmt"
-	"net/http"
 
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
@@ -32,30 +31,16 @@ type podEvictDetail struct {
 }
 
 func registerPodEvictAction(e *Engine) error {
-	key := ActionKey{Group: "", Kind: "Pod", Action: "evict"}
-	id := key.ID()
-
-	def := ActionDefinition{
-		Key:              key,
-		ActionVersion:    1,
-		Family:           FamilyPodEvict,
-		Scope:            pkgactions.ScopeNamespaced,
-		Observe:          false,
-		NeedsTypedClient: true,
-		ParametersSchema: pkgactions.EmptyParametersSchema,
-		PreviewPermissions: []Permission{
-			{Group: "", Resource: "pods", Verb: "get"},
-		},
-		ExecutePermissions: []Permission{
-			{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"},
-		},
-		ValidateGuard: func(pre pkgactions.Precondition) error {
-			if pre.Strategy != pkgactions.PreconditionUIDOnly {
-				return fmt.Errorf("%s requires %q precondition strategy", id, pkgactions.PreconditionUIDOnly)
-			}
-			return nil
-		},
+	def, err := e.newAction(ActionPodEvict)
+	if err != nil {
+		return err
 	}
+	def.NeedsTypedClient = true
+	def.Permissions = []Permission{
+		{Group: "", Resource: "pods", Verb: "get"},
+		{Group: "", Resource: "pods", Subresource: "eviction", Verb: "create"},
+	}
+	def.ValidateGuard = requireStrategyGuard(def.ID, PreconditionUIDOnly)
 
 	def.Prepare = func(ctx context.Context, call ActionCall, _ any) (*PreparedAction, error) {
 		targetDesc := fmt.Sprintf("Pod %s/%s", call.Target.Namespace, call.Target.Name)
@@ -86,14 +71,9 @@ func registerPodEvictAction(e *Engine) error {
 			return nil, ErrActionNotApplicable(assessment.Reason, nil)
 		}
 
-		warnings := buildPodEvictionWarnings(assessment)
-		objRef := pkgactions.ObjectRef{
-			APIVersion: "v1",
-			Kind:       "Pod",
-			Namespace:  pod.Namespace,
-			Name:       pod.Name,
-			UID:        uid,
-		}
+		target := pkgactions.ResolvedTarget{Namespace: pod.Namespace, Name: pod.Name, UID: uid, APIVersion: "v1"}
+		objRef := targetObjectRef("v1", "Pod", pod.Namespace, pod.Name, uid)
+		changes := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeEvict, Deltas: []pkgactions.Delta{}}}
 		inputs := map[string]any{}
 		if assessment.Controller != nil {
 			inputs["controllerKind"] = assessment.Controller.Kind
@@ -102,19 +82,10 @@ func registerPodEvictAction(e *Engine) error {
 		}
 
 		return &PreparedAction{
-			Target: pkgactions.ResolvedTarget{
-				Namespace:  pod.Namespace,
-				Name:       pod.Name,
-				UID:        uid,
-				APIVersion: "v1",
-			},
-			Summary: fmt.Sprintf("Evict Pod %s/%s (%s)", pod.Namespace, pod.Name, assessment.Reason),
-			Changes: []pkgactions.Change{{
-				Object:     objRef,
-				ChangeType: pkgactions.ChangeTypeEvict,
-				Deltas:     []pkgactions.Delta{},
-			}},
-			Warnings: warnings,
+			Target:   target,
+			Summary:  fmt.Sprintf("Evict Pod %s/%s (%s)", pod.Namespace, pod.Name, assessment.Reason),
+			Changes:  changes,
+			Warnings: buildPodEvictionWarnings(assessment),
 			Detail: podEvictDetail{
 				NodeName:            assessment.NodeName,
 				Phase:               assessment.Phase,
@@ -127,48 +98,18 @@ func registerPodEvictAction(e *Engine) error {
 				BlockingPDB:         assessment.BlockingPDB,
 				PDBReason:           assessment.PDBReason,
 			},
-			Preconditions: []pkgactions.Precondition{{
-				Object:   objRef,
-				Strategy: pkgactions.PreconditionUIDOnly,
-				UID:      uid,
-			}},
-			DigestInput: pkgactions.DigestInput{
-				Version:       pkgactions.ContractVersion,
-				ActionID:      id,
-				ActionVersion: def.ActionVersion,
-				Target: pkgactions.DigestTarget{
-					Group:      "",
-					Kind:       "Pod",
-					Namespace:  pod.Namespace,
-					Name:       pod.Name,
-					UID:        uid,
-					APIVersion: "v1",
-				},
-				Parameters: map[string]any{},
-				Changes: []pkgactions.DigestChange{{
-					Object: pkgactions.DigestObject{
-						APIVersion: "v1",
-						Kind:       "Pod",
-						Namespace:  pod.Namespace,
-						Name:       pod.Name,
-						UID:        uid,
-					},
-					ChangeType: pkgactions.ChangeTypeEvict,
-					Deltas:     []pkgactions.DigestDelta{},
-				}},
-				Inputs: inputs,
-			},
-			Noop: false,
+			Preconditions: []Precondition{{Object: objRef, Strategy: PreconditionUIDOnly, UID: uid}},
+			DigestInput:   buildDigestInput(def, target, map[string]any{}, changes, inputs),
+			TargetObject:  pod,
 		}, nil
 	}
 
-	def.Dispatch = func(ctx context.Context, call ActionCall, _ *PreparedAction, fp pkgactions.FromPreview, _ string) (*ExecuteResult, error) {
-		pre := fp.Preconditions[0]
+	def.Dispatch = func(ctx context.Context, call ActionCall, _ *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		targetDesc := fmt.Sprintf("Pod %s/%s", call.Target.Namespace, call.Target.Name)
 		_, err := k8score.EvictPodOnce(ctx, call.TypedClient, k8score.PodEvictionRequest{
 			Namespace: call.Target.Namespace,
 			Name:      call.Target.Name,
-			UID:       types.UID(pre.UID),
+			UID:       types.UID(pres[0].UID),
 		})
 		if err != nil {
 			// Kubernetes eviction may update PDB status before returning a
@@ -177,9 +118,7 @@ func registerPodEvictAction(e *Engine) error {
 			return nil, ErrDispatchUnknown("eviction request for "+targetDesc+" did not return an accepted confirmation; inspect the Pod and PDB before retrying", err)
 		}
 		return &ExecuteResult{
-			HTTPStatus: http.StatusAccepted,
-			Outcome:    pkgactions.OutcomeAccepted,
-			AuditState: "accepted",
+			Outcome: pkgactions.OutcomeAccepted,
 		}, nil
 	}
 
@@ -193,11 +132,7 @@ func buildPodEvictionWarnings(a k8score.PodEvictionAssessment) []pkgactions.Warn
 		if a.BlockingPDB != "" && a.PDBReason != "" {
 			msg = fmt.Sprintf("PodDisruptionBudget %s may block eviction: %s", a.BlockingPDB, a.PDBReason)
 		}
-		out = append(out, pkgactions.Warning{
-			Code:     "pdb_may_block",
-			Severity: pkgactions.WarningSeverityWarn,
-			Message:  msg,
-		})
+		out = append(out, pkgactions.Warning{Code: "pdb_may_block", Severity: pkgactions.WarningSeverityWarn, Message: msg})
 	}
 	if !a.BypassesPDB && !a.PDBChecked {
 		out = append(out, pkgactions.Warning{

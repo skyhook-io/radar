@@ -1,15 +1,6 @@
 package resourceactions
 
-import (
-	"bytes"
-	"encoding/json"
-	"errors"
-	"fmt"
-	"math"
-	"strings"
-
-	kjson "sigs.k8s.io/json"
-)
+import "encoding/json"
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -18,21 +9,6 @@ const (
 
 	// DigestPrefix prefixes every v1 canonical preview digest.
 	DigestPrefix = "v1:sha256:"
-
-	// ExecutionIDAnnotation rides only on writes that already carry metadata
-	// (native restart pod-template annotations and Radar-created objects).
-	ExecutionIDAnnotation = "radar.skyhook.io/execution-id"
-
-	// ActionProvenanceAnnotation pairs with ExecutionIDAnnotation to bind an
-	// execution ID to its original action ID, target UID, and preview digest.
-	ActionProvenanceAnnotation = "radar.skyhook.io/action-provenance"
-
-	// MinScaleReplicas is the inclusive lower bound for scale requests.
-	MinScaleReplicas int32 = 0
-	// MaxScaleReplicas is the inclusive upper bound for scale requests.
-	MaxScaleReplicas int32 = 10000
-
-	maxExecutionIDLen = 128
 )
 
 // TargetScope specifies whether an action targets a namespaced or cluster-scoped resource.
@@ -43,7 +19,8 @@ const (
 	ScopeCluster    TargetScope = "cluster"
 )
 
-// ReviewedActionsCapability is published under GET /api/capabilities.
+// ReviewedActionsCapability is published under GET /api/capabilities so
+// embedded UIs and Hub can detect reviewed-action support before calling D4 routes.
 type ReviewedActionsCapability struct {
 	ContractVersion int        `json:"contractVersion"`
 	Actions         []ActionID `json:"actions"`
@@ -56,6 +33,7 @@ type CatalogResponse struct {
 }
 
 // CatalogEntry describes one static, caller-independent reviewable action.
+// EffectClasses is reserved for future effect classification and is [] in v1.
 type CatalogEntry struct {
 	ID               ActionID       `json:"id"`
 	ActionVersion    int            `json:"actionVersion"`
@@ -70,7 +48,7 @@ type CatalogEntry struct {
 
 // TargetRef identifies the target resource in a request body. Group and Kind
 // live in the URL path, never in the body. APIVersion is reserved for future
-// freeform actions.
+// freeform actions and is rejected by v1 typed actions.
 type TargetRef struct {
 	Namespace  string `json:"namespace,omitempty"`
 	Name       string `json:"name"`
@@ -85,7 +63,7 @@ type ResolvedTarget struct {
 	APIVersion string `json:"apiVersion"`
 }
 
-// ObjectRef identifies a Kubernetes object affected by or guarding an action.
+// ObjectRef identifies a Kubernetes object affected by an action.
 type ObjectRef struct {
 	APIVersion string `json:"apiVersion"`
 	Kind       string `json:"kind"`
@@ -94,10 +72,25 @@ type ObjectRef struct {
 	UID        string `json:"uid,omitempty"`
 }
 
-// CallerIdentity echoes the Kubernetes principal used for a stage.
+// CallerIdentity echoes the Kubernetes principal or auth-disabled request-local
+// identity used for preview or a fresh execute call.
 type CallerIdentity struct {
 	User   string   `json:"user"`
 	Groups []string `json:"groups"`
+}
+
+func (c CallerIdentity) MarshalJSON() ([]byte, error) {
+	groups := c.Groups
+	if groups == nil {
+		groups = []string{}
+	}
+	return json.Marshal(struct {
+		User   string   `json:"user"`
+		Groups []string `json:"groups"`
+	}{
+		User:   c.User,
+		Groups: groups,
+	})
 }
 
 // AccessVerdict is the advisory SelfSubjectAccessReview verdict from /access.
@@ -111,16 +104,12 @@ const (
 
 // AccessRequest is the closed request body for POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessRequest struct {
-	Target        TargetRef `json:"target"`
-	ActionVersion *int      `json:"actionVersion,omitempty"`
+	Target TargetRef `json:"target"`
 }
 
 // AccessResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/access.
 type AccessResponse struct {
-	ActionID      ActionID       `json:"actionId"`
-	ActionVersion int            `json:"actionVersion"`
-	Access        AccessVerdict  `json:"access"`
-	CheckedAs     CallerIdentity `json:"checkedAs"`
+	Access AccessVerdict `json:"access"`
 }
 
 // ChangeType classifies one planned mutation in preview.changes.
@@ -155,10 +144,36 @@ const (
 )
 
 // Fact is one named best-effort preview fact (never included in the digest).
+// Known absence serializes with literal "value": null; incomplete facts omit
+// "value" and carry "reason".
 type Fact struct {
 	State  FactState `json:"state"`
 	Value  any       `json:"value,omitempty"`
 	Reason string    `json:"reason,omitempty"`
+}
+
+func (f Fact) MarshalJSON() ([]byte, error) {
+	switch f.State {
+	case FactStateKnown:
+		return json.Marshal(struct {
+			State FactState `json:"state"`
+			Value any       `json:"value"`
+		}{
+			State: f.State,
+			Value: f.Value,
+		})
+	case FactStateIncomplete:
+		return json.Marshal(struct {
+			State  FactState `json:"state"`
+			Reason string    `json:"reason,omitempty"`
+		}{
+			State:  f.State,
+			Reason: f.Reason,
+		})
+	default:
+		type rawFact Fact
+		return json.Marshal(rawFact(f))
+	}
 }
 
 // WarningSeverity distinguishes advisory warnings from blocking conditions.
@@ -176,37 +191,14 @@ type Warning struct {
 	Message  string          `json:"message"`
 }
 
-// PreconditionStrategy names how an action guards a write on the API server.
-type PreconditionStrategy string
-
-const (
-	PreconditionResourceVersion PreconditionStrategy = "resource_version"
-	PreconditionFieldTest       PreconditionStrategy = "field_test"
-	PreconditionUIDOnly         PreconditionStrategy = "uid_only"
-)
-
-// FieldAssertion pins one JSON Pointer path and exact before-value for atomic JSON Patch test ops.
-type FieldAssertion struct {
-	Path  string `json:"path"`
-	Value any    `json:"value"`
-}
-
-// Precondition is one opaque per-object write guard returned by preview and
-// echoed verbatim by execute.
-type Precondition struct {
-	Object          ObjectRef            `json:"object"`
-	Strategy        PreconditionStrategy `json:"strategy"`
-	UID             string               `json:"uid"`
-	ResourceVersion string               `json:"resourceVersion,omitempty"`
-	FieldTests      []FieldAssertion     `json:"fieldTests,omitempty"`
-}
-
 // FromPreview is the copy-through block linking preview to execute and observe.
+// Preconditions are opaque JSON values owned by Radar; clients echo them
+// verbatim without inspecting or choosing guard mechanics.
 type FromPreview struct {
-	Digest        string         `json:"digest"`
-	ActionVersion int            `json:"actionVersion"`
-	APIVersion    string         `json:"apiVersion"`
-	Preconditions []Precondition `json:"preconditions"`
+	Digest        string            `json:"digest"`
+	ActionVersion int               `json:"actionVersion"`
+	APIVersion    string            `json:"apiVersion"`
+	Preconditions []json.RawMessage `json:"preconditions"`
 }
 
 // PreviewRequest is the closed request body for POST /api/resource-actions/{group}/{kind}/{verb}/preview.
@@ -255,12 +247,41 @@ type ExecuteRequest struct {
 }
 
 // ExecuteResponse is returned by POST /api/resource-actions/{group}/{kind}/{verb}/execute.
-// Status 200 carries applied|noop with effects; status 202 carries accepted.
+// Status 200 carries applied|noop with effects ([] for noop) and executedAs
+// when known (omitted on recovered replays where Kubernetes evidence does not
+// attribute the original actor). Status 202 carries accepted without effects.
 type ExecuteResponse struct {
-	ExecutionID string         `json:"executionId"`
-	Outcome     ExecuteOutcome `json:"outcome"`
-	ExecutedAs  CallerIdentity `json:"executedAs"`
-	Effects     []Effect       `json:"effects,omitempty"`
+	ExecutionID string          `json:"executionId"`
+	Outcome     ExecuteOutcome  `json:"outcome"`
+	ExecutedAs  *CallerIdentity `json:"executedAs,omitempty"`
+	Effects     []Effect        `json:"effects,omitempty"`
+}
+
+func (r ExecuteResponse) MarshalJSON() ([]byte, error) {
+	if r.Outcome == OutcomeAccepted {
+		return json.Marshal(struct {
+			ExecutionID string         `json:"executionId"`
+			Outcome     ExecuteOutcome `json:"outcome"`
+		}{
+			ExecutionID: r.ExecutionID,
+			Outcome:     r.Outcome,
+		})
+	}
+	effects := r.Effects
+	if effects == nil {
+		effects = []Effect{}
+	}
+	return json.Marshal(struct {
+		ExecutionID string          `json:"executionId"`
+		Outcome     ExecuteOutcome  `json:"outcome"`
+		ExecutedAs  *CallerIdentity `json:"executedAs,omitempty"`
+		Effects     []Effect        `json:"effects"`
+	}{
+		ExecutionID: r.ExecutionID,
+		Outcome:     r.Outcome,
+		ExecutedAs:  r.ExecutedAs,
+		Effects:     effects,
+	})
 }
 
 // DispatchObserveState reports whether /observe found matching dispatch evidence.
@@ -289,7 +310,6 @@ type ObserveRequest struct {
 type ObserveResponse struct {
 	ExecutionID string          `json:"executionId"`
 	Dispatch    ObserveDispatch `json:"dispatch"`
-	ObservedAs  CallerIdentity  `json:"observedAs"`
 }
 
 // RetryPolicy tells callers whether and how an error may be retried.
@@ -349,262 +369,4 @@ type ScaleParams struct {
 // RollbackParams are the closed parameters for Deployment rollback.
 type RollbackParams struct {
 	Revision int64 `json:"revision"`
-}
-
-// NoParams represents actions that accept no parameters.
-type NoParams struct{}
-
-// EmptyParametersSchema returns a closed JSON Schema rejecting any property.
-func EmptyParametersSchema() map[string]any {
-	return map[string]any{
-		"type":                 "object",
-		"properties":           map[string]any{},
-		"additionalProperties": false,
-	}
-}
-
-// ScaleParametersSchema returns the closed JSON Schema for scale actions.
-func ScaleParametersSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"replicas": map[string]any{
-				"type":    "integer",
-				"minimum": MinScaleReplicas,
-				"maximum": MaxScaleReplicas,
-			},
-		},
-		"required":             []string{"replicas"},
-		"additionalProperties": false,
-	}
-}
-
-// RollbackParametersSchema returns the closed JSON Schema for Deployment rollback.
-func RollbackParametersSchema() map[string]any {
-	return map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"revision": map[string]any{
-				"type":    "integer",
-				"minimum": 1,
-			},
-		},
-		"required":             []string{"revision"},
-		"additionalProperties": false,
-	}
-}
-
-// UnmarshalStrictObject decodes a single JSON object into dst, rejecting null,
-// non-objects, trailing tokens, duplicate keys, and unknown fields.
-func UnmarshalStrictObject(data []byte, dst any) error {
-	trimmed := bytes.TrimSpace(data)
-	if len(trimmed) == 0 {
-		return errors.New("request body is required")
-	}
-	if trimmed[0] != '{' {
-		return errors.New("request body must be a JSON object")
-	}
-	// Verify there is no trailing data beyond the first JSON value.
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	var raw json.RawMessage
-	if err := dec.Decode(&raw); err != nil {
-		return fmt.Errorf("invalid JSON: %w", err)
-	}
-	if dec.More() {
-		return errors.New("unexpected trailing data after JSON object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err == nil {
-		return errors.New("unexpected trailing data after JSON object")
-	}
-	strictErrs, err := kjson.UnmarshalStrict(trimmed, dst)
-	if err != nil {
-		return err
-	}
-	if len(strictErrs) > 0 {
-		return errors.Join(strictErrs...)
-	}
-	return nil
-}
-
-// ValidateTargetRef validates target scope and name rules (C8).
-func ValidateTargetRef(target TargetRef, scope TargetScope) error {
-	if strings.TrimSpace(target.Name) == "" || target.Name != strings.TrimSpace(target.Name) {
-		return errors.New("target.name must be a non-empty string without leading or trailing whitespace")
-	}
-	if target.APIVersion != "" {
-		return errors.New("target.apiVersion is reserved and not accepted by this action")
-	}
-	switch scope {
-	case ScopeNamespaced:
-		if strings.TrimSpace(target.Namespace) == "" || target.Namespace != strings.TrimSpace(target.Namespace) {
-			return errors.New("target.namespace is required for namespaced actions")
-		}
-	case ScopeCluster:
-		if target.Namespace != "" {
-			return errors.New("target.namespace must be omitted for cluster-scoped actions")
-		}
-	default:
-		return fmt.Errorf("unsupported target scope %q", scope)
-	}
-	return nil
-}
-
-// ValidateExecutionID validates a caller-supplied executionId.
-func ValidateExecutionID(id string) error {
-	if len(id) == 0 || len(id) > maxExecutionIDLen {
-		return fmt.Errorf("executionId must be 1 to %d characters", maxExecutionIDLen)
-	}
-	for i := 0; i < len(id); i++ {
-		c := id[i]
-		valid := (c >= 'a' && c <= 'z') ||
-			(c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') ||
-			c == '-' || c == '_' || c == '.' || c == ':'
-		if !valid {
-			return fmt.Errorf("executionId contains disallowed character %q", c)
-		}
-	}
-	return nil
-}
-
-// ValidateFromPreview checks structural validity of a copy-through FromPreview block.
-func ValidateFromPreview(fp *FromPreview) error {
-	if fp == nil {
-		return errors.New("fromPreview is required")
-	}
-	if !strings.HasPrefix(fp.Digest, DigestPrefix) || len(fp.Digest) != len(DigestPrefix)+64 {
-		return errors.New("fromPreview.digest must be a valid v1:sha256 digest")
-	}
-	for _, c := range fp.Digest[len(DigestPrefix):] {
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return errors.New("fromPreview.digest must contain lowercase hex")
-		}
-	}
-	if fp.ActionVersion <= 0 {
-		return errors.New("fromPreview.actionVersion must be a positive integer")
-	}
-	if strings.TrimSpace(fp.APIVersion) == "" {
-		return errors.New("fromPreview.apiVersion is required")
-	}
-	if len(fp.Preconditions) == 0 {
-		return errors.New("fromPreview.preconditions must not be empty")
-	}
-	for i, pre := range fp.Preconditions {
-		if strings.TrimSpace(pre.UID) == "" {
-			return fmt.Errorf("fromPreview.preconditions[%d].uid is required", i)
-		}
-		if strings.TrimSpace(pre.Object.APIVersion) == "" || strings.TrimSpace(pre.Object.Kind) == "" {
-			return fmt.Errorf("fromPreview.preconditions[%d].object must specify apiVersion and kind", i)
-		}
-		switch pre.Strategy {
-		case PreconditionResourceVersion:
-			if strings.TrimSpace(pre.ResourceVersion) == "" {
-				return fmt.Errorf("fromPreview.preconditions[%d].resourceVersion is required for strategy %q", i, pre.Strategy)
-			}
-			if len(pre.FieldTests) > 0 {
-				return fmt.Errorf("fromPreview.preconditions[%d].fieldTests must be omitted for strategy %q", i, pre.Strategy)
-			}
-		case PreconditionFieldTest:
-			if len(pre.FieldTests) == 0 {
-				return fmt.Errorf("fromPreview.preconditions[%d].fieldTests is required for strategy %q", i, pre.Strategy)
-			}
-			if pre.ResourceVersion != "" {
-				return fmt.Errorf("fromPreview.preconditions[%d].resourceVersion must be omitted for strategy %q", i, pre.Strategy)
-			}
-			for j, ft := range pre.FieldTests {
-				if !strings.HasPrefix(ft.Path, "/") {
-					return fmt.Errorf("fromPreview.preconditions[%d].fieldTests[%d].path must be a JSON pointer", i, j)
-				}
-			}
-		case PreconditionUIDOnly:
-			if pre.ResourceVersion != "" || len(pre.FieldTests) > 0 {
-				return fmt.Errorf("fromPreview.preconditions[%d] must not carry resourceVersion or fieldTests for strategy %q", i, pre.Strategy)
-			}
-		default:
-			return fmt.Errorf("fromPreview.preconditions[%d].strategy %q is not supported", i, pre.Strategy)
-		}
-	}
-	return nil
-}
-
-// DecodeNoParams validates that parameters are omitted or an empty JSON object "{}".
-func DecodeNoParams(raw json.RawMessage) (NoParams, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return NoParams{}, nil
-	}
-	if string(trimmed) == "null" {
-		return NoParams{}, errors.New("parameters must be an object, not null")
-	}
-	var empty struct{}
-	if err := UnmarshalStrictObject(trimmed, &empty); err != nil {
-		return NoParams{}, fmt.Errorf("invalid parameters: %w", err)
-	}
-	return NoParams{}, nil
-}
-
-// DecodeScaleParams strictly decodes and validates ScaleParams.
-func DecodeScaleParams(raw json.RawMessage) (ScaleParams, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return ScaleParams{}, errors.New("parameters.replicas is required")
-	}
-	var payload struct {
-		Replicas *json.RawMessage `json:"replicas"`
-	}
-	if err := UnmarshalStrictObject(trimmed, &payload); err != nil {
-		return ScaleParams{}, fmt.Errorf("invalid parameters: %w", err)
-	}
-	if payload.Replicas == nil {
-		return ScaleParams{}, errors.New("parameters.replicas is required")
-	}
-	n, err := parseStrictJSONInt64(*payload.Replicas)
-	if err != nil {
-		return ScaleParams{}, fmt.Errorf("parameters.replicas must be an integer: %w", err)
-	}
-	if n < int64(MinScaleReplicas) || n > int64(MaxScaleReplicas) {
-		return ScaleParams{}, fmt.Errorf("parameters.replicas must be between %d and %d", MinScaleReplicas, MaxScaleReplicas)
-	}
-	return ScaleParams{Replicas: int32(n)}, nil
-}
-
-// DecodeRollbackParams strictly decodes and validates RollbackParams.
-func DecodeRollbackParams(raw json.RawMessage) (RollbackParams, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return RollbackParams{}, errors.New("parameters.revision is required")
-	}
-	var payload struct {
-		Revision *json.RawMessage `json:"revision"`
-	}
-	if err := UnmarshalStrictObject(trimmed, &payload); err != nil {
-		return RollbackParams{}, fmt.Errorf("invalid parameters: %w", err)
-	}
-	if payload.Revision == nil {
-		return RollbackParams{}, errors.New("parameters.revision is required")
-	}
-	n, err := parseStrictJSONInt64(*payload.Revision)
-	if err != nil {
-		return RollbackParams{}, fmt.Errorf("parameters.revision must be a positive integer: %w", err)
-	}
-	if n < 1 {
-		return RollbackParams{}, errors.New("parameters.revision must be a positive integer")
-	}
-	return RollbackParams{Revision: n}, nil
-}
-
-func parseStrictJSONInt64(raw json.RawMessage) (int64, error) {
-	s := string(bytes.TrimSpace(raw))
-	if s == "" || strings.ContainsAny(s, "\"'.eE") {
-		return 0, fmt.Errorf("got %s", s)
-	}
-	var n int64
-	if err := json.Unmarshal([]byte(s), &n); err != nil {
-		return 0, err
-	}
-	if n > math.MaxInt64 || n < math.MinInt64 {
-		return 0, errors.New("integer out of range")
-	}
-	return n, nil
 }

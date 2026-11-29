@@ -12,6 +12,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -159,12 +160,15 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 		t.Fatalf("patchCount = %d, want 1", patchCount)
 	}
 
-	// Replay with same executionId & same fromPreview recovers applied without another PATCH.
+	// Replay with same executionId & same fromPreview recovers applied without another PATCH or false executedAs.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
 	}, nil)
 	if rec.Code != http.StatusOK || patchCount != 1 {
 		t.Fatalf("restart replay status=%d patchCount=%d body=%s", rec.Code, patchCount, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("restart replay must omit executedAs: %s", rec.Body.String())
 	}
 
 	// Replay with same executionId & different digest -> 409 execution_conflict.
@@ -404,8 +408,8 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	}
 	var prev2 pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev2)
-	if prev2.FromPreview.Preconditions[0].Strategy != pkgactions.PreconditionResourceVersion {
-		t.Fatalf("rollback strategy = %q, want resource_version", prev2.FromPreview.Preconditions[0].Strategy)
+	if pre := decodeTestPrecondition(t, prev2.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion {
+		t.Fatalf("rollback strategy = %q, want resource_version", pre.Strategy)
 	}
 
 	// 2. Mutating an unknown unstructured field on target ReplicaSet changes digest -> 409 preview_mismatch.
@@ -560,6 +564,14 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	}
 	var prev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+	if pre := decodeTestPrecondition(t, prev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionUIDOnly {
+		t.Fatalf("cronjob trigger precondition strategy = %q, want uid_only", pre.Strategy)
+	}
+
+	// 2b. Status-only RV churn on CronJob (e.g. lastScheduleTime tick) does NOT stale-reject execute.
+	mu.Lock()
+	cronJob["metadata"].(map[string]any)["resourceVersion"] = "25"
+	mu.Unlock()
 
 	// 3. Execute creates exactly one Job.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
@@ -575,7 +587,7 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 		t.Fatalf("effects = %+v, want job %q", execResp.Effects, wantJobName)
 	}
 
-	// 4. Edit/delete the CronJob source AFTER create -> replay with SAME executionId + provenance STILL recovers applied without a second Create!
+	// 4. Edit/delete the CronJob source AFTER create -> replay with SAME executionId + provenance STILL recovers applied without a second Create or false executedAs!
 	mu.Lock()
 	cronJobDeleted = true
 	mu.Unlock()
@@ -584,6 +596,9 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	}, nil)
 	if rec.Code != http.StatusOK || createCount != 1 {
 		t.Fatalf("replay after source deletion status=%d createCount=%d body=%s", rec.Code, createCount, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("cronjob replay must omit executedAs: %s", rec.Body.String())
 	}
 
 	// 5. Same executionId with different digest -> 409 execution_conflict.

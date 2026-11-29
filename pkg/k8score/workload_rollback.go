@@ -144,9 +144,6 @@ func (m *WorkloadManager) PrepareDeploymentRollbackPlan(ctx context.Context, dep
 		return nil, errors.New("deployment is required")
 	}
 	namespace, name := deployment.GetNamespace(), deployment.GetName()
-	if !deployment.GetDeletionTimestamp().IsZero() {
-		return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadTerminating)
-	}
 	if paused, _, _ := unstructured.NestedBool(deployment.Object, "spec", "paused"); paused {
 		return nil, fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
 	}

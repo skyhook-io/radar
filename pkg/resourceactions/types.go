@@ -1,5 +1,5 @@
 // Package resourceactions defines Radar's shared Kubernetes resource action
-// wire types, identity helpers, strict request decoding, and canonical digest.
+// wire types and stable action identity helpers.
 package resourceactions
 
 import "strings"

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -64,7 +64,8 @@ func (s *Server) writeResourceActionError(w http.ResponseWriter, err *resourceac
 	s.writeResourceActionJSON(w, err.Status, err.Response())
 }
 
-func (s *Server) resolveResourceActionFromPath(r *http.Request) (resourceactions.ActionDefinition, *resourceactions.Error) {
+func (s *Server) decodeResourceActionRequest(w http.ResponseWriter, r *http.Request, dst any) (resourceactions.ActionDefinition, *resourceactions.Error) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	group := chi.URLParam(r, "group")
 	kind := chi.URLParam(r, "kind")
 	verb := chi.URLParam(r, "verb")
@@ -76,15 +77,11 @@ func (s *Server) resolveResourceActionFromPath(r *http.Request) (resourceactions
 	if !found {
 		return resourceactions.ActionDefinition{}, resourceactions.ErrActionNotFound(key.ID())
 	}
-	return def, nil
-}
-
-func (s *Server) readResourceActionBody(w http.ResponseWriter, r *http.Request) ([]byte, *resourceactions.Error) {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxResourceActionBodyBytes))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxResourceActionBodyBytes))
 	if err != nil {
 		var large *http.MaxBytesError
 		if errors.As(err, &large) {
-			return nil, &resourceactions.Error{
+			return resourceactions.ActionDefinition{}, &resourceactions.Error{
 				Status:       http.StatusRequestEntityTooLarge,
 				Code:         pkgactions.ErrCodeInvalidRequest,
 				Message:      "request body is too large",
@@ -93,20 +90,29 @@ func (s *Server) readResourceActionBody(w http.ResponseWriter, r *http.Request) 
 				AuditOutcome: "rejected",
 			}
 		}
-		return nil, resourceactions.ErrInvalidRequest("could not read request body")
+		return resourceactions.ActionDefinition{}, resourceactions.ErrInvalidRequest("could not read request body")
 	}
-	return data, nil
+	if err := resourceactions.UnmarshalStrictObject(body, dst); err != nil {
+		return resourceactions.ActionDefinition{}, resourceactions.ErrInvalidRequest(err.Error())
+	}
+	return def, nil
 }
 
-func (s *Server) requiresAuthenticatedIdentity() bool {
-	return s.authConfig.Enabled() || cloudMode() || s.cloudConnectCfg.CloudTunnelConfigured
+func (s *Server) requiresAuthenticatedIdentity(r *http.Request) bool {
+	return s.authConfig.Enabled() ||
+		cloudMode() ||
+		s.cloudConnectCfg.CloudTunnelConfigured ||
+		cloud.IsAuthenticatedTunnelRequest(r.Context())
 }
 
 func (s *Server) enforceResourceActionCaller(r *http.Request, execute bool) (pkgactions.CallerIdentity, *resourceactions.Error) {
 	user := auth.UserFromContext(r.Context())
-	if !s.requiresAuthenticatedIdentity() {
+	if !s.requiresAuthenticatedIdentity(r) {
 		if user != nil && strings.TrimSpace(user.Username) != "" {
 			return callerFromUser(user), nil
+		}
+		if k8s.IsInCluster() {
+			return pkgactions.CallerIdentity{User: "in-cluster-serviceaccount", Groups: []string{}}, nil
 		}
 		return pkgactions.CallerIdentity{User: "local-kubeconfig", Groups: []string{}}, nil
 	}
@@ -131,15 +137,11 @@ func (s *Server) enforceResourceActionCaller(r *http.Request, execute bool) (pkg
 				"a caller Kubernetes bearer token is required to execute this action",
 			)
 		}
-	} else {
-		// Read-only stages (access, preview, observe) may run with an authorized
-		// read-only background identity under its own Kubernetes permissions.
-		if pkgauth.UserTokenMode() && !user.System && user.Token == "" {
-			return pkgactions.CallerIdentity{}, resourceactions.ErrIdentityRequired(
-				http.StatusUnauthorized,
-				"a caller Kubernetes bearer token is required",
-			)
-		}
+	} else if pkgauth.UserTokenMode() && !user.System && user.Token == "" {
+		return pkgactions.CallerIdentity{}, resourceactions.ErrIdentityRequired(
+			http.StatusUnauthorized,
+			"a caller Kubernetes bearer token is required",
+		)
 	}
 	return callerFromUser(user), nil
 }
@@ -147,10 +149,7 @@ func (s *Server) enforceResourceActionCaller(r *http.Request, execute bool) (pkg
 func callerFromUser(user *auth.User) pkgactions.CallerIdentity {
 	groups := make([]string, len(user.Groups))
 	copy(groups, user.Groups)
-	return pkgactions.CallerIdentity{
-		User:   user.Username,
-		Groups: groups,
-	}
+	return pkgactions.CallerIdentity{User: user.Username, Groups: groups}
 }
 
 func (s *Server) checkResourceActionNamespacePin(r *http.Request, scope pkgactions.TargetScope, namespace string) *resourceactions.Error {
@@ -163,21 +162,17 @@ func (s *Server) checkResourceActionNamespacePin(r *http.Request, scope pkgactio
 	return nil
 }
 
-func (s *Server) admitResourceActionWrite(r *http.Request) (*http.Request, *resourceactions.Error) {
-	admitted, err := k8s.CaptureServingConnection()
-	if err != nil {
+func (s *Server) admitResourceAction(r *http.Request) (*http.Request, *resourceactions.Error) {
+	admitted, state, err := admitConnection(r)
+	switch state {
+	case admissionUnavailable:
 		return nil, resourceactions.ErrTemporarilyUnavailable(
 			http.StatusServiceUnavailable,
 			"Radar has no usable cluster connection right now; try again once connected",
 			err,
 		)
-	}
-	want := r.Header.Get(connectionHeader)
-	if want == "" {
-		want = r.URL.Query().Get(connectionParam)
-	}
-	if connectionIdentityPublished() && want != "" && want != admitted.ID() {
-		return nil, resourceactions.ErrPreviewMismatch("the active cluster connection changed since preview")
+	case admissionContextChanged:
+		return nil, resourceactions.ErrPreviewMismatch("the active cluster connection changed since this view loaded")
 	}
 	return r.WithContext(admitted.Bind(r.Context())), nil
 }
@@ -203,7 +198,7 @@ func (s *Server) buildResourceActionCall(r *http.Request, def resourceactions.Ac
 }
 
 func (s *Server) missingClientError(r *http.Request) *resourceactions.Error {
-	if s.requiresAuthenticatedIdentity() && pkgauth.UserTokenMode() {
+	if s.requiresAuthenticatedIdentity(r) && pkgauth.UserTokenMode() {
 		if user := auth.UserFromContext(r.Context()); user == nil || (!user.System && user.Token == "") {
 			return resourceactions.ErrIdentityRequired(http.StatusUnauthorized, "a caller Kubernetes bearer token is required")
 		}
@@ -223,37 +218,26 @@ func (s *Server) handleResourceActionCatalog(w http.ResponseWriter, r *http.Requ
 
 // handleResourceActionAccess serves POST /api/resource-actions/{group}/{kind}/{verb}/access.
 func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	def, actionErr := s.resolveResourceActionFromPath(r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
-	body, actionErr := s.readResourceActionBody(w, r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
 	var req pkgactions.AccessRequest
-	if err := pkgactions.UnmarshalStrictObject(body, &req); err != nil {
-		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
-		return
-	}
-	if req.ActionVersion != nil && *req.ActionVersion != def.ActionVersion {
-		s.writeResourceActionError(w, resourceactions.ErrActionVersionMismatch(
-			fmt.Sprintf("action %s is at version %d, requested %d", def.ID, def.ActionVersion, *req.ActionVersion),
-		))
-		return
-	}
-	if err := pkgactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
-		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
-		return
-	}
-	caller, actionErr := s.enforceResourceActionCaller(r, false)
+	def, actionErr := s.decodeResourceActionRequest(w, r, &req)
 	if actionErr != nil {
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
+	if err := resourceactions.ValidateTargetRef(req.Target, def.Scope); err != nil {
+		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
+		return
+	}
+	if _, actionErr = s.enforceResourceActionCaller(r, false); actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
+		return
+	}
+	admittedReq, actionErr := s.admitResourceAction(r)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
+		return
+	}
+	r = admittedReq
 	if pinErr := s.checkResourceActionNamespacePin(r, def.Scope, req.Target.Namespace); pinErr != nil {
 		s.writeResourceActionError(w, pinErr)
 		return
@@ -271,30 +255,15 @@ func (s *Server) handleResourceActionAccess(w http.ResponseWriter, r *http.Reque
 		req.Target.Namespace,
 		req.Target.Name,
 	)
-	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{
-		ActionID:      def.ID,
-		ActionVersion: def.ActionVersion,
-		Access:        verdict,
-		CheckedAs:     caller,
-	})
+	s.writeResourceActionJSON(w, http.StatusOK, pkgactions.AccessResponse{Access: verdict})
 }
 
 // handleResourceActionPreview serves POST /api/resource-actions/{group}/{kind}/{verb}/preview.
 func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	def, actionErr := s.resolveResourceActionFromPath(r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
-	body, actionErr := s.readResourceActionBody(w, r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
 	var req pkgactions.PreviewRequest
-	if err := pkgactions.UnmarshalStrictObject(body, &req); err != nil {
-		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
+	def, actionErr := s.decodeResourceActionRequest(w, r, &req)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
 		return
 	}
 	caller, actionErr := s.enforceResourceActionCaller(r, false)
@@ -302,6 +271,12 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr)
 		return
 	}
+	admittedReq, actionErr := s.admitResourceAction(r)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
+		return
+	}
+	r = admittedReq
 	if pinErr := s.checkResourceActionNamespacePin(r, def.Scope, req.Target.Namespace); pinErr != nil {
 		s.writeResourceActionError(w, pinErr)
 		return
@@ -321,34 +296,20 @@ func (s *Server) handleResourceActionPreview(w http.ResponseWriter, r *http.Requ
 
 // handleResourceActionExecute serves POST /api/resource-actions/{group}/{kind}/{verb}/execute.
 func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	def, actionErr := s.resolveResourceActionFromPath(r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
-	body, actionErr := s.readResourceActionBody(w, r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
 	var req pkgactions.ExecuteRequest
-	if err := pkgactions.UnmarshalStrictObject(body, &req); err != nil {
-		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
+	def, actionErr := s.decodeResourceActionRequest(w, r, &req)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
 		return
 	}
 
-	var selectedUID string
-	if req.FromPreview != nil && len(req.FromPreview.Preconditions) > 0 {
-		selectedUID = req.FromPreview.Preconditions[0].UID
-	}
 	audit := auth.AuditActionDetails{
 		Action:       string(def.ID),
 		Kind:         def.Key.Kind,
 		Group:        def.Key.Group,
 		Namespace:    req.Target.Namespace,
 		Name:         req.Target.Name,
-		SelectedUID:  selectedUID,
+		SelectedUID:  resourceactions.PreviewTargetUID(req.FromPreview),
 		InvocationID: req.ExecutionID,
 		Source:       "resource-action",
 		Outcome:      "rejected",
@@ -360,14 +321,13 @@ func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
 	}
-	admittedReq, actionErr := s.admitResourceActionWrite(r)
+	admittedReq, actionErr := s.admitResourceAction(r)
 	if actionErr != nil {
 		audit.Outcome = actionErr.AuditOutcome
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
 	}
 	r = admittedReq
-
 	if pinErr := s.checkResourceActionNamespacePin(r, def.Scope, req.Target.Namespace); pinErr != nil {
 		s.writeResourceActionError(w, pinErr.WithExecutionID(req.ExecutionID))
 		return
@@ -392,20 +352,10 @@ func (s *Server) handleResourceActionExecute(w http.ResponseWriter, r *http.Requ
 
 // handleResourceActionObserve serves POST /api/resource-actions/{group}/{kind}/{verb}/observe.
 func (s *Server) handleResourceActionObserve(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "private, no-store")
-	def, actionErr := s.resolveResourceActionFromPath(r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
-	body, actionErr := s.readResourceActionBody(w, r)
-	if actionErr != nil {
-		s.writeResourceActionError(w, actionErr)
-		return
-	}
 	var req pkgactions.ObserveRequest
-	if err := pkgactions.UnmarshalStrictObject(body, &req); err != nil {
-		s.writeResourceActionError(w, resourceactions.ErrInvalidRequest(err.Error()))
+	def, actionErr := s.decodeResourceActionRequest(w, r, &req)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr)
 		return
 	}
 	caller, actionErr := s.enforceResourceActionCaller(r, false)
@@ -413,6 +363,12 @@ func (s *Server) handleResourceActionObserve(w http.ResponseWriter, r *http.Requ
 		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
 		return
 	}
+	admittedReq, actionErr := s.admitResourceAction(r)
+	if actionErr != nil {
+		s.writeResourceActionError(w, actionErr.WithExecutionID(req.ExecutionID))
+		return
+	}
+	r = admittedReq
 	if pinErr := s.checkResourceActionNamespacePin(r, def.Scope, req.Target.Namespace); pinErr != nil {
 		s.writeResourceActionError(w, pinErr.WithExecutionID(req.ExecutionID))
 		return
