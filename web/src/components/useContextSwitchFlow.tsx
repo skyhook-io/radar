@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle } from 'lucide-react'
 import { pluralize } from '@skyhook-io/k8s-ui'
 import { useSwitchContext, fetchSessionCounts, SwitchContextError, type SessionCounts } from '../api/client'
@@ -108,7 +109,9 @@ export function useContextSwitchFlow() {
     setSessionCounts(null)
   }
 
-  const confirmDialog: ReactNode = pending && sessionCounts ? (
+  // Rendered into the body: the switcher sits in the header, whose backdrop blur
+  // makes it the containing block for fixed children.
+  const confirmDialog: ReactNode = pending && sessionCounts ? createPortal(
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50">
       <div className="bg-theme-surface border border-theme-border rounded-lg shadow-xl max-w-md mx-4 overflow-hidden">
         <div className="px-4 py-3 border-b border-theme-border flex items-center gap-2">
@@ -155,7 +158,8 @@ export function useContextSwitchFlow() {
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   ) : null
 
   return {
