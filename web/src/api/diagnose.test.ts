@@ -457,3 +457,18 @@ describe("Diagnose writes name the tab's connection", () => {
     resetConnectionBindingForTest();
   });
 });
+
+describe("Diagnose names connection refusals in its own words", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["context_changed", 409, "The cluster changed since this view loaded"],
+    ["cluster_unavailable", 503, "Radar isn't connected to a cluster right now"],
+  ])("%s", async (code, status, text) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Nothing was changed: …", error_code: code }), { status })));
+    const err = await createRun({ kind: "Pod", group: "", namespace: "default", name: "web" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DiagnoseError);
+    expect((err as DiagnoseError).message).toContain(text);
+    expect((err as DiagnoseError).message).not.toContain("Nothing was changed");
+  });
+});

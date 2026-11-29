@@ -344,6 +344,13 @@ export interface DiagnoseRefusal {
 // The sentence to show is `detail` when a host sends one, else `error`. A
 // host's machine-readable code is `code`, or `error` when that is not the
 // sentence itself.
+const connectionRefusals: Record<string, string> = {
+  context_changed:
+    "The cluster changed since this view loaded. Check which cluster you're on and ask again.",
+  cluster_unavailable:
+    "Radar isn't connected to a cluster right now. Ask again once it reconnects.",
+};
+
 async function diagnoseError(res: Response): Promise<DiagnoseError> {
   let body: Record<string, unknown> | null = null;
   try {
@@ -356,7 +363,10 @@ async function diagnoseError(res: Response): Promise<DiagnoseError> {
     typeof v === "string" && v.trim() !== "" ? v : undefined;
   const detail = str(body?.detail);
   const error = str(body?.error);
-  const message = detail ?? error ?? `request failed (${res.status})`;
+  // The connection check refuses before Diagnose runs; its general wording is
+  // about writes ("Nothing was changed"), which reads oddly for an investigation.
+  const refusal = connectionRefusals[str(body?.error_code) ?? ""];
+  const message = refusal ?? detail ?? error ?? `request failed (${res.status})`;
   return new DiagnoseError(res.status, message, {
     code: str(body?.code) ?? (detail && error !== detail ? error : undefined),
     reason: str(body?.reason),

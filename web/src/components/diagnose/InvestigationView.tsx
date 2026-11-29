@@ -2032,8 +2032,8 @@ export function InvestigationView({
                 {parseContextName(run.context).clusterName}
               </span>
             </Tooltip>
-            . It is read-only because its agent session was closed after a
-            cluster switch.
+            . It is read-only because the cluster connection it ran on has
+            closed.
           </span>
         </div>
       ) : null}

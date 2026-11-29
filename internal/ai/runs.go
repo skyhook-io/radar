@@ -185,8 +185,8 @@ var (
 	// ErrNoSession is returned when a follow-up/apply is attempted before the
 	// agent has produced a resumable session id.
 	ErrNoSession = errors.New("investigation has no resumable session yet")
-	// ErrStale is returned when continuing a run whose cluster context changed.
-	ErrStale = errors.New("investigation ran against a different cluster")
+	// ErrStale is returned when continuing a run whose cluster connection closed.
+	ErrStale = errors.New("the cluster connection this investigation ran on has closed; start a new investigation")
 	// ErrHistoryUnavailable is returned when a run's persisted transcript can't
 	// be loaded — appending without it could overwrite stored history.
 	ErrHistoryUnavailable = errors.New("investigation history is unavailable right now — try again")
@@ -1530,10 +1530,10 @@ func (r *Run) markStale() bool {
 	c := r.cancel
 	r.status = "stale"
 	r.updatedAt = nowUTC()
-	staleEv := StreamEvent{Type: "error", Error: "Cluster context changed — this investigation was about a different cluster."}
+	staleEv := StreamEvent{Type: "error", Error: "The cluster connection changed (a cluster switch, a retry or a sign-in refresh), so this investigation can't continue. Start a new one on the current cluster."}
 	if r.activeTurnLocked().Apply {
 		staleEv.ApplyOutcome = ApplyMutationUnknown
-		staleEv.Error = "Cluster context changed during an apply. The change may have completed on the previous cluster, but Radar cannot verify it here; reconnect to that cluster and check current state before retrying."
+		staleEv.Error = "The cluster connection changed during an apply. The change may have completed, but Radar cannot verify it; check the workload's current state before retrying."
 	}
 	if r.hydrated {
 		// The terminal pair and stale summary are one store transaction, while the
