@@ -63,9 +63,10 @@ var (
 		"suspend":   resourceactions.ActionArgoAppSuspend,
 		"resume":    resourceactions.ActionArgoAppResume,
 	}
-
-	fluxActionVerbs = []string{"reconcile", "sync-with-source", "suspend", "resume"}
 )
+
+// Flux verbs exposed by manage_gitops. The provider supplies each verb’s supported kinds.
+var fluxActionVerbs = []string{"reconcile", "sync-with-source", "suspend", "resume"}
 
 func sortedActionIDsFromMap(m map[string]resourceactions.ActionID) []resourceactions.ActionID {
 	out := make([]resourceactions.ActionID, 0, len(m))

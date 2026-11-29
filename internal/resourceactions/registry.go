@@ -61,15 +61,11 @@ func (r *Registry) Register(entry Entry) error {
 	if !entry.Key.Valid() {
 		return fmt.Errorf("resourceactions: invalid action key %+v", entry.Key)
 	}
-	expectedID := entry.Key.ID()
-	if entry.ID != "" && entry.ID != expectedID {
-		return fmt.Errorf("resourceactions: action ID %q does not match key %+v (%q)", entry.ID, entry.Key, expectedID)
+	entry.ID = entry.Key.ID()
+	if _, exists := r.byID[entry.ID]; exists {
+		return fmt.Errorf("resourceactions: duplicate action ID %q", entry.ID)
 	}
-	if _, exists := r.byID[expectedID]; exists {
-		return fmt.Errorf("resourceactions: duplicate action ID %q", expectedID)
-	}
-	entry.ID = expectedID
-	r.byID[expectedID] = entry
+	r.byID[entry.ID] = entry
 	return nil
 }
 

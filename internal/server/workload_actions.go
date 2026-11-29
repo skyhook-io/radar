@@ -224,13 +224,6 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var rollbackableWorkloadKinds = map[string]bool{
-	"deployments":  true,
-	"statefulsets": true,
-	"daemonsets":   true,
-	"rollouts":     true,
-}
-
 // handleWorkloadRevisions returns the revision history for a Deployment, StatefulSet, DaemonSet, or Rollout
 func (s *Server) handleWorkloadRevisions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
@@ -242,7 +235,7 @@ func (s *Server) handleWorkloadRevisions(w http.ResponseWriter, r *http.Request)
 	name := chi.URLParam(r, "name")
 
 	// Validate that this is a rollbackable workload type
-	if !rollbackableWorkloadKinds[k8score.NormalizeWorkloadKind(strings.ToLower(kind))] {
+	if !k8score.SupportsWorkloadRollback(k8score.NormalizeWorkloadKind(strings.ToLower(kind))) {
 		s.writeError(w, http.StatusBadRequest, "revision history only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
 		return
 	}
@@ -298,7 +291,7 @@ func (s *Server) handleRollbackWorkload(w http.ResponseWriter, r *http.Request) 
 
 	// Validate that this is a rollbackable workload type
 	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	if !rollbackableWorkloadKinds[normalizedKind] {
+	if !k8score.SupportsWorkloadRollback(normalizedKind) {
 		s.writeError(w, http.StatusBadRequest, "rollback only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
 		return
 	}

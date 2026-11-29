@@ -127,11 +127,11 @@ func TestRolloutOperationsAllowlist(t *testing.T) {
 // is consulted.
 func TestRollbackableWorkloadKindsIncludesRollouts(t *testing.T) {
 	for _, kind := range []string{"deployments", "statefulsets", "daemonsets", "rollouts"} {
-		if !rollbackableWorkloadKinds[kind] {
+		if !k8score.SupportsWorkloadRollback(kind) {
 			t.Errorf("rollbackableWorkloadKinds[%q] = false, want true", kind)
 		}
 	}
-	if rollbackableWorkloadKinds["replicasets"] {
+	if k8score.SupportsWorkloadRollback("replicasets") {
 		t.Error("replicasets should not be rollbackable")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 	veleropkg "github.com/skyhook-io/radar/pkg/velero"
@@ -185,8 +186,6 @@ func catalogEntry(family Family, target resourceid.GroupKind, action string) Ent
 
 func registerExistingCatalog(r *Registry) error {
 	deployTarget := builtinTarget("Deployment")
-	stsTarget := builtinTarget("StatefulSet")
-	dsTarget := builtinTarget("DaemonSet")
 	cronJobTarget := builtinTarget("CronJob")
 	nodeTarget := builtinTarget("Node")
 	podTarget := builtinTarget("Pod")
@@ -211,32 +210,9 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
-		// Workload restart (4).
-		catalogEntry(FamilyRestart, deployTarget, "restart"),
-		catalogEntry(FamilyRestart, stsTarget, "restart"),
-		catalogEntry(FamilyRestart, dsTarget, "restart"),
-		catalogEntry(FamilyRestart, rolloutTarget, "restart"),
-
-		// Workload scale (3).
-		catalogEntry(FamilyScale, deployTarget, "scale"),
-		catalogEntry(FamilyScale, stsTarget, "scale"),
-		catalogEntry(FamilyScale, rolloutTarget, "scale"),
-
 		// Deployment pause/resume (2).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
-
-		// Workload rollback (4).
-		catalogEntry(FamilyWorkloadRollback, deployTarget, "rollback"),
-		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback"),
-		catalogEntry(FamilyWorkloadRollback, dsTarget, "rollback"),
-		catalogEntry(FamilyWorkloadRollback, rolloutTarget, "rollback"),
-
-		// Workload set-images (4).
-		catalogEntry(FamilyWorkloadImages, deployTarget, "set-images"),
-		catalogEntry(FamilyWorkloadImages, stsTarget, "set-images"),
-		catalogEntry(FamilyWorkloadImages, dsTarget, "set-images"),
-		catalogEntry(FamilyWorkloadImages, rolloutTarget, "set-images"),
 
 		// CronJob operations (3).
 		catalogEntry(FamilyCronJob, cronJobTarget, "trigger"),
@@ -304,6 +280,30 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyOperationalProbes, appEvidenceTarget, "collect"),
 		catalogEntry(FamilyOperationalProbes, deployTarget, "self-upgrade"),
 		catalogEntry(FamilyOperationalProbes, cloudInstallTarget, "start"),
+	}
+
+	// Workload eligibility comes from the same native operations the adapters call.
+	for _, work := range []struct {
+		family Family
+		verb   string
+		kinds  []string
+	}{
+		{FamilyRestart, "restart", k8score.RestartableWorkloadKinds()},
+		{FamilyScale, "scale", k8score.ScalableWorkloadKinds()},
+		{FamilyWorkloadRollback, "rollback", k8score.RollbackableWorkloadKinds()},
+		{FamilyWorkloadImages, "set-images", k8score.WorkloadImageKinds()},
+	} {
+		for _, kind := range work.kinds {
+			target := rolloutTarget
+			if kind != "rollouts" {
+				builtin, ok := resourceid.BuiltinForName(kind)
+				if !ok {
+					return fmt.Errorf("unsupported workload kind %q in action family %q", kind, work.family)
+				}
+				target = resourceid.GroupKind{Group: builtin.Group, Kind: builtin.Kind}
+			}
+			entries = append(entries, catalogEntry(work.family, target, work.verb))
+		}
 	}
 
 	// Argo Rollouts progressive delivery (5), derived from pkg/rollouts.Operations().
