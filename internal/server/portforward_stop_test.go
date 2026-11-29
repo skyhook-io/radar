@@ -415,8 +415,8 @@ func TestExecOpenedAfterAdmissionRetiresSaysWhyAndCloses(t *testing.T) {
 	if msg.Type != "error" || !strings.Contains(msg.Data, "cluster connection changed") {
 		t.Fatalf("first frame = %+v, want the connection-changed error", msg)
 	}
-	if _, _, err := clientConn.ReadMessage(); err == nil {
-		t.Fatal("expected the socket to close after the error frame")
+	if _, _, err := clientConn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+		t.Fatalf("after the error frame got %v, want a normal close", err)
 	}
 	if n := s.execSessions.countForAdmission(admissionA.ID()); n != 0 {
 		t.Fatalf("retired admission still counts %d exec sessions", n)
