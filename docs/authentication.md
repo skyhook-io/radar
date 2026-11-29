@@ -97,7 +97,7 @@ credential discovery and network behavior.
 
 ### Java4Shell registry access
 
-The same credential, permission, and network rules apply to [workload source](workload-source.md) lookups (`GET /api/workloads/{kind}/{namespace}/{name}/source`).
+The same network rules apply to [workload source](workload-source.md) lookups (`GET /api/workloads/{kind}/{namespace}/{name}/source`). Their credential rule is looser for signed-in users, because that lookup returns only repository and commit values: anyone who can `get` the Pod may use Radar's own credentials and the Pod's pull Secrets for it, without `create pods/exec`.
 
 A running Pod tells Radar which image the node pulled. To check its Java version,
 Radar makes a separate request to the registry for the manifest and image config.
