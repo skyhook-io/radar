@@ -2109,3 +2109,53 @@ func TestWorkloadSource_CacheControlOnErrors(t *testing.T) {
 		t.Fatalf("404 error Cache-Control = %q, want private, no-store", cc)
 	}
 }
+
+func TestWorkloadSource_NoManagerFoundWhenSomeManagersCantBeChecked(t *testing.T) {
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "plain-web", "unused:v1", "", "")
+	// A HelmRelease from Flux before 2.8 keeps no inventory, so Radar can't
+	// rule out that it deploys any object, including this unlabelled one.
+	oldHR := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2",
+			"kind":       "HelmRelease",
+			"metadata":   map[string]any{"namespace": "flux-system", "name": "other-app", "uid": "other-app-uid", "generation": int64(1)},
+			"spec":       map[string]any{"targetNamespace": "other"},
+			"status": map[string]any{
+				"observedGeneration": int64(1),
+				"conditions":         []any{map[string]any{"type": "Ready", "status": "True", "observedGeneration": int64(1)}},
+			},
+		},
+	}
+
+	get := func(t *testing.T) *gitops.DeploymentUnknown {
+		t.Helper()
+		router := newUnauthWorkloadSourceRouter(&Server{listenAddress: "127.0.0.1"})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/plain-web/source", nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+		}
+		var got WorkloadSourceResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Deployment != nil {
+			t.Fatalf("unexpected deployment block %+v", got.Deployment)
+		}
+		return got.DeploymentUnknown
+	}
+
+	t.Run("an unlabelled workload beside an inventory-less HelmRelease reads no_manager_found", func(t *testing.T) {
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system", "other"), dep, rs), []runtime.Object{oldHR}, fluxHelmRelGVR)
+		if got := get(t); got == nil || got.Reason != gitops.DeploymentUnknownNoManagerFound {
+			t.Fatalf("deploymentUnknown = %+v, want no_manager_found", got)
+		}
+	})
+
+	t.Run("with every manager checkable it reads no_manager", func(t *testing.T) {
+		initWorkloadSourceCaches(t, append(testNamespaces("prod", "flux-system", "other"), dep, rs), nil, fluxHelmRelGVR)
+		if got := get(t); got == nil || got.Reason != gitops.DeploymentUnknownNoManager {
+			t.Fatalf("deploymentUnknown = %+v, want no_manager", got)
+		}
+	})
+}
