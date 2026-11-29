@@ -77,6 +77,7 @@ describe('useContextSwitchFlow', () => {
     for (const counts of [
       { portForwards: 1, execSessions: 1, localTerminals: 0, total: 2 },
       { portForwards: 0, execSessions: 1, localTerminals: 0, total: 1 },
+      { portForwards: 1, execSessions: 0, localTerminals: 0, total: 1 },
     ]) {
       mocks.mutateAsync.mockClear()
       mocks.counts = counts
@@ -85,7 +86,7 @@ describe('useContextSwitchFlow', () => {
       const host = document.body.appendChild(document.createElement('div'))
       const dialog = createRoot(host)
       act(() => dialog.render(<>{flow().confirmDialog}</>))
-      expect(document.body.textContent).toContain('1 terminal session')
+      expect(document.body.textContent?.includes('1 terminal session')).toBe(counts.execSessions === 1)
       expect(document.body.textContent?.includes('1 port forward')).toBe(counts.portForwards === 1)
       act(() => dialog.unmount())
       host.remove()
