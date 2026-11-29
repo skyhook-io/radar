@@ -8,7 +8,7 @@ export type ImageSourceOrigin =
   | 'image-env'
   | 'image-tag'
 
-export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout'
+export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired'
 
 export interface ImageSourceFact {
   value: string
@@ -40,6 +40,7 @@ export type ImageProvenanceStatus =
 
 export type ImageSourceUnknownReason =
   | 'no_source_metadata'
+  | 'platform_unknown'
   | 'registry_auth_required'
   | 'registry_blocked'
   | 'registry_unavailable'
@@ -93,10 +94,12 @@ export interface WorkloadDeploymentSource {
   sources: DeploymentSourceEntry[]
   syncedAt?: string
   latestRevision?: string
+  sourceCurrent?: boolean
 }
 
 export type DeploymentUnknownReason =
   | 'no_manager'
+  | 'manager_unknown'
   | 'manager_ambiguous'
   | 'manager_unreadable'
   | 'manager_unsupported'
