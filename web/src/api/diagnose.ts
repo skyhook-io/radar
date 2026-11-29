@@ -2,6 +2,7 @@
 // on the user's own machine/subscription against Radar's MCP; this just starts
 // the investigation and consumes its SSE event stream.
 import { getApiBase, getAuthHeaders, getCredentialsMode } from "./config";
+import { connectionHeaderValue, connectionHeaders } from "./connectionBinding";
 
 export interface AgentInfo {
   name: string;
@@ -477,7 +478,7 @@ export async function createRun(
   const res = await fetch(RUNS(), {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify({ ...target, ...opts }),
   });
   if (!res.ok) throw await diagnoseError(res);
@@ -555,7 +556,7 @@ export async function addTurn(
   const res = await fetch(`${RUNS()}/${id}/turns`, {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await diagnoseError(res);

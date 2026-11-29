@@ -438,3 +438,22 @@ describe("fetchAgents agents normalisation", () => {
     expect(r.agents.map((a) => a.name)).toEqual(["claude"]);
   });
 });
+
+describe("Diagnose writes name the tab's connection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends the connection ID when starting a run and adding a turn", async () => {
+    const { observeConnectionStatus, resetConnectionBindingForTest, CONNECTION_HEADER } = await import("./connectionBinding");
+    resetConnectionBindingForTest();
+    observeConnectionStatus({ connectionId: "conn-a" });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "run-1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await createRun({ kind: "Pod", group: "", namespace: "default", name: "web" });
+    await addTurn("run-1", { question: "why?" });
+    for (const [, init] of fetchMock.mock.calls as unknown as [string, RequestInit][]) {
+      expect((init.headers as Record<string, string>)[CONNECTION_HEADER]).toBe("conn-a");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    resetConnectionBindingForTest();
+  });
+});

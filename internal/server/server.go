@@ -354,6 +354,11 @@ func New(cfg Config) *Server {
 		s.finalizePostContextSwitch()
 		vulnerabilities.ResetParseCache()
 	})
+	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
+		if status.State == k8s.StateConnected {
+			go s.attachRestoredRuns()
+		}
+	})
 
 	// Initialize auth components when auth is enabled
 	if s.authConfig.Enabled() {

@@ -1191,6 +1191,19 @@ func (m *RunManager) stopWithBarrier(id string, beforeTerminalAppend func()) err
 	return nil
 }
 
+// AttachRestored ties runs restored from history, which no turn in this process
+// has admitted yet, to the connection now serving, so the next reconnect makes
+// them stale like any other run. Restart-resume on that connection is unchanged.
+func (m *RunManager) AttachRestored(lease ConnectionLease) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, r := range m.runs {
+		if r.admissionID == "" {
+			m.recordAdmissionLocked(r, lease)
+		}
+	}
+}
+
 // recordAdmissionLocked ties r's current turn to the connection admission it
 // runs under. Caller holds m.mu.
 func (m *RunManager) recordAdmissionLocked(r *Run, lease ConnectionLease) {

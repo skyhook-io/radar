@@ -1789,7 +1789,7 @@ func TestClearHistoryKeepsRunning(t *testing.T) {
 func TestPersistenceInterruptedFollowup(t *testing.T) {
 	st, _ := testStore(t)
 	m1 := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", sessionID: "s", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1841,7 +1841,7 @@ func TestPersistenceGracefulShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewRunManager(nil, func() string { return "" }, "", func() string { return "ctx-a" }, st)
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "running", inFlight: true, hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1900,7 +1900,7 @@ func TestHydrationFailureRefusesAppends(t *testing.T) {
 func TestContextSwitchIdempotentOnStale(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-b")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(),
 		subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1910,9 +1910,9 @@ func TestContextSwitchIdempotentOnStale(t *testing.T) {
 	m.order = append(m.order, r.ID)
 	m.mu.Unlock()
 
-	m.Get("run-1") // serving ctx-b sweeps the ctx-a run: stale + error + closed
+	m.retireAdmission("adm-1") // retirement #1: stale + error + closed
 	before, _ := st.LoadEvents("run-1")
-	r.markStale() // a second staling must be a no-op for this run
+	m.retireAdmission("adm-1") // retirement #2: must be a no-op for this run
 	after, _ := st.LoadEvents("run-1")
 	if len(after) != len(before) {
 		t.Fatalf("second switch appended events: %d → %d", len(before), len(after))
@@ -2100,7 +2100,7 @@ func TestClearHistoryPreservesForeignLiveRun(t *testing.T) {
 func TestClearHistoryClosesFollowupRace(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", sessionID: "s", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -2339,7 +2339,7 @@ func TestClearHistoryDetachesLazySubscriptionInFlight(t *testing.T) {
 func TestClearHistoryRestoresOnFailure(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -2658,16 +2658,12 @@ func TestAdmissionRetirementStalesFinishedRunAndRefusesFollowUp(t *testing.T) {
 }
 
 func TestTurnOnRetiredAdmissionEndsStale(t *testing.T) {
-	m, r, calls := controlledRunManager(t, nil)
+	m, r, _ := controlledRunManager(t, nil)
 	retired := newTestLease("adm-retired")
 	retired.retire()
 
-	// The watcher may stale the run before the agent starts, or cancel it after.
-	go func() {
-		for call := range calls {
-			<-call.returned
-		}
-	}()
+	// The watcher may stale the run before the agent starts, or cancel it after;
+	// cancellation releases a started fake agent.
 	if err := m.AddTurn(r.ID, "follow up?", false, "", false, retired); err != nil && !errors.Is(err, ErrStale) {
 		t.Fatalf("AddTurn = %v", err)
 	}
@@ -2678,5 +2674,36 @@ func TestTurnOnRetiredAdmissionEndsStale(t *testing.T) {
 			t.Fatalf("turn on a retired admission ended %q, want stale", r.Summary().Status)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRestoredRunsGoStaleWithTheConnectionTheyWereAttachedTo(t *testing.T) {
+	m, _, _ := controlledRunManager(t, nil)
+	restored := &Run{ID: "run-restored", Kind: "Pod", Name: "p", Context: "ctx", status: "done",
+		hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
+	admittedB := &Run{ID: "run-b", Kind: "Pod", Name: "q", Context: "ctx", status: "done", admissionID: "adm-b",
+		hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
+	m.mu.Lock()
+	for _, r := range []*Run{restored, admittedB} {
+		m.runs[r.ID] = r
+		m.order = append(m.order, r.ID)
+	}
+	m.mu.Unlock()
+
+	leaseA := newTestLease("adm-a")
+	m.AttachRestored(leaseA)
+	if got := restored.Summary().Status; got != "done" {
+		t.Fatalf("attaching changed the restored run to %q", got)
+	}
+	leaseA.retire()
+	deadline := time.Now().Add(2 * time.Second)
+	for restored.Summary().Status != "stale" {
+		if time.Now().After(deadline) {
+			t.Fatalf("restored run after its connection retired = %q, want stale", restored.Summary().Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := admittedB.Summary().Status; got != "done" {
+		t.Fatalf("a run admitted under another connection was attached and staled: %q", got)
 	}
 }
