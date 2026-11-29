@@ -204,7 +204,7 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 		connectionStatusMu.Unlock()
 		clientMu.RUnlock()
 		if set != nil {
-			_ = set.Close()
+			safeReset("integrations", func() { _ = set.Close() })
 		}
 		return false
 	}
