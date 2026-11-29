@@ -181,6 +181,7 @@ function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: stri
 function deploymentUnknownText(unknown: WorkloadDeploymentUnknown): string | null {
   switch (unknown.reason) {
     case 'no_manager':
+    case 'no_manager_found':
       return null
     case 'manager_unknown':
       return "Radar couldn't tell what deployed this."
