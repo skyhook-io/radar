@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/upgrade"
@@ -68,7 +69,7 @@ func TestUpgradeReadinessEndpointLargeMetrics(t *testing.T) {
 	t.Cleanup(func() { k8s.SetNamespaceScopeOverride(""); k8s.ForceNamespaceScope = previousForce })
 	k8s.InvalidateServerVersionCache()
 	t.Cleanup(k8s.InvalidateServerVersionCache)
-	s := &Server{}
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{})
 	endpoint := httptest.NewServer(http.HandlerFunc(s.handleUpgradeReadiness))
 	defer endpoint.Close()
 	for _, tc := range []struct {

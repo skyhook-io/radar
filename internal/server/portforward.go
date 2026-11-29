@@ -45,10 +45,11 @@ type PortForwardSession struct {
 	Status        string    `json:"status"` // "running", "stopped", "error"
 	Error         string    `json:"error,omitempty"`
 
-	cancel     context.CancelFunc
-	stopCh     chan struct{}
-	restConfig *rest.Config         // impersonated or shared config
-	k8sClient  kubernetes.Interface // impersonated or shared client
+	admissionID string
+	cancel      context.CancelFunc
+	stopCh      chan struct{}
+	restConfig  *rest.Config         // impersonated or shared config
+	k8sClient   kubernetes.Interface // impersonated or shared client
 }
 
 // PortForwardManager manages active port forward sessions
@@ -58,25 +59,109 @@ type PortForwardManager struct {
 	nextID   int
 }
 
-var pfManager = &PortForwardManager{
-	sessions: make(map[string]*PortForwardSession),
+func newPortForwardManager() *PortForwardManager {
+	return &PortForwardManager{
+		sessions: make(map[string]*PortForwardSession),
+	}
 }
 
 var errPortForwardStoppedWhileStarting = errors.New("port forward stopped while starting")
 
-// GetPortForwardCount returns the number of active port forward sessions
-func GetPortForwardCount() int {
-	pfManager.mu.RLock()
-	defer pfManager.mu.RUnlock()
-	return len(pfManager.sessions)
+func (m *PortForwardManager) countForAdmission(admissionID string) int {
+	if m == nil || admissionID == "" {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	count := 0
+	for _, session := range m.sessions {
+		if session.admissionID == admissionID {
+			count++
+		}
+	}
+	return count
 }
 
-// StopAllPortForwards stops all active port forward sessions
-func StopAllPortForwards() {
-	pfManager.stopAll()
+func (m *PortForwardManager) listForAdmission(admissionID string) []*PortForwardSession {
+	if m == nil || admissionID == "" {
+		return []*PortForwardSession{}
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sessions := make([]*PortForwardSession, 0, len(m.sessions))
+	for _, session := range m.sessions {
+		if session.admissionID == admissionID {
+			cp := *session
+			sessions = append(sessions, &cp)
+		}
+	}
+	return sessions
+}
+
+func (m *PortForwardManager) stopForAdmission(sessionID, admissionID string) bool {
+	if m == nil || admissionID == "" {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	session, ok := m.sessions[sessionID]
+	if !ok || session.admissionID != admissionID {
+		return false
+	}
+	stopPortForwardSessionLocked(session)
+	delete(m.sessions, sessionID)
+	return true
+}
+
+func (m *PortForwardManager) register(session *PortForwardSession, admission k8s.Admission) (string, bool) {
+	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*PortForwardSession)
+	}
+	m.nextID++
+	sessionID := fmt.Sprintf("pf-%d", m.nextID)
+	session.ID = sessionID
+	session.admissionID = admission.ID()
+	done := admission.Done()
+	if done != nil {
+		select {
+		case <-done:
+			stopPortForwardSessionLocked(session)
+			m.mu.Unlock()
+			return sessionID, false
+		default:
+		}
+	}
+	m.sessions[sessionID] = session
+	m.mu.Unlock()
+
+	if done != nil {
+		go m.watchAdmission(sessionID, session, done, session.stopCh)
+	}
+	return sessionID, true
+}
+
+// watchAdmission outlives the tunnel: an ended session stays listed with its
+// error until the user stops it (closing stopCh) or its admission retires.
+func (m *PortForwardManager) watchAdmission(sessionID string, session *PortForwardSession, admissionDone, stopped <-chan struct{}) {
+	select {
+	case <-admissionDone:
+	case <-stopped:
+		return
+	}
+	m.mu.Lock()
+	if m.sessions[sessionID] == session {
+		log.Printf("Stopping port forward %s (%s/%s)", sessionID, session.Namespace, session.PodName)
+		stopPortForwardSessionLocked(session)
+		delete(m.sessions, sessionID)
+	}
+	m.mu.Unlock()
 }
 
 func (m *PortForwardManager) stopAll() {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -118,17 +203,9 @@ func (m *PortForwardManager) finishStart(sessionID string) (*PortForwardSession,
 	return &response, nil
 }
 
-// handleListPortForwards returns all active port forward sessions
+// handleListPortForwards returns all active port forward sessions for the serving admission
 func (s *Server) handleListPortForwards(w http.ResponseWriter, r *http.Request) {
-	pfManager.mu.RLock()
-	defer pfManager.mu.RUnlock()
-
-	sessions := make([]*PortForwardSession, 0, len(pfManager.sessions))
-	for _, session := range pfManager.sessions {
-		sessions = append(sessions, session)
-	}
-
-	s.writeJSON(w, sessions)
+	s.writeJSON(w, s.portForwards.listForAdmission(k8s.ServingConnectionID()))
 }
 
 // PortForwardRequest is the request body for creating a port forward
@@ -226,16 +303,17 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Create session
-	pfManager.mu.Lock()
-	pfManager.nextID++
-	sessionID := fmt.Sprintf("pf-%d", pfManager.nextID)
+	admission, ok := k8s.AdmissionFrom(r.Context())
+	if !ok {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
+		return
+	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	stopCh := make(chan struct{})
 
 	session := &PortForwardSession{
-		ID:            sessionID,
 		Namespace:     req.Namespace,
 		PodName:       podName,
 		PodPort:       podPort,
@@ -251,34 +329,36 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 		restConfig:    config,
 		k8sClient:     client,
 	}
-	pfManager.sessions[sessionID] = session
-	pfManager.mu.Unlock()
-
-	// Start port forward in goroutine
-	go func() {
-		err := runPortForward(ctx, session)
-		pfManager.mu.Lock()
-		if err != nil {
-			session.Status = "error"
-			// Make error message more user-friendly
-			errMsg := err.Error()
-			if strings.Contains(errMsg, "connection refused") {
-				errMsg = fmt.Sprintf("Connection refused - nothing listening on port %d in the pod", session.PodPort)
-			} else if strings.Contains(errMsg, "lost connection") {
-				errMsg = fmt.Sprintf("Lost connection to pod - port %d may not be available", session.PodPort)
+	sessionID, registered := s.portForwards.register(session, admission)
+	if registered {
+		go func() {
+			defer cancel()
+			err := s.portForwards.runPortForward(ctx, session)
+			s.portForwards.mu.Lock()
+			if session.Status != "stopped" {
+				if err != nil {
+					session.Status = "error"
+					// Make error message more user-friendly
+					errMsg := err.Error()
+					if strings.Contains(errMsg, "connection refused") {
+						errMsg = fmt.Sprintf("Connection refused - nothing listening on port %d in the pod", session.PodPort)
+					} else if strings.Contains(errMsg, "lost connection") {
+						errMsg = fmt.Sprintf("Lost connection to pod - port %d may not be available", session.PodPort)
+					}
+					session.Error = errMsg
+					log.Printf("Port forward %s error: %v", sessionID, err)
+				} else {
+					session.Status = "stopped"
+				}
 			}
-			session.Error = errMsg
-			log.Printf("Port forward %s error: %v", sessionID, err)
-		} else {
-			session.Status = "stopped"
-		}
-		pfManager.mu.Unlock()
-	}()
+			s.portForwards.mu.Unlock()
+		}()
 
-	// Wait briefly for port forward to start
-	time.Sleep(100 * time.Millisecond)
+		// Wait briefly for port forward to start
+		time.Sleep(100 * time.Millisecond)
+	}
 
-	response, err := pfManager.finishStart(sessionID)
+	response, err := s.portForwards.finishStart(sessionID)
 	if errors.Is(err, errPortForwardStoppedWhileStarting) {
 		s.writeError(w, http.StatusConflict, "Port forward was stopped while starting")
 		return
@@ -294,23 +374,14 @@ func (s *Server) handleStartPortForward(w http.ResponseWriter, r *http.Request) 
 // handleStopPortForward stops an active port forward session
 func (s *Server) handleStopPortForward(w http.ResponseWriter, r *http.Request) {
 	sessionID := chi.URLParam(r, "id")
-
-	pfManager.mu.Lock()
-	session, ok := pfManager.sessions[sessionID]
-	if !ok {
-		pfManager.mu.Unlock()
+	if !s.portForwards.stopForAdmission(sessionID, k8s.ServingConnectionID()) {
 		s.writeError(w, http.StatusNotFound, "Session not found")
 		return
 	}
-
-	stopPortForwardSessionLocked(session)
-	delete(pfManager.sessions, sessionID)
-	pfManager.mu.Unlock()
-
 	s.writeJSON(w, map[string]string{"status": "stopped"})
 }
 
-func runPortForward(ctx context.Context, session *PortForwardSession) error {
+func (m *PortForwardManager) runPortForward(ctx context.Context, session *PortForwardSession) error {
 	client := session.k8sClient
 	config := session.restConfig
 
@@ -350,10 +421,11 @@ func runPortForward(ctx context.Context, session *PortForwardSession) error {
 
 	select {
 	case <-readyCh:
-		// Port forward is ready
-		pfManager.mu.Lock()
-		session.Status = "running"
-		pfManager.mu.Unlock()
+		m.mu.Lock()
+		if session.Status == "starting" {
+			session.Status = "running"
+		}
+		m.mu.Unlock()
 		log.Printf("Port forward %s: %s:%d -> %s/%s:%d",
 			session.ID, session.ListenAddress, session.LocalPort, session.Namespace, session.PodName, session.PodPort)
 	case err := <-errCh:

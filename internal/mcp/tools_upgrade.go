@@ -11,6 +11,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
@@ -148,11 +149,13 @@ func handleGetUpgradeReadiness(ctx context.Context, req *mcp.CallToolRequest, in
 	if err := validateUpgradeReadinessInput(input); err != nil {
 		return nil, nil, err
 	}
+	ctx = k8s.CaptureConnection(ctx)
 	conn := k8s.BoundOrCurrent(ctx)
 	if conn.ResourceCache() == nil {
 		return nil, nil, errNotConnected()
 	}
-	outcome, err := upgrade.ScanMemoized(ctx, func(ctx context.Context) upgrade.EvidenceAuthorizer { return mcpUpgradeAuthorizer{ctx: ctx} }, input.Target, input.Refresh)
+	memo := connectionruntime.Capture(ctx).Upgrade
+	outcome, err := upgrade.ScanMemoized(ctx, memo, func(ctx context.Context) upgrade.EvidenceAuthorizer { return mcpUpgradeAuthorizer{ctx: ctx} }, input.Target, input.Refresh)
 	if err != nil {
 		return nil, nil, mapUpgradeScanError(conn, err)
 	}

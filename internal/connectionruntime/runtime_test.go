@@ -20,8 +20,10 @@ import (
 	"github.com/skyhook-io/radar/internal/openobserve/oofake"
 	"github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/traffic"
+	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 )
 
@@ -38,7 +40,7 @@ func admitRuntime(t *testing.T, runtime *Runtime) Set {
 		t.Fatal("could not admit the fixture")
 	}
 	set := SetFor(k8s.Current())
-	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil {
+	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil {
 		t.Fatal("the first capture did not see all integration members")
 	}
 	return set
@@ -118,7 +120,7 @@ func TestSettingsSwapKeepsUnchangedMembersAndCancelsOldQuery(t *testing.T) {
 	}
 	current := SetFor(conn)
 	if current.Metrics != old.Metrics || current.ArgoCD != old.ArgoCD || current.Traffic != old.Traffic ||
-		current.Helm != old.Helm || current.Cost == old.Cost || current.Currency == old.Currency {
+		current.Helm != old.Helm || current.Upgrade != old.Upgrade || current.Cost == old.Cost || current.Currency == old.Currency {
 		t.Fatal("cost edit did not preserve the other members")
 	}
 	if _, err := old.Cost.Selected(t.Context()); !errors.Is(err, context.Canceled) {
@@ -138,7 +140,7 @@ func TestSettingsSwapKeepsUnchangedMembersAndCancelsOldQuery(t *testing.T) {
 	}
 	next := SetFor(conn)
 	if next.Metrics == current.Metrics || next.Cost == current.Cost || next.Traffic == current.Traffic ||
-		next.Currency == current.Currency || next.Helm != current.Helm || next.ArgoCD != current.ArgoCD {
+		next.Currency == current.Currency || next.Helm != current.Helm || next.Upgrade != current.Upgrade || next.ArgoCD != current.ArgoCD {
 		t.Fatal("metrics edit did not replace exactly metrics and its dependents")
 	}
 	if !old.Metrics.Closed() || await(t, retired) == nil {
@@ -739,5 +741,70 @@ func TestMetricsAvailabilityWithoutASet(t *testing.T) {
 	got := (Set{}).MetricsAvailability(t.Context())
 	if got.State != prometheus.AvailabilityAbsent || got.Err != nil || got.Address != "" {
 		t.Fatalf("availability = %+v, want absent with no error", got)
+	}
+}
+
+type noopUpgradeAuthorizer struct{}
+
+func (noopUpgradeAuthorizer) Namespaces() []string { return []string{} }
+func (noopUpgradeAuthorizer) CanList(string, string, string) upgrade.EvidenceAuthorizationDecision {
+	return upgrade.EvidenceAuthorizationDecision{}
+}
+func (noopUpgradeAuthorizer) CanGetSubresource(string, string, string) upgrade.EvidenceAuthorizationDecision {
+	return upgrade.EvidenceAuthorizationDecision{}
+}
+func (noopUpgradeAuthorizer) FilterNamespacesByCanList(string, string, []string) ([]string, bool) {
+	return nil, true
+}
+
+func TestUpgradeMemoIsolatedAcrossIntegrationSets(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.RetireServingConnection)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/version" {
+			_, _ = io.WriteString(w, `{"major":"1","minor":"34","gitVersion":"v1.34.0"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(api.Close)
+
+	runtime := New(nil, Settings{})
+	admitCluster := func() (context.Context, Set) {
+		t.Helper()
+		installTestBuild(t, &rest.Config{Host: api.URL})
+		if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+			t.Fatalf("init resource cache: %v", err)
+		}
+		t.Cleanup(k8s.ResetResourceCache)
+		set := admitRuntime(t, runtime)
+		return k8s.CaptureConnection(t.Context()), set
+	}
+
+	authz := func(context.Context) upgrade.EvidenceAuthorizer { return noopUpgradeAuthorizer{} }
+
+	ctxA, setA := admitCluster()
+	firstA, err := upgrade.ScanMemoized(ctxA, setA.Upgrade, authz, "1.35", false)
+	if err != nil || firstA.FromCache {
+		t.Fatalf("first scan on A = fromCache=%v err=%v, want fresh scan", firstA.FromCache, err)
+	}
+	secondA, err := upgrade.ScanMemoized(ctxA, setA.Upgrade, authz, "1.35", false)
+	if err != nil || !secondA.FromCache || secondA.ScanID != firstA.ScanID {
+		t.Fatalf("second scan on A = fromCache=%v scanID=%s err=%v, want cached hit %s", secondA.FromCache, secondA.ScanID, err, firstA.ScanID)
+	}
+
+	ctxB, setB := admitCluster()
+	if setB.Upgrade == setA.Upgrade {
+		t.Fatal("cluster B reused cluster A's upgrade memo")
+	}
+	firstB, err := upgrade.ScanMemoized(ctxB, setB.Upgrade, authz, "1.35", false)
+	if err != nil || firstB.FromCache || firstB.ScanID == firstA.ScanID {
+		t.Fatalf("first scan on B = fromCache=%v scanID=%s err=%v, want fresh scan distinct from A (%s)", firstB.FromCache, firstB.ScanID, err, firstA.ScanID)
+	}
+
+	// No integration set yet (no memo): not ready, rather than an unbounded scan.
+	if _, err := upgrade.ScanMemoized(ctxB, nil, authz, "1.35", false); !errors.Is(err, upgrade.ErrScanNotReady) {
+		t.Fatalf("nil-memo scan err = %v, want %v", err, upgrade.ErrScanNotReady)
 	}
 }

@@ -53,11 +53,6 @@ var (
 	contextSwitchMu                sync.RWMutex
 	timelineResetFunc              TimelineResetFunc
 	timelineReinitFunc             TimelineReinitFunc
-	// sessionStopFunc terminates active port-forward / exec sessions. Invoked at
-	// the point of no return — immediately before the cache is torn down — so a
-	// pre-teardown failure (connectivity test, scope-target validation) doesn't
-	// kill the user's sessions for an operation that never changed the cache.
-	sessionStopFunc func()
 
 	// contextOpMu serializes the destructive context-changing operations
 	// (PerformContextSwitch, PerformNamespaceRescope, and runtime auth-loss
@@ -140,25 +135,6 @@ func OperationContext() context.Context {
 	operationMu.Lock()
 	defer operationMu.Unlock()
 	return operationCtx
-}
-
-// SetSessionStopper registers the callback that terminates active port-forward /
-// exec sessions. The destructive cache operations call it once they commit to
-// tearing the cache down. Registered by the server (which owns sessions) to
-// avoid a server→k8s import cycle.
-func SetSessionStopper(fn func()) {
-	contextSwitchMu.Lock()
-	defer contextSwitchMu.Unlock()
-	sessionStopFunc = fn
-}
-
-func stopActiveSessions() {
-	contextSwitchMu.RLock()
-	fn := sessionStopFunc
-	contextSwitchMu.RUnlock()
-	if fn != nil {
-		fn()
-	}
 }
 
 // OnBeforeContextSwitch registers a callback fired at the very start of
@@ -731,10 +707,8 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 	// plugin and block the new context's connectivity test.
 	operation, _ := CancelOngoingOperations()
 
-	// Step 1: Tear down all subsystems. Stop sessions first — past this point the
-	// previous cluster's caches are gone, so lingering port-forwards / exec
-	// terminals would be reading state we can no longer serve.
-	stopActiveSessions()
+	// Step 1: Tear down all subsystems (RetireServingConnection closes the
+	// admission's Done signal, ending port-forward and exec sessions).
 	progress("Stopping caches...")
 	t := time.Now()
 	ResetAllSubsystems()
@@ -921,10 +895,6 @@ func PerformNamespaceRescope(namespace string) error {
 	}
 	log.Printf("[ops] Cluster connectivity verified (%v)", time.Since(t))
 
-	// Connectivity passed, so we're committed to rebuilding the cache for the new
-	// namespace. Stop sessions now (not before the connectivity test) so a failed
-	// pre-rescope check doesn't tear down port-forwards / exec for nothing.
-	stopActiveSessions()
 	build, err := reinitializeNamespaceScope(namespace, "Stopping caches...")
 	if err != nil {
 		elapsed := time.Since(rescopeStart).Truncate(time.Millisecond)

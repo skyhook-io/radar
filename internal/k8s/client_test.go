@@ -326,24 +326,35 @@ func TestProspectiveNamespaceScopeTarget(t *testing.T) {
 	}
 }
 
+func admissionRetired(a Admission) bool {
+	select {
+	case <-a.Done():
+		return true
+	default:
+		return false
+	}
+}
+
 // A --namespace-scope switch to a context with no usable scope target must fail
-// at the pre-flight guard *before* tearing down or stopping sessions, so the
-// user keeps their current caches and port-forwards / exec terminals.
+// at the pre-flight guard *before* tearing down or retiring the serving
+// admission, so the user keeps their current caches and sessions.
 func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	ForceNamespaceScope = true
 	t.Cleanup(func() { ForceNamespaceScope = false })
 
 	// No saved pick, no startup --namespace, and the context isn't in any
 	// kubeconfig → prospective scope target is empty → the switch must bail before
-	// CancelOngoingOperations / ResetAllSubsystems / stopActiveSessions.
-	err := PerformContextSwitch("nonexistent-ctx")
+	// CancelOngoingOperations / ResetAllSubsystems.
+	err = PerformContextSwitch("nonexistent-ctx")
 	if err == nil {
 		t.Fatal("expected pre-flight failure for a context with no scope target")
 	}
@@ -352,8 +363,8 @@ func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped before a switch that failed pre-flight")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired before a switch that failed pre-flight")
 	}
 }
 
@@ -392,19 +403,22 @@ func TestContextSwitchMissingSourceLeavesSessionsAlone(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	t.Cleanup(SnapshotTestConnection())
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("remove target kubeconfig: %v", err)
 	}
 
-	err := PerformContextSwitch("target")
+	err = PerformContextSwitch("target")
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped for a context whose source disappeared")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired for a context whose source disappeared")
 	}
 }
 
@@ -472,12 +486,15 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 				clientMu.Unlock()
 			})
 
-			stopped := false
-			SetSessionStopper(func() { stopped = true })
-			t.Cleanup(func() { SetSessionStopper(nil) })
+			t.Cleanup(SnapshotTestConnection())
+			PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+			admission, err := CaptureServingConnection()
+			if err != nil {
+				t.Fatalf("capture serving connection: %v", err)
+			}
 			tt.rewrite(t, target)
 
-			err := PerformContextSwitch("target")
+			err = PerformContextSwitch("target")
 			if !errors.Is(err, ErrContextSwitchPreflight) {
 				t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 			}
@@ -487,8 +504,8 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 			if strings.Contains(err.Error(), target) {
 				t.Fatalf("preflight error leaked the kubeconfig path: %v", err)
 			}
-			if stopped {
-				t.Fatal("sessions were stopped for an invalid cached context source")
+			if admissionRetired(admission) {
+				t.Fatal("admission retired for an invalid cached context source")
 			}
 		})
 	}
@@ -542,9 +559,6 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
 	beforeSwitch := false
 	OnBeforeContextSwitch(func(string) { beforeSwitch = true })
 
@@ -555,8 +569,8 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("in-cluster reconnect incorrectly attempted a context switch: %v", err)
 	}
-	if stopped || beforeSwitch {
-		t.Fatalf("in-cluster reconnect ran teardown: stopped=%t beforeSwitch=%t", stopped, beforeSwitch)
+	if beforeSwitch {
+		t.Fatal("in-cluster reconnect ran context-switch teardown")
 	}
 }
 
@@ -580,9 +594,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
 	probeCalled := false
 	setRuntimeAuthProbe(func(context.Context) error {
 		probeCalled = true
@@ -602,9 +613,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 	}
 	if !probeCalled || !reconnectCalled {
 		t.Fatalf("retry calls = probe %t, reconnect %t", probeCalled, reconnectCalled)
-	}
-	if stopped {
-		t.Fatal("in-cluster retry stopped active sessions")
 	}
 }
 
@@ -628,9 +636,11 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "in-cluster"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	probeErr := errors.New("probe failed")
 	setRuntimeAuthProbe(func(context.Context) error { return probeErr })
 	reconnectCalled := false
@@ -639,15 +649,15 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		return nil
 	})
 
-	err := RetryCurrentConnection()
+	err = RetryCurrentConnection()
 	if !errors.Is(err, probeErr) {
 		t.Fatalf("RetryCurrentConnection error = %v, want %v", err, probeErr)
 	}
 	if reconnectCalled {
 		t.Fatal("probe failure reinitialized in-cluster caches")
 	}
-	if stopped {
-		t.Fatal("probe failure stopped active sessions")
+	if admissionRetired(admission) {
+		t.Fatal("probe failure retired the serving admission")
 	}
 }
 

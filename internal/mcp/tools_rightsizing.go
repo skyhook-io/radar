@@ -419,10 +419,6 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 
 	set := connectionruntime.Capture(scanCtx)
 	manager := set.RightsizingScans()
-	var generation uint64
-	if manager != nil {
-		generation = manager.Generation()
-	}
 	allowed := scopedNamespacesForUser(scanCtx, requested)
 	if scanCtx.Err() != nil {
 		return nil, nil, fmt.Errorf("could not authorize scan scope within the request budget: %w", scanCtx.Err())
@@ -453,7 +449,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		return toJSONResult(out)
 	}
 	snapshot, err := manager.Resolve(scanCtx, prometheuspkg.RightsizingScanRequest{
-		Generation: generation, Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
+		Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
 		Start: input.ScanID == "", Refresh: input.Refresh, Wait: rightsizingScanBudget,
 	})
 	if err != nil {

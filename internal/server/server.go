@@ -87,6 +87,8 @@ type Server struct {
 	contextSwitch           k8s.ContextSwitchTracker
 	router                  *chi.Mux
 	broadcaster             *SSEBroadcaster
+	portForwards            *PortForwardManager
+	execSessions            *execSessionManager
 	vitalsMetrics           vitalsMetricsMemo
 	port                    int
 	portFallback            bool
@@ -270,6 +272,8 @@ func New(cfg Config) *Server {
 	s := &Server{
 		router:                  chi.NewRouter(),
 		broadcaster:             NewSSEBroadcaster(),
+		portForwards:            newPortForwardManager(),
+		execSessions:            newExecSessionManager(),
 		port:                    cfg.Port,
 		portFallback:            cfg.PortFallback,
 		listenAddress:           cfg.ListenAddress,
@@ -357,12 +361,6 @@ func New(cfg Config) *Server {
 			runs.OnContextSwitch()
 		}
 	})
-
-	// Let the destructive cache operations (context switch, namespace rescope)
-	// terminate active sessions at their point of no return, rather than the
-	// handlers stopping them up front — a switch/rescope that fails before
-	// teardown must leave port-forwards / exec terminals intact.
-	k8s.SetSessionStopper(StopAllSessions)
 
 	// Initialize auth components when auth is enabled
 	if s.authConfig.Enabled() {
@@ -1488,6 +1486,8 @@ func (s *Server) Handler() http.Handler {
 // Stop gracefully stops the server and releases the listening port.
 func (s *Server) Stop() {
 	s.contextSwitch.Stop()
+	s.portForwards.stopAll()
+	s.execSessions.stopAll()
 	StopAllLocalTermSessions()
 	if runs := s.aiRunManager(); runs != nil {
 		runs.Shutdown() // cancel investigations so agent children don't outlive us
@@ -4791,8 +4791,9 @@ type SessionCounts struct {
 }
 
 func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
-	pf := GetPortForwardCount()
-	exec := GetExecSessionCount()
+	servingID := k8s.ServingConnectionID()
+	pf := s.portForwards.countForAdmission(servingID)
+	exec := s.execSessions.countForAdmission(servingID)
 	lt := GetLocalTermSessionCount()
 	s.writeJSON(w, SessionCounts{
 		PortForwards:   pf,
@@ -4800,13 +4801,6 @@ func (s *Server) handleGetSessions(w http.ResponseWriter, r *http.Request) {
 		LocalTerminals: lt,
 		Total:          pf + exec + lt,
 	})
-}
-
-// StopAllSessions terminates all active port forwards and exec sessions
-func StopAllSessions() {
-	log.Println("Stopping all active sessions...")
-	StopAllPortForwards()
-	StopAllExecSessions()
 }
 
 // Context switching handlers

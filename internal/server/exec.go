@@ -169,12 +169,13 @@ func nodeLabelsLookupFor(client kubernetes.Interface) osNodeLabelsLookup {
 
 // ExecSession tracks an active exec WebSocket connection
 type ExecSession struct {
-	ID        string `json:"id"`
-	Namespace string `json:"namespace"`
-	Pod       string `json:"pod"`
-	Container string `json:"container"`
-	conn      *websocket.Conn
-	cancel    context.CancelFunc
+	ID          string `json:"id"`
+	Namespace   string `json:"namespace"`
+	Pod         string `json:"pod"`
+	Container   string `json:"container"`
+	admissionID string
+	conn        *websocket.Conn
+	cancel      context.CancelFunc
 }
 
 // execSessionManager tracks active exec sessions
@@ -184,27 +185,104 @@ type execSessionManager struct {
 	nextID   int
 }
 
-var execManager = &execSessionManager{
-	sessions: make(map[string]*ExecSession),
+func newExecSessionManager() *execSessionManager {
+	return &execSessionManager{
+		sessions: make(map[string]*ExecSession),
+	}
 }
 
-// GetExecSessionCount returns the number of active exec sessions
-func GetExecSessionCount() int {
-	execManager.mu.RLock()
-	defer execManager.mu.RUnlock()
-	return len(execManager.sessions)
-}
-
-// StopAllExecSessions closes all active exec WebSocket connections
-func StopAllExecSessions() {
-	execManager.mu.Lock()
-	defer execManager.mu.Unlock()
-
-	for id, session := range execManager.sessions {
-		log.Printf("Closing exec session %s (%s/%s)", id, session.Namespace, session.Pod)
+func stopExecSession(session *ExecSession) {
+	if session.cancel != nil {
 		session.cancel()
-		session.conn.Close()
-		delete(execManager.sessions, id)
+	}
+	if session.conn != nil {
+		_ = session.conn.Close()
+	}
+}
+
+func (m *execSessionManager) countForAdmission(admissionID string) int {
+	if m == nil || admissionID == "" {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	count := 0
+	for _, session := range m.sessions {
+		if session.admissionID == admissionID {
+			count++
+		}
+	}
+	return count
+}
+
+func (m *execSessionManager) register(session *ExecSession, admission k8s.Admission, sessionDone <-chan struct{}) (string, bool) {
+	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*ExecSession)
+	}
+	m.nextID++
+	sessionID := fmt.Sprintf("exec-%d", m.nextID)
+	session.ID = sessionID
+	session.admissionID = admission.ID()
+	done := admission.Done()
+	if done != nil {
+		select {
+		case <-done:
+			m.mu.Unlock()
+			stopExecSession(session)
+			return sessionID, false
+		default:
+		}
+	}
+	m.sessions[sessionID] = session
+	m.mu.Unlock()
+
+	if done != nil {
+		go m.watchAdmission(sessionID, session, done, sessionDone)
+	}
+	return sessionID, true
+}
+
+func (m *execSessionManager) watchAdmission(sessionID string, session *ExecSession, admissionDone, sessionDone <-chan struct{}) {
+	select {
+	case <-admissionDone:
+		m.mu.Lock()
+		active := m.sessions[sessionID] == session
+		if active {
+			delete(m.sessions, sessionID)
+		}
+		m.mu.Unlock()
+		if active {
+			log.Printf("Closing exec session %s (%s/%s)", sessionID, session.Namespace, session.Pod)
+			stopExecSession(session)
+		}
+	case <-sessionDone:
+	}
+}
+
+func (m *execSessionManager) unregister(sessionID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	m.mu.Unlock()
+}
+
+func (m *execSessionManager) stopAll() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	sessions := make([]*ExecSession, 0, len(m.sessions))
+	for id, session := range m.sessions {
+		sessions = append(sessions, session)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	for _, session := range sessions {
+		log.Printf("Closing exec session %s (%s/%s)", session.ID, session.Namespace, session.Pod)
+		stopExecSession(session)
 	}
 }
 
@@ -291,6 +369,12 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 	if !s.requireExecEnabled(w) {
 		return
 	}
+	admission, ok := k8s.AdmissionFrom(r.Context())
+	if !ok {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
+		return
+	}
 	namespace := chi.URLParam(r, "namespace")
 	podName := chi.URLParam(r, "name")
 	container := r.URL.Query().Get("container")
@@ -305,27 +389,22 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	// Register the session
-	execManager.mu.Lock()
-	execManager.nextID++
-	sessionID := fmt.Sprintf("exec-%d", execManager.nextID)
 	session := &ExecSession{
-		ID:        sessionID,
 		Namespace: namespace,
 		Pod:       podName,
 		Container: container,
 		conn:      conn,
 		cancel:    cancel,
 	}
-	execManager.sessions[sessionID] = session
-	execManager.mu.Unlock()
+	sessionID, registered := s.execSessions.register(session, admission, ctx.Done())
+	if !registered {
+		return
+	}
 	log.Printf("Exec session %s started (%s/%s)", sessionID, namespace, podName)
 
 	// Ensure cleanup on exit
 	defer func() {
-		execManager.mu.Lock()
-		delete(execManager.sessions, sessionID)
-		execManager.mu.Unlock()
+		s.execSessions.unregister(sessionID)
 		conn.Close()
 		log.Printf("Exec session %s ended (%s/%s)", sessionID, namespace, podName)
 	}()
@@ -373,9 +452,9 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 			}
 			if container == "" {
 				container = defaultExecContainer(pod)
-				execManager.mu.Lock()
+				s.execSessions.mu.Lock()
 				session.Container = container
-				execManager.mu.Unlock()
+				s.execSessions.mu.Unlock()
 				log.Printf("[exec] session %s defaulted to container %q for %s/%s", sessionID, container, k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(podName))
 			}
 		}

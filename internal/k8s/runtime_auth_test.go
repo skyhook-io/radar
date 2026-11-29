@@ -333,14 +333,10 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 		beforeSwitchCalls.Add(1)
 		beforeSwitchArg.Store(contextName)
 	})
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() {
-		select {
-		case sessionStopped <- struct{}{}:
-		default:
-		}
-	})
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	genBefore := currentOperationGen()
 
 	var callers sync.WaitGroup
@@ -354,9 +350,9 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 	callers.Wait()
 
 	select {
-	case <-sessionStopped:
+	case <-admission.Done():
 	case <-time.After(2 * time.Second):
-		t.Fatal("runtime auth teardown did not stop sessions")
+		t.Fatal("runtime auth teardown did not retire the serving admission")
 	}
 	waitForRuntimeAuthCheck(t, generation)
 
@@ -393,9 +389,10 @@ func TestRuntimeAuthFailureKeepsStateWhenEndpointIsUnreachable(t *testing.T) {
 		endpointProbes.Add(1)
 		return errors.New("dial tcp: network is unreachable")
 	})
-	var sessionsStopped atomic.Int32
-	SetSessionStopper(func() { sessionsStopped.Add(1) })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	reportRuntimeAuthFailure(generation, errors.New("getting credentials: exec plugin failed"))
 	waitForRuntimeAuthCheck(t, generation)
@@ -406,8 +403,8 @@ func TestRuntimeAuthFailureKeepsStateWhenEndpointIsUnreachable(t *testing.T) {
 	if endpointProbes.Load() != 1 {
 		t.Fatalf("endpoint probes = %d, want 1", endpointProbes.Load())
 	}
-	if sessionsStopped.Load() != 0 {
-		t.Fatalf("session stops = %d, want 0", sessionsStopped.Load())
+	if admissionRetired(admission) {
+		t.Fatal("admission retired when endpoint was unreachable")
 	}
 	runtimeAuthChecksMu.Lock()
 	cooldownGeneration := runtimeAuthCooldownGeneration
@@ -562,9 +559,10 @@ func TestRuntimeAuthFailureWinsAgainstQueuedContextOperation(t *testing.T) {
 		<-releaseEndpoint
 		return nil
 	})
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() { sessionStopped <- struct{}{} })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	contextOpMu.Lock()
 	mutexLocked := true
@@ -587,7 +585,7 @@ func TestRuntimeAuthFailureWinsAgainstQueuedContextOperation(t *testing.T) {
 	mutexLocked = false
 
 	select {
-	case <-sessionStopped:
+	case <-admission.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued context operation prevented runtime auth teardown")
 	}
@@ -810,22 +808,24 @@ func TestRuntimeAuthRecoveryStopsWhenNoLongerNeeded(t *testing.T) {
 func TestPerformContextSwitchIfOperationCurrentAbortsWhenSuperseded(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
-	var sessionsStopped atomic.Int32
-	SetSessionStopper(func() { sessionsStopped.Add(1) })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	var beforeSwitchFired atomic.Int32
 	OnBeforeContextSwitch(func(string) { beforeSwitchFired.Add(1) })
 
 	observedGen := currentOperationGen()
 	CancelOngoingOperations()
 
-	err := PerformContextSwitchIfOperationCurrent("any-context", observedGen)
+	err = PerformContextSwitchIfOperationCurrent("any-context", observedGen)
 	if !errors.Is(err, ErrReconnectSuperseded) {
 		t.Fatalf("error = %v, want ErrReconnectSuperseded", err)
 	}
-	if sessionsStopped.Load() != 0 || beforeSwitchFired.Load() != 0 {
-		t.Fatalf("superseded reconnect ran teardown: sessions=%d beforeSwitch=%d",
-			sessionsStopped.Load(), beforeSwitchFired.Load())
+	if admissionRetired(admission) || beforeSwitchFired.Load() != 0 {
+		t.Fatalf("superseded reconnect ran teardown: retired=%t beforeSwitch=%d",
+			admissionRetired(admission), beforeSwitchFired.Load())
 	}
 }
 
@@ -1582,15 +1582,16 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() { sessionStopped <- struct{}{} })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission1, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture first serving connection: %v", err)
+	}
 	_, requestErr := clients.clientset.Discovery().RESTClient().Get().AbsPath("/version").DoRaw(context.Background())
 	if ClassifyError(requestErr) != "auth" {
 		t.Fatalf("expired credential request error = %v, want auth", requestErr)
 	}
 	select {
-	case <-sessionStopped:
+	case <-admission1.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("runtime exec credential failure did not quiesce Radar")
 	}
@@ -1614,6 +1615,10 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 	installedConn.Store(installedConnectionLocked(config, recoveredClients))
 	clientMu.Unlock()
 	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "exec-test"})
+	admission2, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture second serving connection: %v", err)
+	}
 
 	time.Sleep(150 * time.Millisecond)
 	if err := os.WriteFile(statePath, []byte("fail"), 0o600); err != nil {
@@ -1624,7 +1629,7 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 		t.Fatalf("second expired credential request error = %v, want auth", requestErr)
 	}
 	select {
-	case <-sessionStopped:
+	case <-admission2.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("second runtime exec credential failure did not quiesce Radar")
 	}
