@@ -17,7 +17,8 @@ import (
 
 // codexAgent drives the Codex CLI (`codex exec`). Codex has no per-MCP-tool
 // allowlist and its shell can't be disabled, so containment differs from Claude:
-//   - cluster access is gated by the read-only MCP MOUNT (radar-side), not flags;
+//   - cluster access is gated by the MCP MOUNT (radar-side), not flags: the
+//     read-only mount on investigation turns, /mcp-apply on confirmed apply turns;
 //   - --sandbox read-only blocks the model's shell from network + filesystem
 //     writes (verified: no loopback, no kubectl), though it can still READ local
 //     files into context — disclosed to the user;
@@ -53,6 +54,12 @@ func (a *codexAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func()
 	// the agent also gets the user's own MCP servers (possibly write/network/cloud
 	// capable) + local file reads: a deliberate trusted mode, not a contained one.
 	base := []string{"--json", "--skip-git-repo-check", "-c", mcpCfg}
+	if s.apply {
+		// codex exec never prompts, so it refuses every MCP tool marked destructive
+		// (all of Radar's write tools) unless the server's tools are approved here.
+		// The apply mount serves only the tools this turn may use.
+		base = append(base, "-c", `mcp_servers.radar.default_tools_approval_mode="approve"`)
+	}
 	// Emit reasoning summaries so the UI can show the model's thinking between tool
 	// calls (off by default — without this the stream is only tool calls + the final
 	// message). The Codex parser maps these `reasoning` items to thinking events.

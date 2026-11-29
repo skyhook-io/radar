@@ -263,3 +263,42 @@ func TestCodexPromptGoesOverStdin(t *testing.T) {
 		}
 	}
 }
+
+// codex exec never asks for approval, so it refuses MCP tools marked
+// destructive unless the server's tools are approved up front. Only an apply
+// turn may approve them; read turns must leave Codex's default in place.
+func TestCodexApprovesRadarToolsOnlyOnApplyTurns(t *testing.T) {
+	const approve = `mcp_servers.radar.default_tools_approval_mode="approve"`
+	a := &codexAgent{bin: "codex"}
+	for _, tc := range []struct {
+		name  string
+		spec  turnSpec
+		apply bool
+	}{
+		{"fresh apply", turnSpec{mcpURL: "http://localhost:1/mcp-apply", apply: true}, true},
+		{"resumed apply", turnSpec{mcpURL: "http://localhost:1/mcp-apply", apply: true, sessionID: "s1"}, true},
+		{"fresh read", turnSpec{mcpURL: "http://localhost:1/mcp-investigation?scope=x"}, false},
+		{"resumed read", turnSpec{mcpURL: "http://localhost:1/mcp-investigation?scope=x", sessionID: "s1"}, false},
+	} {
+		for _, profile := range []ExecutionProfile{ExecutionProfileSafeguarded, ExecutionProfileFullLocal} {
+			t.Run(tc.name+"/"+string(profile), func(t *testing.T) {
+				spec := tc.spec
+				spec.prompt, spec.profile = "go", profile
+				cmd, cleanup, err := a.command(context.Background(), spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cleanup()
+				approved := false
+				for i := 0; i+1 < len(cmd.Args); i++ {
+					if cmd.Args[i] == "-c" && cmd.Args[i+1] == approve {
+						approved = true
+					}
+				}
+				if approved != tc.apply || (!tc.apply && strings.Contains(strings.Join(cmd.Args, " "), "default_tools_approval_mode")) {
+					t.Fatalf("apply=%v but approval flag present=%v: %q", tc.apply, approved, cmd.Args)
+				}
+			})
+		}
+	}
+}
