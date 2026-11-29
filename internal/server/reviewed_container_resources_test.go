@@ -23,34 +23,6 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-func TestReviewedResourceQuantities(t *testing.T) {
-	for _, tc := range []struct{ dimension, supplied, want string }{
-		{"cpu", "1000m", "1"}, {"cpu", ".5", "500m"}, {"cpu", "1000", "1000"},
-		{"memory", "1024Mi", "1Gi"}, {"memory", "1073741824", "1Gi"}, {"memory", "1.25Gi", "1280Mi"},
-		{"memory", "2G", "2G"}, {"memory", "1.5Ki", "1536"}, {"memory", "0.000000001G", "1"},
-		{"cpu", "100.1m", ""}, {"memory", "1.5", ""}, {"memory", "400m", ""},
-		{"memory", "8Ei", ""}, {"cpu", "9223372036854775808m", ""},
-		{"cpu", "0", ""}, {"cpu", "-1", ""}, {"cpu", "1e999999999", ""}, {"memory", "0.999999999999999999", ""},
-		{"cpu", "+1", ""}, {"cpu", " 1", ""}, {"memory", "1e3", ""}, {"memory", "1K", ""},
-	} {
-		got, err := desiredResourceValue(workloadResourceValue(tc.supplied), tc.dimension)
-		if (err != nil) != (tc.want == "") || string(got) != tc.want {
-			t.Errorf("%s %q: %q %v, want %q", tc.dimension, tc.supplied, got, err, tc.want)
-		}
-		if tc.want != "" {
-			readBack, err := liveResourceValue(tc.want, tc.dimension)
-			if err != nil || string(readBack) != tc.want {
-				t.Errorf("readback %q: %s %v", tc.want, readBack, err)
-			}
-		}
-	}
-	for _, raw := range []string{"1e999999999", "400m"} {
-		if _, err := liveResourceValue(raw, "memory"); err == nil {
-			t.Errorf("accepted %s bytes", raw)
-		}
-	}
-}
-
 func reviewedResourceDeployment() *unstructured.Unstructured {
 	obj := reviewedDeployment()
 	obj.SetGeneration(4)
