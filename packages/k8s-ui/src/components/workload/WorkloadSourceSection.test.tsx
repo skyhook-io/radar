@@ -901,6 +901,12 @@ describe('WorkloadSourceSection', () => {
     expect(noManagerHtml).not.toContain('GitOps manager:')
     expect(noManagerHtml).not.toContain('Last recorded deployment')
 
+    const noManagerFoundHtml = renderToStaticMarkup(
+      <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager_found' } }) }} />,
+    )
+    expect(noManagerFoundHtml).not.toContain('GitOps manager:')
+    expect(noManagerFoundHtml).not.toContain("Radar couldn't tell what deployed this.")
+
     for (const [reason, snippet] of [
       ['manager_unknown', "Radar couldn't tell what deployed this."],
       ['manager_ambiguous', "Radar couldn't identify a single GitOps manager."],

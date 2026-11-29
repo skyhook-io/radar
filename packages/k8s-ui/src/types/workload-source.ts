@@ -101,6 +101,7 @@ export interface WorkloadDeploymentSource {
 
 export type DeploymentUnknownReason =
   | 'no_manager'
+  | 'no_manager_found'
   | 'manager_unknown'
   | 'manager_ambiguous'
   | 'manager_unreadable'
