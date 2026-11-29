@@ -75,7 +75,7 @@ const VERDICT_TEXT: Record<AppCodeVerdict, string> = {
 function unknownReason(cmp: AppCodeEnvComparison, viewed: AppCodeEnv): string {
   const sides = [viewed, cmp.env];
   if (sides.some((e) => e.status === "loading")) return "reading…";
-  if (sides.some((e) => e.status === "unreadable")) return "can't read";
+  if (sides.some((e) => e.status === "unreadable")) return sides.some((e) => e.denied) ? "can't read" : "couldn't read";
   if (sides.some((e) => e.commits.length === 0)) return "commit not known";
   return "can't compare";
 }
@@ -134,7 +134,9 @@ function EnvRow({
         </span>
       </div>
       {env.status === "unreadable" && (
-        <p className="mt-1 text-theme-text-tertiary">You can't read this environment's workloads or Pods.</p>
+        <p className="mt-1 text-theme-text-tertiary">
+          {env.denied ? "You can't read this environment's workloads or Pods." : "Radar couldn't read this environment's workloads right now."}
+        </p>
       )}
       {env.rolloutNote && (
         <p className="mt-1">

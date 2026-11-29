@@ -29,7 +29,7 @@ export interface AppCodeWorkloadRef {
 /** One workload's source read, as the host's query reports it. */
 export type AppCodeWorkloadRead =
   | { workload: AppCodeWorkloadRef; status: 'loading' }
-  | { workload: AppCodeWorkloadRef; status: 'unreadable'; message?: string }
+  | { workload: AppCodeWorkloadRef; status: 'unreadable'; denied?: boolean; message?: string }
   | { workload: AppCodeWorkloadRef; status: 'ready'; source: WorkloadSourceResponse }
 
 /** One environment instance of the app and its workloads' source reads. */
@@ -70,6 +70,8 @@ export interface AppCodeWorkload {
 export type AppCodeEnvStatus = 'known' | 'partial' | 'unknown' | 'unreadable' | 'loading'
 
 export interface AppCodeEnv {
+  /** Every unreadable workload was refused by the viewer's permissions. */
+  denied?: boolean
   appKey: string
   env: string
   status: AppCodeEnvStatus
@@ -204,6 +206,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     deployment: workloads.find((w) => w.deployment)?.deployment,
     rolloutNote: input.rolloutNote,
     complete: input.complete !== false,
+    denied: status === 'unreadable' && input.workloads.every((w) => w.status !== 'unreadable' || w.denied === true),
   }
 }
 

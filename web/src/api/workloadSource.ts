@@ -300,7 +300,7 @@ export interface WorkloadSourceTargetRef {
 
 export type WorkloadSourcesRead =
   | { status: 'loading' }
-  | { status: 'unreadable'; message?: string }
+  | { status: 'unreadable'; denied: boolean; message?: string }
   | { status: 'ready'; source: WorkloadSourceResponse }
 
 // The most workloads one page reads source for at once (every workload of every
@@ -340,7 +340,7 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
     const r = results[i]
     const key = workloadSourceTargetKey(t)
     if (r.data) out.set(key, { status: 'ready', source: r.data })
-    else if (r.error) out.set(key, { status: 'unreadable', message: r.error.message })
+    else if (r.error) out.set(key, { status: 'unreadable', denied: (r.error as { status?: number }).status === 403, message: r.error.message })
     else out.set(key, { status: 'loading' })
   })
   return out

@@ -188,3 +188,11 @@ describe('appCodeChangesFromEvents', () => {
     expect(appCodeChangesFromEvents([event({ reason: 'Updated' })], wl)).toHaveLength(0)
   })
 })
+
+describe('unreadable environments', () => {
+  it('says the viewer was refused only when every failed read was a denial', () => {
+    const ref = { kind: 'Deployment', namespace: 'prod', name: 'api' }
+    expect(env('d', 'prod', [{ workload: ref, status: 'unreadable', denied: true }]).denied).toBe(true)
+    expect(env('e', 'prod', [{ workload: ref, status: 'unreadable', denied: false }]).denied).toBe(false)
+  })
+})
