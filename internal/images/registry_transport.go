@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,6 +94,12 @@ type guardedTransport struct {
 	// named registry: self-hosted registries often serve tokens or blobs
 	// from a second internal host.
 	anyPrivate bool
+	// privateAfterNamed allows private addresses for other hosts only once
+	// this transport has actually connected to the named registry on a private
+	// address. Deciding from the dialed address, not a separate DNS lookup,
+	// keeps a rebinding name from opening private space to a public registry.
+	privateAfterNamed  bool
+	namedDialedPrivate atomic.Bool
 	// pinnedOnly refuses proxied requests Radar can't pin to a checked
 	// address, outside a cluster too: with auth on, the caller is not the
 	// proxy's owner.
@@ -191,7 +198,7 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
 			sawDisallowed = true
-			if g.anyPrivate || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+			if g.privateEverywhere() || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
 				blockedOnlyPrivate = false
 			}
 		}
@@ -293,7 +300,7 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 	for _, ip := range ips {
 		if !g.ipAllowed(ip, named) {
 			sawDisallowed = true
-			if g.anyPrivate || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
+			if g.privateEverywhere() || named || alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
 				blockedOnlyPrivate = false
 			}
 			continue
@@ -306,6 +313,9 @@ func (g *guardedTransport) dialContext(ctx context.Context, network, addr string
 			conn, err = g.dialer.DialContext(ctx, network, target)
 		}
 		if err == nil {
+			if named && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
+				g.namedDialedPrivate.Store(true)
+			}
 			return conn, nil
 		}
 		lastErr = err
@@ -385,6 +395,7 @@ func (g *guardedTransport) lookup(ctx context.Context, host string) ([]net.IP, e
 
 var alwaysBlockedPrefixes = []netip.Prefix{
 	netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS EC2 IPv6 IMDS
+	netip.MustParsePrefix("fd20:ce::254/128"),   // Google Cloud IPv6 metadata server
 	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud IMDS
 	netip.MustParsePrefix("0.0.0.0/8"),          // RFC 1122 "this network"
 	netip.MustParsePrefix("64:ff9b::/96"),       // RFC 6052 well-known NAT64
@@ -408,28 +419,17 @@ func alwaysBlockedIP(ip net.IP) bool {
 	return false
 }
 
-func (g *guardedTransport) hostIsPrivate(ctx context.Context, registry string) bool {
-	host, _ := splitHostPort(registry)
-	if host == "" {
-		return false
-	}
-	ips, err := g.lookup(ctx, host)
-	if err != nil || len(ips) == 0 {
-		return false
-	}
-	for _, ip := range ips {
-		if alwaysBlockedIP(ip) || (!ip.IsPrivate() && !isSharedAddressSpace(ip)) {
-			return false
-		}
-	}
-	return true
+// privateEverywhere reports whether private addresses are allowed for every
+// host, not only the named registry.
+func (g *guardedTransport) privateEverywhere() bool {
+	return g.anyPrivate || g.privateAfterNamed && g.namedDialedPrivate.Load()
 }
 
 func (g *guardedTransport) ipAllowed(ip net.IP, named bool) bool {
 	if alwaysBlockedIP(ip) {
 		return false
 	}
-	if g.anyPrivate && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
+	if g.privateEverywhere() && (ip.IsPrivate() || isSharedAddressSpace(ip)) {
 		return true
 	}
 	return registryIPAllowed(ip, g.inCluster, named)
