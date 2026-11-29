@@ -56,9 +56,12 @@ func (a *codexAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func()
 	base := []string{"--json", "--skip-git-repo-check", "-c", mcpCfg}
 	if s.apply {
 		// codex exec never prompts, so it refuses every MCP tool marked destructive
-		// (all of Radar's write tools) unless the server's tools are approved here.
-		// The apply mount serves only the tools this turn may use.
-		base = append(base, "-c", `mcp_servers.radar.default_tools_approval_mode="approve"`)
+		// (all of Radar's write tools) unless that tool is approved here. Approve the
+		// same write tools Claude is allowed, by name: older Codex reads only per-tool
+		// approval, and a write tool kept out of WriteTools stays unapproved.
+		for _, t := range investigation.WriteTools {
+			base = append(base, "-c", fmt.Sprintf("mcp_servers.radar.tools.%s.approval_mode=%q", t, "approve"))
+		}
 	}
 	// Emit reasoning summaries so the UI can show the model's thinking between tool
 	// calls (off by default — without this the stream is only tool calls + the final
