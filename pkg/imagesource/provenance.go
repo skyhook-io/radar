@@ -48,7 +48,8 @@ type vcsMetadata struct {
 type configSourceMetadata struct {
 	URI    string `json:"uri"`
 	Digest struct {
-		SHA1 string `json:"sha1"`
+		SHA1      string `json:"sha1"`
+		GitCommit string `json:"gitCommit"`
 	} `json:"digest"`
 }
 
@@ -168,8 +169,13 @@ func ParseProvenanceStatement(statement []byte, subjectDigest string) (*Provenan
 			prov.HintDirty = vcsDirty
 		}
 	case vcsRev != "":
-		prov.Revision = vcsRev
-		prov.Dirty = vcsDirty
+		if cfgRepo == "" || vcsRepo == "" || reposEqual(cfgRepo, vcsRepo) {
+			prov.Revision = vcsRev
+			prov.Dirty = vcsDirty
+		} else {
+			prov.HintRevision = vcsRev
+			prov.HintDirty = vcsDirty
+		}
 	}
 
 	if prov.Source == "" && prov.Revision == "" {
@@ -189,7 +195,11 @@ func parseConfigSource(cs *configSourceMetadata) (repo, rev string) {
 	// BuildKit remote-Git URIs carry "#ref" or "#ref:subdir" fragments; strip
 	// before normalization so SCP-style and hierarchical Git URIs both normalize.
 	stripped, frag, hasFrag := strings.Cut(rawURI, "#")
-	if !looksLikeGitConfigURI(stripped, frag, hasFrag) {
+	isGitPlusHTTPS := strings.HasPrefix(strings.ToLower(stripped), "git+https://")
+	if isGitPlusHTTPS {
+		stripped = stripped[4:]
+	}
+	if !isGitPlusHTTPS && !looksLikeGitConfigURI(stripped, frag, hasFrag) {
 		return "", ""
 	}
 	norm, ok := NormalizeRepositoryURL(stripped)
@@ -198,6 +208,8 @@ func parseConfigSource(cs *configSourceMetadata) (repo, rev string) {
 	}
 	repo = norm
 	if sha, dirty, ok := parseProvenanceRevision(cs.Digest.SHA1); ok && !dirty && len(sha) == 40 {
+		rev = sha
+	} else if sha, dirty, ok := parseProvenanceRevision(cs.Digest.GitCommit); ok && !dirty {
 		rev = sha
 	}
 	return repo, rev

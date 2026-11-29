@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -213,13 +214,24 @@ func TestJava4ShellTableShowsECRRegistryHosts(t *testing.T) {
 		t.Errorf("suggested reconfiguring a host already set: %s", output.String())
 	}
 
-	// An install configured under the setting's earlier name keeps its hosts.
+	// An install configured under the setting's earlier name keeps its hosts when the new name is unset.
 	t.Setenv(images.ECRRegistriesEnv, "")
+	if err := os.Unsetenv(images.ECRRegistriesEnv); err != nil {
+		t.Fatalf("Unsetenv: %v", err)
+	}
 	t.Setenv(images.LegacyECRRegistriesEnv, first)
 	output.Reset()
 	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first, second})
 	if want := `export RADAR_ECR_REGISTRIES="$RADAR_JAVA4SHELL_ECR_REGISTRIES,` + second + `"`; !strings.Contains(output.String(), want) {
 		t.Errorf("missing %q in %s", want, output.String())
+	}
+
+	// An explicitly empty RADAR_ECR_REGISTRIES overrides the earlier name.
+	t.Setenv(images.ECRRegistriesEnv, "")
+	output.Reset()
+	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first, second})
+	if want := "export RADAR_ECR_REGISTRIES=" + first + "," + second + "\n"; !strings.Contains(output.String(), want) {
+		t.Errorf("missing %q when RADAR_ECR_REGISTRIES is explicitly empty: %s", want, output.String())
 	}
 }
 

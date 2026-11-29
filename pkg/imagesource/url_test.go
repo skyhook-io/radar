@@ -37,6 +37,17 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			ok:   true,
 		},
 		{
+			name: "azure devops percent-encoded space in project name accepted",
+			raw:  "https://dev.azure.com/org/My%20Project/_git/repo",
+			want: "https://dev.azure.com/org/My%20Project/_git/repo",
+			ok:   true,
+		},
+		{
+			name: "azure devops raw space rejected",
+			raw:  "https://dev.azure.com/org/My Project/_git/repo",
+			ok:   false,
+		},
+		{
 			name: "http and uppercase host normalized keeping http scheme",
 			raw:  "HTTP://GITHUB.COM:80/Org/Repo/",
 			want: "http://github.com/Org/Repo",
@@ -168,6 +179,43 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			name: "over 512 bytes rejected",
 			raw:  "https://github.com/acme/" + strings.Repeat("a", 500),
 			ok:   false,
+		},
+		{
+			name: "token with slash and underscore before @ rejected",
+			raw:  "https://ghp_secret123/leaked@github.com/acme/api",
+			ok:   false,
+		},
+		{
+			name: "html angle brackets in host rejected",
+			raw:  "https://<script>.corp/x",
+			ok:   false,
+		},
+		{
+			name: "double quote in host rejected",
+			raw:  `https://foo"bar.corp/x`,
+			ok:   false,
+		},
+		{
+			name: "underscore in host rejected",
+			raw:  "https://git_internal.corp/acme/api",
+			ok:   false,
+		},
+		{
+			name: "ipv6 zone rejected",
+			raw:  "https://[fe80::1%25eth0]/acme/api",
+			ok:   false,
+		},
+		{
+			name: "ipv4 literal host accepted",
+			raw:  "https://10.0.0.5:8443/acme/api",
+			want: "https://10.0.0.5:8443/acme/api",
+			ok:   true,
+		},
+		{
+			name: "ipv6 literal host accepted",
+			raw:  "https://[2001:db8::1]/acme/api",
+			want: "https://[2001:db8::1]/acme/api",
+			ok:   true,
 		},
 	}
 

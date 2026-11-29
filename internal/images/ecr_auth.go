@@ -25,9 +25,10 @@ const ECRRegistriesEnv = "RADAR_ECR_REGISTRIES"
 const LegacyECRRegistriesEnv = "RADAR_JAVA4SHELL_ECR_REGISTRIES"
 
 // ECRRegistriesSetting returns the configured private ECR registry hosts,
-// preferring ECRRegistriesEnv over the earlier name.
+// preferring ECRRegistriesEnv over the earlier name. An explicitly set empty
+// ECRRegistriesEnv overrides the earlier name.
 func ECRRegistriesSetting() string {
-	if v := os.Getenv(ECRRegistriesEnv); v != "" {
+	if v, ok := os.LookupEnv(ECRRegistriesEnv); ok {
 		return v
 	}
 	return os.Getenv(LegacyECRRegistriesEnv)

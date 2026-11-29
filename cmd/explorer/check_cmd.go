@@ -726,7 +726,7 @@ func (snapshot java4ShellCLIReport) writeDockerHubRetry(out io.Writer) {
 		fmt.Fprintln(out, "    Sign in and rerun:")
 		fmt.Fprintln(out, "      docker login")
 		fmt.Fprintln(out, "      "+snapshot.dockerHubRetry)
-		if os.Getenv("AWS_PROFILE") != "" || images.ECRRegistriesSetting() != "" {
+		if os.Getenv("AWS_PROFILE") != "" || strings.TrimSpace(images.ECRRegistriesSetting()) != "" {
 			fmt.Fprintln(out, "    Keep the AWS environment settings from your original command.")
 		}
 	} else {
@@ -836,7 +836,7 @@ func (snapshot java4ShellCLIReport) writeAuthHint(out io.Writer, registries []st
 			hosts := strings.Join(unconfigured[:min(len(unconfigured), java4ShellHintHostLimit)], ",")
 			if configured != "" {
 				from := images.ECRRegistriesEnv
-				if os.Getenv(images.ECRRegistriesEnv) == "" {
+				if _, ok := os.LookupEnv(images.ECRRegistriesEnv); !ok {
 					from = images.LegacyECRRegistriesEnv
 				}
 				fmt.Fprintf(out, "      export %s=\"$%s,%s\"\n", images.ECRRegistriesEnv, from, hosts)
