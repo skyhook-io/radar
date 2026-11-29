@@ -3,7 +3,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AppCodeAcrossEnvs, AppCodeFact } from './AppCodeAcrossEnvs'
+import { AppEnvironmentsPanel, AppCodeFact } from './AppCodeAcrossEnvs'
 import { ApplicationDeploys } from './ApplicationDeploys'
 import { summarizeEnv, type AppCodeChange } from '../../utils/app-code'
 import type { WorkloadSourceResponse } from '../../types/workload-source'
@@ -14,7 +14,7 @@ const SHA_A = 'a'.repeat(40)
 const SHA_B = 'b'.repeat(40)
 const REPO = 'https://github.com/acme/api'
 
-function env(appKey: string, name: string, revision?: string) {
+function envInput(appKey: string, name: string, revision?: string) {
   const source: WorkloadSourceResponse = {
     workload: { group: 'apps', kind: 'Deployment', namespace: name, name: 'api' },
     observedAt: '2026-11-29T00:00:00Z',
@@ -24,7 +24,11 @@ function env(appKey: string, name: string, revision?: string) {
     }],
     deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: `api-${name}` }, tool: 'argocd', sources: [{ revision: 'c'.repeat(40) }] },
   }
-  return summarizeEnv({ appKey, env: name, workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: name, name: 'api' }, status: 'ready', source }] })
+  return { appKey, env: name, workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: name, name: 'api' }, status: 'ready' as const, source }] }
+}
+
+function env(appKey: string, name: string, revision?: string) {
+  return summarizeEnv(envInput(appKey, name, revision))
 }
 
 let root: Root | null = null
@@ -44,27 +48,31 @@ function mount(node: React.ReactNode) {
   return host
 }
 
-describe('AppCodeAcrossEnvs', () => {
-  it('says Differs and explains it in a popover with real environment names and a compare link', () => {
-    const el = mount(<AppCodeAcrossEnvs envs={[env('s', 'fixture-staging', SHA_A), env('p', 'fixture-prod', SHA_B)]} viewedKey="p" envTokens={new Set()} />)
-    const button = el.querySelector('button')!
-    expect(button.textContent).toContain('Differs')
-    act(() => button.click())
+describe('AppEnvironmentsPanel', () => {
+  it('lists each environment with its code and state, and says which differs from the viewed one', () => {
+    const staging = summarizeEnv({ ...envInput('s', 'fixture-staging', SHA_A), health: 'healthy', ready: 1, desired: 1 })
+    const prod = summarizeEnv({ ...envInput('p', 'fixture-prod', SHA_B), health: 'degraded', ready: 1, desired: 2, rolloutNote: 'Rollout stalled' })
+    const el = mount(<AppEnvironmentsPanel envs={[staging, prod]} viewedKey="p" envTokens={new Set()} onSwitch={() => {}} />)
     const text = el.textContent ?? ''
-    expect(text).toContain('fixture-prod and fixture-staging run different commits')
+    expect(text).toContain('Environments')
+    expect(text).toContain('fixture-staging runs different code from fixture-prod')
+    expect(text).toContain('1/2 ready')
     expect(text).toContain('Argo CD synced ccccccc')
-    const compare = [...el.querySelectorAll('a')].find((a) => a.textContent?.startsWith('Compare'))
+    expect(text).toContain('Rollout stalled')
+    const compare = [...el.querySelectorAll('a')].find((a) => a.textContent?.startsWith('differs'))
     expect(compare?.getAttribute('href')).toBe(`${REPO}/compare/${SHA_A}..${SHA_B}`)
   })
 
-  it('says Same code when every environment runs the verified same commit', () => {
-    const el = mount(<AppCodeAcrossEnvs envs={[env('s', 'staging', SHA_A), env('p', 'prod', SHA_A)]} viewedKey="s" envTokens={new Set()} />)
-    expect(el.querySelector('button')?.textContent).toContain('Same code')
+  it('says the code is the same only on verified commits', () => {
+    const html = renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), env('p', 'prod', SHA_A)]} viewedKey="s" envTokens={new Set()} />)
+    expect(html).toContain('Same code in every environment')
+    const unknown = renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging'), env('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+    expect(unknown).toContain('commit not known')
+    expect(unknown).not.toContain('Same code')
   })
 
-  it('renders nothing when no environment names a commit', () => {
-    const html = renderToStaticMarkup(<AppCodeAcrossEnvs envs={[env('s', 'staging'), env('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
-    expect(html).toBe('')
+  it('renders nothing for a single environment', () => {
+    expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A)]} viewedKey="s" envTokens={new Set()} />)).toBe('')
   })
 
   it('shows the Code fact only for a known, single commit', () => {

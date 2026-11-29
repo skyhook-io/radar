@@ -44,6 +44,10 @@ export interface AppCodeEnvInput {
   rolloutNote?: string
   /** A source read failed to refresh, so what's shown may be out of date. */
   stale?: boolean
+  /** The environment instance's health and serving readiness, for display. */
+  health?: string
+  ready?: number
+  desired?: number
 }
 
 export interface AppCommit {
@@ -90,6 +94,9 @@ export interface AppCodeEnv {
   rolloutNote?: string
   /** Every workload of the environment has a source read. */
   complete: boolean
+  health?: string
+  ready?: number
+  desired?: number
 }
 
 export type AppCodeVerdict = 'same' | 'differs' | 'unknown'
@@ -240,6 +247,9 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     deployment: workloads.find((w) => w.deployment)?.deployment,
     rolloutNote: input.rolloutNote,
     complete: input.complete !== false && !input.stale,
+    health: input.health,
+    ready: input.ready,
+    desired: input.desired,
     denied: status === 'unreadable' && input.workloads.every((w) => w.status !== 'unreadable' || w.denied === true),
   }
 }
@@ -373,6 +383,7 @@ export function compareEnvironments(envs: AppCodeEnv[], viewedKey: string, envTo
 }
 
 /** The chip beside the environment pills. */
+/** The verdict across environments, relative to the viewed one. */
 export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload: boolean, viewed?: AppCodeEnv): { label: string; verdict: AppCodeVerdict } | null {
   if (comparisons.length === 0) return null
   const differing = comparisons.filter((c) => c.verdict === 'differs')

@@ -7,6 +7,7 @@ import {
   useState,
   useCallback,
   useEffect,
+  useRef,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -34,7 +35,6 @@ import { StatusDot, mapHealthToTone } from "../ui/status-tone";
 import { Tooltip } from "../ui/Tooltip";
 import { TruncatedText } from "../ui/TruncatedText";
 import { useAnimatedUnmount } from "../../hooks/useAnimatedUnmount";
-import { useDismissablePopover } from "../../hooks/useDismissablePopover";
 import {
   TRANSITION_MENU,
   overlayExitMs,
@@ -102,8 +102,8 @@ import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
 import { DeliveryRecord, historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
 import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
-import { AppCodeAcrossEnvs, AppCodeFact } from "./AppCodeAcrossEnvs";
-import { envCommitLabel, type AppCodeEnv } from "../../utils/app-code";
+import { AppEnvironmentsPanel, AppCodeFact } from "./AppCodeAcrossEnvs";
+import { commitRepoLabel, envCommitLabel, type AppCodeEnv } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -215,6 +215,9 @@ export interface AppWorkloadRenderContext {
   /** Forward these tabs before distinct host tabs. Contains `deploys` when a
    *  single-workload app offers Deploys. */
   extraTabs?: WorkloadExtraTab[];
+  /** Show at the top of the workload's Overview tab: a single-workload app's
+   *  Environments panel, the same one a multi-workload app shows on its Overview. */
+  overviewLead?: ReactNode;
 }
 
 type BuiltInViewProps = {
@@ -310,8 +313,10 @@ type ApplicationDetailBaseProps = {
   /** Called with the host's stable instance key when the user switches entries. */
   onSwitchInstance?: (appKey: string) => void;
   /** Which code each environment instance runs, keyed by the instances'
-   *  `appKey` (summarizeEnv). Shown on the environment pills, in the
-   *  comparison beside them, and as the Code fact for a single environment.
+   *  `appKey` (summarizeEnv). With several environments, Overview (or a
+   *  single-workload app's workload Overview) shows each one's code and state,
+   *  and the switcher's tooltips name each commit; with one, the header's Code
+   *  fact replaces Version.
    *  Omit when the host can't read workload source. */
   environmentCode?: AppCodeEnv[] | null;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
@@ -627,13 +632,29 @@ export function ApplicationDetail({
     ? workloads.find((w) => workloadKey(w) === rawSelected)
     : undefined;
   const singleWorkloadScope = workloads.length === 1 && !!selectedWorkload;
+  const envTokens = useMemo(
+    () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
+    [identityInstances],
+  );
+  const environmentsPanel =
+    unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
+      <AppEnvironmentsPanel
+        envs={environmentCode}
+        viewedKey={activeInstanceKey ?? app.key}
+        envTokens={envTokens}
+        onSwitch={onSwitchInstance}
+      />
+    ) : null;
   const workloadContext = useMemo<AppWorkloadRenderContext>(() => {
-    if (!singleWorkloadScope || !deploysOffered) return {};
-    return { extraTabs: [{
-      id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />,
-      after: "overview", availableWhenDeleted: true, render: renderInstanceDeploys,
-    }] };
-  }, [singleWorkloadScope, deploysOffered, renderInstanceDeploys]);
+    if (!singleWorkloadScope) return {};
+    return {
+      ...(deploysOffered ? { extraTabs: [{
+        id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />,
+        after: "overview", availableWhenDeleted: true, render: renderInstanceDeploys,
+      }] } : {}),
+      ...(environmentsPanel ? { overviewLead: environmentsPanel } : {}),
+    };
+  }, [singleWorkloadScope, deploysOffered, renderInstanceDeploys, environmentsPanel]);
   useEffect(() => {
     if (selectionLoading || unavailable != null) return;
     // The two controlled selections can live in one URL. Correct one at a time
@@ -960,6 +981,7 @@ export function ApplicationDetail({
         ) : (
           <WorkloadRevisionsContext.Provider value={renderWorkloadRevisions}>
             <ApplicationWorkspace
+              environmentsPanel={environmentsPanel}
               app={app}
               activeView={activeView}
               activeExtraView={activeExtraView}
@@ -1020,6 +1042,7 @@ export function ApplicationDetail({
 }
 
 function ApplicationWorkspace({
+  environmentsPanel,
   app,
   activeView,
   activeExtraView,
@@ -1133,6 +1156,7 @@ function ApplicationWorkspace({
   onToggleReplicaSets: (ownerID: string) => void;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
+  environmentsPanel?: ReactNode;
 }) {
   const showBuiltIn = !costSelected && notice == null;
   const activeDeploys = costSelected ? undefined : renderDeploys;
@@ -1170,6 +1194,7 @@ function ApplicationWorkspace({
       )}
       {showBuiltIn && activeView === "overview" && (
         <ApplicationOverview
+          environmentsPanel={environmentsPanel}
           app={app}
           workloads={workloads}
           ready={ready}
@@ -1341,6 +1366,7 @@ type AppIssue = {
 };
 
 function ApplicationOverview({
+  environmentsPanel,
   app,
   workloads,
   ready,
@@ -1369,6 +1395,7 @@ function ApplicationOverview({
   history?: AppHistory;
   onSelectHistory?: () => void;
   onOpenSource?: (source: AppSourceRef) => void;
+  environmentsPanel?: ReactNode;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
 }) {
@@ -1440,6 +1467,7 @@ function ApplicationOverview({
               onSelectWorkload={onSelectWorkload}
             />
           )}
+          {environmentsPanel}
           <ApplicationLatestHistory
             history={history}
             sourceRef={app.sourceRef}
@@ -3612,6 +3640,30 @@ function ScopeOption({
   );
 }
 
+function useDismissablePopover<T extends HTMLElement>(
+  open: boolean,
+  setOpen: (open: boolean) => void,
+) {
+  const rootRef = useRef<T>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node))
+        setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open, setOpen]);
+  return rootRef;
+}
+
 function renderRuntime(
   scopeKey: string,
   workload: SelectedAppWorkload | undefined,
@@ -3654,13 +3706,21 @@ function restartWarning(
 
 // A switcher pill's tooltip: the instance, its version, and why it belongs to
 // this app when the host says.
-function InstanceTooltip({ instance }: { instance: AppIdentityInstance }) {
+function InstanceTooltip({ instance, code }: { instance: AppIdentityInstance; code?: AppCodeEnv }) {
+  const commit = envCommitLabel(code);
+  const repo = code?.commits.length === 1 ? commitRepoLabel(code.commits[0]) : "";
   return (
     <span className="block max-w-xs">
       <span className="block">
         {instance.name}
         {instance.version ? ` · ${instance.version}` : instance.configuredVersion ? ` · ${instance.configuredVersion} (configured)` : ""}
       </span>
+      {commit && commit !== "—" && (
+        <span className="block">
+          Code <span className="font-mono">{commit}</span>
+          {repo && ` · ${repo}`}
+        </span>
+      )}
       {instance.evidence && (
         <span className="mt-0.5 block text-theme-text-tertiary">{instance.evidence}</span>
       )}
@@ -3722,17 +3782,6 @@ function EnvSwitcher({
     <span className={`${CHIP} ${CHIP_TONE.amber}`}>{lag}</span>
   );
   const codeByKey = useMemo(() => new Map((code ?? []).map((c) => [c.appKey, c])), [code]);
-  const envTokens = useMemo(() => new Set(actualEnvironments.map((i) => i.env)), [actualEnvironments]);
-  const codeChip = code && code.length > 1 && (
-    <AppCodeAcrossEnvs envs={code} viewedKey={activeKey} envTokens={envTokens} onSwitch={onSwitch} />
-  );
-  // A pill names the code its environment runs; the image tag stays in the
-  // tooltip. Without a known commit it falls back to the tag when asked to.
-  const pillVersion = (inst: AppIdentityInstance) => {
-    const commit = envCommitLabel(codeByKey.get(inst.appKey));
-    if (commit) return <span className="font-mono text-[10px] text-theme-text-tertiary">{commit}</span>;
-    return showVersions ? <InstanceVersion instance={inst} /> : null;
-  };
   const evidenceChip = actualEnvironments.some((inst) => inst.evidence) && (
     <Tooltip content={<AppIdentityTooltip identityKey={identityKey} members={actualEnvironments.map(
       ({ name, env, confidence, evidence = "" }) => ({ name, env, confidence, evidence }),
@@ -3754,7 +3803,7 @@ function EnvSwitcher({
           return (
             <Tooltip
               key={inst.appKey}
-              content={<InstanceTooltip instance={inst} />}
+              content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
               delay={150}
             >
               <button
@@ -3771,7 +3820,7 @@ function EnvSwitcher({
               >
                 <StatusDot tone={mapHealthToTone(inst.health)} />
                 {inst.env}
-                {pillVersion(inst)}
+                {showVersions && <InstanceVersion instance={inst} />}
                 {inst.detail || duplicateEnv ? (
                   <span className="max-w-32 truncate text-theme-text-tertiary">
                     {instanceLabel(inst)}
@@ -3783,7 +3832,6 @@ function EnvSwitcher({
         })}
         {evidenceChip}
         {lagChip}
-        {codeChip}
       </span>
     );
   }
@@ -3811,7 +3859,6 @@ function EnvSwitcher({
       </button>
       {evidenceChip}
       {lagChip}
-      {codeChip}
       {shouldRender && (
         <div
           role="group"
@@ -3832,7 +3879,7 @@ function EnvSwitcher({
             return (
               <Tooltip
                 key={inst.appKey}
-                content={<InstanceTooltip instance={inst} />}
+                content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
                 delay={150}
                 position="right"
                 wrapperClassName="w-full"
@@ -3856,11 +3903,7 @@ function EnvSwitcher({
                     {inst.env}
                   </span>
                   {!inst.aggregate && <span className="min-w-0 flex-1 truncate text-theme-text-secondary">{instanceLabel(inst)}</span>}
-                  {envCommitLabel(codeByKey.get(inst.appKey)) ? (
-                    <span className="font-mono text-[10px] text-theme-text-tertiary">{envCommitLabel(codeByKey.get(inst.appKey))}</span>
-                  ) : (
-                    <InstanceVersion instance={inst} />
-                  )}
+                  <InstanceVersion instance={inst} />
                 </button>
               </Tooltip>
             );

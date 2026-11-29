@@ -30,6 +30,7 @@ import {
   buildAppMembershipIndex,
   appCodeChangesFromEvents,
   rolloutSummaryForApps,
+  servingReadiness,
   summarizeEnv,
   type AppCodeEnv,
   buildApplicationHistoryItems,
@@ -649,9 +650,13 @@ function AppDetailRoute({
     return codeApps.map((a) => {
       const supported = sourceWorkloads(a);
       const rollout = rolloutSummaryForApps([a]);
+      const { ready, desired } = servingReadiness(a.workloads);
       return summarizeEnv({
         appKey: a.key,
         env: a.identity?.env ?? a.name,
+        health: a.health,
+        ready,
+        desired,
         complete: supported.length === a.workloads.length,
         rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
         workloads: supported.map((w) => {
