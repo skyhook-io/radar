@@ -23,24 +23,27 @@ it.each([undefined, '/bin/custom+command'])('forwards the executable and context
   expect(new URL(retry.wsUrl).searchParams.get('uid')).toBe('reviewed-pod')
 })
 
-it('reconnects on the connection the tab was opened on, not the latest', async () => {
+it('reconnects on the connection the tab was opened on, and says so once that connection has closed', async () => {
   const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
   resetConnectionBindingForTest()
   observeConnectionStatus({ connectionId: 'n-1' })
   renderToString(<TerminalTab namespace="app" podName="worker" containerName="app" containers={['app']} />)
-  observeConnectionStatus({ connectionId: 'n-2' }) // switched since the tab opened
   const { wsUrl } = await captured.props!.createSession('app')
   expect(new URL(wsUrl).searchParams.get('connection')).toBe('n-1')
+  observeConnectionStatus({ connectionId: 'n-2' }) // switched since the tab opened
+  await expect(captured.props!.createSession('app')).rejects.toThrow('opened on a cluster connection that has since closed')
   resetConnectionBindingForTest()
 })
 
 it('reconnects an existing debug session to its reviewed connection without offering another container', async () => {
   const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
-  observeConnectionStatus({ connectionId: 'next-cluster' })
+  observeConnectionStatus({ connectionId: 'reviewed-cluster' })
   renderToString(<TerminalTab namespace="demo" podName="api" containerName="debug-1" containers={['debug-1']} debugSession={{ connectionId: 'reviewed-cluster', apiBase: '/api', podUID: 'reviewed', image: 'mirror.example/debug' }} />)
   const { wsUrl } = await captured.props!.createSession('debug-1')
   expect(new URL(wsUrl).searchParams.get('connection')).toBe('reviewed-cluster')
   expect(new URL(wsUrl).searchParams.get('uid')).toBe('reviewed')
+  observeConnectionStatus({ connectionId: 'next-cluster' })
+  await expect(captured.props!.createSession('debug-1')).rejects.toThrow('has since closed')
   expect(renderToString(captured.props!.renderDebugAction!('debug-1', 'reviewed'))).toContain('different image')
   resetConnectionBindingForTest()
 })
