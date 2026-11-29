@@ -24,19 +24,19 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		return facts.Scope{}
 	}
 	switch def.ID {
-	case "apps/Deployment/scale",
-		"apps/StatefulSet/scale",
-		"argoproj.io/Rollout/scale":
+	case pkgactions.ActionDeploymentScale,
+		pkgactions.ActionStatefulSetScale,
+		pkgactions.ActionRolloutScale:
 		return facts.Scope{Autoscaler: true, GitOps: true}
-	case "apps/Deployment/restart",
-		"apps/StatefulSet/restart",
-		"apps/DaemonSet/restart",
-		"argoproj.io/Rollout/restart",
-		resourceactions.ActionDeploymentPause,
-		resourceactions.ActionDeploymentResume,
-		"apps/Deployment/rollback",
-		resourceactions.ActionCronJobSuspend,
-		resourceactions.ActionCronJobResume:
+	case pkgactions.ActionDeploymentRestart,
+		pkgactions.ActionStatefulSetRestart,
+		pkgactions.ActionDaemonSetRestart,
+		pkgactions.ActionRolloutRestart,
+		pkgactions.ActionDeploymentPause,
+		pkgactions.ActionDeploymentResume,
+		pkgactions.ActionDeploymentRollback,
+		pkgactions.ActionCronJobSuspend,
+		pkgactions.ActionCronJobResume:
 		return facts.Scope{GitOps: true}
 	default:
 		return facts.Scope{}

@@ -57,7 +57,14 @@ func setupMountedPreviewFactsCluster(
 				"argocd.argoproj.io/tracking-id": "web-app:apps/Deployment:prod/web",
 			},
 		},
-		"spec": map[string]any{"replicas": int64(2)},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "app", "image": "nginx:1.27"}},
+				},
+			},
+		},
 	}}
 	depPlainObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "apps/v1",
@@ -68,7 +75,14 @@ func setupMountedPreviewFactsCluster(
 			"uid":             "uid-plain",
 			"resourceVersion": "12",
 		},
-		"spec": map[string]any{"replicas": int64(2)},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "app", "image": "nginx:1.27"}},
+				},
+			},
+		},
 	}}
 	cronJobObj := &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "batch/v1",
@@ -557,8 +571,8 @@ func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
 	if staleRec.Code != http.StatusConflict {
 		t.Fatalf("stale connection preview status = %d, want 409; body=%s", staleRec.Code, staleRec.Body.String())
 	}
-	if errResp := decodeD4Error(t, staleRec); errResp.Code != pkgactions.ErrCodePreviewMismatch {
-		t.Fatalf("stale connection error = %+v, want preview_mismatch", errResp)
+	if errResp := decodeD4Error(t, staleRec); errResp.Code != pkgactions.ErrCodeInvalidRequest || errResp.Retry != pkgactions.RetryNone {
+		t.Fatalf("stale connection error = %+v, want invalid_request/none", errResp)
 	}
 	if got := deployGets.Load(); got != 0 {
 		t.Fatalf("stale connection preview issued %d target GETs, want 0", got)
