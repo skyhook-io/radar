@@ -528,7 +528,13 @@ func describeOwnerReadError(err error) string {
 }
 
 func readGitOpsWritePolicy(owner *topology.ResourceRef, ownerObj, target *unstructured.Unstructured) *gitOpsWritePolicy {
-	sp, ok := gitops.ControllerSyncPolicy(owner.Group, owner.Kind, ownerObj)
+	kind := owner.Kind
+	if owner.Group == "kustomize.toolkit.fluxcd.io" || owner.Group == "helm.toolkit.fluxcd.io" {
+		if entry, err := gitops.ResolveFluxKind(owner.Kind); err == nil && entry.GVR.Group == owner.Group {
+			kind = entry.Kind
+		}
+	}
+	sp, ok := gitops.ControllerSyncPolicy(owner.Group, kind, ownerObj)
 	if !ok {
 		return nil
 	}

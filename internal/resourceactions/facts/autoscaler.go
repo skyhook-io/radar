@@ -2,13 +2,9 @@ package facts
 
 import (
 	"cmp"
-	"slices"
 
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/tools/cache"
+	"k8s.io/apimachinery/pkg/runtime"
 
-	"github.com/skyhook-io/radar/pkg/configrefs"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -20,20 +16,47 @@ var (
 	kindScaledObject = resourceid.GroupKind{Group: "keda.sh", Kind: "ScaledObject"}
 )
 
+// replicaAutoscalers projects relations.Autoscalers to replica-owning sources
+// (KEDA ScaledObject before HPA, excluding VPA which tunes resources rather
+// than spec.replicas).
+var replicaAutoscalers = func() *relations.Family {
+	f := *relations.Autoscalers
+	var keda, hpa []relations.Source
+	for _, src := range relations.Autoscalers.Sources {
+		switch src.Kind {
+		case kindScaledObject:
+			keda = append(keda, src)
+		case kindHPA:
+			hpa = append(hpa, src)
+		}
+	}
+	f.Sources = append(keda, hpa...)
+	return &f
+}()
+
 // AutoscalerValue holds the coordinates of readable HPA / KEDA ScaledObject
-// controllers managing spec.replicas on the scale target.
+// controllers that Radar found targeting spec.replicas on the scale target.
+// A non-empty list is positive evidence, not a claim of complete inventory.
 type AutoscalerValue struct {
 	Controllers []resourceid.Ref
 }
 
-func readAutoscaler(session relations.Session, access ownership.Access, target resourceid.Ref) *Fact[AutoscalerValue] {
+func readAutoscaler(session relations.Session, access ownership.Access, target resourceid.Ref, fetched runtime.Object) *Fact[AutoscalerValue] {
+	if fetched == nil {
+		if _, read := session.Borrow(target); read.State != ownership.Present {
+			if read.State == ownership.Unavailable {
+				return incompleteFact[AutoscalerValue](read.Gap.Reason)
+			}
+			return incompleteFact[AutoscalerValue](readreason.ObjectNotFound)
+		}
+	}
+
 	catalog := session.Catalog()
-	scope := ownership.InNamespace(target.Namespace)
-	var controllers []resourceid.Ref
+	var allowed []relations.Source
 	var reasons []readreason.Code
 
-	for _, gk := range []resourceid.GroupKind{kindHPA, kindScaledObject} {
-		served, reason := kindServed(catalog, gk)
+	for _, src := range replicaAutoscalers.Sources {
+		served, reason := kindServed(catalog, src.Kind)
 		if !served {
 			if reason != "" {
 				reasons = append(reasons, reason)
@@ -41,51 +64,34 @@ func readAutoscaler(session relations.Session, access ownership.Access, target r
 			continue
 		}
 		// Check access before reading the cache so denied callers get no existence oracle.
-		if reason := accessDenyReason(access.CanRead(gk, target.Namespace)); reason != "" {
+		if reason := accessDenyReason(access.CanRead(src.Kind, target.Namespace)); reason != "" {
 			reasons = append(reasons, reason)
 			continue
 		}
+		allowed = append(allowed, src)
+	}
 
-		read := session.Indexed(gk, cache.NamespaceIndex, []string{target.Namespace}, scope)
-		for _, g := range read.Gaps {
+	var controllers []resourceid.Ref
+	if len(allowed) > 0 {
+		fam := *replicaAutoscalers
+		fam.Sources = allowed
+		ans := relations.NewView(session, access).WithLimit(0).Referrers(&fam, target, fetched)
+		for _, g := range ans.Coverage.NotChecked {
 			reasons = append(reasons, cmp.Or(g.Reason, readreason.ReadError))
 		}
-		for _, item := range read.Objects {
-			if autoscalerTargets(gk, item.Object, target) {
-				controllers = append(controllers, item.Ref)
-			}
+		if ans.Coverage.Narrowed {
+			reasons = append(reasons, readreason.UserForbidden)
+		}
+		for _, ref := range ans.Referrers {
+			controllers = append(controllers, ref.Ref)
 		}
 	}
 
 	if len(controllers) > 0 {
-		// KEDA ScaledObjects ("keda.sh") before HPAs ("autoscaling"), then by name.
-		slices.SortFunc(controllers, func(a, b resourceid.Ref) int {
-			return cmp.Or(cmp.Compare(b.Group, a.Group), cmp.Compare(a.Name, b.Name))
-		})
 		return &Fact[AutoscalerValue]{State: StateKnown, Value: &AutoscalerValue{Controllers: controllers}}
 	}
 	if len(reasons) > 0 {
 		return incompleteFact[AutoscalerValue](primaryReason(reasons))
 	}
 	return &Fact[AutoscalerValue]{State: StateKnown}
-}
-
-func autoscalerTargets(gk resourceid.GroupKind, obj any, target resourceid.Ref) bool {
-	switch gk {
-	case kindHPA:
-		hpa, ok := obj.(*autoscalingv2.HorizontalPodAutoscaler)
-		if !ok {
-			return false
-		}
-		ref, ok := configrefs.HPAScaleTarget(hpa)
-		return ok && ref.Ref == target
-	case kindScaledObject:
-		so, ok := obj.(*unstructured.Unstructured)
-		if !ok {
-			return false
-		}
-		ref, ok := configrefs.KEDAScaleTargetRef(so)
-		return ok && ref.Ref == target
-	}
-	return false
 }

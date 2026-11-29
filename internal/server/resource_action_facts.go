@@ -147,7 +147,6 @@ func projectGitOpsFactValue(v *facts.GitOpsValue) *pkgactions.GitOpsFactValue {
 			Kind:      c.Ref.Kind,
 			Namespace: c.Ref.Namespace,
 			Name:      c.Ref.Name,
-			Tool:      c.Tool,
 			Auto:      c.Policy.Auto,
 			SelfHeal:  c.Policy.SelfHeal,
 			Prune:     c.Policy.Prune,
@@ -155,7 +154,6 @@ func projectGitOpsFactValue(v *facts.GitOpsValue) *pkgactions.GitOpsFactValue {
 		})
 	}
 	out := &pkgactions.GitOpsFactValue{
-		Evidence:    string(v.Evidence),
 		Controllers: controllers,
 	}
 	if v.Via != nil {

@@ -12,7 +12,6 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
-	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/ownership/cachesource"
@@ -97,10 +96,10 @@ func TestReaderWithRealCachesourceInformersAndIndexes(t *testing.T) {
 	if !webRes.Autoscaler.Present() || webRes.Autoscaler.Value.Controllers[0].Name != "web-hpa" {
 		t.Fatalf("web Autoscaler = %+v, want web-hpa", webRes.Autoscaler)
 	}
-	if !webRes.GitOps.Present() || webRes.GitOps.Value.Evidence != ownership.ManagerAgree {
-		t.Fatalf("web GitOps = %+v, want known agree", webRes.GitOps)
+	if !webRes.GitOps.Present() || len(webRes.GitOps.Value.Controllers) != 1 {
+		t.Fatalf("web GitOps = %+v, want known controller", webRes.GitOps)
 	}
-	if c := webRes.GitOps.Value.Controllers[0]; c.Tool != gitops.ToolArgoCD || c.Ref.Name != "web-app" || !*c.Policy.SelfHeal || !*c.Policy.Prune {
+	if c := webRes.GitOps.Value.Controllers[0]; c.Ref.Group != "argoproj.io" || c.Ref.Kind != "Application" || c.Ref.Name != "web-app" || !*c.Policy.SelfHeal || !*c.Policy.Prune {
 		t.Fatalf("web Argo controller = %+v", c)
 	}
 
@@ -109,10 +108,10 @@ func TestReaderWithRealCachesourceInformersAndIndexes(t *testing.T) {
 	if !workerRes.Autoscaler.Present() || workerRes.Autoscaler.Value.Controllers[0].GroupKind() != kindScaledObject {
 		t.Fatalf("worker Autoscaler = %+v, want KEDA ScaledObject", workerRes.Autoscaler)
 	}
-	if !workerRes.GitOps.Present() || workerRes.GitOps.Value.Evidence != ownership.ManagerListed {
-		t.Fatalf("worker GitOps = %+v, want known listed", workerRes.GitOps)
+	if !workerRes.GitOps.Present() || len(workerRes.GitOps.Value.Controllers) != 1 {
+		t.Fatalf("worker GitOps = %+v, want known controller", workerRes.GitOps)
 	}
-	if c := workerRes.GitOps.Value.Controllers[0]; c.Tool != gitops.ToolFluxCD || c.Ref.Name != "workers" || !*c.Policy.SelfHeal || !*c.Policy.Prune {
+	if c := workerRes.GitOps.Value.Controllers[0]; c.Ref.Group != "kustomize.toolkit.fluxcd.io" || c.Ref.Kind != "Kustomization" || c.Ref.Name != "workers" || !*c.Policy.SelfHeal || !*c.Policy.Prune {
 		t.Fatalf("worker Flux controller = %+v", c)
 	}
 

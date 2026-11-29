@@ -67,18 +67,16 @@ func TestFactMarshalJSONClosedShapes(t *testing.T) {
 		}
 	})
 
-	t.Run("known_gitops_only_known_flags_and_optional_via", func(t *testing.T) {
+	t.Run("known_gitops_compact_identity_policy_and_optional_via", func(t *testing.T) {
 		yes, no := true, false
 		raw, err := json.Marshal(Fact{
 			State: FactStateKnown,
 			Value: &GitOpsFactValue{
-				Evidence: "agree",
 				Controllers: []GitOpsFactController{{
 					Group:     "argoproj.io",
 					Kind:      "Application",
 					Namespace: "argocd",
 					Name:      "web-app",
-					Tool:      "argocd",
 					Auto:      &yes,
 					SelfHeal:  &no,
 					Prune:     &yes,
@@ -88,9 +86,34 @@ func TestFactMarshalJSONClosedShapes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Marshal: %v", err)
 		}
-		want := `{"state":"known","value":{"evidence":"agree","controllers":[{"group":"argoproj.io","kind":"Application","namespace":"argocd","name":"web-app","tool":"argocd","auto":true,"selfHeal":false,"prune":true}]}}`
+		want := `{"state":"known","value":{"controllers":[{"group":"argoproj.io","kind":"Application","namespace":"argocd","name":"web-app","auto":true,"selfHeal":false,"prune":true}]}}`
 		if string(raw) != want {
 			t.Fatalf("json = %s, want %s", raw, want)
+		}
+
+		rawVia, err := json.Marshal(Fact{
+			State: FactStateKnown,
+			Value: &GitOpsFactValue{
+				Controllers: []GitOpsFactController{{
+					Group:     "argoproj.io",
+					Kind:      "Application",
+					Namespace: "argocd",
+					Name:      "platform",
+				}},
+				Via: &FactControllerRef{
+					Group:     "example.io",
+					Kind:      "Widget",
+					Namespace: "prod",
+					Name:      "shop",
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("Marshal via: %v", err)
+		}
+		wantVia := `{"state":"known","value":{"controllers":[{"group":"argoproj.io","kind":"Application","namespace":"argocd","name":"platform"}],"via":{"group":"example.io","kind":"Widget","namespace":"prod","name":"shop"}}}`
+		if string(rawVia) != wantVia {
+			t.Fatalf("json with via = %s, want %s", rawVia, wantVia)
 		}
 	})
 }

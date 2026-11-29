@@ -15,7 +15,6 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
-	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/ownership/ownershiptest"
 	"github.com/skyhook-io/radar/pkg/readreason"
@@ -336,6 +335,26 @@ func TestAutoscalerAbsentVsDeniedVsIncomplete(t *testing.T) {
 		}
 	})
 
+	t.Run("VPA targeting workload is ignored and never blocks known absence", func(t *testing.T) {
+		f := newFixture(servedVPA)
+		f.add(target, "apps/v1", dep, nil, nil)
+		vpaRef := resourceid.NewRef("autoscaling.k8s.io", "VerticalPodAutoscaler", "prod", "web-vpa")
+		vpa := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "autoscaling.k8s.io/v1",
+			"kind":       "VerticalPodAutoscaler",
+			"metadata":   map[string]any{"namespace": "prod", "name": "web-vpa", "uid": "uid-vpa"},
+			"spec":       map[string]any{"targetRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web"}},
+		}}
+		f.add(vpaRef, "autoscaling.k8s.io/v1", vpa, nil, nil)
+		access := exactAccessFn(func(group, resource, _, _ string) (bool, bool) {
+			return !(group == "autoscaling.k8s.io" && resource == "verticalpodautoscalers"), true
+		})
+		res := readerFor(f.session(t), nil).Read(context.Background(), Request{Scope: Scope{Autoscaler: true}, Target: target, Object: dep, Access: access})
+		if !res.Autoscaler.Absent() {
+			t.Fatalf("VPA only: Autoscaler = %+v, want known absent", res.Autoscaler)
+		}
+	})
+
 	t.Run("HPA access denied never reads cache and reveals no existence oracle", func(t *testing.T) {
 		for _, withHPA := range []bool{false, true} {
 			f := newFixture()
@@ -439,11 +458,11 @@ func TestGitOpsPositiveArgoAndFluxPolicies(t *testing.T) {
 		if res.Autoscaler != nil {
 			t.Fatalf("gitops-only scope populated autoscaler: %+v", res.Autoscaler)
 		}
-		if !res.GitOps.Present() || res.GitOps.Value.Evidence != ownership.ManagerAgree || len(res.GitOps.Value.Controllers) != 1 {
-			t.Fatalf("GitOps = %+v, want known agree", res.GitOps)
+		if !res.GitOps.Present() || len(res.GitOps.Value.Controllers) != 1 {
+			t.Fatalf("GitOps = %+v, want 1 confirmed controller", res.GitOps)
 		}
 		c := res.GitOps.Value.Controllers[0]
-		if c.Tool != gitops.ToolArgoCD || c.Ref != appRef || !*c.Policy.Auto || !*c.Policy.SelfHeal || !*c.Policy.Prune || c.Policy.Suspended != nil {
+		if c.Ref != appRef || !*c.Policy.Auto || !*c.Policy.SelfHeal || !*c.Policy.Prune || c.Policy.Suspended != nil {
 			t.Fatalf("Argo controller = %+v", c)
 		}
 
@@ -453,8 +472,8 @@ func TestGitOpsPositiveArgoAndFluxPolicies(t *testing.T) {
 		fOff.add(target, "apps/v1", depPlain, nil, nil)
 		fOff.addManager(appRef, ownership.MembersRecorded, makeArgoApp("argocd", "web-app", map[string]any{"enabled": false, "selfHeal": true, "prune": true}), target)
 		resOff := readerFor(fOff.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: depPlain})
-		if !resOff.GitOps.Present() || resOff.GitOps.Value.Evidence != ownership.ManagerListed {
-			t.Fatalf("GitOps = %+v, want known listed", resOff.GitOps)
+		if !resOff.GitOps.Present() || len(resOff.GitOps.Value.Controllers) != 1 {
+			t.Fatalf("GitOps = %+v, want 1 confirmed controller", resOff.GitOps)
 		}
 		p := resOff.GitOps.Value.Controllers[0].Policy
 		if *p.Auto || *p.SelfHeal || *p.Prune {
@@ -484,7 +503,7 @@ func TestGitOpsPositiveArgoAndFluxPolicies(t *testing.T) {
 				t.Fatalf("%s: GitOps = %+v, want present", tc.name, res.GitOps)
 			}
 			c := res.GitOps.Value.Controllers[0]
-			if c.Tool != gitops.ToolFluxCD || c.Ref != ksRef ||
+			if c.Ref != ksRef ||
 				*c.Policy.Auto != tc.wantAuto || *c.Policy.SelfHeal != tc.wantHeal || *c.Policy.Prune != tc.wantPrune || *c.Policy.Suspended != tc.suspend {
 				t.Fatalf("%s: Kustomization controller = %+v", tc.name, c)
 			}
@@ -508,25 +527,13 @@ func TestGitOpsPositiveArgoAndFluxPolicies(t *testing.T) {
 
 			res := readerFor(f.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: dep})
 			c := res.GitOps.Value.Controllers[0]
-			if !res.GitOps.Present() || c.Tool != gitops.ToolFluxCD || *c.Policy.SelfHeal != tc.wantHeal || c.Policy.Prune != nil {
+			if !res.GitOps.Present() || c.Ref != hrRef || *c.Policy.SelfHeal != tc.wantHeal || c.Policy.Prune != nil {
 				t.Fatalf("mode=%q suspend=%v: HelmRelease = %+v", tc.mode, tc.suspend, c)
 			}
 		}
 	})
 
-	t.Run("Claimed Flux HelmRelease with unreadable status, shared lead ordering, and inherited Via", func(t *testing.T) {
-		// Unreadable status inventory still resolves readable claimed manager.
-		fClaim := newFixture(servedHelm)
-		labels := map[string]string{"helm.toolkit.fluxcd.io/name": "web-release", "helm.toolkit.fluxcd.io/namespace": "flux-system"}
-		depClaim := makeDeployment("prod", "web", "uid-web", nil, labels)
-		fClaim.add(target, "apps/v1", depClaim, labels, nil)
-		hrRef := resourceid.NewRef("helm.toolkit.fluxcd.io", "HelmRelease", "flux-system", "web-release")
-		fClaim.addManager(hrRef, ownership.MembersUnreadable, makeFluxHelmRelease("flux-system", "web-release", "enabled", false))
-		resClaim := readerFor(fClaim.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: depClaim})
-		if !resClaim.GitOps.Present() || resClaim.GitOps.Value.Evidence != ownership.ManagerClaimed || !*resClaim.GitOps.Value.Controllers[0].Policy.SelfHeal {
-			t.Fatalf("claimed HelmRelease = %+v", resClaim.GitOps)
-		}
-
+	t.Run("Shared lead ordering and inherited Via", func(t *testing.T) {
 		// Shared recorders preserve all readable controllers with Lead first.
 		fShared := newFixture(servedArgo)
 		ann := map[string]string{"argocd.argoproj.io/tracking-id": "app-b:apps/Deployment:prod/web"}
@@ -535,7 +542,7 @@ func TestGitOpsPositiveArgoAndFluxPolicies(t *testing.T) {
 		fShared.addManager(resourceid.NewRef("argoproj.io", "Application", "argocd", "app-a"), ownership.MembersRecorded, makeArgoApp("argocd", "app-a", map[string]any{"selfHeal": false}), target)
 		fShared.addManager(resourceid.NewRef("argoproj.io", "Application", "argocd", "app-b"), ownership.MembersRecorded, makeArgoApp("argocd", "app-b", map[string]any{"selfHeal": true}), target)
 		resShared := readerFor(fShared.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: depShared})
-		if !resShared.GitOps.Present() || resShared.GitOps.Value.Evidence != ownership.ManagerShared || len(resShared.GitOps.Value.Controllers) != 2 || resShared.GitOps.Value.Controllers[0].Ref.Name != "app-b" {
+		if !resShared.GitOps.Present() || len(resShared.GitOps.Value.Controllers) != 2 || resShared.GitOps.Value.Controllers[0].Ref.Name != "app-b" {
 			t.Fatalf("shared GitOps = %+v, want app-b first", resShared.GitOps)
 		}
 
@@ -631,18 +638,69 @@ func TestGitOpsAbsentVsDeniedVsIncomplete(t *testing.T) {
 		}
 	})
 
-	t.Run("argocd-only list access sees matching Application without pod sentinel", func(t *testing.T) {
+	t.Run("metadata-only omitted and unreadable claims degrade to incomplete, never confirmed managers", func(t *testing.T) {
+		// Flux Kustomization with prune:false whose inventory omits the object must NOT become a confirmed manager.
+		fOmitted := newFixture(servedFlux)
+		ksLabels := map[string]string{"kustomize.toolkit.fluxcd.io/name": "apps", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}
+		depOmitted := makeDeployment("prod", "web", "uid-web", nil, ksLabels)
+		fOmitted.add(target, "apps/v1", depOmitted, ksLabels, nil)
+		otherTarget := resourceid.NewRef("apps", "Deployment", "prod", "other")
+		fOmitted.addManager(
+			resourceid.NewRef("kustomize.toolkit.fluxcd.io", "Kustomization", "flux-system", "apps"),
+			ownership.MembersRecorded,
+			makeFluxKustomization("flux-system", "apps", false, false),
+			otherTarget,
+		)
+		resOmitted := readerFor(fOmitted.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: depOmitted})
+		if resOmitted.GitOps.State != StateIncomplete || resOmitted.GitOps.Reason != readreason.ReadError {
+			t.Fatalf("omitted Flux claim = %+v, want incomplete/read_error", resOmitted.GitOps)
+		}
+
+		// Flux HelmRelease with unreadable status inventory must NOT become a confirmed manager.
+		fUnreadable := newFixture(servedHelm)
+		hrLabels := map[string]string{"helm.toolkit.fluxcd.io/name": "web-release", "helm.toolkit.fluxcd.io/namespace": "flux-system"}
+		depUnreadable := makeDeployment("prod", "web", "uid-web", nil, hrLabels)
+		fUnreadable.add(target, "apps/v1", depUnreadable, hrLabels, nil)
+		fUnreadable.addManager(
+			resourceid.NewRef("helm.toolkit.fluxcd.io", "HelmRelease", "flux-system", "web-release"),
+			ownership.MembersUnreadable,
+			makeFluxHelmRelease("flux-system", "web-release", "enabled", false),
+		)
+		resUnreadable := readerFor(fUnreadable.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: depUnreadable})
+		if resUnreadable.GitOps.State != StateIncomplete || resUnreadable.GitOps.Reason != readreason.ReadError {
+			t.Fatalf("unreadable HelmRelease claim = %+v, want incomplete/read_error", resUnreadable.GitOps)
+		}
+	})
+
+	t.Run("argocd-only list access sees matching Application without pod sentinel even when hidden sibling exists", func(t *testing.T) {
 		f := newFixture(servedArgo)
 		dep := makeDeployment("prod", "web", "uid-web", nil, nil)
 		f.add(target, "apps/v1", dep, nil, nil)
 		f.addManager(resourceid.NewRef("argoproj.io", "Application", "argocd", "web-app"), ownership.MembersRecorded, makeArgoApp("argocd", "web-app", map[string]any{"selfHeal": true}), target)
+		f.addManager(resourceid.NewRef("argoproj.io", "Application", "team-a", "hidden-app"), ownership.MembersRecorded, makeArgoApp("team-a", "hidden-app", map[string]any{"selfHeal": true}), target)
 		access := exactAccessFn(func(group, resource, namespace, verb string) (bool, bool) {
 			return (group == "apps" && resource == "deployments" && namespace == "prod" && verb == "get") ||
 				(group == "argoproj.io" && resource == "applications" && namespace == "argocd" && verb == "list"), true
 		})
 		res := readerFor(f.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: dep, Access: access})
-		if !res.GitOps.Present() || res.GitOps.Value.Controllers[0].Ref.Name != "web-app" || !*res.GitOps.Value.Controllers[0].Policy.SelfHeal {
-			t.Fatalf("GitOps = %+v, want web-app with selfHeal=true", res.GitOps)
+		if !res.GitOps.Present() || len(res.GitOps.Value.Controllers) != 1 || res.GitOps.Value.Controllers[0].Ref.Name != "web-app" || !*res.GitOps.Value.Controllers[0].Policy.SelfHeal {
+			t.Fatalf("GitOps = %+v, want only readable web-app with selfHeal=true", res.GitOps)
+		}
+	})
+
+	t.Run("undecided cluster-wide GitOps RBAC reports user_permission_check_failed", func(t *testing.T) {
+		f := newFixture(servedArgo)
+		dep := makeDeployment("prod", "web", "uid-web", nil, nil)
+		f.add(target, "apps/v1", dep, nil, nil)
+		access := exactAccessFn(func(group, resource, namespace, verb string) (bool, bool) {
+			if group == "argoproj.io" && resource == "applications" && namespace == "" && verb == "list" {
+				return false, false
+			}
+			return group == "apps" && resource == "deployments" && namespace == "prod" && verb == "get", true
+		})
+		res := readerFor(f.session(t), nil).Read(context.Background(), Request{Scope: scopeGitOps, Target: target, Object: dep, Access: access})
+		if res.GitOps.State != StateIncomplete || res.GitOps.Reason != readreason.UserPermissionCheckFailed {
+			t.Fatalf("undecided GitOps RBAC = %+v, want incomplete/user_permission_check_failed", res.GitOps)
 		}
 	})
 

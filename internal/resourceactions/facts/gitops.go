@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/ownership"
@@ -15,17 +14,18 @@ import (
 )
 
 // GitOpsController describes one readable Argo CD Application or Flux
-// Kustomization/HelmRelease managing the workload, with sync policy flags when
-// the controller object is cached.
+// Kustomization/HelmRelease whose local status or inventory records the
+// workload (or its controller ancestor), with controller-wide sync policy
+// flags when the controller object is cached.
 type GitOpsController struct {
 	Ref    resourceid.Ref
-	Tool   string
 	Policy gitops.SyncPolicy
 }
 
-// GitOpsValue holds the GitOps owning-controller evidence for a workload.
+// GitOpsValue holds verified GitOps controller evidence that the caller can
+// read for a workload. A non-empty Controllers slice is positive evidence, not
+// a claim of sole or complete inventory.
 type GitOpsValue struct {
-	Evidence    ownership.ManagerState
 	Controllers []GitOpsController
 	Via         *resourceid.Ref // controller ancestor when management is inherited
 }
@@ -35,9 +35,13 @@ func readGitOps(
 	relSession relations.Session,
 	access ownership.Access,
 	target resourceid.Ref,
-	fetchedUID types.UID,
+	fetched *ownership.Observation,
 ) *Fact[GitOpsValue] {
-	answer := ownership.NewView(session, access).Manager(target)
+	view := ownership.NewView(session, access)
+	if fetched != nil {
+		view.Seed(*fetched)
+	}
+	answer := view.Manager(target)
 	if reason := accessDenyReason(answer.Subject.Access); reason != "" {
 		return incompleteFact[GitOpsValue](reason)
 	}
@@ -51,7 +55,7 @@ func readGitOps(
 			return incompleteFact[GitOpsValue](readreason.ReadError)
 		}
 	}
-	if fetchedUID != "" && answer.Subject.Read.Object.UID != fetchedUID {
+	if fetched != nil && fetched.UID != "" && answer.Subject.Read.Object.UID != fetched.UID {
 		return incompleteFact[GitOpsValue](readreason.ReadError)
 	}
 
@@ -63,57 +67,23 @@ func readGitOps(
 		viaRef = &via
 	}
 
-	switch answer.State {
-	case ownership.ManagerAgree, ownership.ManagerListed, ownership.ManagerShared, ownership.ManagerDisagree:
-		recorders := orderedRecorders(evidence.Recorders, answer.Lead)
-		if len(recorders) == 0 {
-			return resolveGitOpsAbsentOrIncomplete(session.Catalog(), access, target.Namespace, answer)
-		}
+	// Only controllers whose local status or inventory records the workload (or
+	// its controller ancestor) qualify as confirmed managers.
+	if recorders := orderedRecorders(evidence.Recorders, answer.Lead); len(recorders) > 0 {
 		controllers := make([]GitOpsController, 0, len(recorders))
 		for _, ref := range recorders {
 			controllers = append(controllers, borrowGitOpsController(relSession, ref))
 		}
 		return &Fact[GitOpsValue]{
 			State: StateKnown,
-			Value: &GitOpsValue{Evidence: answer.State, Controllers: controllers, Via: viaRef},
+			Value: &GitOpsValue{Controllers: controllers, Via: viaRef},
 		}
-
-	case ownership.ManagerClaimed:
-		claims := activeGitOpsClaims(evidence.Claims)
-		if len(claims) == 0 {
-			return resolveGitOpsAbsentOrIncomplete(session.Catalog(), access, target.Namespace, answer)
-		}
-		if slices.ContainsFunc(claims, func(c ownership.CheckedClaim) bool { return c.Check == ownership.ClaimWithheld }) {
-			return incompleteFact[GitOpsValue](readreason.UserForbidden)
-		}
-		if !slices.ContainsFunc(claims, func(c ownership.CheckedClaim) bool { return c.Check != ownership.ClaimMissing }) {
-			return resolveGitOpsAbsentOrIncomplete(session.Catalog(), access, target.Namespace, answer)
-		}
-		if answer.Lead != nil && ownership.IsRecordingManager(answer.Lead.GroupKind()) && answer.Lead.Namespace != "" &&
-			slices.ContainsFunc(claims, func(c ownership.CheckedClaim) bool {
-				return c.Check == ownership.ClaimOmitted || c.Check == ownership.ClaimUnreadable
-			}) &&
-			access.CanRead(answer.Lead.GroupKind(), answer.Lead.Namespace) == ownership.Allowed {
-			return &Fact[GitOpsValue]{
-				State: StateKnown,
-				Value: &GitOpsValue{
-					Evidence:    ownership.ManagerClaimed,
-					Controllers: []GitOpsController{borrowGitOpsController(relSession, *answer.Lead)},
-					Via:         viaRef,
-				},
-			}
-		}
-		return incompleteFact[GitOpsValue](primaryReason(collectGitOpsIncompleteReasons(session.Catalog(), access, target.Namespace, answer)))
-
-	case ownership.ManagerUnknown:
-		return incompleteFact[GitOpsValue](primaryReason(collectGitOpsIncompleteReasons(session.Catalog(), access, target.Namespace, answer)))
-
-	case ownership.ManagerNone:
-		return resolveGitOpsAbsentOrIncomplete(session.Catalog(), access, target.Namespace, answer)
-
-	default:
-		return incompleteFact[GitOpsValue](readreason.ReadError)
 	}
+
+	if reasons := collectGitOpsIncompleteReasons(session.Catalog(), access, answer); len(reasons) > 0 {
+		return incompleteFact[GitOpsValue](primaryReason(reasons))
+	}
+	return &Fact[GitOpsValue]{State: StateKnown}
 }
 
 func orderedRecorders(recorders []resourceid.Ref, lead *resourceid.Ref) []resourceid.Ref {
@@ -129,31 +99,14 @@ func orderedRecorders(recorders []resourceid.Ref, lead *resourceid.Ref) []resour
 	return out
 }
 
-func activeGitOpsClaims(claims []ownership.CheckedClaim) []ownership.CheckedClaim {
-	var out []ownership.CheckedClaim
-	for _, c := range claims {
-		if !c.Copied && c.Source != gitops.ClaimHelmRelease && ownership.IsRecordingManager(c.Manager.GroupKind()) {
-			out = append(out, c)
-		}
-	}
-	return out
-}
-
-func resolveGitOpsAbsentOrIncomplete(catalog *ownership.Catalog, access ownership.Access, targetNS string, answer ownership.ManagerAnswer) *Fact[GitOpsValue] {
-	if reasons := collectGitOpsIncompleteReasons(catalog, access, targetNS, answer); len(reasons) > 0 {
-		return incompleteFact[GitOpsValue](primaryReason(reasons))
-	}
-	return &Fact[GitOpsValue]{State: StateKnown}
-}
-
-func collectGitOpsIncompleteReasons(catalog *ownership.Catalog, access ownership.Access, targetNS string, answer ownership.ManagerAnswer) []readreason.Code {
+func collectGitOpsIncompleteReasons(catalog *ownership.Catalog, access ownership.Access, answer ownership.ManagerAnswer) []readreason.Code {
 	var reasons []readreason.Code
-	reasons = appendEvidenceReasons(reasons, answer.Direct)
+	reasons = appendEvidenceReasons(reasons, access, answer.Direct)
 	if answer.Via != nil {
-		reasons = appendEvidenceReasons(reasons, *answer.Via)
+		reasons = appendEvidenceReasons(reasons, access, *answer.Via)
 	}
 	for _, b := range answer.Between {
-		reasons = appendEvidenceReasons(reasons, b)
+		reasons = appendEvidenceReasons(reasons, access, b)
 	}
 	switch answer.ChainEnd {
 	case ownership.ChainEndUnfollowed:
@@ -182,24 +135,19 @@ func collectGitOpsIncompleteReasons(catalog *ownership.Catalog, access ownership
 			}
 			continue
 		}
-		dCluster := access.CanRead(gk, "")
-		if dCluster == ownership.Allowed && allNamespaces {
+		switch dCluster := access.CanRead(gk, ""); {
+		case dCluster == ownership.Allowed && allNamespaces:
 			continue
-		}
-		if dCluster == ownership.Denied {
-			reasons = append(reasons, readreason.UserForbidden)
-			continue
-		}
-		if access.CanRead(gk, targetNS) == ownership.Undecided {
+		case dCluster == ownership.Undecided:
 			reasons = append(reasons, readreason.UserPermissionCheckFailed)
-		} else {
+		default:
 			reasons = append(reasons, readreason.UserForbidden)
 		}
 	}
 	return reasons
 }
 
-func appendEvidenceReasons(reasons []readreason.Code, e ownership.ManagerEvidence) []readreason.Code {
+func appendEvidenceReasons(reasons []readreason.Code, access ownership.Access, e ownership.ManagerEvidence) []readreason.Code {
 	for _, g := range e.Gaps {
 		reasons = append(reasons, cmp.Or(g.Reason, readreason.ReadError))
 	}
@@ -209,11 +157,40 @@ func appendEvidenceReasons(reasons []readreason.Code, e ownership.ManagerEvidenc
 	if e.Unreadable > 0 || e.Remote > 0 {
 		reasons = append(reasons, readreason.ReadError)
 	}
+	for _, c := range e.Claims {
+		if c.Copied || c.Source == gitops.ClaimHelmRelease || !ownership.IsRecordingManager(c.Manager.GroupKind()) {
+			continue
+		}
+		if reason := claimIncompleteReason(access, c); reason != "" {
+			reasons = append(reasons, reason)
+		}
+	}
 	return reasons
 }
 
+func claimIncompleteReason(access ownership.Access, c ownership.CheckedClaim) readreason.Code {
+	switch c.Check {
+	case ownership.ClaimMissing:
+		return ""
+	case ownership.ClaimWithheld:
+		return readreason.UserForbidden
+	case ownership.ClaimUnchecked:
+		if c.Manager.Namespace != "" {
+			if r := accessDenyReason(access.CanRead(c.Manager.GroupKind(), c.Manager.Namespace)); r != "" {
+				return r
+			}
+		}
+		return readreason.ReadError
+	default:
+		// ClaimOmitted, ClaimUnreadable, ClaimRemote, ClaimUnresolved: metadata
+		// claims without confirmed local status/inventory never become known managers
+		// or known absence.
+		return readreason.ReadError
+	}
+}
+
 func borrowGitOpsController(relSession relations.Session, ref resourceid.Ref) GitOpsController {
-	ctrl := GitOpsController{Ref: ref, Tool: gitops.ToolFor(ref.Group, ref.Kind)}
+	ctrl := GitOpsController{Ref: ref}
 	if relSession == nil {
 		return ctrl
 	}

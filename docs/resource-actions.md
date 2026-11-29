@@ -102,9 +102,9 @@ Keys are emitted only when applicable to the action family and omitted otherwise
 
 Each entry in `facts` uses one of three closed shapes:
 
-- **Known present:** `{"state": "known", "value": { ... }}` (no `reason` field)
-- **Known absent:** `{"state": "known", "value": null}` (proven absent across all served kinds; no `reason` field)
-- **Incomplete:** `{"state": "incomplete", "reason": "<readreason.Code>"}` (no `value` field)
+- **Known present:** `{"state": "known", "value": { ... }}` (no `reason` field). A positive `controllers` list reports verified evidence that the caller can read — it is **not** a claim that those controllers are the sole or complete inventory (another controller in an unreadable namespace, an unread kind, or with unreadable status may still exist).
+- **Known absent:** `{"state": "known", "value": null}` (no `reason` field). Emitted only when Radar has complete, authorized coverage across every served relevant kind (and for GitOps, cluster-wide list access across all served GitOps kinds with no unconfirmed live metadata claims).
+- **Incomplete:** `{"state": "incomplete", "reason": "<readreason.Code>"}` (no `value` field).
 
 `autoscaler` known value (`AutoscalerFactValue`):
 
@@ -124,7 +124,7 @@ Each entry in `facts` uses one of three closed shapes:
 }
 ```
 
-- `controllers`: ordered list of readable `HorizontalPodAutoscaler` (`autoscaling`) and KEDA `ScaledObject` (`keda.sh`) targets matching `spec.replicas` on the workload (KEDA before HPA, then by name). Contains only identity fields (`group`, `kind`, `namespace`, `name`).
+- `controllers`: ordered list of readable `HorizontalPodAutoscaler` (`autoscaling`) and KEDA `ScaledObject` (`keda.sh`) controllers that Radar found targeting `spec.replicas` on the workload (KEDA before HPA, then by name). `VerticalPodAutoscaler` is excluded because it tunes container resources rather than `spec.replicas`. Contains only identity fields (`group`, `kind`, `namespace`, `name`).
 
 `gitops` known value (`GitOpsFactValue`):
 
@@ -132,14 +132,12 @@ Each entry in `facts` uses one of three closed shapes:
 {
   "state": "known",
   "value": {
-    "evidence": "agree",
     "controllers": [
       {
         "group": "argoproj.io",
         "kind": "Application",
         "namespace": "argocd",
         "name": "web-app",
-        "tool": "argocd",
         "auto": true,
         "selfHeal": true,
         "prune": true
@@ -155,8 +153,9 @@ Each entry in `facts` uses one of three closed shapes:
 }
 ```
 
-- `evidence`: ownership evidence state (`agree`, `listed`, `shared`, `disagree`, or `claimed`).
-- `controllers`: readable Argo CD `Application` or Flux `Kustomization`/`HelmRelease` controllers with identity fields (`group`, `kind`, `namespace`, `name`), optional `tool` (`argocd` | `fluxcd`), and only the boolean reconcile policy flags that are known for that controller (`auto`, `selfHeal`, `prune`, `suspended`; omitted when inapplicable or when the controller spec is not cached; never raw objects or capability maps).
+- `controllers`: readable Argo CD `Application` or Flux `Kustomization`/`HelmRelease` controllers whose local status or inventory records the workload (or its controller ancestor). Contains identity fields (`group`, `kind`, `namespace`, `name`) and only the supported boolean **controller-wide** reconcile policy settings that are known for that controller (`auto`, `selfHeal`, `prune`, `suspended`; omitted when inapplicable or when the controller spec is not cached; never raw objects or capability maps).
+  - These policy flags describe the controller's spec settings, **not** a per-field or per-object remediation promise. Per-target opt-outs (such as Flux `reconcile: disabled`, `ssa: Ignore`, or HelmRelease `driftDetection: disabled` annotations) and per-field rules (such as Argo CD `spec.ignoreDifferences` on `/spec/replicas`) are evaluated by `POST /api/gitops/write-evidence`.
+  - Metadata-only claims whose controller status/inventory omits the workload (`omitted`), cannot be read (`unreadable`), or cannot be read by the caller (`withheld`) never become confirmed controllers in `value.controllers`; they degrade to `incomplete`.
 - `via` (optional): controller ancestor identity (`group`, `kind`, `namespace`, `name`) when GitOps management is inherited through an owner reference.
 
 ### When a Fact Is Incomplete
@@ -164,9 +163,9 @@ Each entry in `facts` uses one of three closed shapes:
 A fact degrades to `{"state": "incomplete", "reason": "..."}` — never failing the preview, never leaking hidden controller names, and never reporting false known absence (`value: null`) — when:
 
 - The caller lacks permission to list the relevant autoscaler or GitOps resources (`user_forbidden`), or a permission check cannot be completed (`user_permission_check_failed`).
-- A served autoscaler or GitOps kind is not collected or not yet synced in Radar's informer caches (`radar_kind_not_collected`, `cluster_connecting`).
+- A served autoscaler or GitOps kind is not collected or not yet synced in Radar's informer caches (`radar_kind_not_collected`, `cluster_connecting`, `kind_sync_pending`).
 - The bound cluster connection changed or caches were replaced mid-read (`connection_changed`).
-- The live target's UID disagrees with the cache entry or discovery/ownership metadata cannot be verified (`read_error`).
+- A workload carries a metadata-only GitOps claim whose controller omits the workload from its inventory or has unreadable/remote status, or the live target's UID disagrees with the cache entry (`read_error`).
 
 ## Error Envelope and Dispatch Semantics
 

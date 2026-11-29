@@ -300,7 +300,7 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		t.Fatalf("autoscaler controllers = %+v", autoVal.Controllers)
 	}
 
-	// Verify gitops wire shape (identity fields + known flags only).
+	// Verify compact gitops wire shape (identity fields + controller-wide flags only; no evidence/tool).
 	gitRaw, ok := rawFacts[pkgactions.FactGitOps]
 	if !ok {
 		t.Fatalf("missing gitops fact: %+v", rawFacts)
@@ -308,15 +308,29 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	if _, hasReason := gitRaw["reason"]; hasReason {
 		t.Fatalf("known gitops must omit reason: %+v", gitRaw)
 	}
+	var gitValMap map[string]any
+	if err := json.Unmarshal(gitRaw["value"], &gitValMap); err != nil {
+		t.Fatalf("decode gitops value map: %v", err)
+	}
+	if _, hasEvidence := gitValMap["evidence"]; hasEvidence {
+		t.Fatalf("gitops value must omit evidence classification: %+v", gitValMap)
+	}
+	if ctrls, _ := gitValMap["controllers"].([]any); len(ctrls) == 1 {
+		if cMap, _ := ctrls[0].(map[string]any); cMap != nil {
+			if _, hasTool := cMap["tool"]; hasTool {
+				t.Fatalf("gitops controller must omit redundant tool field: %+v", cMap)
+			}
+		}
+	}
 	var gitVal pkgactions.GitOpsFactValue
 	if err := json.Unmarshal(gitRaw["value"], &gitVal); err != nil {
 		t.Fatalf("decode gitops value: %v", err)
 	}
-	if gitVal.Evidence != "agree" || len(gitVal.Controllers) != 1 || gitVal.Via != nil {
+	if len(gitVal.Controllers) != 1 || gitVal.Via != nil {
 		t.Fatalf("gitops value = %+v", gitVal)
 	}
 	ctrl := gitVal.Controllers[0]
-	if ctrl.Group != "argoproj.io" || ctrl.Kind != "Application" || ctrl.Namespace != "argocd" || ctrl.Name != "web-app" || ctrl.Tool != "argocd" {
+	if ctrl.Group != "argoproj.io" || ctrl.Kind != "Application" || ctrl.Namespace != "argocd" || ctrl.Name != "web-app" {
 		t.Fatalf("gitops controller identity = %+v", ctrl)
 	}
 	if ctrl.Auto == nil || !*ctrl.Auto || ctrl.SelfHeal == nil || !*ctrl.SelfHeal || ctrl.Prune == nil || !*ctrl.Prune || ctrl.Suspended != nil {

@@ -181,30 +181,41 @@ func (r *Reader) Read(ctx context.Context, req Request) Result {
 	if reason := accessDenyReason(access.CanRead(target.GroupKind(), target.Namespace)); reason != "" {
 		return incompleteResult(scope, reason)
 	}
-	if hasFetched && fetched.UID != "" {
-		if cached := session.Object(target); cached.State == ownership.Present && cached.Object.UID != fetched.UID {
-			if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
-				return incompleteResult(scope, readreason.ConnectionChanged)
+
+	relSession, _ := session.(relations.Session)
+	var fetchedPtr *ownership.Observation
+	if hasFetched {
+		fetchedPtr = &fetched
+		if relSession != nil {
+			captured, current := relations.CaptureSubject(relSession, target, req.Object)
+			if !current {
+				if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
+					return incompleteResult(scope, readreason.ConnectionChanged)
+				}
+				return incompleteResult(scope, readreason.ReadError)
 			}
-			return incompleteResult(scope, readreason.ReadError)
+			relSession = seededRelSession{Session: captured, fetched: fetched, object: req.Object}
+			session = captured
+		} else if fetched.UID != "" {
+			if cached := session.Object(target); cached.State == ownership.Present && cached.Object.UID != fetched.UID {
+				if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
+					return incompleteResult(scope, readreason.ConnectionChanged)
+				}
+				return incompleteResult(scope, readreason.ReadError)
+			}
 		}
 	}
 
-	relSession, _ := session.(relations.Session)
 	var res Result
 	if scope.Autoscaler {
 		if relSession == nil {
 			res.Autoscaler = incompleteFact[AutoscalerValue](readreason.ReadError)
 		} else {
-			res.Autoscaler = readAutoscaler(relSession, access, target)
+			res.Autoscaler = readAutoscaler(relSession, access, target, req.Object)
 		}
 	}
 	if scope.GitOps {
-		readSession := session
-		if hasFetched {
-			readSession = liveTargetSession{ReadSession: session, fetched: fetched}
-		}
-		res.GitOps = readGitOps(readSession, relSession, access, target, fetched.UID)
+		res.GitOps = readGitOps(session, relSession, access, target, fetchedPtr)
 	}
 
 	if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
@@ -236,17 +247,18 @@ func incompleteResult(scope Scope, reason readreason.Code) Result {
 	return res
 }
 
-// liveTargetSession supplies the live target's metadata while keeping cache
-// provenance for ancestors and recorded memberships (matching k8s.AnswerLiveManager).
-type liveTargetSession struct {
-	ownership.ReadSession
+// seededRelSession lets relations.View.Referrers resolve a live-fetched target
+// even while the informer cache lags behind the live API GET.
+type seededRelSession struct {
+	relations.Session
 	fetched ownership.Observation
+	object  runtime.Object
 }
 
-func (s liveTargetSession) Object(ref resourceid.Ref) ownership.ObjectRead {
-	read := s.ReadSession.Object(ref)
-	if ref == s.fetched.Ref && (read.State == ownership.Present && (s.fetched.UID == "" || read.Object.UID == s.fetched.UID) || read.State == ownership.Absent || read.State == ownership.Unavailable) {
-		return ownership.ObjectRead{State: ownership.Present, Object: s.fetched}
+func (s seededRelSession) Borrow(ref resourceid.Ref) (runtime.Object, ownership.ObjectRead) {
+	obj, read := s.Session.Borrow(ref)
+	if ref == s.fetched.Ref && (read.State == ownership.Absent || read.State == ownership.Unavailable) {
+		return s.object, ownership.ObjectRead{State: ownership.Present, Object: s.fetched}
 	}
-	return read
+	return obj, read
 }
