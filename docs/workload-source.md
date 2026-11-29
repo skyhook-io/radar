@@ -83,7 +83,8 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
 | Reason | Meaning |
 |---|---|
 | `no_manager` | The ownership view found no GitOps manager or claim for the workload within what Radar collects and the caller may read (including a stale claim whose named manager is `missing`). |
-| `manager_unknown` | No manager evidence was readable for the workload because ownership collection gaps prevented a complete check (`unknown`). |
+| `no_manager_found` | Nothing names a GitOps manager (no manager's list, label or annotation), but some managers' records couldn't be checked: unreadable, deploying to another cluster, or a Flux HelmRelease from before Flux 2.8, which keeps no inventory. GitOps tools stamp what they apply, so this usually means none. |
+| `manager_unknown` | Radar couldn't follow the workload's controller chain or read the workload itself, so it can't say what manages it. |
 | `manager_ambiguous` | Multiple managers record the workload (`shared`), a recorder and a claim disagree (`disagree`), or a claim was `omitted`, `remote`, `unresolved`, or too weak (non-copied Argo `tracking-id`, Flux `HelmRelease`, and Flux `Kustomization` claims with `unreadable` or `unchecked` checks are accepted without a recorder match). |
 | `manager_unreadable` | A single manager lead was identified, but the caller lacks exact `get` access to the manager (or its namespace) or it is absent from the informer cache. |
 | `manager_unsupported` | The manager kind does not expose cache-only deployment source metadata (including native Helm releases, which also set `tool: "helm"` because Radar's informer cache strips Helm release Secret payloads). |

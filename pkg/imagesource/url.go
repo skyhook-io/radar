@@ -45,7 +45,7 @@ func NormalizeRepositoryURL(raw string) (string, bool) {
 	}
 
 	host := strings.ToLower(u.Hostname())
-	if !isValidHost(host) {
+	if !isValidHost(host) && !(u.Port() != "" && isValidDNSHost(host)) {
 		return "", false
 	}
 
@@ -218,7 +218,10 @@ func isValidHost(host string) bool {
 		}
 		return isValidDNSHost(h)
 	}
-	return isValidDNSHost(host)
+	// A bare word without a port isn't accepted as a host: it is what a
+	// credential with an unescaped slash ("https://token/rest@host/repo")
+	// parses into.
+	return strings.Contains(host, ".") && isValidDNSHost(host)
 }
 
 func isValidDNSHost(host string) bool {

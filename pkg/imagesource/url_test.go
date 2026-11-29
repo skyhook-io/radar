@@ -186,6 +186,17 @@ func TestNormalizeRepositoryURL(t *testing.T) {
 			ok:   false,
 		},
 		{
+			name: "token without underscore before a slash rejected",
+			raw:  "https://tokenpart/rest@git.example.com/acme/api",
+			ok:   false,
+		},
+		{
+			name: "single-label host with a port accepted",
+			raw:  "https://gitlab:8443/acme/api",
+			want: "https://gitlab:8443/acme/api",
+			ok:   true,
+		},
+		{
 			name: "html angle brackets in host rejected",
 			raw:  "https://<script>.corp/x",
 			ok:   false,

@@ -790,6 +790,7 @@ func TestRegistryIPAllowed_AlwaysBlocked(t *testing.T) {
 		ip   string
 	}{
 		{"aws ipv6 imds", "fd00:ec2::254"},
+		{"google cloud ipv6 metadata", "fd20:ce::254"},
 		{"alibaba imds", "100.100.100.200"},
 		{"alibaba imds ipv4-mapped", "::ffff:100.100.100.200"},
 		{"this-network 0.0.0.1", "0.0.0.1"},
