@@ -1,6 +1,6 @@
-import { useLayoutEffect, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useState, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
-import { pluralize } from '@skyhook-io/k8s-ui'
+import { DialogPortal, pluralize } from '@skyhook-io/k8s-ui'
 import { useSwitchContext, fetchSessionCounts, SwitchContextError, type SessionCounts } from '../api/client'
 import { finishSwitch, followSwitch, followingSwitch, switchInProgress, useTrackedContextSwitch } from '../api/contextSwitch'
 import { useConnection } from '../context/ConnectionContext'
@@ -36,6 +36,9 @@ export function useContextSwitchFlow() {
   const { isSwitching, startSwitch, endSwitch, setOpenAfterSwitch, setFailedSwitch } = useContextSwitch()
   const { showError } = useToast()
   const [pending, setPending] = useState<PendingSwitch | null>(null)
+  // Separate from `pending`, which the dialog keeps showing while it animates out.
+  const [confirming, setConfirming] = useState(false)
+  const titleId = useId()
   const [sessionCounts, setSessionCounts] = useState<SessionCounts | null>(null)
 
   const performSwitch = async ({ context, openAfter }: PendingSwitch) => {
@@ -80,6 +83,7 @@ export function useContextSwitchFlow() {
       if (total > 0) {
         setSessionCounts({ ...counts, total })
         setPending({ context, openAfter })
+        setConfirming(true)
         return
       }
     } catch (error) {
@@ -96,21 +100,18 @@ export function useContextSwitchFlow() {
   }
 
   const confirm = () => {
-    if (pending) performSwitch(pending)
-    setPending(null)
+    if (confirming && pending) performSwitch(pending)
+    setConfirming(false)
   }
 
-  const cancel = () => {
-    setPending(null)
-    setSessionCounts(null)
-  }
+  const cancel = () => setConfirming(false)
 
-  const confirmDialog: ReactNode = pending && sessionCounts ? (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50">
-      <div className="bg-theme-surface border border-theme-border rounded-lg shadow-xl max-w-md mx-4 overflow-hidden">
+  const confirmDialog: ReactNode = (
+    <DialogPortal open={confirming} onClose={cancel} className="w-full max-w-md" ariaLabelledBy={titleId}>
+      {pending && sessionCounts && <>
         <div className="px-4 py-3 border-b border-theme-border flex items-center gap-2">
           <AlertTriangle className="w-5 h-5 text-amber-400" />
-          <span className="font-medium text-theme-text-primary">Active Sessions</span>
+          <h2 id={titleId} className="font-medium text-theme-text-primary">Active Sessions</h2>
         </div>
         <div className="px-4 py-4">
           <p className="text-sm text-theme-text-secondary mb-3">
@@ -151,9 +152,9 @@ export function useContextSwitchFlow() {
             Switch Anyway
           </button>
         </div>
-      </div>
-    </div>
-  ) : null
+      </>}
+    </DialogPortal>
+  )
 
   return {
     requestSwitch,
