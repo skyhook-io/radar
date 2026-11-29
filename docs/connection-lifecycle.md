@@ -6,14 +6,14 @@ How Radar names the cluster connection it serves, and how a write is bound to th
 
 A bound write from a Radar tab runs against the connection the tab is on, or is refused before any Kubernetes work. In particular, a tab still showing cluster A after another tab switched Radar to B can't restart or scale B's same-named workload.
 
-Bound writes are the routes wrapped with `bindWrite` in `internal/server/server.go`; `TestBoundWriteRoutesRefuseStaleConnection` walks every one. They are the workload, CronJob, Argo Workflow, resource (apply, update, delete), node, GitOps, Velero, CloudNativePG, Helm and CAPI connect actions, plus exec, file upload, debug containers and debug pods, port-forward start and the reachability probe test. Beyond the header check:
+Bound writes are the routes wrapped with `bindWrite` in `internal/server/server.go`; `TestBoundWriteRoutesRefuseStaleConnection` walks every one. They are the workload, CronJob, Argo Workflow, resource (apply, update, delete), node, GitOps, Velero, CloudNativePG, Helm and CAPI connect actions, Diagnose run and turn starts, plus exec, file upload, debug containers and debug pods, port-forward start and the reachability probe test. Beyond the header check:
 - **Drain** keeps running on the connection it was admitted to, even if Radar switches meanwhile. Exec and port-forward sessions watch the admission they started on and end when it retires.
 - **Code that only has a context** (MCP tools, reachability) gets its clients from `k8s.ClientFromContext` / `DynamicClientFromContext`, which return the bound connection's clients when the request was admitted with one.
 - **CloudNativePG** captures its clients and caches in one step and checks there that the connection is still the bound one (`k8s.StillBound`).
 - **Helm** captures one connection for a release read or write. Namespace authorization, release Secrets, discovery, Flux ownership and live resource health come from that connection. Install, upgrade, rollback, uninstall and source association (including streaming requests) use the REST config captured at write admission. Editing a kubeconfig file while Radar runs takes effect for Helm on the next connection. Exec credentials and token files still refresh through client-go.
 - **CAPI connect** takes its client snapshot, then checks that the admitted connection is still serving: a switch before the check is refused, and one after it can't change the snapshot.
 - **Velero** checks the Velero server's state in the shared cache, which a switch completing mid-request could replace; the write itself stays on the admitted connection.
-- **Diagnose** (the in-product agent) is fenced by its runs: every switch marks all runs stale (`RunManager.OnContextSwitch`), and a stale run takes no further turns, so an investigation of one cluster can't continue, or apply a fix, on another.
+- **Diagnose** (the in-product agent) runs each turn on the connection it was started on. The agent's MCP calls carry that connection ID and are refused once it retires, and a turn still in progress then ends as stale. A finished investigation stays usable on the same cluster, through Retry, reconnects and restarts; once Radar serves a different cluster it goes stale and takes no further turns.
 
 External MCP callers name no connection. Each Helm write or preview uses the connection serving when the call starts. An uninstall confirmation also requires the admission that issued its preview, even after a reconnect under the same context name. Velero's download requests (run messages, contents, logs) aren't bound. An interrupted Helm action is not recovered.
 
@@ -45,8 +45,8 @@ sequenceDiagram
   alt B fails preflight
     Radar-->>Tab: failed · nothing torn down · still K7QXM2RDTA-1
   else B passes
-    Note over Radar: 2. before-switch callbacks: Diagnose runs marked stale,<br/>in-flight context operations cancelled
-    Radar->>Radar: 3. retire K7QXM2RDTA-1 · writes get 503 · port-forwards & exec sessions end
+    Note over Radar: 2. before-switch callbacks: in-flight context operations cancelled
+    Radar->>Radar: 3. retire K7QXM2RDTA-1 · writes get 503 · port-forwards & exec sessions end · Diagnose turns in progress end
     Radar->>A: 4. close integration members, automatic forwards,<br/>metrics history, PolicyReport index, DynamicResourceCache,<br/>ResourceDiscovery, ResourceCache, timeline
     Note over Radar: 5. install B's clients · restore the namespace scope ·<br/>drop capability, permission, server-version and platform caches
     Radar->>B: 6. build: timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history

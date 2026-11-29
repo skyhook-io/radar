@@ -763,6 +763,7 @@ func mcpPortFilePath() string {
 func Shutdown(srv *server.Server) {
 	log.Println("Shutting down...")
 	RemoveMCPPortFile()
+	srv.StopInvestigations()
 	// Closed first, so nothing stopped below can admit a connection.
 	k8s.CloseConnectionAdmissions()
 	k8s.CancelOngoingOperations()
