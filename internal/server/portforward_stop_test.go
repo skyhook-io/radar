@@ -383,3 +383,42 @@ func TestExecSocketClosesWhenAdmissionRetires(t *testing.T) {
 		t.Fatalf("exec session count after retirement = %d, want 0", got)
 	}
 }
+
+func TestExecOpenedAfterAdmissionRetiresSaysWhyAndCloses(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	s := &Server{portForwards: newPortForwardManager(), execSessions: newExecSessionManager()}
+	admissionA := admitTestConnection(t, "cluster-a")
+	k8s.RetireServingConnection()
+
+	r := chi.NewRouter()
+	r.Get("/api/pods/{namespace}/{name}/exec", func(w http.ResponseWriter, req *http.Request) {
+		s.handlePodExec(w, req.WithContext(admissionA.Bind(req.Context())))
+	})
+	ts := httptest.NewServer(r)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + "/api/pods/default/shell/exec"
+	clientConn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial websocket: %v", err)
+	}
+	defer clientConn.Close()
+	_ = clientConn.SetReadDeadline(time.Now().Add(2 * time.Second))
+
+	var msg struct {
+		Type string `json:"type"`
+		Data string `json:"data"`
+	}
+	if err := clientConn.ReadJSON(&msg); err != nil {
+		t.Fatalf("read first frame: %v", err)
+	}
+	if msg.Type != "error" || !strings.Contains(msg.Data, "cluster connection changed") {
+		t.Fatalf("first frame = %+v, want the connection-changed error", msg)
+	}
+	if _, _, err := clientConn.ReadMessage(); err == nil {
+		t.Fatal("expected the socket to close after the error frame")
+	}
+	if n := s.execSessions.countForAdmission(admissionA.ID()); n != 0 {
+		t.Fatalf("retired admission still counts %d exec sessions", n)
+	}
+}
