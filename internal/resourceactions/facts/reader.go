@@ -1,3 +1,7 @@
+// Package facts computes request-scoped, authorized preview facts (autoscaler
+// and GitOps controller context) from Radar's existing informer caches and
+// ownership views. Facts are informational only (no digest effect), stay bound
+// to the request's cluster connection, and never elevate beyond caller access.
 package facts
 
 import (
@@ -12,11 +16,17 @@ import (
 	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 	"github.com/skyhook-io/radar/pkg/relations"
-	pkgresourceactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// State reports whether a preview fact was resolved or could not be completed.
+// Scope selects which preview facts to compute; callers derive it from the
+// canonical action family/key.
+type Scope struct {
+	Autoscaler bool
+	GitOps     bool
+}
+
+// State reports whether a preview fact resolved or could not be completed.
 type State string
 
 const (
@@ -24,54 +34,84 @@ const (
 	StateIncomplete State = "incomplete"
 )
 
+// Fact is the wire-neutral outcome of one preview fact lookup:
+// StateKnown + Value != nil (present), StateKnown + Value == nil (proven absent),
+// or StateIncomplete with Reason set.
+type Fact[T any] struct {
+	State  State
+	Value  *T
+	Reason readreason.Code
+}
+
+func (f *Fact[T]) Present() bool { return f != nil && f.State == StateKnown && f.Value != nil }
+func (f *Fact[T]) Absent() bool  { return f != nil && f.State == StateKnown && f.Value == nil }
+
+func incompleteFact[T any](reason readreason.Code) *Fact[T] {
+	if reason == "" {
+		reason = readreason.ReadError
+	}
+	return &Fact[T]{State: StateIncomplete, Reason: reason}
+}
+
+func primaryReason(reasons []readreason.Code) readreason.Code {
+	if p := readreason.Primary(reasons); p != "" {
+		return p
+	}
+	return readreason.ReadError
+}
+
+func accessDenyReason(d ownership.Decision) readreason.Code {
+	switch d {
+	case ownership.Allowed:
+		return ""
+	case ownership.Undecided:
+		return readreason.UserPermissionCheckFailed
+	default:
+		return readreason.UserForbidden
+	}
+}
+
+func kindServed(catalog *ownership.Catalog, gk resourceid.GroupKind) (bool, readreason.Code) {
+	if catalog.Ambiguous(gk) {
+		return false, readreason.ReadError
+	}
+	if _, ok := catalog.Kind(gk); ok {
+		return true, ""
+	}
+	if !catalog.CoversGroup(gk.Group) {
+		return false, readreason.ReadError
+	}
+	return false, ""
+}
+
 // Request describes one preview-time fact lookup for an already-fetched target.
 type Request struct {
-	ActionID pkgresourceactions.ActionID
-	Target   resourceid.Ref
+	Scope  Scope
+	Target resourceid.Ref
 	// Object is the live target fetched as the caller during preview preparation.
-	// When present, its metadata is used for GitOps claim/owner evaluation
-	// without mutating it, and its UID is verified against the cache.
+	// Its metadata is read without mutation and its UID is checked against the cache.
 	Object runtime.Object
-	// Access authorizes every secondary cache read as the request's caller.
-	// If nil and ctx carries an authenticated user, the reader fails closed with
-	// readreason.UserPermissionCheckFailed; if ctx is unauthenticated, it
-	// defaults to ownership.Unrestricted().
-	Access AccessFunc
+	// Access builds the caller's ownership.Access once the session catalog is known.
+	// Authenticated contexts with nil Access fail closed; unauthenticated contexts
+	// default to ownership.Unrestricted().
+	Access func(*ownership.Catalog) ownership.Access
 }
 
-// Result holds the requested facts for one preview.
-// Each field is nil when that fact is out of scope for Request.ActionID.
+// Result holds the requested preview facts; unrequested facts are nil.
 type Result struct {
-	Autoscaler *AutoscalerFact
-	GitOps     *GitOpsFact
+	Autoscaler *Fact[AutoscalerValue]
+	GitOps     *Fact[GitOpsValue]
 }
 
-// Reader computes request-scoped, authorized preview facts from Radar's
-// request-bound connection caches without elevated reads.
+// Reader computes preview facts from Radar's request-bound connection caches.
 type Reader struct {
 	openSession func(ctx context.Context) (ownership.ReadSession, error)
 	stillBound  func(ctx context.Context) bool
 }
 
-// NewReader returns a Reader backed by Radar's request-bound connection
-// (k8s.BoundOrCurrent, k8s.BeginOwnershipReadFor, k8s.StillBound).
+// NewReader returns a Reader backed by Radar's request-bound connection.
 func NewReader() *Reader {
-	return &Reader{
-		openSession: openBoundSession,
-		stillBound:  k8s.StillBound,
-	}
-}
-
-// NewReaderWithSession returns a Reader backed by a custom session opener,
-// intended for deterministic testing against synthetic sessions.
-func NewReaderWithSession(open func(ctx context.Context) (ownership.ReadSession, error), stillBound func(ctx context.Context) bool) *Reader {
-	if stillBound == nil {
-		stillBound = func(context.Context) bool { return true }
-	}
-	return &Reader{
-		openSession: open,
-		stillBound:  stillBound,
-	}
+	return &Reader{openSession: openBoundSession, stillBound: k8s.StillBound}
 }
 
 func openBoundSession(ctx context.Context) (ownership.ReadSession, error) {
@@ -79,41 +119,25 @@ func openBoundSession(ctx context.Context) (ownership.ReadSession, error) {
 		return nil, ownership.ErrCachesReplaced
 	}
 	conn := k8s.BoundOrCurrent(ctx)
-	if conn == nil {
+	if conn == nil || conn.ResourceCache() == nil {
 		return nil, ownership.ErrNotConnected
 	}
-	cache := conn.ResourceCache()
-	if cache == nil {
-		return nil, ownership.ErrNotConnected
-	}
-	return k8s.BeginOwnershipReadFor(conn, cache)
+	return k8s.BeginOwnershipReadFor(conn, conn.ResourceCache())
 }
 
-// Read computes all in-scope preview facts for req from one shared cache
-// session, discarding any answer if the cluster connection or caches change
-// during the read.
+// Read computes all requested facts from one shared cache session, discarding
+// any answer if the cluster connection or caches change mid-read.
 func (r *Reader) Read(ctx context.Context, req Request) Result {
-	spec, ok := approvedScopes[req.ActionID]
-	if !ok || !spec.scope.Any() {
+	scope, target := req.Scope, req.Target
+	if !scope.Autoscaler && !scope.GitOps {
 		return Result{}
 	}
-	scope := spec.scope
-
-	target := req.Target
-	if target.Kind == "" {
-		target.Group = spec.target.Group
-		target.Kind = spec.target.Kind
-	}
-	if target.GroupKind() != spec.target {
+	if target.Kind == "" || target.Name == "" {
 		return incompleteResult(scope, readreason.ReadError)
 	}
 	if target.Namespace == "" {
 		return incompleteResult(scope, readreason.NamespaceRequired)
 	}
-	if target.Name == "" {
-		return incompleteResult(scope, readreason.ReadError)
-	}
-
 	if r == nil || r.openSession == nil {
 		return incompleteResult(scope, readreason.ClusterConnecting)
 	}
@@ -143,29 +167,22 @@ func (r *Reader) Read(ctx context.Context, req Request) Result {
 		if err != nil {
 			return incompleteResult(scope, readreason.ReadError)
 		}
+		if gvk := req.Object.GetObjectKind().GroupVersionKind(); gvk.Kind != "" && (gvk.Group != target.Group || gvk.Kind != target.Kind) {
+			return incompleteResult(scope, readreason.ReadError)
+		}
 		if (meta.GetNamespace() != "" && meta.GetNamespace() != target.Namespace) ||
 			(meta.GetName() != "" && meta.GetName() != target.Name) {
 			return incompleteResult(scope, readreason.ReadError)
 		}
-		fetched = ownership.Observe(target, meta)
-		hasFetched = true
+		fetched, hasFetched = ownership.Observe(target, meta), true
 	}
 
 	access := resolveAccess(ctx, req.Access, catalog)
-	switch access.CanRead(target.GroupKind(), target.Namespace) {
-	case ownership.Allowed:
-	case ownership.Undecided:
-		return incompleteResult(scope, readreason.UserPermissionCheckFailed)
-	default:
-		return incompleteResult(scope, readreason.UserForbidden)
+	if reason := accessDenyReason(access.CanRead(target.GroupKind(), target.Namespace)); reason != "" {
+		return incompleteResult(scope, reason)
 	}
-
-	relSession, hasRelSession := session.(relations.Session)
-
-	// Verify target incarnation consistency when a live object was supplied.
 	if hasFetched && fetched.UID != "" {
-		cached := session.Object(target)
-		if cached.State == ownership.Present && cached.Object.UID != fetched.UID {
+		if cached := session.Object(target); cached.State == ownership.Present && cached.Object.UID != fetched.UID {
 			if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
 				return incompleteResult(scope, readreason.ConnectionChanged)
 			}
@@ -173,10 +190,11 @@ func (r *Reader) Read(ctx context.Context, req Request) Result {
 		}
 	}
 
+	relSession, _ := session.(relations.Session)
 	var res Result
 	if scope.Autoscaler {
-		if !hasRelSession {
-			res.Autoscaler = incompleteAutoscaler(readreason.ReadError)
+		if relSession == nil {
+			res.Autoscaler = incompleteFact[AutoscalerValue](readreason.ReadError)
 		} else {
 			res.Autoscaler = readAutoscaler(relSession, access, target)
 		}
@@ -186,7 +204,7 @@ func (r *Reader) Read(ctx context.Context, req Request) Result {
 		if hasFetched {
 			readSession = liveTargetSession{ReadSession: session, fetched: fetched}
 		}
-		res.GitOps = readGitOps(readSession, relSession, hasRelSession, access, target, fetched, hasFetched)
+		res.GitOps = readGitOps(readSession, relSession, access, target, fetched.UID)
 	}
 
 	if session.ValidateCaches() != nil || (r.stillBound != nil && !r.stillBound(ctx)) {
@@ -195,13 +213,12 @@ func (r *Reader) Read(ctx context.Context, req Request) Result {
 	return res
 }
 
-func resolveAccess(ctx context.Context, fn AccessFunc, catalog *ownership.Catalog) ownership.Access {
+func resolveAccess(ctx context.Context, fn func(*ownership.Catalog) ownership.Access, catalog *ownership.Catalog) ownership.Access {
 	if fn != nil {
 		if acc := fn(catalog); acc != nil {
 			return acc
 		}
 	}
-	// Never elevate an authenticated request to unrestricted access.
 	if pkgauth.UserFromContext(ctx) != nil {
 		return undecidedAccess{}
 	}
@@ -211,17 +228,16 @@ func resolveAccess(ctx context.Context, fn AccessFunc, catalog *ownership.Catalo
 func incompleteResult(scope Scope, reason readreason.Code) Result {
 	var res Result
 	if scope.Autoscaler {
-		res.Autoscaler = incompleteAutoscaler(reason)
+		res.Autoscaler = incompleteFact[AutoscalerValue](reason)
 	}
 	if scope.GitOps {
-		res.GitOps = incompleteGitOps(reason)
+		res.GitOps = incompleteFact[GitOpsValue](reason)
 	}
 	return res
 }
 
 // liveTargetSession supplies the live target's metadata while keeping cache
-// provenance for ancestors and recorded memberships, matching
-// internal/k8s.AnswerLiveManager.
+// provenance for ancestors and recorded memberships (matching k8s.AnswerLiveManager).
 type liveTargetSession struct {
 	ownership.ReadSession
 	fetched ownership.Observation

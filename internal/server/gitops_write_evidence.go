@@ -527,20 +527,21 @@ func describeOwnerReadError(err error) string {
 	}
 }
 
-func evidenceBool(b bool) *bool { return &b }
-
 func readGitOpsWritePolicy(owner *topology.ResourceRef, ownerObj, target *unstructured.Unstructured) *gitOpsWritePolicy {
+	sp, ok := gitops.ControllerSyncPolicy(owner.Group, owner.Kind, ownerObj)
+	if !ok {
+		return nil
+	}
 	annotations := target.GetAnnotations()
-	switch ownerTool(owner) {
+	p := &gitOpsWritePolicy{
+		Tool:      ownerTool(owner),
+		Auto:      sp.Auto,
+		SelfHeal:  sp.SelfHeal,
+		Prune:     sp.Prune,
+		Suspended: sp.Suspended,
+	}
+	switch p.Tool {
 	case "argocd":
-		p := &gitOpsWritePolicy{Tool: "argocd"}
-		automated, _, _ := unstructured.NestedMap(ownerObj.Object, "spec", "syncPolicy", "automated")
-		auto := gitops.ArgoAutoSyncEnabled(ownerObj)
-		selfHeal, _ := automated["selfHeal"].(bool)
-		prune, _ := automated["prune"].(bool)
-		p.Auto = evidenceBool(auto)
-		p.SelfHeal = evidenceBool(auto && selfHeal)
-		p.Prune = evidenceBool(auto && prune)
 		options, _, _ := unstructured.NestedStringSlice(ownerObj.Object, "spec", "syncPolicy", "syncOptions")
 		// Argo reads RespectIgnoreDifferences from the sync operation, which
 		// carries the Application's options; a resource's sync-options
@@ -565,24 +566,18 @@ func readGitOpsWritePolicy(owner *topology.ResourceRef, ownerObj, target *unstru
 		}
 		return p
 	case "fluxcd":
-		suspended, _, _ := unstructured.NestedBool(ownerObj.Object, "spec", "suspend")
-		interval, _, _ := unstructured.NestedString(ownerObj.Object, "spec", "interval")
-		p := &gitOpsWritePolicy{Tool: "fluxcd", Auto: evidenceBool(!suspended), Suspended: evidenceBool(suspended), Interval: interval}
+		p.Interval, _, _ = unstructured.NestedString(ownerObj.Object, "spec", "interval")
 		if owner.Group == "helm.toolkit.fluxcd.io" {
 			mode, _, _ := unstructured.NestedString(ownerObj.Object, "spec", "driftDetection", "mode")
 			if mode == "" {
 				mode = "disabled"
 			}
 			p.DriftDetection = mode
-			p.SelfHeal = evidenceBool(!suspended && mode == "enabled")
 			if strings.EqualFold(annotations["helm.toolkit.fluxcd.io/driftDetection"], "disabled") {
 				p.ObjectReconcile = "ignore"
 			}
 			return p
 		}
-		prune, _, _ := unstructured.NestedBool(ownerObj.Object, "spec", "prune")
-		p.SelfHeal = evidenceBool(!suspended)
-		p.Prune = evidenceBool(prune)
 		switch {
 		case strings.EqualFold(annotations["kustomize.toolkit.fluxcd.io/reconcile"], "disabled"),
 			strings.EqualFold(annotations["kustomize.toolkit.fluxcd.io/ssa"], "Ignore"):

@@ -5,30 +5,16 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
-// AccessFunc builds the request's ownership.Access once the session's
-// discovery catalog is known.
-type AccessFunc func(*ownership.Catalog) ownership.Access
-
-// DecisionFunc evaluates a single request-scoped Kubernetes RBAC check,
-// matching Server.canReadDecision and mcp.canReadInNamespaceDecision.
-// decided is false when the review could not be completed (fail-closed as
-// ownership.Undecided).
-type DecisionFunc func(group, resource, namespace, verb string) (allowed, decided bool)
-
-// NewExactAccess adapts a per-tuple RBAC decision function into an
-// ownership.Access suitable for preview fact lookups.
+// NewExactAccess adapts a per-tuple RBAC decision function (matching
+// Server.canReadDecision / mcp.canReadInNamespaceDecision) into an
+// ownership.Access for preview fact lookups.
 //
-// Secondary fact kinds (HPAs, KEDA ScaledObjects, Argo CD Applications, Flux
-// Kustomizations and HelmReleases) are checked with the "list" verb because
-// discovering which controller targets a workload requires enumerating that
-// kind. Other kinds (the previewed workload itself and any controller
-// ownerReference ancestors) are checked with "get".
-//
-// Unlike namespace-discovery-gated access, exact checks do not require
-// "list pods" in a GitOps control-plane namespace (such as argocd or
-// flux-system) for a caller who has direct RBAC on Applications or
-// Kustomizations there.
-func NewExactAccess(catalog *ownership.Catalog, check DecisionFunc) ownership.Access {
+// Enumerated secondary kinds (HPAs, KEDA ScaledObjects, Argo CD Applications,
+// Flux Kustomizations and HelmReleases) check "list"; the target and controller
+// ancestors check "get". Unlike namespace-discovery-gated access, exact checks
+// do not require "list pods" in control-plane namespaces like argocd or
+// flux-system.
+func NewExactAccess(catalog *ownership.Catalog, check func(group, resource, namespace, verb string) (allowed, decided bool)) ownership.Access {
 	if check == nil {
 		return undecidedAccess{}
 	}
@@ -46,7 +32,7 @@ type exactAccessKey struct {
 
 type exactAccess struct {
 	catalog *ownership.Catalog
-	check   DecisionFunc
+	check   func(group, resource, namespace, verb string) (allowed, decided bool)
 	cache   map[exactAccessKey]ownership.Decision
 }
 
@@ -62,16 +48,15 @@ func (a *exactAccess) CanRead(kind resourceid.GroupKind, namespace string) owner
 
 func (a *exactAccess) evaluate(kind resourceid.GroupKind, namespace string) ownership.Decision {
 	resource, known := a.resolveResource(kind)
-	switch {
-	case !known && a.catalog != nil && a.catalog.Ambiguous(kind):
-		return ownership.Undecided
-	case !known:
-		// Unserved kinds hold nothing to read; returning Allowed lets the
-		// cache/catalog layer report why instead of mislabeling it as Denied.
+	if !known {
+		if a.catalog != nil && a.catalog.Ambiguous(kind) {
+			return ownership.Undecided
+		}
+		// Unserved kinds hold nothing to read; let catalog/cache report why.
 		return ownership.Allowed
 	}
 	verb := "get"
-	if isEnumeratedFactKind(kind) {
+	if ownership.IsRecordingManager(kind) || kind == kindHPA || kind == kindScaledObject {
 		verb = "list"
 	}
 	allowed, decided := a.check(kind.Group, resource, namespace, verb)
@@ -97,25 +82,11 @@ func (a *exactAccess) resolveResource(kind resourceid.GroupKind) (string, bool) 
 	return "", false
 }
 
-// Namespaces reports that namespace visibility is decided per kind by CanRead
-// rather than pre-filtered by a pod/deployment namespace sentinel.
-func (a *exactAccess) Namespaces() ([]string, bool) {
-	return nil, true
-}
-
-func isEnumeratedFactKind(gk resourceid.GroupKind) bool {
-	if ownership.IsRecordingManager(gk) {
-		return true
-	}
-	return gk == kindHPA || gk == kindScaledObject
-}
+func (a *exactAccess) Namespaces() ([]string, bool) { return nil, true }
 
 type undecidedAccess struct{}
 
 func (undecidedAccess) CanRead(resourceid.GroupKind, string) ownership.Decision {
 	return ownership.Undecided
 }
-
-func (undecidedAccess) Namespaces() ([]string, bool) {
-	return []string{}, false
-}
+func (undecidedAccess) Namespaces() ([]string, bool) { return []string{}, false }
