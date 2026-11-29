@@ -32,6 +32,7 @@ import (
 	"github.com/skyhook-io/radar/internal/kueuevisibility"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/internal/resourcecontextrefs"
 	"github.com/skyhook-io/radar/internal/search"
 	"github.com/skyhook-io/radar/internal/summarycontext"
@@ -258,7 +259,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			// readOnlyHint must be told that.
 			Annotations: diagnoseAnno,
 		}
-		addToolWithRegistry(paramRegistry, server, tool, logToolCall("diagnose", handleDiagnose))
+		addActionToolWithRegistry(paramRegistry, server, tool, diagnoseActionBinding(), logToolCall("diagnose", handleDiagnose))
 	} else {
 		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "diagnose",
@@ -634,22 +635,22 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		return
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name:        "collect_application_evidence",
 		Description: "Read RabbitMQ alarms/resource values, NATS JetStream observations or Vault node state from one Pod. Requires operator approval and Pod-read/port-forward permissions; opens a temporary port-forward. Local only. Unavailable evidence is not a health verdict.",
 		InputSchema: applicationEvidenceInputSchema(),
 		Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)},
-	}, logToolCall("collect_application_evidence", handleRuntimeEvidence))
+	}, singleMCPActionBinding(resourceactions.ActionApplicationEvidence), logToolCall("collect_application_evidence", handleRuntimeEvidence))
 
 	if !k8s.ForceDisableHelmWrite {
-		addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+		addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 			Name:        "manage_helm",
 			Description: "Install/upgrade/rollback/uninstall native Helm as the caller. Install needs an exact version (get_helm_chart lists them) and configured source; refuses existing history. Upgrade can reuse a complete stored chart without a source; version omission requires latest/deployed agreement. Other upgrades need a confirmed configured source. dry_run previews upgrades (identical merge rules) and rollbacks (live takeover/retention checks; rollback claims existing objects unchecked); expected_revision checks for stale edits, not an atomic lock. Upgrade merges last deployed overrides (latest failed/superseded if none deployed). Latest get_helm_release values may differ: inspect history/values_diff after failure. Maps merge, lists replace; hidden-credential container replacement is refused unless replace_values=true replaces ALL overrides. Change GitOps dependencies in git. Uninstall without confirm previews resources; return the reviewed token to delete. Coordinate writers: Helm has no atomic revision-conditioned uninstall. Hooks may run; operations take minutes and can outlive client timeouts. Inspect get_helm_release before retrying; use wait_for for readiness. Never pass literal credentials.",
 			Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)},
-		}, logToolCall("manage_helm", handleManageHelm))
+		}, manageHelmActionBinding(), logToolCall("manage_helm", handleManageHelm))
 	}
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_workload",
 		Description: "Perform operations on a Kubernetes workload (Deployment, StatefulSet, DaemonSet, or Argo Rollout). " +
 			"Supported actions: 'restart' triggers a rolling restart, 'scale' changes the replica count " +
@@ -663,9 +664,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"rollback with manage_rollout promote-full.",
 		InputSchema: manageWorkloadInputSchema(),
 		Annotations: writeTool,
-	}, logToolCall("manage_workload", handleManageWorkload))
+	}, manageWorkloadActionBinding(), logToolCall("manage_workload", handleManageWorkload))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_rollout",
 		Description: "Drive an Argo Rollout's progressive delivery (the verbs with no Deployment equivalent). " +
 			"'abort' reverts traffic to the last stable version at once without touching spec, and stays " +
@@ -678,18 +679,18 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"A Rollout paused on InconclusiveAnalysisRun names its AnalysisRun in " +
 			"status.canary/blueGreen — get_resource kind=AnalysisRun for the deciding metric before choosing a verb.",
 		Annotations: writeTool,
-	}, logToolCall("manage_rollout", handleManageRollout))
+	}, manageRolloutActionBinding(), logToolCall("manage_rollout", handleManageRollout))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_cronjob",
 		Description: "Operate on a Kubernetes CronJob: " +
 			"'trigger' runs a Job now from the CronJob's template (job_name optional), to check a fix without waiting for the schedule when an extra run is safe; " +
 			"'suspend' pauses the schedule (no new Jobs are created); " +
 			"'resume' re-enables a suspended schedule.",
 		Annotations: writeTool,
-	}, logToolCall("manage_cronjob", handleManageCronJob))
+	}, manageCronJobActionBinding(), logToolCall("manage_cronjob", handleManageCronJob))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_gitops",
 		Description: "Perform operations on GitOps resources (Argo CD or Flux). " +
 			"For Argo CD: actions are 'sync' (trigger deployment), 'refresh', 'terminate', 'rollback', " +
@@ -697,9 +698,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"For Flux: actions are 'reconcile' (trigger sync), 'sync-with-source', 'suspend', 'resume'. " +
 			"Requires 'kind' parameter (kustomization, helmrelease, gitrepository, etc.).",
 		Annotations: writeTool,
-	}, logToolCall("manage_gitops", handleManageGitOps))
+	}, manageGitOpsActionBinding(), logToolCall("manage_gitops", handleManageGitOps))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "apply_resource",
 		Description: "Create or update a Kubernetes resource from a YAML manifest. " +
 			"In 'apply' mode (default), performs a server-side apply with FieldManager=radar " +
@@ -715,9 +716,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"for workloads, and current related issues; " +
 			"set verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("apply_resource", handleApplyResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceApply), logToolCall("apply_resource", handleApplyResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "patch_resource",
 		Description: "Patch one existing Kubernetes resource with JSON Patch, JSON Merge Patch, or strategic merge patch. " +
 			"Use this for precise field/list mutations such as removing a bad dnsConfig, hostPort, " +
@@ -731,9 +732,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"dry-run preview diffs; JSON Patch calls also include per-operation field checks. Set " +
 			"verify=false only when you need a terse write result.",
 		Annotations: writeTool,
-	}, logToolCall("patch_resource", handlePatchResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourcePatch), logToolCall("patch_resource", handlePatchResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "delete_resource",
 		Description: "Delete one Kubernetes object as the caller, in two calls: the first returns a server dry-run preview and, " +
 			"when the ownership preview resolves the object, a confirm token; after reviewing it, call again with dry_run=false " +
@@ -745,9 +746,9 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"unless GC finalizers record a policy. Radar never edits finalizers, so an accepted deletion can stay pending: " +
 			"inspect what blocks it before removing a finalizer with patch_resource.",
 		Annotations: writeTool,
-	}, logToolCall("delete_resource", handleDeleteResource))
+	}, singleMCPActionBinding(resourceactions.ActionResourceDelete), logToolCall("delete_resource", handleDeleteResource))
 
-	addToolWithRegistry(paramRegistry, server, &mcp.Tool{
+	addActionToolWithRegistry(paramRegistry, server, &mcp.Tool{
 		Name: "manage_node",
 		Description: "Cordon, uncordon or drain a node. A drain waits until evicted pods are gone; with wait_for_deletion=false " +
 			"it returns outcome started once evictions are accepted, unless the drain is incomplete. Outcome incomplete (status " +
@@ -755,7 +756,7 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"partial) means their deletion could not be verified. skippedPods with expectedSkip=true were left in place by " +
 			"design. A complete drain does not mean the node is safe to shut down.",
 		Annotations: writeTool,
-	}, logToolCall("manage_node", handleManageNode))
+	}, manageNodeActionBinding(), logToolCall("manage_node", handleManageNode))
 
 	if includeExec && httpToolsEnabled.Load() && k8s.IsInCluster() {
 		registerHTTPTools(server, paramRegistry, &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(true)})

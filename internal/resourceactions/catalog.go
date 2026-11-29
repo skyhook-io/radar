@@ -1,0 +1,357 @@
+package resourceactions
+
+import (
+	"fmt"
+	"slices"
+
+	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	velerosvc "github.com/skyhook-io/radar/internal/velero"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/rollouts"
+	veleropkg "github.com/skyhook-io/radar/pkg/velero"
+)
+
+// Catalog families for existing callable Radar Kubernetes actions.
+const (
+	FamilyRestart           Family = "restart"
+	FamilyScale             Family = "scale"
+	FamilyDeploymentPause   Family = "deployment-pause"
+	FamilyWorkloadRollback  Family = "workload-rollback"
+	FamilyWorkloadImages    Family = "workload-images"
+	FamilyCronJob           Family = "cronjob"
+	FamilyRolloutDelivery   Family = "rollout-delivery"
+	FamilyArgoWorkflows     Family = "argo-workflows"
+	FamilyArgoCD            Family = "argocd"
+	FamilyFluxCD            Family = "fluxcd"
+	FamilyCNPG              Family = "cnpg"
+	FamilyVelero            Family = "velero"
+	FamilyNode              Family = "node"
+	FamilyPodSession        Family = "pod-session"
+	FamilyGenericResource   Family = "generic-resource"
+	FamilyHelm              Family = "helm"
+	FamilyCAPI              Family = "capi"
+	FamilyOperationalProbes Family = "operational-probes"
+)
+
+const helmActionPrefix = "helm.radar.skyhook.io/Release/"
+
+// HelmActionID identifies the operation registered by the Helm adapter.
+func HelmActionID(verb string) ActionID { return ActionID(helmActionPrefix + verb) }
+
+// Stable ActionIDs referenced directly by HTTP route and MCP tool bindings.
+// Provider-table families (Argo Rollouts, FluxCD, CNPG actions, Velero run
+// artifacts) derive their IDs from the provider tables directly.
+const (
+	// Deployment pause/resume.
+	ActionDeploymentPause  ActionID = "apps/Deployment/pause"
+	ActionDeploymentResume ActionID = "apps/Deployment/resume"
+
+	// CronJob operations.
+	ActionCronJobTrigger ActionID = "batch/CronJob/trigger"
+	ActionCronJobSuspend ActionID = "batch/CronJob/suspend"
+	ActionCronJobResume  ActionID = "batch/CronJob/resume"
+
+	// Argo Workflows.
+	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
+	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
+
+	// Argo CD Applications.
+	ActionArgoAppSync             ActionID = "argoproj.io/Application/sync"
+	ActionArgoAppValidateResource ActionID = "argoproj.io/Application/validate-resource"
+	ActionArgoAppRefresh          ActionID = "argoproj.io/Application/refresh"
+	ActionArgoAppRollback         ActionID = "argoproj.io/Application/rollback"
+	ActionArgoAppTerminate        ActionID = "argoproj.io/Application/terminate"
+	ActionArgoAppSuspend          ActionID = "argoproj.io/Application/suspend"
+	ActionArgoAppResume           ActionID = "argoproj.io/Application/resume"
+
+	// CloudNativePG restore-validation (cluster/schedule/pooler {action} routes
+	// bind via CNPG*ActionIDs).
+	ActionCNPGClusterRestoreValidation ActionID = "postgresql.cnpg.io/Cluster/restore-validation"
+
+	// Velero Schedule and Backup mutations (run artifacts bind via
+	// VeleroRunArtifactActionIDs).
+	ActionVeleroScheduleBackup ActionID = "velero.io/Schedule/backup"
+	ActionVeleroSchedulePause  ActionID = "velero.io/Schedule/pause"
+	ActionVeleroScheduleResume ActionID = "velero.io/Schedule/resume"
+	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
+
+	// Node operations.
+	ActionNodeCordon       ActionID = "core/Node/cordon"
+	ActionNodeUncordon     ActionID = "core/Node/uncordon"
+	ActionNodeDrain        ActionID = "core/Node/drain"
+	ActionNodeDebug        ActionID = "core/Node/debug"
+	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"
+
+	// Pod interactive, debug, file, env, and port-forward sessions.
+	ActionPodExec              ActionID = "core/Pod/exec"
+	ActionPodDebug             ActionID = "core/Pod/debug"
+	ActionPodUploadFile        ActionID = "core/Pod/upload-file"
+	ActionPodSaveFile          ActionID = "core/Pod/save-file"
+	ActionPodRevealEnvironment ActionID = "core/Pod/reveal-environment"
+	ActionPodPortForward       ActionID = "core/Pod/port-forward"
+	ActionPodPortForwardStop   ActionID = "core/Pod/port-forward-stop"
+
+	// Generic Kubernetes resource mutations.
+	ActionResourceApply  ActionID = "k8s/Resource/apply"
+	ActionResourceUpdate ActionID = "k8s/Resource/update"
+	ActionResourcePatch  ActionID = "k8s/Resource/patch"
+	ActionResourceDelete ActionID = "k8s/Resource/delete"
+
+	// Native Helm release operations (streaming and source-upgrade endpoints bind as transport aliases).
+	ActionHelmInstall     ActionID = helmActionPrefix + "install"
+	ActionHelmUpgrade     ActionID = helmActionPrefix + "upgrade"
+	ActionHelmRollback    ActionID = helmActionPrefix + "rollback"
+	ActionHelmUninstall   ActionID = helmActionPrefix + "uninstall"
+	ActionHelmApplyValues ActionID = helmActionPrefix + "apply-values"
+	ActionHelmSetSource   ActionID = helmActionPrefix + "set-source"
+
+	// Cluster API session connect.
+	ActionCAPIClusterConnect ActionID = "cluster.x-k8s.io/Cluster/connect"
+
+	// Operational probes, service curl, runtime evidence, self-upgrade, and cloud install.
+	ActionTraceProbeInCluster ActionID = "network.radar.skyhook.io/Trace/probe-in-cluster"
+	ActionServiceCurl         ActionID = "core/Service/curl"
+	ActionApplicationEvidence ActionID = "runtime.radar.skyhook.io/ApplicationEvidence/collect"
+	ActionAgentSelfUpgrade    ActionID = "apps/Deployment/self-upgrade"
+	ActionCloudInstallStart   ActionID = "cloud.radar.skyhook.io/Install/start"
+)
+
+// FluxActionIDs returns all registered FluxCD ActionIDs for a given verb
+// ("reconcile", "sync-with-source", "suspend", or "resume"), derived from
+// pkg/gitops's authoritative kind and eligibility definitions.
+func FluxActionIDs(verb string) []ActionID {
+	var out []ActionID
+	for _, fk := range gitops.FluxKinds() {
+		if verb == "sync-with-source" && !gitops.SupportsFluxSyncWithSource(fk.Kind) {
+			continue
+		}
+		out = append(out, ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Action: verb}.ID())
+	}
+	slices.Sort(out)
+	return out
+}
+
+// CNPGClusterActionIDs returns sorted ActionIDs for CNPG Cluster {action} dispatch.
+func CNPGClusterActionIDs() []ActionID {
+	return actionIDsForVerbs(cnpgsvc.Group, "Cluster", cnpgsvc.ClusterActions())
+}
+
+// CNPGScheduleActionIDs returns sorted ActionIDs for CNPG ScheduledBackup {action} dispatch.
+func CNPGScheduleActionIDs() []ActionID {
+	return actionIDsForVerbs(cnpgsvc.Group, "ScheduledBackup", cnpgsvc.ScheduleActions())
+}
+
+// CNPGPoolerActionIDs returns sorted ActionIDs for CNPG Pooler {action} dispatch.
+func CNPGPoolerActionIDs() []ActionID {
+	return actionIDsForVerbs(cnpgsvc.Group, "Pooler", cnpgsvc.PoolerActions())
+}
+
+// VeleroRunArtifactActionIDs returns sorted ActionIDs for a Velero run artifact verb
+// ("messages", "contents", "log", or "volumes") across supported run kinds.
+func VeleroRunArtifactActionIDs(verb string) []ActionID {
+	runKinds := velerosvc.RunKinds()
+	ids := make([]ActionID, 0, len(runKinds))
+	for _, rk := range runKinds {
+		ids = append(ids, ActionKey{Group: veleropkg.Group, Kind: rk.Kind, Action: verb}.ID())
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func actionIDsForVerbs(group, kind string, verbs []string) []ActionID {
+	ids := make([]ActionID, 0, len(verbs))
+	for _, verb := range verbs {
+		ids = append(ids, ActionKey{Group: group, Kind: kind, Action: verb}.ID())
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func builtinTarget(kind string) resourceid.GroupKind {
+	b, ok := resourceid.BuiltinForKind(kind)
+	if !ok {
+		panic("resourceactions: missing builtin kind " + kind)
+	}
+	return resourceid.GroupKind{Group: b.Group, Kind: b.Kind}
+}
+
+func catalogEntry(family Family, target resourceid.GroupKind, action string) Entry {
+	return Entry{
+		Key:    ActionKey{Group: target.Group, Kind: target.Kind, Action: action},
+		Family: family,
+	}
+}
+
+func registerExistingCatalog(r *Registry) error {
+	deployTarget := builtinTarget("Deployment")
+	stsTarget := builtinTarget("StatefulSet")
+	dsTarget := builtinTarget("DaemonSet")
+	cronJobTarget := builtinTarget("CronJob")
+	nodeTarget := builtinTarget("Node")
+	podTarget := builtinTarget("Pod")
+	svcTarget := builtinTarget("Service")
+	rolloutTarget := resourceid.GroupKind{
+		Group: rollouts.GVR.Group,
+		Kind:  "Rollout",
+	}
+	workflowTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Workflow"}
+	workflowTemplateTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "WorkflowTemplate"}
+	argoAppTarget := resourceid.GroupKind{Group: "argoproj.io", Kind: "Application"}
+	cnpgClusterTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Cluster"}
+	cnpgScheduleTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "ScheduledBackup"}
+	cnpgPoolerTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Pooler"}
+	veleroScheduleTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Schedule"}
+	veleroBackupTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Backup"}
+	genericTarget := resourceid.GroupKind{Group: "k8s", Kind: "Resource"}
+	helmTarget := resourceid.GroupKind{Group: "helm.radar.skyhook.io", Kind: "Release"}
+	capiTarget := resourceid.GroupKind{Group: "cluster.x-k8s.io", Kind: "Cluster"}
+	traceTarget := resourceid.GroupKind{Group: "network.radar.skyhook.io", Kind: "Trace"}
+	appEvidenceTarget := resourceid.GroupKind{Group: "runtime.radar.skyhook.io", Kind: "ApplicationEvidence"}
+	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
+
+	entries := []Entry{
+		// Workload restart (4).
+		catalogEntry(FamilyRestart, deployTarget, "restart"),
+		catalogEntry(FamilyRestart, stsTarget, "restart"),
+		catalogEntry(FamilyRestart, dsTarget, "restart"),
+		catalogEntry(FamilyRestart, rolloutTarget, "restart"),
+
+		// Workload scale (3).
+		catalogEntry(FamilyScale, deployTarget, "scale"),
+		catalogEntry(FamilyScale, stsTarget, "scale"),
+		catalogEntry(FamilyScale, rolloutTarget, "scale"),
+
+		// Deployment pause/resume (2).
+		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
+		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
+
+		// Workload rollback (4).
+		catalogEntry(FamilyWorkloadRollback, deployTarget, "rollback"),
+		catalogEntry(FamilyWorkloadRollback, stsTarget, "rollback"),
+		catalogEntry(FamilyWorkloadRollback, dsTarget, "rollback"),
+		catalogEntry(FamilyWorkloadRollback, rolloutTarget, "rollback"),
+
+		// Workload set-images (4).
+		catalogEntry(FamilyWorkloadImages, deployTarget, "set-images"),
+		catalogEntry(FamilyWorkloadImages, stsTarget, "set-images"),
+		catalogEntry(FamilyWorkloadImages, dsTarget, "set-images"),
+		catalogEntry(FamilyWorkloadImages, rolloutTarget, "set-images"),
+
+		// CronJob operations (3).
+		catalogEntry(FamilyCronJob, cronJobTarget, "trigger"),
+		catalogEntry(FamilyCronJob, cronJobTarget, "suspend"),
+		catalogEntry(FamilyCronJob, cronJobTarget, "resume"),
+
+		// Argo Workflows (2).
+		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop"),
+		catalogEntry(FamilyArgoWorkflows, workflowTemplateTarget, "submit"),
+
+		// Argo CD (7).
+		catalogEntry(FamilyArgoCD, argoAppTarget, "sync"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "validate-resource"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "refresh"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "rollback"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "terminate"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "suspend"),
+		catalogEntry(FamilyArgoCD, argoAppTarget, "resume"),
+
+		// CNPG restore-validation (1); {action} routes are derived below from internal/cnpg.
+		catalogEntry(FamilyCNPG, cnpgClusterTarget, "restore-validation"),
+
+		// Velero Schedule and Backup mutations (4); run artifacts are derived below from internal/velero.
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "backup"),
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "pause"),
+		catalogEntry(FamilyVelero, veleroScheduleTarget, "resume"),
+		catalogEntry(FamilyVelero, veleroBackupTarget, "delete"),
+
+		// Node operations (5).
+		catalogEntry(FamilyNode, nodeTarget, "cordon"),
+		catalogEntry(FamilyNode, nodeTarget, "uncordon"),
+		catalogEntry(FamilyNode, nodeTarget, "drain"),
+		catalogEntry(FamilyNode, nodeTarget, "debug"),
+		catalogEntry(FamilyNode, nodeTarget, "debug-cleanup"),
+
+		// Pod interactive, debug, file, env, and port-forward sessions (7).
+		catalogEntry(FamilyPodSession, podTarget, "exec"),
+		catalogEntry(FamilyPodSession, podTarget, "debug"),
+		catalogEntry(FamilyPodSession, podTarget, "upload-file"),
+		catalogEntry(FamilyPodSession, podTarget, "save-file"),
+		catalogEntry(FamilyPodSession, podTarget, "reveal-environment"),
+		catalogEntry(FamilyPodSession, podTarget, "port-forward"),
+		catalogEntry(FamilyPodSession, podTarget, "port-forward-stop"),
+
+		// Generic Kubernetes resource mutations (4).
+		catalogEntry(FamilyGenericResource, genericTarget, "apply"),
+		catalogEntry(FamilyGenericResource, genericTarget, "update"),
+		catalogEntry(FamilyGenericResource, genericTarget, "patch"),
+		catalogEntry(FamilyGenericResource, genericTarget, "delete"),
+
+		// Native Helm release operations (6).
+		catalogEntry(FamilyHelm, helmTarget, "install"),
+		catalogEntry(FamilyHelm, helmTarget, "upgrade"),
+		catalogEntry(FamilyHelm, helmTarget, "rollback"),
+		catalogEntry(FamilyHelm, helmTarget, "uninstall"),
+		catalogEntry(FamilyHelm, helmTarget, "apply-values"),
+		catalogEntry(FamilyHelm, helmTarget, "set-source"),
+
+		// Cluster API session connect (1).
+		catalogEntry(FamilyCAPI, capiTarget, "connect"),
+
+		// Operational probes, service curl, runtime evidence, self-upgrade, cloud install (5).
+		catalogEntry(FamilyOperationalProbes, traceTarget, "probe-in-cluster"),
+		catalogEntry(FamilyOperationalProbes, svcTarget, "curl"),
+		catalogEntry(FamilyOperationalProbes, appEvidenceTarget, "collect"),
+		catalogEntry(FamilyOperationalProbes, deployTarget, "self-upgrade"),
+		catalogEntry(FamilyOperationalProbes, cloudInstallTarget, "start"),
+	}
+
+	// Argo Rollouts progressive delivery (5), derived from pkg/rollouts.Operations().
+	for _, op := range rollouts.Operations() {
+		entries = append(entries, catalogEntry(FamilyRolloutDelivery, rolloutTarget, op.Verb))
+	}
+
+	// FluxCD actions (26), derived from pkg/gitops kind and sync-with-source eligibility tables.
+	for _, fk := range gitops.FluxKinds() {
+		target := resourceid.GroupKind{
+			Group: fk.GVR.Group,
+			Kind:  fk.Kind,
+		}
+		verbs := []string{"reconcile", "suspend", "resume"}
+		if gitops.SupportsFluxSyncWithSource(fk.Kind) {
+			verbs = append(verbs, "sync-with-source")
+		}
+		for _, verb := range verbs {
+			entries = append(entries, catalogEntry(FamilyFluxCD, target, verb))
+		}
+	}
+
+	// CNPG Cluster (15), ScheduledBackup (5), and Pooler (2) actions from the live CNPG executor.
+	for _, verb := range cnpgsvc.ClusterActions() {
+		entries = append(entries, catalogEntry(FamilyCNPG, cnpgClusterTarget, verb))
+	}
+	for _, verb := range cnpgsvc.ScheduleActions() {
+		entries = append(entries, catalogEntry(FamilyCNPG, cnpgScheduleTarget, verb))
+	}
+	for _, verb := range cnpgsvc.PoolerActions() {
+		entries = append(entries, catalogEntry(FamilyCNPG, cnpgPoolerTarget, verb))
+	}
+
+	// Velero run artifacts (8), derived from the Velero provider.
+	for _, rk := range velerosvc.RunKinds() {
+		target := resourceid.GroupKind{
+			Group: veleropkg.Group,
+			Kind:  rk.Kind,
+		}
+		for _, verb := range velerosvc.RunArtifactVerbs() {
+			entries = append(entries, catalogEntry(FamilyVelero, target, verb))
+		}
+	}
+
+	for _, e := range entries {
+		if err := r.Register(e); err != nil {
+			return fmt.Errorf("register catalog action %s: %w", e.ID, err)
+		}
+	}
+	return nil
+}

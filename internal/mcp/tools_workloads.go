@@ -17,10 +17,10 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/podlogs"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -53,14 +53,6 @@ type manageRolloutInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: abort (revert traffic to stable now), retry (clear an abort), promote (advance one step), promote-full (skip all remaining steps/pauses/analysis), or skip-step (advance exactly one canary step)"`
 	Namespace string `json:"namespace" jsonschema:"rollout namespace"`
 	Name      string `json:"name" jsonschema:"rollout name"`
-}
-
-var rolloutActions = map[string]func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error){
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
 }
 
 type manageCronJobInput struct {
@@ -237,12 +229,12 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	}
 
 	action := strings.ToLower(strings.TrimSpace(input.Action))
-	op, ok := rolloutActions[action]
+	op, ok := rollouts.LookupOperation(action)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
 
-	result, err := op(ctx, dynClient, input.Namespace, input.Name)
+	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 	}
@@ -274,9 +266,13 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 	if input.JobName != "" && action != "trigger" {
 		return nil, nil, fmt.Errorf("job_name applies only to action=trigger, not %q", input.Action)
 	}
+	actionID, ok := cronJobActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+	}
 
-	switch action {
-	case "trigger":
+	switch actionID {
+	case resourceactions.ActionCronJobTrigger:
 		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, input.JobName, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("trigger failed: %w", err)
@@ -287,7 +283,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"jobName": job.GetName(),
 		})
 
-	case "suspend":
+	case resourceactions.ActionCronJobSuspend:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, true, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("suspend failed: %w", err)
 		}
@@ -296,7 +292,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"message": fmt.Sprintf("Suspended CronJob %s/%s", input.Namespace, input.Name),
 		})
 
-	case "resume":
+	case resourceactions.ActionCronJobResume:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, false, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("resume failed: %w", err)
 		}
@@ -304,10 +300,8 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"status":  "ok",
 			"message": fmt.Sprintf("Resumed CronJob %s/%s", input.Namespace, input.Name),
 		})
-
-	default:
-		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 	}
+	return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 }
 
 // workloadPodsHaveContainer accepts every container a log read can target,
@@ -816,8 +810,14 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "cordon":
+	action := strings.ToLower(input.Action)
+	actionID, ok := nodeActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionNodeCordon:
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)
 		}
@@ -826,7 +826,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s cordoned (marked unschedulable)", input.Name),
 		})
 
-	case "uncordon":
+	case resourceactions.ActionNodeUncordon:
 		if err := k8s.UncordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("uncordon failed: %w", err)
 		}
@@ -835,7 +835,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s uncordoned (marked schedulable)", input.Name),
 		})
 
-	case "drain":
+	case resourceactions.ActionNodeDrain:
 		// Default deleteEmptyDirData to true (most pods use emptyDir for tmp/caches)
 		deleteLocal := true
 		if input.DeleteEmptyDirData != nil {
