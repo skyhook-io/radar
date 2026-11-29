@@ -110,4 +110,28 @@ describe("DiffViewer", () => {
     expect(html).toContain("Old value:");
     expect(html).not.toContain("keys changed");
   });
+
+  it("renders running-code sides as repository and short commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: acme/api 3f2a1bc → 9e01d7a",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                { digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64), repository: { value: "https://github.com/acme/api", from: "oci-label" }, revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" } },
+                { digest: "ghcr.io/acme/api@sha256:" + "c".repeat(64), unknown: "no_source_metadata" },
+              ],
+              newValue: { digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64), repository: { value: "https://github.com/acme/api", from: "provenance" }, revision: { value: "9e01d7a" + "0".repeat(33), from: "provenance" } },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("acme/api 3f2a1bc, sha256:cccccccccccc (commit unknown)");
+    expect(html).toContain("acme/api 9e01d7a");
+    expect(html).not.toContain("{&quot;digest");
+  });
 });

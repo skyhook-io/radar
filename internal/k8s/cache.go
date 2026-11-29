@@ -535,6 +535,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			stopOnCancel = context.AfterFunc(ctx, syncing.Stop)
 			wrapped.ResourceCache = syncing
 			if !state.publishSyncing(wrapped) {
+				runningCode.stop()
 				syncing.Stop()
 			}
 		}

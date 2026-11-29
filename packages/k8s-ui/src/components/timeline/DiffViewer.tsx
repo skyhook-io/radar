@@ -180,7 +180,7 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
             <Plus className="w-3.5 h-3.5 text-green-400 shrink-0" aria-hidden />
             <span className="sr-only">Added value: </span>
             <span className="min-w-0 break-words text-green-400 [overflow-wrap:anywhere]">
-              {formatValue(field.newValue)}
+              {formatValue(field.newValue, field.path)}
             </span>
           </>
         ) : isRemoved ? (
@@ -188,19 +188,19 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
             <Minus className="w-3.5 h-3.5 text-red-400 shrink-0" aria-hidden />
             <span className="sr-only">Removed value: </span>
             <span className="min-w-0 break-words text-red-400 line-through [overflow-wrap:anywhere]">
-              {formatValue(field.oldValue)}
+              {formatValue(field.oldValue, field.path)}
             </span>
           </>
         ) : isModified ? (
           <>
             <span className="sr-only">Old value: </span>
             <span className="min-w-0 break-words text-red-400 line-through [overflow-wrap:anywhere]">
-              {formatValue(field.oldValue)}
+              {formatValue(field.oldValue, field.path)}
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" aria-hidden />
             <span className="sr-only">New value: </span>
             <span className="min-w-0 break-words text-green-400 [overflow-wrap:anywhere]">
-              {formatValue(field.newValue)}
+              {formatValue(field.newValue, field.path)}
             </span>
           </>
         ) : null}
@@ -209,9 +209,12 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   )
 }
 
-function formatValue(value: unknown): string {
+function formatValue(value: unknown, path?: string): string {
   if (value === null || value === undefined) {
     return 'null'
+  }
+  if (path?.startsWith('running.') && typeof value === 'object') {
+    return formatRunningCodeValue(value)
   }
   if (typeof value === 'object') {
     try {
@@ -226,6 +229,33 @@ function formatValue(value: unknown): string {
     }
   }
   return String(value)
+}
+
+interface RunningCodeFact {
+  value?: string
+}
+
+interface RunningCodeSide {
+  digest?: string
+  repository?: RunningCodeFact
+  revision?: RunningCodeFact
+  unknown?: string
+}
+
+// A running-code side reads as "owner/repo abc1234", falling back to the
+// digest when the image named no commit.
+function formatRunningCodeSide(side: RunningCodeSide): string {
+  const repo = side.repository?.value?.replace(/^https?:\/\//, '').replace(/^(github\.com|gitlab\.com|bitbucket\.org)\//, '').replace(/\.git$/, '')
+  const commit = side.revision?.value?.slice(0, 7)
+  if (commit) return repo ? `${repo} ${commit}` : commit
+  const digest = side.digest?.split('@').pop()?.slice(0, 19)
+  const label = repo ? `${repo} ${digest ?? ''}`.trim() : digest ?? 'unknown image'
+  return side.unknown ? `${label} (commit unknown)` : label
+}
+
+function formatRunningCodeValue(value: object): string {
+  const sides = (Array.isArray(value) ? value : [value]) as RunningCodeSide[]
+  return sides.map(formatRunningCodeSide).join(', ')
 }
 
 // Inline diff badge for use in event cards

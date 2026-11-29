@@ -1166,57 +1166,35 @@ func hasTrackedRootOwnerHint(pod *corev1.Pod) bool {
 	}
 }
 
+// podRunningImageIDsEqual reports whether two observations of a Pod hold the
+// same container→digest membership, so the observer can skip the common
+// status-only update before taking locks.
 func podRunningImageIDsEqual(a, b *corev1.Pod) bool {
-	as := a.Status.ContainerStatuses
-	bs := b.Status.ContainerStatuses
-	if len(as) == len(bs) {
-		sameOrder := true
-		for i := range as {
-			if as[i].Name != bs[i].Name {
-				sameOrder = false
-				break
-			}
-			aRun := as[i].State.Running != nil
-			bRun := bs[i].State.Running != nil
-			if aRun != bRun {
-				return false
-			}
-			if aRun && as[i].ImageID != bs[i].ImageID {
-				return false
-			}
-		}
-		if sameOrder {
-			return true
-		}
+	if podHoldsImages(a) != podHoldsImages(b) {
+		return false
 	}
-
-	aCount := 0
+	if !podHoldsImages(a) {
+		return true
+	}
+	as, bs := a.Status.ContainerStatuses, b.Status.ContainerStatuses
+	if len(as) != len(bs) {
+		return false
+	}
 	for i := range as {
-		if as[i].State.Running == nil {
-			continue
-		}
-		aCount++
-		found := false
-		for j := range bs {
-			if bs[j].Name == as[i].Name {
-				if bs[j].State.Running == nil || bs[j].ImageID != as[i].ImageID {
-					return false
-				}
-				found = true
-				break
-			}
-		}
-		if !found {
+		if as[i].Name != bs[i].Name || as[i].ImageID != bs[i].ImageID {
 			return false
 		}
 	}
-	bCount := 0
-	for j := range bs {
-		if bs[j].State.Running != nil {
-			bCount++
-		}
-	}
-	return aCount == bCount
+	return true
+}
+
+// podHoldsImages reports whether a Pod's pulled images still count as running
+// for its workload. Membership follows the Pod, not each container's state: a
+// crash-looping container keeps its imageID between restarts, and counting
+// only Running containers would announce the new version and its rollback on
+// every restart.
+func podHoldsImages(pod *corev1.Pod) bool {
+	return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
 }
 
 func parseRunningImageDigest(imageID string) (string, bool) {
@@ -1233,11 +1211,11 @@ func parseRunningImageDigest(imageID string) (string, bool) {
 
 func extractRunningContainers(pod *corev1.Pod) map[string]runningContainerEntry {
 	var out map[string]runningContainerEntry
+	if !podHoldsImages(pod) {
+		return nil
+	}
 	for i := range pod.Status.ContainerStatuses {
 		status := &pod.Status.ContainerStatuses[i]
-		if status.State.Running == nil {
-			continue
-		}
 		digest, ok := parseRunningImageDigest(status.ImageID)
 		if !ok {
 			continue
