@@ -81,9 +81,22 @@ it('an ended terminal says why and offers Close instead of Reconnect', async () 
   expect(onClose).toHaveBeenCalledTimes(1)
 })
 
-it('an ended terminal replaces a connection error instead of offering Retry', async () => {
-  await render({ createSession: async () => { throw new Error('refused') }, endedNotice: 'The cluster connection closed.' })
+it('ending a terminal replaces its connection error instead of offering Retry', async () => {
+  const createSession = async () => { throw new Error('refused') }
+  await render({ createSession })
+  expect(element.textContent).toContain('Failed to connect')
+  expect(buttons()).toContain('Retry')
+  await render({ createSession, endedNotice: 'The cluster connection closed.' })
   expect(element.textContent).not.toContain('Failed to connect')
   expect(buttons()).not.toContain('Retry')
   expect(element.textContent).toContain('The cluster connection closed.')
+})
+
+it('ending a live terminal closes its socket so input no longer reaches the old connection', async () => {
+  await render()
+  const socket = Socket.instances[0]
+  await act(async () => socket.onopen?.())
+  expect(socket.readyState).toBe(1)
+  await render({ endedNotice: 'The cluster connection closed.' })
+  expect(socket.readyState).toBe(3)
 })

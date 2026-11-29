@@ -101,3 +101,26 @@ it('replaces a running debug terminal that recorded no connection once one is ad
   expect(document.body.textContent).toContain('The cluster connection changed')
   resetConnectionBindingForTest()
 })
+
+it('keeps a running bound debug terminal mounted when the API base changes', async () => {
+  const { observeConnectionStatus, resetConnectionBindingForTest } = await import('../../api/connectionBinding')
+  const config = await import('../../api/config')
+  const original = config.getApiBase()
+  resetConnectionBindingForTest()
+  observeConnectionStatus({ connectionId: 'c-1' })
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(reply({ running: {} })))
+  const host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const render = () => root.render(<QueryClientProvider client={client}><PodDebugSession {...opts} session={{ ...session, apiBase: original, connectionId: 'c-1' }}><b>attached</b></PodDebugSession></QueryClientProvider>)
+  try {
+    await act(async () => render())
+    await vi.waitFor(() => expect(document.body.textContent).toContain('attached'))
+    config.setApiBase('/clusters/other/api')
+    await act(async () => render())
+    expect(document.body.textContent).toContain('attached')
+  } finally {
+    config.setApiBase(original)
+    resetConnectionBindingForTest()
+  }
+})

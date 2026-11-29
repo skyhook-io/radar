@@ -69,7 +69,8 @@ export function PodDebugSession({ namespace, podName, containerName, session, is
 
   if (!connected && !query.error && query.data?.state === 'running' && current()) setConnected(true)
   // A running terminal bound to a connection keeps its scrollback and shows its own ended notice.
-  if (((!connected || !session.connectionId) && currentConnection !== session.connectionId) || getApiBase() !== session.apiBase) return <div role="status" className="p-5 text-sm text-theme-text-secondary">The cluster connection changed. Reopen the Pod to inspect this debug session.</div>
+  const changed = currentConnection !== session.connectionId || getApiBase() !== session.apiBase
+  if (changed && (!connected || !session.connectionId)) return <div role="status" className="p-5 text-sm text-theme-text-secondary">The cluster connection changed. Reopen the Pod to inspect this debug session.</div>
   if (connected) return <>{children}</>
 
   const status = query.data

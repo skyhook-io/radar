@@ -325,6 +325,11 @@ export function TerminalTab({
     }
   }, [isActive, restoreFocus])
 
+  // An ended session must not keep typing into the connection it ran on.
+  useEffect(() => {
+    if (endedNotice) wsRef.current?.close()
+  }, [endedNotice])
+
   const retryShell = !command && !!error && errorType === 'shell_not_found'
   const ended = !!endedNotice
   return (
@@ -390,7 +395,7 @@ export function TerminalTab({
                 <button
                   onClick={onClose}
                   aria-label="Close terminal"
-                  className="shrink-0 px-3 py-1 text-xs rounded bg-theme-elevated text-theme-text-primary hover:bg-theme-hover"
+                  className="btn-secondary shrink-0 px-3 py-1 text-xs"
                 >
                   Close
                 </button>
