@@ -11,6 +11,7 @@ import (
 	authv1 "k8s.io/api/authorization/v1"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -337,11 +338,22 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
 		t.Fatalf("rollout observe status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	// Future cutoff -> noop with no PATCH.
+	// Future cutoff -> preview explicitly labels no-op with unchanged delta, execute returns 200 noop with no PATCH.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
 		`{"target":{"namespace":"shop","name":"future-cutoff"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("rollout noop preview status=%d body=%s", rec.Code, rec.Body.String())
+	}
 	var roNoopPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &roNoopPrev)
+	if !strings.Contains(roNoopPrev.Summary, "(no-op)") {
+		t.Fatalf("rollout noop preview summary = %q, want (no-op) label", roNoopPrev.Summary)
+	}
+	if len(roNoopPrev.Changes) != 1 || len(roNoopPrev.Changes[0].Deltas) != 1 ||
+		roNoopPrev.Changes[0].Deltas[0].Before != "2099-01-01T00:00:00Z" ||
+		roNoopPrev.Changes[0].Deltas[0].After != "2099-01-01T00:00:00Z" {
+		t.Fatalf("rollout noop preview changes = %+v, want unchanged before/after cutoff", roNoopPrev.Changes)
+	}
 	beforeNoop := patchCount
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "future-cutoff"}, ExecutionID: "ro-noop", FromPreview: &roNoopPrev.FromPreview,
@@ -858,4 +870,154 @@ func TestLegacyHTTPPatchOnlyParityForStatefulSetAndDaemonSetRestart(t *testing.T
 	if getCount != 0 || patchCount != 2 {
 		t.Fatalf("legacy unconditional StatefulSet/DaemonSet restart: getCount=%d patchCount=%d, want 0/2", getCount, patchCount)
 	}
+}
+
+func TestMountedD4RolloutGVRDiscoveryAndMissingCRD(t *testing.T) {
+	// 1. Missing Rollout CRD in discovery -> 409 api_version_unavailable (retry: reapprove) on preview/execute,
+	// and access reports unknown without hitting the cluster.
+	t.Run("missing_crd", func(t *testing.T) {
+		s, calls := setupInProcessK8sStubWithResources(t, []k8s.APIResource{
+			{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "patch"}},
+		}, func(w http.ResponseWriter, r *http.Request) {
+			t.Errorf("unexpected Kubernetes API call when Rollout CRD is missing: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		})
+
+		for _, tc := range []struct {
+			action string
+			body   string
+		}{
+			{"argoproj.io/Rollout/scale", `{"target":{"namespace":"shop","name":"canary"},"parameters":{"replicas":3}}`},
+			{"argoproj.io/Rollout/restart", `{"target":{"namespace":"shop","name":"canary"}}`},
+		} {
+			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/preview", tc.body, nil)
+			if rec.Code != http.StatusConflict {
+				t.Fatalf("%s preview missing CRD status=%d, want 409: %s", tc.action, rec.Code, rec.Body.String())
+			}
+			if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("%s preview missing CRD error = %+v", tc.action, e)
+			}
+
+			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/access",
+				`{"target":{"namespace":"shop","name":"canary"}}`, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("%s access missing CRD status=%d body=%s", tc.action, rec.Code, rec.Body.String())
+			}
+			var acc pkgactions.AccessResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &acc)
+			if acc.Access != pkgactions.AccessUnknown {
+				t.Fatalf("%s access missing CRD = %q, want unknown", tc.action, acc.Access)
+			}
+		}
+
+		// Execute with a previously captured fromPreview also fails closed with 409 api_version_unavailable.
+		fp := &pkgactions.FromPreview{
+			Digest:        "v1:sha256:" + strings.Repeat("a", 64),
+			ActionVersion: 1,
+			APIVersion:    "argoproj.io/v1alpha1",
+			Preconditions: []json.RawMessage{json.RawMessage(`{"object":{"apiVersion":"argoproj.io/v1alpha1","kind":"Rollout","namespace":"shop","name":"canary","uid":"uid-ro"},"strategy":"resource_version","uid":"uid-ro","resourceVersion":"10"}`)},
+		}
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+			Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, ExecutionID: "ro-missing-crd", FromPreview: fp,
+		}, nil)
+		if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeAPIVersionUnavailable {
+			t.Fatalf("execute missing CRD status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		if len(*calls) != 0 {
+			t.Fatalf("expected zero Kubernetes API calls when Rollout CRD is missing, got %+v", *calls)
+		}
+	})
+
+	// 2. Non-default served Rollout version in discovery (argoproj.io/v1beta1) is discovered and used for both scale and restart.
+	t.Run("discovered_non_default_version", func(t *testing.T) {
+		rolloutObj := map[string]any{
+			"apiVersion": "argoproj.io/v1beta1", "kind": "Rollout",
+			"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-b1", "resourceVersion": "10", "generation": int64(1)},
+			"spec":     map[string]any{"replicas": int64(2)},
+		}
+		var mu sync.Mutex
+		s, calls := setupInProcessK8sStubWithResources(t, []k8s.APIResource{
+			{Group: "argoproj.io", Version: "v1beta1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
+		}, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			if r.URL.Path != "/apis/argoproj.io/v1beta1/namespaces/shop/rollouts/canary" {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+				return
+			}
+			if r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode(rolloutObj)
+				return
+			}
+			if r.Method == http.MethodPatch {
+				body, _ := io.ReadAll(r.Body)
+				spec := rolloutObj["spec"].(map[string]any)
+				if r.Header.Get("Content-Type") == "application/json-patch+json" {
+					var ops []map[string]any
+					_ = json.Unmarshal(body, &ops)
+					for _, op := range ops {
+						if op["op"] == "replace" && op["path"] == "/spec/replicas" {
+							spec["replicas"] = int64(op["value"].(float64))
+						}
+					}
+				} else {
+					var patch map[string]any
+					_ = json.Unmarshal(body, &patch)
+					if sp, ok := patch["spec"].(map[string]any); ok {
+						if ra, ok := sp["restartAt"].(string); ok {
+							spec["restartAt"] = ra
+						}
+					}
+				}
+				meta := rolloutObj["metadata"].(map[string]any)
+				meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
+				_ = json.NewEncoder(w).Encode(rolloutObj)
+				return
+			}
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		})
+
+		// Scale uses discovered argoproj.io/v1beta1.
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/scale/preview",
+			`{"target":{"namespace":"shop","name":"canary"},"parameters":{"replicas":4}}`, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1beta1 scale preview status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var scalePrev pkgactions.PreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &scalePrev)
+		if scalePrev.Target.APIVersion != "argoproj.io/v1beta1" || scalePrev.FromPreview.APIVersion != "argoproj.io/v1beta1" {
+			t.Fatalf("v1beta1 scale apiVersion = target:%q fromPreview:%q", scalePrev.Target.APIVersion, scalePrev.FromPreview.APIVersion)
+		}
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/scale/execute", pkgactions.ExecuteRequest{
+			Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, Parameters: json.RawMessage(`{"replicas":4}`),
+			ExecutionID: "ro-v1beta1-scale", FromPreview: &scalePrev.FromPreview,
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1beta1 scale execute status=%d body=%s", rec.Code, rec.Body.String())
+		}
+
+		// Restart uses discovered argoproj.io/v1beta1.
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/preview",
+			`{"target":{"namespace":"shop","name":"canary"}}`, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1beta1 restart preview status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var restartPrev pkgactions.PreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &restartPrev)
+		if restartPrev.Target.APIVersion != "argoproj.io/v1beta1" || restartPrev.FromPreview.APIVersion != "argoproj.io/v1beta1" {
+			t.Fatalf("v1beta1 restart apiVersion = target:%q fromPreview:%q", restartPrev.Target.APIVersion, restartPrev.FromPreview.APIVersion)
+		}
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/argoproj.io/Rollout/restart/execute", pkgactions.ExecuteRequest{
+			Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, ExecutionID: "ro-v1beta1-restart", FromPreview: &restartPrev.FromPreview,
+		}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("v1beta1 restart execute status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		for _, c := range *calls {
+			if c.Path != "/apis/argoproj.io/v1beta1/namespaces/shop/rollouts/canary" {
+				t.Fatalf("unexpected non-v1beta1 Rollout API call: %+v", c)
+			}
+		}
+	})
 }

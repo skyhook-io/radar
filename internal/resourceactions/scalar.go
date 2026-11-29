@@ -17,13 +17,13 @@ func init() {
 }
 
 type scalarActionSpec struct {
-	id             ActionID
-	resource       string
-	fieldPath      []string
-	forceRVGuard   bool // true for Deployment pause where starting false can be omitted
-	rolloutFixedGV bool
-	scale          bool
-	boolTarget     bool
+	id           ActionID
+	resource     string
+	fieldPath    []string
+	forceRVGuard bool // true for Deployment pause where starting false can be omitted
+	rolloutCRD   bool
+	scale        bool
+	boolTarget   bool
 }
 
 type preparedScalarState struct {
@@ -38,7 +38,7 @@ func registerScalarActions(e *Engine) error {
 	specs := []scalarActionSpec{
 		{id: pkgactions.ActionDeploymentScale, resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
 		{id: pkgactions.ActionStatefulSetScale, resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
-		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutFixedGV: true, scale: true},
+		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutCRD: true, scale: true},
 		{id: pkgactions.ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), forceRVGuard: true, boolTarget: true},
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
@@ -59,11 +59,11 @@ func registerScalarActions(e *Engine) error {
 
 func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, string, error) {
 	if resolver != nil {
-		if gvr, ok := resolver(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource); ok && gvr.Version != "" {
+		if gvr, ok := resolver(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource); ok && gvr.Group == rollouts.GVR.Group && gvr.Version != "" && gvr.Resource != "" {
 			return gvr, gvr.GroupVersion().String(), nil
 		}
 	}
-	return rollouts.GVR, rollouts.GVR.GroupVersion().String(), nil
+	return schema.GroupVersionResource{}, "", ErrAPIVersionUnavailable("argoproj.io/Rollout API is not available in this cluster")
 }
 
 func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefinition, error) {
@@ -89,7 +89,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			return fmt.Errorf("%s does not allow precondition strategy %q", def.ID, pre.Strategy)
 		}
 	}
-	if sp.rolloutFixedGV {
+	if sp.rolloutCRD {
 		def.ResolveGVR = resolveRolloutGVR
 	}
 

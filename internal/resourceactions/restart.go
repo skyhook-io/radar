@@ -224,13 +224,19 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 			ChangeType: pkgactions.ChangeTypeUpdate,
 			Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: nil}},
 		}}
+		summary := fmt.Sprintf("Restart pods of Rollout %s/%s via spec.restartAt", call.Target.Namespace, call.Target.Name)
+		previewAfter := any("<generated-at-execute>")
+		if alreadyCovered {
+			summary = fmt.Sprintf("Rollout %s/%s already has spec.restartAt at or after now (%s) (no-op)", call.Target.Namespace, call.Target.Name, before)
+			previewAfter = before
+		}
 		return &PreparedAction{
 			Target:  target,
-			Summary: fmt.Sprintf("Restart pods of Rollout %s/%s via spec.restartAt", call.Target.Namespace, call.Target.Name),
+			Summary: summary,
 			Changes: []pkgactions.Change{{
 				Object:     objRef,
 				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: "<generated-at-execute>"}},
+				Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: previewAfter}},
 			}},
 			Preconditions: []Precondition{{
 				Object:          objRef,

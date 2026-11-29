@@ -29,6 +29,18 @@ type recordedK8sCall struct {
 
 func setupInProcessK8sStub(t *testing.T, handler func(http.ResponseWriter, *http.Request)) (*Server, *[]recordedK8sCall) {
 	t.Helper()
+	return setupInProcessK8sStubWithResources(t, []k8s.APIResource{
+		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
+		{Group: "apps", Version: "v1", Kind: "StatefulSet", Name: "statefulsets", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
+		{Group: "apps", Version: "v1", Kind: "DaemonSet", Name: "daemonsets", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
+		{Group: "batch", Version: "v1", Kind: "CronJob", Name: "cronjobs", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
+		{Group: "batch", Version: "v1", Kind: "Job", Name: "jobs", Namespaced: true, Verbs: []string{"get", "list", "watch", "create"}},
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
+	}, handler)
+}
+
+func setupInProcessK8sStubWithResources(t *testing.T, resources []k8s.APIResource, handler func(http.ResponseWriter, *http.Request)) (*Server, *[]recordedK8sCall) {
+	t.Helper()
 	var (
 		mu    sync.Mutex
 		calls []recordedK8sCall
@@ -63,14 +75,7 @@ func setupInProcessK8sStub(t *testing.T, handler func(http.ResponseWriter, *http
 	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevStatus) })
 
 	// Initialize connection with real HTTP-backed dynamic client so real wire patch shapes are tested.
-	if err := k8s.InitTestDynamicResourceCache(dynClient, []k8s.APIResource{
-		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
-		{Group: "apps", Version: "v1", Kind: "StatefulSet", Name: "statefulsets", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
-		{Group: "apps", Version: "v1", Kind: "DaemonSet", Name: "daemonsets", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
-		{Group: "batch", Version: "v1", Kind: "CronJob", Name: "cronjobs", Namespaced: true, Verbs: []string{"get", "list", "watch", "patch"}},
-		{Group: "batch", Version: "v1", Kind: "Job", Name: "jobs", Namespaced: true, Verbs: []string{"get", "list", "watch", "create"}},
-		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
-	}); err != nil {
+	if err := k8s.InitTestDynamicResourceCache(dynClient, resources); err != nil {
 		t.Fatalf("InitTestDynamicResourceCache: %v", err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
