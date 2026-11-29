@@ -833,7 +833,11 @@ func classifyDynamicScope(p Provider, gvr schema.GroupVersionResource, kind stri
 			return !namespaced, gvr.Group, gvr.Resource
 		}
 	}
-	return k8s.ClassifyKindScope(kind, gvr.Group)
+	var disc *k8s.ResourceDiscovery
+	if cp, ok := p.(*CacheProvider); ok {
+		disc = cp.discovery
+	}
+	return disc.ClassifyKindScope(kind, gvr.Group)
 }
 
 func shouldScanTyped(kind, group, resource string, q Query) bool {

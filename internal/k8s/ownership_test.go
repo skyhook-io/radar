@@ -188,7 +188,7 @@ func TestResourceContextWithoutARelationshipAnswer(t *testing.T) {
 	t.Cleanup(func() { ownershipSource = previous })
 	access := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
 	context := func(obj runtime.Object) *resourcecontext.ResourceContext {
-		rel, _, extras := AnswerResourceContextRelationships(&ResourceCache{ResourceCache: typed}, obj, access, access)
+		rel, _, extras := AnswerResourceContextRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, access, access)
 		if rel != nil || extras == nil {
 			t.Fatalf("no answer for %T: %+v %+v", obj, rel, extras)
 		}
@@ -427,7 +427,7 @@ func TestRelationshipReadBindsCapturedCache(t *testing.T) {
 		if _, err := BeginOwnershipRead(wrong); !errors.Is(err, ownership.ErrCachesReplaced) {
 			t.Fatalf("wrong cache: %v", err)
 		}
-		answer, _, _ := AnswerRelationships(wrong, nil, func(*ownership.Catalog) ownership.Access { t.Fatal("access after cache mismatch"); return nil }, nil)
+		answer, _, _ := AnswerRelationships(Current(), wrong, nil, func(*ownership.Catalog) ownership.Access { t.Fatal("access after cache mismatch"); return nil }, nil)
 		if answer != nil {
 			t.Fatalf("answer after cache mismatch: %+v", answer)
 		}
@@ -479,13 +479,13 @@ func TestRelationshipSubjectReplacementAndFinalValidation(t *testing.T) {
 	obj.Kind = "Deployment"
 	obj.UID = "new-incarnation"
 	access := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	rel, coverage, _ := AnswerRelationships(captured, obj, access, access)
+	rel, coverage, _ := AnswerRelationships(Current(), captured, obj, access, access)
 	if rel == nil || coverage["subject"].SubjectState != "replaced" || rel.Owner != nil || len(rel.Children)+len(rel.Managers)+len(rel.ConfigRefs) > 0 {
 		t.Fatalf("replaced subject: %+v, %+v", rel, coverage)
 	}
 	obj.UID = deployment.UID
 	obj.ResourceVersion = "new-version"
-	rel, coverage, _ = AnswerRelationships(captured, obj, access, access)
+	rel, coverage, _ = AnswerRelationships(Current(), captured, obj, access, access)
 	if rel == nil || coverage["subject"].SubjectState != "" {
 		t.Fatalf("same UID refused: %+v, %+v", rel, coverage)
 	}
@@ -493,7 +493,7 @@ func TestRelationshipSubjectReplacementAndFinalValidation(t *testing.T) {
 		current.Typed = &k8score.ResourceCache{}
 		return ownership.Unrestricted()
 	}
-	rel, coverage, _ = AnswerRelationships(captured, obj, switched, access)
+	rel, coverage, _ = AnswerRelationships(Current(), captured, obj, switched, access)
 	if rel != nil || !slices.Contains(coverage["answer"].NotChecked, ownership.Gap{Reason: readreason.ConnectionChanged}) {
 		t.Fatalf("published after cache replacement: %+v, %+v", rel, coverage)
 	}
@@ -529,7 +529,7 @@ func TestRelationshipRevisionSplitRequiresReadablePods(t *testing.T) {
 					return historyPodAccess{Access: ownership.Unrestricted(), decision: decision}
 				}
 				traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-				rel, _, _ := AnswerRelationships(&ResourceCache{ResourceCache: typed}, obj, access, traverse)
+				rel, _, _ := AnswerRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, access, traverse)
 				if rel == nil {
 					t.Fatal("answer unavailable")
 				}
@@ -591,7 +591,7 @@ func TestRelationshipAnswerSurvivesAccessChangingMidAnswer(t *testing.T) {
 				return flippingAccess{Access: ownership.Unrestricted(), kind: resourceid.GroupKind{Group: "apps", Kind: "Deployment"}, checks: &checks, then: tc.then}
 			}
 			traverse := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-			rel, coverage, extras := AnswerRelationships(&ResourceCache{ResourceCache: typed}, obj, access, traverse)
+			rel, coverage, extras := AnswerRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, access, traverse)
 			if checks < 2 {
 				t.Fatalf("subject checked %d times; the test needs the answer's own check", checks)
 			}
@@ -624,14 +624,14 @@ func TestResourceContextReadsItsSubjectAsTheReadGateDid(t *testing.T) {
 	noDeployments := func(*ownership.Catalog) ownership.Access {
 		return historyKindAccess{Access: ownership.Unrestricted(), kind: resourceid.GroupKind{Group: "apps", Kind: "Deployment"}}
 	}
-	rel, _, extras := AnswerResourceContextRelationships(&ResourceCache{ResourceCache: typed}, obj, noDeployments, noDeployments)
+	rel, _, extras := AnswerResourceContextRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, noDeployments, noDeployments)
 	if rel == nil || extras == nil || len(extras.Declarations) != 1 || extras.Declarations[0].Ref.Name != "runner" {
 		t.Fatalf("context answer = %+v, %+v", rel, extras)
 	}
 	if _, refused := extras.Fields["answer"]; refused || rel.Ownership == nil || rel.Ownership.UnavailableReason != string(readreason.UserForbidden) {
 		t.Fatalf("context fields %+v, ownership %+v", extras.Fields, rel.Ownership)
 	}
-	rel, _, extras = AnswerRelationships(&ResourceCache{ResourceCache: typed}, obj, noDeployments, noDeployments)
+	rel, _, extras = AnswerRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, noDeployments, noDeployments)
 	if rel == nil || rel.Ownership == nil || rel.Ownership.UnavailableReason != string(readreason.UserForbidden) || len(extras.Declarations) != 0 {
 		t.Fatalf("drawer answer = %+v, %+v", rel, extras)
 	}
@@ -661,7 +661,7 @@ func TestRelationshipAnswerSeedsAFetchedSubjectTheCacheLacks(t *testing.T) {
 	t.Cleanup(func() { ownershipSource = previous })
 	obj := &appsv1.Deployment{TypeMeta: metav1.TypeMeta{APIVersion: "apps/v1", Kind: "Deployment"}, ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "fresh", UID: "uid-fresh", Annotations: map[string]string{historyRevision: "1"}}}
 	access := func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() }
-	rel, _, _ := AnswerRelationships(&ResourceCache{ResourceCache: typed}, obj, access, access)
+	rel, _, _ := AnswerRelationships(Current(), &ResourceCache{ResourceCache: typed}, obj, access, access)
 	if rel == nil {
 		t.Fatal("answer unavailable")
 	}

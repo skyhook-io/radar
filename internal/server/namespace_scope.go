@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -89,7 +90,7 @@ func (s *Server) getActiveNamespaceForUserInContext(r *http.Request) (string, []
 	if u := auth.UserFromContext(r.Context()); u != nil {
 		username = u.Username
 	}
-	ctxName := k8s.GetContextName()
+	ctxName := k8s.BoundOrCurrent(r.Context()).ContextName()
 	if ctxName == "" {
 		return "", nil
 	}
@@ -108,7 +109,7 @@ func (s *Server) getActiveNamespaceForUser(r *http.Request) []string {
 	if u := auth.UserFromContext(r.Context()); u != nil {
 		username = u.Username
 	}
-	ctxName := k8s.GetContextName()
+	ctxName := k8s.BoundOrCurrent(r.Context()).ContextName()
 	if ctxName == "" {
 		return nil
 	}
@@ -127,7 +128,7 @@ func (s *Server) setActiveNamespaceForUser(r *http.Request, namespaces []string)
 	if u := auth.UserFromContext(r.Context()); u != nil {
 		username = u.Username
 	}
-	ctxName := k8s.GetContextName()
+	ctxName := k8s.BoundOrCurrent(r.Context()).ContextName()
 	if ctxName == "" {
 		return
 	}
@@ -224,7 +225,8 @@ func (s *Server) invalidatePostContextSwitchCaches() {
 //     kubeconfig, so a kubens-style change is followed rather than frozen at
 //     first launch.
 func (s *Server) loadSavedNamespacePreference(r *http.Request) {
-	ctxName := k8s.GetContextName()
+	conn := k8s.BoundOrCurrent(r.Context())
+	ctxName := conn.ContextName()
 	if ctxName == "" {
 		return
 	}
@@ -254,7 +256,7 @@ func (s *Server) loadSavedNamespacePreference(r *http.Request) {
 				// configured list. Seeding from disk also burns configured-
 				// seed eligibility, so a later prune eviction falls back to
 				// All namespaces instead of resurfacing --namespaces.
-				s.seedPick(ctxName, key, picks)
+				s.seedPick(r.Context(), ctxName, key, picks)
 			}
 			// An empty entry is the user's persisted explicit "All
 			// namespaces" choice — no seeding from flags or kubeconfig.
@@ -262,7 +264,7 @@ func (s *Server) loadSavedNamespacePreference(r *http.Request) {
 		}
 	}
 	if configured := k8s.ConfiguredNamespacesForCurrentContext(); len(configured) > 0 {
-		s.seedPick(ctxName, key, configured)
+		s.seedPick(r.Context(), ctxName, key, configured)
 		return
 	}
 	// Auth users don't inherit the operator's kubeconfig namespace, and under
@@ -275,15 +277,15 @@ func (s *Server) loadSavedNamespacePreference(r *http.Request) {
 	var seed []string
 	if ns := k8s.ConfiguredNamespaceForCurrentContext(); ns != "" {
 		seed = []string{ns}
-	} else if ns := k8s.GetContextNamespace(); ns != "" {
+	} else if ns := conn.ContextNamespace(); ns != "" {
 		seed = []string{ns}
 	}
 	// Pruned against known namespaces so a stale kubeconfig value can't
 	// narrow the view to nothing and then churn through the prune-reseed
 	// cycle on every read.
-	seed = pruneToExistingNamespaces(seed, allNamespaceNames())
+	seed = pruneToExistingNamespaces(seed, namespaceNamesInCache(conn.ResourceCache()))
 	if len(seed) > 0 {
-		s.seedPick(ctxName, key, seed)
+		s.seedPick(r.Context(), ctxName, key, seed)
 	}
 }
 
@@ -296,10 +298,10 @@ func (s *Server) loadSavedNamespacePreference(r *http.Request) {
 // bare preference CAS is NOT enough here — an absent key means both "never
 // picked" (seed) and "explicitly cleared" (don't); the marker is what tells
 // them apart.
-func (s *Server) seedPick(ctxName, key string, picks []string) {
+func (s *Server) seedPick(ctx context.Context, ctxName, key string, picks []string) {
 	s.nsPickMu.Lock()
 	defer s.nsPickMu.Unlock()
-	if k8s.GetContextName() != ctxName {
+	if !k8s.StillBound(ctx) || k8s.BoundOrCurrent(ctx).ContextName() != ctxName {
 		return
 	}
 	if _, considered := s.seededPicks.LoadOrStore(key, true); considered {
@@ -359,7 +361,7 @@ func (s *Server) commitPickMutation(r *http.Request, ctxName string, expected, s
 	// context) could compare against one context's pick and then store under
 	// another's. Skip if the context already moved on; otherwise read, compare,
 	// and write all under the same key.
-	if k8s.GetContextName() != ctxName {
+	if !k8s.StillBound(r.Context()) || k8s.BoundOrCurrent(r.Context()).ContextName() != ctxName {
 		return
 	}
 	var current []string
@@ -399,7 +401,7 @@ func (s *Server) commitPickMutation(r *http.Request, ctxName string, expected, s
 // re-reading the live context, so a switch between the caller's snapshot and
 // this prune can't persist old-context survivors under the new context's key.
 func (s *Server) pruneDeletedNamespacePicks(r *http.Request, ctxName string, picks []string) []string {
-	survivors := pruneToExistingNamespaces(picks, allNamespaceNames())
+	survivors := pruneToExistingNamespaces(picks, namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache()))
 	// Compare contents, not just length: skip the write only when nothing
 	// actually changed. A length check would rely on the prune being a pure
 	// order-preserving filter; equality holds regardless of how it evolves.
@@ -455,13 +457,14 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	conn := k8s.BoundOrCurrent(r.Context())
 	s.loadSavedNamespacePreference(r)
 	// Read the pick and its context as one snapshot so a later trim commits
 	// against the same context it was computed from, not a switched-in one.
 	pickCtx, activesRaw := s.getActiveNamespaceForUserInContext(r)
 	actives := s.pruneDeletedNamespacePicks(r, pickCtx, activesRaw)
-	kubeNs := k8s.GetContextNamespace()
-	cacheScopeNs := k8s.GetNamespaceScopeTarget()
+	kubeNs := conn.ContextNamespace()
+	cacheScopeNs := conn.NamespaceScopeTarget()
 
 	// What the SA / kubeconfig identity sees — used as the input set for
 	// per-user filtering below. authoritative=true means "we got a real
@@ -474,7 +477,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	// every listed namespace. Callers that resolve what they no longer see
 	// (Radar Cloud alerts) would otherwise close issues in a namespace whose
 	// grant was removed.
-	if source == k8s.NamespaceListRBAC && !k8s.GetCachedPermissionResult().ReadableInEvery(saAccessible) {
+	if source == k8s.NamespaceListRBAC && !conn.CachedPermissionResult().ReadableInEvery(saAccessible) {
 		authoritative = false
 	}
 
@@ -545,7 +548,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	// — cluster-wide list access (authoritative) is sufficient; otherwise we
 	// require a kubeconfig or --namespace fallback so the UI has something
 	// to fall back to.
-	canClear := authoritative || k8s.HasNamespaceFallback()
+	canClear := authoritative || conn.HasNamespaceFallback()
 	if k8s.ForceNamespaceScope {
 		canClear = false
 	}
@@ -559,7 +562,7 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 	if namespaces == nil {
 		namespaces = []string{}
 	}
-	denied := deniedNamespaces(namespaces, k8s.GetCachedPermissionResult(), k8s.ForceNamespaceScope, cacheScopeNs)
+	denied := deniedNamespaces(namespaces, conn.CachedPermissionResult(), k8s.ForceNamespaceScope, cacheScopeNs)
 
 	// Pinned, the picker already says what Radar watches; a failed load leaves no visible list.
 	var collection *NamespaceCollection
@@ -571,8 +574,8 @@ func (s *Server) handleGetNamespaceScope(w http.ResponseWriter, r *http.Request)
 				radarList = []string{}
 			}
 		}
-		cache := readCache()
-		collection = namespaceCollectionFor(cache, cache.PermissionResult(), dynamicBuiltinCollection(), namespaces, radarList)
+		cache := readCache(conn)
+		collection = namespaceCollectionFor(cache, conn.Discovery(), cache.PermissionResult(), dynamicBuiltinCollection(conn), namespaces, radarList)
 	}
 
 	s.writeJSON(w, NamespaceScopeResponse{

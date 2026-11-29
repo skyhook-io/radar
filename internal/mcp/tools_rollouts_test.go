@@ -1,9 +1,17 @@
 package mcp
 
 import (
-	"sort"
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
+
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
 func TestNormalizeWorkloadKindAcceptsRollout(t *testing.T) {
@@ -17,30 +25,44 @@ func TestNormalizeWorkloadKindAcceptsRollout(t *testing.T) {
 	}
 }
 
-// Overlapping verbs would give an agent two paths to one operation.
+// Overlapping verbs must be rejected without touching Kubernetes; valid verbs
+// normalize case/whitespace and dispatch through handleManageRollout.
 func TestRolloutActionsAllowlist(t *testing.T) {
-	want := []string{"abort", "promote", "promote-full", "retry", "skip-step"}
+	ro := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Rollout",
+		"metadata":   map[string]any{"name": "web", "namespace": "prod"},
+	}}
+	dyn := setupMCPDynamicResource(
+		t,
+		rollouts.GVR,
+		"RolloutList",
+		k8s.APIResource{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true},
+		ro,
+	).(*dynamicfake.FakeDynamicClient)
 
-	got := make([]string, 0, len(rolloutActions))
-	for action, op := range rolloutActions {
-		if op.Run == nil {
-			t.Errorf("action %q has a nil operation", action)
-		}
-		if op.ActionID == "" {
-			t.Errorf("action %q has an empty ActionID", action)
-		}
-		got = append(got, action)
+	if _, _, err := handleManageRollout(context.Background(), nil, manageRolloutInput{
+		Action: "rollback", Namespace: "prod", Name: "web",
+	}); err == nil || !strings.Contains(err.Error(), "unknown action") {
+		t.Errorf("handleManageRollout(rollback) err = %v, want unknown action", err)
 	}
-	sort.Strings(got)
-
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Fatalf("actions = %v, want %v", got, want)
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("excluded action reached Kubernetes: %v", dyn.Actions())
 	}
 
-	for _, overlapping := range []string{"rollback", "restart", "scale", "undo"} {
-		if _, present := rolloutActions[overlapping]; present {
-			t.Errorf("action %q duplicates manage_workload", overlapping)
-		}
+	res, _, err := handleManageRollout(context.Background(), nil, manageRolloutInput{
+		Action: " ABORT ", Namespace: "prod", Name: "web",
+	})
+	if err != nil {
+		t.Fatalf("handleManageRollout(ABORT) failed: %v", err)
+	}
+	var payload map[string]any
+	text := res.Content[0].(*mcpsdk.TextContent).Text
+	if err := json.Unmarshal([]byte(text), &payload); err != nil {
+		t.Fatalf("decode MCP response: %v (%s)", err, text)
+	}
+	if payload["operation"] != "abort" || payload["note"] == nil {
+		t.Errorf("unexpected abort payload: %v", payload)
 	}
 }
 

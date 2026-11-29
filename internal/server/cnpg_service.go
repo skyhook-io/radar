@@ -71,11 +71,11 @@ func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
 			return
 		}
 		operation = k8s.OperationContext()
-		conn := k8s.Current()
-		cache, discovery, dynamicCache = k8s.GetResourceCache(), conn.Discovery(), k8s.GetDynamicResourceCache()
+		conn := k8s.BoundOrCurrent(r.Context())
+		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
 		connected = k8s.IsConnected()
 		identity, clusterContext = cnpgRuntimeIdentity(r), k8s.TimelineClusterContext(conn.ContextName())
-		forced, target = k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+		forced, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
 		adapter.promClient = connectionruntime.SetFor(conn).Metrics
 		adapter.dynamic, adapter.actionContext = conn.Dynamic(), clusterContext
 		adapter.config = conn.ConfigCopy()

@@ -98,7 +98,7 @@ func TestCachedStrimziEvidenceReadsCurrentAuthorizedOwnerChain(t *testing.T) {
 				accessCalls++
 				return ownership.Unrestricted()
 			}
-			uncollected := CachedStrimziEvidence(pod, nil, access)
+			uncollected := CachedStrimziEvidence(k8s.Current(), pod, nil, access)
 			if len(uncollected) != 1 || len(uncollected[0].Gaps) != 1 || uncollected[0].Gaps[0].Code != readreason.RadarKindNotCollected || uncollected[0].Checked != 0 {
 				t.Fatalf("uncollected inventory looked inspected: %+v", uncollected)
 			}
@@ -116,7 +116,7 @@ func TestCachedStrimziEvidenceReadsCurrentAuthorizedOwnerChain(t *testing.T) {
 				t.Fatal("connector cache not synchronized")
 			}
 			accessCalls = 0
-			if got := CachedStrimziEvidence(pod, nil, access); len(got) != 1 || len(got[0].Findings) != 1 || got[0].AssociatedVia.Name != "connect" {
+			if got := CachedStrimziEvidence(k8s.Current(), pod, nil, access); len(got) != 1 || len(got[0].Findings) != 1 || got[0].AssociatedVia.Name != "connect" {
 				t.Fatalf("cached owner chain lost: %+v", got)
 			}
 			if accessCalls != 1 {
@@ -125,15 +125,15 @@ func TestCachedStrimziEvidenceReadsCurrentAuthorizedOwnerChain(t *testing.T) {
 			restricted := func(*ownership.Catalog) ownership.Access {
 				return strimziOwnerAccess{Access: ownership.Unrestricted(), denied: denied}
 			}
-			if got := CachedStrimziEvidence(pod, nil, restricted); got != nil {
+			if got := CachedStrimziEvidence(k8s.Current(), pod, nil, restricted); got != nil {
 				t.Fatalf("withheld owner exposed: %+v", got)
 			}
 			previous := connect.DeepCopy()
 			previous.SetUID("another-cluster-connect")
-			if got := CachedStrimziEvidence(previous, nil, access); got != nil {
+			if got := CachedStrimziEvidence(k8s.Current(), previous, nil, access); got != nil {
 				t.Fatal("attached current findings to a different subject incarnation")
 			}
-			if got := CachedStrimziEvidence(connector, nil, access); got != nil {
+			if got := CachedStrimziEvidence(k8s.Current(), connector, nil, access); got != nil {
 				t.Fatal("direct connector invented unavailable related findings")
 			}
 			connectGVR := schema.GroupVersionResource{Group: strimziGroup, Version: "v1", Resource: "kafkaconnects"}
@@ -154,7 +154,7 @@ func TestCachedStrimziEvidenceReadsCurrentAuthorizedOwnerChain(t *testing.T) {
 				}
 				return true
 			}
-			if got := CachedStrimziEvidence(pod, replaceRoot, access); got != nil {
+			if got := CachedStrimziEvidence(k8s.Current(), pod, replaceRoot, access); got != nil {
 				t.Fatal("root replaced during connector inspection retained findings")
 			}
 			if _, err := client.Resource(connectGVR).Namespace("app").Update(t.Context(), connect, metav1.UpdateOptions{}); err != nil {
@@ -167,7 +167,7 @@ func TestCachedStrimziEvidenceReadsCurrentAuthorizedOwnerChain(t *testing.T) {
 				t.Fatal(err)
 			}
 			switchCache := func(Ref) bool { k8s.ResetTestDynamicState(); return true }
-			if got := CachedStrimziEvidence(connect, switchCache, access); got != nil {
+			if got := CachedStrimziEvidence(k8s.Current(), connect, switchCache, access); got != nil {
 				t.Fatal("context replacement during enrichment kept findings")
 			}
 		})

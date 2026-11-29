@@ -54,7 +54,7 @@ func TestUpgradeReadinessNamespacesIntersectsForcedScopeWithUserAccess(t *testin
 	})
 
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"tenant-b"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"tenant-b"}})
 	req := requestWithUser("GET", "/api/upgrade-readiness", &auth.User{Username: "alice"})
 	if got := s.upgradeReadinessNamespaces(req); !readscope.NoNamespaceAccess(got) {
 		t.Fatalf("upgrade namespace scope = %v, want no access", got)

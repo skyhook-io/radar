@@ -21,8 +21,6 @@ func TestCascadePreviewUsesCallerAndOwnershipWithoutTopology(t *testing.T) {
 	old := k8s.GetConnectionStatus()
 	t.Cleanup(func() { k8s.PublishTestConnectionStatus(old) })
 	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	env.srv.permCache.Set("preview-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
-	seedServerSecretListCanI(t, env, "preview-reader", nil, []string{"default"})
 	useTestResourceCache(t, kubefake.NewClientset(
 		&appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "nginx", Namespace: "default", UID: "deploy-uid-1234"}},
 		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "visible", Namespace: "default", UID: "visible", OwnerReferences: []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "nginx", UID: "deploy-uid-1234"}}}},
@@ -45,6 +43,8 @@ func TestCascadePreviewUsesCallerAndOwnershipWithoutTopology(t *testing.T) {
 	defer api.Close()
 	previous := k8s.SetTestConfig(&rest.Config{Host: api.URL})
 	t.Cleanup(func() { k8s.SetTestConfig(previous) })
+	env.srv.seedUserPerms("preview-reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+	seedServerSecretListCanI(t, env, "preview-reader", nil, []string{"default"})
 	resp := env.authGet(t, "/api/resources/deployments/default/nginx/cascade-preview", "preview-reader", "")
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -79,7 +79,7 @@ func TestCascadePreviewNormalizesSensitiveRootKinds(t *testing.T) {
 	perms.SetCanI("get", "", "secrets", "default", false)
 	perms.SetCanI("get", "", "limitranges", "default", false)
 	perms.SetCanI("get", "", "namespaces", "", false)
-	env.srv.permCache.Set("sensitive-preview-reader", nil, perms)
+	env.srv.seedUserPerms("sensitive-preview-reader", nil, perms)
 	for _, kind := range []string{"Secret", "secrets", "LimitRange", "Namespace"} {
 		resp := env.authGet(t, "/api/resources/"+kind+"/default/private/cascade-preview", "sensitive-preview-reader", "")
 		resp.Body.Close()

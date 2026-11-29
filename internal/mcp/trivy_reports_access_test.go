@@ -92,7 +92,7 @@ func TestTrivyReportsFollowPerKindRBAC(t *testing.T) {
 	carol.SetCanI("list", g, res, "", false)
 	carol.SetCanI("list", g, res, "team-a", false)
 	carol.SetCanI("list", g, res, "team-b", true)
-	getPermCache().Set("carol", nil, carol)
+	seedTestPermCache("carol", nil, carol)
 	// As with Secrets, reading every namespace needs the cluster-wide grant;
 	// naming the namespace reads the reports it holds.
 	if got, _, code := listReports(t, ctx, ""); code != readreason.UserForbidden || len(got) != 0 {

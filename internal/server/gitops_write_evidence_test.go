@@ -495,7 +495,7 @@ func TestWriteEvidenceControllerOwnerAndMetadataOwner(t *testing.T) {
 	controller := true
 	target.SetOwnerReferences([]metav1.OwnerReference{{APIVersion: "postgresql.cnpg.io/v1", Kind: "Cluster", Name: "pg", Controller: &controller}})
 	target.SetAnnotations(map[string]string{"argocd.argoproj.io/tracking-id": "argocd_api:apps/Deployment:prod/api"})
-	owner := resolveWriteEvidenceOwner(gitOpsWriteEvidenceRequest{writeEvidenceRef: deploymentRef}, target)
+	owner := resolveWriteEvidenceOwner(k8s.ServedGVR, gitOpsWriteEvidenceRequest{writeEvidenceRef: deploymentRef}, target)
 	if owner == nil || owner.Kind != "Application" || owner.Name != "api" || owner.Namespace != "argocd" {
 		t.Fatalf("owner from tracking metadata: %+v", owner)
 	}

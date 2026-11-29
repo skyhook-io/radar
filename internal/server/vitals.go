@@ -161,7 +161,8 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster cache not ready")
 		return
@@ -270,7 +271,7 @@ func (s *Server) handleVitals(w http.ResponseWriter, r *http.Request) {
 		// the memo, but a request racing the switch window could otherwise
 		// resurrect the previous cluster's usage for this user (same class
 		// of race PermissionCache stamps against).
-		memoKey := k8s.GetContextName() + "\x00" + username
+		memoKey := conn.ContextName() + "\x00" + username
 		usage := s.vitalsMetrics.loadOrFetch(memoKey, func() vitalsMetricsEntry {
 			cpu, mem, avail := s.fetchNodeUsage(r.Context())
 			return vitalsMetricsEntry{cpuMillis: cpu, memBytes: mem, ok: avail}

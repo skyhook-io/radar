@@ -40,15 +40,10 @@ var (
 
 // CronJobSource captures the reviewed CronJob identity without embedding raw templates.
 type CronJobSource struct {
-	Namespace       string    `json:"namespace"`
-	Name            string    `json:"name"`
-	UID             types.UID `json:"uid"`
-	ResourceVersion string    `json:"resourceVersion"`
-	Generation      int64     `json:"generation,omitempty"`
-	APIVersion      string    `json:"apiVersion"`
-	Kind            string    `json:"kind"`
-	Suspended       bool      `json:"suspended"`
-	Schedule        string    `json:"schedule,omitempty"`
+	Namespace string
+	Name      string
+	UID       types.UID
+	Kind      string
 }
 
 // PrepareCronJobTriggerOptions configures reviewed named Job preparation from a CronJob.
@@ -61,10 +56,10 @@ type PrepareCronJobTriggerOptions struct {
 // The exact Job payload remains private so raw templates and annotations never
 // cross a wire contract.
 type PreparedCronJobTrigger struct {
-	Source     CronJobSource `json:"source"`
-	JobName    string        `json:"jobName"`
-	Submission string        `json:"submission"`
-	Digest     string        `json:"digest"`
+	Source     CronJobSource
+	JobName    string
+	Submission string
+	Digest     string
 
 	job *unstructured.Unstructured
 }
@@ -75,13 +70,12 @@ func (p *PreparedCronJobTrigger) provenanceMarker() string {
 
 // CronJobTriggerResult reports the outcome of dispatching a prepared CronJob Job.
 type CronJobTriggerResult struct {
-	Source     CronJobSource `json:"source"`
-	Namespace  string        `json:"namespace"`
-	JobName    string        `json:"jobName"`
-	UID        types.UID     `json:"uid,omitempty"`
-	Submission string        `json:"submission"`
-	Created    bool          `json:"created"`
-	Recovered  bool          `json:"recovered,omitempty"`
+	Namespace  string
+	JobName    string
+	UID        types.UID
+	Submission string
+	Created    bool
+	Recovered  bool
 }
 
 // ValidateCronJobSubmission verifies that a submission provenance token is safe
@@ -140,18 +134,26 @@ func manualJobNamePrefix(cronJobName string, indexRoom, suffixLen int) string {
 	return cronJobName + suffix
 }
 
+func deterministicCronJobSubmission(namespace, cronJobName string, cronJobUID types.UID, jobName string) string {
+	sum := sha256.Sum256([]byte("radar-cronjob-trigger-v1\x00" + namespace + "\x00" + cronJobName + "\x00" + string(cronJobUID) + "\x00" + jobName))
+	return hex.EncodeToString(sum[:16])
+}
+
 func deterministicCronJobJobName(namespace, cronJobName string, cronJobUID types.UID, indexRoom int, submission string) string {
 	sum := sha256.Sum256([]byte(namespace + "\x00" + cronJobName + "\x00" + string(cronJobUID) + "\x00" + submission))
 	return manualJobNamePrefix(cronJobName, indexRoom, cronJobAutoNameSuffixLen) + hex.EncodeToString(sum[:cronJobAutoNameSuffixLen/2])
 }
 
 func cronJobPayloadDigest(job *unstructured.Unstructured) (string, error) {
-	clean := job.DeepCopy()
-	if ann := clean.GetAnnotations(); ann != nil {
+	target := job.Object
+	if _, hasProvenance := job.GetAnnotations()[cronJobProvenanceAnnotation]; hasProvenance {
+		clean := job.DeepCopy()
+		ann := clean.GetAnnotations()
 		delete(ann, cronJobProvenanceAnnotation)
 		clean.SetAnnotations(ann)
+		target = clean.Object
 	}
-	material, err := json.Marshal(clean.Object)
+	material, err := json.Marshal(target)
 	if err != nil {
 		return "", fmt.Errorf("marshal cronjob payload digest: %w", err)
 	}
@@ -171,10 +173,10 @@ func cronJobAPIVersionKind(cronJob *unstructured.Unstructured) (string, string) 
 }
 
 // buildCronJobJob constructs the exact batch/v1 Job payload for both manual
-// TriggerCronJobNamed (submission=="") and reviewed preparation (submission!="").
-func buildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName, jobName, submission string) (*unstructured.Unstructured, string, error) {
+// TriggerCronJobNamed (reviewed==false) and reviewed preparation (reviewed==true).
+func buildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName, jobName, submission string, reviewed bool) (*unstructured.Unstructured, string, string, error) {
 	if cronJob == nil {
-		return nil, "", fmt.Errorf("cronjob is required")
+		return nil, "", "", fmt.Errorf("cronjob is required")
 	}
 	if namespace == "" {
 		namespace = cronJob.GetNamespace()
@@ -185,20 +187,33 @@ func buildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 
 	jobTemplate, found, err := unstructured.NestedMap(cronJob.Object, "spec", "jobTemplate")
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to get job template from cronjob %s/%s: %w", namespace, cronJobName, err)
+		return nil, "", "", fmt.Errorf("failed to get job template from cronjob %s/%s: %w", namespace, cronJobName, err)
 	}
 	if !found {
-		return nil, "", fmt.Errorf("cronjob %s/%s has no spec.jobTemplate", namespace, cronJobName)
+		return nil, "", "", fmt.Errorf("cronjob %s/%s has no spec.jobTemplate", namespace, cronJobName)
 	}
 	jobSpec, _, _ := unstructured.NestedMap(jobTemplate, "spec")
 	indexRoom := indexSuffixLength(jobSpec)
 
-	if submission != "" && jobName == "" {
-		jobName = deterministicCronJobJobName(namespace, cronJobName, cronJob.GetUID(), indexRoom, submission)
+	if reviewed {
+		if jobName == "" {
+			seed := submission
+			if seed == "" {
+				var err error
+				seed, err = generateCronJobSubmission()
+				if err != nil {
+					return nil, "", "", err
+				}
+			}
+			jobName = deterministicCronJobJobName(namespace, cronJobName, cronJob.GetUID(), indexRoom, seed)
+		}
+		if submission == "" {
+			submission = deterministicCronJobSubmission(namespace, cronJobName, cronJob.GetUID(), jobName)
+		}
 	}
 	if jobName != "" {
 		if err := validateCronJobJobName(jobName, indexRoom); err != nil {
-			return nil, "", err
+			return nil, "", "", err
 		}
 	}
 
@@ -233,30 +248,45 @@ func buildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 
 	if jobSpec != nil {
 		if err := unstructured.SetNestedMap(job.Object, runtime.DeepCopyJSON(jobSpec), "spec"); err != nil {
-			return nil, "", fmt.Errorf("failed to set job spec: %w", err)
+			return nil, "", "", fmt.Errorf("failed to set job spec: %w", err)
 		}
 	}
 	if labels, found, _ := unstructured.NestedStringMap(jobTemplate, "metadata", "labels"); found {
 		if err := unstructured.SetNestedStringMap(job.Object, maps.Clone(labels), "metadata", "labels"); err != nil {
-			return nil, "", fmt.Errorf("failed to set job labels: %w", err)
+			return nil, "", "", fmt.Errorf("failed to set job labels: %w", err)
 		}
 	}
 
-	if submission == "" {
-		return job, "", nil
+	if !reviewed {
+		return job, "", "", nil
 	}
 
 	digest, err := cronJobPayloadDigest(job)
 	if err != nil {
-		return nil, "", err
+		return nil, "", "", err
 	}
 	annotations[cronJobProvenanceAnnotation] = submission + ":" + digest
-	return job, digest, nil
+	return job, submission, digest, nil
 }
 
 // BuildCronJobTrigger prepares a reviewed named Job payload and its payload
-// digest directly from a fetched CronJob object.
+// digest directly from a fetched CronJob object. When opts.Submission is empty,
+// the provenance token is derived deterministically from the CronJob identity
+// and fixed Job name so preview and execute compute the identical marker in one
+// payload build.
 func BuildCronJobTrigger(cronJob *unstructured.Unstructured, opts PrepareCronJobTriggerOptions) (*PreparedCronJobTrigger, error) {
+	jobName := strings.TrimSpace(opts.JobName)
+	if jobName != "" {
+		if err := ValidateJobName(jobName); err != nil {
+			return nil, err
+		}
+	}
+	submission := strings.TrimSpace(opts.Submission)
+	if submission != "" {
+		if err := ValidateCronJobSubmission(submission); err != nil {
+			return nil, err
+		}
+	}
 	if cronJob == nil {
 		return nil, fmt.Errorf("cronjob is required")
 	}
@@ -267,67 +297,24 @@ func BuildCronJobTrigger(cronJob *unstructured.Unstructured, opts PrepareCronJob
 		return nil, fmt.Errorf("cronjob %s/%s has no metadata.uid", cronJob.GetNamespace(), cronJob.GetName())
 	}
 
-	submission := strings.TrimSpace(opts.Submission)
-	if submission == "" {
-		var err error
-		submission, err = generateCronJobSubmission()
-		if err != nil {
-			return nil, err
-		}
-	} else if err := ValidateCronJobSubmission(submission); err != nil {
-		return nil, err
-	}
-
-	job, digest, err := buildCronJobJob(cronJob, cronJob.GetNamespace(), cronJob.GetName(), strings.TrimSpace(opts.JobName), submission)
+	job, submission, digest, err := buildCronJobJob(cronJob, cronJob.GetNamespace(), cronJob.GetName(), jobName, submission, true)
 	if err != nil {
 		return nil, err
 	}
 
-	suspended, _, _ := unstructured.NestedBool(cronJob.Object, "spec", "suspend")
-	schedule, _, _ := unstructured.NestedString(cronJob.Object, "spec", "schedule")
-	apiVersion, kind := cronJobAPIVersionKind(cronJob)
-
+	_, kind := cronJobAPIVersionKind(cronJob)
 	return &PreparedCronJobTrigger{
 		Source: CronJobSource{
-			Namespace:       cronJob.GetNamespace(),
-			Name:            cronJob.GetName(),
-			UID:             cronJob.GetUID(),
-			ResourceVersion: cronJob.GetResourceVersion(),
-			Generation:      cronJob.GetGeneration(),
-			APIVersion:      apiVersion,
-			Kind:            kind,
-			Suspended:       suspended,
-			Schedule:        schedule,
+			Namespace: cronJob.GetNamespace(),
+			Name:      cronJob.GetName(),
+			UID:       cronJob.GetUID(),
+			Kind:      kind,
 		},
 		JobName:    job.GetName(),
 		Submission: submission,
 		Digest:     digest,
 		job:        job,
 	}, nil
-}
-
-// PrepareCronJobTrigger reads the live CronJob and builds the reviewed named
-// Job payload, deterministic name/provenance, source identity, and digest.
-func (m *WorkloadManager) PrepareCronJobTrigger(ctx context.Context, namespace, name string, opts PrepareCronJobTriggerOptions) (*PreparedCronJobTrigger, error) {
-	if jobName := strings.TrimSpace(opts.JobName); jobName != "" {
-		if err := ValidateJobName(jobName); err != nil {
-			return nil, err
-		}
-	}
-	if submission := strings.TrimSpace(opts.Submission); submission != "" {
-		if err := ValidateCronJobSubmission(submission); err != nil {
-			return nil, err
-		}
-	}
-	cronJobGVR, err := m.requireWorkloadGVR("cronjobs")
-	if err != nil {
-		return nil, err
-	}
-	cronJob, err := m.dynClient.Resource(cronJobGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return nil, fmt.Errorf("failed to get cronjob: %w", err)
-	}
-	return BuildCronJobTrigger(cronJob, opts)
 }
 
 func validatePreparedCronJobTrigger(prepared *PreparedCronJobTrigger) error {
@@ -379,7 +366,6 @@ func (m *WorkloadManager) lookupPreparedCronJobJob(ctx context.Context, jobGVR s
 		return nil, true, fmt.Errorf("job %s/%s: %w", prepared.Source.Namespace, prepared.JobName, ErrJobNameOccupied)
 	}
 	return &CronJobTriggerResult{
-		Source:     prepared.Source,
 		Namespace:  existing.GetNamespace(),
 		JobName:    existing.GetName(),
 		UID:        existing.GetUID(),
@@ -435,7 +421,6 @@ func (m *WorkloadManager) CreatePreparedCronJobJob(ctx context.Context, prepared
 			return nil, fmt.Errorf("job %s/%s: %w", prepared.Source.Namespace, prepared.JobName, ErrCronJobProvenanceUnchecked)
 		}
 		return &CronJobTriggerResult{
-			Source:     prepared.Source,
 			Namespace:  created.GetNamespace(),
 			JobName:    created.GetName(),
 			UID:        created.GetUID(),
@@ -476,7 +461,7 @@ func (m *WorkloadManager) verifyCronJobTriggerSource(ctx context.Context, prepar
 	if live.GetUID() != prepared.Source.UID || (expectedRV != "" && live.GetResourceVersion() != expectedRV) {
 		return fmt.Errorf("CronJob %s/%s identity or version changed: %w", live.GetNamespace(), live.GetName(), ErrCronJobChanged)
 	}
-	_, digest, err := buildCronJobJob(live, live.GetNamespace(), live.GetName(), prepared.JobName, prepared.Submission)
+	_, _, digest, err := buildCronJobJob(live, live.GetNamespace(), live.GetName(), prepared.JobName, prepared.Submission, true)
 	if err != nil {
 		return fmt.Errorf("CronJob %s/%s template is no longer valid (%v): %w", live.GetNamespace(), live.GetName(), err, ErrCronJobChanged)
 	}

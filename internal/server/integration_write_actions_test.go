@@ -13,6 +13,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
 // Every /api route family that serves a write method is classified here, so a
@@ -61,8 +62,8 @@ func integrationWriteActions(method, route string) ([]string, error) {
 		var names []string
 		switch {
 		case family == "rollouts":
-			for name := range rolloutOperations {
-				names = append(names, name)
+			for _, op := range rollouts.Operations() {
+				names = append(names, op.Verb)
 			}
 		case route == "/api/cnpg/clusters/{namespace}/{name}/actions/{action}":
 			names = cnpgsvc.ClusterActions()

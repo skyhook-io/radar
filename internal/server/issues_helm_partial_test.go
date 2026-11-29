@@ -91,7 +91,7 @@ func TestIssuesSayWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 	perms.SetCanI("list", "", "secrets", "", false)
 	perms.SetCanI("list", "", "secrets", "team-a", true)
 	perms.SetCanI("list", "", "secrets", "team-b", false)
-	env.srv.permCache.Set("mixed", nil, perms)
+	env.srv.seedUserPerms("mixed", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("mixed", nil, perms)
 
 	want := []map[string]any{{"source": "helm", "reason": "caller_access_denied", "namespaces": []any{"team-b"}}}
@@ -132,7 +132,7 @@ func TestDashboardHelmNamesNamespacesItCouldNotRead(t *testing.T) {
 	perms.SetCanI("list", "", "secrets", "", false)
 	perms.SetCanI("list", "", "secrets", "team-a", true)
 	perms.SetCanI("list", "", "secrets", "team-b", false)
-	env.srv.permCache.Set("mixed", nil, perms)
+	env.srv.seedUserPerms("mixed", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("mixed", nil, perms)
 
 	for _, path := range []string{"/api/dashboard/helm", "/api/dashboard/helm?namespaces=team-a,team-b"} {
@@ -169,7 +169,7 @@ func TestHelmUnansweredChecksAreNotReportedAsDenials(t *testing.T) {
 	// the test API server, which has no SubjectAccessReview route.
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "secrets", "", false)
-	env.srv.permCache.Set("unanswered", nil, perms)
+	env.srv.seedUserPerms("unanswered", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), env.srv.permCache).Set("unanswered", nil, perms)
 
 	resp := env.authGet(t, "/api/dashboard/helm", "unanswered", "")

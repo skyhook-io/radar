@@ -347,7 +347,7 @@ func TestDisableExecDeniesExecGrant(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("create", "", "pods/exec", "team", true)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 	grant := Grant{Verb: "create", Resource: "pods", Subresource: "exec", Namespace: "team"}
 	for _, r := range []*http.Request{
 		httptest.NewRequest(http.MethodGet, "/", nil),

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -574,7 +575,7 @@ func (b *SSEBroadcaster) watchResourceChanges() {
 				group, resource := change.Group, change.Resource
 				namespace := change.Namespace
 				if resource == "" {
-					if g, r, clusterScoped, ok := k8s.ResolveChangeGVR(change.Kind, change.Group); ok {
+					if g, r, clusterScoped, ok := k8s.BoundOrCurrent(context.Background()).Discovery().ResolveChangeGVR(change.Kind, change.Group); ok {
 						group, resource = g, r
 						if clusterScoped {
 							namespace = ""

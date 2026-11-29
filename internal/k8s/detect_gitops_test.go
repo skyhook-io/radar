@@ -130,7 +130,7 @@ func TestDetectGitOpsProblems(t *testing.T) {
 		}
 	}
 
-	problems := DetectGitOpsProblems(dynCache, discovery, "")
+	problems := DetectGitOpsProblems(GetResourceCache(), dynCache, discovery, "")
 
 	bySubject := map[string]Detection{}
 	for _, p := range problems {

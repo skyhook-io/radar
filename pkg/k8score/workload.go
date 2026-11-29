@@ -801,15 +801,9 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 			return nil, err
 		}
 	}
-	if m.dynClient == nil {
-		return nil, fmt.Errorf("dynamic client not initialized")
-	}
-	cronJobGVR, ok, err := m.workloadGVR("cronjobs")
+	cronJobGVR, err := m.requireWorkloadGVR("cronjobs")
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("cronjobs resource not found")
 	}
 
 	cronJob, err := m.dynClient.Resource(cronJobGVR).Namespace(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -817,17 +811,14 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 		return nil, fmt.Errorf("failed to get cronjob: %w", err)
 	}
 
-	job, _, err := buildCronJobJob(cronJob, namespace, name, jobName, "")
+	job, _, _, err := buildCronJobJob(cronJob, namespace, name, jobName, "", false)
 	if err != nil {
 		return nil, err
 	}
 
-	jobGVR, ok, err := m.workloadGVR("jobs")
+	jobGVR, err := m.requireWorkloadGVR("jobs")
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("jobs resource not found")
 	}
 
 	result, err := m.dynClient.Resource(jobGVR).Namespace(namespace).Create(ctx, job, metav1.CreateOptions{})
@@ -1062,12 +1053,9 @@ func (m *WorkloadManager) listRolloutRevisions(ctx context.Context, namespace, n
 }
 
 func (m *WorkloadManager) listDeploymentReplicaSets(ctx context.Context, namespace string) ([]unstructured.Unstructured, error) {
-	rsGVR, ok, err := m.workloadGVR("replicasets")
+	rsGVR, err := m.requireWorkloadGVR("replicasets")
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("replicasets resource not found")
 	}
 
 	rsList, err := m.dynClient.Resource(rsGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
@@ -1463,51 +1451,20 @@ var deploymentRollbackKeptAnnotations = map[string]bool{
 // resourceVersion that was compared, so a concurrent write fails with a conflict
 // instead of being overwritten.
 func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *unstructured.Unstructured, revision int64) error {
-	namespace, name := deployment.GetNamespace(), deployment.GetName()
-	if paused, _, _ := unstructured.NestedBool(deployment.Object, "spec", "paused"); paused {
-		return fmt.Errorf("Deployment %s/%s: %w", namespace, name, ErrWorkloadPaused)
-	}
-
-	rsList, err := m.listDeploymentReplicaSets(ctx, namespace)
+	plan, err := m.prepareDeploymentRollbackCore(ctx, deployment, revision)
 	if err != nil {
 		return err
 	}
-
-	targetRS := selectDeploymentRevisionReplicaSet(rsList, deployment.GetUID(), revision)
-	if targetRS == nil {
-		return fmt.Errorf("revision %d not found", revision)
-	}
-
-	template, err := extractDeploymentRollbackTemplate(targetRS, revision)
-	if err != nil {
-		return err
-	}
-
-	live, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
-	if same, err := podTemplatesEqual(live, template, true); err != nil {
-		return fmt.Errorf("failed to compare revision %d with the current template: %w", revision, err)
-	} else if same {
-		return fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
-	}
-
-	annotations := mergeDeploymentRollbackAnnotations(deployment, targetRS)
-
-	patch, err := buildDeploymentRollbackPatch(deployment.GetResourceVersion(), "", template, annotations)
-	if err != nil {
-		return err
-	}
-
-	deployGVR, ok, err := m.workloadGVR("deployments")
-	if err != nil {
-		return err
-	}
-	if !ok {
-		return fmt.Errorf("deployments resource not found")
-	}
-	if _, err := m.dynClient.Resource(deployGVR).Namespace(namespace).Patch(ctx, name, types.JSONPatchType, patch, metav1.PatchOptions{}); err != nil {
-		return rollbackPatchError("Deployment", namespace, name, err)
-	}
-	return nil
+	_, err = m.applyDeploymentRollbackPatch(
+		ctx,
+		deployment.GetNamespace(),
+		deployment.GetName(),
+		deployment.GetResourceVersion(),
+		"",
+		plan.targetTemplate,
+		plan.restoredAnnotations,
+	)
+	return err
 }
 
 // rollbackControllerRevision applies a StatefulSet or DaemonSet ControllerRevision

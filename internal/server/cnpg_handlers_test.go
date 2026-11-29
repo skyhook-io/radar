@@ -25,7 +25,7 @@ func TestCNPGCatalogUsers_DeniesRatherThanReportingNoUsers(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"pg"}}
 	allow(perms, cnpgsvc.Group, "clusters", "", false)
-	env.srv.permCache.Set("nobody", nil, perms)
+	env.srv.seedUserPerms("nobody", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/clusterimagecatalogs/postgres-fleet/clusters", "nobody", "")
 	defer resp.Body.Close()
@@ -39,7 +39,7 @@ func TestCNPGCatalogUsers_NamespacedRouteAuthorizesInItsNamespace(t *testing.T) 
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"pg"}}
 	allow(perms, cnpgsvc.Group, "clusters", "pg", false)
-	env.srv.permCache.Set("scoped", nil, perms)
+	env.srv.seedUserPerms("scoped", nil, perms)
 
 	resp := env.authGet(t, "/api/cnpg/imagecatalogs/pg/postgres-pinned/clusters", "scoped", "")
 	defer resp.Body.Close()

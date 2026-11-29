@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 
-	"k8s.io/apimachinery/pkg/runtime/schema"
-
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -61,13 +59,6 @@ const (
 
 	// External Secrets Operator.
 	ActionExternalSecretRefresh pkgactions.ActionID = "external-secrets.io/ExternalSecret/refresh"
-
-	// Argo Rollouts progressive delivery.
-	ActionRolloutAbort       pkgactions.ActionID = "argoproj.io/Rollout/abort"
-	ActionRolloutRetry       pkgactions.ActionID = "argoproj.io/Rollout/retry"
-	ActionRolloutPromote     pkgactions.ActionID = "argoproj.io/Rollout/promote"
-	ActionRolloutPromoteFull pkgactions.ActionID = "argoproj.io/Rollout/promote-full"
-	ActionRolloutSkipStep    pkgactions.ActionID = "argoproj.io/Rollout/skip-step"
 
 	// Argo Workflows.
 	ActionWorkflowStop           pkgactions.ActionID = "argoproj.io/Workflow/stop"
@@ -164,17 +155,12 @@ const (
 	ActionCloudInstallStart   pkgactions.ActionID = "cloud.radar.skyhook.io/Install/start"
 )
 
-func fluxSupportsSyncWithSource(fk gitops.FluxKindEntry) bool {
-	return fk.Kind != "Alert"
-}
-
 // FluxActionIDs returns all registered FluxCD catalog ActionIDs for a given verb
-// ("reconcile", "sync-with-source", "suspend", or "resume"), derived from
-// pkg/gitops's authoritative Flux kind table.
+// ("reconcile", "sync-with-source", "suspend", or "resume").
 func FluxActionIDs(verb string) []pkgactions.ActionID {
 	var out []pkgactions.ActionID
 	for _, fk := range gitops.FluxKinds() {
-		if verb == "sync-with-source" && !fluxSupportsSyncWithSource(fk) {
+		if verb == "sync-with-source" && !gitops.SupportsFluxSyncWithSource(fk.Kind) {
 			continue
 		}
 		out = append(out, pkgactions.ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Action: verb}.ID())
@@ -215,7 +201,6 @@ func catalogEntry(family pkgactions.Family, target pkgactions.TargetResource, ac
 			Target:     target,
 			Reviewable: false,
 		},
-		GVR:              gvrForTarget(target),
 		Aliases:          aliases,
 		AllowUnqualified: allowUnqualified,
 	}
@@ -276,12 +261,6 @@ func registerExistingCatalog(r *Registry) error {
 
 		// External Secrets Operator (1).
 		catalogEntry(FamilyExternalSecrets, externalSecretTarget, "refresh", false),
-		// Argo Rollouts progressive delivery (5).
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "abort", true),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "retry", true),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote", true),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "promote-full", true),
-		catalogEntry(FamilyRolloutDelivery, rolloutTarget, "skip-step", true),
 
 		// Argo Workflows (2).
 		catalogEntry(FamilyArgoWorkflows, workflowTarget, "stop", false),
@@ -380,7 +359,12 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyOperationalProbes, cloudInstallTarget, "start", false),
 	}
 
-	// FluxCD actions across all Flux kinds in pkg/gitops (31).
+	// Argo Rollouts progressive delivery (5), derived from pkg/rollouts.Operations().
+	for _, op := range rollouts.Operations() {
+		entries = append(entries, catalogEntry(FamilyRolloutDelivery, rolloutTarget, op.Verb, true))
+	}
+
+	// FluxCD actions across the supported target kinds in pkg/gitops.
 	for _, fk := range gitops.FluxKinds() {
 		target := pkgactions.TargetResource{
 			Group:    fk.GVR.Group,
@@ -390,7 +374,7 @@ func registerExistingCatalog(r *Registry) error {
 			Scope:    pkgactions.ScopeNamespaced,
 		}
 		verbs := []string{"reconcile", "suspend", "resume"}
-		if fluxSupportsSyncWithSource(fk) {
+		if gitops.SupportsFluxSyncWithSource(fk.Kind) {
 			verbs = append(verbs, "sync-with-source")
 		}
 		for _, verb := range verbs {
@@ -399,9 +383,6 @@ func registerExistingCatalog(r *Registry) error {
 	}
 
 	for _, e := range entries {
-		if e.GVR.Group == "" && e.GVR.Resource == "" {
-			e.GVR = schema.GroupVersionResource{Group: e.Spec.Target.Group, Version: e.Spec.Target.Version, Resource: e.Spec.Target.Resource}
-		}
 		if err := r.Register(e); err != nil {
 			return fmt.Errorf("register catalog action %s: %w", e.Spec.ID, err)
 		}

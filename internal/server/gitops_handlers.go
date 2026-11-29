@@ -601,8 +601,7 @@ var managedScanDenyList = map[string]bool{
 // Empty discovery (boot-time race or a degraded cluster) returns nil;
 // caller surfaces it as "discovery unavailable" rather than silently
 // scanning nothing.
-func managedScanKindsFromDiscovery() []managedScanKind {
-	disc := k8s.GetResourceDiscovery()
+func managedScanKindsFromDiscovery(disc *k8s.ResourceDiscovery) []managedScanKind {
 	if disc == nil {
 		return nil
 	}
@@ -672,7 +671,8 @@ func (s *Server) handleGitOpsManagedResources(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -685,7 +685,7 @@ func (s *Server) handleGitOpsManagedResources(w http.ResponseWriter, r *http.Req
 	// scan deny-list keeps the list focused (drops descendants like
 	// Pod/ReplicaSet that are walked from owners separately, and
 	// platform-internal noise like Events/Leases).
-	scanKinds := managedScanKindsFromDiscovery()
+	scanKinds := managedScanKindsFromDiscovery(conn.Discovery())
 	if len(scanKinds) == 0 {
 		// Discovery is unavailable (boot-time race or degraded cluster).
 		// Surface to caller rather than scanning nothing silently.

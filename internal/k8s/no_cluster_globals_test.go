@@ -17,7 +17,10 @@ import (
 )
 
 func TestNoClusterGlobals(t *testing.T) {
-	for _, dir := range []string{".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server"} {
+	for _, dir := range []string{
+		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server", "../mcp",
+		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
+	} {
 		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
 	}
 }
@@ -112,22 +115,77 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			}
 		}
 	}
+	installedGetters := []string{
+		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
+		"GetClient", "GetClientInterface", "GetConfig", "Current",
+		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
+		"SnapshotCaches", "ReadableCacheForKind",
+		"UserClient", "UserDynamicClient", "UserConfig",
+	}
+	allowedGetterFuncs := map[string]map[string][]string{
+		"mcp": {
+			// Process-wide fallback permission cache keys unbound reads by installed client generation.
+			"getPermCache": {"Current"},
+		},
+	}
+	installedWrappers := []string{
+		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
+		"GetPolicyReportIndex", "GetPolicyReportStatus",
+		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
+	}
 	if pkg.Name == "server" {
 		server := checked.Scope().Lookup("Server").Type()
 		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
 			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
 		}
+		checkServerInstalledGetters(t, fset, files, info, installedGetters, installedWrappers)
 		return
 	}
 	if pkg.Name == "k8s" {
 		checkConnectionMethodGetters(t, fset, files, checked, info)
 	}
-	if slices.Contains([]string{"helm", "prometheus", "argocd", "opencost", "traffic"}, pkg.Name) {
-		for ident, obj := range info.Uses {
-			if obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
-				slices.Contains([]string{"GetResourceCache", "GetDynamicResourceCache"}, obj.Name()) {
-				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+	var bannedGetters []string
+	switch pkg.Name {
+	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
+		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
+		"servicehttp", "reachability", "mcp":
+		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
+	case "helm", "prometheus", "argocd", "traffic":
+		bannedGetters = installedGetters
+	case "opencost":
+		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
+	}
+	if len(bannedGetters) > 0 {
+		allowed := allowedGetterFuncs[pkg.Name]
+		checkIdent := func(ident *ast.Ident, enclosing string) {
+			fn, ok := info.Uses[ident].(*types.Func)
+			if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" || !slices.Contains(bannedGetters, fn.Name()) {
+				return
 			}
+			if slices.Contains(allowed[enclosing], fn.Name()) {
+				return
+			}
+			t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		}
+		for _, file := range files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.FuncDecl:
+					if node.Body != nil {
+						ast.Inspect(node.Body, func(inner ast.Node) bool {
+							if ident, ok := inner.(*ast.Ident); ok {
+								checkIdent(ident, node.Name.Name)
+							}
+							return true
+						})
+					}
+					return false
+				case *ast.Ident:
+					checkIdent(node, "")
+				}
+				return true
+			})
 		}
 	}
 	for _, name := range checked.Scope().Names() {
@@ -165,7 +223,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		if name == "helmResetFunc" || name == "helmReinitFunc" {
 			t.Errorf("%s: Helm operations use the request connection and need no switch callback", name)
 		}
-		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
+		// mcpPermCacheOnce initializes the unbound-caller fallback PermissionCache; bound requests use k8s.PermissionCacheFor.
+		cacheOnce := strings.Contains(lowerName, "cacheonce") && !(pkg.Name == "mcp" && name == "mcpPermCacheOnce")
+		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || cacheOnce || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
 			t.Errorf("%s: %s has type %s: cluster state belongs on *Connection", fset.Position(v.Pos()), name, typeName)
 		}
 	}
@@ -265,5 +325,71 @@ func checkConnectionMethodGetters(t *testing.T, fset *token.FileSet, files []*as
 			}
 			return true
 		})
+	}
+}
+
+func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast.File, info *types.Info, installedGetters, installedWrappers []string) {
+	t.Helper()
+	banned := append(slices.Clone(installedGetters), installedWrappers...)
+	banned = append(banned,
+		"SnapshotCaches",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "ResolveMetricsGVR", "GetMetricsHistory",
+		"GetPolicyReportIndex", "GetPolicyReportStatus", "GetKyvernoStatus",
+		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
+	)
+	allowed := map[string]bool{
+		"(*Server).refreshAIEngine":                 true, // Long-lived AI run manager callback has no request context.
+		"(*Server).handleSetActiveNamespace":        true, // Connection-lifecycle handler for namespace rescope.
+		"(*Server).canReadUserSAR":                  true, // SSE change authorizer runs SARs on the installed cluster across switches.
+		"(*Server).handleSwitchContext":             true, // Connection-lifecycle handler for context switching.
+		"(*Server).handleConnectionStatus":          true, // Connection-lifecycle handler reporting installed connection status.
+		"(*Server).handleConnectionRetry":           true, // Connection-lifecycle handler retrying the installed connection.
+		"currentPermissionConnection":               true, // Server-wide permission cache key callback has no request context.
+		"(*Server).newSSEChangeAuthorizer":          true, // Long-lived SSE stream memo keyed by the installed context name.
+		"(*SSEBroadcaster).watchDeferredSync":       true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).watchResourceChanges":    true, // SSE background worker has no request context.
+		"(*SSEBroadcaster).broadcastTopologyUpdate": true, // SSE broadcaster worker has no request context.
+		"(*SSEBroadcaster).HandleSSE":               true, // SSE broadcaster stream handler is shared across switches.
+		"(*Server).logStartupSummaryBlock":          true, // Startup banner logged once outside any request.
+		"clusterSample":                             true, // Background usage sampler has no request context.
+		"servedIntegrations":                        true, // Background usage sampler has no request context.
+	}
+	enclosingName := func(decl ast.Decl) string {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			return "<package>"
+		}
+		if fn.Recv == nil || len(fn.Recv.List) == 0 {
+			return fn.Name.Name
+		}
+		switch expr := fn.Recv.List[0].Type.(type) {
+		case *ast.StarExpr:
+			if id, ok := expr.X.(*ast.Ident); ok {
+				return "(*" + id.Name + ")." + fn.Name.Name
+			}
+		case *ast.Ident:
+			return "(" + expr.Name + ")." + fn.Name.Name
+		}
+		return fn.Name.Name
+	}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			owner := enclosingName(decl)
+			ast.Inspect(decl, func(node ast.Node) bool {
+				ident, ok := node.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				obj := info.Uses[ident]
+				fn, ok := obj.(*types.Func)
+				if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" {
+					return true
+				}
+				if slices.Contains(banned, fn.Name()) && !allowed[owner] {
+					t.Errorf("%s: %s uses k8s.%s: read from the bound connection instead", fset.Position(ident.Pos()), owner, fn.Name())
+				}
+				return true
+			})
+		}
 	}
 }
