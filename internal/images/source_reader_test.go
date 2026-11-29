@@ -3500,7 +3500,7 @@ func TestSourceReader_NoPublicToPrivatePivot(t *testing.T) {
 		"org.opencontainers.image.source":   "https://github.com/acme/priv-app",
 		"org.opencontainers.image.revision": "1234567890abcdef1234567890abcdef12345678",
 	}, nil, time.Time{})
-	privPushRef, err := name.ParseReference(strings.TrimPrefix(privateRegSrv.URL, "https://")+"/team/priv:v1")
+	privPushRef, err := name.ParseReference(strings.TrimPrefix(privateRegSrv.URL, "https://") + "/team/priv:v1")
 	if err != nil {
 		t.Fatalf("parse push ref: %v", err)
 	}
