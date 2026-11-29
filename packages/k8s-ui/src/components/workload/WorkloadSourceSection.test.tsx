@@ -589,6 +589,9 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Last recorded deployment 0123456')
     expect(host.textContent).not.toContain('Deployed by')
     expect(host.textContent).not.toContain('OutOfSync')
+    expect(
+      host.querySelector(`a[href="https://github.com/acme/gitops/tree/${argoSha}/apps/payments"]`),
+    ).not.toBeNull()
     expect(host.querySelector(`a[href="https://github.com/acme/gitops/commit/${argoSha}"]`)).not.toBeNull()
 
     const fluxData = makeResponse({
@@ -613,7 +616,51 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('acme/fleet/clusters/prod')
     expect(host.textContent).toContain('Last recorded deployment fedcba9')
+    expect(
+      host.querySelector('a[href="https://gitlab.com/acme/fleet/-/tree/fedcba9876543210/clusters/prod"]'),
+    ).not.toBeNull()
     expect(host.querySelector('a[href="https://gitlab.com/acme/fleet/-/commit/fedcba9876543210"]')).not.toBeNull()
+
+    // Path with targetRevision (no deployed revision yet) links to the path at targetRevision;
+    // Bitbucket without an explicit ref falls back to the repo root; entries without path link to repo root.
+    const pathFallbackData = makeResponse({
+      deployment: {
+        scope: 'manager',
+        manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'combo' },
+        tool: 'argocd',
+        syncStatus: 'Synced',
+        sources: [
+          {
+            repoURL: 'https://github.com/acme/gitops',
+            path: 'envs/staging',
+            targetRevision: 'release/2026',
+          },
+          {
+            repoURL: 'https://bitbucket.org/team/infra',
+            path: 'k8s/app',
+          },
+          {
+            repoURL: 'https://github.com/acme/root-only',
+            revision: argoSha,
+          },
+          {
+            repoURL: 'https://git.internal.example.com/acme/private',
+            path: 'apps/internal',
+            targetRevision: 'main',
+          },
+        ],
+      },
+      deploymentUnknown: undefined,
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: pathFallbackData }} />)
+    })
+    expect(
+      host.querySelector('a[href="https://github.com/acme/gitops/tree/release/2026/envs/staging"]'),
+    ).not.toBeNull()
+    expect(host.querySelector('a[href="https://bitbucket.org/team/infra"]')).not.toBeNull()
+    expect(host.querySelector('a[href="https://github.com/acme/root-only"]')).not.toBeNull()
+    expect(host.querySelector('a[href*="git.internal.example.com"]')).toBeNull()
 
     // Chart entry with a hex-like numeric version and github.com repoURL must never build a /commit/ link.
     const helmReleaseData = makeResponse({
@@ -1041,6 +1088,7 @@ describe('WorkloadView workloadSource integration', () => {
     )
     expect(drawerHtml).toContain('skyhook-io/radar')
     expect(drawerHtml).toContain('abcdef1')
+    expect(drawerHtml).toMatch(/<button[^>]*aria-expanded="true"[^>]*>[^]*?Source<\/span>/)
   })
 
   it('renders in Job and CronJob views (expanded and drawer)', () => {

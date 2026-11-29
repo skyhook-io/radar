@@ -15,6 +15,7 @@ import type {
 } from '../../types/workload-source'
 import {
   buildCommitBrowseUrl,
+  buildForgePathBrowseUrl,
   buildForgeRepoBrowseUrl,
   formatRepoDisplayName,
   shortCommitSha,
@@ -535,6 +536,7 @@ function ImageSourceRow({
         )}
       </div>
 
+      {/* Inline per-row qualifier for a fact (e.g. modified checkout or inherited), not a problem banner. */}
       {warningSuspects.map((s) => (
         <div key={s} className="flex items-start gap-1.5 text-xs text-warning-text">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
@@ -602,7 +604,10 @@ function deploymentTargetInfo(entry: DeploymentSourceEntry): { label: string; br
     : repoDisplay && path
       ? `${repoDisplay}/${path}`
       : repoDisplay || path || ''
-  const browseUrl = entry.chart ? null : buildForgeRepoBrowseUrl(entry.repoURL)
+  const ref = entry.revision?.trim() || entry.targetRevision?.trim() || undefined
+  const browseUrl = entry.chart
+    ? null
+    : (path ? buildForgePathBrowseUrl(entry.repoURL, path, ref) : null) ?? buildForgeRepoBrowseUrl(entry.repoURL)
   return { label, browseUrl }
 }
 
@@ -981,7 +986,7 @@ export function WorkloadSourceSection({
 
   if (variant === 'section') {
     const section = (
-      <Section title="Source" icon={GitCommitHorizontal}>
+      <Section title="Source" icon={GitCommitHorizontal} defaultExpanded={true}>
         <SourceBody state={state} />
       </Section>
     )

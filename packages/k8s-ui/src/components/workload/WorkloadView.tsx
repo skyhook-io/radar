@@ -183,6 +183,8 @@ type WorkloadViewBaseProps = {
   onCancelExpandIntent?: () => void
   /** Initial view tab — 'yaml' opens YAML directly */
   initialTab?: 'detail' | 'yaml'
+  /** Notifies the host when the drawer's active view changes (overview vs yaml vs spec). */
+  onDrawerViewChange?: (view: 'overview' | 'yaml' | 'spec') => void
   /** API group for CRD resources */
   group?: string
 
@@ -519,6 +521,7 @@ export function WorkloadView({
   onExpandIntent,
   onCancelExpandIntent,
   initialTab,
+  onDrawerViewChange,
   group,
   breadcrumb,
   titlePrefix,
@@ -665,7 +668,8 @@ export function WorkloadView({
     // swallows the InvalidStateError that the API rejects with when
     // a new transition supersedes an in-flight one (rapid clicks).
     startViewTransitionSafe(() => flushSync(() => setShowYaml(yaml)))
-  }, [])
+    onDrawerViewChange?.(yaml ? 'yaml' : drawerSpec ? 'spec' : 'overview')
+  }, [drawerSpec, onDrawerViewChange])
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
@@ -1277,7 +1281,11 @@ export function WorkloadView({
                           key={id}
                           role="tab"
                           aria-selected={on}
-                          onClick={() => setDrawerSpec(id === 'spec')}
+                          onClick={() => {
+                            const nextSpec = id === 'spec'
+                            setDrawerSpec(nextSpec)
+                            onDrawerViewChange?.(nextSpec ? 'spec' : 'overview')
+                          }}
                           className={clsx(
                             'rounded-md px-2.5 py-1 font-medium transition-colors',
                             on ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm' : 'text-theme-text-secondary hover:text-theme-text-primary',

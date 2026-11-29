@@ -1300,15 +1300,37 @@ export function WorkloadView({
     [],
   )
 
+  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
+  const [drawerViewState, setDrawerViewState] = useState<{
+    scope: string
+    view: 'overview' | 'yaml' | 'spec'
+  }>(() => ({
+    scope: drawerScopeKey,
+    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
+  }))
+  const drawerView: 'overview' | 'yaml' | 'spec' =
+    drawerViewState.scope === drawerScopeKey
+      ? drawerViewState.view
+      : rest.initialTab === 'yaml'
+        ? 'yaml'
+        : 'overview'
+  const handleDrawerViewChange = useCallback(
+    (view: 'overview' | 'yaml' | 'spec') => {
+      setDrawerViewState({ scope: drawerScopeKey, view })
+    },
+    [drawerScopeKey],
+  )
+
   const supportsWorkloadPods = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(apiKind)
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
   const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
+  const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
   const workloadSourceEnabled =
     workloadSourceSupported &&
     Boolean(resource) &&
     rest.active !== false &&
     !isNotFoundError(resourceError) &&
-    (!expanded || migratedTab === 'overview')
+    workloadSourceVisible
   const workloadSourceUid =
     typeof resource?.metadata?.uid === 'string' && resource.metadata.uid ? resource.metadata.uid : undefined
   const workloadSourceQuery = useWorkloadSource(
@@ -1432,6 +1454,7 @@ export function WorkloadView({
         activeTab={migratedTab}
         extraTabsComplete={migratedTab === 'deploys' ? true : undefined}
         onTabChange={handleTabChange}
+        onDrawerViewChange={handleDrawerViewChange}
         // Render props
         renderLogsTab={(props) => (
           <LogsTabContent

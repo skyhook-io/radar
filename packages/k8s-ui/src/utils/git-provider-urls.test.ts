@@ -3,6 +3,7 @@ import {
   buildRepoBrowseUrl,
   buildPathBrowseUrl,
   buildForgeRepoBrowseUrl,
+  buildForgePathBrowseUrl,
   buildCommitBrowseUrl,
   formatRepoDisplayName,
   shortCommitSha,
@@ -388,6 +389,46 @@ describe('buildForgeRepoBrowseUrl', () => {
 
   it('upgrades http public-forge URLs to canonical https browse URLs', () => {
     expect(buildForgeRepoBrowseUrl('http://github.com/Acme/API')).toBe('https://github.com/Acme/API')
+  })
+})
+
+describe('buildForgePathBrowseUrl', () => {
+  const sha = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678'
+
+  it('builds path browse URLs for GitHub, GitLab (with subgroups), and Bitbucket at the revision or ref', () => {
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops.git', 'apps/payments', sha)).toBe(
+      `https://github.com/acme/gitops/tree/${sha}/apps/payments`,
+    )
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', './apps/my service/', 'feature/v2')).toBe(
+      'https://github.com/acme/gitops/tree/feature/v2/apps/my%20service',
+    )
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', 'apps/payments', '')).toBe(
+      'https://github.com/acme/gitops/tree/HEAD/apps/payments',
+    )
+    expect(buildForgePathBrowseUrl('https://gitlab.com/org/sub/fleet', './clusters/prod', sha)).toBe(
+      `https://gitlab.com/org/sub/fleet/-/tree/${sha}/clusters/prod`,
+    )
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj.git', 'deploy/prod', 'main')).toBe(
+      'https://bitbucket.org/team/proj/src/main/deploy/prod',
+    )
+  })
+
+  it('returns null for Bitbucket without an explicit ref (HEAD 404s on Bitbucket Cloud)', () => {
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj', 'deploy/prod', '')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://bitbucket.org/team/proj', 'deploy/prod', 'HEAD')).toBe(null)
+  })
+
+  it('returns null for empty/root/traversal paths, Azure DevOps, unknown hosts, SCP/SSH, custom ports, and GitLab dash routes', () => {
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '.', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', './', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', '../secrets', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com/acme/gitops', 'apps/../secrets', sha)).toBe(null)
+    expect(buildForgePathBrowseUrl('https://dev.azure.com/myorg/MyProject/_git/myrepo', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://git.internal.example.com/team/proj', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('git@github.com:acme/gitops.git', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://github.com:8443/acme/gitops', 'apps/web', 'main')).toBe(null)
+    expect(buildForgePathBrowseUrl('https://gitlab.com/org/repo/-/tree/main', 'apps/web', 'main')).toBe(null)
   })
 })
 
