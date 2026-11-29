@@ -18,7 +18,20 @@ import (
 	"github.com/google/go-containerregistry/pkg/authn"
 )
 
-const ECRRegistriesEnv = "RADAR_JAVA4SHELL_ECR_REGISTRIES"
+const ECRRegistriesEnv = "RADAR_ECR_REGISTRIES"
+
+// LegacyECRRegistriesEnv is the setting's earlier name, from when only the
+// Java4Shell check read private ECR images. Released installs set it.
+const LegacyECRRegistriesEnv = "RADAR_JAVA4SHELL_ECR_REGISTRIES"
+
+// ECRRegistriesSetting returns the configured private ECR registry hosts,
+// preferring ECRRegistriesEnv over the earlier name.
+func ECRRegistriesSetting() string {
+	if v := os.Getenv(ECRRegistriesEnv); v != "" {
+		return v
+	}
+	return os.Getenv(LegacyECRRegistriesEnv)
+}
 
 const PublicECRRegistry = "public.ecr.aws"
 
@@ -31,7 +44,7 @@ func IsPrivateECRRegistry(host string) bool {
 var errECRCredentials = errors.New("Radar could not obtain credentials for this Amazon ECR registry")
 
 var runtimeECRKeychain = sync.OnceValue(func() *ecrKeychain {
-	return newECRKeychain(os.Getenv(ECRRegistriesEnv), requestECRToken)
+	return newECRKeychain(ECRRegistriesSetting(), requestECRToken)
 })
 
 type ecrTokenRequest func(ctx context.Context, registry, account, region string) (authn.Authenticator, time.Time, error)

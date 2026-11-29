@@ -6,13 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
 
-	authv1 "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
 
@@ -237,78 +235,14 @@ func mcpImagePodReadDecision(ctx context.Context, namespace string) (bool, bool)
 	return canReadInNamespaceDecision(ctx, "", "pods", namespace, "get")
 }
 
-func mcpImageExecDecision(ctx context.Context, namespace string) (bool, bool) {
-	if k8s.ForceDisableExec {
-		return false, true
-	}
-	user, perms, authoritative := resolveUserPermsDecision(ctx)
-	if user == nil {
-		return false, false
-	}
-	if !authoritative {
-		perms = nil
-	}
-	conn := k8s.BoundOrCurrent(ctx)
-	client, generation := conn.Client(), conn.ClientGeneration()
-	question := pkgauth.AccessReviewQuestion{Verb: "create", Group: "", Resource: "pods/exec", Namespace: namespace}
-	return accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
-		if client == nil {
-			return false, false
-		}
-		status, err := pkgauth.ReviewSubjectAccess(ctx, client, user.Username, user.Groups, authv1.ResourceAttributes{
-			Verb: "create", Resource: "pods", Subresource: "exec", Namespace: namespace,
-		})
-		if err != nil {
-			log.Printf("[mcp] Failed to authorize pods/exec in %s: %v", k8s.SanitizeForLog(namespace), err)
-			return false, false
-		}
-		return status.Allowed, status.EvaluationError == ""
-	})
-}
-
-func mcpImagePullSecretDecision(ctx context.Context, namespace, secretName string) (bool, bool) {
-	user, perms, authoritative := resolveUserPermsDecision(ctx)
-	if user == nil {
-		return false, false
-	}
-	if allowed, ok := mcpImageExecDecision(ctx, namespace); allowed && ok {
-		return true, true
-	}
-	if !authoritative {
-		perms = nil
-	}
-	conn := k8s.BoundOrCurrent(ctx)
-	client, generation := conn.Client(), conn.ClientGeneration()
-	question := pkgauth.AccessReviewQuestion{Verb: "get", Group: "", Resource: "secrets/" + secretName, Namespace: namespace}
-	return accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
-		if client == nil {
-			return false, false
-		}
-		// Include Name so resourceNames-restricted Secret grants apply.
-		status, err := pkgauth.ReviewSubjectAccess(ctx, client, user.Username, user.Groups, authv1.ResourceAttributes{
-			Verb: "get", Resource: "secrets", Namespace: namespace, Name: secretName,
-		})
-		if err != nil {
-			log.Printf("[mcp] Failed to authorize pull secret %s/%s: %v", k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(secretName), err)
-			return false, false
-		}
-		return status.Allowed, status.EvaluationError == ""
-	})
-}
-
 func mcpRegistryAccess(ctx context.Context, cache *k8s.ResourceCache, pod *corev1.Pod, authEnabled, sharedListener bool) images.RegistryAccess {
 	return server.ResolveRegistryAccess(cache, pod, server.RegistryAccessChecks{
 		UserPresent:    pkgauth.UserFromContext(ctx) != nil,
 		AuthEnabled:    authEnabled,
 		SharedListener: sharedListener,
+		MetadataOnly:   true,
 		CanGetPods: func(namespace string) (bool, bool) {
 			return mcpImagePodReadDecision(ctx, namespace)
-		},
-		CanExecPods: func(namespace string) (bool, bool) {
-			return mcpImageExecDecision(ctx, namespace)
-		},
-		CanGetPullSecret: func(namespace, secretName string) (bool, bool) {
-			return mcpImagePullSecretDecision(ctx, namespace, secretName)
 		},
 	})
 }

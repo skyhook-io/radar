@@ -187,11 +187,12 @@ func TestJava4ShellTableShowsECRRegistryHosts(t *testing.T) {
 	const first = "123456789012.dkr.ecr.us-east-1.amazonaws.com"
 	const second = "987654321012.dkr.ecr.eu-west-1.amazonaws.com"
 	t.Setenv(images.ECRRegistriesEnv, "")
+	t.Setenv(images.LegacyECRRegistriesEnv, "")
 	var output bytes.Buffer
 	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first, second, "ghcr.io"})
 	for _, want := range []string{
 		"export AWS_PROFILE=your-profile",
-		"export RADAR_JAVA4SHELL_ECR_REGISTRIES=" + first + "," + second + "\n",
+		"export RADAR_ECR_REGISTRIES=" + first + "," + second + "\n",
 		"aws sso login --profile your-profile", "  ghcr.io\n",
 	} {
 		if !strings.Contains(output.String(), want) {
@@ -201,15 +202,24 @@ func TestJava4ShellTableShowsECRRegistryHosts(t *testing.T) {
 	t.Setenv(images.ECRRegistriesEnv, first)
 	output.Reset()
 	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first, second})
-	for _, want := range []string{"For ECR hosts already configured, verify", `export RADAR_JAVA4SHELL_ECR_REGISTRIES="$RADAR_JAVA4SHELL_ECR_REGISTRIES,` + second + `"`} {
+	for _, want := range []string{"For ECR hosts already configured, verify", `export RADAR_ECR_REGISTRIES="$RADAR_ECR_REGISTRIES,` + second + `"`} {
 		if !strings.Contains(output.String(), want) {
 			t.Errorf("missing %q in %s", want, output.String())
 		}
 	}
 	output.Reset()
 	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first})
-	if strings.Contains(output.String(), "export RADAR_JAVA4SHELL_ECR_REGISTRIES") {
+	if strings.Contains(output.String(), "export RADAR_ECR_REGISTRIES") {
 		t.Errorf("suggested reconfiguring a host already set: %s", output.String())
+	}
+
+	// An install configured under the setting's earlier name keeps its hosts.
+	t.Setenv(images.ECRRegistriesEnv, "")
+	t.Setenv(images.LegacyECRRegistriesEnv, first)
+	output.Reset()
+	(java4ShellCLIReport{}).writeAuthHint(&output, []string{first, second})
+	if want := `export RADAR_ECR_REGISTRIES="$RADAR_JAVA4SHELL_ECR_REGISTRIES,` + second + `"`; !strings.Contains(output.String(), want) {
+		t.Errorf("missing %q in %s", want, output.String())
 	}
 }
 

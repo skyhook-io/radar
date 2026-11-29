@@ -726,7 +726,7 @@ func (snapshot java4ShellCLIReport) writeDockerHubRetry(out io.Writer) {
 		fmt.Fprintln(out, "    Sign in and rerun:")
 		fmt.Fprintln(out, "      docker login")
 		fmt.Fprintln(out, "      "+snapshot.dockerHubRetry)
-		if os.Getenv("AWS_PROFILE") != "" || os.Getenv(images.ECRRegistriesEnv) != "" {
+		if os.Getenv("AWS_PROFILE") != "" || images.ECRRegistriesSetting() != "" {
 			fmt.Fprintln(out, "    Keep the AWS environment settings from your original command.")
 		}
 	} else {
@@ -819,7 +819,7 @@ func (snapshot java4ShellCLIReport) writeAuthHint(out io.Writer, registries []st
 	if len(ecrHosts) > 0 && snapshot.replay {
 		fmt.Fprintf(out, "    On the machine running the check, verify %s includes %s and the AWS identity can pull the image.\n", images.ECRRegistriesEnv, strings.Join(ecrHosts[:min(len(ecrHosts), java4ShellHintHostLimit)], ", "))
 	} else if len(ecrHosts) > 0 {
-		configured := strings.TrimSpace(os.Getenv(images.ECRRegistriesEnv))
+		configured := strings.TrimSpace(images.ECRRegistriesSetting())
 		configuredHosts := strings.Split(configured, ",")
 		var unconfigured []string
 		for _, host := range ecrHosts {
@@ -835,7 +835,11 @@ func (snapshot java4ShellCLIReport) writeAuthHint(out io.Writer, registries []st
 			fmt.Fprintln(out, "      export AWS_PROFILE=your-profile")
 			hosts := strings.Join(unconfigured[:min(len(unconfigured), java4ShellHintHostLimit)], ",")
 			if configured != "" {
-				fmt.Fprintf(out, "      export %[1]s=\"$%[1]s,%[2]s\"\n", images.ECRRegistriesEnv, hosts)
+				from := images.ECRRegistriesEnv
+				if os.Getenv(images.ECRRegistriesEnv) == "" {
+					from = images.LegacyECRRegistriesEnv
+				}
+				fmt.Fprintf(out, "      export %s=\"$%s,%s\"\n", images.ECRRegistriesEnv, from, hosts)
 			} else {
 				fmt.Fprintf(out, "      export %s=%s\n", images.ECRRegistriesEnv, hosts)
 			}

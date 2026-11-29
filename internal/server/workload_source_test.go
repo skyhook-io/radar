@@ -413,7 +413,9 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 		t.Fatalf("without get pods: status = %d, body = %s", resp.StatusCode, body)
 	}
 
-	// 2. Signed-in user with pods read, no exec, no `get` on pull secret -> registry_auth_required.
+	// 2. Signed-in user with pods read, no exec, no `get` on the pull secret ->
+	// the image is still read: this metadata-only read lets any Pod reader use
+	// the Pod's pull Secrets.
 	alice := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	alice.SetCanI("get", "apps", "deployments", "team", true)
 	alice.SetCanI("list", "", "pods", "team", true)
@@ -428,15 +430,14 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("alice without secret: status = %d, body = %s", resp.StatusCode, body)
 	}
-	var gotDenied WorkloadSourceResponse
-	if err := json.Unmarshal([]byte(body), &gotDenied); err != nil {
+	var gotNoSecret WorkloadSourceResponse
+	if err := json.Unmarshal([]byte(body), &gotNoSecret); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(gotDenied.Images) != 1 || gotDenied.Images[0].Unknown == nil || gotDenied.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
-		t.Fatalf("alice without secret images = %+v, want registry_auth_required", gotDenied.Images)
-	}
-	if !gotDenied.Images[0].PlatformAssumed {
-		t.Fatalf("without list nodes, expected platformAssumed=true, got %+v", gotDenied.Images[0])
+	if len(gotNoSecret.Images) != 1 || gotNoSecret.Images[0].Unknown != nil ||
+		gotNoSecret.Images[0].Source.Revision == nil ||
+		gotNoSecret.Images[0].Source.Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
+		t.Fatalf("alice without secret images = %+v, want read revision", gotNoSecret.Images)
 	}
 
 	// 3. Same user with `get` on the pull secret -> image is read.
@@ -455,8 +456,8 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 		gotAllowed.Images[0].Source.Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
 		t.Fatalf("alice with secret images = %+v, want read revision", gotAllowed.Images)
 	}
-	// 4. Different signed-in user (bob) without `get` on pull secret or `create pods/exec`
-	// must NOT receive alice's cached private read through handleWorkloadSource / DefaultSourceReader.
+	// 4. A different Pod reader (bob) without `get` on the pull secret or
+	// `create pods/exec` gets the same answer.
 	bob := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	bob.SetCanI("get", "apps", "deployments", "team", true)
 	bob.SetCanI("list", "", "pods", "team", true)
@@ -475,11 +476,10 @@ func TestWorkloadSource_AuthAndPullSecretAuthorization(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &gotBob); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(gotBob.Images) != 1 || gotBob.Images[0].Unknown == nil || gotBob.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
-		t.Fatalf("bob after alice cached private read = %+v, want registry_auth_required", gotBob.Images)
-	}
-	if gotBob.Images[0].Source.Repository != nil || gotBob.Images[0].Source.Revision != nil {
-		t.Fatalf("bob leaked alice's cached private image source: %+v", gotBob.Images[0].Source)
+	if len(gotBob.Images) != 1 || gotBob.Images[0].Unknown != nil ||
+		gotBob.Images[0].Source.Revision == nil ||
+		gotBob.Images[0].Source.Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
+		t.Fatalf("bob images = %+v, want read revision", gotBob.Images)
 	}
 }
 
@@ -491,7 +491,7 @@ func (k staticTestKeychain) Resolve(authn.Resource) (authn.Authenticator, error)
 	return k.auth, nil
 }
 
-func TestWorkloadSource_AmbientRadarCredentialIsolation(t *testing.T) {
+func TestWorkloadSource_PodReadersUseRadarCredentials(t *testing.T) {
 	const wantUser, wantPass = "radar-ambient", "amb-s3cr3t"
 	wantAuth := "Basic " + base64.StdEncoding.EncodeToString([]byte(wantUser+":"+wantPass))
 
@@ -547,7 +547,8 @@ func TestWorkloadSource_AmbientRadarCredentialIsolation(t *testing.T) {
 		t.Fatalf("exec-holder images = %+v, want ambient credential read", gotExec.Images)
 	}
 
-	// 2. Viewer without `create pods/exec` must NOT receive exec-holder's cached "radar" read.
+	// 2. A viewer without `create pods/exec` also gets the read through Radar's
+	// own credentials: this read returns metadata only.
 	viewer := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	viewer.SetCanI("get", "apps", "deployments", "team", true)
 	viewer.SetCanI("list", "", "pods", "team", true)
@@ -565,11 +566,22 @@ func TestWorkloadSource_AmbientRadarCredentialIsolation(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &gotViewer); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if len(gotViewer.Images) != 1 || gotViewer.Images[0].Unknown == nil || gotViewer.Images[0].Unknown.Reason != images.SourceUnknownAuthRequired {
-		t.Fatalf("viewer images = %+v, want registry_auth_required", gotViewer.Images)
+	if len(gotViewer.Images) != 1 || gotViewer.Images[0].Unknown != nil ||
+		gotViewer.Images[0].Source.Revision == nil ||
+		gotViewer.Images[0].Source.Revision.Value != "abababababababababababababababababababab" {
+		t.Fatalf("viewer images = %+v, want ambient credential read", gotViewer.Images)
 	}
-	if gotViewer.Images[0].Source.Repository != nil || gotViewer.Images[0].Source.Revision != nil {
-		t.Fatalf("viewer leaked ambient radar cached source: %+v", gotViewer.Images[0].Source)
+
+	// 3. A signed-in user without `get pods` is refused before any registry read.
+	noPod := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	noPod.SetCanI("get", "apps", "deployments", "team", true)
+	noPod.SetCanI("list", "", "pods", "team", true)
+	noPod.SetCanI("get", "", "pods", "team", false)
+	env.srv.seedUserPerms("no-pod", nil, noPod)
+	resp = env.authGet(t, "/api/workloads/deployments/team/ambient/source", "no-pod", "")
+	body = readBody(t, resp)
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("no-pod: status = %d, want 403, body = %s", resp.StatusCode, body)
 	}
 }
 
@@ -1140,10 +1152,10 @@ func TestWorkloadSource_UnknownKindAndSharedWithoutAuth(t *testing.T) {
 		t.Fatalf("cross-site read on shared listener: status = %d, want 403", rec.Code)
 	}
 
-	// Verify registryAccess on shared unauthenticated listener grants NO ambient
-	// Radar credentials (only Pod pull secrets held in Radar's cache).
+	// The workload source rule on a shared unauthenticated listener grants NO
+	// ambient Radar credentials (only Pod pull secrets held in Radar's cache).
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/default/web/source", nil)
-	access := s.registryAccess(req, k8s.GetResourceCache(), pod)
+	access := s.workloadSourceRegistryAccess(req, k8s.GetResourceCache(), pod)
 	if access.RadarCredentials {
 		t.Fatal("shared listener without auth must not grant ambient Radar credentials")
 	}

@@ -483,8 +483,9 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		t.Fatalf("expected get pods denial in sourceError, got %q", gotNoPods.SourceError)
 	}
 
-	// 2. Signed-in user with pod read, no exec, no pull secret get -> registry_auth_required,
-	//    and list nodes denial -> platformAssumed: true.
+	// 2. A signed-in Pod reader without `create pods/exec` or `get` on the pull
+	//    secret still gets the private image read: the source read returns
+	//    metadata only, so any Pod reader may use the Pod's pull Secrets.
 	aliceCtx := withRestrictedUser(t, "mcp-alice", []string{"team"})
 	alicePerms := getPermCache().Get("mcp-alice", nil)
 	alicePerms.SetCanI("get", "apps", "deployments", "team", true)
@@ -502,65 +503,29 @@ func TestGetResourceIncludeSource_Authorization(t *testing.T) {
 		Context:   "none",
 	})
 	if err != nil {
-		t.Fatalf("alice without secret: %v", err)
+		t.Fatalf("alice: %v", err)
 	}
-	var gotAliceDenied struct {
+	var gotAlice struct {
 		Source *mcpWorkloadSource `json:"source"`
 	}
-	if err := json.Unmarshal([]byte(extractText(t, res)), &gotAliceDenied); err != nil {
+	if err := json.Unmarshal([]byte(extractText(t, res)), &gotAlice); err != nil {
 		t.Fatal(err)
 	}
-	if gotAliceDenied.Source == nil || len(gotAliceDenied.Source.Images) != 1 ||
-		gotAliceDenied.Source.Images[0].Unknown != images.SourceUnknownAuthRequired ||
-		!gotAliceDenied.Source.Images[0].PlatformAssumed {
-		t.Fatalf("alice without secret = %+v, want registry_auth_required + platformAssumed=true", gotAliceDenied.Source)
+	if gotAlice.Source == nil || len(gotAlice.Source.Images) != 1 ||
+		gotAlice.Source.Images[0].Unknown != "" ||
+		gotAlice.Source.Images[0].Revision == nil ||
+		gotAlice.Source.Images[0].Revision.Short != "ccccccc" ||
+		gotAlice.Source.Images[0].Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
+		t.Fatalf("alice = %+v, want commit cccc...", gotAlice.Source)
 	}
 
-	// 3. Same user with `get` on pull secret -> private image is read.
-	alicePerms.SetCanI("get", "", "secrets/regcred", "team", true)
-	res, _, err = handleGetResource(aliceCtx, nil, getResourceInput{
-		Kind:      "Deployment",
-		Namespace: "team",
-		Name:      "api",
-		Include:   "source",
-		Context:   "none",
-	})
-	if err != nil {
-		t.Fatalf("alice with secret: %v", err)
-	}
-	var gotAliceAllowed struct {
-		Source *mcpWorkloadSource `json:"source"`
-	}
-	if err := json.Unmarshal([]byte(extractText(t, res)), &gotAliceAllowed); err != nil {
-		t.Fatal(err)
-	}
-	if gotAliceAllowed.Source == nil || len(gotAliceAllowed.Source.Images) != 1 ||
-		gotAliceAllowed.Source.Images[0].Unknown != "" ||
-		gotAliceAllowed.Source.Images[0].Revision == nil ||
-		gotAliceAllowed.Source.Images[0].Revision.Short != "ccccccc" ||
-		gotAliceAllowed.Source.Images[0].Revision.Value != "cccccccccccccccccccccccccccccccccccccccc" {
-		t.Fatalf("alice with secret = %+v, want commit cccc...", gotAliceAllowed.Source)
-	}
-
-	// 4. `create pods/exec` grants ambient credentials unless k8s.ForceDisableExec is set.
-	prevKC := images.SetTestSourceRadarKeychain(staticMCPTestKeychain{
-		auth: &authn.Basic{Username: wantUser, Password: wantPass},
-	})
-	t.Cleanup(func() { images.SetTestSourceRadarKeychain(prevKC) })
-
-	alicePerms.SetCanI("get", "", "secrets/regcred", "team", false)
-	alicePerms.SetCanI("create", "", "pods/exec", "team", true)
-	accessWithExec := mcpRegistryAccess(aliceCtx, k8s.GetResourceCache(), pod, true, false)
-	if !accessWithExec.RadarCredentials || len(accessWithExec.PullSecrets) != 1 {
-		t.Fatalf("with create pods/exec: access = %+v, want RadarCredentials=true + pull secret", accessWithExec)
-	}
-
+	// 3. The same Pod reader also gets Radar's own credentials, with exec disabled.
 	prevDisableExec := k8s.ForceDisableExec
 	k8s.ForceDisableExec = true
-	accessExecDisabled := mcpRegistryAccess(aliceCtx, k8s.GetResourceCache(), pod, true, false)
+	access := mcpRegistryAccess(aliceCtx, k8s.GetResourceCache(), pod, true, false)
 	k8s.ForceDisableExec = prevDisableExec
-	if accessExecDisabled.RadarCredentials || len(accessExecDisabled.PullSecrets) != 0 {
-		t.Fatalf("with ForceDisableExec=true: access = %+v, want no credentials", accessExecDisabled)
+	if !access.RadarCredentials || len(access.PullSecrets) != 1 {
+		t.Fatalf("pod reader access = %+v, want RadarCredentials=true + pull secret", access)
 	}
 
 	// 5. Auth enabled with no user in context fails closed.
@@ -1679,8 +1644,8 @@ func TestGetResourceIncludeSource_HTTPServerPolicyIntegration(t *testing.T) {
 		t.Fatalf("local loopback listener = %+v, want ambient credentials to read commit ffff...", localSrc)
 	}
 
-	// 3. Auth-enabled server (proxy auth) on loopback listener: signed-in viewer without
-	//    create pods/exec must NOT get ambient Radar credentials even from loopback RemoteAddr.
+	// 3. Auth-enabled server (proxy auth): a signed-in Pod reader without
+	//    create pods/exec gets the read through Radar's own credentials.
 	invalidateTestPermCache()
 	t.Cleanup(invalidateTestPermCache)
 	viewerPerms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"prod"}}
@@ -1706,8 +1671,9 @@ func TestGetResourceIncludeSource_HTTPServerPolicyIntegration(t *testing.T) {
 		src := postToolCall(authSrv.Handler(), path, map[string]string{
 			"X-Forwarded-User": "mcp-viewer",
 		})
-		if len(src.Images) != 1 || src.Images[0].Unknown != images.SourceUnknownAuthRequired {
-			t.Fatalf("auth-enabled %s viewer from loopback RemoteAddr = %+v, want registry_auth_required (no ambient credentials)", path, src)
+		if len(src.Images) != 1 || src.Images[0].Unknown != "" ||
+			src.Images[0].Revision == nil || src.Images[0].Revision.Value != "ffffffffffffffffffffffffffffffffffffffff" {
+			t.Fatalf("auth-enabled %s viewer = %+v, want ambient credentials to read commit ffff...", path, src)
 		}
 	}
 }
