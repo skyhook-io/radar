@@ -53,7 +53,6 @@ type ServiceRoutingImpact struct {
 	ProposedReadyPods             RoutingPodSample `json:"proposedReadyPods"`
 	AddedReadyPods                RoutingPodSample `json:"addedReadyPods"`
 	RemovedReadyPods              RoutingPodSample `json:"removedReadyPods"`
-	VerifyEndpointSlices          string           `json:"verifyEndpointSlices"`
 	PublishNotReadyAddresses      bool             `json:"publishNotReadyAddresses"`
 	NamedTargetPorts              []string         `json:"namedTargetPorts"`
 }
@@ -293,7 +292,6 @@ func previewServiceRouting(ctx context.Context, client dynamic.Interface, obj *u
 	impact.ProposedReadyPods = proposed
 	impact.AddedReadyPods = changedReadyPods(proposed, old)
 	impact.RemovedReadyPods = changedReadyPods(old, proposed)
-	impact.VerifyEndpointSlices = fmt.Sprintf("/api/services/%s/%s/endpointslices", ns, svc.Name)
 	list, err := listRoutingEvidence(ctx, client, discoveryv1.SchemeGroupVersion.WithResource("endpointslices"), ns, labels.Set{endpointSliceServiceLabel: svc.Name})
 	if err != nil {
 		return nil, err

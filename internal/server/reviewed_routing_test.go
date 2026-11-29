@@ -284,7 +284,8 @@ func TestReviewedRoutingProtectsServiceDuringDeploymentRollout(t *testing.T) {
 	if code != 409 || out["error_code"] != "routing_deployment_would_drop_services" || !strings.Contains(out["error"].(string), "web") || writes(dyn) != 0 {
 		t.Fatal(code, out)
 	}
-	affected := out["affectedServices"].(map[string]any)
+	details := out["details"].(map[string]any)
+	affected := details["affectedServices"].(map[string]any)
 	names := affected["names"].([]any)
 	if affected["count"] != float64(12) || len(names) != 10 || names[0] != "web" || names[9] != "web-09" {
 		t.Fatal(affected)
