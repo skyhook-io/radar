@@ -76,7 +76,8 @@ const (
 	EventTypeWarning = pkgtimeline.EventTypeWarning
 
 	// Reason constants
-	ReasonRecreated = pkgtimeline.ReasonRecreated
+	ReasonRecreated          = pkgtimeline.ReasonRecreated
+	ReasonRunningCodeChanged = pkgtimeline.ReasonRunningCodeChanged
 
 	// HealthState constants
 	HealthHealthy   = pkgtimeline.HealthHealthy

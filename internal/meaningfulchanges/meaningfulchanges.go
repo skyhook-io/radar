@@ -1333,6 +1333,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	if e.Diff == nil || len(e.Diff.Fields) == 0 {
 		return "", ""
 	}
+	if e.Reason == timeline.ReasonRunningCodeChanged {
+		return issuesapi.ChangeCategoryRuntimeStatus, runningCodeRankReason
+	}
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
 	}
@@ -1390,6 +1393,11 @@ func score(c issuesapi.RecentChange) int {
 	if c.ChangeCategory == issuesapi.ChangeCategoryLifecycle && isRBACBindingKind(c.Kind) && c.RankReason != lifecycleRankReason {
 		return 100
 	}
+	// Running-code transitions report an actual container digest change rather
+	// than routine status counter churn, so rank them above generic status rows.
+	if c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus && c.RankReason == runningCodeRankReason {
+		return 90
+	}
 	switch c.ChangeCategory {
 	case issuesapi.ChangeCategorySpecConfig:
 		return 100
@@ -1402,7 +1410,10 @@ func score(c issuesapi.RecentChange) int {
 	}
 }
 
-const generationOnlyRankReason = "generation changed; specific fields were not tracked"
+const (
+	generationOnlyRankReason = "generation changed; specific fields were not tracked"
+	runningCodeRankReason    = "running code changed"
+)
 
 // secretRankReason states only what the row establishes: a data change when
 // keys changed, references when consumed_by names them, and stale env readers

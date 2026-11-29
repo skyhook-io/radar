@@ -1,0 +1,1743 @@
+package k8s
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"maps"
+	"net/url"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/google/go-containerregistry/pkg/name"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
+	toolscache "k8s.io/client-go/tools/cache"
+
+	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
+
+const (
+	runningCodeQueueSize          = 64
+	runningCodeUnresolvedCap      = 4096
+	runningCodeMaxJobAge          = 5 * time.Minute
+	runningCodeResolveBudget      = 45 * time.Second
+	runningCodeBaselineSkewMargin = 30 * time.Second
+	runningCodeUnknownNotResolved = "not_resolved"
+
+	defaultMaxTrackedPods        = 100_000
+	defaultMaxTrackedRoots       = 20_000
+	defaultMaxPendingPods        = 10_000
+	defaultMaxLastCohort         = 8
+	defaultRootIdleTTL           = 24 * time.Hour
+	defaultContainerIdleTTL      = 1 * time.Hour
+	defaultRollbackGrace         = 60 * time.Second
+	defaultRollbackCheckInterval = 15 * time.Second
+
+	envDDGitRepoURL   = "DD_GIT_REPOSITORY_URL"
+	envDDGitCommitSHA = "DD_GIT_COMMIT_SHA"
+)
+
+// RunningCodeTransition describes how a container's running digest set moved.
+type RunningCodeTransition string
+
+const (
+	RunningCodeTransitionStarted    RunningCodeTransition = "started"
+	RunningCodeTransitionRolledBack RunningCodeTransition = "rolled_back"
+)
+
+// RunningCodeRoot identifies the Deployment, StatefulSet, or DaemonSet whose
+// running container digests changed.
+type RunningCodeRoot struct {
+	Group      string
+	Kind       string
+	APIVersion string
+	Namespace  string
+	Name       string
+	UID        string
+}
+
+// RunningCodeSide is the recorded image and source identity for one digest on
+// a RunningCodeChanged timeline row.
+type RunningCodeSide struct {
+	Digest            string            `json:"digest"`
+	Image             string            `json:"image,omitempty"`
+	Platform          string            `json:"platform,omitempty"`
+	Repository        *imagesource.Fact `json:"repository,omitempty"`
+	Revision          *imagesource.Fact `json:"revision,omitempty"`
+	RevisionCandidate *imagesource.Fact `json:"revisionCandidate,omitempty"`
+	Provenance        string            `json:"provenance,omitempty"`
+	Unknown           string            `json:"unknown,omitempty"`
+	Transition        string            `json:"transition,omitempty"`
+	OmittedOld        int               `json:"omittedOld,omitempty"`
+}
+
+// RunningCodeSides maps normalized image digests (repo@sha256:...) to resolved
+// source sides.
+type RunningCodeSides map[string]RunningCodeSide
+
+// RunningCodeJob carries the immutable snapshots and metadata for one running
+// container digest transition to be resolved and written asynchronously.
+type RunningCodeJob struct {
+	Cache          *ResourceCache
+	Root           RunningCodeRoot
+	Container      string
+	OldDigests     []string
+	OmittedOld     int
+	NewDigest      string
+	Images         map[string]string
+	Snapshots      map[string]*corev1.Pod
+	Transition     RunningCodeTransition
+	ObservedAt     time.Time
+	Binding        *timeline.StoreBinding
+	ClusterContext string
+
+	skipResolve bool
+}
+
+// RunningCodeResolver resolves source metadata for the digests in a job.
+type RunningCodeResolver func(ctx context.Context, job RunningCodeJob) (RunningCodeSides, error)
+
+var (
+	runningCodeResolverMu sync.RWMutex
+	runningCodeResolver   RunningCodeResolver
+)
+
+// SetRunningCodeResolver registers the process-wide resolver used by running-code
+// trackers and returns the previous resolver.
+func SetRunningCodeResolver(fn RunningCodeResolver) RunningCodeResolver {
+	runningCodeResolverMu.Lock()
+	prev := runningCodeResolver
+	runningCodeResolver = fn
+	runningCodeResolverMu.Unlock()
+	return prev
+}
+
+func getRunningCodeResolver() RunningCodeResolver {
+	runningCodeResolverMu.RLock()
+	fn := runningCodeResolver
+	runningCodeResolverMu.RUnlock()
+	return fn
+}
+
+type runningContainerEntry struct {
+	digestHash string // "sha256:..." used for cohort membership & comparisons
+	digestRef  string // normalized "repo@sha256:..." kept for display & resolver
+	image      string
+	snapshot   *corev1.Pod
+}
+
+type runningContainerState struct {
+	current       map[string]int         // digestHash -> active Pod count
+	lastCohort    []string               // []digestHash
+	lastAnnounced string                 // digestHash
+	emptySince    time.Time              // non-zero while len(current) == 0
+	fullRefs      map[string]string      // digestHash -> full repo@sha256 ref
+	images        map[string]string      // digestHash -> spec image
+	snapshots     map[string]*corev1.Pod // digestHash -> trimmed Pod snapshot
+}
+
+func newRunningContainerState() *runningContainerState {
+	return &runningContainerState{
+		current:   make(map[string]int),
+		fullRefs:  make(map[string]string),
+		images:    make(map[string]string),
+		snapshots: make(map[string]*corev1.Pod),
+	}
+}
+
+func (cs *runningContainerState) pruneMetadata() {
+	keep := make(map[string]struct{}, len(cs.current)+len(cs.lastCohort)+1)
+	for d := range cs.current {
+		keep[d] = struct{}{}
+	}
+	for _, d := range cs.lastCohort {
+		keep[d] = struct{}{}
+	}
+	if cs.lastAnnounced != "" {
+		keep[cs.lastAnnounced] = struct{}{}
+	}
+	for d := range cs.fullRefs {
+		if _, ok := keep[d]; !ok {
+			delete(cs.fullRefs, d)
+		}
+	}
+	for d := range cs.images {
+		if _, ok := keep[d]; !ok {
+			delete(cs.images, d)
+		}
+	}
+	for d := range cs.snapshots {
+		if _, ok := keep[d]; !ok {
+			delete(cs.snapshots, d)
+		}
+	}
+}
+
+type pendingRollbackKey struct {
+	rootUID   string
+	container string
+}
+
+type pendingRollback struct {
+	root      RunningCodeRoot
+	container string
+	from      string // digestHash (lastAnnounced)
+	to        string // digestHash (sole surviving cohort digest)
+	since     time.Time
+}
+
+type runningRootState struct {
+	root       RunningCodeRoot
+	containers map[string]*runningContainerState
+	activePods int
+	lastSeen   time.Time
+	deleted    bool
+}
+
+type trackedPodState struct {
+	rootUID    string
+	containers map[string]string // container name -> digestHash ("sha256:...")
+}
+
+type pendingPodEntry struct {
+	podUID          types.UID
+	rsName          string
+	rsUID           types.UID
+	namespace       string
+	fromInitialSync bool
+	entries         map[string]runningContainerEntry
+}
+
+type runningCodeTrackerOptions struct {
+	now                   func() time.Time
+	rollbackGrace         time.Duration
+	rollbackCheckInterval time.Duration
+	containerIdleTTL      time.Duration
+}
+
+type runningCodeTracker struct {
+	cache          *ResourceCache
+	coreCache      atomic.Pointer[k8score.ResourceCache]
+	isSynced       func() bool
+	binding        *timeline.StoreBinding
+	clusterContext string
+	now            func() time.Time
+	startedAt      time.Time
+
+	maxTrackedPods        int
+	maxTrackedRoots       int
+	maxPendingPods        int
+	maxLastCohort         int
+	rootIdleTTL           time.Duration
+	containerIdleTTL      time.Duration
+	rollbackGrace         time.Duration
+	rollbackCheckInterval time.Duration
+	resolveBudget         time.Duration
+	beforeStashPending    func() // test hook invoked between RS cache lookup and stash
+
+	mu               sync.Mutex
+	roots            map[string]*runningRootState
+	pods             map[types.UID]trackedPodState
+	pendingByRS      map[types.UID]map[types.UID]*pendingPodEntry
+	pendingPodRS     map[types.UID]types.UID
+	pendingRollbacks map[pendingRollbackKey]*pendingRollback
+	pendingRSCount   atomic.Int32
+	syncedDrainDone  atomic.Bool
+	rootCapDrops     int64
+	podCapDrops      int64
+	rootCapLogged    bool
+	podCapLogged     bool
+	observationTick  int
+
+	queue            chan RunningCodeJob
+	queueMu          sync.Mutex
+	unresolved       []RunningCodeJob
+	unresolvedNotify chan struct{}
+
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stopped  atomic.Bool
+	stopOnce sync.Once
+	done     chan struct{}
+}
+
+func newRunningCodeTracker(cache *ResourceCache, state *connectionCache, binding *timeline.StoreBinding, clusterContext string) *runningCodeTracker {
+	isSynced := func() bool {
+		return state != nil && state.initialSyncComplete.Load()
+	}
+	return newRunningCodeTrackerWithDeps(cache, isSynced, binding, clusterContext)
+}
+
+func newRunningCodeTrackerWithDeps(cache *ResourceCache, isSynced func() bool, binding *timeline.StoreBinding, clusterContext string) *runningCodeTracker {
+	return newRunningCodeTrackerWithOptions(cache, isSynced, binding, clusterContext, runningCodeTrackerOptions{})
+}
+
+func newRunningCodeTrackerWithOptions(cache *ResourceCache, isSynced func() bool, binding *timeline.StoreBinding, clusterContext string, opts runningCodeTrackerOptions) *runningCodeTracker {
+	nowFn := opts.now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	rollbackGrace := opts.rollbackGrace
+	if rollbackGrace <= 0 {
+		rollbackGrace = defaultRollbackGrace
+	}
+	rollbackCheckInterval := opts.rollbackCheckInterval
+	if rollbackCheckInterval <= 0 {
+		rollbackCheckInterval = defaultRollbackCheckInterval
+	}
+	containerIdleTTL := opts.containerIdleTTL
+	if containerIdleTTL <= 0 {
+		containerIdleTTL = defaultContainerIdleTTL
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &runningCodeTracker{
+		cache:                 cache,
+		isSynced:              isSynced,
+		binding:               binding,
+		clusterContext:        clusterContext,
+		now:                   nowFn,
+		startedAt:             nowFn(),
+		maxTrackedPods:        defaultMaxTrackedPods,
+		maxTrackedRoots:       defaultMaxTrackedRoots,
+		maxPendingPods:        defaultMaxPendingPods,
+		maxLastCohort:         defaultMaxLastCohort,
+		rootIdleTTL:           defaultRootIdleTTL,
+		containerIdleTTL:      containerIdleTTL,
+		rollbackGrace:         rollbackGrace,
+		rollbackCheckInterval: rollbackCheckInterval,
+		resolveBudget:         runningCodeResolveBudget,
+		roots:                 make(map[string]*runningRootState),
+		pods:                  make(map[types.UID]trackedPodState),
+		pendingByRS:           make(map[types.UID]map[types.UID]*pendingPodEntry),
+		pendingPodRS:          make(map[types.UID]types.UID),
+		pendingRollbacks:      make(map[pendingRollbackKey]*pendingRollback),
+		queue:                 make(chan RunningCodeJob, runningCodeQueueSize),
+		unresolvedNotify:      make(chan struct{}, 1),
+		ctx:                   ctx,
+		cancel:                cancel,
+		done:                  make(chan struct{}),
+	}
+	if cache != nil && cache.ResourceCache != nil {
+		t.coreCache.Store(cache.ResourceCache)
+	}
+	go t.run()
+	return t
+}
+
+func (t *runningCodeTracker) setCoreCache(core *k8score.ResourceCache) {
+	if t == nil || core == nil {
+		return
+	}
+	t.coreCache.Store(core)
+}
+
+func (t *runningCodeTracker) stop() {
+	if t == nil {
+		return
+	}
+	t.stopOnce.Do(func() {
+		t.stopped.Store(true)
+		t.cancel()
+	})
+}
+
+func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change ResourceChange, obj, oldObj any) {
+	if t == nil || t.stopped.Load() {
+		return
+	}
+	switch change.Kind {
+	case "Pod":
+		t.observePod(change.Operation, obj, oldObj)
+	case "ReplicaSet":
+		// Zero-lock fast path when no Pods are waiting on an unseen ReplicaSet.
+		if t.pendingRSCount.Load() == 0 {
+			return
+		}
+		t.observeReplicaSet(change.Operation, obj)
+	case "Deployment", "StatefulSet", "DaemonSet":
+		if change.Operation == k8score.OpDelete && change.UID != "" {
+			t.observeRootDelete(change.UID)
+		}
+	}
+}
+
+func unwrapPod(obj any) *corev1.Pod {
+	if obj == nil {
+		return nil
+	}
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	pod, _ := obj.(*corev1.Pod)
+	return pod
+}
+
+func unwrapReplicaSet(obj any) *appsv1.ReplicaSet {
+	if obj == nil {
+		return nil
+	}
+	if tombstone, ok := obj.(toolscache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	rs, _ := obj.(*appsv1.ReplicaSet)
+	return rs
+}
+
+func (t *runningCodeTracker) isPreStartPod(pod *corev1.Pod) bool {
+	if pod == nil || pod.CreationTimestamp.IsZero() {
+		return false
+	}
+	return pod.CreationTimestamp.Time.Before(t.startedAt.Add(-runningCodeBaselineSkewMargin))
+}
+
+func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
+	pod := unwrapPod(obj)
+	if pod == nil || pod.UID == "" {
+		return
+	}
+
+	if op == k8score.OpUpdate {
+		if prev := unwrapPod(oldObj); prev != nil {
+			if prev.UID != "" && prev.UID != pod.UID {
+				t.handlePodDelete(prev.UID)
+				op = k8score.OpAdd
+			} else if podRunningImageIDsEqual(prev, pod) {
+				return
+			}
+		}
+	}
+
+	if !hasTrackedRootOwnerHint(pod) {
+		return
+	}
+
+	t.maybeDrainPendingOnSync()
+
+	if op == k8score.OpDelete {
+		t.handlePodDelete(pod.UID)
+		return
+	}
+
+	entries := extractRunningContainers(pod)
+	if op == k8score.OpAdd && len(entries) == 0 {
+		return
+	}
+
+	baseline := !t.isSynced() || (op == k8score.OpAdd && t.isPreStartPod(pod))
+
+	root, pendingRSName, pendingRSUID, resolved := t.resolvePodRoot(pod)
+	if !resolved {
+		if pendingRSUID != "" && len(entries) > 0 {
+			if t.beforeStashPending != nil {
+				t.beforeStashPending()
+			}
+			t.stashPendingPod(pod.UID, pendingRSName, pendingRSUID, pod.Namespace, entries, baseline)
+		} else {
+			t.dropPendingPod(pod.UID)
+		}
+		return
+	}
+
+	t.applyPodEntries(pod.UID, root, entries, baseline)
+}
+
+func (t *runningCodeTracker) observeReplicaSet(op string, obj any) {
+	rs := unwrapReplicaSet(obj)
+	if rs == nil || rs.UID == "" {
+		return
+	}
+
+	if op == k8score.OpDelete {
+		t.mu.Lock()
+		t.clearPendingRSLocked(rs.UID)
+		t.mu.Unlock()
+		return
+	}
+
+	t.mu.Lock()
+	pending := t.pendingByRS[rs.UID]
+	if len(pending) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	rsOwner := metav1.GetControllerOf(rs)
+	validDeployment := rsOwner != nil &&
+		rsOwner.Kind == "Deployment" &&
+		rsOwner.UID != "" &&
+		resourceid.GroupFromAPIVersion(rsOwner.APIVersion) == "apps"
+	if !validDeployment {
+		t.clearPendingRSLocked(rs.UID)
+		t.mu.Unlock()
+		return
+	}
+	root := RunningCodeRoot{
+		Group:      "apps",
+		Kind:       "Deployment",
+		APIVersion: "apps/v1",
+		Namespace:  rs.Namespace,
+		Name:       rsOwner.Name,
+		UID:        string(rsOwner.UID),
+	}
+	jobs := t.drainPendingRSLocked(rs.UID, root)
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) drainPendingRSLocked(rsUID types.UID, root RunningCodeRoot) []RunningCodeJob {
+	pending := t.pendingByRS[rsUID]
+	if len(pending) == 0 {
+		return nil
+	}
+	drained := make([]*pendingPodEntry, 0, len(pending))
+	for _, entry := range pending {
+		drained = append(drained, entry)
+	}
+	t.clearPendingRSLocked(rsUID)
+	var jobs []RunningCodeJob
+	now := t.now()
+	synced := t.isSynced()
+	for _, entry := range drained {
+		baseline := entry.fromInitialSync || !synced
+		jobs = append(jobs, t.applyPodEntriesLocked(entry.podUID, root, entry.entries, baseline, now)...)
+	}
+	return jobs
+}
+
+func (t *runningCodeTracker) observeRootDelete(uid string) {
+	t.mu.Lock()
+	if root, ok := t.roots[uid]; ok {
+		root.deleted = true
+		if root.activePods == 0 {
+			t.clearPendingRollbacksForRootLocked(uid)
+			delete(t.roots, uid)
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *runningCodeTracker) stashPendingPod(podUID types.UID, rsName string, rsUID types.UID, namespace string, entries map[string]runningContainerEntry, fromInitialSync bool) {
+	var jobs []RunningCodeJob
+
+	t.mu.Lock()
+	if prevRS, ok := t.pendingPodRS[podUID]; ok && prevRS != rsUID {
+		t.removePendingPodLocked(podUID)
+	}
+	if _, exists := t.pendingPodRS[podUID]; !exists && len(t.pendingPodRS) >= t.maxPendingPods {
+		t.mu.Unlock()
+		return
+	}
+	bucket := t.pendingByRS[rsUID]
+	if bucket == nil {
+		bucket = make(map[types.UID]*pendingPodEntry)
+		t.pendingByRS[rsUID] = bucket
+	}
+	if prev, ok := bucket[podUID]; ok {
+		fromInitialSync = prev.fromInitialSync && fromInitialSync
+	}
+	bucket[podUID] = &pendingPodEntry{
+		podUID:          podUID,
+		rsName:          rsName,
+		rsUID:           rsUID,
+		namespace:       namespace,
+		fromInitialSync: fromInitialSync,
+		entries:         entries,
+	}
+	t.pendingPodRS[podUID] = rsUID
+	t.pendingRSCount.Store(int32(len(t.pendingByRS)))
+
+	// Re-check the cache while holding t.mu so a ReplicaSet add that ran
+	// between resolvePodRoot and stashing is not lost.
+	if root, found, validDeployment := t.resolveReplicaSetFromCache(namespace, rsName, rsUID); found {
+		if validDeployment {
+			jobs = t.drainPendingRSLocked(rsUID, root)
+		} else {
+			t.clearPendingRSLocked(rsUID)
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) dropPendingPod(podUID types.UID) {
+	if t.pendingRSCount.Load() == 0 {
+		return
+	}
+	t.mu.Lock()
+	t.removePendingPodLocked(podUID)
+	t.mu.Unlock()
+}
+
+func (t *runningCodeTracker) removePendingPodLocked(podUID types.UID) {
+	rsUID, ok := t.pendingPodRS[podUID]
+	if !ok {
+		return
+	}
+	delete(t.pendingPodRS, podUID)
+	if bucket := t.pendingByRS[rsUID]; bucket != nil {
+		delete(bucket, podUID)
+		if len(bucket) == 0 {
+			delete(t.pendingByRS, rsUID)
+		}
+	}
+	t.pendingRSCount.Store(int32(len(t.pendingByRS)))
+}
+
+func (t *runningCodeTracker) clearPendingRSLocked(rsUID types.UID) {
+	bucket := t.pendingByRS[rsUID]
+	if bucket == nil {
+		return
+	}
+	for podUID := range bucket {
+		delete(t.pendingPodRS, podUID)
+	}
+	delete(t.pendingByRS, rsUID)
+	t.pendingRSCount.Store(int32(len(t.pendingByRS)))
+}
+
+func (t *runningCodeTracker) handlePodDelete(podUID types.UID) {
+	t.mu.Lock()
+	t.removePendingPodLocked(podUID)
+	prev, tracked := t.pods[podUID]
+	if !tracked {
+		t.mu.Unlock()
+		return
+	}
+	root := t.roots[prev.rootUID]
+	if root == nil {
+		delete(t.pods, podUID)
+		t.mu.Unlock()
+		return
+	}
+	jobs := t.applyPodEntriesLocked(podUID, root.root, nil, !t.isSynced(), t.now())
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) applyPodEntries(podUID types.UID, root RunningCodeRoot, entries map[string]runningContainerEntry, baseline bool) {
+	t.mu.Lock()
+	t.removePendingPodLocked(podUID)
+	jobs := t.applyPodEntriesLocked(podUID, root, entries, baseline, t.now())
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef RunningCodeRoot, entries map[string]runningContainerEntry, baseline bool, now time.Time) []RunningCodeJob {
+	t.observationTick++
+	if t.observationTick%1024 == 0 {
+		t.evictIdleRootsLocked(now)
+	}
+
+	prev, existed := t.pods[podUID]
+	if !existed && len(entries) == 0 {
+		return nil
+	}
+
+	// If a Pod somehow switched root UID, detach from the old root first.
+	if existed && prev.rootUID != rootRef.UID {
+		if oldRoot := t.roots[prev.rootUID]; oldRoot != nil {
+			t.detachPodFromRootLocked(podUID, oldRoot, prev, true, now)
+		}
+		delete(t.pods, podUID)
+		prev = trackedPodState{}
+		existed = false
+	}
+
+	root := t.roots[rootRef.UID]
+	if root == nil {
+		if len(entries) == 0 {
+			delete(t.pods, podUID)
+			return nil
+		}
+		if len(t.roots) >= t.maxTrackedRoots {
+			t.evictIdleRootsLocked(now)
+			if len(t.roots) >= t.maxTrackedRoots {
+				t.rootCapDrops++
+				if !t.rootCapLogged {
+					t.rootCapLogged = true
+					log.Printf("[running-code] tracker reached root cap (%d); ignoring new workloads", t.maxTrackedRoots)
+				}
+				return nil
+			}
+		}
+		root = &runningRootState{
+			root:       rootRef,
+			containers: make(map[string]*runningContainerState),
+			lastSeen:   now,
+		}
+		t.roots[rootRef.UID] = root
+	} else {
+		root.root = rootRef
+		root.lastSeen = now
+	}
+
+	if !existed {
+		if len(t.pods) >= t.maxTrackedPods {
+			t.podCapDrops++
+			if !t.podCapLogged {
+				t.podCapLogged = true
+				log.Printf("[running-code] tracker reached pod cap (%d); ignoring new pods", t.maxTrackedPods)
+			}
+			t.maybeCleanupRootLocked(root)
+			return nil
+		}
+		root.activePods++
+	}
+
+	// Collect all affected container names in deterministic order.
+	containerSet := make(map[string]struct{}, len(prev.containers)+len(entries))
+	for c := range prev.containers {
+		containerSet[c] = struct{}{}
+	}
+	for c := range entries {
+		containerSet[c] = struct{}{}
+	}
+	containers := make([]string, 0, len(containerSet))
+	for c := range containerSet {
+		containers = append(containers, c)
+	}
+	slices.Sort(containers)
+
+	var jobs []RunningCodeJob
+	for _, containerName := range containers {
+		oldDigest := prev.containers[containerName]
+		newEntry, hasNew := entries[containerName]
+		newDigest := ""
+		if hasNew {
+			newDigest = newEntry.digestHash
+		}
+		if oldDigest == newDigest {
+			if hasNew {
+				if cs := root.containers[containerName]; cs != nil {
+					if newEntry.digestRef != "" {
+						cs.fullRefs[newDigest] = newEntry.digestRef
+					}
+					if newEntry.image != "" {
+						cs.images[newDigest] = newEntry.image
+					}
+					if newEntry.snapshot != nil {
+						cs.snapshots[newDigest] = newEntry.snapshot
+					}
+				}
+			}
+			continue
+		}
+
+		cs := root.containers[containerName]
+		if cs == nil {
+			if newDigest == "" {
+				continue
+			}
+			cs = newRunningContainerState()
+			root.containers[containerName] = cs
+		}
+
+		var previous []string
+		if len(cs.current) > 0 {
+			previous = slices.Sorted(maps.Keys(cs.current))
+		} else if len(cs.lastCohort) > 0 {
+			previous = slices.Clone(cs.lastCohort)
+		}
+
+		if oldDigest != "" {
+			if n := cs.current[oldDigest]; n <= 1 {
+				delete(cs.current, oldDigest)
+			} else {
+				cs.current[oldDigest] = n - 1
+			}
+		}
+		if newDigest != "" {
+			cs.current[newDigest]++
+			if newEntry.digestRef != "" {
+				cs.fullRefs[newDigest] = newEntry.digestRef
+			}
+			if newEntry.image != "" {
+				cs.images[newDigest] = newEntry.image
+			}
+			if newEntry.snapshot != nil {
+				cs.snapshots[newDigest] = newEntry.snapshot
+			}
+			cs.lastCohort = nil
+			cs.emptySince = time.Time{}
+		}
+
+		if len(cs.current) == 0 {
+			if cs.emptySince.IsZero() {
+				cs.emptySince = now
+			}
+			if len(previous) > 0 {
+				if len(previous) > t.maxLastCohort {
+					previous = previous[:t.maxLastCohort]
+				}
+				cs.lastCohort = previous
+			}
+		}
+
+		rbKey := pendingRollbackKey{rootUID: root.root.UID, container: containerName}
+		pendingRB := t.pendingRollbacks[rbKey]
+		reappearedAnnounced := false
+		if pendingRB != nil {
+			matured := !baseline && cs.lastAnnounced == pendingRB.from && now.Sub(pendingRB.since) >= t.rollbackGrace
+			if newDigest != "" && newDigest == pendingRB.from {
+				delete(t.pendingRollbacks, rbKey)
+				if matured {
+					rollbackAt := pendingRB.since
+					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+					cs.lastAnnounced = pendingRB.to
+				} else {
+					reappearedAnnounced = true
+				}
+				pendingRB = nil
+			} else if len(cs.current) != 1 || cs.current[pendingRB.to] == 0 {
+				delete(t.pendingRollbacks, rbKey)
+				if matured {
+					rollbackAt := pendingRB.since
+					jobs = append(jobs, t.buildJobLocked(root.root, containerName, []string{pendingRB.from}, pendingRB.to, RunningCodeTransitionRolledBack, cs, rollbackAt))
+					cs.lastAnnounced = pendingRB.to
+				}
+				pendingRB = nil
+			}
+		}
+
+		if !baseline {
+			if newDigest != "" && len(previous) > 0 && !slices.Contains(previous, newDigest) {
+				if !reappearedAnnounced {
+					delete(t.pendingRollbacks, rbKey)
+					jobs = append(jobs, t.buildJobLocked(root.root, containerName, previous, newDigest, RunningCodeTransitionStarted, cs, now))
+					cs.lastAnnounced = newDigest
+				}
+			} else if len(cs.current) == 1 && cs.lastAnnounced != "" && cs.current[cs.lastAnnounced] == 0 {
+				var sole string
+				for d := range cs.current {
+					sole = d
+				}
+				if sole != cs.lastAnnounced {
+					if pendingRB == nil || pendingRB.from != cs.lastAnnounced || pendingRB.to != sole {
+						t.pendingRollbacks[rbKey] = &pendingRollback{
+							root:      root.root,
+							container: containerName,
+							from:      cs.lastAnnounced,
+							to:        sole,
+							since:     now,
+						}
+					}
+				}
+			}
+		}
+
+		cs.pruneMetadata()
+	}
+
+	if len(entries) == 0 {
+		delete(t.pods, podUID)
+		if existed && root.activePods > 0 {
+			root.activePods--
+		}
+	} else {
+		nextContainers := make(map[string]string, len(entries))
+		for c, e := range entries {
+			nextContainers[c] = e.digestHash
+		}
+		t.pods[podUID] = trackedPodState{
+			rootUID:    rootRef.UID,
+			containers: nextContainers,
+		}
+	}
+
+	t.maybeCleanupRootLocked(root)
+	return jobs
+}
+
+func (t *runningCodeTracker) detachPodFromRootLocked(podUID types.UID, root *runningRootState, prev trackedPodState, baseline bool, now time.Time) {
+	for containerName, oldDigest := range prev.containers {
+		cs := root.containers[containerName]
+		if cs == nil {
+			continue
+		}
+		var previous []string
+		if len(cs.current) > 0 {
+			previous = slices.Sorted(maps.Keys(cs.current))
+		}
+		if n := cs.current[oldDigest]; n <= 1 {
+			delete(cs.current, oldDigest)
+		} else {
+			cs.current[oldDigest] = n - 1
+		}
+		if len(cs.current) == 0 {
+			if cs.emptySince.IsZero() {
+				cs.emptySince = now
+			}
+			if len(previous) > 0 {
+				if len(previous) > t.maxLastCohort {
+					previous = previous[:t.maxLastCohort]
+				}
+				cs.lastCohort = previous
+			}
+			delete(t.pendingRollbacks, pendingRollbackKey{rootUID: root.root.UID, container: containerName})
+		}
+		cs.pruneMetadata()
+	}
+	if root.activePods > 0 {
+		root.activePods--
+	}
+	root.lastSeen = now
+	_ = podUID
+	_ = baseline
+	t.maybeCleanupRootLocked(root)
+}
+
+func (t *runningCodeTracker) clearPendingRollbacksForRootLocked(rootUID string) {
+	for key := range t.pendingRollbacks {
+		if key.rootUID == rootUID {
+			delete(t.pendingRollbacks, key)
+		}
+	}
+}
+
+func (t *runningCodeTracker) maybeCleanupRootLocked(root *runningRootState) {
+	if root == nil || root.activePods > 0 {
+		return
+	}
+	if root.deleted {
+		t.clearPendingRollbacksForRootLocked(root.root.UID)
+		delete(t.roots, root.root.UID)
+		return
+	}
+	for _, cs := range root.containers {
+		if len(cs.lastCohort) > 0 {
+			return
+		}
+	}
+	t.clearPendingRollbacksForRootLocked(root.root.UID)
+	delete(t.roots, root.root.UID)
+}
+
+func (t *runningCodeTracker) evictIdleRootsLocked(now time.Time) {
+	for uid, root := range t.roots {
+		if root.activePods == 0 {
+			if now.Sub(root.lastSeen) >= t.rootIdleTTL {
+				t.clearPendingRollbacksForRootLocked(uid)
+				delete(t.roots, uid)
+			}
+			continue
+		}
+		hasRunningContainer := false
+		for _, cs := range root.containers {
+			if len(cs.current) > 0 {
+				hasRunningContainer = true
+				break
+			}
+		}
+		if !hasRunningContainer {
+			continue
+		}
+		for containerName, cs := range root.containers {
+			if len(cs.current) == 0 && !cs.emptySince.IsZero() && now.Sub(cs.emptySince) >= t.containerIdleTTL {
+				delete(t.pendingRollbacks, pendingRollbackKey{rootUID: uid, container: containerName})
+				delete(root.containers, containerName)
+			}
+		}
+		t.maybeCleanupRootLocked(root)
+	}
+}
+
+func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container string, oldHashes []string, newHash string, transition RunningCodeTransition, cs *runningContainerState, now time.Time) RunningCodeJob {
+	maxOld := t.maxLastCohort
+	if maxOld <= 0 {
+		maxOld = defaultMaxLastCohort
+	}
+	sortedOld := slices.Clone(oldHashes)
+	slices.Sort(sortedOld)
+	omittedOld := 0
+	if len(sortedOld) > maxOld {
+		omittedOld = len(sortedOld) - maxOld
+		sortedOld = sortedOld[:maxOld]
+	}
+
+	oldRefs := make([]string, len(sortedOld))
+	images := make(map[string]string, len(sortedOld)+1)
+	snapshots := make(map[string]*corev1.Pod, len(sortedOld)+1)
+	addHash := func(hash string) string {
+		ref := cs.fullRefs[hash]
+		if ref == "" {
+			ref = hash
+		}
+		if img := cs.images[hash]; img != "" {
+			images[ref] = img
+		}
+		if snap := cs.snapshots[hash]; snap != nil {
+			snapshots[ref] = snap
+		}
+		return ref
+	}
+	for i, h := range sortedOld {
+		oldRefs[i] = addHash(h)
+	}
+	newRef := addHash(newHash)
+
+	return RunningCodeJob{
+		Cache:          t.cache,
+		Root:           root,
+		Container:      container,
+		OldDigests:     oldRefs,
+		OmittedOld:     omittedOld,
+		NewDigest:      newRef,
+		Images:         images,
+		Snapshots:      snapshots,
+		Transition:     transition,
+		ObservedAt:     now.UTC(),
+		Binding:        t.binding,
+		ClusterContext: t.clusterContext,
+	}
+}
+
+func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
+	if t.stopped.Load() {
+		return
+	}
+	select {
+	case t.queue <- job:
+		return
+	default:
+	}
+
+	// Queue is full: do not block the informer callback; still record the row
+	// asynchronously with digests only (not_resolved) via the bounded fallback.
+	job.skipResolve = true
+	job.Snapshots = nil
+	maxOld := t.maxLastCohort
+	if maxOld <= 0 {
+		maxOld = defaultMaxLastCohort
+	}
+	if len(job.OldDigests) > maxOld {
+		sorted := slices.Clone(job.OldDigests)
+		slices.Sort(sorted)
+		job.OmittedOld += len(sorted) - maxOld
+		job.OldDigests = sorted[:maxOld]
+	}
+	if len(job.Images) > 0 {
+		bounded := make(map[string]string, len(job.OldDigests)+1)
+		for _, d := range job.OldDigests {
+			if img, ok := job.Images[d]; ok {
+				bounded[d] = img
+			}
+		}
+		if img, ok := job.Images[job.NewDigest]; ok {
+			bounded[job.NewDigest] = img
+		}
+		job.Images = bounded
+	}
+	t.queueMu.Lock()
+	if len(t.unresolved) >= runningCodeUnresolvedCap {
+		t.queueMu.Unlock()
+		if job.Binding != nil && !job.Binding.Retired() {
+			job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonChannelFull, "update", job.ClusterContext)
+		}
+		return
+	}
+	t.unresolved = append(t.unresolved, job)
+	t.queueMu.Unlock()
+
+	select {
+	case t.unresolvedNotify <- struct{}{}:
+	default:
+	}
+}
+
+func (t *runningCodeTracker) popUnresolved() (RunningCodeJob, bool) {
+	t.queueMu.Lock()
+	defer t.queueMu.Unlock()
+	if len(t.unresolved) == 0 {
+		return RunningCodeJob{}, false
+	}
+	job := t.unresolved[0]
+	t.unresolved[0] = RunningCodeJob{}
+	t.unresolved = t.unresolved[1:]
+	if len(t.unresolved) == 0 {
+		t.unresolved = nil
+	}
+	return job, true
+}
+
+func (t *runningCodeTracker) run() {
+	defer close(t.done)
+	ticker := time.NewTicker(t.rollbackCheckInterval)
+	defer ticker.Stop()
+	for {
+		for {
+			if t.ctx.Err() != nil {
+				return
+			}
+			job, ok := t.popUnresolved()
+			if !ok {
+				break
+			}
+			t.handleJob(job)
+		}
+
+		select {
+		case <-t.ctx.Done():
+			return
+		case job := <-t.queue:
+			if t.ctx.Err() != nil {
+				return
+			}
+			t.handleJob(job)
+		case <-t.unresolvedNotify:
+		case <-ticker.C:
+			t.flushPendingReplicaSets()
+			t.flushPendingRollbacks()
+		}
+	}
+}
+
+func (t *runningCodeTracker) maybeDrainPendingOnSync() {
+	if t.syncedDrainDone.Load() || !t.isSynced() {
+		return
+	}
+	if t.coreCache.Load() == nil {
+		return
+	}
+	if t.syncedDrainDone.CompareAndSwap(false, true) {
+		t.flushPendingReplicaSets()
+	}
+}
+
+func (t *runningCodeTracker) flushPendingReplicaSets() {
+	if t.stopped.Load() || t.pendingRSCount.Load() == 0 {
+		return
+	}
+	if t.coreCache.Load() == nil {
+		return
+	}
+	type pendingRSRef struct {
+		uid       types.UID
+		namespace string
+		name      string
+	}
+	t.mu.Lock()
+	if len(t.pendingByRS) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	refs := make([]pendingRSRef, 0, len(t.pendingByRS))
+	for rsUID, bucket := range t.pendingByRS {
+		for _, entry := range bucket {
+			if entry.rsName != "" {
+				refs = append(refs, pendingRSRef{
+					uid:       rsUID,
+					namespace: entry.namespace,
+					name:      entry.rsName,
+				})
+			}
+			break
+		}
+	}
+	slices.SortFunc(refs, func(a, b pendingRSRef) int {
+		return strings.Compare(string(a.uid), string(b.uid))
+	})
+	var jobs []RunningCodeJob
+	for _, ref := range refs {
+		root, found, validDeployment := t.resolveReplicaSetFromCache(ref.namespace, ref.name, ref.uid)
+		if !found {
+			continue
+		}
+		if validDeployment {
+			jobs = append(jobs, t.drainPendingRSLocked(ref.uid, root)...)
+		} else {
+			t.clearPendingRSLocked(ref.uid)
+		}
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) flushPendingRollbacks() {
+	if t.stopped.Load() {
+		return
+	}
+	t.mu.Lock()
+	if len(t.pendingRollbacks) == 0 {
+		t.mu.Unlock()
+		return
+	}
+	now := t.now()
+	var jobs []RunningCodeJob
+	for key, pr := range t.pendingRollbacks {
+		root := t.roots[key.rootUID]
+		if root == nil {
+			delete(t.pendingRollbacks, key)
+			continue
+		}
+		cs := root.containers[key.container]
+		if cs == nil || len(cs.current) != 1 || cs.current[pr.to] == 0 || cs.current[pr.from] > 0 || cs.lastAnnounced != pr.from {
+			delete(t.pendingRollbacks, key)
+			continue
+		}
+		if now.Sub(pr.since) < t.rollbackGrace {
+			continue
+		}
+		jobs = append(jobs, t.buildJobLocked(root.root, key.container, []string{pr.from}, pr.to, RunningCodeTransitionRolledBack, cs, pr.since))
+		cs.lastAnnounced = pr.to
+		delete(t.pendingRollbacks, key)
+		cs.pruneMetadata()
+	}
+	t.mu.Unlock()
+
+	for _, job := range jobs {
+		t.enqueueJob(job)
+	}
+}
+
+func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
+	if job.Binding == nil || job.Binding.Retired() {
+		return
+	}
+
+	var resolved RunningCodeSides
+	resolver := getRunningCodeResolver()
+	if !job.skipResolve && resolver != nil && t.now().Sub(job.ObservedAt) <= runningCodeMaxJobAge {
+		budget := t.resolveBudget
+		if budget <= 0 {
+			budget = runningCodeResolveBudget
+		}
+		resolveCtx, cancel := context.WithTimeout(t.ctx, budget)
+		sides, err := resolver(resolveCtx, job)
+		cancel()
+
+		if t.ctx.Err() != nil {
+			return
+		}
+		// A resolver that ran out of time returns the sides it read; keep them.
+		if err == nil {
+			resolved = sides
+		}
+	}
+
+	if t.ctx.Err() != nil || job.Binding.Retired() {
+		return
+	}
+
+	event := buildRunningCodeTimelineEvent(job, resolved)
+	store := job.Binding.Store()
+	if store == nil {
+		job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonStoreDown, "update", job.ClusterContext)
+		return
+	}
+	if err := store.Append(context.Background(), event); err != nil {
+		if !job.Binding.Retired() {
+			log.Printf("[running-code] failed to record timeline event for %s %s/%s: %v", job.Root.Kind, job.Root.Namespace, job.Root.Name, err)
+		}
+		job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonStoreFailed, "update", job.ClusterContext)
+		return
+	}
+	job.Binding.IncrementRecorded(job.Root.Kind)
+}
+
+func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeSides) timeline.TimelineEvent {
+	sideFor := func(digest string) RunningCodeSide {
+		if resolved != nil {
+			if side, ok := resolved[digest]; ok {
+				if side.Digest == "" {
+					side.Digest = digest
+				}
+				if side.Image == "" {
+					side.Image = job.Images[digest]
+				}
+				return side
+			}
+		}
+		return RunningCodeSide{
+			Digest:  digest,
+			Image:   job.Images[digest],
+			Unknown: runningCodeUnknownNotResolved,
+		}
+	}
+
+	oldSides := make([]RunningCodeSide, len(job.OldDigests))
+	for i, d := range job.OldDigests {
+		oldSides[i] = sideFor(d)
+		oldSides[i].Transition = ""
+		oldSides[i].OmittedOld = 0
+	}
+	newSide := sideFor(job.NewDigest)
+	newSide.Transition = string(job.Transition)
+	newSide.OmittedOld = job.OmittedOld
+
+	summary := formatRunningCodeSummary(job.Container, job.Transition, oldSides, newSide)
+
+	var (
+		owner         *timeline.OwnerInfo
+		ownerEvidence timeline.OwnerEvidence
+		labels        map[string]string
+		createdAt     *time.Time
+	)
+	if rootObj := cachedRootObject(job.Cache, job.Root); rootObj != nil {
+		if entry, ok := timeline.ExtractTombstoneEntry(rootObj); ok {
+			owner = entry.Owner
+			ownerEvidence = timeline.OwnerObserved
+			labels = entry.Labels
+			createdAt = entry.CreatedAt
+		}
+	}
+
+	return timeline.TimelineEvent{
+		ID:             runningCodeEventID(job.Root.UID, job.Container, job.NewDigest, job.ObservedAt),
+		Timestamp:      job.ObservedAt,
+		Source:         timeline.SourceInformer,
+		ClusterContext: job.ClusterContext,
+		Kind:           job.Root.Kind,
+		APIVersion:     job.Root.APIVersion,
+		Namespace:      job.Root.Namespace,
+		Name:           job.Root.Name,
+		UID:            job.Root.UID,
+		CreatedAt:      createdAt,
+		EventType:      timeline.EventTypeUpdate,
+		Reason:         timeline.ReasonRunningCodeChanged,
+		Message:        summary,
+		Diff: &timeline.DiffInfo{
+			Fields: []timeline.FieldChange{{
+				Path:     "running." + job.Container,
+				OldValue: oldSides,
+				NewValue: newSide,
+			}},
+			Summary: summary,
+		},
+		Owner:         owner,
+		OwnerEvidence: ownerEvidence,
+		Labels:        labels,
+	}
+}
+
+func runningCodeEventID(rootUID, container, newDigest string, observedAt time.Time) string {
+	return fmt.Sprintf("running-code/%s/%s/%s/%d", rootUID, container, digestHex12(newDigest), observedAt.UnixNano())
+}
+
+func digestHex12(digest string) string {
+	_, rest, ok := strings.Cut(digest, "sha256:")
+	if !ok {
+		rest = digest
+	}
+	if len(rest) > 12 {
+		return rest[:12]
+	}
+	return rest
+}
+
+func shortDigestLabel(digest string) string {
+	return "sha256:" + digestHex12(digest)
+}
+
+func shortCommit(side RunningCodeSide) string {
+	if side.Revision == nil || side.Revision.Value == "" {
+		return ""
+	}
+	rev := side.Revision.Value
+	if len(rev) > 7 {
+		return rev[:7]
+	}
+	return rev
+}
+
+func shortCandidateLabel(side RunningCodeSide) string {
+	if side.RevisionCandidate == nil || side.RevisionCandidate.Value == "" {
+		return ""
+	}
+	cand := side.RevisionCandidate.Value
+	if len(cand) > 7 {
+		cand = cand[:7]
+	}
+	return "tag " + cand + "?"
+}
+
+func runningCodeSideLabel(side RunningCodeSide) string {
+	if commit := shortCommit(side); commit != "" {
+		return commit
+	}
+	if cand := shortCandidateLabel(side); cand != "" {
+		return cand
+	}
+	return shortDigestLabel(side.Digest)
+}
+
+func sameRunningCodeRevision(a, b RunningCodeSide) bool {
+	if a.Revision == nil || b.Revision == nil || a.Revision.Value == "" || b.Revision.Value == "" {
+		return false
+	}
+	av := strings.ToLower(a.Revision.Value)
+	bv := strings.ToLower(b.Revision.Value)
+	return av == bv || strings.HasPrefix(av, bv) || strings.HasPrefix(bv, av)
+}
+
+func normalizedRunningCodeRepo(side RunningCodeSide) string {
+	if side.Repository == nil || side.Repository.Value == "" {
+		return ""
+	}
+	v := strings.TrimSpace(side.Repository.Value)
+	if idx := strings.Index(v, "://"); idx >= 0 {
+		v = v[idx+3:]
+	}
+	v = strings.TrimRight(v, "/")
+	v = strings.ToLower(v)
+	v = strings.TrimSuffix(v, ".git")
+	v = strings.TrimRight(v, "/")
+	return v
+}
+
+func sameRunningCodeRepo(a, b RunningCodeSide) bool {
+	return normalizedRunningCodeRepo(a) == normalizedRunningCodeRepo(b)
+}
+
+func sameRunningCodeRepoAndRevision(a, b RunningCodeSide) bool {
+	return sameRunningCodeRevision(a, b) && sameRunningCodeRepo(a, b)
+}
+
+func shortRepoLabel(side RunningCodeSide) string {
+	if side.Repository == nil || side.Repository.Value == "" {
+		return ""
+	}
+	u, err := url.Parse(side.Repository.Value)
+	if err != nil {
+		return side.Repository.Value
+	}
+	host := strings.ToLower(u.Hostname())
+	path := strings.Trim(u.Path, "/")
+	if strings.HasSuffix(strings.ToLower(path), ".git") {
+		path = strings.TrimRight(path[:len(path)-4], "/")
+	}
+	if path == "" {
+		return host
+	}
+	switch host {
+	case "github.com", "gitlab.com", "bitbucket.org":
+		return path
+	default:
+		if host != "" {
+			return host + "/" + path
+		}
+		return path
+	}
+}
+
+func formatRunningCodeSummary(container string, transition RunningCodeTransition, oldSides []RunningCodeSide, newSide RunningCodeSide) string {
+	newCommit := shortCommit(newSide)
+	newLabel := runningCodeSideLabel(newSide)
+
+	if transition == RunningCodeTransitionRolledBack {
+		if newCommit != "" {
+			if len(oldSides) == 1 && sameRunningCodeRepoAndRevision(oldSides[0], newSide) {
+				return fmt.Sprintf("%s: rolled back to %s (%s → %s)", container, newCommit, shortDigestLabel(oldSides[0].Digest), shortDigestLabel(newSide.Digest))
+			}
+			if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
+				return sameRunningCodeRepoAndRevision(old, newSide)
+			}) {
+				return fmt.Sprintf("%s: rolled back to %s (%s)", container, newCommit, shortDigestLabel(newSide.Digest))
+			}
+			return fmt.Sprintf("%s: rolled back to %s", container, newCommit)
+		}
+		return fmt.Sprintf("%s: rolled back to %s (commit unknown)", container, newLabel)
+	}
+
+	if len(oldSides) > 1 || newSide.OmittedOld > 0 {
+		versionCount := fmt.Sprintf("%d versions", len(oldSides))
+		if len(oldSides) == 1 {
+			versionCount = "1 version"
+		}
+		if newSide.OmittedOld > 0 {
+			versionCount = fmt.Sprintf("%s (+%d more)", versionCount, newSide.OmittedOld)
+		}
+		if newCommit == "" {
+			return fmt.Sprintf("%s: %s → %s (commit unknown)", container, versionCount, newLabel)
+		}
+		if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
+			return sameRunningCodeRepoAndRevision(old, newSide)
+		}) {
+			return fmt.Sprintf("%s: %s → %s (%s)", container, versionCount, newCommit, shortDigestLabel(newSide.Digest))
+		}
+		return fmt.Sprintf("%s: %s → %s", container, versionCount, newLabel)
+	}
+
+	if len(oldSides) == 1 {
+		oldSide := oldSides[0]
+		oldCommit := shortCommit(oldSide)
+		oldLabel := runningCodeSideLabel(oldSide)
+		if oldCommit == "" && newCommit == "" {
+			return fmt.Sprintf("%s: %s → %s (commit unknown)", container, oldLabel, newLabel)
+		}
+		oldRepo := shortRepoLabel(oldSide)
+		newRepo := shortRepoLabel(newSide)
+		sameRepo := sameRunningCodeRepo(oldSide, newSide)
+		if sameRunningCodeRevision(oldSide, newSide) && sameRepo {
+			if newRepo != "" {
+				return fmt.Sprintf("%s: %s %s rebuilt (%s → %s)", container, newRepo, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
+			}
+			return fmt.Sprintf("%s: %s rebuilt (%s → %s)", container, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
+		}
+		switch {
+		case newRepo != "" && (oldRepo == "" || sameRepo):
+			return fmt.Sprintf("%s: %s %s → %s", container, newRepo, oldLabel, newLabel)
+		case oldRepo != "" && newRepo != "":
+			if strings.EqualFold(oldRepo, newRepo) {
+				return fmt.Sprintf("%s: %s %s → %s %s", container, normalizedRunningCodeRepo(oldSide), oldLabel, normalizedRunningCodeRepo(newSide), newLabel)
+			}
+			return fmt.Sprintf("%s: %s %s → %s %s", container, oldRepo, oldLabel, newRepo, newLabel)
+		case oldRepo != "":
+			return fmt.Sprintf("%s: %s %s → %s", container, oldRepo, oldLabel, newLabel)
+		default:
+			return fmt.Sprintf("%s: %s → %s", container, oldLabel, newLabel)
+		}
+	}
+
+	if newCommit == "" {
+		return fmt.Sprintf("%s: %s (commit unknown)", container, newLabel)
+	}
+	return fmt.Sprintf("%s: %s", container, newLabel)
+}
+
+func cachedRootObject(cache *ResourceCache, root RunningCodeRoot) any {
+	if cache == nil || cache.ResourceCache == nil {
+		return nil
+	}
+	switch root.Kind {
+	case "Deployment":
+		if lister := cache.Deployments(); lister != nil {
+			if obj, err := lister.Deployments(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
+				return obj
+			}
+		}
+	case "StatefulSet":
+		if lister := cache.StatefulSets(); lister != nil {
+			if obj, err := lister.StatefulSets(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
+				return obj
+			}
+		}
+	case "DaemonSet":
+		if lister := cache.DaemonSets(); lister != nil {
+			if obj, err := lister.DaemonSets(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
+				return obj
+			}
+		}
+	}
+	return nil
+}
+
+func (t *runningCodeTracker) resolveReplicaSetFromCache(namespace, rsName string, rsUID types.UID) (root RunningCodeRoot, found bool, validDeployment bool) {
+	core := t.coreCache.Load()
+	if core == nil || core.ReplicaSets() == nil {
+		return RunningCodeRoot{}, false, false
+	}
+	rs, err := core.ReplicaSets().ReplicaSets(namespace).Get(rsName)
+	if err != nil || rs == nil {
+		return RunningCodeRoot{}, false, false
+	}
+	if rs.UID != rsUID {
+		return RunningCodeRoot{}, true, false
+	}
+	rsOwner := metav1.GetControllerOf(rs)
+	if rsOwner == nil || rsOwner.Kind != "Deployment" || rsOwner.UID == "" || resourceid.GroupFromAPIVersion(rsOwner.APIVersion) != "apps" {
+		return RunningCodeRoot{}, true, false
+	}
+	return RunningCodeRoot{
+		Group:      "apps",
+		Kind:       "Deployment",
+		APIVersion: "apps/v1",
+		Namespace:  namespace,
+		Name:       rsOwner.Name,
+		UID:        string(rsOwner.UID),
+	}, true, true
+}
+
+func (t *runningCodeTracker) resolvePodRoot(pod *corev1.Pod) (root RunningCodeRoot, pendingRSName string, pendingRSUID types.UID, ok bool) {
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.UID == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != "apps" {
+		return RunningCodeRoot{}, "", "", false
+	}
+	switch owner.Kind {
+	case "StatefulSet", "DaemonSet":
+		return RunningCodeRoot{
+			Group:      "apps",
+			Kind:       owner.Kind,
+			APIVersion: "apps/v1",
+			Namespace:  pod.Namespace,
+			Name:       owner.Name,
+			UID:        string(owner.UID),
+		}, "", "", true
+	case "ReplicaSet":
+		root, found, validDeployment := t.resolveReplicaSetFromCache(pod.Namespace, owner.Name, owner.UID)
+		if !found {
+			return RunningCodeRoot{}, owner.Name, owner.UID, false
+		}
+		if !validDeployment {
+			return RunningCodeRoot{}, "", "", false
+		}
+		return root, "", "", true
+	default:
+		return RunningCodeRoot{}, "", "", false
+	}
+}
+
+func hasTrackedRootOwnerHint(pod *corev1.Pod) bool {
+	owner := metav1.GetControllerOf(pod)
+	if owner == nil || owner.UID == "" || resourceid.GroupFromAPIVersion(owner.APIVersion) != "apps" {
+		return false
+	}
+	switch owner.Kind {
+	case "ReplicaSet", "StatefulSet", "DaemonSet":
+		return true
+	default:
+		return false
+	}
+}
+
+// podRunningImageIDsEqual reports whether two observations of a Pod hold the
+// same container→digest membership, so the observer can skip the common
+// status-only update before taking locks.
+func podRunningImageIDsEqual(a, b *corev1.Pod) bool {
+	if podHoldsImages(a) != podHoldsImages(b) {
+		return false
+	}
+	if !podHoldsImages(a) {
+		return true
+	}
+	as, bs := a.Status.ContainerStatuses, b.Status.ContainerStatuses
+	if len(as) != len(bs) {
+		return false
+	}
+	for i := range as {
+		if as[i].Name != bs[i].Name || as[i].ImageID != bs[i].ImageID {
+			return false
+		}
+	}
+	return true
+}
+
+// podHoldsImages reports whether a Pod's pulled images still count as running
+// for its workload. Membership follows the Pod, not each container's state: a
+// crash-looping container keeps its imageID between restarts, and counting
+// only Running containers would announce the new version and its rollback on
+// every restart.
+func podHoldsImages(pod *corev1.Pod) bool {
+	return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
+}
+
+func parseRunningImageDigest(imageID string) (fullRef, digestHash string, ok bool) {
+	repo, digest, ok := imagesource.ParseImageIDDigest(imageID)
+	if !ok {
+		return "", "", false
+	}
+	ref, err := name.NewDigest(repo + "@" + digest)
+	if err != nil {
+		return "", "", false
+	}
+	return ref.Name(), ref.DigestStr(), true
+}
+
+func extractRunningContainers(pod *corev1.Pod) map[string]runningContainerEntry {
+	var out map[string]runningContainerEntry
+	if !podHoldsImages(pod) {
+		return nil
+	}
+	for i := range pod.Status.ContainerStatuses {
+		status := &pod.Status.ContainerStatuses[i]
+		fullRef, digestHash, ok := parseRunningImageDigest(status.ImageID)
+		if !ok {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]runningContainerEntry, len(pod.Status.ContainerStatuses))
+		}
+		specContainer, found := findRegularContainer(pod, status.Name)
+		specImage := status.Image
+		if found && specContainer.Image != "" {
+			specImage = specContainer.Image
+		}
+		out[status.Name] = runningContainerEntry{
+			digestHash: digestHash,
+			digestRef:  fullRef,
+			image:      specImage,
+			snapshot:   trimPodSnapshot(pod, status.Name, specContainer, found, status),
+		}
+	}
+	return out
+}
+
+func findRegularContainer(pod *corev1.Pod, name string) (corev1.Container, bool) {
+	for _, c := range pod.Spec.Containers {
+		if c.Name == name {
+			return c, true
+		}
+	}
+	return corev1.Container{}, false
+}
+
+// trimPodSnapshot retains only the fields SourceReader needs for one container,
+// dropping other containers (and their DD_GIT_* env) and keeping stored memory
+// minimal while decoupling from the informer cache object.
+func trimPodSnapshot(pod *corev1.Pod, containerName string, spec corev1.Container, hasSpec bool, status *corev1.ContainerStatus) *corev1.Pod {
+	image := status.Image
+	var env []corev1.EnvVar
+	if hasSpec {
+		if spec.Image != "" {
+			image = spec.Image
+		}
+		for _, e := range spec.Env {
+			if e.ValueFrom != nil {
+				continue
+			}
+			if e.Name == envDDGitRepoURL || e.Name == envDDGitCommitSHA {
+				env = append(env, corev1.EnvVar{Name: e.Name, Value: e.Value})
+			}
+		}
+	}
+
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      pod.Name,
+			Namespace: pod.Namespace,
+		},
+		Spec: corev1.PodSpec{
+			NodeName:         pod.Spec.NodeName,
+			ImagePullSecrets: slices.Clone(pod.Spec.ImagePullSecrets),
+			Containers: []corev1.Container{{
+				Name:  containerName,
+				Image: image,
+				Env:   env,
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    containerName,
+				Image:   status.Image,
+				ImageID: status.ImageID,
+				State: corev1.ContainerState{
+					Running: &corev1.ContainerStateRunning{},
+				},
+			}},
+		},
+	}
+}

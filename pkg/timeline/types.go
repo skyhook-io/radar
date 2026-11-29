@@ -87,6 +87,10 @@ const (
 // the diff shows what changed across it.
 const ReasonRecreated = "recreated"
 
+// ReasonRunningCodeChanged marks an update event recorded on a root workload
+// when the image digest running in one of its regular containers changes.
+const ReasonRunningCodeChanged = "RunningCodeChanged"
+
 // HealthState represents the health of a resource
 type HealthState string
 
