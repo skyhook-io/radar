@@ -15,6 +15,14 @@ func TestParseProvenanceStatement(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read fixture: %v", err)
 	}
+	remoteV02, err := os.ReadFile(filepath.Join("testdata", "remote-git-v02.intoto.json"))
+	if err != nil {
+		t.Fatalf("read remote v0.2 fixture: %v", err)
+	}
+	remoteV1, err := os.ReadFile(filepath.Join("testdata", "remote-git-v1.intoto.json"))
+	if err != nil {
+		t.Fatalf("read remote v1 fixture: %v", err)
+	}
 
 	const (
 		radarDigest = "6a0c6c3e4896d75e65b9668e2cc20e231cec6cb8634d42db3af076ae1c84c1bd"
@@ -79,6 +87,48 @@ func TestParseProvenanceStatement(t *testing.T) {
 		"predicateType": "https://slsa.dev/provenance/v1",
 		"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
 		"predicate": {"runDetails": {"metadata": {}}}
+	}`)
+
+	configAndDifferingVCSStmt := []byte(`{
+		"_type": "https://in-toto.io/Statement/v1",
+		"predicateType": "https://slsa.dev/provenance/v1",
+		"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+		"predicate": {
+			"buildDefinition": {
+				"externalParameters": {
+					"configSource": {
+						"uri": "https://token:secret@github.com/acme/actual.git#main:app",
+						"digest": {"sha1": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+					}
+				}
+			},
+			"runDetails": {
+				"metadata": {
+					"buildkit_metadata": {
+						"vcs": {
+							"source": "https://github.com/acme/client-hint.git",
+							"revision": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-dirty"
+						}
+					}
+				}
+			}
+		}
+	}`)
+
+	httpTarballConfigStmt := []byte(`{
+		"_type": "https://in-toto.io/Statement/v1",
+		"predicateType": "https://slsa.dev/provenance/v1",
+		"subject": [{"digest": {"sha256": "` + radarDigest + `"}}],
+		"predicate": {
+			"buildDefinition": {
+				"externalParameters": {
+					"configSource": {
+						"uri": "https://example.com/builds/context.tar.gz",
+						"digest": {"sha256": "` + sha64 + `"}
+					}
+				}
+			}
+		}
 	}`)
 
 	wrongPredStmt := []byte(`{
@@ -163,6 +213,42 @@ func TestParseProvenanceStatement(t *testing.T) {
 		{
 			name:          "valid provenance without vcs metadata returns nil, nil",
 			statement:     noVCSStmt,
+			subjectDigest: "sha256:" + radarDigest,
+			want:          nil,
+		},
+		{
+			name:          "remote git build slsa v0.2 configSource without vcs extension",
+			statement:     remoteV02,
+			subjectDigest: "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			want: &Provenance{
+				Source:   "https://github.com/acme/remote-app",
+				Revision: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+			},
+		},
+		{
+			name:          "remote git build slsa v1 configSource with SCP URI and subdir fragment",
+			statement:     remoteV1,
+			subjectDigest: "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			want: &Provenance{
+				Source:   "https://github.com/acme/remote-app",
+				Revision: "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3",
+			},
+		},
+		{
+			name:          "configSource preferred over differing client vcs hint (hint retained)",
+			statement:     configAndDifferingVCSStmt,
+			subjectDigest: "sha256:" + radarDigest,
+			want: &Provenance{
+				Source:       "https://github.com/acme/actual",
+				Revision:     "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+				HintSource:   "https://github.com/acme/client-hint",
+				HintRevision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+				HintDirty:    true,
+			},
+		},
+		{
+			name:          "non-git HTTP tarball configSource ignored",
+			statement:     httpTarballConfigStmt,
 			subjectDigest: "sha256:" + radarDigest,
 			want:          nil,
 		},

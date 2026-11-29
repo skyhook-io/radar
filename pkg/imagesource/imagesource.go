@@ -27,6 +27,7 @@ const (
 const (
 	SuspectMayBeInherited = "may_be_inherited"
 	SuspectDirtyCheckout  = "dirty_checkout"
+	SuspectUnpaired       = "unpaired"
 )
 
 const (
@@ -68,10 +69,16 @@ type Evidence struct {
 }
 
 // Provenance holds the VCS source and revision extracted from a BuildKit SLSA attestation.
+// When both BuildKit's resolved configSource and the client-supplied vcs extension are
+// present and disagree, configSource populates Source/Revision and vcs is retained in
+// HintSource/HintRevision so Resolve records it as an alternative.
 type Provenance struct {
-	Source   string
-	Revision string
-	Dirty    bool
+	Source       string
+	Revision     string
+	Dirty        bool
+	HintSource   string
+	HintRevision string
+	HintDirty    bool
 }
 
 // Inputs gathers all metadata Radar observed for a single running container image.
@@ -97,6 +104,8 @@ type originCandidate struct {
 func Resolve(in Inputs) Evidence {
 	var provRepo, provRev string
 	var provDirty bool
+	var hintRepo, hintRev string
+	var hintDirty bool
 	if in.Provenance != nil {
 		if norm, ok := NormalizeRepositoryURL(in.Provenance.Source); ok {
 			provRepo = norm
@@ -104,6 +113,13 @@ func Resolve(in Inputs) Evidence {
 		if sha, dirty, ok := parseProvenanceRevision(in.Provenance.Revision); ok {
 			provRev = sha
 			provDirty = dirty || in.Provenance.Dirty
+		}
+		if norm, ok := NormalizeRepositoryURL(in.Provenance.HintSource); ok {
+			hintRepo = norm
+		}
+		if sha, dirty, ok := parseProvenanceRevision(in.Provenance.HintRevision); ok {
+			hintRev = sha
+			hintDirty = dirty || in.Provenance.HintDirty
 		}
 	}
 
@@ -136,17 +152,21 @@ func Resolve(in Inputs) Evidence {
 		baseName = in.Labels[labelOCIBaseName]
 	}
 
-	candidates := []originCandidate{
-		{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty},
-		{origin: OriginOCILabel, repo: ociRepo, rev: ociRev},
-		{origin: OriginLabelSchema, repo: schemaRepo, rev: schemaRev},
-		{origin: OriginPodEnv, repo: podEnvRepo, rev: podEnvRev},
-		{origin: OriginImageEnv, repo: imgEnvRepo, rev: imgEnvRev},
+	candidates := make([]originCandidate, 0, 6)
+	candidates = append(candidates, originCandidate{origin: OriginProvenance, repo: provRepo, rev: provRev, dirty: provDirty})
+	if hintRepo != "" || hintRev != "" {
+		candidates = append(candidates, originCandidate{origin: OriginProvenance, repo: hintRepo, rev: hintRev, dirty: hintDirty})
 	}
+	candidates = append(candidates,
+		originCandidate{origin: OriginOCILabel, repo: ociRepo, rev: ociRev},
+		originCandidate{origin: OriginLabelSchema, repo: schemaRepo, rev: schemaRev},
+		originCandidate{origin: OriginPodEnv, repo: podEnvRepo, rev: podEnvRev},
+		originCandidate{origin: OriginImageEnv, repo: imgEnvRepo, rev: imgEnvRev},
+	)
 
 	var ev Evidence
 	for _, c := range candidates {
-		canInherit := c.origin == OriginOCILabel || c.origin == OriginLabelSchema || c.origin == OriginImageEnv
+		canInherit := isInheritableOrigin(c.origin)
 		baseMatch := canInherit && c.repo != "" && repoMatchesBaseImage(c.repo, baseName)
 
 		if c.repo != "" {
@@ -174,6 +194,19 @@ func Resolve(in Inputs) Evidence {
 		}
 	}
 
+	// When repository and revision come from different origins and the
+	// lower-precedence fact is from an inheritable origin, mark it unpaired
+	// so callers treat the cross-origin pairing as unverified.
+	if ev.Repository != nil && ev.Revision != nil && ev.Repository.Origin != ev.Revision.Origin {
+		lower := ev.Revision
+		if originRank(ev.Repository.Origin) > originRank(ev.Revision.Origin) {
+			lower = ev.Repository
+		}
+		if isInheritableOrigin(lower.Origin) && lower.Suspect == "" {
+			lower.Suspect = SuspectUnpaired
+		}
+	}
+
 	if ev.Revision == nil {
 		if sha, ok := parseTagCandidate(in.Tag); ok {
 			ev.RevisionCandidate = &Fact{
@@ -184,6 +217,27 @@ func Resolve(in Inputs) Evidence {
 	}
 
 	return ev
+}
+
+func isInheritableOrigin(o Origin) bool {
+	return o == OriginOCILabel || o == OriginLabelSchema || o == OriginImageEnv
+}
+
+func originRank(o Origin) int {
+	switch o {
+	case OriginProvenance:
+		return 1
+	case OriginOCILabel:
+		return 2
+	case OriginLabelSchema:
+		return 3
+	case OriginPodEnv:
+		return 4
+	case OriginImageEnv:
+		return 5
+	default:
+		return 6
+	}
 }
 
 func (ev *Evidence) applyFact(field string, f Fact, same func(a, b string) bool) {
@@ -254,6 +308,11 @@ func isSafeValue(s string) bool {
 		}
 	}
 	return true
+}
+
+// NormalizeRevision validates and lowercases a commit SHA (7-to-40 or 64 hex chars).
+func NormalizeRevision(raw string) (string, bool) {
+	return parseCommitRevision(raw)
 }
 
 func parseCommitRevision(raw string) (string, bool) {

@@ -45,7 +45,17 @@ type vcsMetadata struct {
 	Revision string `json:"revision"`
 }
 
+type configSourceMetadata struct {
+	URI    string `json:"uri"`
+	Digest struct {
+		SHA1 string `json:"sha1"`
+	} `json:"digest"`
+}
+
 type slsaV02Predicate struct {
+	Invocation struct {
+		ConfigSource *configSourceMetadata `json:"configSource"`
+	} `json:"invocation"`
 	Metadata struct {
 		BuildKit struct {
 			VCS *vcsMetadata `json:"vcs"`
@@ -54,6 +64,11 @@ type slsaV02Predicate struct {
 }
 
 type slsaV1Predicate struct {
+	BuildDefinition struct {
+		ExternalParameters struct {
+			ConfigSource *configSourceMetadata `json:"configSource"`
+		} `json:"externalParameters"`
+	} `json:"buildDefinition"`
 	RunDetails struct {
 		Metadata struct {
 			BuildKitMetadata struct {
@@ -64,8 +79,11 @@ type slsaV1Predicate struct {
 }
 
 // ParseProvenanceStatement extracts BuildKit VCS metadata from a raw JSON in-toto
-// SLSA v0.2 or v1 provenance statement. If subjectDigest is non-empty, at least one
-// subject must have a matching sha256 digest.
+// SLSA v0.2 or v1 provenance statement. It reads both BuildKit's resolved remote
+// Git configSource and the optional client-supplied vcs extension, preferring
+// configSource when both are present and keeping a differing vcs hint for
+// Alternatives. If subjectDigest is non-empty, at least one subject must have a
+// matching sha256 digest.
 func ParseProvenanceStatement(statement []byte, subjectDigest string) (*Provenance, error) {
 	if len(statement) > MaxProvenanceBytes {
 		return nil, ErrStatementTooLarge
@@ -95,6 +113,7 @@ func ParseProvenanceStatement(statement []byte, subjectDigest string) (*Provenan
 	}
 
 	var vcs *vcsMetadata
+	var cfgSrc *configSourceMetadata
 	switch stmt.PredicateType {
 	case slsaProvenanceV02:
 		var pred slsaV02Predicate
@@ -102,6 +121,7 @@ func ParseProvenanceStatement(statement []byte, subjectDigest string) (*Provenan
 			if err := json.Unmarshal(stmt.Predicate, &pred); err != nil {
 				return nil, fmt.Errorf("decode slsa v0.2 predicate: %w", err)
 			}
+			cfgSrc = pred.Invocation.ConfigSource
 			vcs = pred.Metadata.BuildKit.VCS
 		}
 	case slsaProvenanceV1:
@@ -110,26 +130,89 @@ func ParseProvenanceStatement(statement []byte, subjectDigest string) (*Provenan
 			if err := json.Unmarshal(stmt.Predicate, &pred); err != nil {
 				return nil, fmt.Errorf("decode slsa v1 predicate: %w", err)
 			}
+			cfgSrc = pred.BuildDefinition.ExternalParameters.ConfigSource
 			vcs = pred.RunDetails.Metadata.BuildKitMetadata.VCS
 		}
 	}
 
-	if vcs == nil {
-		return nil, nil
+	cfgRepo, cfgRev := parseConfigSource(cfgSrc)
+
+	var vcsRepo, vcsRev string
+	var vcsDirty bool
+	if vcs != nil {
+		if norm, ok := NormalizeRepositoryURL(vcs.Source); ok {
+			vcsRepo = norm
+		}
+		if sha, dirty, ok := parseProvenanceRevision(vcs.Revision); ok {
+			vcsRev = sha
+			vcsDirty = dirty
+		}
 	}
 
 	var prov Provenance
-	if norm, ok := NormalizeRepositoryURL(vcs.Source); ok {
-		prov.Source = norm
+	switch {
+	case cfgRepo != "":
+		prov.Source = cfgRepo
+		if vcsRepo != "" && !reposEqual(cfgRepo, vcsRepo) {
+			prov.HintSource = vcsRepo
+		}
+	case vcsRepo != "":
+		prov.Source = vcsRepo
 	}
-	if sha, dirty, ok := parseProvenanceRevision(vcs.Revision); ok {
-		prov.Revision = sha
-		prov.Dirty = dirty
+
+	switch {
+	case cfgRev != "":
+		prov.Revision = cfgRev
+		if vcsRev != "" && !revisionsAgree(cfgRev, vcsRev) {
+			prov.HintRevision = vcsRev
+			prov.HintDirty = vcsDirty
+		}
+	case vcsRev != "":
+		prov.Revision = vcsRev
+		prov.Dirty = vcsDirty
 	}
+
 	if prov.Source == "" && prov.Revision == "" {
 		return nil, nil
 	}
 	return &prov, nil
+}
+
+func parseConfigSource(cs *configSourceMetadata) (repo, rev string) {
+	if cs == nil {
+		return "", ""
+	}
+	if sha, dirty, ok := parseProvenanceRevision(cs.Digest.SHA1); ok && !dirty && len(sha) == 40 {
+		rev = sha
+	}
+	rawURI := strings.TrimSpace(cs.URI)
+	if rawURI == "" {
+		return "", rev
+	}
+	// BuildKit remote-Git URIs carry "#ref" or "#ref:subdir" fragments; strip
+	// before normalization so SCP-style and hierarchical Git URIs both normalize.
+	stripped, _, _ := strings.Cut(rawURI, "#")
+	if rev == "" && !looksLikeGitConfigURI(stripped) {
+		return "", ""
+	}
+	if norm, ok := NormalizeRepositoryURL(stripped); ok {
+		repo = norm
+	}
+	return repo, rev
+}
+
+func looksLikeGitConfigURI(uri string) bool {
+	lower := strings.ToLower(uri)
+	if strings.HasPrefix(lower, "git://") || strings.HasPrefix(lower, "ssh://") {
+		return true
+	}
+	if !strings.Contains(uri, "://") {
+		// SCP-style git@host:org/repo.git
+		_, ok := scpToSSHURL(uri)
+		return ok
+	}
+	beforeQuery, _, _ := strings.Cut(lower, "?")
+	return strings.HasSuffix(strings.TrimRight(beforeQuery, "/"), ".git")
 }
 
 func matchesSubjectSHA256(subjects []inTotoSubject, want string) bool {

@@ -292,7 +292,7 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
-			name: "mixed per-field origins: provenance repo + oci revision",
+			name: "mixed per-field origins: provenance repo + inheritable oci revision marks revision unpaired",
 			in: Inputs{
 				Provenance: &Provenance{
 					Source: "https://github.com/acme/api",
@@ -303,7 +303,85 @@ func TestResolve(t *testing.T) {
 			},
 			want: Evidence{
 				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
-				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectUnpaired},
+			},
+		},
+		{
+			name: "mixed per-field origins: provenance revision + inheritable oci repo marks repo unpaired",
+			in: Inputs{
+				Provenance: &Provenance{
+					Revision: shaA,
+				},
+				Labels: map[string]string{
+					"org.opencontainers.image.source": "https://github.com/chainguard-images/images",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectUnpaired},
+				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
+			},
+		},
+		{
+			name: "mixed per-field origins: oci repo + label-schema revision marks lower inheritable unpaired",
+			in: Inputs{
+				Labels: map[string]string{
+					"org.opencontainers.image.source": "https://github.com/acme/api",
+					"org.label-schema.vcs-ref":        "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginLabelSchema, Suspect: SuspectUnpaired},
+			},
+		},
+		{
+			name: "mixed per-field origins: pod-env repo + inheritable image-env revision marks image-env unpaired",
+			in: Inputs{
+				PodEnv: map[string]string{
+					"DD_GIT_REPOSITORY_URL": "https://github.com/acme/api",
+				},
+				ImageEnv: []string{
+					"DD_GIT_COMMIT_SHA=abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginPodEnv},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginImageEnv, Suspect: SuspectUnpaired},
+			},
+		},
+		{
+			name: "mixed per-field origins: provenance repo + non-inheritable pod-env revision is not unpaired",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source: "https://github.com/acme/api",
+				},
+				PodEnv: map[string]string{
+					"DD_GIT_COMMIT_SHA": "abcdef1",
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginPodEnv},
+			},
+		},
+		{
+			name: "configSource provenance wins over client vcs hint and records hint in alternatives",
+			in: Inputs{
+				Provenance: &Provenance{
+					Source:       "https://github.com/acme/actual",
+					Revision:     shaA,
+					HintSource:   "https://github.com/acme/client-hint",
+					HintRevision: shaB,
+					HintDirty:    true,
+				},
+			},
+			want: Evidence{
+				Repository: &Fact{Value: "https://github.com/acme/actual", Origin: OriginProvenance},
+				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
+				Alternatives: []Alternative{
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/client-hint", Origin: OriginProvenance}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginProvenance, Suspect: SuspectDirtyCheckout}},
+				},
 			},
 		},
 		{
