@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"reflect"
 	"strings"
@@ -73,10 +75,17 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 
 	var mu sync.Mutex
 	stripMarkerNext := false
+	plainText404Next := false
 	patchCount := 0
 	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if plainText404Next && r.Method == http.MethodGet {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, "proxy 404")
+			return
+		}
 		obj, ok := objects[r.URL.Path]
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -303,7 +312,34 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 	}
 	mu.Lock()
 	objects["/apis/apps/v1/namespaces/shop/deployments/web"] = origDep
+	plainText404Next = true
+	patchesBefore := patchCount
 	mu.Unlock()
+	var auditBuf bytes.Buffer
+	prevLogOut := log.Writer()
+	log.SetOutput(&auditBuf)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/observe", pkgactions.ObserveRequest{
+		ExecutionID: "restart-proxy-404", Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, FromPreview: &prev1.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable || decodeD4Error(t, rec).Retry != pkgactions.RetryLater {
+		log.SetOutput(prevLogOut)
+		t.Fatalf("proxy 404 restart observe status=%d body=%s, want 503 retry:later", rec.Code, rec.Body.String())
+	}
+	auditBuf.Reset()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-proxy-404", FromPreview: &prev1.FromPreview,
+	}, nil)
+	log.SetOutput(prevLogOut)
+	mu.Lock()
+	plainText404Next = false
+	mu.Unlock()
+	if e := decodeD4Error(t, rec); rec.Code != http.StatusServiceUnavailable || e.Code != pkgactions.ErrCodeTemporarilyUnavailable ||
+		e.Retry != pkgactions.RetryLater || e.Dispatch != pkgactions.DispatchNotDispatched || patchCount != patchesBefore {
+		t.Fatalf("proxy 404 restart execute status=%d err=%+v patches=%d/%d", rec.Code, e, patchCount, patchesBefore)
+	}
+	if logged := auditBuf.String(); !strings.Contains(logged, `outcome="no-write"`) || !strings.Contains(logged, `invocationID="restart-proxy-404"`) {
+		t.Fatalf("proxy 404 restart audit = %q, want outcome=\"no-write\" and invocationID", logged)
+	}
 
 	// 3. Admission stripping restart marker -> 503 dispatch_unknown, retry: none.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/StatefulSet/restart/preview",
@@ -849,6 +885,8 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	createCount := 0
 	cronJobDeleted := false
 	denyJobGetSAR := false
+	synthetic409OnCreate := false
+	plainText404JobGet := false
 	raceJobOnCreate := map[string]map[string]any{}
 	var sarChecked []authv1.ResourceAttributes
 	var onCronJobGet func()
@@ -910,6 +948,13 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 				delete(raceJobOnCreate, name)
 				jobs[name] = raced
 			}
+			if synthetic409OnCreate {
+				synthetic409OnCreate = false
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusConflict)
+				_, _ = io.WriteString(w, "gateway conflict")
+				return
+			}
 			if _, exists := jobs[name]; exists {
 				w.WriteHeader(http.StatusConflict)
 				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "AlreadyExists", "code": 409})
@@ -924,6 +969,12 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/") && r.Method == http.MethodGet {
+			if plainText404JobGet {
+				w.Header().Set("Content-Type", "text/plain")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, "proxy 404")
+				return
+			}
 			name := strings.TrimPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/")
 			job, ok := jobs[name]
 			if !ok {
@@ -1164,8 +1215,8 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("orphaned observe status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeExecutionConflict || e.Retry != pkgactions.RetryNone || !strings.Contains(e.Message, "incomplete controller ownerReference provenance") {
-		t.Fatalf("orphaned observe error = %+v, want execution_conflict with incomplete provenance message", e)
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeExecutionConflict || e.Retry != pkgactions.RetryNone || !strings.Contains(e.Message, "without matching attempt provenance") {
+		t.Fatalf("orphaned observe error = %+v, want execution_conflict provenance diagnostic", e)
 	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
 		ExecutionID: "cj-orphaned-1", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
@@ -1173,8 +1224,8 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("orphaned execute status=%d body=%s", rec.Code, rec.Body.String())
 	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeExecutionConflict || !strings.Contains(e.Message, "incomplete controller ownerReference provenance") {
-		t.Fatalf("orphaned execute error = %+v, want execution_conflict with incomplete provenance message", e)
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeExecutionConflict || !strings.Contains(e.Message, "without matching attempt provenance") {
+		t.Fatalf("orphaned execute error = %+v, want execution_conflict provenance diagnostic", e)
 	}
 
 	// 9. Sibling replay interleaving: concurrent Job lands AND source CronJob is deleted between
@@ -1212,6 +1263,71 @@ func TestMountedD4CronJobTriggerReplayObserveAccessAndConflicts(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), `"executedAs"`) || strings.Contains(rec.Body.String(), "bob@example.com") {
 		t.Fatalf("interleaved CronJob replay must omit executedAs: %s", rec.Body.String())
+	}
+
+	// 10. Synthetic plain-text POST 409 recovers matching durable Job as unattributed 200 applied,
+	// but returns 503 dispatch_unknown (never definite execution_conflict) if GET finds a different holder.
+	synthMatchName := k8score.DeriveCronJobTriggerJobName("ops", "nightly", "cj-synth-match")
+	synthDiffName := k8score.DeriveCronJobTriggerJobName("ops", "nightly", "cj-synth-diff")
+	mu.Lock()
+	cronJobDeleted = false
+	raceJobOnCreate[synthMatchName] = map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{
+			"namespace": "ops", "name": synthMatchName, "uid": "uid-synth-match",
+			"annotations": map[string]any{
+				resourceactions.ExecutionIDAnnotation:      "cj-synth-match",
+				resourceactions.ActionProvenanceAnnotation: interleaveProv,
+			},
+			"ownerReferences": []any{map[string]any{
+				"apiVersion": "batch/v1", "kind": "CronJob", "name": "nightly", "uid": "uid-cj", "controller": true,
+			}},
+		},
+	}
+	synthetic409OnCreate = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		ExecutionID: "cj-synth-match", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, bob)
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), `"executedAs"`) {
+		t.Fatalf("synthetic 409 matching receipt status=%d body=%s, want unattributed 200", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	raceJobOnCreate[synthDiffName] = map[string]any{
+		"apiVersion": "batch/v1", "kind": "Job",
+		"metadata": map[string]any{"namespace": "ops", "name": synthDiffName, "uid": "uid-other-holder"},
+	}
+	synthetic409OnCreate = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		ExecutionID: "cj-synth-diff", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, bob)
+	if e := decodeD4Error(t, rec); rec.Code != http.StatusServiceUnavailable || e.Code != pkgactions.ErrCodeDispatchUnknown ||
+		e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
+		t.Fatalf("synthetic 409 different holder status=%d err=%+v, want 503 dispatch_unknown/none/unknown", rec.Code, e)
+	}
+
+	// 11. Unstructured proxy 404 on Job replay lookup fails closed as retryable 503 (never proves absence or dispatches).
+	mu.Lock()
+	plainText404JobGet = true
+	createsBefore404 := createCount
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/observe", pkgactions.ObserveRequest{
+		ExecutionID: "cj-proxy-404", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, nil)
+	if e := decodeD4Error(t, rec); rec.Code != http.StatusServiceUnavailable || e.Code != pkgactions.ErrCodeTemporarilyUnavailable || e.Retry != pkgactions.RetryLater {
+		t.Fatalf("proxy 404 cronjob observe status=%d err=%+v, want 503 retry:later", rec.Code, e)
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/trigger/execute", pkgactions.ExecuteRequest{
+		ExecutionID: "cj-proxy-404", Target: pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, FromPreview: &prev.FromPreview,
+	}, bob)
+	mu.Lock()
+	plainText404JobGet = false
+	mu.Unlock()
+	if e := decodeD4Error(t, rec); rec.Code != http.StatusServiceUnavailable || e.Code != pkgactions.ErrCodeTemporarilyUnavailable ||
+		e.Retry != pkgactions.RetryLater || e.Dispatch != pkgactions.DispatchNotDispatched || createCount != createsBefore404 {
+		t.Fatalf("proxy 404 cronjob execute status=%d err=%+v creates=%d/%d", rec.Code, e, createCount, createsBefore404)
 	}
 }
 
@@ -1548,46 +1664,10 @@ func TestMountedD4RestartDigestDriftAndFixedTimestampRetry(t *testing.T) {
 		wantGets     int
 		wantErrCode  pkgactions.ErrorCode
 	}{
-		{
-			name:         "initial_prepare_matching_replay",
-			execID:       "restart-race-initial-match",
-			triggerOnGet: 2,
-			provenance:   wantProv,
-			wantStatus:   http.StatusOK,
-			wantPatches:  0,
-			wantGets:     2,
-		},
-		{
-			name:         "initial_prepare_mismatched_provenance",
-			execID:       "restart-race-initial-conflict",
-			triggerOnGet: 2,
-			provenance:   wrongProv,
-			wantStatus:   http.StatusConflict,
-			wantPatches:  0,
-			wantGets:     2,
-			wantErrCode:  pkgactions.ErrCodeExecutionConflict,
-		},
-		{
-			name:         "conflict_reprepare_matching_replay",
-			execID:       "restart-race-retry-match",
-			conflictOnce: true,
-			triggerOnGet: 4,
-			provenance:   wantProv,
-			wantStatus:   http.StatusOK,
-			wantPatches:  1,
-			wantGets:     4,
-		},
-		{
-			name:         "conflict_reprepare_mismatched_provenance",
-			execID:       "restart-race-retry-conflict",
-			conflictOnce: true,
-			triggerOnGet: 4,
-			provenance:   wrongProv,
-			wantStatus:   http.StatusConflict,
-			wantPatches:  1,
-			wantGets:     4,
-			wantErrCode:  pkgactions.ErrCodeExecutionConflict,
-		},
+		{"initial_prepare_matching_replay", "restart-race-initial-match", false, 2, wantProv, http.StatusOK, 0, 3, ""},
+		{"initial_prepare_mismatched_provenance", "restart-race-initial-conflict", false, 2, wrongProv, http.StatusConflict, 0, 3, pkgactions.ErrCodeExecutionConflict},
+		{"conflict_reprepare_matching_replay", "restart-race-retry-match", true, 4, wantProv, http.StatusOK, 1, 5, ""},
+		{"conflict_reprepare_mismatched_provenance", "restart-race-retry-conflict", true, 4, wrongProv, http.StatusConflict, 1, 5, pkgactions.ErrCodeExecutionConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetCleanDep("10")

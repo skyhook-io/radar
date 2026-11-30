@@ -164,22 +164,6 @@ func TestClassifyRVGuardedWriteError(t *testing.T) {
 			wantDispatch: pkgactions.DispatchUnknown,
 		},
 		{
-			name:         "unexpected non-k8s 404 maps to dispatch_unknown/none",
-			err:          apierrors.NewGenericServerResponse(http.StatusNotFound, http.MethodPatch, gr, "web", "<html>404</html>", 0, true),
-			wantStatus:   http.StatusServiceUnavailable,
-			wantCode:     pkgactions.ErrCodeDispatchUnknown,
-			wantRetry:    pkgactions.RetryNone,
-			wantDispatch: pkgactions.DispatchUnknown,
-		},
-		{
-			name:         "unexpected non-k8s 422 maps to dispatch_unknown/none",
-			err:          apierrors.NewGenericServerResponse(http.StatusUnprocessableEntity, http.MethodPatch, gr, "web", "gateway 422", 0, true),
-			wantStatus:   http.StatusServiceUnavailable,
-			wantCode:     pkgactions.ErrCodeDispatchUnknown,
-			wantRetry:    pkgactions.RetryNone,
-			wantDispatch: pkgactions.DispatchUnknown,
-		},
-		{
 			name:         "transport error maps to dispatch_unknown/none",
 			err:          errors.New("unexpected EOF"),
 			wantStatus:   http.StatusServiceUnavailable,

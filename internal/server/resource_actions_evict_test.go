@@ -381,6 +381,7 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 		{"typeless_200_status_json", http.StatusOK, "application/json", `{"status":"Success"}`, nil, ""},
 		{"truncated_201_json", http.StatusCreated, "application/json", `{"kind":"Status","status":"Succ`, nil, ""},
 		{"non_success_200_status", http.StatusOK, "application/json", statusJSON(429, metav1.StatusReasonTooManyRequests, "secret-200", pdbCause("budget")), nil, "secret-200"},
+		{"post_403_mismatched_429_pdb_body", http.StatusForbidden, "application/json", statusJSON(429, metav1.StatusReasonTooManyRequests, "secret-403-429", pdbCause("budget")), nil, "secret-403-429"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
@@ -474,60 +475,32 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 	})
 
 	t.Run("target_replaced_and_terminal_or_terminating_drift_refuse_before_post", func(t *testing.T) {
-		mu.Lock()
-		origUID := pod.UID
-		origOwners := pod.OwnerReferences
-		origPhase := pod.Status.Phase
-		origDel := pod.DeletionTimestamp
-		mu.Unlock()
-		defer func() {
-			mu.Lock()
-			pod.UID = origUID
-			pod.OwnerReferences = origOwners
-			pod.Status.Phase = origPhase
-			pod.DeletionTimestamp = origDel
-			mu.Unlock()
-		}()
-
-		// Replacement Pod with different UID reports 409 target_replaced (even if unmanaged), 0 POSTs.
-		mu.Lock()
-		pod.UID = "pod-uid-replacement"
-		pod.OwnerReferences = nil
-		before := evictPostCount
-		mu.Unlock()
-		rec := execEvict(t, "evict-replaced", &prev.FromPreview)
-		e := decodeD4Error(t, rec)
-		if rec.Code != http.StatusConflict || e.Code != pkgactions.ErrCodeTargetReplaced ||
-			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
-			t.Fatalf("replaced pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
-		}
-
-		// Same-UID Pod reaching Succeeded or Terminating reports 422 action_not_applicable, 0 POSTs.
-		mu.Lock()
-		pod.UID = origUID
-		pod.OwnerReferences = origOwners
-		pod.Status.Phase = corev1.PodSucceeded
-		before = evictPostCount
-		mu.Unlock()
-		rec = execEvict(t, "evict-succeeded", &prev.FromPreview)
-		e = decodeD4Error(t, rec)
-		if rec.Code != http.StatusUnprocessableEntity || e.Code != pkgactions.ErrCodeActionNotApplicable ||
-			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
-			t.Fatalf("succeeded pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
-		}
-
+		origUID, origOwners, origPhase, origDel := pod.UID, pod.OwnerReferences, pod.Status.Phase, pod.DeletionTimestamp
 		now := metav1.Now()
-		mu.Lock()
-		pod.Status.Phase = origPhase
-		pod.DeletionTimestamp = &now
-		before = evictPostCount
-		mu.Unlock()
-		rec = execEvict(t, "evict-terminating", &prev.FromPreview)
-		e = decodeD4Error(t, rec)
-		if rec.Code != http.StatusUnprocessableEntity || e.Code != pkgactions.ErrCodeActionNotApplicable ||
-			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
-			t.Fatalf("terminating pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
+		for _, tc := range []struct {
+			name       string
+			mutate     func()
+			wantStatus int
+			wantCode   pkgactions.ErrorCode
+		}{
+			{"replaced_unmanaged", func() { pod.UID = "pod-uid-replacement"; pod.OwnerReferences = nil }, http.StatusConflict, pkgactions.ErrCodeTargetReplaced},
+			{"succeeded", func() { pod.Status.Phase = corev1.PodSucceeded }, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable},
+			{"terminating", func() { pod.DeletionTimestamp = &now }, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable},
+		} {
+			mu.Lock()
+			pod.UID, pod.OwnerReferences, pod.Status.Phase, pod.DeletionTimestamp = origUID, origOwners, origPhase, origDel
+			tc.mutate()
+			before := evictPostCount
+			mu.Unlock()
+			rec := execEvict(t, "evict-"+tc.name, &prev.FromPreview)
+			e := decodeD4Error(t, rec)
+			if rec.Code != tc.wantStatus || e.Code != tc.wantCode || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
+				t.Fatalf("%s status=%d err=%+v postCount=%d/%d", tc.name, rec.Code, e, evictPostCount, before)
+			}
 		}
+		mu.Lock()
+		pod.UID, pod.OwnerReferences, pod.Status.Phase, pod.DeletionTimestamp = origUID, origOwners, origPhase, origDel
+		mu.Unlock()
 	})
 
 	// 9. Observe is off for eviction -> 422 action_not_applicable.

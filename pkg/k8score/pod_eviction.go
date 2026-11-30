@@ -213,13 +213,20 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 			// every serializer negotiated by the client (including protobuf).
 			obj, err := res.Get()
 			if err != nil {
-				// Never propagate a StatusError synthesized from a 2xx body (for
-				// example a 200 carrying StatusFailure with code 429) as an HTTP 429
-				// PDB denial.
+				// Require the real HTTP wire status to agree before propagating a
+				// structured error: a 2xx carrying StatusFailure or a non-429 HTTP
+				// response (for example 403) whose body claims 429 + DisruptionBudget
+				// must stay an unknown eviction error rather than PDB retry-later.
 				if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
 					return fmt.Errorf("pod eviction returned HTTP %d without a confirmed Kubernetes Status Success: %s", statusCode, err.Error())
 				}
+				if statusCode != 0 && statusCode != http.StatusTooManyRequests && IsPodEvictionPDBDenied(err) {
+					return fmt.Errorf("pod eviction returned HTTP %d with mismatched 429 PDB status body: %s", statusCode, err.Error())
+				}
 				return err
+			}
+			if statusCode != 0 && (statusCode < http.StatusOK || statusCode >= http.StatusMultipleChoices) {
+				return fmt.Errorf("pod eviction returned unexpected HTTP %d", statusCode)
 			}
 			status, ok := obj.(*metav1.Status)
 			if !ok || status.Status != metav1.StatusSuccess {
