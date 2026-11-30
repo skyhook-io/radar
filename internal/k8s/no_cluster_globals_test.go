@@ -18,7 +18,7 @@ import (
 
 func TestNoClusterGlobals(t *testing.T) {
 	for _, dir := range []string{
-		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server",
+		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server", "../mcp",
 		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
 	} {
 		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
@@ -82,7 +82,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	}
 	removed := map[string][]string{
 		"helm":        {"uninstallStarts"},
-		"k8s":         {"RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
+		"k8s":         {"SetSessionStopper", "sessionStopFunc", "RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
 		"portforward": {"onForwardLost", "SetOnForwardLost"},
 		"prometheus": {"discoveryGate", "RegisterRediscoverySignals", "observeResourceChange", "globalClient", "GetClient", "ClientForOperation", "clientMu",
 			"activeRelay", "relayHooks", "relayHooksMu", "notifyRelayChange", "OnRelayChange", "EnableRelay", "DisableRelay", "RelayActive", "OperatorScopeDuringRelay",
@@ -99,7 +99,8 @@ func checkClusterGlobals(t *testing.T, dir string) {
 			"InitializeWithPortForwards", "ReinitializeWithPortForwards", "Reset"},
 		"openobserve": {"Default"},
 		"connections": {"RegisterRefresh", "Refresh", "refreshMu", "refreshOperation"},
-		"server":      {"lastUsageTrafficSource"},
+		"upgrade":     {"upgradeScanMemoSingleton", "upgradeScanMemoSingletonOnce", "getUpgradeScanMemo"},
+		"server":      {"lastUsageTrafficSource", "pfManager", "execManager", "StopAllSessions", "StopAllPortForwards", "StopAllExecSessions"},
 	}
 	for _, name := range removed[pkg.Name] {
 		switch obj := checked.Scope().Lookup(name).(type) {
@@ -119,7 +120,14 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
 		"GetClient", "GetClientInterface", "GetConfig", "Current",
 		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
+		"SnapshotCaches", "ReadableCacheForKind",
 		"UserClient", "UserDynamicClient", "UserConfig",
+	}
+	allowedGetterFuncs := map[string]map[string][]string{
+		"mcp": {
+			// Process-wide fallback permission cache keys unbound reads by installed client generation.
+			"getPermCache": {"Current"},
+		},
 	}
 	installedWrappers := []string{
 		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
@@ -142,7 +150,7 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	switch pkg.Name {
 	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
 		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
-		"servicehttp", "reachability":
+		"servicehttp", "reachability", "mcp":
 		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
 	case "helm", "prometheus", "argocd", "traffic":
 		bannedGetters = installedGetters
@@ -150,13 +158,35 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
 	}
 	if len(bannedGetters) > 0 {
-		for ident, obj := range info.Uses {
-			fn, isFunc := obj.(*types.Func)
-			if isFunc && fn.Signature().Recv() == nil &&
-				obj.Pkg() != nil && obj.Pkg().Path() == "github.com/skyhook-io/radar/internal/k8s" &&
-				slices.Contains(bannedGetters, obj.Name()) {
-				t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		allowed := allowedGetterFuncs[pkg.Name]
+		checkIdent := func(ident *ast.Ident, enclosing string) {
+			fn, ok := info.Uses[ident].(*types.Func)
+			if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" || !slices.Contains(bannedGetters, fn.Name()) {
+				return
 			}
+			if slices.Contains(allowed[enclosing], fn.Name()) {
+				return
+			}
+			t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		}
+		for _, file := range files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.FuncDecl:
+					if node.Body != nil {
+						ast.Inspect(node.Body, func(inner ast.Node) bool {
+							if ident, ok := inner.(*ast.Ident); ok {
+								checkIdent(ident, node.Name.Name)
+							}
+							return true
+						})
+					}
+					return false
+				case *ast.Ident:
+					checkIdent(node, "")
+				}
+				return true
+			})
 		}
 	}
 	for _, name := range checked.Scope().Names() {
@@ -194,7 +224,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		if name == "helmResetFunc" || name == "helmReinitFunc" {
 			t.Errorf("%s: Helm operations use the request connection and need no switch callback", name)
 		}
-		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
+		// mcpPermCacheOnce initializes the unbound-caller fallback PermissionCache; bound requests use k8s.PermissionCacheFor.
+		cacheOnce := strings.Contains(lowerName, "cacheonce") && !(pkg.Name == "mcp" && name == "mcpPermCacheOnce")
+		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || cacheOnce || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
 			t.Errorf("%s: %s has type %s: cluster state belongs on *Connection", fset.Position(v.Pos()), name, typeName)
 		}
 	}
@@ -307,21 +339,13 @@ func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast
 		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
 	)
 	allowed := map[string]bool{
-		"(*Server).refreshAIEngine":                 true, // Long-lived AI run manager callback has no request context.
-		"(*Server).handleSetActiveNamespace":        true, // Connection-lifecycle handler for namespace rescope.
-		"(*Server).canReadUserSAR":                  true, // SSE change authorizer runs SARs on the installed cluster across switches.
-		"(*Server).handleSwitchContext":             true, // Connection-lifecycle handler for context switching.
-		"(*Server).handleConnectionStatus":          true, // Connection-lifecycle handler reporting installed connection status.
-		"(*Server).handleConnectionRetry":           true, // Connection-lifecycle handler retrying the installed connection.
-		"currentPermissionConnection":               true, // Server-wide permission cache key callback has no request context.
-		"(*Server).newSSEChangeAuthorizer":          true, // Long-lived SSE stream memo keyed by the installed context name.
-		"(*SSEBroadcaster).watchDeferredSync":       true, // SSE background worker has no request context.
-		"(*SSEBroadcaster).watchResourceChanges":    true, // SSE background worker has no request context.
-		"(*SSEBroadcaster).broadcastTopologyUpdate": true, // SSE broadcaster worker has no request context.
-		"(*SSEBroadcaster).HandleSSE":               true, // SSE broadcaster stream handler is shared across switches.
-		"(*Server).logStartupSummaryBlock":          true, // Startup banner logged once outside any request.
-		"clusterSample":                             true, // Background usage sampler has no request context.
-		"servedIntegrations":                        true, // Background usage sampler has no request context.
+		"(*Server).refreshAIEngine":          true, // Long-lived AI run manager callback has no request context.
+		"(*Server).handleSetActiveNamespace": true, // Connection-lifecycle handler for namespace rescope.
+		"(*Server).handleSwitchContext":      true, // Connection-lifecycle handler for context switching.
+		"(*Server).handleConnectionStatus":   true, // Connection-lifecycle handler reporting installed connection status.
+		"(*Server).handleConnectionRetry":    true, // Connection-lifecycle handler retrying the installed connection.
+		"currentPermissionConnection":        true, // Server-wide permission cache key callback has no request context.
+		"(*Server).logStartupSummaryBlock":   true, // Startup banner logged once outside any request.
 	}
 	enclosingName := func(decl ast.Decl) string {
 		fn, ok := decl.(*ast.FuncDecl)

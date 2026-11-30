@@ -284,6 +284,8 @@ func TestBoundWriteRoutesRefuseStaleConnection(t *testing.T) {
 		{http.MethodPost, "/api/capi/clusters/default/workload-1/connect"},
 		{http.MethodPost, "/api/trace/services/default/web/in-cluster"},
 		{http.MethodPost, "/api/cnpg/clusters/db/main/restore-validation"},
+		{http.MethodPost, "/api/diagnose/runs"},
+		{http.MethodPost, "/api/diagnose/runs/run-1/turns"},
 	} {
 		req := httptest.NewRequest(route.method, route.path, strings.NewReader("{}"))
 		req.Header.Set("Content-Type", "application/json")

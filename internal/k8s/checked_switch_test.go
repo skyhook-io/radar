@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/timeline"
+
 	"k8s.io/client-go/rest"
 
 	"k8s.io/client-go/tools/clientcmd"
@@ -34,8 +36,10 @@ func writeServerKubeconfig(t *testing.T, dir, filename, ctxName, server string) 
 }
 
 // setupCheckedSwitch registers a "current" and a "target" context, marks the
-// session connected to "current", and reports whether teardown started.
-func setupCheckedSwitch(t *testing.T, targetServer string, connected bool) (targetPath string, tornDown *bool) {
+// session connected to "current", and returns a helper reporting whether
+// teardown began (admission retired when connected, or before-switch fired when
+// disconnected).
+func setupCheckedSwitch(t *testing.T, targetServer string, connected bool) (targetPath string, tornDown func() bool) {
 	t.Helper()
 	ResetTestState()
 	t.Cleanup(ResetTestState)
@@ -69,10 +73,23 @@ func setupCheckedSwitch(t *testing.T, targetServer string, connected bool) (targ
 	}
 	PublishTestConnectionStatus(ConnectionStatus{State: state, Context: "current"})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
-	return targetPath, &stopped
+	if connected {
+		admission, err := CaptureServingConnection()
+		if err != nil {
+			t.Fatalf("capture serving connection: %v", err)
+		}
+		return targetPath, func() bool {
+			select {
+			case <-admission.Done():
+				return true
+			default:
+				return false
+			}
+		}
+	}
+	var beforeSwitch atomic.Bool
+	OnBeforeContextSwitch(func(string) { beforeSwitch.Store(true) })
+	return targetPath, beforeSwitch.Load
 }
 
 func unreachableServer(t *testing.T) string {
@@ -97,8 +114,8 @@ func TestCheckedSwitchRefusesUnreachableTargetBeforeTeardown(t *testing.T) {
 	if got := ClassifyError(probeErr.Err); got != "network" {
 		t.Fatalf("errorType = %q, want network", got)
 	}
-	if *tornDown {
-		t.Fatal("sessions were stopped for a switch whose target was unreachable")
+	if tornDown() {
+		t.Fatal("admission retired for a switch whose target was unreachable")
 	}
 	if got := GetContextName(); got != "current" {
 		t.Fatalf("active context = %q, want current", got)
@@ -125,8 +142,8 @@ func TestCheckedSwitchClassifiesRejectedCredentials(t *testing.T) {
 	if got := ClassifyError(probeErr.Err); got != "auth-rejected" {
 		t.Fatalf("errorType = %q, want auth-rejected", got)
 	}
-	if *tornDown {
-		t.Fatal("sessions were stopped for a switch whose credentials were rejected")
+	if tornDown() {
+		t.Fatal("admission retired for a switch whose credentials were rejected")
 	}
 }
 
@@ -142,7 +159,7 @@ func TestCheckedSwitchSkipsCheckWhenDisconnected(t *testing.T) {
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("disconnected switch was refused by the pre-teardown check: %v", err)
 	}
-	if !*tornDown {
+	if !tornDown() {
 		t.Fatal("expected the existing switch path, which tears down before connecting")
 	}
 }
@@ -160,8 +177,8 @@ func TestCheckedSwitchAbandonsWhenTargetSourceChanged(t *testing.T) {
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if *tornDown {
-		t.Fatal("sessions were stopped although the checked target changed")
+	if tornDown() {
+		t.Fatal("admission retired although the checked target changed")
 	}
 }
 
@@ -178,8 +195,8 @@ func TestCheckedSwitchAbandonsWhenRequestCancelled(t *testing.T) {
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if *tornDown {
-		t.Fatal("sessions were stopped after the person stopped waiting")
+	if tornDown() {
+		t.Fatal("admission retired after the person stopped waiting")
 	}
 }
 
@@ -277,8 +294,8 @@ func TestCheckedSwitchToReachableTargetCompletes(t *testing.T) {
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("reachable target was refused: %v", err)
 	}
-	if !*tornDown {
-		t.Fatal("the previous cluster's sessions were not stopped")
+	if !tornDown() {
+		t.Fatal("the previous admission did not retire")
 	}
 	if got := GetContextName(); got != "target" {
 		t.Fatalf("active context = %q, want target", got)
@@ -329,4 +346,66 @@ func TestCheckedSwitchNamesAStuckCredentialPlugin(t *testing.T) {
 	if credentialPluginStuck(cancelled, prepared, stuck) {
 		t.Fatal("a request the person abandoned says nothing about the plugin")
 	}
+}
+
+func TestCAPISwitchDiscardsOnlyBeforeCandidateInstall(t *testing.T) {
+	var versionHits atomic.Int32
+	apiURL := versionOnlyServer(t, &versionHits)
+	_, tornDown := setupCheckedSwitch(t, apiURL, true)
+	management := Current()
+	path := writeServerKubeconfig(t, t.TempDir(), "workload.yaml", "workload", apiURL)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	merge := func() (string, string) {
+		t.Helper()
+		name, source, created, err := MergeAndSwitchContext(data, "workload", "workload-binding")
+		if err != nil || !created {
+			t.Fatalf("merge = %q, %q, created %t, error %v", name, source, created, err)
+		}
+		t.Cleanup(func() { _ = os.Remove(source) })
+		return name, source
+	}
+
+	ForceNamespaceScope = true
+	name, refusedPath := merge()
+	err = PerformContextSwitch(name)
+	if !errors.Is(err, ErrContextSwitchPreflight) || tornDown() ||
+		Current() != management || management.PortForwards().Closed() || versionHits.Load() != 0 {
+		t.Fatalf("refusal changed the management connection: %v", err)
+	}
+	if !DiscardFailedMergedContext(refusedPath, true) {
+		t.Fatal("preflight refusal left the newly registered source")
+	}
+	if _, err := os.Stat(refusedPath); !os.IsNotExist(err) {
+		t.Fatalf("discarded source still exists: %v", err)
+	}
+
+	ForceNamespaceScope = false
+	name, selectedPath := merge()
+	initErr := errors.New("timeline unavailable")
+	RegisterTimelineInit(func(*timeline.StoreBinding) error { return initErr })
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
+	err = PerformContextSwitch(name)
+	candidate := Current()
+	source, inFileName, found := GetContextSource(name)
+	if !errors.Is(err, initErr) || !tornDown() || candidate == management ||
+		!candidate.PortForwards().Closed() || candidate.Config().Host != apiURL ||
+		candidate.ContextBinding() != "workload-binding" || source != selectedPath || inFileName != "workload" ||
+		!found || candidate.ID() != "" || GetConnectionStatus().Context != name {
+		t.Fatalf("failed open did not retain a closed CAPI candidate: status=%+v error=%v", GetConnectionStatus(), err)
+	}
+	if DiscardFailedMergedContext(selectedPath, true) {
+		t.Fatal("discard removed the selected source after installation")
+	}
+	RegisterTimelineInit(nil)
+	if err := RetryCurrentConnection(); err != nil {
+		t.Fatalf("retry from retained CAPI source: %v", err)
+	}
+	if current := Current(); current == candidate || current.ContextBinding() != candidate.ContextBinding() ||
+		current.Config().Host != apiURL || current.ID() == "" {
+		t.Fatal("Retry did not admit a fresh candidate for the selected CAPI source")
+	}
+	ResetAllSubsystems()
 }

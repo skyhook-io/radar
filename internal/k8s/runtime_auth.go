@@ -294,7 +294,6 @@ func confirmRuntimeAuthFailure(generation, operationGeneration uint64) {
 	// consumers cancel cluster-bound work; no actual switch follows.
 	notifyBeforeContextSwitch(currentContext)
 	CancelOngoingOperations()
-	stopActiveSessions()
 	ResetAllSubsystems()
 	startRuntimeAuthRecovery()
 }
@@ -472,7 +471,7 @@ func transitionConnectedToRuntimeAuthFailure(classification string) bool {
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
-		_ = set.Close()
+		safeReset("integrations", func() { _ = set.Close() })
 	}
 
 	runtimeAuthRecoveryOwed.Store(true)

@@ -14,6 +14,10 @@ Choose the path that matches what you are trying to do:
 
 ## Quick Start
 
+To check the chart's signature before it runs in your cluster, use
+[Install from OCI and verify the signature](#install-from-oci-and-verify-the-signature)
+instead.
+
 ```bash
 helm repo add skyhook https://skyhook-io.github.io/helm-charts
 helm repo update skyhook
@@ -25,6 +29,37 @@ Access via port-forward:
 kubectl port-forward svc/radar 9280:9280 -n radar
 open http://localhost:9280
 ```
+
+## Install from OCI and verify the signature
+
+Install from Radar's OCI registry when you want to confirm, before the chart
+runs in your cluster, that it is the chart Skyhook's release pipeline published
+and that nobody changed it.
+
+- Only OCI charts are signed, from chart version 1.20.3. The `helm repo add`
+  repository above is unsigned.
+- A valid signature proves who published the chart and that it is unchanged. It
+  does not mean the chart is safe to run.
+- You need Helm 3.8 or later and
+  [Cosign 3.1.4 or later](https://docs.sigstore.dev/cosign/system_config/installation/).
+  There is no key to download: GitHub issues the signing certificate during the
+  release, and Cosign checks it against the identity in the command.
+
+Set `VERSION` to the chart version you want (1.20.3 or later;
+`helm show chart oci://ghcr.io/skyhook-io/charts/radar` shows the latest).
+Check the signature, then install that same version. Run the install only if
+`cosign verify` succeeds:
+
+```bash
+VERSION="CHART_VERSION"
+cosign verify "ghcr.io/skyhook-io/charts/radar:${VERSION}" \
+  --certificate-identity https://github.com/skyhook-io/helm-charts/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+helm upgrade --install radar oci://ghcr.io/skyhook-io/charts/radar \
+  --version "$VERSION" -n radar --create-namespace
+```
+
+To use your values file, add `-f values.yaml` to the install command.
 
 ## Installation settings
 
