@@ -1,5 +1,10 @@
 package resourceactions
 
+import (
+	"encoding/json"
+	"fmt"
+)
+
 // Well-known preview fact keys emitted in PreviewResponse.Facts.
 const (
 	FactAutoscaler = "autoscaler"
@@ -46,4 +51,43 @@ type GitOpsFactController struct {
 type GitOpsFactValue struct {
 	Controllers []GitOpsFactController `json:"controllers"`
 	Via         *FactControllerRef     `json:"via,omitempty"`
+}
+
+// Autoscaler decodes a known "autoscaler" preview fact payload. Known absence
+// (nil or JSON null) and non-known states return (nil, nil); callers inspect
+// f.State and f.Reason separately.
+func (f Fact) Autoscaler() (*AutoscalerFactValue, error) {
+	val, err := decodeFactValue[AutoscalerFactValue](f)
+	if err != nil || val == nil {
+		return nil, err
+	}
+	if val.Controllers == nil {
+		return nil, fmt.Errorf("resourceactions: autoscaler fact missing controllers")
+	}
+	return val, nil
+}
+
+// GitOps decodes a known "gitops" preview fact payload. Known absence (nil or
+// JSON null) and non-known states return (nil, nil); callers inspect f.State
+// and f.Reason separately.
+func (f Fact) GitOps() (*GitOpsFactValue, error) {
+	val, err := decodeFactValue[GitOpsFactValue](f)
+	if err != nil || val == nil {
+		return nil, err
+	}
+	if val.Controllers == nil {
+		return nil, fmt.Errorf("resourceactions: gitops fact missing controllers")
+	}
+	return val, nil
+}
+
+func decodeFactValue[T any](f Fact) (*T, error) {
+	if f.State != FactStateKnown || f.Value == nil {
+		return nil, nil
+	}
+	var out *T
+	if err := json.Unmarshal(f.Value, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

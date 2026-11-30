@@ -106,35 +106,24 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		t.Fatalf("preview response preconditions = %d, want 1", len(prevResp.FromPreview.Preconditions))
 	}
 
+	decodedFacts := make(map[string]Fact, 4)
 	for _, name := range []string{"knownPresent", "knownGitOps", "knownAbsent", "incomplete"} {
 		rawFact, ok := fx.Facts[name]
 		if !ok {
 			t.Fatalf("contract_fixtures.json missing facts.%s", name)
 		}
-		assertRoundTripExact[Fact](t, "facts."+name, rawFact)
+		decodedFacts[name] = assertRoundTripExact[Fact](t, "facts."+name, rawFact)
 	}
 
-	type rawFactEnvelope struct {
-		State  FactState       `json:"state"`
-		Value  json.RawMessage `json:"value"`
-		Reason string          `json:"reason"`
+	autoFact := decodedFacts["knownPresent"]
+	if autoFact.State != FactStateKnown || autoFact.Reason != "" {
+		t.Fatalf("facts.knownPresent = (state=%q reason=%q), want known/empty", autoFact.State, autoFact.Reason)
 	}
-	decodeFactEnvelope := func(label string, raw json.RawMessage) rawFactEnvelope {
-		var env rawFactEnvelope
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&env); err != nil {
-			t.Fatalf("%s decode envelope: %v", label, err)
-		}
-		return env
+	autoVal, err := autoFact.Autoscaler()
+	if err != nil {
+		t.Fatalf("facts.knownPresent.Autoscaler(): %v", err)
 	}
-
-	autoEnv := decodeFactEnvelope("facts.knownPresent", fx.Facts["knownPresent"])
-	if autoEnv.State != FactStateKnown || autoEnv.Reason != "" {
-		t.Fatalf("facts.knownPresent envelope = (state=%q reason=%q), want known/empty", autoEnv.State, autoEnv.Reason)
-	}
-	autoVal := assertRoundTripExact[AutoscalerFactValue](t, "facts.knownPresent.value", autoEnv.Value)
-	wantAuto := AutoscalerFactValue{
+	wantAuto := &AutoscalerFactValue{
 		Controllers: []FactControllerRef{{
 			Group:     "autoscaling",
 			Kind:      "HorizontalPodAutoscaler",
@@ -143,16 +132,19 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		}},
 	}
 	if !reflect.DeepEqual(autoVal, wantAuto) {
-		t.Fatalf("facts.knownPresent.value = %#v, want %#v", autoVal, wantAuto)
+		t.Fatalf("facts.knownPresent.Autoscaler() = %#v, want %#v", autoVal, wantAuto)
 	}
 
-	gitopsEnv := decodeFactEnvelope("facts.knownGitOps", fx.Facts["knownGitOps"])
-	if gitopsEnv.State != FactStateKnown || gitopsEnv.Reason != "" {
-		t.Fatalf("facts.knownGitOps envelope = (state=%q reason=%q), want known/empty", gitopsEnv.State, gitopsEnv.Reason)
+	gitopsFact := decodedFacts["knownGitOps"]
+	if gitopsFact.State != FactStateKnown || gitopsFact.Reason != "" {
+		t.Fatalf("facts.knownGitOps = (state=%q reason=%q), want known/empty", gitopsFact.State, gitopsFact.Reason)
 	}
-	gitopsVal := assertRoundTripExact[GitOpsFactValue](t, "facts.knownGitOps.value", gitopsEnv.Value)
+	gitopsVal, err := gitopsFact.GitOps()
+	if err != nil {
+		t.Fatalf("facts.knownGitOps.GitOps(): %v", err)
+	}
 	yes, no := true, false
-	wantGitOps := GitOpsFactValue{
+	wantGitOps := &GitOpsFactValue{
 		Controllers: []GitOpsFactController{{
 			Group:     "argoproj.io",
 			Kind:      "Application",
@@ -170,17 +162,29 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		},
 	}
 	if !reflect.DeepEqual(gitopsVal, wantGitOps) {
-		t.Fatalf("facts.knownGitOps.value = %#v, want %#v", gitopsVal, wantGitOps)
+		t.Fatalf("facts.knownGitOps.GitOps() = %#v, want %#v", gitopsVal, wantGitOps)
 	}
 
-	absentEnv := decodeFactEnvelope("facts.knownAbsent", fx.Facts["knownAbsent"])
-	if absentEnv.State != FactStateKnown || absentEnv.Reason != "" || string(bytes.TrimSpace(absentEnv.Value)) != "null" {
-		t.Fatalf("facts.knownAbsent = (state=%q value=%s reason=%q), want known/null/empty", absentEnv.State, absentEnv.Value, absentEnv.Reason)
+	absentFact := decodedFacts["knownAbsent"]
+	if absentFact.State != FactStateKnown || absentFact.Reason != "" || string(bytes.TrimSpace(absentFact.Value)) != "null" {
+		t.Fatalf("facts.knownAbsent = (state=%q value=%s reason=%q), want known/null/empty", absentFact.State, absentFact.Value, absentFact.Reason)
+	}
+	if got, err := absentFact.Autoscaler(); err != nil || got != nil {
+		t.Fatalf("facts.knownAbsent.Autoscaler() = (%#v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := absentFact.GitOps(); err != nil || got != nil {
+		t.Fatalf("facts.knownAbsent.GitOps() = (%#v, %v), want (nil, nil)", got, err)
 	}
 
-	incEnv := decodeFactEnvelope("facts.incomplete", fx.Facts["incomplete"])
-	if incEnv.State != FactStateIncomplete || incEnv.Reason != "user_forbidden" || len(bytes.TrimSpace(incEnv.Value)) != 0 {
-		t.Fatalf("facts.incomplete = (state=%q value=%s reason=%q), want incomplete/omitted/user_forbidden", incEnv.State, incEnv.Value, incEnv.Reason)
+	incFact := decodedFacts["incomplete"]
+	if incFact.State != FactStateIncomplete || incFact.Reason != "user_forbidden" || len(bytes.TrimSpace(incFact.Value)) != 0 {
+		t.Fatalf("facts.incomplete = (state=%q value=%s reason=%q), want incomplete/omitted/user_forbidden", incFact.State, incFact.Value, incFact.Reason)
+	}
+	if got, err := incFact.Autoscaler(); err != nil || got != nil {
+		t.Fatalf("facts.incomplete.Autoscaler() = (%#v, %v), want (nil, nil)", got, err)
+	}
+	if got, err := incFact.GitOps(); err != nil || got != nil {
+		t.Fatalf("facts.incomplete.GitOps() = (%#v, %v), want (nil, nil)", got, err)
 	}
 
 	assertRoundTripExact[ExecuteRequest](t, "execute.request", fx.Execute.Request)

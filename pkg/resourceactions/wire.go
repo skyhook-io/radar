@@ -142,17 +142,17 @@ const (
 // Known absence serializes with literal "value": null; incomplete facts omit
 // "value" and carry "reason".
 type Fact struct {
-	State  FactState `json:"state"`
-	Value  any       `json:"value,omitempty"`
-	Reason string    `json:"reason,omitempty"`
+	State  FactState       `json:"state"`
+	Value  json.RawMessage `json:"value,omitempty"`
+	Reason string          `json:"reason,omitempty"`
 }
 
 func (f Fact) MarshalJSON() ([]byte, error) {
 	switch f.State {
 	case FactStateKnown:
 		return json.Marshal(struct {
-			State FactState `json:"state"`
-			Value any       `json:"value"`
+			State FactState       `json:"state"`
+			Value json.RawMessage `json:"value"`
 		}{
 			State: f.State,
 			Value: f.Value,
