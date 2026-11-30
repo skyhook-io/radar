@@ -59,9 +59,8 @@ func customRelationWatchKinds() []schema.GroupKind {
 
 // ReconcileCustomRelationWatches starts watches for kinds the relationship
 // rules now read, without waiting for the next periodic reconcile, and calls
-// synced once each of those watches has listed its objects (or after a
-// bound), so a topology drawn before then can be drawn again. With no kinds
-// to watch it calls nothing; the caller already refreshed.
+// synced each time one of those watches has listed its objects, so a
+// topology drawn before then can be drawn again. synced may run concurrently.
 func ReconcileCustomRelationWatches(synced func()) {
 	c := GetDynamicResourceCache()
 	if c == nil {
@@ -82,8 +81,9 @@ func ReconcileCustomRelationWatches(synced func()) {
 	}
 	go func() {
 		// Watches start asynchronously: wait for each to exist, then to list
-		// its objects, all within one bound. Each kind waits on its own, so a
-		// kind Radar may not list delays none of the others.
+		// its objects, within one bound. Each kind waits on its own and asks
+		// for a redraw once synced, so a kind Radar may not list delays none
+		// of the others. Redraw requests coalesce.
 		ctx, cancel := context.WithTimeout(context.Background(), customRelationSyncWait)
 		defer cancel()
 		var wg sync.WaitGroup
@@ -96,11 +96,12 @@ func ReconcileCustomRelationWatches(synced func()) {
 					case <-time.After(250 * time.Millisecond):
 					}
 				}
-				c.WaitForSyncContext(ctx, gvr, "")
+				if c.WaitForSyncContext(ctx, gvr, "") {
+					synced()
+				}
 			})
 		}
 		wg.Wait()
-		synced()
 	}()
 }
 
