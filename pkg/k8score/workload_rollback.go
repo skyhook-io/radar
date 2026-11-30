@@ -358,12 +358,57 @@ func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeA
 		!apiequality.Semantic.DeepEqual(before.Spec.Tolerations, after.Spec.Tolerations) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.TopologySpreadConstraints, after.Spec.TopologySpreadConstraints) ||
 		before.Spec.PriorityClassName != after.Spec.PriorityClassName, "scheduling")
-	addTemplateIf(!hasTemplateSection && (templateChanged || !apiequality.Semantic.DeepEqual(before, after)), "podSpec")
+	addTemplateIf(podTemplateHasOtherChanges(beforeMap, afterMap) || (!hasTemplateSection && templateChanged), "podSpec")
 
 	sort.Strings(sections)
 	diff.ChangedSections = capSlice(sections, maxRollbackDiffItems)
 	diff.ImageChanges = capSlice(diffContainerImages(before.Spec, after.Spec), maxRollbackDiffItems)
 	return diff
+}
+
+func podTemplateHasOtherChanges(beforeMap, afterMap map[string]any) bool {
+	beforeRest := stripSummarizedPodTemplateFields(beforeMap)
+	afterRest := stripSummarizedPodTemplateFields(afterMap)
+	_, sameExact, err := comparePodTemplates(beforeRest, afterRest, true)
+	if err != nil {
+		return true
+	}
+	return !sameExact
+}
+
+func stripSummarizedPodTemplateFields(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	cp := runtime.DeepCopyJSON(m)
+	if meta, ok := cp["metadata"].(map[string]any); ok {
+		delete(meta, "labels")
+		delete(meta, "annotations")
+		if len(meta) == 0 {
+			delete(cp, "metadata")
+		}
+	}
+	if spec, ok := cp["spec"].(map[string]any); ok {
+		for _, key := range []string{
+			"containers",
+			"initContainers",
+			"volumes",
+			"serviceAccountName",
+			"automountServiceAccountToken",
+			"securityContext",
+			"nodeSelector",
+			"affinity",
+			"tolerations",
+			"topologySpreadConstraints",
+			"priorityClassName",
+		} {
+			delete(spec, key)
+		}
+		if len(spec) == 0 {
+			delete(cp, "spec")
+		}
+	}
+	return cp
 }
 
 func collectContainerImages(spec corev1.PodSpec) map[string]string {

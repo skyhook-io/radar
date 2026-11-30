@@ -177,6 +177,12 @@ func ClassifyPreconditionedWriteError(err error, targetDesc string) *Error {
 	if errors.As(err, &actionErr) {
 		return actionErr
 	}
+	// client-go synthesizes Kubernetes-shaped 4xx StatusErrors for plain-text,
+	// empty, or unrecognized proxy/gateway responses; those do not prove the
+	// API server rejected the write before persistence.
+	if apierrors.IsUnexpectedServerError(err) {
+		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
+	}
 	switch {
 	case apierrors.IsNotFound(err):
 		return ErrTargetNotFound(targetDesc+" was not found", err)
@@ -205,6 +211,9 @@ func ClassifyRVGuardedWriteError(err error, targetDesc string) *Error {
 	var actionErr *Error
 	if errors.As(err, &actionErr) {
 		return actionErr
+	}
+	if apierrors.IsUnexpectedServerError(err) {
+		return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
 	}
 	if apierrors.IsConflict(err) {
 		out := ErrTemporarilyUnavailable(http.StatusServiceUnavailable, targetDesc+" changed concurrently; retry later", err)

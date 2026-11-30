@@ -820,7 +820,7 @@ func (m *WorkloadManager) TriggerCronJobNamed(ctx context.Context, namespace, na
 		return nil, fmt.Errorf("failed to get cronjob: %w", err)
 	}
 
-	job, err := BuildCronJobJob(cronJob, namespace, name, jobName, nil)
+	job, err := BuildCronJobJob(cronJob, namespace, name, jobName, CronJobJobOptions{})
 	if err != nil {
 		return nil, err
 	}

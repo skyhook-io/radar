@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"k8s.io/apimachinery/pkg/api/validate/content"
 )
 
 const (
@@ -19,15 +21,21 @@ const (
 	maxExecutionIDLen         = 128
 )
 
-// ValidateTargetRef validates target scope and name rules.
+// ValidateTargetRef validates target scope and Kubernetes path-segment name rules.
 func ValidateTargetRef(target TargetRef, scope TargetScope) error {
 	if strings.TrimSpace(target.Name) == "" || target.Name != strings.TrimSpace(target.Name) {
 		return errors.New("target.name must be a non-empty string without leading or trailing whitespace")
+	}
+	if errs := content.IsPathSegmentName(target.Name); len(errs) > 0 {
+		return fmt.Errorf("target.name %s", strings.Join(errs, "; "))
 	}
 	switch scope {
 	case ScopeNamespaced:
 		if strings.TrimSpace(target.Namespace) == "" || target.Namespace != strings.TrimSpace(target.Namespace) {
 			return errors.New("target.namespace is required for namespaced actions")
+		}
+		if errs := content.IsPathSegmentName(target.Namespace); len(errs) > 0 {
+			return fmt.Errorf("target.namespace %s", strings.Join(errs, "; "))
 		}
 	case ScopeCluster:
 		if target.Namespace != "" {

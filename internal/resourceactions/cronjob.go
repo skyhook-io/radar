@@ -3,6 +3,7 @@ package resourceactions
 import (
 	"context"
 	"fmt"
+	"net/http"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,9 +101,12 @@ func registerCronJobTriggerAction(e *Engine) error {
 		jobName := k8score.DeriveCronJobTriggerJobName(call.Target.Namespace, call.Target.Name, executionID)
 		provenance := ActionProvenance(def.ID, sourceUID, digest)
 
-		job, err := k8score.BuildCronJobJob(st.cronJob, call.Target.Namespace, call.Target.Name, jobName, map[string]string{
-			ExecutionIDAnnotation:      executionID,
-			ActionProvenanceAnnotation: provenance,
+		job, err := k8score.BuildCronJobJob(st.cronJob, call.Target.Namespace, call.Target.Name, jobName, k8score.CronJobJobOptions{
+			ExtraAnnotations: map[string]string{
+				ExecutionIDAnnotation:      executionID,
+				ActionProvenanceAnnotation: provenance,
+			},
+			OmitBlockOwnerDeletion: true,
 		})
 		if err != nil {
 			return nil, ErrActionNotApplicable("failed to build Job from CronJob template: "+err.Error(), err)
@@ -121,8 +125,12 @@ func registerCronJobTriggerAction(e *Engine) error {
 		}
 
 		if apierrors.IsAlreadyExists(err) {
+			synthetic := apierrors.IsUnexpectedServerError(err)
 			existing, getErr := call.Client.Resource(batchJobsGVR).Namespace(call.Target.Namespace).Get(ctx, jobName, metav1.GetOptions{})
 			if getErr != nil {
+				if synthetic {
+					return nil, ErrDispatchUnknown("write outcome is unknown; inspect "+jobDesc+" before retrying", getErr)
+				}
 				return nil, ErrDispatchUnknown("Job "+jobName+" already existed during create and could not be verified", getErr)
 			}
 			// A matching AlreadyExists Job was created by an earlier/concurrent
@@ -136,7 +144,10 @@ func registerCronJobTriggerAction(e *Engine) error {
 					Replayed: true,
 				}, nil
 			}
-			return nil, ErrExecutionConflict(jobDesc + " is already occupied by a different attempt or Job")
+			if synthetic {
+				return nil, ErrDispatchUnknown("write outcome is unknown; inspect "+jobDesc+" before retrying", err)
+			}
+			return nil, ErrExecutionConflict(jobDesc + " already exists without matching attempt provenance")
 		}
 
 		return nil, ClassifyPreconditionedWriteError(err, jobDesc)
@@ -150,6 +161,9 @@ func inspectCronJobTriggerEvidence(ctx context.Context, id ActionID, call Action
 	jobDesc := fmt.Sprintf("Job %s/%s", call.Target.Namespace, jobName)
 	existing, err := call.Client.Resource(batchJobsGVR).Namespace(call.Target.Namespace).Get(ctx, jobName, metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsUnexpectedServerError(err) {
+			return nil, false, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to read "+jobDesc+" from Kubernetes", err)
+		}
 		if apierrors.IsNotFound(err) {
 			return nil, false, nil
 		}
@@ -157,7 +171,7 @@ func inspectCronJobTriggerEvidence(ctx context.Context, id ActionID, call Action
 	}
 	provenance := ActionProvenance(id, sourceUID, digest)
 	if !matchesCronJobTriggerProvenance(existing, call.Target.Namespace, jobName, call.Target.Name, types.UID(sourceUID), executionID, provenance) {
-		return nil, false, ErrExecutionConflict(jobDesc + " already exists for a different attempt or workload")
+		return nil, false, ErrExecutionConflict(jobDesc + " already exists without matching attempt provenance")
 	}
 	return existing, true, nil
 }

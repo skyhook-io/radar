@@ -375,7 +375,7 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionCall, req pkgactions.ExecuteRequest) (*pkgactions.ExecuteResponse, int, string, *Error) {
 	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "execute")
 	if actionErr != nil {
-		return nil, 0, "rejected", actionErr
+		return nil, 0, actionErr.AuditOutcome, actionErr
 	}
 	params, err := decodeParams(def, req.Parameters)
 	if err != nil {
@@ -395,7 +395,8 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		}
 		ev, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 		if replayErr != nil {
-			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID), true
+			ae := asActionError(replayErr).WithExecutionID(req.ExecutionID)
+			return nil, 0, ae.AuditOutcome, ae, true
 		}
 		if ev.Matched && ev.Result != nil {
 			return &pkgactions.ExecuteResponse{
@@ -437,6 +438,11 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 
 	prepared, prepErr := prepareAndVerify()
 	if prepErr != nil {
+		if shouldRecheckReplayOnPrepareError(def, prepErr) {
+			if resp, status, outcome, replayErr, done := checkReplay(); done {
+				return resp, status, outcome, replayErr
+			}
+		}
 		return nil, 0, prepErr.AuditOutcome, prepErr
 	}
 	if prepared.Noop {
@@ -468,6 +474,11 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		sentRV := dispatchPres[0].ResourceVersion
 		prepared2, prepErr2 := prepareAndVerify()
 		if prepErr2 != nil {
+			if shouldRecheckReplayOnPrepareError(def, prepErr2) {
+				if resp, status, outcome, replayErr, done := checkReplay(); done {
+					return resp, status, outcome, replayErr
+				}
+			}
 			return nil, 0, prepErr2.AuditOutcome, prepErr2
 		}
 		if prepared2.Preconditions[0].ResourceVersion == sentRV {
@@ -527,7 +538,7 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 	}
 	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "observe")
 	if actionErr != nil {
-		return nil, actionErr
+		return nil, observeErrorRetryHint(actionErr)
 	}
 
 	call.Target = req.Target
@@ -536,7 +547,7 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 	}
 	ev, err := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 	if err != nil {
-		return nil, asActionError(err).WithExecutionID(req.ExecutionID)
+		return nil, observeErrorRetryHint(asActionError(err).WithExecutionID(req.ExecutionID))
 	}
 	dispatch := pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: ev.EvidenceDestroyed}
 	if ev.Matched {
@@ -546,6 +557,33 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 		ExecutionID: req.ExecutionID,
 		Dispatch:    dispatch,
 	}, nil
+}
+
+// observeErrorRetryHint suppresses write-reapproval hints on read-only /observe
+// errors so a version or API mismatch never suggests approving a new write,
+// while preserving retry:later for genuinely transient read failures.
+func observeErrorRetryHint(err *Error) *Error {
+	if err == nil || err.Retry != pkgactions.RetryReapprove {
+		return err
+	}
+	cp := *err
+	cp.Retry = pkgactions.RetryNone
+	return &cp
+}
+
+func shouldRecheckReplayOnPrepareError(def ActionDefinition, prepErr *Error) bool {
+	if def.Replay == nil || prepErr == nil {
+		return false
+	}
+	switch prepErr.Code {
+	case pkgactions.ErrCodePreviewMismatch,
+		pkgactions.ErrCodeActionNotApplicable,
+		pkgactions.ErrCodeTargetNotFound,
+		pkgactions.ErrCodeTargetReplaced:
+		return true
+	default:
+		return false
+	}
 }
 
 func validateExecutionEnvelope(
@@ -641,7 +679,7 @@ func validatePreparedPreconditions(envelope, live []Precondition) *Error {
 }
 
 func canRetryGuardedConflict(dispatchPres []Precondition, err *Error) bool {
-	if err == nil || !err.guardedConflict || !apierrors.IsConflict(err.Cause) {
+	if err == nil || !err.guardedConflict || !apierrors.IsConflict(err.Cause) || apierrors.IsUnexpectedServerError(err.Cause) {
 		return false
 	}
 	return len(dispatchPres) == 1 &&

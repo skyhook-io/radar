@@ -147,6 +147,23 @@ func TestClassifyRVGuardedWriteError(t *testing.T) {
 			wantDispatch: pkgactions.DispatchUnknown,
 		},
 		{
+			name:            "unexpected non-k8s 409 maps to dispatch_unknown without guardedConflict",
+			err:             apierrors.NewGenericServerResponse(http.StatusConflict, http.MethodPatch, gr, "web", "gateway conflict", 0, true),
+			wantStatus:      http.StatusServiceUnavailable,
+			wantCode:        pkgactions.ErrCodeDispatchUnknown,
+			wantRetry:       pkgactions.RetryNone,
+			wantDispatch:    pkgactions.DispatchUnknown,
+			wantGuardedConf: false,
+		},
+		{
+			name:         "unexpected non-k8s 403 maps to dispatch_unknown/none",
+			err:          apierrors.NewGenericServerResponse(http.StatusForbidden, http.MethodPatch, gr, "web", "proxy denied", 0, true),
+			wantStatus:   http.StatusServiceUnavailable,
+			wantCode:     pkgactions.ErrCodeDispatchUnknown,
+			wantRetry:    pkgactions.RetryNone,
+			wantDispatch: pkgactions.DispatchUnknown,
+		},
+		{
 			name:         "transport error maps to dispatch_unknown/none",
 			err:          errors.New("unexpected EOF"),
 			wantStatus:   http.StatusServiceUnavailable,
@@ -181,6 +198,15 @@ func TestClassifyPreconditionedWriteErrorNonRVConflictDoesNotRetry(t *testing.T)
 	}
 	if !errors.Is(got, conflictErr) {
 		t.Fatalf("expected original error as cause, got %v", got.Cause)
+	}
+
+	for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound, http.StatusConflict, http.StatusUnprocessableEntity} {
+		unexpected := apierrors.NewGenericServerResponse(status, http.MethodPost, gr, "nightly-1", "gateway error", 0, true)
+		got := ClassifyPreconditionedWriteError(unexpected, "Job ops/nightly-1")
+		if got.Status != http.StatusServiceUnavailable || got.Code != pkgactions.ErrCodeDispatchUnknown || got.Retry != pkgactions.RetryNone || got.Dispatch != pkgactions.DispatchUnknown || got.guardedConflict {
+			t.Fatalf("unexpected %d got status=%d code=%q retry=%q dispatch=%q guardedConflict=%v, want 503 dispatch_unknown none unknown false",
+				status, got.Status, got.Code, got.Retry, got.Dispatch, got.guardedConflict)
+		}
 	}
 }
 

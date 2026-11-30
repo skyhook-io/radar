@@ -678,7 +678,7 @@ func TestPrepareDeploymentRollbackPlanReportsPodSpecAlongsideAnnotations(t *test
 			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField"},
 		},
 		{
-			name: "specific_template_section_with_annotation_change_omits_podspec",
+			name: "specific_template_section_with_other_podspec_and_annotation_change_includes_podspec",
 			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
 				spec["hostNetwork"] = true
 				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
@@ -688,9 +688,37 @@ func TestPrepareDeploymentRollbackPlanReportsPodSpecAlongsideAnnotations(t *test
 			}),
 			wantSame:          false,
 			wantSameExact:     false,
-			wantSections:      []string{"annotations", "containers"},
+			wantSections:      []string{"annotations", "containers", "podSpec"},
 			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
 			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField", "hostNetwork"},
+		},
+		{
+			name: "specific_template_section_with_unknown_field_only_includes_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField"},
+		},
+		{
+			name: "specific_template_section_only_with_normalized_other_field_omits_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["terminationGracePeriodSeconds"] = int64(30)
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["terminationGracePeriodSeconds"] = float64(30)
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE"},
 		},
 		{
 			name:              "annotation_only_change_omits_podspec",

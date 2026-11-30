@@ -161,11 +161,15 @@ func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T
 		{"pdb_429", http.StatusTooManyRequests, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}), true},
 		{"pdb_403_k8s_1_37", http.StatusForbidden, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonForbidden, Code: 403, Details: pdbCause}), false},
 		{"plain_429", http.StatusTooManyRequests, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429}), false},
+		{"plain_text_429", http.StatusTooManyRequests, "text/plain", "rate limited by gateway", false},
 		{"empty_201_body", http.StatusCreated, "application/json", "", false},
 		{"html_200_body", http.StatusOK, "text/html", "<html>ok</html>", false},
 		{"empty_200_json", http.StatusOK, "application/json", `{}`, false},
+		{"typeless_200_status_json", http.StatusOK, "application/json", `{"status":"Success"}`, false},
+		{"missing_apiversion_200_status_json", http.StatusOK, "application/json", `{"kind":"Status","status":"Success"}`, false},
 		{"non_status_200_pod", http.StatusOK, "application/json", `{"kind":"Pod","apiVersion":"v1","metadata":{"name":"web-1"}}`, false},
 		{"non_success_200_status_pdb", http.StatusOK, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}), false},
+		{"mismatched_403_status_pdb_429", http.StatusForbidden, "application/json", marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			attempts.Store(0)
