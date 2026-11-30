@@ -67,6 +67,15 @@ export interface ReviewedActionSession {
 
 const DEFAULT_REAPPROVE_MSG = 'The target changed. Review the updated preview before confirming.'
 
+function isTerminalSessionError(error: Error | null | undefined): boolean {
+  return Boolean(
+    error &&
+      (isResourceActionDispatchUncertain(error) ||
+        isTargetReplacedError(error) ||
+        isConnectionChangedError(error)),
+  )
+}
+
 /**
  * Shared single-target reviewed-action session managing target identity,
  * pinned connection, stale-response guarding, outcome locks, prepare/repreview,
@@ -287,14 +296,7 @@ export function useReviewedActionSession(
   const repreview = useCallback(
     (parameters: Record<string, unknown>) => {
       const current = draftRef.current
-      if (
-        !current ||
-        executingRef.current ||
-        current.isExecuting ||
-        isResourceActionDispatchUncertain(current.error) ||
-        isTargetReplacedError(current.error) ||
-        isConnectionChangedError(current.error)
-      ) {
+      if (!current || executingRef.current || current.isExecuting || isTerminalSessionError(current.error)) {
         return
       }
       runPreview(current, parameters, false)
@@ -307,10 +309,7 @@ export function useReviewedActionSession(
     seqRef.current += 1
     setDraft((prev) => {
       if (!prev) return null
-      const keepTerminalError =
-        isResourceActionDispatchUncertain(prev.error) ||
-        isTargetReplacedError(prev.error) ||
-        isConnectionChangedError(prev.error)
+      const keepTerminalError = isTerminalSessionError(prev.error)
       return {
         ...prev,
         ...(parameters ? { parameters } : {}),
@@ -330,9 +329,7 @@ export function useReviewedActionSession(
       !current.preview ||
       executingRef.current ||
       current.isExecuting ||
-      isResourceActionDispatchUncertain(current.error) ||
-      isTargetReplacedError(current.error) ||
-      isConnectionChangedError(current.error)
+      isTerminalSessionError(current.error)
     ) {
       return
     }
@@ -403,9 +400,9 @@ export function ReviewedActionDialog({
   const incompleteReason = isOutcomeLocked
     ? undefined
     : isTargetReplaced
-      ? 'Close and reselect this object'
+      ? 'Reselection required'
       : isConnectionChanged
-        ? 'Reload or reconnect this view'
+        ? 'Reload required'
         : callerIncompleteReason ??
           (draft.isPreviewing
             ? 'Preparing preview…'

@@ -77,7 +77,7 @@ export function BulkReviewedActionDialog({
   const executingRef = useRef(false)
   const completedKeysRef = useRef(new Set<string>())
   const prevSessionKeyRef = useRef<string | null>(null)
-  const connectionErrorRef = useRef<Error | null>(null)
+  const connectionChangedRef = useRef(false)
   const replacedErrorsRef = useRef(new Map<string, Error>())
 
   useEffect(() => {
@@ -111,7 +111,7 @@ export function BulkReviewedActionDialog({
     ])
     if (prevSessionKeyRef.current !== sessionKey) {
       prevSessionKeyRef.current = sessionKey
-      connectionErrorRef.current = null
+      connectionChangedRef.current = false
       replacedErrorsRef.current = new Map()
     }
 
@@ -122,7 +122,7 @@ export function BulkReviewedActionDialog({
       return
     }
 
-    if (connectionErrorRef.current) {
+    if (connectionChangedRef.current) {
       return
     }
 
@@ -175,7 +175,7 @@ export function BulkReviewedActionDialog({
       if (seqRef.current !== seq) return
       for (const entry of resolved) {
         if (!entry.error || isResourceActionDispatchUncertain(entry.error)) continue
-        if (isConnectionChangedError(entry.error)) connectionErrorRef.current = entry.error
+        if (isConnectionChangedError(entry.error)) connectionChangedRef.current = true
         else if (isTargetReplacedError(entry.error)) replacedErrorsRef.current.set(entry.lockKey, entry.error)
       }
       setEntries(resolved.map((entry) =>
@@ -278,7 +278,7 @@ export function BulkReviewedActionDialog({
             const error = err instanceof Error ? err : new Error(String(err))
             const uncertain = isResourceActionDispatchUncertain(error)
             if (uncertain) unknownCount += 1
-            else if (isConnectionChangedError(error)) connectionErrorRef.current = error
+            else if (isConnectionChangedError(error)) connectionChangedRef.current = true
             else if (isTargetReplacedError(error)) replacedErrorsRef.current.set(entry.lockKey, error)
             failedMessages.push(`${entry.label}: ${formatResourceActionErrorMessage(error)}`)
             const invalidatePreview =
@@ -310,7 +310,8 @@ export function BulkReviewedActionDialog({
         return
       }
 
-      setEntries((prev) => prev.map((e) => nextByKey.get(e.lockKey) ?? e))
+      const nextEntries = entries.map((e) => nextByKey.get(e.lockKey) ?? e)
+      setEntries(nextEntries)
       if (unknownCount > 0) {
         setResultBanner({ state: 'unknown', title: 'Radar could not tell whether every change took effect', message: failedMessages.join('\n') })
       } else if (failedMessages.length > 0) {
@@ -318,16 +319,24 @@ export function BulkReviewedActionDialog({
         const connErr = errors.find((e) => isConnectionChangedError(e))
         const identityErr = errors.find((e) => readResourceActionError(e)?.code === 'identity_required')
         const replacedOnly = errors.length > 0 && errors.every((e) => isTargetReplacedError(e))
+        const remainingExecutableCount = nextEntries.filter(
+          (e) => !e.completed && !adapter.getOutcomeError(e.lockKey) && !e.error && Boolean(e.preview),
+        ).length
+        const mixedReplaced = replacedOnly && remainingExecutableCount > 0
         setResultBanner({
           state: 'error',
           title: connErr
             ? 'Cluster connection changed'
             : identityErr
               ? 'User identity required'
-              : replacedOnly
-                ? 'Target changed'
-                : `Failed for ${failedMessages.length} of ${executableEntries.length} workloads`,
-          message: failedMessages.join('\n'),
+              : mixedReplaced
+                ? 'Some targets changed'
+                : replacedOnly
+                  ? 'Target changed'
+                  : `Failed for ${failedMessages.length} of ${executableEntries.length} workloads`,
+          message: mixedReplaced
+            ? `${failedMessages.join('\n')}\nOnly the remaining ${remainingExecutableCount} ${remainingExecutableCount === 1 ? 'workload' : 'workloads'} can run.`
+            : failedMessages.join('\n'),
         })
       }
     } finally {
@@ -346,17 +355,28 @@ export function BulkReviewedActionDialog({
         message: err?.message ?? 'Inspect the current state in Kubernetes first, then reload this page and review the action again.',
       }
     }
-    const firstBannerErr = entries.find((e) => {
-      const err = adapter.getOutcomeError(e.lockKey) ?? e.error
-      return Boolean(
-        err &&
-          (isConnectionChangedError(err) ||
-            readResourceActionError(err)?.code === 'identity_required' ||
-            isTargetReplacedError(err)),
-      )
-    })
-    return firstBannerErr ? resourceActionDialogResult(adapter.getOutcomeError(firstBannerErr.lockKey) ?? firstBannerErr.error) : undefined
-  }, [resultBanner, lockedEntry, entries, adapter])
+    const entryErrors = entries
+      .map((e) => adapter.getOutcomeError(e.lockKey) ?? e.error)
+      .filter((err): err is Error => Boolean(err))
+    const connErr = entryErrors.find((err) => isConnectionChangedError(err))
+    if (connErr) return resourceActionDialogResult(connErr)
+    const identityErr = entryErrors.find((err) => readResourceActionError(err)?.code === 'identity_required')
+    if (identityErr) return resourceActionDialogResult(identityErr)
+    const replacedErrors = entryErrors.filter((err) => isTargetReplacedError(err))
+    if (replacedErrors.length > 0) {
+      if (executableEntries.length > 0) {
+        const replacedCount = replacedErrors.length
+        const remainingCount = executableEntries.length
+        return {
+          state: 'error',
+          title: 'Some targets changed',
+          message: `${replacedCount} selected ${replacedCount === 1 ? 'workload was' : 'workloads were'} replaced and will be skipped. Only the remaining ${remainingCount} ${remainingCount === 1 ? 'workload' : 'workloads'} can run.`,
+        }
+      }
+      return resourceActionDialogResult(replacedErrors[0])
+    }
+    return undefined
+  }, [resultBanner, lockedEntry, entries, adapter, executableEntries.length])
 
   const allBlockedTargetReplaced =
     !hasOutcomeLock &&
@@ -381,9 +401,9 @@ export function BulkReviewedActionDialog({
   const incompleteReason = hasOutcomeLock
     ? undefined
     : hasConnectionChanged
-      ? 'Reload or reconnect this view'
+      ? 'Reload required'
       : allBlockedTargetReplaced
-        ? 'Close and reselect this object'
+        ? 'Reselection required'
         : isPreviewPending
           ? 'Preparing previews…'
           : undefined

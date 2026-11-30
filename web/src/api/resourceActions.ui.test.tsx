@@ -1272,7 +1272,7 @@ describe('D4 resource actions UI regression journeys', () => {
     }
   })
 
-  it('Surfaces 409 connection_changed reload/reconnect guidance in single, low-risk, and bulk dialogs without automatic preview or execute', async () => {
+  it('Surfaces 409 connection_changed reload/reconnect guidance in single and low-risk dialogs without automatic preview or execute', async () => {
     seedD4()
     const reloadMessage = 'the active cluster connection changed since this view loaded; reload the page and try again'
 
@@ -1307,7 +1307,7 @@ describe('D4 resource actions UI regression journeys', () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('Cluster connection changed')
       expect(document.body.textContent).toContain(reloadMessage)
-      expect(document.body.textContent).toContain('Reload or reconnect this view')
+      expect(document.body.textContent).toContain('Reload required')
       expect(buttonByText('Apply')!.disabled).toBe(true)
     })
     expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
@@ -1336,59 +1336,12 @@ describe('D4 resource actions UI regression journeys', () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('Cluster connection changed')
       expect(document.body.textContent).toContain(reloadMessage)
-      expect(document.body.textContent).toContain('Reload or reconnect this view')
+      expect(document.body.textContent).toContain('Reload required')
       expect(buttonByText('Pause rollout')!.disabled).toBe(true)
     })
     expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/apps/Deployment/pause/preview'])
 
-    // 3. Bulk execute returns 409 connection_changed -> shows reload/reconnect guidance, disables Confirm, zero automatic re-preview.
-    calls.length = 0
-    stubFetch(({ url, body }) => {
-      const name = (body?.target as { name?: string })?.name ?? 'unknown'
-      if (url.endsWith('/apps/Deployment/scale/preview')) {
-        return Response.json(
-          makePreview('apps/Deployment/scale', {
-            target: { namespace: 'prod', name, uid: `uid-${name}`, apiVersion: 'apps/v1' },
-          }),
-        )
-      }
-      if (url.endsWith('/apps/Deployment/scale/execute')) {
-        return Response.json(
-          { code: 'connection_changed', message: 'The active cluster connection changed.', retry: 'none', dispatch: 'not_dispatched' },
-          { status: 409 },
-        )
-      }
-      return Response.json({})
-    })
-
-    await render(
-      <BulkHarness
-        open
-        mode="scale"
-        kindLabel="Deployment"
-        actionId="apps/Deployment/scale"
-        items={[
-          { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api', uid: 'uid-api' },
-          { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'worker', uid: 'uid-worker' },
-        ]}
-        connectionId="conn-1"
-        initialReplicas={4}
-        commonCurrentReplicas={2}
-        onClose={() => {}}
-        onCompleted={() => {}}
-      />,
-    )
-    await vi.waitFor(() => expect(buttonByText('Scale to 4')!.disabled).toBe(false))
-    await act(async () => buttonByText('Scale to 4')!.click())
-    await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('Cluster connection changed')
-      expect(document.body.textContent).toContain('Reload or reconnect this view')
-      expect(buttonByText('Scale to 4')!.disabled).toBe(true)
-    })
-    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(2)
-    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(2)
-
-    // 4. 409 invalid_request is NOT treated as connection_changed.
+    // 3. 409 invalid_request is NOT treated as connection_changed.
     calls.length = 0
     stubFetch(() =>
       Response.json(
@@ -1409,8 +1362,105 @@ describe('D4 resource actions UI regression journeys', () => {
       expect(buttonByText('Restart')!.disabled).toBe(true)
     })
     expect(document.body.textContent).not.toContain('Cluster connection changed')
-    expect(document.body.textContent).not.toContain('Reload or reconnect this view')
+    expect(document.body.textContent).not.toContain('Reload required')
   })
+
+  it.each([
+    { stage: 'preview' as const, expectedPreviews: 2, expectedExecutes: 0 },
+    { stage: 'execute' as const, expectedPreviews: 2, expectedExecutes: 2 },
+  ])(
+    'Issues zero follow-up previews when stepping or editing replicas after bulk $stage connection_changed',
+    async ({ stage, expectedPreviews, expectedExecutes }) => {
+      vi.useFakeTimers()
+      try {
+        seedD4()
+        stubFetch(({ url, body }) => {
+          const name = (body?.target as { name?: string })?.name ?? 'unknown'
+          if (url.endsWith('/apps/Deployment/scale/preview')) {
+            if (stage === 'preview') {
+              return Response.json(
+                { code: 'connection_changed', message: 'The active cluster connection changed.', retry: 'none', dispatch: 'not_dispatched' },
+                { status: 409 },
+              )
+            }
+            return Response.json(
+              makePreview('apps/Deployment/scale', {
+                target: { namespace: 'prod', name, uid: `uid-${name}`, apiVersion: 'apps/v1' },
+              }),
+            )
+          }
+          if (url.endsWith('/apps/Deployment/scale/execute')) {
+            return Response.json(
+              { code: 'connection_changed', message: 'The active cluster connection changed.', retry: 'none', dispatch: 'not_dispatched' },
+              { status: 409 },
+            )
+          }
+          return Response.json({})
+        })
+
+        await render(
+          <BulkHarness
+            open
+            mode="scale"
+            kindLabel="Deployment"
+            actionId="apps/Deployment/scale"
+            items={[
+              { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api', uid: 'uid-api' },
+              { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'worker', uid: 'uid-worker' },
+            ]}
+            connectionId="conn-1"
+            initialReplicas={4}
+            commonCurrentReplicas={2}
+            onClose={() => {}}
+            onCompleted={() => {}}
+          />,
+        )
+        await act(async () => { await Promise.resolve() })
+
+        if (stage === 'execute') {
+          expect(buttonByText('Scale to 4')!.disabled).toBe(false)
+          await act(async () => { buttonByText('Scale to 4')!.click() })
+          await act(async () => { await Promise.resolve() })
+        }
+
+        expect(document.body.textContent).toContain('Cluster connection changed')
+        expect(document.body.textContent).toContain('Reload or reconnect this view before trying again.')
+        expect(document.body.textContent).toContain('Reload required')
+        expect(buttonByText('Scale to 4')!.disabled).toBe(true)
+        expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(expectedPreviews)
+        expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(expectedExecutes)
+
+        // Stepping replicas past debounce must issue zero follow-up previews and keep Confirm disabled.
+        const incBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!
+        await act(async () => { incBtn.click() })
+        await act(async () => { vi.advanceTimersByTime(260) })
+        await act(async () => { await Promise.resolve() })
+
+        expect(buttonByText('Scale to 5')!.disabled).toBe(true)
+        expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(expectedPreviews)
+        expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(expectedExecutes)
+
+        // Editing the replica input directly past debounce must also issue zero previews.
+        const input = document.querySelector<HTMLInputElement>('input[aria-label="Replicas"]')!
+        const setInputValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
+        await act(async () => {
+          setInputValue.call(input, '7')
+          input.dispatchEvent(new Event('input', { bubbles: true }))
+        })
+        await act(async () => { vi.advanceTimersByTime(260) })
+        await act(async () => { await Promise.resolve() })
+
+        expect(input.value).toBe('7')
+        expect(buttonByText('Scale to 7')!.disabled).toBe(true)
+        expect(document.body.textContent).toContain('Cluster connection changed')
+        expect(document.body.textContent).toContain('Reload required')
+        expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(expectedPreviews)
+        expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(expectedExecutes)
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 
   it('Handles direct 409 target_replaced/none in single and bulk dialogs without automatically previewing the replacement', async () => {
     seedD4()
@@ -1436,9 +1486,10 @@ describe('D4 resource actions UI regression journeys', () => {
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('Target changed')
       expect(document.body.textContent).toContain('Deployment prod/web was replaced. Close and reselect it before trying again.')
-      expect(document.body.textContent).toContain('Close and reselect this object')
+      expect(document.body.textContent).toContain('Reselection required')
       expect(buttonByText('Apply')!.disabled).toBe(true)
     })
+    expect(document.body.textContent).not.toContain('Close and reselect this object')
     expect(calls.map((c) => c.url)).toEqual([
       '/api/resource-actions/apps/Deployment/scale/preview',
       '/api/resource-actions/apps/Deployment/scale/execute',
@@ -1491,12 +1542,15 @@ describe('D4 resource actions UI regression journeys', () => {
 
       await act(async () => { buttonByText('Scale to 4')!.click() })
       await act(async () => { await Promise.resolve() })
+      // All remaining targets are replaced -> keep close/reselect and disable Confirm.
       expect(document.body.textContent).toContain('Target changed')
       expect(document.body.textContent).toContain('Close and reselect it before trying again.')
+      expect(document.body.textContent).toContain('Reselection required')
       expect(buttonByText('Scale to 4')!.disabled).toBe(true)
       expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(2)
       expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(2)
 
+      // Stepping replicas creates a mixed selection: api is executable at 3, worker stays replaced.
       const decBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Decrease replicas"]')!
       await act(async () => { decBtn.click() })
       await act(async () => { vi.advanceTimersByTime(260) })
@@ -1506,6 +1560,23 @@ describe('D4 resource actions UI regression journeys', () => {
         (c) => c.url.endsWith('/preview') && (c.body?.parameters as { replicas?: number })?.replicas === 3,
       )
       expect(previewsAt3.map((c) => (c.body?.target as { name?: string })?.name)).toEqual(['api'])
+      expect(document.body.textContent).toContain('Some targets changed')
+      expect(document.body.textContent).toContain(
+        '1 selected workload was replaced and will be skipped. Only the remaining 1 workload can run.',
+      )
+      expect(document.body.textContent).toContain('Deployment prod/worker was replaced. Close and reselect it before trying again.')
+      expect(buttonByText('Scale to 3')!.disabled).toBe(false)
+
+      // Confirming in the mixed state executes only the remaining executable target, then returns to all-replaced guidance.
+      await act(async () => { buttonByText('Scale to 3')!.click() })
+      await act(async () => { await Promise.resolve() })
+      const execsAt3 = calls.filter(
+        (c) => c.url.endsWith('/execute') && (c.body?.parameters as { replicas?: number })?.replicas === 3,
+      )
+      expect(execsAt3.map((c) => (c.body?.target as { name?: string })?.name)).toEqual(['api'])
+      expect(document.body.textContent).toContain('Target changed')
+      expect(document.body.textContent).toContain('Reselection required')
+      expect(buttonByText('Scale to 3')!.disabled).toBe(true)
     } finally {
       vi.useRealTimers()
     }
