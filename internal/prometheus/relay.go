@@ -45,6 +45,8 @@ type relayState struct {
 	saved prometheusSettings
 	// lastProbe is when status last sent a health probe; guarded by mu.
 	lastProbe time.Time
+	// lastCheck is when a status read last asked for a check; guarded by mu.
+	lastCheck time.Time
 }
 
 // relayHealthProbeInterval spaces the health probes status sends while the
@@ -52,6 +54,10 @@ type relayState struct {
 var relayHealthProbeInterval = 30 * time.Second
 
 const relayHealthProbeTimeout = 10 * time.Second
+
+// relayCheckMinGap is the least time between two checks a status read asks
+// for: on a shared Radar anyone can ask, and OpenObserve shouldn't feel it.
+const relayCheckMinGap = 5 * time.Second
 
 type prometheusSettings struct {
 	captured         bool
@@ -315,14 +321,31 @@ func (st *relayState) probeHealth(lifetime context.Context) {
 	}
 	st.lastProbe = now
 	st.mu.Unlock()
-	go func() {
-		ctx, release := portforward.WithLifetime(context.Background(), lifetime)
-		defer release()
-		ctx, cancel := context.WithTimeout(ctx, relayHealthProbeTimeout)
-		defer cancel()
-		t := st.cfg.NewTransport(relayHealthProbeTimeout, 0)
-		// The OpenObserve transports scope vector(1) to the cluster; the
-		// answer only matters for the health it records.
-		_, _ = t.Do(ctx, http.MethodGet, "/api/v1/query", url.Values{"query": {"vector(1)"}})
-	}()
+	go st.sendProbe(context.Background(), lifetime)
+}
+
+// check sends one probe and waits for it, so the status that follows says
+// what the backend answers now. A check within relayCheckMinGap of the last
+// one answers from it.
+func (st *relayState) check(ctx, lifetime context.Context) {
+	now := time.Now()
+	st.mu.Lock()
+	if !st.lastCheck.IsZero() && now.Sub(st.lastCheck) < relayCheckMinGap {
+		st.mu.Unlock()
+		return
+	}
+	st.lastCheck, st.lastProbe = now, now
+	st.mu.Unlock()
+	st.sendProbe(ctx, lifetime)
+}
+
+func (st *relayState) sendProbe(ctx, lifetime context.Context) {
+	ctx, release := portforward.WithLifetime(ctx, lifetime)
+	defer release()
+	ctx, cancel := context.WithTimeout(ctx, relayHealthProbeTimeout)
+	defer cancel()
+	t := st.cfg.NewTransport(relayHealthProbeTimeout, 0)
+	// The OpenObserve transports scope vector(1) to the cluster; the answer
+	// only matters for the health it records.
+	_, _ = t.Do(ctx, http.MethodGet, "/api/v1/query", url.Values{"query": {"vector(1)"}})
 }

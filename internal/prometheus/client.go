@@ -360,6 +360,19 @@ func (c *Client) BackendEpoch() uint64 {
 	return c.connectionEpoch
 }
 
+// CheckStatus is GetStatus after one query through the metrics relay, when
+// one is active, so a backend that went down unseen reports unavailable.
+// Without a relay it is GetStatus.
+func (c *Client) CheckStatus(ctx context.Context) prom.Status {
+	c.mu.RLock()
+	relay, lifetime, retired := c.relay, c.lifetime, c.retired
+	c.mu.RUnlock()
+	if relay != nil && !retired {
+		relay.check(ctx, lifetime)
+	}
+	return c.GetStatus()
+}
+
 // GetStatus returns the current Prometheus connection status.
 func (c *Client) GetStatus() prom.Status {
 	c.mu.RLock()

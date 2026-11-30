@@ -15,7 +15,7 @@ import { TRANSITION_BACKDROP, TRANSITION_PANEL, overlayExitMs, overlayTransition
 import { apiUrl, getApiBase, getAuthHeaders, getCredentialsMode, mcpEndpointUrl } from '../../api/config'
 import {
   useCloudRole, useVersionCheck, useClusterInfo, usePrometheusStatus, useArgoStatus,
-  useOpenCostSummary,
+  useOpenCostSummary, useMetricsRelayCheck, useMetricsRelayChecking,
 } from '../../api/client'
 import { useCapabilitiesContext } from '../../contexts/CapabilitiesContext'
 import { Input, ResourceRefBadge, SelectMenu, type ResourceRef } from '@skyhook-io/k8s-ui'
@@ -148,6 +148,7 @@ export function SettingsDialog({
   onNavigateToResource,
 }: SettingsDialogProps) {
   const queryClient = useQueryClient()
+  useMetricsRelayCheck(open)
   const dialogRef = useRef<HTMLDivElement>(null)
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('dialog'))
   const { data: versionInfo } = useVersionCheck()
@@ -1213,6 +1214,7 @@ function SectionCaption({ children, live }: { children: ReactNode; live?: boolea
 
 function OperatorSettingsSummary({ section, config }: { section: SettingsSectionId; config: ConfigResponse }) {
   const { data: prom, error: promError } = usePrometheusStatus()
+  const metricsChecking = useMetricsRelayChecking()
   const { data: argo, error: argoError } = useArgoStatus(section === 'argocd')
   const { data: cost, error: costError } = useOpenCostSummary()
   const { data: cluster } = useClusterInfo()
@@ -1226,7 +1228,7 @@ function OperatorSettingsSummary({ section, config }: { section: SettingsSection
       break
     case 'prometheus':
       rows = [
-        ['Status', promError ? 'Status unavailable' : metricsConnectionLabel(prom)],
+        ['Status', promError ? 'Status unavailable' : metricsChecking ? 'Checking…' : metricsConnectionLabel(prom)],
         ['Endpoint', prom?.address || c.prometheusUrl || 'Auto-discovery'],
         ['Headers', config.prometheusHeaderKeys?.join(', ') || 'None configured'],
       ]
@@ -1314,6 +1316,7 @@ interface OverviewRow {
 function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s: SettingsSectionId) => void }) {
   const { data: cluster } = useClusterInfo()
   const { data: prom } = usePrometheusStatus()
+  const metricsChecking = useMetricsRelayChecking()
   const { data: cost } = useOpenCostSummary()
   const { data: argo } = useArgoStatus(active)
   const capabilities = useCapabilitiesContext()
@@ -1345,8 +1348,8 @@ function OverviewPanel({ active, onNavigate }: { active: boolean; onNavigate: (s
     },
     {
       id: 'prometheus', icon: Activity, label: 'Metrics',
-      tone: hasPrometheusCharts(prom) ? 'ok' : metricsSourceUnavailable(prom) ? 'warn' : prom?.discovering ? 'unknown' : prom?.error ? 'warn' : 'off',
-      value: prom ? metricsConnectionLabel(prom) : 'Not connected',
+      tone: metricsChecking ? 'unknown' : hasPrometheusCharts(prom) ? 'ok' : metricsSourceUnavailable(prom) ? 'warn' : prom?.discovering ? 'unknown' : prom?.error ? 'warn' : 'off',
+      value: metricsChecking ? 'Checking…' : prom ? metricsConnectionLabel(prom) : 'Not connected',
       detail: hasPrometheusCharts(prom) && prom?.connected ? prom.address : prom?.gkeSystemMetrics || prom?.discovering ? undefined : prom?.error || metricsSourceUnavailable(prom) ? 'Open Metrics for connection details.' : undefined,
     },
     {

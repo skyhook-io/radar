@@ -526,3 +526,58 @@ func TestRelayMissingThrottlingNote(t *testing.T) {
 		t.Fatal("a series with points did not count")
 	}
 }
+
+// A plain status read never asks the relay; a checked one waits for one query
+// and reports what it found. Checks close together answer from the last one.
+func TestRelayStatusCheckAsksOnlyWhenRequested(t *testing.T) {
+	c, _, _ := withRelayTestClient(t)
+	var mu sync.Mutex
+	down, message, queries := false, "", 0
+	cfg := testRelayConfig(&fakeRelayTransport{}, func() (bool, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return message != "", message
+	})
+	cfg.NewTransport = func(time.Duration, int64) prom.Transport {
+		return probeTransport(func(url.Values) error {
+			mu.Lock()
+			defer mu.Unlock()
+			queries++
+			if down {
+				message = "OpenObserve unavailable: connection refused"
+				return errors.New(message)
+			}
+			message = ""
+			return nil
+		})
+	}
+	if err := c.EnableRelay(cfg); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int { mu.Lock(); defer mu.Unlock(); return queries }
+
+	// OpenObserve goes down while nothing queries it.
+	mu.Lock()
+	down = true
+	mu.Unlock()
+	for range 3 {
+		if st := c.GetStatus(); !st.Connected {
+			t.Fatalf("plain status changed without a query: %+v", st)
+		}
+	}
+	if n := count(); n != 0 {
+		t.Fatalf("plain status sent %d queries", n)
+	}
+
+	st := c.CheckStatus(context.Background())
+	if st.Connected || st.Source == nil || !st.Source.Unavailable || st.Error != "OpenObserve unavailable: connection refused" {
+		t.Fatalf("checked status = %+v", st)
+	}
+	if n := count(); n != 1 {
+		t.Fatalf("check sent %d queries", n)
+	}
+	_ = c.CheckStatus(context.Background())
+	if n := count(); n != 1 {
+		t.Fatalf("a check right after another sent %d queries in total", n)
+	}
+}

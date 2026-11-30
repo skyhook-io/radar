@@ -38,7 +38,7 @@ import type {
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -4392,6 +4392,41 @@ export function usePrometheusStatus(enabled = true) {
     refetchInterval: (query) =>
       prometheusStatusRefetchInterval(query.state.data),
   });
+}
+
+const PROM_STATUS_CHECK_KEY = ["prometheus-status-check"];
+
+/**
+ * Settings opening on a metrics relay (OpenObserve) asks Radar to send it one
+ * query and wait, so a backend that went down while nothing queried it reads
+ * as unavailable rather than connected. Radar never queries it on its own.
+ */
+export function useMetricsRelayCheck(open: boolean) {
+  const queryClient = useQueryClient();
+  const { data: status } = usePrometheusStatus(open);
+  const relay = status?.source?.kind === "openobserve" && !!(status.source.matchedBy || status.source.unavailable);
+  const checked = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      checked.current = false;
+      return;
+    }
+    if (checked.current || !relay) return;
+    checked.current = true;
+    queryClient
+      .fetchQuery({
+        queryKey: PROM_STATUS_CHECK_KEY,
+        queryFn: () => fetchJSON<PrometheusStatus>("/prometheus/status?check=true"),
+        staleTime: 0,
+      })
+      .then((next) => queryClient.setQueryData(["prometheus-status"], next))
+      .catch(() => {});
+  }, [open, relay, queryClient]);
+}
+
+/** A metrics relay check Settings asked for is waiting on its answer. */
+export function useMetricsRelayChecking(): boolean {
+  return useIsFetching({ queryKey: PROM_STATUS_CHECK_KEY }) > 0;
 }
 
 export interface ArgoStatus {
