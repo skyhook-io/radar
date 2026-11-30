@@ -68,15 +68,15 @@ func (r *Runtime) Settings() Settings {
 	return settings
 }
 
-func (r *Runtime) ClearLaunchScope() { r.scopeCleared.Store(true) }
+func (r *Runtime) clearLaunchScope() { r.scopeCleared.Store(true) }
 
 func (r *Runtime) Build(_ context.Context, conn *k8s.Connection) (io.Closer, func()) {
 	if conn.ContextBinding() != r.launchBinding {
-		r.ClearLaunchScope()
+		r.clearLaunchScope()
 	}
 	if r.Resolver == nil && r.launchFingerprint != "" && !r.scopeCleared.Load() {
 		if target, err := k8s.ProfileTargetFor(conn); err != nil || target.Fingerprint != r.launchFingerprint {
-			r.ClearLaunchScope()
+			r.clearLaunchScope()
 		}
 	}
 	settings := r.Settings()
@@ -89,7 +89,7 @@ func (r *Runtime) Build(_ context.Context, conn *k8s.Connection) (io.Closer, fun
 		}
 	}
 	if settings.scopeCleared {
-		r.ClearLaunchScope()
+		r.clearLaunchScope()
 	}
 	s := build(conn, settings, nil, nil)
 	return s, func() { s.start(nil) }
@@ -179,7 +179,7 @@ func (e *Edit) commitLocked(persist func() error) error {
 		return err
 	}
 	if e.clearScope {
-		e.runtime.ClearLaunchScope()
+		e.runtime.clearLaunchScope()
 	}
 	if e.next != nil {
 		e.runtime.settings.Store(e.next)
