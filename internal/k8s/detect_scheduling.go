@@ -821,8 +821,9 @@ func nonEmptySchedulerSummaryParts(parts []string) []string {
 // yields inputs that evaluate unknown, never declared-compatible, so the
 // capacity link cannot fire on uncertainty.
 func karpenterDemandPoolInputs(cache *ResourceCache) []capacitymodel.DemandPoolInput {
-	discovery := GetResourceDiscovery()
-	dynamicCache := GetDynamicResourceCache()
+	conn := cache.connection()
+	discovery := conn.Discovery()
+	dynamicCache := conn.DynamicResourceCache()
 	if discovery == nil || dynamicCache == nil {
 		return nil
 	}

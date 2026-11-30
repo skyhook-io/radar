@@ -3,6 +3,7 @@ package rollouts
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
@@ -12,6 +13,35 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 )
+
+// Operation pairs a progressive-delivery Rollout verb with its executor.
+type Operation struct {
+	Verb string
+	Run  func(ctx context.Context, client dynamic.Interface, namespace, name string) (OperationResult, error)
+}
+
+var operations = []Operation{
+	{Verb: "abort", Run: Abort},
+	{Verb: "retry", Run: Retry},
+	{Verb: "promote", Run: Promote},
+	{Verb: "promote-full", Run: PromoteFull},
+	{Verb: "skip-step", Run: SkipCurrentStep},
+}
+
+// Operations returns the progressive-delivery Rollout operations in canonical order.
+func Operations() []Operation {
+	return slices.Clone(operations)
+}
+
+// LookupOperation returns the progressive-delivery Rollout operation for verb.
+func LookupOperation(verb string) (Operation, bool) {
+	for _, op := range operations {
+		if op.Verb == verb {
+			return op, true
+		}
+	}
+	return Operation{}, false
+}
 
 // Patch payloads, verbatim from kubectl-argo-rollouts.
 const (

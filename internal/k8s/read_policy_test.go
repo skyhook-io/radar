@@ -53,7 +53,7 @@ func TestExactNamespaceAccessResource(t *testing.T) {
 		{"secrets", "example.com", "", ""},
 		{"widgets", "aquasecurity.github.io", "aquasecurity.github.io", "widgets"},
 	} {
-		group, resource := ExactNamespaceAccessResource(tc.kind, tc.group)
+		group, resource := ExactNamespaceAccessResource(GetResourceDiscovery(), tc.kind, tc.group)
 		if group != tc.wantGroup || resource != tc.wantResource {
 			t.Errorf("%s/%s = %s/%s, want %s/%s", tc.group, tc.kind, group, resource, tc.wantGroup, tc.wantResource)
 		}

@@ -64,7 +64,7 @@ func TestAutoInstrumentationContextResolution(t *testing.T) {
 			}
 			before := instrumentationReadActions(dyn)
 			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app-0", Namespace: "app", Annotations: map[string]string{instrumentationAnnotationPrefix + "java": tc.podValue}}}
-			got, unavailable := OpenTelemetryAutoInstrumentationForObject(pod, func(group, resource, namespace, verb string) bool {
+			got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), pod, func(group, resource, namespace, verb string) bool {
 				return !(tc.deny && resource == "instrumentations" || tc.namespaceDenied && resource == "namespaces")
 			})
 			if unavailable || got == nil || len(got.RequestsIfPodCreatedNow) != 1 || string(got.RequestsIfPodCreatedNow[0].Resolution) != tc.resolution {
@@ -96,7 +96,7 @@ func TestAutoInstrumentationWorkloadAnnotationPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "app", Annotations: map[string]string{instrumentationAnnotationPrefix + "java": "named"}}}
-	got, _ := OpenTelemetryAutoInstrumentationForObject(deployment, func(string, string, string, string) bool { return false })
+	got, _ := OpenTelemetryAutoInstrumentationForObject(Current(), deployment, func(string, string, string, string) bool { return false })
 	if got == nil || len(got.IgnoredWorkloadMetadataAnnotations) != 1 || len(got.RequestsIfPodCreatedNow) != 0 {
 		t.Fatalf("metadata annotation treated as Pod annotation: %+v", got)
 	}
@@ -143,13 +143,13 @@ func TestInstrumentationTemplatePathsAndListOnlyDefaultSelection(t *testing.T) {
 		object runtime.Object
 		path   string
 	}{{deployment, "/spec/template/metadata/annotations/"}, {cronJob, "/spec/jobTemplate/spec/template/metadata/annotations/"}, {rollout, "/spec/template/metadata/annotations/"}} {
-		got, unavailable := OpenTelemetryAutoInstrumentationForObject(tc.object, func(string, string, string, string) bool { return true })
+		got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), tc.object, func(string, string, string, string) bool { return true })
 		if unavailable || got == nil || len(got.RequestsIfPodCreatedNow) != 1 || got.RequestsIfPodCreatedNow[0].AnnotationPath != tc.path+"instrumentation.opentelemetry.io~1inject-java" {
 			t.Fatalf("wrong prospective annotation source: %+v", got)
 		}
 	}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "app", Annotations: map[string]string{instrumentationAnnotationPrefix + "java": "true"}}}
-	got, _ := OpenTelemetryAutoInstrumentationForObject(pod, func(_, resource, _, verb string) bool { return resource != "instrumentations" || verb == "list" })
+	got, _ := OpenTelemetryAutoInstrumentationForObject(Current(), pod, func(_, resource, _, verb string) bool { return resource != "instrumentations" || verb == "list" })
 	if got == nil || len(got.RequestsIfPodCreatedNow) != 1 || got.RequestsIfPodCreatedNow[0].Resolution != "default_resolved" || got.RequestsIfPodCreatedNow[0].Instrumentation == nil {
 		t.Fatalf("native List-selected identity was hidden behind an unrelated Get check: %+v", got)
 	}
@@ -158,12 +158,12 @@ func TestInstrumentationTemplatePathsAndListOnlyDefaultSelection(t *testing.T) {
 func TestInstrumentationHiddenNamespaceAndConnectionReplacement(t *testing.T) {
 	initInstrumentationContextFixture(t)
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "app", Namespace: "app"}}
-	got, unavailable := OpenTelemetryAutoInstrumentationForObject(pod, func(string, string, string, string) bool { return false })
+	got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), pod, func(string, string, string, string) bool { return false })
 	if unavailable || got == nil || !got.NamespaceDefaultsUnknown || len(got.RequestsIfPodCreatedNow) != 0 {
 		t.Fatalf("hidden defaults became no instrumentation: %+v unavailable=%v", got, unavailable)
 	}
 	pod.Annotations = map[string]string{instrumentationAnnotationPrefix + "java": "java"}
-	got, unavailable = OpenTelemetryAutoInstrumentationForObject(pod, func(_, resource, _, _ string) bool {
+	got, unavailable = OpenTelemetryAutoInstrumentationForObject(Current(), pod, func(_, resource, _, _ string) bool {
 		if resource == "namespaces" {
 			ResetResourceCache()
 		}
@@ -189,11 +189,11 @@ func TestInstrumentationNamespaceReadUsesSubjectNamespace(t *testing.T) {
 		}
 		return group == "opentelemetry.io" && resource == "instrumentations" && namespace == "app" && verb == "list"
 	}
-	if got, unavailable := OpenTelemetryAutoInstrumentationForObject(pod, canRead); unavailable || got != nil {
+	if got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), pod, canRead); unavailable || got != nil {
 		t.Fatalf("readable empty defaults added unrelated uncertainty: %+v unavailable=%v", got, unavailable)
 	}
 	pod.Annotations = map[string]string{instrumentationAnnotationPrefix + "java": "true"}
-	got, unavailable := OpenTelemetryAutoInstrumentationForObject(pod, canRead)
+	got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), pod, canRead)
 	if unavailable || got == nil || got.NamespaceDefaultsUnknown || len(got.RequestsIfPodCreatedNow) != 1 || got.RequestsIfPodCreatedNow[0].Resolution != "default_resolved" {
 		t.Fatalf("Namespace-scoped read did not resolve default selection: %+v unavailable=%v", got, unavailable)
 	}
@@ -208,7 +208,7 @@ func TestInstrumentationLanguagesResolveReferencesIndependently(t *testing.T) {
 		instrumentationAnnotationPrefix + "java":   "java",
 		instrumentationAnnotationPrefix + "python": "missing",
 	}}}
-	got, unavailable := OpenTelemetryAutoInstrumentationForObject(pod, func(string, string, string, string) bool { return true })
+	got, unavailable := OpenTelemetryAutoInstrumentationForObject(Current(), pod, func(string, string, string, string) bool { return true })
 	if unavailable || got == nil || len(got.RequestsIfPodCreatedNow) != 2 {
 		t.Fatalf("lost independent reference evidence: %+v unavailable=%v", got, unavailable)
 	}

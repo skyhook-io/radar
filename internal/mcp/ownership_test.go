@@ -71,7 +71,7 @@ func TestAgentMCPListBoundsSlowOwnershipAuthorization(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(k8s.ResetTestState)
-			k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "budget"})
+			k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "budget"})
 			if err := k8s.InitTestDynamicResourceCache(
 				dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "WidgetList"}, dynamicObjects...),
 				[]k8s.APIResource{{Group: gvr.Group, Version: gvr.Version, Kind: "Widget", Name: gvr.Resource, Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}}},
@@ -169,7 +169,7 @@ func TestAgentOwnershipMCPListAndGetPreferController(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestState)
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "ownership-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "ownership-test"})
 	verbs := metav1.Verbs{"get", "list", "watch", "delete"}
 	fd := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
 	fd.Resources = []*metav1.APIResourceList{
@@ -227,7 +227,7 @@ func TestOwnershipAccessDecidesAKindInAnyNamespace(t *testing.T) {
 		perms.SetCanI("get", "", "secrets", "", clusterWide)
 		perms.SetCanI("get", "", "secrets", "alpha", false)
 		perms.SetCanI("get", "", "secrets", "beta", true)
-		getPermCache().Set(name, nil, perms)
+		seedTestPermCache(name, nil, perms)
 		ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: name})
 		a := ownershipAccess(ctx, ownership.NewCatalog(nil, true))
 		want := ownership.Undecided
@@ -304,7 +304,7 @@ func TestOwnershipAccessKeepsAGapOnAnAmbiguousKind(t *testing.T) {
 	t.Cleanup(func() { getPermCache().Invalidate() })
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("get", "apps", "deployments", "alpha", true)
-	getPermCache().Set("hana", nil, perms)
+	seedTestPermCache("hana", nil, perms)
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "hana"})
 	b := ownershiptest.NewBuilder()
 	owner := b.Add("apps", "Deployment", "alpha", "parent")
@@ -334,7 +334,7 @@ func TestOwnershipAccessCountsAnUnservedMemberAsUnknown(t *testing.T) {
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("get", "argoproj.io", "applications", "alpha", true)
 	perms.SetCanI("get", "", "configmaps", "alpha", true)
-	getPermCache().Set("ivo", nil, perms)
+	seedTestPermCache("ivo", nil, perms)
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "ivo"})
 	b := ownershiptest.NewBuilder()
 	cm := b.Add("", "ConfigMap", "alpha", "settings")

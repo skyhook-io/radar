@@ -35,14 +35,15 @@ func (s *Server) handleRayClusterPods(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "Reading RayCluster Pods requires get rayclusters and list pods in this namespace")
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	client := s.getDynamicClientForRequest(r)
 	if client == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster connection unavailable")
 		return
 	}
 	root, err := client.Resource(schema.GroupVersionResource{Group: "ray.io", Version: "v1", Resource: "rayclusters"}).Namespace(ns).Get(r.Context(), name, metav1.GetOptions{})
-	if cache == nil || operation.Err() != nil || cache != k8s.GetResourceCache() {
+	if cache == nil || operation.Err() != nil || cache != conn.ResourceCache() {
 		s.writeError(w, http.StatusServiceUnavailable, "Cluster connection changed; retry the Pod request")
 		return
 	}

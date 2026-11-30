@@ -172,7 +172,7 @@ func Correlate(ctx context.Context, iss issuesapi.Issue, opts Options, access Ac
 	if !Eligible(&iss) {
 		return Result{}
 	}
-	c := &run{ctx: ctx, iss: iss, opts: opts, access: access, unknown: map[issuesapi.CorrelationUnknownReason][]issuesapi.UncheckedKind{}}
+	c := &run{ctx: ctx, conn: k8s.BoundOrCurrent(ctx), iss: iss, opts: opts, access: access, unknown: map[issuesapi.CorrelationUnknownReason][]issuesapi.UncheckedKind{}}
 	res := c.correlate()
 	res.Eligible = true
 	res.History = mergeHistory(mergeHistory(res.History, c.watchHistory), c.objectWatchHistory)
@@ -185,6 +185,7 @@ func Correlate(ctx context.Context, iss issuesapi.Issue, opts Options, access Ac
 
 type run struct {
 	ctx     context.Context
+	conn    *k8s.Connection
 	iss     issuesapi.Issue
 	opts    Options
 	access  Access
@@ -245,11 +246,12 @@ func (c *run) correlate() Result {
 	// all are unknown, not "no changes".
 	// Kinds watched late so far are the subject's and its sources'; the
 	// admission policy's are added below.
-	storeHistoryComplete := historyCoversObjects(obj, refs, iss.Namespace, result.History)
+	cache := c.conn.ResourceCache()
+	storeHistoryComplete := historyCoversObjects(cache, obj, refs, iss.Namespace, result.History)
 	// A late watch on the workload's or its sources' kinds is cleared when
 	// every object was created after it.
 	watchComplete := !c.watchHistory.Incomplete &&
-		(!c.objectWatchHistory.Incomplete || historyCoversObjects(obj, refs, iss.Namespace, mergeHistory(result.History, c.objectWatchHistory)))
+		(!c.objectWatchHistory.Incomplete || historyCoversObjects(cache, obj, refs, iss.Namespace, mergeHistory(result.History, c.objectWatchHistory)))
 	historyComplete := storeHistoryComplete && watchComplete
 	if subjectTracked && !historyComplete {
 		c.addHistoryUnknown(iss)
@@ -345,14 +347,15 @@ func (c *run) subjectChanges() (result meaningfulchanges.RecentResult, obj any, 
 		result, err = meaningfulchanges.Recent(c.ctx, q)
 		return result, nil, nil, subjectReady, true, err
 	}
-	obj = WorkloadObjectFromCache(iss.Kind, iss.Namespace, iss.Name)
+	obj = WorkloadObjectFromCache(c.ctx, iss.Kind, iss.Namespace, iss.Name)
 	sourcesKnown, sourcesResolved = true, true
+	cache := c.conn.ResourceCache()
 	// A Rollout that takes its template from a workloadRef target names its
 	// sources through that object, so the caller must be able to list the
 	// target's kind before the template is read.
 	if group, kind, ok := meaningfulchanges.RolloutTemplateSource(obj); ok && !c.allowed(kind, group, iss.Namespace) {
 		obj, sourcesKnown = nil, false
-	} else if !meaningfulchanges.ConfigReferencesKnown(obj) {
+	} else if !meaningfulchanges.ConfigReferencesKnown(cache, obj) {
 		// A workload missing from the cache, or a Rollout whose template
 		// can't be read (an unsupported or missing workloadRef target), has
 		// unknown sources, so absence proves nothing.
@@ -360,7 +363,7 @@ func (c *run) subjectChanges() (result meaningfulchanges.RecentResult, obj any, 
 		c.addUnknown(issuesapi.CorrelationUnknownSourcesUnresolved, iss.Group, iss.Kind)
 	}
 	// The sources are resolved once: the ones checked are the only ones read.
-	refs = meaningfulchanges.DirectConfigReferences(obj)
+	refs = meaningfulchanges.DirectConfigReferences(cache, obj)
 	decided := map[string]bool{}
 	for _, ref := range refs {
 		if _, ok := decided[ref.Kind]; !ok {
@@ -606,8 +609,8 @@ func WindowAroundFirstSeen(iss issuesapi.Issue, now time.Time) Window {
 
 // WorkloadObjectFromCache returns the cached workload whose pod template
 // names its sources, or nil.
-func WorkloadObjectFromCache(kind, namespace, name string) any {
-	cache := k8s.GetResourceCache()
+func WorkloadObjectFromCache(ctx context.Context, kind, namespace, name string) any {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -631,7 +634,7 @@ func WorkloadObjectFromCache(kind, namespace, name string) any {
 			}
 		}
 	case "rollout":
-		if o, err := cache.GetDynamicWithGroup(context.Background(), "Rollout", namespace, name, "argoproj.io"); err == nil {
+		if o, err := cache.GetDynamicWithGroup(ctx, "Rollout", namespace, name, "argoproj.io"); err == nil {
 			return o
 		}
 	}

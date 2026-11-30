@@ -62,8 +62,8 @@ func TestMetricsSourceRefreshInsideTunnel(t *testing.T) {
 
 func TestMetricsPodSampleRefusedWhileDisconnected(t *testing.T) {
 	prev := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateDisconnected, Error: "apiserver unreachable"})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prev) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateDisconnected, Error: "apiserver unreachable"})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prev) })
 	s := &Server{}
 	req := httptest.NewRequest(http.MethodGet, "/api/agent/metrics-pod-sample", nil)
 	req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "owner"}))
@@ -104,7 +104,7 @@ func TestMetricsPodSampleOneListableNamespace(t *testing.T) {
 	permissions.SetCanI("list", "", "pods", "big-denied", false)
 	permissions.SetCanI("list", "", "pods", "busy", true)
 	permissions.SetCanI("list", "", "pods", "small", true)
-	s.permCache.Set("viewer", nil, permissions)
+	s.seedUserPerms("viewer", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/agent/metrics-pod-sample", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "viewer"}))
 
@@ -125,7 +125,7 @@ func TestMetricsPodSampleOneListableNamespace(t *testing.T) {
 	for _, ns := range []string{"big-denied", "busy", "small"} {
 		denied.SetCanI("list", "", "pods", ns, false)
 	}
-	s.permCache.Set("stranger", nil, denied)
+	s.seedUserPerms("stranger", nil, denied)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "stranger"}))
 	if _, ok := s.samplePods(r, pods); ok {
 		t.Fatal("sample returned to a caller who cannot list Pods anywhere")

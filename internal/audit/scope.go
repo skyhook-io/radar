@@ -20,9 +20,9 @@ type ReadScope struct {
 
 // ResolveReadScope keeps namespace visibility separate from Secret and cluster-resource grants.
 // A nil scope is the local, unauthenticated mode.
-func ResolveReadScope(namespaces, secretNamespaces []string, canList func(group, resource, namespace string) bool) *ReadScope {
+func ResolveReadScope(dynamic *k8s.DynamicResourceCache, namespaces, secretNamespaces []string, canList func(group, resource, namespace string) bool) *ReadScope {
 	var watched []schema.GroupVersionResource
-	if dynamic := k8s.GetDynamicResourceCache(); dynamic != nil {
+	if dynamic != nil {
 		watched = dynamic.WatchedGVRs()
 	}
 	return resolveReadScope(namespaces, secretNamespaces, watched, canList)

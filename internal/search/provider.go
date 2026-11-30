@@ -20,9 +20,10 @@ import (
 
 // CacheProvider adapts radar's in-process cache to the search Provider interface.
 //
-// Use NewCacheProvider to capture the live cache handles and collector probe
-// results for one search request.
+// Use NewCacheProviderFor to capture a connection's cache handles and collector
+// probe results for one search request.
 type CacheProvider struct {
+	conn             *k8s.Connection
 	cache            *k8s.ResourceCache
 	dynamic          *k8s.DynamicResourceCache
 	discovery        *k8s.ResourceDiscovery
@@ -31,26 +32,17 @@ type CacheProvider struct {
 	catalogResources []k8score.APIResource
 }
 
-// NewCacheProvider returns a Provider over the live radar caches.
-// Returns nil when the typed cache is unavailable or connection handles change
-// during capture.
-func NewCacheProvider() *CacheProvider {
-	cache := k8s.GetResourceCache()
+// NewCacheProviderFor captures the connection's caches. It returns nil for a
+// nil connection or one without a typed resource cache.
+func NewCacheProviderFor(conn *k8s.Connection) *CacheProvider {
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
-	provider := &CacheProvider{
-		cache:     cache,
-		dynamic:   k8s.GetDynamicResourceCache(),
-		discovery: k8s.GetResourceDiscovery(),
+	return &CacheProvider{
+		conn: conn, cache: cache, dynamic: conn.DynamicResourceCache(),
+		discovery: conn.Discovery(), permissions: cache.PermissionResult(),
 	}
-	if result := cache.PermissionResult(); result != nil {
-		provider.permissions = result
-	}
-	if cache != k8s.GetResourceCache() || provider.dynamic != k8s.GetDynamicResourceCache() || provider.discovery != k8s.GetResourceDiscovery() {
-		return nil
-	}
-	return provider
 }
 
 func (p *CacheProvider) ListTyped(resource string, namespaces []string) ([]runtime.Object, error) {
@@ -165,6 +157,20 @@ func (p *CacheProvider) UnlistableKinds() []k8score.APIResource {
 	return out
 }
 
+// ShortNamedKinds returns the discovered APIs that declare kubectl short names.
+func (p *CacheProvider) ShortNamedKinds() []k8score.APIResource {
+	if p.discovery == nil {
+		return nil
+	}
+	var out []k8score.APIResource
+	for _, ar := range p.discovery.Catalog().Resources {
+		if len(ar.ShortNames) > 0 {
+			out = append(out, ar)
+		}
+	}
+	return out
+}
+
 func (p *CacheProvider) PlanTyped(kind string, namespaces []string) readplan.Plan {
 	return readplan.Typed(p.cache, p.permissions, k8s.CanonicalBuiltinKind(kind), namespaces, isClusterScopedKind(kind))
 }
@@ -180,10 +186,10 @@ func (p *CacheProvider) PlanDynamic(gvr schema.GroupVersionResource, namespaces 
 	return plan
 }
 
-// Current reports whether the provider still reads the connection Radar is
-// on: a search whose caches were replaced mid-read mixes two clusters.
+// Current reports whether the provider's connection still holds the caches
+// captured when the search began.
 func (p *CacheProvider) Current() bool {
-	return p.cache == k8s.GetResourceCache() && p.dynamic == k8s.GetDynamicResourceCache() && p.discovery == k8s.GetResourceDiscovery()
+	return p.cache == p.conn.ResourceCache() && p.dynamic == p.conn.DynamicResourceCache() && p.discovery == p.conn.Discovery()
 }
 
 func (p *CacheProvider) DynamicCacheStopped() bool {

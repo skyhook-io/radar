@@ -29,7 +29,7 @@ func TestCNPGPrimaryPDBFollowsTheCallersEvidence(t *testing.T) {
 			perms.SetCanI("list", "", "pods", ns, deny != "pods")
 			perms.SetCanI("list", "", "nodes", "", deny != "nodes")
 			user := "db-reader-" + deny
-			getPermCache().Set(user, nil, perms)
+			seedTestPermCache(user, nil, perms)
 			t.Cleanup(getPermCache().Invalidate)
 			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: user})
 			verified := deny == ""
@@ -103,7 +103,7 @@ func TestCNPGBlockingPDBCopyFollowsTheCallersEvidence(t *testing.T) {
 			perms.SetCanI("list", "", "pods", ns, true)
 			perms.SetCanI("list", "", "nodes", "", deny != "nodes")
 			user := "blocking-reader-" + deny
-			getPermCache().Set(user, nil, perms)
+			seedTestPermCache(user, nil, perms)
 			t.Cleanup(getPermCache().Invalidate)
 			ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: user})
 			result, _, err := handleIssuesTool(ctx, nil, issuesInput{Namespace: ns, Kind: "PodDisruptionBudget"})

@@ -87,7 +87,7 @@ func TestProxyAuth_TrivyReportsDeniedWithoutReportRBAC(t *testing.T) {
 	bob.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "", false)
 	bob.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "legacy", false)
 	bob.SetCanI("get", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "legacy", false)
-	env.srv.permCache.Set("bob", nil, bob)
+	env.srv.seedUserPerms("bob", nil, bob)
 
 	for _, path := range []string{
 		"/api/resources/exposedsecretreports?group=aquasecurity.github.io&namespaces=legacy",
@@ -168,7 +168,7 @@ func TestProxyAuth_TrivyReportsFollowReportRBAC(t *testing.T) {
 				perms.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, ns, allowed)
 				perms.SetCanI("get", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, ns, allowed)
 			}
-			env.srv.permCache.Set("reader", nil, perms)
+			env.srv.seedUserPerms("reader", nil, perms)
 
 			resp := env.authGet(t, tt.listPath, "reader", "")
 			var list struct {
@@ -216,7 +216,7 @@ func TestProxyAuth_TrivyReportCountsBoundChecks(t *testing.T) {
 		namespaces = append(namespaces, fmt.Sprintf("team-%02d", i))
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("reader", nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
+	env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: namespaces})
 	const key = "aquasecurity.github.io/ExposedSecretReport"
 	reportChecks := func() int {
 		n := 0
@@ -259,7 +259,7 @@ func TestProxyAuth_TrivyReportCountsUnansweredCheckIsUnavailable(t *testing.T) {
 	setupExposedSecretReports(t)
 	env := newAuthTestServer(t)
 	// No client and nothing remembered: the cluster-wide check goes unanswered.
-	env.srv.permCache.Set("reader", nil, &auth.UserPermissions{AllowedNamespaces: nil})
+	env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: nil})
 
 	resp := env.authGet(t, "/api/resource-counts", "reader", "")
 	var counts testCounts
@@ -282,7 +282,7 @@ func TestProxyAuth_TrivyReportsMixedAccessListCoverage(t *testing.T) {
 	perms.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "", false)
 	perms.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "legacy", true)
 	perms.SetCanI("list", exposedSecretReportGVR.Group, exposedSecretReportGVR.Resource, "other", false)
-	env.srv.permCache.Set("mixed", nil, perms)
+	env.srv.seedUserPerms("mixed", nil, perms)
 	resp := env.authGet(t, "/api/resources/exposedsecretreports?group=aquasecurity.github.io&namespaces=legacy,other", "mixed", "")
 	var list testResourceListEnvelope
 	if err := json.Unmarshal([]byte(readBody(t, resp)), &list); err != nil {

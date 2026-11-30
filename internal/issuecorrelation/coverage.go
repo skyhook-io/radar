@@ -17,7 +17,7 @@ func (c *run) collected(kind, group, namespace string) bool {
 // kindCollected reports whether Radar collects kind in namespace and has
 // synced it, recording why when not.
 func (c *run) kindCollected(kind, group, namespace string) bool {
-	if reason, ok := collectionGap(kind, group, namespace); ok {
+	if reason, ok := collectionGap(c.conn, kind, group, namespace); ok {
 		c.addUnknown(reason, group, kind)
 		return false
 	}
@@ -50,7 +50,7 @@ func (c *run) watchCovers(kind, group, namespace string) bool {
 // lateWatch is the history lost when Radar started watching kind in
 // namespace after the window began.
 func (c *run) lateWatch(kind, group, namespace string) (issuesapi.HistoryCoverage, bool) {
-	since, ok := watchedSince(kind, group, namespace)
+	since, ok := c.watchedSince(kind, group, namespace)
 	if !ok || !since.After(c.opts.Window.From) {
 		return issuesapi.HistoryCoverage{}, false
 	}
@@ -59,28 +59,32 @@ func (c *run) lateWatch(kind, group, namespace string) (issuesapi.HistoryCoverag
 	}, true
 }
 
-// watchedSince is when Radar's change history for kind in namespace becomes
-// complete, which is later than the store's own start: a typed informer
-// counts from when its first list and the change handlers' pass over it were
-// done (every one starts after the timeline, and the deferred ones only after
-// the critical ones synced), and a kind collected through the dynamic cache
-// (custom resources, webhook configurations) from when it was first watched.
-var watchedSince = cacheWatchedSince
+// watchedSinceForTest stands in for when Radar's history for each kind
+// becomes complete, when non-nil.
+var watchedSinceForTest func(kind, group, namespace string) (time.Time, bool)
+
+func (c *run) watchedSince(kind, group, namespace string) (time.Time, bool) {
+	if watchedSinceForTest != nil {
+		return watchedSinceForTest(kind, group, namespace)
+	}
+	return cacheWatchedSince(c.conn, kind, group, namespace)
+}
 
 // SetWatchedSinceForTest stands in for when Radar's history for each kind
 // becomes complete and returns the function that restores it. The dynamic
 // cache dates its watches at real time, so without it a test can't have a
 // webhook configuration kind watched since before its window.
 func SetWatchedSinceForTest(since func(kind, group, namespace string) (time.Time, bool)) func() {
-	prev := watchedSince
-	watchedSince = since
-	return func() { watchedSince = prev }
+	prev := watchedSinceForTest
+	watchedSinceForTest = since
+	return func() { watchedSinceForTest = prev }
 }
 
-func cacheWatchedSince(kind, group, namespace string) (time.Time, bool) {
+func cacheWatchedSince(conn *k8s.Connection, kind, group, namespace string) (time.Time, bool) {
+	disc := conn.Discovery()
 	if b, builtin := resourceid.BuiltinForKind(kind); builtin && (group == "" || b.Group == group) {
-		if cache := k8s.GetResourceCache(); cache != nil {
-			if g, resource, _, ok := k8s.ResolveChangeGVR(kind, b.Group); ok && g == b.Group {
+		if cache := conn.ResourceCache(); cache != nil {
+			if g, resource, _, ok := disc.ResolveChangeGVR(kind, b.Group); ok && g == b.Group {
 				if _, known := cache.InformerSynced(resource); known {
 					since, _, ok := cache.InformerWatchedSince(resource)
 					return since, ok
@@ -88,8 +92,7 @@ func cacheWatchedSince(kind, group, namespace string) (time.Time, bool) {
 			}
 		}
 	}
-	disc := k8s.GetResourceDiscovery()
-	dyn := k8s.GetDynamicResourceCache()
+	dyn := conn.DynamicResourceCache()
 	if disc == nil || dyn == nil {
 		return time.Time{}, false
 	}
@@ -107,10 +110,11 @@ func roundUpToSecond(t time.Time) time.Time {
 	return t
 }
 
-func collectionGap(kind, group, namespace string) (issuesapi.CorrelationUnknownReason, bool) {
+func collectionGap(conn *k8s.Connection, kind, group, namespace string) (issuesapi.CorrelationUnknownReason, bool) {
+	disc := conn.Discovery()
 	if b, builtin := resourceid.BuiltinForKind(kind); builtin && (group == "" || b.Group == group) {
-		if cache := k8s.GetResourceCache(); cache != nil {
-			if g, resource, _, ok := k8s.ResolveChangeGVR(kind, b.Group); ok && g == b.Group {
+		if cache := conn.ResourceCache(); cache != nil {
+			if g, resource, _, ok := disc.ResolveChangeGVR(kind, b.Group); ok && g == b.Group {
 				if synced, known := cache.InformerSynced(resource); known {
 					switch {
 					case !cache.KindCoversNamespace(resource, namespace):
@@ -129,8 +133,7 @@ func collectionGap(kind, group, namespace string) (issuesapi.CorrelationUnknownR
 			}
 		}
 	}
-	disc := k8s.GetResourceDiscovery()
-	dyn := k8s.GetDynamicResourceCache()
+	dyn := conn.DynamicResourceCache()
 	if disc == nil || dyn == nil {
 		return issuesapi.CorrelationUnknownKindNotCollected, true
 	}

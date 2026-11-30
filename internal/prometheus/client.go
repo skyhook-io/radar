@@ -7,7 +7,6 @@ import (
 	"log"
 	"maps"
 	"net/http"
-	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +15,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
-	"github.com/skyhook-io/radar/internal/config"
-	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/portforward"
@@ -29,6 +26,12 @@ import (
 // with a pkg/prom.Client that performs the actual HTTP calls once an
 // endpoint has been discovered.
 type Client struct {
+	sourceNote    *prom.MetricsSource
+	lifetime      context.Context
+	cancel        context.CancelFunc
+	handles       portforward.Handles
+	discoveryOnce sync.Once
+	discoveryGate chan struct{}
 	gkeSF         singleflight.Group
 	gkeServices   *serviceInventory
 	gke           *gkeMetrics
@@ -110,7 +113,13 @@ type Client struct {
 	// gate and drive the shared port-forward for the retired context.
 	retired bool
 
+	cache       *k8s.ResourceCache
+	scans       *RightsizingScanManager
+	unsubscribe func()
+
 	// K8s clients for discovery
+	forwards    *portforward.Manager
+	forward     *portforward.Handle
 	k8sClient   kubernetes.Interface
 	k8sConfig   *rest.Config
 	contextName string
@@ -132,8 +141,7 @@ type Client struct {
 
 	// discoverySF coalesces concurrent discovery attempts. A cold start fires
 	// several EnsureConnected calls at once (opencost summary/nodes/trend,
-	// traffic), and discovery drives the process-wide port-forward singleton;
-	// without coalescing, parallel discoveries clobber each other's forwards.
+	// traffic), which would otherwise repeat the same probes and service lookups.
 	discoverySF singleflight.Group
 }
 
@@ -150,30 +158,6 @@ func (c *Client) headersRequireURLLocked() bool {
 	return c.relay == nil && prom.HeadersRequireURL(c.manualURL, c.headers)
 }
 
-// Global client instance
-var (
-	globalClient *Client
-	clientMu     sync.RWMutex
-)
-
-// discoveryGate serializes Prometheus discovery across the whole process. Per-
-// client singleflight coalesces concurrent callers of the same Client, but
-// discovery drives the process-global port-forward singleton, and a client
-// reinit on context setup can leave two Client instances discovering at once —
-// e.g. the startup pre-warm and the first request landing on either side of the
-// swap. Without this gate those independent Prometheus discoveries race the
-// single port-forward, each tearing down the other's forward. It runs them one
-// at a time; a re-check of the connection after acquiring it lets the loser
-// return the winner's endpoint instead of rediscovering.
-//
-// A buffered channel (not a Mutex) so acquisition can be abandoned when the
-// run's context is cancelled — a Reset/Reinitialize that supersedes this run
-// must not leave it blocked on the gate. Scope note: this covers Prometheus
-// discovery only; the traffic subsystem drives the same port-forward singleton
-// without participating, so cross-subsystem arbitration remains a separate
-// concern (tracked for a follow-up in the portforward package).
-var discoveryGate = make(chan struct{}, 1)
-
 type suppressDiscoveryDiagnosticsKey struct{}
 
 func withSuppressedDiscoveryDiagnostics(ctx context.Context) context.Context {
@@ -185,20 +169,25 @@ func discoveryDiagnosticsSuppressed(ctx context.Context) bool {
 	return suppressed
 }
 
-// Initialize creates the global Prometheus client.
-func Initialize(client kubernetes.Interface, config *rest.Config, contextName string) {
-	clientMu.Lock()
-	defer clientMu.Unlock()
-
-	globalClient = &Client{
+func NewClient(client kubernetes.Interface, config *rest.Config, contextName string, forwards *portforward.Manager, inCluster bool, cache *k8s.ResourceCache) *Client {
+	lifetime, cancel := context.WithCancel(context.Background())
+	c := &Client{
+		cache:         cache,
+		lifetime:      lifetime,
+		cancel:        cancel,
+		forwards:      forwards,
 		k8sClient:     client,
 		k8sConfig:     config,
 		contextName:   contextName,
-		inCluster:     k8s.IsInCluster(),
+		inCluster:     inCluster,
 		httpClient:    &http.Client{Timeout: 10 * time.Second},
 		mcpHTTPClient: newMCPHTTPClient(),
 	}
-	globalClient.adoptRelayLocked()
+	c.scans = c.newRightsizingScanManager()
+	if cache != nil {
+		c.unsubscribe = cache.SubscribeObservedChanges(c.observeCacheChange)
+	}
+	return c
 }
 
 // newMCPHTTPClient builds the HTTP client backing the MCP-only prom.Client.
@@ -210,113 +199,39 @@ func newMCPHTTPClient() *http.Client {
 	return &http.Client{Timeout: 200 * time.Second}
 }
 
-// SetManualURL sets the --prometheus-url override on the global client.
-// Equivalent to Configure with the current headers kept.
-func SetManualURL(rawURL string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
-		return
-	}
-	globalClient.mu.Lock()
-	defer globalClient.mu.Unlock()
-	globalClient.configureLocked(rawURL, globalClient.headers)
-}
-
-// SetHeaders sets HTTP headers attached to every Prometheus request on the
-// global client. Pass nil or an empty map to clear. Equivalent to Configure
-// with the current URL kept.
-func SetHeaders(h map[string]string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
-		return
-	}
-	globalClient.mu.Lock()
-	defer globalClient.mu.Unlock()
-	globalClient.configureLocked(globalClient.manualURL, h)
-}
-
-// Configure applies a URL and header set together and drops the current
-// connection in the same critical section. The two must move atomically:
-// applying them one at a time leaves a window where a request probes the
-// previous endpoint with the new credentials.
-func Configure(rawURL string, headers map[string]string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
-		return
-	}
-	globalClient.mu.Lock()
-	previous := globalClient.baseURL
-	globalClient.configureLocked(rawURL, headers)
-	globalClient.mu.Unlock()
-	// Stop the forward that served the dropped endpoint, and only that one: a
-	// discovery under the new generation may already have opened its own by
-	// the time this runs, and an owner-wide stop would tear that down while
-	// its address stays cached as connected.
-	if previous != "" {
-		portforward.StopIfAddress(portforward.OwnerPrometheus, previous)
-	}
-}
-
-// HasHeaders reports whether the running client carries any Prometheus headers,
-// from whichever source configured them (flags, environment, config file, or a
-// live update).
-func HasHeaders() bool {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
-		return false
-	}
-	globalClient.mu.RLock()
-	defer globalClient.mu.RUnlock()
-	return len(globalClient.headers) > 0
-}
-
-// CurrentHeaders returns a copy of the running client's headers.
-func CurrentHeaders() map[string]string {
-	_, headers := CurrentConfig()
-	return headers
-}
-
-// CurrentConfig snapshots the endpoint and its credentials under the same lock.
-func CurrentConfig() (string, map[string]string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
+func (c *Client) CurrentConfig() (string, map[string]string) {
+	if c == nil {
 		return "", nil
 	}
-	globalClient.mu.RLock()
-	defer globalClient.mu.RUnlock()
-	return globalClient.manualURL, copyHeaders(globalClient.headers)
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.manualURL, copyHeaders(c.headers)
 }
 
 // ConnectionSource says how Prometheus is reached: "manual" when a URL is
 // configured, "discovered" when discovery found one in the cluster, otherwise
 // "none".
-func ConnectionSource() string {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if globalClient == nil {
+func (c *Client) ConnectionSource() string {
+	if c == nil {
 		return "none"
 	}
-	globalClient.mu.RLock()
-	defer globalClient.mu.RUnlock()
+	c.mu.RLock()
+	defer c.mu.RUnlock()
 	switch {
-	case globalClient.manualURL != "":
+	case c.manualURL != "":
 		return "manual"
-	case globalClient.baseURL != "":
+	case c.baseURL != "":
 		return "discovered"
 	}
 	return "none"
 }
 
-// configureLocked is the single writer for manualURL + headers. manualURL is
-// read under c.mu (discover, Reinitialize), so the write takes c.mu; callers
-// hold clientMu (read) across the whole write so a concurrent Reinitialize
-// can't swap globalClient out from under them and leave the new pointer with
-// stale settings. Lock order clientMu→c.mu matches Reinitialize.
+func (c *Client) Configure(rawURL string, headers map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.configureLocked(rawURL, headers)
+}
+
 func (c *Client) configureLocked(rawURL string, headers map[string]string) {
 	normalized := strings.TrimRight(rawURL, "/")
 	if c.relay != nil {
@@ -350,6 +265,8 @@ func (c *Client) configureLocked(rawURL string, headers map[string]string) {
 // dropConnectionLocked forgets the current endpoint and every result derived
 // from it, so the next request rediscovers under the current configuration.
 func (c *Client) dropConnectionLocked() {
+	c.forward.Stop()
+	c.forward = nil
 	c.baseURL = ""
 	c.basePath = ""
 	c.prom = nil
@@ -368,43 +285,47 @@ func copyHeaders(h map[string]string) map[string]string {
 	return out
 }
 
-// GetClient returns the global Prometheus client (may be nil).
-func GetClient() *Client {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return globalClient
-}
-
-func ClientForOperation() (*Client, error) {
-	if err := connections.Refresh(config.IntegrationMetrics); err != nil {
-		return nil, err
-	}
-	client := GetClient()
-	if client == nil {
-		return nil, ErrPrometheusUnavailable
-	}
-	return client, nil
-}
-
 // Prewarm starts discovery in the background so charts are ready by the time
 // a user opens one, at boot and after every context switch. It never blocks
 // the caller and waits a little past the run's own hang backstop so its log
 // line describes a real outcome. Diagnostics are suppressed: a cluster that
 // simply has no Prometheus should not record a warning on every start — the
 // status endpoint carries the reason where it is useful.
-func Prewarm() {
-	client := GetClient()
-	if client == nil {
-		return
+func (c *Client) Prewarm() {
+	if c != nil {
+		go c.connectInBackground("Auto-discovery")
 	}
-	go client.connectInBackground("Auto-discovery")
 }
 
-// connectInBackground runs EnsureConnected the way Prewarm does and logs the
-// outcome under label.
+func (c *Client) Close() error {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	c.retired = true
+	if c.cancel != nil {
+		c.cancel()
+	}
+	c.cancelWorkloadAttributionsLocked()
+	if c.discoveryCancel != nil {
+		c.discoveryCancel()
+	}
+	c.mu.Unlock()
+	c.handles.Close()
+	if c.scans != nil {
+		c.scans.Close()
+	}
+	if c.unsubscribe != nil {
+		c.unsubscribe()
+	}
+	return nil
+}
+
 func (c *Client) connectInBackground(label string) error {
 	start := time.Now()
-	ctx, cancel := context.WithTimeout(withSuppressedDiscoveryDiagnostics(context.Background()), discoveryTimeout+5*time.Second)
+	ctx, release := portforward.WithLifetime(context.Background(), c.lifetime)
+	defer release()
+	ctx, cancel := context.WithTimeout(withSuppressedDiscoveryDiagnostics(ctx), discoveryTimeout+5*time.Second)
 	defer cancel()
 	addr, _, err := c.connectWithGKE(ctx)
 	switch {
@@ -421,113 +342,6 @@ func (c *Client) connectInBackground(label string) error {
 	return err
 }
 
-// Reset clears connection state so the next query triggers rediscovery (used on context switch).
-func Reset() {
-	clientMu.Lock()
-	defer clientMu.Unlock()
-	if globalClient != nil {
-		globalClient.mu.Lock()
-		globalClient.dropConnectionLocked()
-		globalClient.discoveryGen++
-		globalClient.cancelWorkloadAttributionsLocked()
-		cancel := globalClient.discoveryCancel
-		globalClient.mu.Unlock()
-		if cancel != nil {
-			cancel() // abort any in-flight discovery started under the old config
-		}
-		// Tear down our own metrics forward. With per-owner forwards, traffic's
-		// Reset no longer stops ours incidentally, so we must clean it up here
-		// (context switch and config change both route through Reset).
-		portforward.Stop(portforward.OwnerPrometheus)
-	}
-}
-
-// Retire removes the local context's client even when the next context fails
-// to connect. Reset alone allows discovery to reuse its previous credentials.
-func Retire() {
-	clientMu.Lock()
-	defer clientMu.Unlock()
-	if globalClient != nil {
-		globalClient.mu.Lock()
-		if globalClient.workloadScope != nil {
-			log.Print("[prometheus] Workload metrics scope cleared: connection retired; restart with a fresh scope assertion")
-		}
-		globalClient.retired = true
-		globalClient.cancelWorkloadAttributionsLocked()
-		if globalClient.discoveryCancel != nil {
-			globalClient.discoveryCancel()
-		}
-		globalClient.mu.Unlock()
-		globalClient = nil
-	}
-	if activeRelay != nil {
-		activeRelay.resetSavedScope()
-	}
-	portforward.Stop(portforward.OwnerPrometheus)
-}
-
-// Reinitialize recreates the client with new K8s connection info.
-func Reinitialize(client kubernetes.Interface, config *rest.Config, contextName string) {
-	clientMu.Lock()
-	defer clientMu.Unlock()
-
-	manualURL := ""
-	var headers map[string]string
-	var workloadScope *prom.WorkloadMetricsScope
-	var connectedIdentity string
-	var workloadScopeEverSet bool
-	var beylaJobSelector string
-	var oldCancel context.CancelFunc
-	if globalClient != nil {
-		// SetManualURL / SetHeaders write these under the per-client mutex
-		// after dropping clientMu, so reading without c.mu here would race
-		// even though we hold clientMu exclusively. copyHeaders also detaches
-		// the map from the old client so a late mutation can't bleed through.
-		globalClient.mu.Lock()
-		manualURL = globalClient.manualURL
-		workloadScopeEverSet = globalClient.workloadScopeEverSet
-		headers = copyHeaders(globalClient.headers)
-		// Startup initializes subsystems twice. Preserve trust across that same
-		// connection, but not a same-named context whose endpoint or identity changed.
-		sameConnection := globalClient.contextName == contextName && reflect.DeepEqual(globalClient.k8sConfig, config)
-		if !sameConnection && activeRelay != nil {
-			activeRelay.resetSavedScope()
-		}
-		if sameConnection && globalClient.workloadScope != nil {
-			scope := *globalClient.workloadScope
-			scope.ClusterLabels = maps.Clone(scope.ClusterLabels)
-			workloadScope = &scope
-			connectedIdentity = globalClient.connectedIdentity
-			beylaJobSelector = globalClient.beylaJobSelector
-		} else if globalClient.workloadScope != nil {
-			log.Print("[prometheus] Workload metrics scope cleared: Kubernetes connection changed; restart with a fresh scope assertion")
-		}
-		oldCancel = globalClient.discoveryCancel
-		globalClient.retired = true // abort even a flight that hasn't started yet
-		globalClient.cancelWorkloadAttributionsLocked()
-		globalClient.mu.Unlock()
-	}
-	if oldCancel != nil {
-		oldCancel() // stop the outgoing client's detached discovery, if any
-	}
-
-	globalClient = &Client{
-		k8sClient:            client,
-		k8sConfig:            config,
-		contextName:          contextName,
-		inCluster:            k8s.IsInCluster(),
-		manualURL:            manualURL,
-		headers:              headers,
-		workloadScope:        workloadScope,
-		connectedIdentity:    connectedIdentity,
-		workloadScopeEverSet: workloadScopeEverSet,
-		beylaJobSelector:     beylaJobSelector,
-		httpClient:           &http.Client{Timeout: 10 * time.Second},
-		mcpHTTPClient:        newMCPHTTPClient(),
-	}
-	globalClient.adoptRelayLocked()
-}
-
 // DiscoveryGeneration identifies the current connection configuration. It
 // moves on Reset, a manual URL change and a header change, so callers that
 // cache anything derived from the connected endpoint can key on it.
@@ -537,7 +351,10 @@ func (c *Client) DiscoveryGeneration() uint64 {
 	return c.discoveryGen
 }
 
-func (c *Client) backendEpoch() uint64 {
+func (c *Client) BackendEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.connectionEpoch
@@ -547,6 +364,9 @@ func (c *Client) backendEpoch() uint64 {
 func (c *Client) GetStatus() prom.Status {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	if c.retired {
+		return prom.Status{ContextName: c.contextName}
+	}
 
 	var svc *prom.ServiceInfo
 	if c.discoveryService != nil {
@@ -555,7 +375,7 @@ func (c *Client) GetStatus() prom.Status {
 	}
 
 	if c.relay != nil {
-		src := c.relay.status()
+		src := c.relay.status(c.lifetime)
 		// An unavailable relay source reports not connected, so status
 		// never says "Connected" while every chart fails; Address and
 		// Source still say which backend it is and why.
@@ -570,7 +390,11 @@ func (c *Client) GetStatus() prom.Status {
 		}
 	}
 
-	connected := c.baseURL != ""
+	address := c.baseURL
+	if c.forward != nil && !c.forward.Alive() {
+		address = ""
+	}
+	connected := address != ""
 	gkeConnected := c.gkeActiveLocked()
 	discovering := !gkeConnected && !connected && c.flightActive && c.flightGen == c.discoveryGen
 	st := prom.Status{
@@ -578,7 +402,7 @@ func (c *Client) GetStatus() prom.Status {
 		Available:        connected,
 		Connected:        connected,
 		Discovering:      discovering,
-		Address:          prom.SafeAddress(c.baseURL),
+		Address:          prom.SafeAddress(address),
 		Service:          svc,
 		ContextName:      c.contextName,
 	}
@@ -588,9 +412,20 @@ func (c *Client) GetStatus() prom.Status {
 	case !gkeConnected && !connected && !discovering && c.lastOutcomeGen == c.discoveryGen:
 		st.Error = prom.RedactURLs(c.lastOutcome)
 	}
-	st.Source = sourceNote()
+	st.Source = cloneSourceNote(c.sourceNote)
 	return st
 }
+
+func (c *Client) ResourceCache() *k8s.ResourceCache {
+	if c == nil {
+		return nil
+	}
+	return c.cache
+}
+
+func (c *Client) Closed() bool { return c.lifetime != nil && c.lifetime.Err() != nil }
+
+func (c *Client) Lifetime() context.Context { return c.lifetime }
 
 func (c *Client) HasManualURL() bool {
 	c.mu.RLock()
@@ -601,17 +436,14 @@ func (c *Client) HasManualURL() bool {
 // EnsureConnected attempts to discover and connect to Prometheus if not
 // already connected. Returns the base URL and base path, or an error.
 func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
-	if c == GetClient() {
-		if err := connections.Refresh(config.IntegrationMetrics); err != nil {
-			return "", "", err
-		}
-	}
+	ctx, release := portforward.WithLifetime(ctx, c.lifetime)
+	defer release()
 	c.mu.RLock()
 	if c.retired {
 		c.mu.RUnlock()
-		return "", "", errDiscoverySuperseded
+		return "", "", portforward.ErrClosed
 	}
-	base := c.baseURL
+	base, forward := c.baseURL, c.forward
 	bp := c.basePath
 	gen := c.discoveryGen
 	manual := c.manualURL != ""
@@ -636,13 +468,16 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 			if manual {
 				probe = p.ProbeQueryAPI
 			}
-			ok, reason := probe(withoutFailureReport(ctx))
+			ok, reason := false, prom.ProbeReasonTransportError
+			if forward == nil || forward.Alive() {
+				ok, reason = probe(withoutFailureReport(ctx))
+			}
 			// The probe ran unlocked; a configuration change meanwhile makes
 			// its answer describe a superseded endpoint. Neither return it nor
 			// tear down whatever the new configuration has since connected.
 			c.mu.Lock()
-			current := !c.retired && c.discoveryGen == gen && c.baseURL == base
-			if ok {
+			current := !c.retired && c.discoveryGen == gen && c.baseURL == base && c.forward == forward
+			if ok && (forward == nil || forward.Alive()) {
 				c.mu.Unlock()
 				if current {
 					return base, bp, nil
@@ -654,6 +489,8 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 				return "", "", err
 			}
 			if current {
+				forward.Stop()
+				c.forward = nil
 				c.baseURL = ""
 				c.basePath = ""
 				c.prom = nil
@@ -668,8 +505,7 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 
 // discoverShared runs discover() under a singleflight so a burst of concurrent
 // EnsureConnected callers triggers exactly one discovery and all share its
-// result. This is what stops parallel discoveries from fighting over the shared
-// port-forward singleton.
+// result.
 //
 // The flight key includes the discovery generation, so a caller arriving after
 // a config change (Reset / SetManualURL / SetHeaders) never joins a flight
@@ -682,8 +518,6 @@ func (c *Client) EnsureConnected(ctx context.Context) (string, string, error) {
 // of blocking on the detached discovery. Context values (e.g. suppressed
 // discovery diagnostics) are preserved.
 func (c *Client) discoverShared(ctx context.Context) (string, string, error) {
-	type result struct{ addr, basePath string }
-
 	// Loop so a run superseded by a mid-flight config change (Reset /
 	// SetManualURL / SetHeaders) rediscovers under the new generation instead of
 	// returning a spurious failure to callers like opencost. Every supersession
@@ -709,7 +543,9 @@ func (c *Client) discoverShared(ctx context.Context) (string, string, error) {
 		}
 
 		ch := c.discoverySF.DoChan(key, func() (any, error) {
-			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), discoveryTimeout)
+			dctx, release := portforward.WithLifetime(context.WithoutCancel(ctx), c.lifetime)
+			defer release()
+			dctx, cancel := context.WithTimeout(dctx, discoveryTimeout)
 			defer cancel()
 
 			// Publish the cancel so Reset/Reinitialize can abort this detached run.
@@ -753,11 +589,11 @@ func (c *Client) discoverShared(ctx context.Context) (string, string, error) {
 				c.mu.Unlock()
 			}()
 
-			// Serialize across the process, but abandon the wait if this run is
-			// cancelled (superseded) so it can't wedge a newer discovery.
+			c.discoveryOnce.Do(func() { c.discoveryGate = make(chan struct{}, 1) })
+			gate := c.discoveryGate
 			select {
-			case discoveryGate <- struct{}{}:
-				defer func() { <-discoveryGate }()
+			case gate <- struct{}{}:
+				defer func() { <-gate }()
 			case <-dctx.Done():
 				flightErr = dctx.Err()
 				return nil, flightErr
@@ -765,17 +601,18 @@ func (c *Client) discoverShared(ctx context.Context) (string, string, error) {
 
 			// Another discovery may have connected this client while we waited on
 			// the gate; if so, adopt its result instead of rediscovering.
-			c.mu.RLock()
-			addr, basePath := c.baseURL, c.basePath
-			c.mu.RUnlock()
-			if addr != "" {
-				return result{addr, basePath}, nil
+			c.mu.Lock()
+			cached := discoveredEndpoint{c.baseURL, c.basePath, c.forward}
+			live := c.connectionLiveLocked(cached, gen)
+			c.mu.Unlock()
+			if live {
+				return cached, nil
 			}
 
-			addr, basePath, derr := c.discover(dctx, gen)
+			endpoint, derr := c.discover(dctx, gen)
 			flightErr = derr
 			if derr != nil {
-				if !errors.Is(derr, context.Canceled) && !errors.Is(derr, context.DeadlineExceeded) {
+				if !errors.Is(derr, portforward.ErrClosed) && !errors.Is(derr, context.Canceled) && !errors.Is(derr, context.DeadlineExceeded) {
 					c.mu.Lock()
 					if !c.retired && c.discoveryGen == gen {
 						c.lastDiscoverErr = derr
@@ -785,55 +622,69 @@ func (c *Client) discoverShared(ctx context.Context) (string, string, error) {
 				}
 				return nil, derr
 			}
-			return result{addr, basePath}, nil
+			c.mu.Lock()
+			live = c.connectionLiveLocked(endpoint, gen)
+			c.mu.Unlock()
+			if !live {
+				flightErr = errDiscoverySuperseded
+				return nil, flightErr
+			}
+			return endpoint, nil
 		})
 
 		select {
 		case <-ctx.Done():
 			return "", "", ctx.Err()
 		case res := <-ch:
-			// A retired client (replaced by Reinitialize) can never make progress,
-			// so it must return the error rather than retry — retrying would spin
-			// forever since retirement is permanent and gen never advances.
-			c.mu.RLock()
-			retired := c.retired
-			c.mu.RUnlock()
+			if c.Closed() {
+				return "", "", portforward.ErrClosed
+			}
 
 			if res.Err != nil {
 				// A supersession — a config change cancelled the detached flight —
 				// is not the caller's failure. While the caller's own context is
-				// live (and this client isn't retired), retry under the new
+				// live, retry under the new
 				// generation. context.Canceled here comes only from the flight's
 				// detached context (Reset/Reinitialize), never the caller's; a
 				// genuine hang surfaces as DeadlineExceeded and is returned.
-				if ctx.Err() == nil && !retired && (errors.Is(res.Err, errDiscoverySuperseded) || errors.Is(res.Err, context.Canceled)) {
+				if ctx.Err() == nil && (errors.Is(res.Err, errDiscoverySuperseded) || errors.Is(res.Err, context.Canceled)) {
 					continue
 				}
 				return "", "", res.Err
 			}
-			r := res.Val.(result)
+			r := res.Val.(discoveredEndpoint)
 			// Guard against a hollow success: between the run committing and our
 			// return, a Reset can clear baseURL, or Reinitialize can retire this
 			// client (leaving baseURL set) — either way the result belongs to a
 			// superseded context. Retry under the new generation while our own
 			// context is live; give up only if the caller itself is done or retired.
-			if !c.connectionLive(r.addr) {
-				if ctx.Err() == nil && !retired {
+			c.mu.Lock()
+			live := c.connectionLiveLocked(r, gen)
+			c.mu.Unlock()
+			if !live {
+				if err := ctx.Err(); err != nil {
+					return "", "", err
+				}
+				if !c.Closed() {
 					continue
 				}
-				return "", "", errDiscoverySuperseded
+				return "", "", portforward.ErrClosed
 			}
 			return r.addr, r.basePath, nil
 		}
 	}
 }
 
-// connectionLive reports whether addr is the client's current, non-retired
-// connection.
-func (c *Client) connectionLive(addr string) bool {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.baseURL == addr && !c.retired
+func (c *Client) connectionLiveLocked(endpoint discoveredEndpoint, gen uint64) bool {
+	if c.retired || c.discoveryGen != gen || c.baseURL == "" || c.baseURL != endpoint.addr ||
+		c.basePath != endpoint.basePath || c.forward != endpoint.forward {
+		return false
+	}
+	if c.forward != nil && !c.forward.Alive() {
+		c.dropConnectionLocked()
+		return false
+	}
+	return true
 }
 
 // recordOutcomeLocked publishes a run's terminal result for the status
@@ -847,7 +698,7 @@ func (c *Client) recordOutcomeLocked(gen uint64, err error) {
 	switch {
 	case err == nil:
 		c.lastOutcome = ""
-	case errors.Is(err, context.Canceled), errors.Is(err, errDiscoverySuperseded):
+	case errors.Is(err, context.Canceled), errors.Is(err, errDiscoverySuperseded), errors.Is(err, portforward.ErrClosed):
 		return
 	case errors.Is(err, context.DeadlineExceeded):
 		c.lastOutcome = fmt.Sprintf("Prometheus discovery timed out after %s", discoveryTimeout)

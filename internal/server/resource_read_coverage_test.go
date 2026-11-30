@@ -254,7 +254,7 @@ func TestResourceListCoverageContainsOnlyCallerVisibleNamespaces(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
+	env.srv.seedUserPerms("reader", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}})
 	read := func(named string) string {
 		t.Helper()
 		resp := env.authGet(t, "/api/resources/pods?namespaces=alpha,beta,"+named+"&table=1", "reader", "")
@@ -447,7 +447,7 @@ func TestResourceNamespaceCountMatchesAuthorizedClusterScopedList(t *testing.T) 
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("list", "", "namespaces", "", true)
-	env.srv.permCache.Set("namespace-reader", nil, perms)
+	env.srv.seedUserPerms("namespace-reader", nil, perms)
 	var list testResourceListEnvelope
 	assertOK(t, env.authGet(t, "/api/resources/namespaces?namespace=alpha", "namespace-reader", ""), &list)
 	var counts testCounts
@@ -457,7 +457,7 @@ func TestResourceNamespaceCountMatchesAuthorizedClusterScopedList(t *testing.T) 
 	}
 	denied := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	denied.SetCanI("list", "", "namespaces", "", false)
-	env.srv.permCache.Set("resource-reader", nil, denied)
+	env.srv.seedUserPerms("resource-reader", nil, denied)
 	var restricted ResourceCountsResponse
 	assertOK(t, env.authGet(t, "/api/resource-counts?namespace=alpha", "resource-reader", ""), &restricted)
 	if _, exists := restricted.Counts["Namespace"]; exists || restricted.Reasons["Namespace"] != "rbac_denied" {
@@ -477,7 +477,7 @@ func TestResourceCountsHonorSpecialNamespacedListGates(t *testing.T) {
 		denied.SetCanI("list", "", "secrets", namespace, false)
 		denied.SetCanI("list", "", "limitranges", namespace, false)
 	}
-	env.srv.permCache.Set("denied", nil, denied)
+	env.srv.seedUserPerms("denied", nil, denied)
 	var deniedCounts ResourceCountsResponse
 	assertOK(t, env.authGet(t, "/api/resource-counts?namespaces=alpha,beta", "denied", ""), &deniedCounts)
 	for _, key := range []string{"Secret", "LimitRange"} {
@@ -493,7 +493,7 @@ func TestResourceCountsHonorSpecialNamespacedListGates(t *testing.T) {
 	partial.SetCanI("list", "", "secrets", "beta", false)
 	partial.SetCanI("list", "", "limitranges", "alpha", true)
 	partial.SetCanI("list", "", "limitranges", "beta", false)
-	env.srv.permCache.Set("partial", nil, partial)
+	env.srv.seedUserPerms("partial", nil, partial)
 	var counts testCounts
 	assertOK(t, env.authGet(t, "/api/resource-counts?namespaces=alpha,beta", "partial", ""), &counts)
 	var list testResourceListEnvelope
@@ -515,7 +515,7 @@ func TestResourceCountsAllowExplicitClusterGrantWithoutNamespaceAccess(t *testin
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{}}
 	perms.SetCanI("list", "", "nodes", "", true)
-	env.srv.permCache.Set("node-reader", nil, perms)
+	env.srv.seedUserPerms("node-reader", nil, perms)
 	var list testResourceListEnvelope
 	assertOK(t, env.authGet(t, "/api/resources/nodes", "node-reader", ""), &list)
 	var counts testCounts
@@ -1194,7 +1194,7 @@ func TestRBACResourceReadsRequireExactNamespaceAccess(t *testing.T) {
 			perms.SetCanI(verb, "rbac.authorization.k8s.io", resource, "beta", false)
 		}
 	}
-	env.srv.permCache.Set("rbac-reader", nil, perms)
+	env.srv.seedUserPerms("rbac-reader", nil, perms)
 	for _, tc := range []struct{ resource, kind string }{{"roles", "Role"}, {"rolebindings", "RoleBinding"}} {
 		t.Run(tc.resource, func(t *testing.T) {
 			var list testResourceListEnvelope

@@ -60,7 +60,7 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	}
 	limit = min(limit, maxVulnerabilityRows)
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -68,14 +68,14 @@ func handleListVulnerabilities(ctx context.Context, _ *mcp.CallToolRequest, inpu
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
 	}
-	requested, inPin := clampToNamespacePin(requested)
+	requested, inPin := clampToNamespacePin(ctx, requested)
 	if !inPin {
 		return nil, nil, readErrorf(readreason.OutsideNamespacePin, "namespace %q is outside the namespace Radar is scoped to", input.Namespace)
 	}
 	namespaces, checkFailed := filterNamespacesForUserWithStatus(ctx, requested)
 	// Gateways and routes are read across the caller's whole ceiling: a
 	// shared Gateway sits outside the namespace asked about.
-	routeCeiling, _ := clampToNamespacePin(nil)
+	routeCeiling, _ := clampToNamespacePin(ctx, nil)
 	routeNamespaces, routeCheckFailed := filterNamespacesForUserWithStatus(ctx, routeCeiling)
 	kindRBAC := mcpSearchKindRBAC(ctx)
 	// The inventory of what runs is a Pod list, as get_runtime_versions reads
@@ -123,7 +123,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 		key := group + "/" + kind
 		allowed, seen := wide[key]
 		if !seen {
-			gvrGroup, resource := k8s.LookupResourceGVR(kind, group)
+			gvrGroup, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group)
 			allowed = resource != "" && canReadInNamespace(ctx, gvrGroup, resource, "", "get")
 			wide[key] = allowed
 		}
@@ -138,7 +138,7 @@ func clusterWideFirst(ctx context.Context, read func(group, kind, namespace stri
 func hideVulnerabilitiesWithoutTrivy(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		res, err := next(ctx, method, req)
-		if method != "tools/list" || err != nil || vulnerabilities.Served() {
+		if method != "tools/list" || err != nil || vulnerabilities.Served(ctx) {
 			return res, err
 		}
 		if list, ok := res.(*mcp.ListToolsResult); ok {

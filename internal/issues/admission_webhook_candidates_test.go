@@ -120,7 +120,7 @@ func TestCreateTimeoutListsMatchingWebhooks(t *testing.T) {
 		otherNamespace, deploymentsOnly, validating,
 	)
 
-	fact := NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{})
+	fact := NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{})
 	if fact == nil {
 		t.Fatal("no fact")
 	}
@@ -151,13 +151,13 @@ func TestCreateTimeoutListsMatchingWebhooks(t *testing.T) {
 
 	// A caller who cannot read the backend namespace sees the webhook
 	// settings but nothing about its Service or NetworkPolicies.
-	fact = NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{related: func(ref Ref) bool { return ref.Namespace != "policy-system" }})
+	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{related: func(ref Ref) bool { return ref.Namespace != "policy-system" }})
 	if strings.Contains(fact.Message, "policy-system") || strings.Contains(fact.Message, "NetworkPolicy") {
 		t.Fatalf("backend state leaked:\n%s", fact.Message)
 	}
 	// Without access to one configuration kind, its webhooks are not listed
 	// and the fact says that kind was not checked.
-	fact = NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{cluster: func(kind, _ string) bool { return kind != "ValidatingWebhookConfiguration" }})
+	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{cluster: func(kind, _ string) bool { return kind != "ValidatingWebhookConfiguration" }})
 	if strings.Contains(fact.Message, "validate.example.com") || !strings.Contains(fact.Message, "ValidatingWebhookConfigurations were not checked: the caller cannot list them.") {
 		t.Fatalf("unreadable kind:\n%s", fact.Message)
 	}
@@ -173,13 +173,13 @@ func TestCreateTimeoutWithoutMatchingWebhooks(t *testing.T) {
 	scoped.Webhooks[0].NamespaceSelector = &metav1.LabelSelector{MatchLabels: map[string]string{"team": "billing"}}
 	initAdmissionWebhooks(t, scoped)
 
-	fact := NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{})
+	fact := NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{})
 	if fact == nil || !strings.Contains(fact.Message, "No admission webhook matches Pod creation in namespace shop, so the API server or etcd is the more likely source of the delay.") {
 		t.Fatalf("fact=%+v", fact)
 	}
 	// Unreadable namespace labels leave namespaceSelector webhooks unchecked,
 	// so the "no webhook" conclusion is withheld.
-	fact = NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" }})
+	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Namespace" }})
 	if strings.Contains(fact.Message, "No admission webhook") || !strings.Contains(fact.Message, "namespace shop's labels are not readable") {
 		t.Fatalf("unknown labels:\n%s", fact.Message)
 	}
@@ -198,25 +198,25 @@ func TestNamedWebhookFailureDescribesBackend(t *testing.T) {
 	issue := timeoutIssue()
 	issue.Reason = "WebhookUnavailable"
 	issue.Message = `pod creation blocked: Error creating: Internal error occurred: failed calling webhook "inject.example.com": failed to call webhook: Post "https://isolated.policy-system.svc:443/inject?timeout=5s": context deadline exceeded`
-	fact := NewCacheProvider().admissionWebhookCandidatesFact(issue, podTemplateAccess{})
+	fact := NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(issue, podTemplateAccess{})
 	want := "Failing call: mutating webhook inject.example.com (MutatingWebhookConfiguration injector): failurePolicy Fail, timeout 5s; backend Service policy-system/isolated has 1 ready pod; NetworkPolicy deny-all selects those pods"
 	if fact == nil || !strings.HasPrefix(fact.Message, want) || fact.Confidence != issuesapi.ConfidenceHigh {
 		t.Fatalf("fact=%+v", fact)
 	}
 	// Pods the caller cannot read are not counted.
-	fact = NewCacheProvider().admissionWebhookCandidatesFact(issue, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Pod" }})
+	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(issue, podTemplateAccess{related: func(ref Ref) bool { return ref.Kind != "Pod" }})
 	if fact == nil || strings.Contains(fact.Message, "ready pod") || !strings.Contains(fact.Message, "backend Service policy-system/isolated was not checked") {
 		t.Fatalf("unreadable pods fact=%+v", fact)
 	}
 	// A TLS failure is not a reachability problem: no NetworkPolicy hedge.
 	issue.Message = `pod creation blocked: Error creating: Internal error occurred: failed calling webhook "inject.example.com": failed to call webhook: Post "https://isolated.policy-system.svc:443/inject?timeout=5s": tls: failed to verify certificate: x509: certificate signed by unknown authority`
-	fact = NewCacheProvider().admissionWebhookCandidatesFact(issue, podTemplateAccess{})
+	fact = NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(issue, podTemplateAccess{})
 	if fact == nil || strings.Contains(fact.Message, "NetworkPolicy") {
 		t.Fatalf("x509 fact=%+v", fact)
 	}
 	// A webhook Radar cannot see adds nothing.
 	issue.Message = `pod creation blocked: Error creating: Internal error occurred: failed calling webhook "other.example.com": context deadline exceeded`
-	if fact := NewCacheProvider().admissionWebhookCandidatesFact(issue, podTemplateAccess{}); fact != nil {
+	if fact := NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(issue, podTemplateAccess{}); fact != nil {
 		t.Fatalf("unknown webhook fact=%+v", fact)
 	}
 }
@@ -236,7 +236,7 @@ func TestAdmissionWebhookCandidatesOnlyOnPodCreateFailures(t *testing.T) {
 	cronJobPods.Kind, cronJobPods.Group = "CronJob", "batch"
 	cronJobJobs := cronJobPods
 	cronJobJobs.Message = "pod creation blocked: Error creating job: Timeout: request did not complete within requested timeout - context deadline exceeded"
-	out := enrichAdmissionWebhookCandidates([]Issue{timeoutIssue(), denied, cronJobPods, cronJobJobs}, NewCacheProvider(), podTemplateAccess{})
+	out := enrichAdmissionWebhookCandidates([]Issue{timeoutIssue(), denied, cronJobPods, cronJobJobs}, NewCacheProviderFor(k8s.Current()), podTemplateAccess{})
 	for _, idx := range []int{0, 2} {
 		if out[idx].DiagnosticContext == nil || out[idx].DiagnosticContext.Facts[0].Type != factAdmissionWebhookCandidates || out[idx].DiagnosticContext.Role != issuesapi.DiagnosticRoleCandidate {
 			t.Fatalf("issue %d context=%+v", idx, out[idx].DiagnosticContext)
@@ -247,7 +247,7 @@ func TestAdmissionWebhookCandidatesOnlyOnPodCreateFailures(t *testing.T) {
 	}
 	// A second pass (RelatedIssues enriches flat rows, then the grouped
 	// match) does not repeat the fact.
-	again := enrichAdmissionWebhookCandidates(out, NewCacheProvider(), podTemplateAccess{})
+	again := enrichAdmissionWebhookCandidates(out, NewCacheProviderFor(k8s.Current()), podTemplateAccess{})
 	if len(again[0].DiagnosticContext.Facts) != 1 {
 		t.Fatalf("facts=%+v", again[0].DiagnosticContext.Facts)
 	}
@@ -270,7 +270,7 @@ func TestCreateTimeoutRanksRecentConfigurationsFirst(t *testing.T) {
 	fresh.CreationTimestamp = metav1.NewTime(time.Now().Add(-5 * time.Minute))
 	initAdmissionWebhooks(t, old, scoped, fresh)
 
-	msg := NewCacheProvider().admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{}).Message
+	msg := NewCacheProviderFor(k8s.Current()).admissionWebhookCandidatesFact(timeoutIssue(), podTemplateAccess{}).Message
 	first, second, third := strings.Index(msg, "(1) mutating webhook fresh.example.com (MutatingWebhookConfiguration fresh, created 5m ago)"),
 		strings.Index(msg, "(2) mutating webhook scoped.example.com (MutatingWebhookConfiguration scoped-new, created 10m ago; its objectSelector or matchConditions may exclude these Pods)"),
 		strings.Index(msg, "(3) mutating webhook addon.example.com (MutatingWebhookConfiguration addon): failurePolicy Ignore, timeout 30s")

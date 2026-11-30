@@ -126,7 +126,7 @@ func (s *Server) handlePodLogs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Get pod to find containers
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
@@ -242,7 +242,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 	// If no container specified, get the first one
 	if container == "" {
-		if pod := cachedPod(namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
+		if pod := cachedPod(r.Context(), namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
 			container = pod.Spec.Containers[0].Name
 		}
 	}
@@ -267,7 +267,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	var stream io.ReadCloser
 	lastWrite := time.Now()
 	for {
-		pod := cachedPod(namespace, podName)
+		pod := cachedPod(r.Context(), namespace, podName)
 		if podlogs.PodStopped(pod) && podlogs.ContainerNotStartedYet(pod, container) {
 			// The pod finished without starting this container, so waiting would
 			// promise logs that never come. Answer and end, like the snapshot.
@@ -381,8 +381,8 @@ var containerStartPollInterval = 2 * time.Second
 // silent, well under common proxy idle timeouts.
 var waitingKeepaliveInterval = 15 * time.Second
 
-func cachedPod(namespace, name string) *corev1.Pod {
-	cache := k8s.GetResourceCache()
+func cachedPod(ctx context.Context, namespace, name string) *corev1.Pod {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}

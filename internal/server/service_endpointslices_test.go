@@ -164,7 +164,7 @@ func TestServiceEndpointSlicesDeniesNamespaceOutsideUserAccess(t *testing.T) {
 	)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "alice"}
-	s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
+	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
 
 	rec := httptest.NewRecorder()
 	s.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "web", user))
@@ -176,7 +176,7 @@ func TestServiceEndpointSlicesDeniesNamespaceOutsideUserAccess(t *testing.T) {
 		t.Fatalf("want {\"error\": ...}, got %v (decode err %v)", body, err)
 	}
 
-	s.permCache.Set(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	rec = httptest.NewRecorder()
 	s.handleServiceEndpointSlices(rec, serviceEndpointSlicesRequest("team", "web", user))
 	if got := decodeServiceEndpointSlices(t, rec); len(got.Items) != 1 {

@@ -17,7 +17,7 @@ import (
 // resource_created_at can be a newer member's); its referenced ConfigMaps and
 // Secrets must be new too, and one missing from the cache is not known to be
 // new.
-func historyCoversObjects(obj any, refs []configrefs.Ref, namespace string, coverage issuesapi.HistoryCoverage) bool {
+func historyCoversObjects(cache *k8s.ResourceCache, obj any, refs []configrefs.Ref, namespace string, coverage issuesapi.HistoryCoverage) bool {
 	if !coverage.Incomplete {
 		return true
 	}
@@ -30,7 +30,6 @@ func historyCoversObjects(obj any, refs []configrefs.Ref, namespace string, cove
 	if _, _, separate := meaningfulchanges.RolloutTemplateSource(obj); separate {
 		return false
 	}
-	cache := k8s.GetResourceCache()
 	for _, ref := range refs {
 		if cache == nil {
 			return false

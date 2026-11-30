@@ -130,7 +130,7 @@ func lhUser(env *authTestEnv, name string, volumes, engines, pvs bool, claimName
 	for _, ns := range claimNamespaces {
 		allow(perms, "", "persistentvolumeclaims", ns, true)
 	}
-	env.srv.permCache.Set(name, nil, perms)
+	env.srv.seedUserPerms(name, nil, perms)
 }
 
 func TestLonghornWorkspace_NotInstalled(t *testing.T) {

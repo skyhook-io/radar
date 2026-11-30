@@ -15,7 +15,9 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	fakediscovery "k8s.io/client-go/discovery/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -173,7 +175,7 @@ func TestGitopsRequestHasNamespaceAccess(t *testing.T) {
 
 func TestFilterGitOpsTreeForUserAppliesNamespaceAndClusterScope(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("gitops-tree-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
+	s.seedUserPerms("gitops-tree-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
 	s.permCache.Get("gitops-tree-user", nil).SetCanI("get", "apps", "deployments", "team-a", true)
 	req := &gitopsRequest{AllowedNamespaces: []string{"team-a"}}
 	tree := &gitopstree.ResourceTree{
@@ -270,7 +272,7 @@ func TestGitOpsFinalizerOwnerMayRunOffCluster(t *testing.T) {
 
 func TestGitOpsTreeDeniesUnreadableKindInsideAllowedNamespace(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("source-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("source-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	s.permCache.Get("source-user", nil).SetCanI("get", "", "secrets", "team", false)
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
 	tree := &gitopstree.ResourceTree{
@@ -291,7 +293,7 @@ func TestGitOpsTreeDeniesUnreadableKindInsideAllowedNamespace(t *testing.T) {
 
 func TestGitOpsUnknownNamespacedDeclarationIsNotReadDenied(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("declaration-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("declaration-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "declaration-user"}))
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
@@ -310,7 +312,7 @@ func TestSyntheticPodGroupReadsPodsInsteadOfPodGroupAPIs(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	permissions.SetCanI("get", "", "pods", "team", true)
-	s.permCache.Set("group-user", nil, permissions)
+	s.seedUserPerms("group-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "group-user"}))
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
@@ -325,7 +327,7 @@ func TestSyntheticPodGroupReadsPodsInsteadOfPodGroupAPIs(t *testing.T) {
 
 func TestRemoteDeclaredTreeNodePreservesRootInventory(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
+	s.seedUserPerms("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
 	root := gitopstree.Node{ID: "root", Role: gitopstree.RoleRoot}
 	remote := gitopstree.Node{ID: "remote", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Kind: "Secret", Namespace: "remote", Name: "declared"}, Sync: "Synced"}
 	tree := &gitopstree.ResourceTree{Root: root, Nodes: []gitopstree.Node{root, remote}, Edges: []gitopstree.Edge{{Source: "root", Target: "remote", Type: gitopstree.EdgeOwns}}}
@@ -339,7 +341,7 @@ func TestRemoteDeclaredTreeNodePreservesRootInventory(t *testing.T) {
 
 func TestRemoteInsightPreservesOnlyRemoteInventoryDeclarations(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
+	s.seedUserPerms("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
 	remote := gitopstree.Node{ID: "remote", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Kind: "Secret", Namespace: "destination", Name: "declared"}}
 	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{remote}}
 	ref := gitopsinsights.Ref{Kind: "Secret", Namespace: "destination", Name: "declared"}
@@ -356,7 +358,7 @@ func TestRemoteInsightPreservesOnlyRemoteInventoryDeclarations(t *testing.T) {
 func TestFluxSourceInsightDropsDeniedStatusText(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team", "shared"}}
-	s.permCache.Set("source-user", nil, permissions)
+	s.seedUserPerms("source-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/insights", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "source-user"}))
 	source := gitopsinsights.Ref{Group: "source.toolkit.fluxcd.io", Kind: "GitRepository", Namespace: "shared", Name: "private"}
@@ -379,7 +381,7 @@ func TestFluxTreeResummarizesDependenciesAfterFiltering(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	permissions.SetCanI("get", "apps", "deployments", "team", true)
-	s.permCache.Set("tree-user", nil, permissions)
+	s.seedUserPerms("tree-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "tree-user"}))
 	root := gitopstree.Node{ID: "root", Role: gitopstree.RoleRoot}
@@ -393,7 +395,7 @@ func TestFluxTreeResummarizesDependenciesAfterFiltering(t *testing.T) {
 
 func TestFluxBlockerConditionSurvivesDeniedSource(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("blocker-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("blocker-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/insights", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "blocker-user"}))
 	source := gitopsinsights.Ref{Group: "source.toolkit.fluxcd.io", Kind: "GitRepository", Namespace: "shared", Name: "private"}
@@ -426,6 +428,42 @@ func TestWriteGitOpsBuildErrorRefusesNonGitOpsRoot(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "Application.app.k8s.io shop/wordpress is not a supported Argo CD or Flux resource") {
 		t.Fatalf("body = %s", rec.Body.String())
+	}
+}
+
+func TestFluxChainHidesUnreadableSource(t *testing.T) {
+	fd := &fakediscovery.FakeDiscovery{Fake: &k8stesting.Fake{}}
+	fd.Resources = []*metav1.APIResourceList{{GroupVersion: "source.toolkit.fluxcd.io/v1", APIResources: []metav1.APIResource{
+		{Name: "gitrepositories", Kind: "GitRepository", Namespaced: true, Verbs: metav1.Verbs{"get", "list", "watch"}},
+	}}}
+	restore, err := k8s.SetTestResourceDiscovery(fd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
+	s.seedUserPerms("chain-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.permCache.Get("chain-user", nil).SetCanI("get", "source.toolkit.fluxcd.io", "gitrepositories", "team", false)
+	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
+	root := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization",
+		"metadata": map[string]any{"namespace": "team", "name": "app"},
+		"spec":     map[string]any{"sourceRef": map[string]any{"kind": "GitRepository", "name": "repo"}},
+		"status":   map[string]any{"lastAppliedRevision": "main@sha1:aaa"},
+	}}
+	tree := &gitopstree.ResourceTree{
+		Root: gitopstree.Node{ID: "root", Role: gitopstree.RoleRoot},
+		Nodes: []gitopstree.Node{
+			{ID: "root", Role: gitopstree.RoleRoot},
+			{ID: "repo", Role: gitopstree.RoleDeclared, Dependency: true, Ref: gitopstree.ResourceRef{Group: "source.toolkit.fluxcd.io", Kind: "GitRepository", Namespace: "team", Name: "repo"}, Data: map[string]any{"artifactRevision": "main@sha1:bbb"}},
+		},
+		Edges: []gitopstree.Edge{{Source: "repo", Target: "root", Type: gitopstree.EdgeSource}},
+	}
+	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
+	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "chain-user"}))
+	summary := gitopsinsights.Build(root, s.filterGitOpsTreeForUser(r, req, tree), nil).Summary
+	if summary.SourceRevision != "" || summary.Pending != nil || summary.AppliedRevision != "main@sha1:aaa" {
+		t.Fatalf("hidden source fed the chain: %+v", summary)
 	}
 }
 

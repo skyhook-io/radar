@@ -39,13 +39,9 @@ const (
 	openObserveClusterChanged = "Radar switched to another cluster since this page loaded. Nothing was changed; reopen Settings and try again."
 )
 
-// openObserveKubeClient is the current context's client; a variable for tests.
-var openObserveKubeClient = func() kubernetes.Interface {
-	conn := k8s.Current()
-	if conn == nil {
-		return nil
-	}
-	return conn.ClientInterface()
+// openObserveKubeClient is the request connection's client; a variable for tests.
+var openObserveKubeClient = func(ctx context.Context) kubernetes.Interface {
+	return k8s.BoundOrCurrent(ctx).ClientInterface()
 }
 
 type openObserveSetupView struct {
@@ -76,7 +72,7 @@ type openObserveClusterState struct {
 }
 
 func (s *Server) openObserveLocal() bool {
-	return s.configManagement() == "local" && !k8s.IsInCluster() && s.localRuntime != nil
+	return s.configManagement() == "local" && !k8s.IsInCluster() && s.integrationRuntime != nil && s.integrationRuntime.Resolver != nil
 }
 
 // hubOffersOpenObserve is cloud.HubOffersOpenObserve; a variable for tests.
@@ -116,8 +112,8 @@ func (s *Server) requireOpenObserveWrite(w http.ResponseWriter, r *http.Request)
 	return true
 }
 
-func openObserveTarget(target k8s.ProfileTarget) openobserve.Target {
-	return openobserve.Target{Context: target.Context, Fingerprint: target.Fingerprint, Client: openObserveKubeClient()}
+func openObserveTarget(ctx context.Context, target k8s.ProfileTarget) openobserve.Target {
+	return openobserve.Target{Context: target.Context, Fingerprint: target.Fingerprint, Client: openObserveKubeClient(ctx)}
 }
 
 // captureClusterReads is k8s.CaptureClusterReads; tests stand in a context
@@ -129,14 +125,15 @@ var captureClusterReads = k8s.CaptureClusterReads
 // between them would pair one cluster's identity with another's client, and
 // the activator would remember the second cluster's ID under the first one's
 // fingerprint, so the first would use the second's match and metrics.
-func currentOpenObserveTarget() (k8s.ProfileTarget, openobserve.Target, error) {
+func currentOpenObserveTarget(ctx context.Context) (k8s.ProfileTarget, openobserve.Target, error) {
 	var target k8s.ProfileTarget
 	var t openobserve.Target
 	var err error
 	if !captureClusterReads(func() {
-		target, err = k8s.CurrentProfileTarget()
+		conn := k8s.BoundOrCurrent(ctx)
+		target, err = k8s.ProfileTargetFor(conn)
 		if err == nil {
-			t = openObserveTarget(target)
+			t = openObserveTarget(k8s.WithConnection(ctx, conn), target)
 		}
 	}) {
 		return k8s.ProfileTarget{}, openobserve.Target{}, k8s.ErrContextConfigurationBusy
@@ -175,7 +172,7 @@ func (s *Server) openObserveView(ctx context.Context) openObserveSetupView {
 		})
 		view.Connection = c
 	}
-	_, t, err := currentOpenObserveTarget()
+	_, t, err := currentOpenObserveTarget(ctx)
 	if err != nil {
 		view.Cluster.Error = openObserveTargetError(err).Error()
 		return view
@@ -201,15 +198,13 @@ func openObserveTargetError(err error) error {
 	return errors.New("Radar couldn't tell which cluster is current: " + prom.RedactURLs(err.Error()))
 }
 
-// openObserveClusterUID reads t's kube-system UID through the activator,
-// which remembers it per cluster. t comes from currentOpenObserveTarget.
 func (s *Server) openObserveClusterUID(ctx context.Context, t openobserve.Target) (string, error) {
 	if t.Client == nil {
 		return "", errors.New("Radar isn't connected to this cluster yet.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, openObserveUIDTimeout)
 	defer cancel()
-	uid, err := openobserve.Default.ClusterUID(ctx, t)
+	uid, err := openobserve.ReadClusterUID(ctx, t.Client)
 	if err != nil {
 		return "", errors.New("Radar couldn't read this cluster's ID: " + prom.RedactURLs(err.Error()))
 	}
@@ -237,7 +232,7 @@ func (s *Server) handleOpenObserveSetup(w http.ResponseWriter, r *http.Request) 
 		s.writeError(w, http.StatusBadRequest, "The OpenObserve setup request isn't valid.")
 		return
 	}
-	target, t, err := currentOpenObserveTarget()
+	target, t, err := currentOpenObserveTarget(r.Context())
 	if err != nil {
 		s.connectionError(w, err)
 		return
@@ -288,7 +283,7 @@ func (s *Server) handleOpenObserveSetup(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if result.Outcome == openobserve.SetupSaved {
-		s.localRuntime.RefreshOpenObserve()
+		s.integrationRuntime.RefreshProfiles(config.IntegrationMetrics)
 	}
 	s.writeJSON(w, result)
 }
@@ -297,7 +292,7 @@ func (s *Server) handleOpenObserveRemoveCluster(w http.ResponseWriter, r *http.R
 	if !s.requireOpenObserveWrite(w, r) {
 		return
 	}
-	target, t, err := currentOpenObserveTarget()
+	target, t, err := currentOpenObserveTarget(r.Context())
 	if err != nil {
 		s.connectionError(w, err)
 		return
@@ -327,7 +322,7 @@ func (s *Server) handleOpenObserveRemoveCluster(w http.ResponseWriter, r *http.R
 		s.connectionError(w, err)
 		return
 	}
-	s.localRuntime.RefreshOpenObserve()
+	s.integrationRuntime.RefreshProfiles()
 	s.writeJSON(w, s.openObserveView(r.Context()))
 }
 
@@ -343,6 +338,6 @@ func (s *Server) handleOpenObserveRemoveAll(w http.ResponseWriter, r *http.Reque
 		s.connectionError(w, err)
 		return
 	}
-	s.localRuntime.RefreshOpenObserve()
+	s.integrationRuntime.RefreshProfiles()
 	s.writeJSON(w, s.openObserveView(r.Context()))
 }
