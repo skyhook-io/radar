@@ -22,8 +22,9 @@ import (
 //     Rollout on a pause only a promote lifts, or a Flagger Canary at a
 //     confirmation gate.
 //   - inFlight: a GitOps controller's pass running or requested
-//     (gitops.Activity.Data). A request carries until, when it lapses: topology
-//     is rebuilt only when something changes, so the reader lets it go.
+//     (gitops.Activity.Data). A request carries requestedAt: topology is
+//     rebuilt only when something changes, so the reader tells a fresh request
+//     from one the controller hasn't picked up.
 
 // annotateRollout sets rollout, and awaiting for an Argo Rollout that waits
 // for a person. No other kind awaits: a workload waiting for its Pods to be

@@ -19,9 +19,9 @@ type Activity struct {
 	Message string
 	// Timeout is the pass's timeout as written in the spec ("10m").
 	Timeout string
-	// Until is when an unanswered request stops counting as pending (RFC
-	// 3339), so a surface that isn't rebuilt in the meantime lets it go.
-	Until string
+	// RequestedAt is when an unanswered request was made (RFC 3339); empty
+	// when its token can't be dated.
+	RequestedAt string
 }
 
 // Data is the activity as node data, the shape the GitOps tree and topology
@@ -31,7 +31,7 @@ func (a Activity) Data() map[string]any {
 	if a.Requested {
 		data["requested"] = true
 	}
-	for key, value := range map[string]string{"since": a.Since, "message": a.Message, "timeout": a.Timeout, "until": a.Until} {
+	for key, value := range map[string]string{"since": a.Since, "message": a.Message, "timeout": a.Timeout, "requestedAt": a.RequestedAt} {
 		if value != "" {
 			data[key] = value
 		}
@@ -76,8 +76,8 @@ func fluxActivityAt(obj *unstructured.Unstructured, now time.Time) (Activity, bo
 		}
 		return activity, true
 	}
-	if until, ok := fluxReconcileRequestPending(obj, now); ok {
-		return Activity{Requested: true, Timeout: timeout, Until: until.UTC().Format(time.RFC3339)}, true
+	if requestedAt, ok := fluxReconcileRequestPending(obj, now); ok {
+		return Activity{Requested: true, Timeout: timeout, RequestedAt: requestedAt}, true
 	}
 	return Activity{}, false
 }
@@ -97,29 +97,25 @@ var fluxReconcileRequestKinds = map[string]bool{
 	"Receiver":       true,
 }
 
-// fluxReconcileRequestWindow bounds how long an unanswered request counts as
-// pending. A running controller picks one up within seconds; past this it is
-// not coming, and a spinner would claim otherwise.
-const fluxReconcileRequestWindow = 10 * time.Minute
-
-// fluxReconcileRequestPending reports an unanswered request and when it stops
-// counting as pending.
-func fluxReconcileRequestPending(obj *unstructured.Unstructured, now time.Time) (time.Time, bool) {
+// fluxReconcileRequestPending reports a request the controller hasn't
+// answered, and when it was made. It stays pending for as long as it goes
+// unanswered: a running controller answers within seconds, so one that
+// doesn't is worth seeing, and the UI shows it as not picked up rather than
+// as work.
+func fluxReconcileRequestPending(obj *unstructured.Unstructured, now time.Time) (string, bool) {
 	requested := obj.GetAnnotations()["reconcile.fluxcd.io/requestedAt"]
 	if requested == "" || !fluxReconcileRequestKinds[obj.GetKind()] {
-		return time.Time{}, false
+		return "", false
 	}
 	if handled, _, _ := unstructured.NestedString(obj.Object, "status", "lastHandledReconcileAt"); handled == requested {
-		return time.Time{}, false
+		return "", false
 	}
-	at, ok := fluxReconcileRequestTime(requested)
-	// A token dated ahead of the clock (skew, or epoch milliseconds read as
-	// seconds) would stay pending for as long as it is ahead.
-	if !ok || at.After(now.Add(fluxReconcileRequestSkew)) {
-		return time.Time{}, false
+	// A token dated ahead of the clock beyond skew (epoch milliseconds read
+	// as seconds, say) has no age to show.
+	if at, ok := fluxReconcileRequestTime(requested); ok && !at.After(now.Add(fluxReconcileRequestSkew)) {
+		return at.UTC().Format(time.RFC3339), true
 	}
-	until := at.Add(fluxReconcileRequestWindow)
-	return until, now.Before(until)
+	return "", true
 }
 
 // fluxReconcileRequestSkew is how far ahead of Radar's clock a request may be
@@ -128,8 +124,7 @@ const fluxReconcileRequestSkew = time.Minute
 
 // fluxReconcileRequestTime dates a request from its token. Flux treats the
 // value as opaque; its CLI and Radar write an RFC 3339 time and its docs use
-// `date +%s`. Any other token can't be dated, so it can't be bounded and is
-// not read as pending.
+// `date +%s`. Any other token can't be dated.
 func fluxReconcileRequestTime(token string) (time.Time, bool) {
 	if at, err := time.Parse(time.RFC3339Nano, token); err == nil {
 		return at, true

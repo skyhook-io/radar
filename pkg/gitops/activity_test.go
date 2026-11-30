@@ -83,14 +83,14 @@ func TestFluxActivity(t *testing.T) {
 	}
 }
 
-// A requested reconcile is pending only on a kind that answers requests, only
-// until it is answered, and only while the request is recent enough to still
-// be coming.
+// A requested reconcile is pending on a kind that answers requests until it
+// is answered, however long that takes, with when it was made when that can
+// be told.
 func TestFluxReconcileRequested(t *testing.T) {
 	now := time.Date(2026, 11, 18, 1, 0, 0, 0, time.UTC)
 	fresh := now.Add(-5 * time.Second).Format(time.RFC3339Nano)
 	settled := []any{activityCond("Ready", "True", "ReconciliationSucceeded", "", "2026-11-18T00:00:00Z")}
-	requested := func(kind, token, handled string) bool {
+	request := func(kind, token, handled string) (Activity, bool) {
 		status := map[string]any{"observedGeneration": int64(2), "conditions": settled}
 		if handled != "" {
 			status["lastHandledReconcileAt"] = handled
@@ -101,38 +101,27 @@ func TestFluxReconcileRequested(t *testing.T) {
 		}
 		obj.SetKind(kind)
 		activity, ok := fluxActivityAt(obj, now)
-		return ok && activity.Requested
+		return activity, ok && activity.Requested
 	}
-	if !requested("HelmRelease", fresh, "") {
-		t.Error("a fresh, unanswered request must be pending")
-	}
-	pending, _ := fluxActivityAt(fluxRelease(nil, map[string]string{"reconcile.fluxcd.io/requestedAt": fresh}, map[string]any{"observedGeneration": int64(2), "conditions": settled}), now)
-	if want := now.Add(-5*time.Second + fluxReconcileRequestWindow).Format(time.RFC3339); pending.Until != want {
-		t.Errorf("pending request until %q, want %q", pending.Until, want)
-	}
-	if !requested("Kustomization", strconv.FormatInt(now.Add(-5*time.Second).Unix(), 10), "") {
-		t.Error("an epoch-seconds token must be read")
-	}
-	if requested("HelmRelease", fresh, fresh) {
-		t.Error("an answered request is not pending")
-	}
-	if requested("HelmRelease", now.Add(-time.Hour).Format(time.RFC3339Nano), "") {
-		t.Error("a request nobody answered for an hour is not coming")
-	}
-	if requested("Alert", fresh, "") {
-		t.Error("a kind that never answers requests has none pending")
-	}
-	if !requested("HelmRelease", now.Add(30*time.Second).Format(time.RFC3339Nano), "") {
-		t.Error("a request from a clock running a little fast must be read")
-	}
-	if requested("HelmRelease", now.Add(time.Hour).Format(time.RFC3339Nano), "") {
-		t.Error("a request dated an hour ahead can't be bounded")
-	}
-	if requested("HelmRelease", strconv.FormatInt(now.UnixMilli(), 10), "") {
-		t.Error("epoch milliseconds read as seconds land far in the future")
-	}
-	if requested("HelmRelease", "please", "") {
-		t.Error("a token that can't be dated can't be bounded")
+	for name, c := range map[string]struct {
+		kind, token, handled string
+		pending              bool
+		at                   string
+	}{
+		"fresh":                     {"HelmRelease", fresh, "", true, "2026-11-18T00:59:55Z"},
+		"epoch seconds":             {"Kustomization", strconv.FormatInt(now.Add(-5*time.Second).Unix(), 10), "", true, "2026-11-18T00:59:55Z"},
+		"answered":                  {"HelmRelease", fresh, fresh, false, ""},
+		"unanswered for an hour":    {"HelmRelease", now.Add(-time.Hour).Format(time.RFC3339Nano), "", true, "2026-11-18T00:00:00Z"},
+		"kind that never answers":   {"Alert", fresh, "", false, ""},
+		"clock a little fast":       {"HelmRelease", now.Add(30 * time.Second).Format(time.RFC3339Nano), "", true, "2026-11-18T01:00:30Z"},
+		"dated an hour ahead":       {"HelmRelease", now.Add(time.Hour).Format(time.RFC3339Nano), "", true, ""},
+		"epoch milliseconds":        {"HelmRelease", strconv.FormatInt(now.UnixMilli(), 10), "", true, ""},
+		"token that can't be dated": {"HelmRelease", "please", "", true, ""},
+	} {
+		activity, pending := request(c.kind, c.token, c.handled)
+		if pending != c.pending || activity.RequestedAt != c.at {
+			t.Errorf("%s: pending %v at %q, want %v at %q", name, pending, activity.RequestedAt, c.pending, c.at)
+		}
 	}
 }
 
