@@ -633,6 +633,10 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 		cleaned = append(cleaned, ns)
 	}
 
+	// The context the namespaces are validated against; a rescope that waits
+	// behind a switch must not save them for the next cluster.
+	validatedContext := k8s.GetContextName()
+
 	// Verify the user actually has access to every requested namespace. For
 	// namespace-restricted users, picking a namespace they can't see would
 	// create a phantom selection that returns nothing — and would be a quiet
@@ -689,7 +693,12 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 		} else {
 			// Context-switch callbacks take nsPickMu under the operation gate.
 			// Keep it free while the rescope waits for that gate.
-			changed, err := k8s.PerformNamespaceRescope(cleaned[0])
+			changed, err := k8s.PerformNamespaceRescope(validatedContext, cleaned[0])
+			if errors.Is(err, k8s.ErrNamespaceScopeContextChanged) {
+				s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
+					"Nothing was changed: the cluster changed while the namespace was being applied. Pick the namespace again.")
+				return
+			}
 			if errors.Is(err, k8s.ErrNamespaceScopePreferenceSave) {
 				log.Printf("[namespace] %v", err)
 				s.writeError(w, http.StatusServiceUnavailable, err.Error())

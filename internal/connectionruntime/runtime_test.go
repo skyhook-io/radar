@@ -785,7 +785,10 @@ users:
 	}
 	t.Cleanup(k8s.ResetAllSubsystems)
 	before := SetFor(k8s.Current())
-	if changed, err := k8s.PerformNamespaceRescope("selected"); err != nil || !changed {
+	if changed, err := k8s.PerformNamespaceRescope("other-context", "selected"); changed || !errors.Is(err, k8s.ErrNamespaceScopeContextChanged) || len(saves) != 0 {
+		t.Fatalf("a rescope validated on another context changed = %t, error = %v, saves %v", changed, err, saves)
+	}
+	if changed, err := k8s.PerformNamespaceRescope("local", "selected"); err != nil || !changed {
 		t.Fatalf("rescope changed = %t, error = %v", changed, err)
 	}
 	selected := SetFor(k8s.Current())
@@ -793,11 +796,11 @@ users:
 		t.Fatal("rescope did not replace the set")
 	}
 	selectedConn := k8s.Current()
-	if changed, err := k8s.PerformNamespaceRescope("save-error"); changed || !errors.Is(err, saveErr) ||
+	if changed, err := k8s.PerformNamespaceRescope("local", "save-error"); changed || !errors.Is(err, saveErr) ||
 		!errors.Is(err, k8s.ErrNamespaceScopePreferenceSave) || k8s.Current() != selectedConn || selected.Metrics.Closed() {
 		t.Fatalf("save failure disturbed the serving scope: %v", err)
 	}
-	if changed, err := k8s.PerformNamespaceRescope("refused"); !errors.Is(err, initErr) || changed {
+	if changed, err := k8s.PerformNamespaceRescope("local", "refused"); !errors.Is(err, initErr) || changed {
 		t.Fatalf("the refused scope unexpectedly initialized: %v", err)
 	}
 	failed := k8s.Current()
@@ -843,7 +846,7 @@ users:
 	if url, _ := metrics.CurrentConfig(); url != metricsURL {
 		t.Fatalf("retry loaded metrics URL %q, want %q", url, metricsURL)
 	}
-	if changed, err := k8s.PerformNamespaceRescope("refused"); changed || !errors.Is(err, initErr) {
+	if changed, err := k8s.PerformNamespaceRescope("local", "refused"); changed || !errors.Is(err, initErr) {
 		t.Fatalf("repeat of the failed scope did not attempt an open: changed %t, error %v", changed, err)
 	}
 	if !slices.Equal(attemptedScopes, []string{"initial", "selected", "refused", "selected", "refused"}) {

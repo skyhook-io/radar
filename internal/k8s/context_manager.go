@@ -765,9 +765,14 @@ func requireNamespaceScopeTarget(contextName string) error {
 
 var ErrNamespaceScopePreferenceSave = errors.New("failed to save namespace pick")
 
-// PerformNamespaceRescope replaces the connection for a local namespace pin.
-// The bool reports whether a new scope was admitted.
-func PerformNamespaceRescope(namespace string) (changed bool, rescopeErr error) {
+// ErrNamespaceScopeContextChanged refuses a rescope validated against a context
+// that a switch has since replaced; nothing was saved or torn down.
+var ErrNamespaceScopeContextChanged = errors.New("the cluster changed while the namespace was being applied")
+
+// PerformNamespaceRescope replaces the connection for a local namespace pin on
+// validatedContext, the context the caller checked the namespace against. The
+// bool reports whether a new scope was admitted.
+func PerformNamespaceRescope(validatedContext, namespace string) (changed bool, rescopeErr error) {
 	if namespace == "" {
 		return false, fmt.Errorf("namespace is required")
 	}
@@ -784,6 +789,10 @@ func PerformNamespaceRescope(namespace string) (changed bool, rescopeErr error) 
 	previousNamespace := namespaceScopeTargetLocked(previousOverride, selectedContext, contextNamespace)
 	persist := namespaceScopePersister
 	clientMu.RUnlock()
+	// The request may have waited here behind a switch.
+	if selectedContext != validatedContext {
+		return false, ErrNamespaceScopeContextChanged
+	}
 	var saved []string
 	if persist != nil && selectedContext != "" {
 		var err error
