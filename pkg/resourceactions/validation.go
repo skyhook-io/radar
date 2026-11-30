@@ -6,16 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
 )
 
 const (
-	minScaleReplicas  int64 = 0
-	maxScaleReplicas  int64 = 10000
-	maxExecutionIDLen       = 128
+	minScaleReplicas    int64 = 0
+	maxScaleReplicas    int64 = 10000
+	minRollbackRevision int64 = 1
+	maxRollbackRevision int64 = (1 << 53) - 1
+	maxExecutionIDLen         = 128
 )
 
 // ValidateTargetRef validates target scope and name rules.
@@ -79,7 +80,7 @@ func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 		}
 		return ScaleParams{Replicas: int32(n)}, nil
 	case paramSchemaRollback:
-		n, err := decodeBoundedIntParam(raw, "revision", 1, math.MaxInt64)
+		n, err := decodeBoundedIntParam(raw, "revision", minRollbackRevision, maxRollbackRevision)
 		if err != nil {
 			return nil, err
 		}
@@ -136,18 +137,96 @@ func decodeBoundedIntParam(raw json.RawMessage, field string, minVal, maxVal int
 		return 0, fmt.Errorf("invalid parameters: unknown field %q", keys[0])
 	}
 	s := string(bytes.TrimSpace(valRaw))
-	if s == "" || s[0] == '+' {
-		return 0, fmt.Errorf("parameters.%s must be an integer", field)
+	n, err := parseExactJSONInt64(s)
+	if errors.Is(err, errIntOutOfRange) {
+		return 0, fmt.Errorf("parameters.%s must be between %d and %d", field, minVal, maxVal)
 	}
-	n, err := strconv.ParseInt(s, 10, 64)
 	if err != nil {
+		if len(s) > 64 {
+			return 0, fmt.Errorf("parameters.%s must be an integer", field)
+		}
 		return 0, fmt.Errorf("parameters.%s must be an integer: got %s", field, s)
 	}
 	if n < minVal || n > maxVal {
-		if maxVal == math.MaxInt64 {
-			return 0, fmt.Errorf("parameters.%s must be at least %d", field, minVal)
-		}
 		return 0, fmt.Errorf("parameters.%s must be between %d and %d", field, minVal, maxVal)
+	}
+	return n, nil
+}
+
+var (
+	errNotJSONInteger = errors.New("not an exact integer")
+	errIntOutOfRange  = errors.New("integer out of range")
+)
+
+// parseExactJSONInt64 parses an already-validated JSON value string as an exact
+// int64, accepting canonical, decimal, and scientific integer spellings without
+// float64 rounding or unbounded allocations.
+func parseExactJSONInt64(s string) (int64, error) {
+	if s == "" || (s[0] != '-' && (s[0] < '0' || s[0] > '9')) {
+		return 0, errNotJSONInteger
+	}
+	mantissa, neg := strings.CutPrefix(s, "-")
+	expStr := ""
+	if idx := strings.IndexAny(mantissa, "eE"); idx >= 0 {
+		mantissa, expStr = mantissa[:idx], mantissa[idx+1:]
+	}
+	intPart, fracPart, _ := strings.Cut(mantissa, ".")
+
+	digits := intPart
+	if fracPart != "" {
+		digits += fracPart
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return 0, nil
+	}
+
+	trimmed := strings.TrimRight(digits, "0")
+	baseScale := int64(len(digits)-len(trimmed)) - int64(len(fracPart))
+
+	var exp int64
+	if expStr != "" {
+		var err error
+		exp, err = strconv.ParseInt(expStr, 10, 64)
+		if errors.Is(err, strconv.ErrRange) {
+			if expStr[0] == '-' {
+				return 0, errNotJSONInteger
+			}
+			return 0, errIntOutOfRange
+		}
+		if err != nil {
+			return 0, errNotJSONInteger
+		}
+		limit := int64(len(s))
+		if exp < -limit {
+			return 0, errNotJSONInteger
+		}
+		if exp > limit+19 {
+			return 0, errIntOutOfRange
+		}
+	}
+
+	scale := baseScale + exp
+	if scale < 0 {
+		return 0, errNotJSONInteger
+	}
+	if int64(len(trimmed))+scale > 19 {
+		return 0, errIntOutOfRange
+	}
+
+	num := trimmed
+	if scale > 0 {
+		num += strings.Repeat("0", int(scale))
+	}
+	if neg {
+		num = "-" + num
+	}
+	n, err := strconv.ParseInt(num, 10, 64)
+	if errors.Is(err, strconv.ErrRange) {
+		return 0, errIntOutOfRange
+	}
+	if err != nil {
+		return 0, errNotJSONInteger
 	}
 	return n, nil
 }

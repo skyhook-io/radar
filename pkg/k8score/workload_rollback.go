@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -50,6 +51,7 @@ type DeploymentRollbackPlan struct {
 	ReplicaSetName           string
 	ReplicaSetUID            types.UID
 	SameTemplate             bool
+	SameTemplateExact        bool
 	LiveTemplate             map[string]any
 	TargetTemplate           map[string]any
 	LiveNonKeptAnnotations   map[string]string
@@ -174,25 +176,30 @@ func (m *WorkloadManager) PrepareDeploymentRollbackPlan(ctx context.Context, dep
 
 	rawLiveTemplate, _, _ := unstructured.NestedMap(deployment.Object, "spec", "template")
 	liveTemplate := runtime.DeepCopyJSON(rawLiveTemplate)
-	same, err := podTemplatesEqual(liveTemplate, targetTemplate, true)
+	same, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, true)
 	if err != nil {
 		return nil, fmt.Errorf("failed to compare revision %d with the current template: %w", revision, err)
 	}
 
 	liveNonKept := nonKeptDeploymentAnnotations(deployment.GetAnnotations())
 	targetNonKept := nonKeptDeploymentAnnotations(targetRS.GetAnnotations())
+	diff := summarizeDeploymentRollbackDiff(liveTemplate, targetTemplate, liveNonKept, targetNonKept)
+	if !sameExact && len(diff.ChangedSections) == 0 {
+		diff.ChangedSections = []string{"podSpec"}
+	}
 
 	return &DeploymentRollbackPlan{
 		Revision:                 revision,
 		ReplicaSetName:           targetRS.GetName(),
 		ReplicaSetUID:            targetRS.GetUID(),
 		SameTemplate:             same,
+		SameTemplateExact:        sameExact,
 		LiveTemplate:             liveTemplate,
 		TargetTemplate:           targetTemplate,
 		LiveNonKeptAnnotations:   liveNonKept,
 		TargetNonKeptAnnotations: targetNonKept,
 		RestoredAnnotations:      mergeDeploymentRollbackAnnotations(deployment, targetRS),
-		Diff:                     summarizeDeploymentRollbackDiff(liveTemplate, targetTemplate, liveNonKept, targetNonKept),
+		Diff:                     diff,
 	}, nil
 }
 
@@ -221,16 +228,94 @@ func (m *WorkloadManager) ApplyDeploymentRollbackPatch(
 
 // ConfirmDeploymentRollbackStored verifies that the Kubernetes write response
 // persisted the expected Deployment UID, pod template, and non-kept annotations.
+// Recognized templates use Kubernetes typed semantic equality; when either
+// template contains unknown unstructured fields, it falls back conservatively
+// to raw JSON equality after ignoring only pod-template-hash.
 func ConfirmDeploymentRollbackStored(updated *unstructured.Unstructured, expectedUID types.UID, expectedTemplate map[string]any, expectedAnnotations map[string]string) bool {
 	if updated == nil || updated.GetUID() != expectedUID {
 		return false
 	}
 	storedTemplate, _, _ := unstructured.NestedMap(updated.Object, "spec", "template")
-	sameTemplate, err := podTemplatesEqual(storedTemplate, expectedTemplate, true)
+	_, sameTemplate, err := comparePodTemplates(storedTemplate, expectedTemplate, true)
 	if err != nil || !sameTemplate {
 		return false
 	}
 	return maps.Equal(nonKeptDeploymentAnnotations(updated.GetAnnotations()), nonKeptDeploymentAnnotations(expectedAnnotations))
+}
+
+func normalizePodTemplateStrict(m map[string]any, ignoreDeploymentHash bool) (corev1.PodTemplateSpec, bool, error) {
+	var t corev1.PodTemplateSpec
+	hasUnknown := false
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructuredWithValidation(m, &t, true); err != nil {
+		if !runtime.IsStrictDecodingError(err) {
+			return corev1.PodTemplateSpec{}, false, err
+		}
+		hasUnknown = true
+	}
+	if ignoreDeploymentHash {
+		delete(t.Labels, appsv1.DefaultDeploymentUniqueLabelKey)
+	}
+	return t, hasUnknown, nil
+}
+
+// comparePodTemplates returns both legacy typed semantic equality (sameTyped)
+// and exact equality (sameExact). When neither template has unknown fields,
+// sameExact equals sameTyped. When either template carries unknown fields,
+// sameExact falls back conservatively to raw equality after ignoring only the
+// Deployment controller's pod-template-hash label.
+func comparePodTemplates(a, b map[string]any, ignoreDeploymentHash bool) (sameTyped, sameExact bool, err error) {
+	ta, unknownA, err := normalizePodTemplateStrict(a, ignoreDeploymentHash)
+	if err != nil {
+		return false, false, err
+	}
+	tb, unknownB, err := normalizePodTemplateStrict(b, ignoreDeploymentHash)
+	if err != nil {
+		return false, false, err
+	}
+	sameTyped = apiequality.Semantic.DeepEqual(ta, tb)
+	if !sameTyped {
+		return false, false, nil
+	}
+	if !unknownA && !unknownB {
+		return true, true, nil
+	}
+	sameRaw, err := rawPodTemplatesEqual(a, b, ignoreDeploymentHash)
+	if err != nil {
+		return false, false, err
+	}
+	return true, sameRaw, nil
+}
+
+func rawPodTemplatesEqual(a, b map[string]any, ignoreDeploymentHash bool) (bool, error) {
+	if ignoreDeploymentHash {
+		a = stripDeploymentHash(a)
+		b = stripDeploymentHash(b)
+	}
+	ba, err := json.Marshal(a)
+	if err != nil {
+		return false, err
+	}
+	bb, err := json.Marshal(b)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(ba, bb), nil
+}
+
+func stripDeploymentHash(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	cp := runtime.DeepCopyJSON(m)
+	if meta, ok := cp["metadata"].(map[string]any); ok {
+		if labels, ok := meta["labels"].(map[string]any); ok {
+			delete(labels, appsv1.DefaultDeploymentUniqueLabelKey)
+			if len(labels) == 0 {
+				delete(meta, "labels")
+			}
+		}
+	}
+	return cp
 }
 
 // RollbackDeploymentUnchangedError wraps rollouts.ErrTemplateUnchanged for legacy callers.

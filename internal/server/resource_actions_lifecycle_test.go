@@ -260,8 +260,11 @@ func TestMountedD4RestartsReplayObserveAndRolloutSemantics(t *testing.T) {
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, ExecutionID: "restart-1", FromPreview: &prev1.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeTargetReplaced {
+	if rec.Code != http.StatusConflict {
 		t.Fatalf("replaced restart execute status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("replaced restart execute error = %+v", e)
 	}
 
 	// Native restart: a missing target destroys the sole evidence carrier -> terminal unknown on /observe,
@@ -384,6 +387,8 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 			},
 		},
 		"spec": map[string]any{
+			"replicas": int64(2),
+			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}},
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
 				"spec": map[string]any{
@@ -446,6 +451,7 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	var mu sync.Mutex
 	patchCalls := 0
 	var patchErrStatus map[string]any
+	var mutateStoredTemplate func(map[string]any)
 	conflictNextRollback := false
 	s, calls := setupInProcessK8sStub(t, func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -482,6 +488,9 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 					deploy["metadata"].(map[string]any)["annotations"] = op["value"]
 				}
 			}
+			if mutateStoredTemplate != nil {
+				mutateStoredTemplate(deploy["spec"].(map[string]any)["template"].(map[string]any))
+			}
 			meta := deploy["metadata"].(map[string]any)
 			meta["resourceVersion"] = "12"
 			meta["generation"] = int64(4)
@@ -515,7 +524,7 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 		t.Fatalf("rollback strategy = %q, want resource_version", pre.Strategy)
 	}
 
-	// 2. Mutating an unknown unstructured field on target ReplicaSet changes digest -> 409 preview_mismatch.
+	// 2. Mutating an unknown unstructured field on target ReplicaSet, live strategy alone, or live replicas alone changes digest -> 409 preview_mismatch with zero writes.
 	mu.Lock()
 	rsRev2["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["xUnknownField"] = "changed"
 	mu.Unlock()
@@ -523,11 +532,34 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
 		ExecutionID: "rb-unknown-field", FromPreview: &prev2.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
-		t.Fatalf("unstructured unknown field change should cause preview_mismatch: status=%d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch || patchCalls != 0 {
+		t.Fatalf("unstructured unknown field change should cause preview_mismatch with zero writes: status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
 	}
 	mu.Lock()
 	delete(rsRev2["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any), "xUnknownField")
+	origStrategy := deploy["spec"].(map[string]any)["strategy"]
+	deploy["spec"].(map[string]any)["strategy"] = map[string]any{"type": "Recreate"}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
+		ExecutionID: "rb-strategy-drift", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch || patchCalls != 0 {
+		t.Fatalf("strategy-only drift should cause preview_mismatch with zero writes: status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
+	}
+	mu.Lock()
+	deploy["spec"].(map[string]any)["strategy"] = origStrategy
+	deploy["spec"].(map[string]any)["replicas"] = int64(5)
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":2}`),
+		ExecutionID: "rb-replicas-drift", FromPreview: &prev2.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch || patchCalls != 0 {
+		t.Fatalf("replicas-only drift should cause preview_mismatch with zero writes: status=%d patchCalls=%d body=%s", rec.Code, patchCalls, rec.Body.String())
+	}
+	mu.Lock()
+	deploy["spec"].(map[string]any)["replicas"] = int64(2)
 	mu.Unlock()
 
 	// 3. Metadata-only rollback (revision 3 matches live template) -> 200 noop, zero PATCHes.
@@ -599,6 +631,106 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	}
 	if strings.Contains(lastCall.Body, `"op":"test"`) {
 		t.Fatalf("rollback patch must not contain RFC 6902 test ops: %s", lastCall.Body)
+	}
+
+	// 6. Stored-template confirmation failures: admission mutating a known field or stripping an
+	// unknown unstructured field that typed normalization drops must both return 503 dispatch_unknown.
+	mu.Lock()
+	rsRev3Same["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["xUnknownField"] = "kept-in-rev3"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"revision":3}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview rev3 with unknown field = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prev3Unknown pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prev3Unknown)
+
+	// Known field mutated in stored reply -> 503 dispatch_unknown.
+	mu.Lock()
+	savedTemplate := deploy["spec"].(map[string]any)["template"]
+	savedAnnotations := deploy["metadata"].(map[string]any)["annotations"]
+	mutateStoredTemplate = func(tpl map[string]any) {
+		tpl["spec"].(map[string]any)["containers"].([]any)[0].(map[string]any)["image"] = "app:mutated-by-admission"
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":3}`),
+		ExecutionID: "rb-confirm-known-mutated", FromPreview: &prev3Unknown.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stored known-field mutation status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
+		t.Fatalf("stored known-field mutation error = %+v", e)
+	}
+
+	// Unknown unstructured field stripped in stored reply -> 503 dispatch_unknown.
+	mu.Lock()
+	deploy["spec"].(map[string]any)["template"] = savedTemplate
+	deploy["metadata"].(map[string]any)["annotations"] = savedAnnotations
+	mutateStoredTemplate = func(tpl map[string]any) {
+		delete(tpl["spec"].(map[string]any), "xUnknownField")
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":3}`),
+		ExecutionID: "rb-confirm-unknown-stripped", FromPreview: &prev3Unknown.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stored unknown-field strip status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
+		t.Fatalf("stored unknown-field strip error = %+v", e)
+	}
+
+	// 7. Generic no-op respects unknown unstructured field differences: when live and target differ
+	// ONLY in spec.xUnknownField, generic rollback is NOT a no-op and dispatches the PATCH.
+	mu.Lock()
+	deploy["spec"].(map[string]any)["template"] = map[string]any{
+		"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+		"spec": map[string]any{
+			"containers": []any{map[string]any{
+				"name":  "app",
+				"image": "app:v3",
+				"env":   []any{map[string]any{"name": "API_SECRET", "value": "SUPER_SECRET_LIVE_VALUE"}},
+			}},
+			"xUnknownField": "live-only",
+		},
+	}
+	mutateStoredTemplate = nil
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"revision":3}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preview unknown-only diff = %d: %s", rec.Code, rec.Body.String())
+	}
+	var prevUnknownOnly pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &prevUnknownOnly)
+	beforePatch := patchCalls
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":3}`),
+		ExecutionID: "rb-unknown-only-apply", FromPreview: &prevUnknownOnly.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || patchCalls != beforePatch+1 {
+		t.Fatalf("unknown-only rollback status=%d patchCalls=%d (want %d) body=%s", rec.Code, patchCalls, beforePatch+1, rec.Body.String())
+	}
+	var appliedUnknown pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &appliedUnknown)
+	if appliedUnknown.Outcome != pkgactions.OutcomeApplied {
+		t.Fatalf("unknown-only rollback outcome = %q, want applied", appliedUnknown.Outcome)
+	}
+
+	// 8. Legacy HTTP rollback route restores frozen "revision 42 not found" message on 404.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/workloads/deployments/shop/web/rollback", `{"revision":42}`, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("legacy missing revision status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var legacyErr struct {
+		Error string `json:"error"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &legacyErr); err != nil || legacyErr.Error != "revision 42 not found" {
+		t.Fatalf("legacy missing revision body = %s, want exact error %q", rec.Body.String(), "revision 42 not found")
 	}
 }
 
@@ -1056,8 +1188,6 @@ func TestMountedD4RestartDigestDriftAndFixedTimestampRetry(t *testing.T) {
 		"apiVersion": "apps/v1", "kind": "Deployment",
 		"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "uid-dep", "resourceVersion": "10", "generation": int64(1)},
 		"spec": map[string]any{
-			"replicas": int64(2),
-			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}},
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": map[string]any{"app": "web"}, "annotations": map[string]any{}},
 				"spec": map[string]any{

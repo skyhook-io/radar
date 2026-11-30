@@ -1484,6 +1484,9 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 	namespace, name := deployment.GetNamespace(), deployment.GetName()
 	plan, err := m.PrepareDeploymentRollbackPlan(ctx, deployment, revision)
 	if err != nil {
+		if errors.Is(err, ErrRollbackRevisionNotFound) {
+			return fmt.Errorf("revision %d not found", revision)
+		}
 		return err
 	}
 	if plan.SameTemplate {

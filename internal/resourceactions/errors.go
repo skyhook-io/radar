@@ -51,7 +51,7 @@ func (e *Error) Response() pkgactions.ErrorResponse {
 }
 
 func (e *Error) WithExecutionID(id string) *Error {
-	if e == nil || id == "" || e.ExecutionID != "" {
+	if e == nil || id == "" || e.ExecutionID != "" || pkgactions.ValidateExecutionID(id) != nil {
 		return e
 	}
 	cp := *e
@@ -75,10 +75,11 @@ func ErrInvalidRequest(msg string) *Error {
 	return newError(http.StatusBadRequest, pkgactions.ErrCodeInvalidRequest, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
-// ErrConnectionChanged reports a stale X-Radar-Connection header on read-only
-// stages (access, preview, observe) as HTTP 409 invalid_request with retry none.
+// ErrConnectionChanged reports a stale X-Radar-Connection header across all
+// stages (access, preview, execute, observe) as HTTP 409 connection_changed
+// with retry none and dispatch not_dispatched.
 func ErrConnectionChanged(msg string) *Error {
-	return newError(http.StatusConflict, pkgactions.ErrCodeInvalidRequest, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
+	return newError(http.StatusConflict, pkgactions.ErrCodeConnectionChanged, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrPreviewRequired(msg string) *Error {
@@ -109,7 +110,7 @@ func ErrPreviewMismatch(msg string) *Error {
 }
 
 func ErrTargetReplaced(msg string) *Error {
-	return newError(http.StatusConflict, pkgactions.ErrCodeTargetReplaced, msg, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched, "rejected", nil)
+	return newError(http.StatusConflict, pkgactions.ErrCodeTargetReplaced, msg, pkgactions.RetryNone, pkgactions.DispatchNotDispatched, "rejected", nil)
 }
 
 func ErrActionVersionMismatch(msg string) *Error {

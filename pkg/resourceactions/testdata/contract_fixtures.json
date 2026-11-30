@@ -65,6 +65,7 @@
           "additionalProperties": false,
           "properties": {
             "revision": {
+              "maximum": 9007199254740991,
               "minimum": 1,
               "type": "integer"
             }
@@ -500,7 +501,7 @@
     {
       "httpStatus": 409,
       "body": {
-        "code": "invalid_request",
+        "code": "connection_changed",
         "message": "the active cluster connection changed since this view loaded; reload the page and try again",
         "retry": "none",
         "dispatch": "not_dispatched"
@@ -568,7 +569,7 @@
       "body": {
         "code": "target_replaced",
         "message": "Deployment shop/checkout was replaced after preview",
-        "retry": "reapprove",
+        "retry": "none",
         "executionId": "exec-01J0000001",
         "dispatch": "not_dispatched"
       }
@@ -631,5 +632,154 @@
         "dispatch": "unknown"
       }
     }
-  ]
+  ],
+  "parameterValidation": {
+    "valid": [
+      {
+        "name": "scale_canonical_zero",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":0}",
+        "expected": 0
+      },
+      {
+        "name": "scale_negative_zero",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":-0.0}",
+        "expected": 0
+      },
+      {
+        "name": "scale_decimal_whole",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1.0}",
+        "expected": 1
+      },
+      {
+        "name": "scale_scientific_zero_exp",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1e0}",
+        "expected": 1
+      },
+      {
+        "name": "scale_scientific_decimal",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1.0e1}",
+        "expected": 10
+      },
+      {
+        "name": "scale_scientific_negative_exp_exact",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":100e-2}",
+        "expected": 1
+      },
+      {
+        "name": "scale_scientific_max",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1e4}",
+        "expected": 10000
+      },
+      {
+        "name": "rollback_canonical_min",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1}",
+        "expected": 1
+      },
+      {
+        "name": "rollback_decimal_whole",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1.0}",
+        "expected": 1
+      },
+      {
+        "name": "rollback_scientific_zero_exp",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1e0}",
+        "expected": 1
+      },
+      {
+        "name": "rollback_scientific_decimal",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1.0e1}",
+        "expected": 10
+      },
+      {
+        "name": "rollback_max_safe_integer_canonical",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":9007199254740991}",
+        "expected": 9007199254740991
+      },
+      {
+        "name": "rollback_max_safe_integer_scientific",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":9.007199254740991e15}",
+        "expected": 9007199254740991
+      }
+    ],
+    "invalid": [
+      {
+        "name": "scale_fractional",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1.5}"
+      },
+      {
+        "name": "scale_scientific_fractional",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1e-1}"
+      },
+      {
+        "name": "scale_sub_ulp_fractional",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":1.00000000000000001}"
+      },
+      {
+        "name": "scale_negative",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":-1}"
+      },
+      {
+        "name": "scale_above_max",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":10001}"
+      },
+      {
+        "name": "scale_quoted_string",
+        "actionId": "apps/Deployment/scale",
+        "raw": "{\"replicas\":\"2\"}"
+      },
+      {
+        "name": "rollback_zero",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":0}"
+      },
+      {
+        "name": "rollback_negative_zero",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":-0}"
+      },
+      {
+        "name": "rollback_fractional",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1.5}"
+      },
+      {
+        "name": "rollback_above_max_safe_integer",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":9007199254740992}"
+      },
+      {
+        "name": "rollback_float64_rounding_trap",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":9007199254740990.5}"
+      },
+      {
+        "name": "rollback_extreme_positive_exponent",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1e999999999999999999}"
+      },
+      {
+        "name": "rollback_extreme_negative_exponent",
+        "actionId": "apps/Deployment/rollback",
+        "raw": "{\"revision\":1e-999999999999999999}"
+      }
+    ]
+  }
 }

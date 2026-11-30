@@ -1,8 +1,14 @@
 package resourceactions
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
@@ -100,5 +106,110 @@ func TestRollbackImageDeltas(t *testing.T) {
 				t.Fatalf("rollbackImageDeltas() = %#v, want %#v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRollbackDigestBindsStrategyReplicasAndGoldenVectorParity(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "resourceactions", "testdata", "digest_vectors.json"))
+	if err != nil {
+		t.Fatalf("read digest_vectors.json: %v", err)
+	}
+	var file digestVectorFile
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatalf("unmarshal digest_vectors.json: %v", err)
+	}
+	wantGolden := ""
+	for _, v := range file.Vectors {
+		if v.Name == "deployment_rollback_unstructured_inputs" {
+			wantGolden = v.Digest
+		}
+	}
+	if wantGolden == "" {
+		t.Fatal("missing deployment_rollback_unstructured_inputs golden vector")
+	}
+
+	makeDep := func(rv string, replicas any, strategy map[string]any) *unstructured.Unstructured {
+		spec := map[string]any{
+			"template": map[string]any{
+				"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "app", "image": "app:v3"}},
+				},
+			},
+		}
+		if replicas != nil {
+			spec["replicas"] = replicas
+		}
+		if strategy != nil {
+			spec["strategy"] = strategy
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "shop", "name": "checkout", "uid": "uid-deploy-1", "resourceVersion": rv},
+			"spec":     spec,
+		}}
+	}
+	makeRS := func() *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ReplicaSet",
+			"metadata": map[string]any{
+				"namespace": "shop", "name": "checkout-rs-2", "uid": "uid-rs-2",
+				"annotations": map[string]any{
+					"deployment.kubernetes.io/revision": "2",
+					"kubernetes.io/change-cause":        "deploy v2",
+				},
+				"ownerReferences": []any{map[string]any{
+					"apiVersion": "apps/v1", "kind": "Deployment", "name": "checkout", "uid": "uid-deploy-1", "controller": true,
+				}},
+			},
+			"spec": map[string]any{
+				"template": map[string]any{
+					"spec": map[string]any{
+						"containers":    []any{map[string]any{"name": "app", "image": "app:v2"}},
+						"xUnknownField": "preserved",
+					},
+				},
+			},
+		}}
+	}
+
+	def, ok := DefaultEngine().Lookup(pkgactions.ActionDeploymentRollback)
+	if !ok {
+		t.Fatal("rollback action missing")
+	}
+	preview := func(dep *unstructured.Unstructured) *pkgactions.PreviewResponse {
+		t.Helper()
+		resp, actErr := DefaultEngine().Preview(context.Background(), def, ActionCall{
+			Client: newRestartFakeClient(dep, makeRS()),
+			Caller: pkgactions.CallerIdentity{User: "alice", Groups: []string{"devs"}},
+		}, pkgactions.PreviewRequest{
+			Target:     pkgactions.TargetRef{Namespace: "shop", Name: "checkout"},
+			Parameters: json.RawMessage(`{"revision":2}`),
+		})
+		if actErr != nil {
+			t.Fatalf("rollback preview failed: %v", actErr)
+		}
+		return resp
+	}
+
+	rolling := map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}}
+	recreate := map[string]any{"type": "Recreate"}
+
+	base := preview(makeDep("10", int64(2), rolling))
+	if base.FromPreview.Digest != wantGolden {
+		t.Fatalf("live rollback digest = %q, golden vector = %q", base.FromPreview.Digest, wantGolden)
+	}
+	if rvChurn := preview(makeDep("99", int64(2), rolling)); rvChurn.FromPreview.Digest != base.FromPreview.Digest {
+		t.Fatalf("status-only RV churn changed rollback digest: %s != %s", rvChurn.FromPreview.Digest, base.FromPreview.Digest)
+	}
+	if stratChanged := preview(makeDep("11", int64(2), recreate)); stratChanged.FromPreview.Digest == base.FromPreview.Digest {
+		t.Fatal("changing spec.strategy alone did not change rollback digest")
+	}
+	if repChanged := preview(makeDep("11", int64(4), rolling)); repChanged.FromPreview.Digest == base.FromPreview.Digest {
+		t.Fatal("changing spec.replicas alone did not change rollback digest")
+	}
+	omittedRep := preview(makeDep("10", nil, rolling))
+	explicitOne := preview(makeDep("10", int64(1), rolling))
+	if omittedRep.FromPreview.Digest != explicitOne.FromPreview.Digest {
+		t.Fatalf("omitted spec.replicas digest %s != explicit 1 digest %s", omittedRep.FromPreview.Digest, explicitOne.FromPreview.Digest)
 	}
 }

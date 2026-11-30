@@ -504,7 +504,7 @@ func TestMountedD4RVGuardFreshExecuteBoundedRetryAndRefusals(t *testing.T) {
 		t.Fatalf("admission 409 with unchanged RV must not retry: patch calls = %d, want 1", len(patchRVs))
 	}
 
-	// 5. Immutable UID 422 -> 409 target_replaced, reapprove, no retry.
+	// 5. Immutable UID 422 -> 409 target_replaced, retry none, no retry.
 	mu.Lock()
 	rv = "50"
 	replicas = 2
@@ -529,7 +529,7 @@ func TestMountedD4RVGuardFreshExecuteBoundedRetryAndRefusals(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("immutable UID status=%d, want 409: %s", rec.Code, rec.Body.String())
 	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
 		t.Fatalf("immutable UID error = %+v", e)
 	}
 	if len(patchRVs) != 1 {

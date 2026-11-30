@@ -344,6 +344,14 @@
           "noop": false,
           "replicaSetName": "checkout-rs-2",
           "replicaSetUid": "uid-rs-2",
+          "replicas": 2,
+          "strategy": {
+            "rollingUpdate": {
+              "maxSurge": "25%",
+              "maxUnavailable": "25%"
+            },
+            "type": "RollingUpdate"
+          },
           "targetAnnotations": {
             "kubernetes.io/change-cause": "deploy v2"
           },
@@ -360,8 +368,8 @@
           }
         }
       },
-      "canonicalJson": "{\"actionId\":\"apps/Deployment/rollback\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"liveAnnotations\":{},\"liveTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v3\",\"name\":\"app\"}]}},\"noop\":false,\"replicaSetName\":\"checkout-rs-2\",\"replicaSetUid\":\"uid-rs-2\",\"targetAnnotations\":{\"kubernetes.io/change-cause\":\"deploy v2\"},\"targetTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v2\",\"name\":\"app\"}],\"xUnknownField\":\"preserved\"}}},\"parameters\":{\"revision\":2},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
-      "digest": "v1:sha256:d480a611ced05ab2be82ae463bbb355e36924af6374b28bd5f7260365f3d705f"
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/rollback\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"liveAnnotations\":{},\"liveTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v3\",\"name\":\"app\"}]}},\"noop\":false,\"replicaSetName\":\"checkout-rs-2\",\"replicaSetUid\":\"uid-rs-2\",\"replicas\":2,\"strategy\":{\"rollingUpdate\":{\"maxSurge\":\"25%\",\"maxUnavailable\":\"25%\"},\"type\":\"RollingUpdate\"},\"targetAnnotations\":{\"kubernetes.io/change-cause\":\"deploy v2\"},\"targetTemplate\":{\"spec\":{\"containers\":[{\"image\":\"app:v2\",\"name\":\"app\"}],\"xUnknownField\":\"preserved\"}}},\"parameters\":{\"revision\":2},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:891635bde08ebd5e3e8f6eadd95954f0a070af74b649c90e067c12dad0088ef0"
     },
     {
       "name": "cronjob_trigger_job_template",

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 
 	kjson "sigs.k8s.io/json"
@@ -45,11 +46,7 @@ func UnmarshalStrictObject(data []byte, dst any) error {
 	if err := dec.Decode(&raw); err != nil {
 		return fmt.Errorf("invalid JSON: %w", err)
 	}
-	if dec.More() {
-		return errors.New("unexpected trailing data after JSON object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); err == nil {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("unexpected trailing data after JSON object")
 	}
 	strictErrs, err := kjson.UnmarshalStrict(trimmed, dst)

@@ -140,26 +140,56 @@ func TestCanonicalJSONAndDigestInvariants(t *testing.T) {
 }
 
 func TestStrictDecodeAndValidation(t *testing.T) {
-	for _, bad := range []string{"", "null", "[]", `{"target":{"namespace":"prod","name":"web"}}{"x":1}`, `{"target":{"namespace":"prod","name":"web"},"extra":1}`, `{"target":{"namespace":"prod","name":"web","kind":"Deployment"}}`, `{"target":{"namespace":"prod","name":"web"},"target":{"namespace":"prod","name":"web"}}`} {
+	for _, bad := range []string{
+		"", "null", "[]",
+		`{"target":{"namespace":"prod","name":"web"}}{"x":1}`,
+		`{"target":{"namespace":"prod","name":"web"}} 1`,
+		`{"target":{"namespace":"prod","name":"web"}} null`,
+		`{"target":{"namespace":"prod","name":"web"}}}`,
+		`{"target":{"namespace":"prod","name":"web"}} trailing`,
+		`{"target":{"namespace":"prod","name":"web"},"extra":1}`,
+		`{"target":{"namespace":"prod","name":"web","kind":"Deployment"}}`,
+		`{"target":{"namespace":"prod","name":"web"},"target":{"namespace":"prod","name":"web"}}`,
+	} {
 		var req pkgactions.PreviewRequest
 		if err := UnmarshalStrictObject([]byte(bad), &req); err == nil {
 			t.Errorf("UnmarshalStrictObject(%s) unexpectedly succeeded", bad)
 		}
 	}
 
-	// Closed parameter decoders reject quoted ints, floats, exponents, unknown fields, and out-of-range values.
-	if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentScale, json.RawMessage(`{"replicas":3}`)); err != nil || v.(pkgactions.ScaleParams).Replicas != 3 {
-		t.Fatalf("DecodeParameters(scale) valid = (%v, %v)", v, err)
+	// Closed parameter decoders accept exact integral JSON spellings and reject non-integers, quoted values, unknown fields, and out-of-range values.
+	for _, tc := range []struct {
+		raw  string
+		want int32
+	}{
+		{`{"replicas":3}`, 3},
+		{`{"replicas":3.0}`, 3},
+		{`{"replicas":1e2}`, 100},
+		{`{"replicas":1.0e1}`, 10},
+	} {
+		if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentScale, json.RawMessage(tc.raw)); err != nil || v.(pkgactions.ScaleParams).Replicas != tc.want {
+			t.Fatalf("DecodeParameters(scale, %s) = (%v, %v), want %d", tc.raw, v, err, tc.want)
+		}
 	}
-	for _, bad := range []string{``, `{}`, `{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":"2"}`, `{"replicas":1e2}`, `{"replicas":2,"extra":1}`, `{"replicas":2,"replicas":3}`} {
+	for _, bad := range []string{``, `{}`, `{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":1e-1}`, `{"replicas":"2"}`, `{"replicas":2,"extra":1}`, `{"replicas":2,"replicas":3}`} {
 		if err := pkgactions.ValidateParameters(pkgactions.ActionDeploymentScale, json.RawMessage(bad)); err == nil {
 			t.Errorf("ValidateParameters(scale, %s) unexpectedly succeeded", bad)
 		}
 	}
-	if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentRollback, json.RawMessage(`{"revision":2}`)); err != nil || v.(pkgactions.RollbackParams).Revision != 2 {
-		t.Fatalf("DecodeParameters(rollback) valid = (%v, %v)", v, err)
+	for _, tc := range []struct {
+		raw  string
+		want int64
+	}{
+		{`{"revision":2}`, 2},
+		{`{"revision":2.0}`, 2},
+		{`{"revision":1e1}`, 10},
+		{`{"revision":9007199254740991}`, 9007199254740991},
+	} {
+		if v, err := pkgactions.DecodeParameters(pkgactions.ActionDeploymentRollback, json.RawMessage(tc.raw)); err != nil || v.(pkgactions.RollbackParams).Revision != tc.want {
+			t.Fatalf("DecodeParameters(rollback, %s) = (%v, %v), want %d", tc.raw, v, err, tc.want)
+		}
 	}
-	for _, bad := range []string{``, `{}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":"2"}`, `{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`} {
+	for _, bad := range []string{``, `{}`, `{"revision":0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":9007199254740992}`, `{"revision":"2"}`, `{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`} {
 		if err := pkgactions.ValidateParameters(pkgactions.ActionDeploymentRollback, json.RawMessage(bad)); err == nil {
 			t.Errorf("ValidateParameters(rollback, %s) unexpectedly succeeded", bad)
 		}
@@ -170,10 +200,11 @@ func TestStrictDecodeAndValidation(t *testing.T) {
 		}
 	}
 
-	// Opaque precondition strict parser rejects unknown fields and malformed guard shapes.
+	// Opaque precondition strict parser rejects unknown fields, trailing data, and malformed guard shapes.
 	validDigest := "v1:sha256:" + strings.Repeat("a", 64)
 	for _, badPre := range []string{
 		`null`,
+		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"resource_version","uid":"u1","resourceVersion":"10"}{"x":1}`,
 		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"resource_version","uid":"u1","resourceVersion":"10","extra":true}`,
 		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"resource_version","uid":"u1"}`,
 		`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"prod","name":"web"},"strategy":"field_test","uid":"u1"}`,

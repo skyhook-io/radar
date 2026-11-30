@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -273,7 +274,18 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 		t.Fatalf("unknown action error = %+v", e)
 	}
 
-	// 3. Closed schema & target scope validation.
+	// 3. Closed schema, trailing JSON, & target scope validation.
+	for _, trailing := range []string{
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}{"x":1}`,
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}} 1`,
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}}`,
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}} trailing`,
+	} {
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", trailing, nil)
+		if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
+			t.Fatalf("trailing JSON %q: status=%d body=%s", trailing, rec.Code, rec.Body.String())
+		}
+	}
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"extra":1}`, nil)
 	if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
 		t.Fatalf("unknown field: status=%d body=%s", rec.Code, rec.Body.String())
@@ -357,13 +369,13 @@ func TestMountedD4CatalogEnvelopeErrorsAndStaleRecovery(t *testing.T) {
 	}
 	state.replicas = 2
 
-	// Target replaced -> target_replaced (reapprove).
+	// Target replaced -> target_replaced (retry: none).
 	state.uid = "uid-2"
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", execReq, nil)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("target_replaced status = %d", rec.Code)
 	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
 		t.Fatalf("target_replaced error = %+v", e)
 	}
 	state.uid = "uid-1"
@@ -742,8 +754,8 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 	// Switch Radar's active connection to cluster B.
 	_ = install(t, "cluster-b", b)
 
-	// Read stages (access, preview, observe) carrying stale idA return 409 invalid_request
-	// with retry:none and reload guidance; execute keeps 409 preview_mismatch / reapprove.
+	// All four stages (access, preview, observe, execute) carrying stale idA return
+	// 409 connection_changed with retry:none, dispatch:not_dispatched, and reload guidance.
 	execBody, _ := json.Marshal(pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"replicas":5}`),
 		ExecutionID: "ctx-switch-1", FromPreview: &prev.FromPreview,
@@ -759,10 +771,10 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 		wantExecID string
 		wantReload bool
 	}{
-		{"access", `{"target":{"namespace":"shop","name":"web"}}`, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "", true},
-		{"preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "", true},
-		{"observe", string(obsBody), pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone, "ctx-switch-1", true},
-		{"execute", string(execBody), pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove, "ctx-switch-1", false},
+		{"access", `{"target":{"namespace":"shop","name":"web"}}`, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone, "", true},
+		{"preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone, "", true},
+		{"observe", string(obsBody), pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone, "ctx-switch-1", true},
+		{"execute", string(execBody), pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone, "ctx-switch-1", true},
 	} {
 		t.Run(tc.stage, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/"+tc.stage, strings.NewReader(tc.body))
@@ -807,11 +819,11 @@ func TestMountedD4ConnectionBindingAcrossContextSwitch(t *testing.T) {
 		{"unauth_observe", "observe", string(obsBody), nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
 		{"unauth_execute", "execute", string(execBody), nil, http.StatusUnauthorized, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
 		{"bg_execute", "execute", string(execBody), bgUser, http.StatusForbidden, pkgactions.ErrCodeIdentityRequired, pkgactions.RetryNone},
-		{"bg_access", "access", `{"target":{"namespace":"shop","name":"web"}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
-		{"bg_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
-		{"bg_observe", "observe", string(obsBody), bgUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
-		{"human_execute", "execute", string(execBody), humanUser, http.StatusConflict, pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove},
-		{"human_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, humanUser, http.StatusConflict, pkgactions.ErrCodeInvalidRequest, pkgactions.RetryNone},
+		{"bg_access", "access", `{"target":{"namespace":"shop","name":"web"}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone},
+		{"bg_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, bgUser, http.StatusConflict, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone},
+		{"bg_observe", "observe", string(obsBody), bgUser, http.StatusConflict, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone},
+		{"human_execute", "execute", string(execBody), humanUser, http.StatusConflict, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone},
+		{"human_preview", "preview", `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, humanUser, http.StatusConflict, pkgactions.ErrCodeConnectionChanged, pkgactions.RetryNone},
 	} {
 		t.Run("auth_"+tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/api/resource-actions/apps/Deployment/scale/"+tc.stage, strings.NewReader(tc.body))
@@ -936,6 +948,54 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			wantStatus: http.StatusBadRequest,
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
+		{
+			name:       "scale_wrong_object_name",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"other-web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_wrong_object_namespace",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"other-ns","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_wrong_object_kind",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"StatefulSet","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_wrong_object_api_version",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1beta1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_mismatched_object_uid",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"other-uid"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
+		{
+			name:       "scale_trailing_json_in_precondition",
+			action:     "apps/Deployment/scale",
+			params:     `{"replicas":5}`,
+			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodeInvalidRequest,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/preview",
@@ -948,13 +1008,143 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			fp := p.FromPreview
 			fp.Preconditions = []json.RawMessage{json.RawMessage(tc.tamperPre)}
 
-			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/execute", pkgactions.ExecuteRequest{
-				Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(tc.params),
-				ExecutionID: "tamper-" + tc.name, FromPreview: &fp,
-			}, nil)
+			getsBefore := getCount
+			if tc.name == "scale_trailing_json_in_precondition" {
+				rawBody := `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"tamper-trailing","fromPreview":{"digest":"` + fp.Digest + `","actionVersion":1,"apiVersion":"apps/v1","preconditions":[` + tc.tamperPre + `]}} trailing`
+				rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/execute", rawBody, nil)
+			} else {
+				rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/execute", pkgactions.ExecuteRequest{
+					Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(tc.params),
+					ExecutionID: "tamper-" + tc.name, FromPreview: &fp,
+				}, nil)
+			}
 			if rec.Code != tc.wantStatus || decodeD4Error(t, rec).Code != tc.wantCode {
 				t.Fatalf("%s: status=%d (want %d) body=%s", tc.name, rec.Code, tc.wantStatus, rec.Body.String())
 			}
+			if strings.Contains(tc.name, "_object_") && !strings.Contains(decodeD4Error(t, rec).Message, "preconditions[0].object") {
+				t.Fatalf("%s: expected object-binding rejection message, got %q", tc.name, decodeD4Error(t, rec).Message)
+			}
+			if getCount != getsBefore {
+				t.Fatalf("%s triggered %d cluster GETs before rejecting tampered precondition", tc.name, getCount-getsBefore)
+			}
 		})
+	}
+}
+
+func TestMountedD4EarlyExecutionIDValidationInErrorsAndAudit(t *testing.T) {
+	eng, _ := newContractTestEngine(t)
+	s := setupMountedD4TestServer(t, Config{
+		CloudConnect: CloudConnectConfig{CloudTunnelConfigured: true},
+	}, eng, nil, nil)
+	prevCfg := k8s.SetTestConfig(&rest.Config{
+		Host: "http://apiserver.test",
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			rec := httptest.NewRecorder()
+			rec.WriteHeader(http.StatusOK)
+			return rec.Result(), nil
+		}),
+	})
+	t.Cleanup(func() { k8s.SetTestConfig(prevCfg) })
+
+	var auditBuf bytes.Buffer
+	prevOut := log.Writer()
+	log.SetOutput(&auditBuf)
+	t.Cleanup(func() { log.SetOutput(prevOut) })
+
+	bgUser := &auth.User{Username: "radar:ai:org-1", Groups: []string{"radar:ai:reader"}, System: true}
+	humanUser := &auth.User{Username: "alice@example.com", Groups: []string{"devs"}}
+
+	// 1. Invalid executionId during early execute rejections preserves error precedence,
+	// omits executionId from JSON error envelope, and omits invocationID from audit log.
+	for _, tc := range []struct {
+		name       string
+		path       string
+		body       string
+		user       *auth.User
+		wantStatus int
+		wantCode   pkgactions.ErrorCode
+		expectAud  bool
+	}{
+		{
+			name:       "execute_unauth_invalid_id",
+			path:       "/api/resource-actions/apps/Deployment/scale/execute",
+			body:       `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"bad/exec\nid"}`,
+			user:       nil,
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   pkgactions.ErrCodeIdentityRequired,
+			expectAud:  true,
+		},
+		{
+			name:       "execute_bg_invalid_id",
+			path:       "/api/resource-actions/apps/Deployment/scale/execute",
+			body:       `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"bad id"}`,
+			user:       bgUser,
+			wantStatus: http.StatusForbidden,
+			wantCode:   pkgactions.ErrCodeIdentityRequired,
+			expectAud:  true,
+		},
+		{
+			name:       "execute_missing_preview_invalid_id",
+			path:       "/api/resource-actions/apps/Deployment/scale/execute",
+			body:       `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"bad/id"}`,
+			user:       humanUser,
+			wantStatus: http.StatusBadRequest,
+			wantCode:   pkgactions.ErrCodePreviewRequired,
+			expectAud:  true,
+		},
+		{
+			name:       "observe_unauth_invalid_id",
+			path:       "/api/resource-actions/apps/Deployment/scale/observe",
+			body:       `{"target":{"namespace":"shop","name":"web"},"executionId":"bad/id"}`,
+			user:       nil,
+			wantStatus: http.StatusUnauthorized,
+			wantCode:   pkgactions.ErrCodeIdentityRequired,
+		},
+		{
+			name:       "observe_non_observable_invalid_id",
+			path:       "/api/resource-actions/core/Node/cordon/observe",
+			body:       `{"target":{"name":"node-1"},"executionId":"bad/id"}`,
+			user:       humanUser,
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   pkgactions.ErrCodeActionNotApplicable,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			auditBuf.Reset()
+			rec := doD4Request(t, s.router, http.MethodPost, tc.path, tc.body, tc.user)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status=%d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			e := decodeD4Error(t, rec)
+			if e.Code != tc.wantCode {
+				t.Fatalf("code=%q, want %q", e.Code, tc.wantCode)
+			}
+			if e.ExecutionID != "" || strings.Contains(rec.Body.String(), `"executionId"`) {
+				t.Fatalf("invalid executionId leaked in error response: %s", rec.Body.String())
+			}
+			if tc.expectAud {
+				logged := auditBuf.String()
+				if !strings.Contains(logged, "[audit]") {
+					t.Fatalf("expected audit line, got %q", logged)
+				}
+				if strings.Contains(logged, "invocationID=") {
+					t.Fatalf("invalid executionId recorded in audit log: %s", logged)
+				}
+			}
+		})
+	}
+
+	// 2. Valid executionId during early rejection is echoed in error JSON and recorded in audit log.
+	auditBuf.Reset()
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"valid-exec_1:2.3"}`, bgUser)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("bg valid id status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeIdentityRequired || e.ExecutionID != "valid-exec_1:2.3" {
+		t.Fatalf("valid executionId not echoed: %+v", e)
+	}
+	if logged := auditBuf.String(); !strings.Contains(logged, `invocationID="valid-exec_1:2.3"`) {
+		t.Fatalf("valid executionId missing from audit log: %s", logged)
 	}
 }

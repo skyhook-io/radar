@@ -140,7 +140,8 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 			"properties": map[string]any{
 				"revision": map[string]any{
 					"type":    "integer",
-					"minimum": 1,
+					"minimum": minRollbackRevision,
+					"maximum": maxRollbackRevision,
 				},
 			},
 			"required":             []string{"revision"},

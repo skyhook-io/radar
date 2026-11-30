@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -418,5 +419,64 @@ func TestRestartGoldenVectorParity(t *testing.T) {
 		if got, want := resp.FromPreview.Digest, byName[tc.vector]; got != want {
 			t.Fatalf("%s live digest = %q, golden vector = %q", tc.vector, got, want)
 		}
+	}
+}
+
+func TestNativeRestartTimestampRedactionAndRawDigestBinding(t *testing.T) {
+	fixedNow := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	makeDep := func(restartedAt string) *unstructured.Unstructured {
+		ann := map[string]any{}
+		if restartedAt != "" {
+			ann["kubectl.kubernetes.io/restartedAt"] = restartedAt
+		}
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "shop", "name": "checkout", "uid": "u-dep", "resourceVersion": "10"},
+			"spec": map[string]any{
+				"replicas": int64(2),
+				"template": map[string]any{
+					"metadata": map[string]any{"annotations": ann},
+					"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}},
+				},
+			},
+		}}
+	}
+
+	// Valid RFC3339 timestamps (whole-second and nano) are preserved in preview delta display.
+	for _, ts := range []string{"2026-01-01T00:00:00Z", "2026-01-01T00:00:00.123456789Z"} {
+		resp, actErr := previewRestart(t, "apps/Deployment/restart", "shop", "checkout", fixedNow, newRestartFakeClient(makeDep(ts)))
+		if actErr != nil {
+			t.Fatalf("preview valid timestamp %q: %v", ts, actErr)
+		}
+		if got := resp.Changes[0].Deltas[0].Before; got != ts {
+			t.Fatalf("valid RFC3339 %q delta.Before = %#v, want %q", ts, got, ts)
+		}
+	}
+
+	// Invalid arbitrary text is suppressed from public preview output while remaining bound in digest.
+	absent, actErr := previewRestart(t, "apps/Deployment/restart", "shop", "checkout", fixedNow, newRestartFakeClient(makeDep("")))
+	if actErr != nil {
+		t.Fatalf("preview absent: %v", actErr)
+	}
+	secret1, actErr := previewRestart(t, "apps/Deployment/restart", "shop", "checkout", fixedNow, newRestartFakeClient(makeDep("SECRET_ARBITRARY_TEXT")))
+	if actErr != nil {
+		t.Fatalf("preview invalid text 1: %v", actErr)
+	}
+	secret2, actErr := previewRestart(t, "apps/Deployment/restart", "shop", "checkout", fixedNow, newRestartFakeClient(makeDep("OTHER_ARBITRARY_TEXT")))
+	if actErr != nil {
+		t.Fatalf("preview invalid text 2: %v", actErr)
+	}
+	if secret1.Changes[0].Deltas[0].Before != nil {
+		t.Fatalf("invalid restartedAt delta.Before = %#v, want nil (suppressed)", secret1.Changes[0].Deltas[0].Before)
+	}
+	wireJSON, _ := json.Marshal(secret1)
+	if strings.Contains(string(wireJSON), "SECRET_ARBITRARY_TEXT") {
+		t.Fatalf("preview JSON leaked invalid restartedAt text: %s", wireJSON)
+	}
+	if secret1.FromPreview.Digest == absent.FromPreview.Digest {
+		t.Fatal("invalid restartedAt text produced same digest as absent annotation")
+	}
+	if secret1.FromPreview.Digest == secret2.FromPreview.Digest {
+		t.Fatal("distinct invalid restartedAt values produced identical digests")
 	}
 }

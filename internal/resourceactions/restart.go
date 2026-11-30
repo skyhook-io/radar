@@ -195,9 +195,13 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 		}
 		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 
-		var before any
+		var rawBefore any
+		var displayBefore any
 		if prev, found, _ := unstructured.NestedString(live.Object, nativeRestartPath...); found && prev != "" {
-			before = prev
+			rawBefore = prev
+			if _, parseErr := time.Parse(time.RFC3339Nano, prev); parseErr == nil {
+				displayBefore = prev
+			}
 		}
 
 		podTemplateHash, err := hashPodTemplate(live.Object, targetDesc, "spec", "template")
@@ -218,7 +222,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 		digestChanges := []pkgactions.Change{{
 			Object:     objRef,
 			ChangeType: pkgactions.ChangeTypeUpdate,
-			Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: nil}},
+			Deltas:     []pkgactions.Delta{{Path: ptr, Before: rawBefore, After: nil}},
 		}}
 		return &PreparedAction{
 			Target:  target,
@@ -226,7 +230,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 			Changes: []pkgactions.Change{{
 				Object:     objRef,
 				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: before, After: "<generated-at-execute>"}},
+				Deltas:     []pkgactions.Delta{{Path: ptr, Before: displayBefore, After: "<generated-at-execute>"}},
 			}},
 			Preconditions: []Precondition{{
 				Object:          objRef,

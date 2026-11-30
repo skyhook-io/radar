@@ -171,12 +171,12 @@ func (f Fact) MarshalJSON() ([]byte, error) {
 	}
 }
 
-// WarningSeverity distinguishes advisory warnings from blocking conditions.
+// WarningSeverity classifies preview warnings. Response enums are open to
+// readers; clients should treat unknown warning severities as blocking auto-execute.
 type WarningSeverity string
 
 const (
-	WarningSeverityWarn   WarningSeverity = "warn"
-	WarningSeverityBlocks WarningSeverity = "blocks"
+	WarningSeverityWarn WarningSeverity = "warn"
 )
 
 // Warning surfaces non-digest context or caveats discovered during preview.
@@ -324,19 +324,21 @@ const (
 // DispatchState states whether a write may have been dispatched to Kubernetes
 // by the failing request itself. On read-only /observe errors, "not_dispatched"
 // refers only to that read request and implies nothing about the original write.
+// Response enums are open to readers; unknown values must be treated as "unknown".
 type DispatchState string
 
 const (
 	DispatchNotDispatched DispatchState = "not_dispatched"
 	DispatchUnknown       DispatchState = "unknown"
-	DispatchApplied       DispatchState = "applied"
 )
 
-// ErrorCode is the closed set of D4 resource-action error codes.
+// ErrorCode classifies Resource Actions error responses. Response enums are
+// open to readers; unknown codes should be handled using retry and dispatch.
 type ErrorCode string
 
 const (
 	ErrCodeInvalidRequest         ErrorCode = "invalid_request"
+	ErrCodeConnectionChanged      ErrorCode = "connection_changed"
 	ErrCodePreviewRequired        ErrorCode = "preview_required"
 	ErrCodeIdentityRequired       ErrorCode = "identity_required"
 	ErrCodeForbidden              ErrorCode = "forbidden"

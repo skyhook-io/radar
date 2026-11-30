@@ -75,11 +75,11 @@ func TestClassifyRVGuardedWriteError(t *testing.T) {
 			wantGuardedConf: true,
 		},
 		{
-			name:         "422 immutable metadata.uid maps to target_replaced/reapprove",
+			name:         "422 immutable metadata.uid maps to target_replaced/none",
 			err:          immutableUIDErr,
 			wantStatus:   http.StatusConflict,
 			wantCode:     pkgactions.ErrCodeTargetReplaced,
-			wantRetry:    pkgactions.RetryReapprove,
+			wantRetry:    pkgactions.RetryNone,
 			wantDispatch: pkgactions.DispatchNotDispatched,
 		},
 		{
@@ -181,5 +181,29 @@ func TestClassifyPreconditionedWriteErrorNonRVConflictDoesNotRetry(t *testing.T)
 	}
 	if !errors.Is(got, conflictErr) {
 		t.Fatalf("expected original error as cause, got %v", got.Cause)
+	}
+}
+
+func TestErrorConstructorsAndExecutionIDValidation(t *testing.T) {
+	connErr := ErrConnectionChanged("connection changed")
+	if connErr.Status != http.StatusConflict || connErr.Code != pkgactions.ErrCodeConnectionChanged ||
+		connErr.Retry != pkgactions.RetryNone || connErr.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("ErrConnectionChanged = %+v, want 409 connection_changed none not_dispatched", connErr)
+	}
+
+	replacedErr := ErrTargetReplaced("replaced")
+	if replacedErr.Status != http.StatusConflict || replacedErr.Code != pkgactions.ErrCodeTargetReplaced ||
+		replacedErr.Retry != pkgactions.RetryNone || replacedErr.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("ErrTargetReplaced = %+v, want 409 target_replaced none not_dispatched", replacedErr)
+	}
+
+	// WithExecutionID echoes only syntactically valid execution IDs.
+	for _, bad := range []string{"", "bad id", "bad/id", "bad\nid", "a" + string(make([]byte, 128))} {
+		if got := ErrIdentityRequired(http.StatusUnauthorized, "unauth").WithExecutionID(bad); got.ExecutionID != "" {
+			t.Errorf("WithExecutionID(%q) echoed invalid executionId %q", bad, got.ExecutionID)
+		}
+	}
+	if got := ErrIdentityRequired(http.StatusUnauthorized, "unauth").WithExecutionID("exec-valid_1.2:3"); got.ExecutionID != "exec-valid_1.2:3" {
+		t.Fatalf("WithExecutionID(valid) = %q, want exec-valid_1.2:3", got.ExecutionID)
 	}
 }

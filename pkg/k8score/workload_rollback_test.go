@@ -498,3 +498,127 @@ func TestRollbackControllerRevisionToCurrentTemplateIsRefused(t *testing.T) {
 		t.Fatalf("issued %d patches for a no-op rollback", n)
 	}
 }
+
+func TestLegacyRollbackDeploymentMissingRevisionRestoresFrozenMessage(t *testing.T) {
+	client := newAppsClient(
+		deploymentObject(podTemplateV2(), nil, nil),
+		deploymentReplicaSet("web-h1", "1", "h1", podTemplateV1(), nil),
+	)
+	m := NewWorkloadManager(client, appsDiscovery())
+	err := m.RollbackWorkload(context.Background(), "Deployment", "prod", "web", 42)
+	if err == nil || err.Error() != "revision 42 not found" {
+		t.Fatalf("legacy RollbackWorkload missing revision = %v, want exact %q", err, "revision 42 not found")
+	}
+
+	// Shared plan builder still returns sentinel ErrRollbackRevisionNotFound for generic callers.
+	_, planErr := m.PrepareDeploymentRollbackPlan(context.Background(), deploymentObject(podTemplateV2(), nil, nil), 42)
+	if !errors.Is(planErr, ErrRollbackRevisionNotFound) {
+		t.Fatalf("PrepareDeploymentRollbackPlan missing revision = %v, want ErrRollbackRevisionNotFound", planErr)
+	}
+}
+
+func TestConfirmDeploymentRollbackStoredChecksKnownAndUnknownFields(t *testing.T) {
+	baseTemplate := func(image, cpu, unknownSpec, unknownContainer string) map[string]any {
+		container := map[string]any{
+			"name":  "app",
+			"image": image,
+			"resources": map[string]any{
+				"requests": map[string]any{"cpu": cpu},
+			},
+		}
+		if unknownContainer != "" {
+			container["xFutureContainerField"] = unknownContainer
+		}
+		spec := map[string]any{"containers": []any{container}}
+		if unknownSpec != "" {
+			spec["xUnknownField"] = unknownSpec
+		}
+		return map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+			"spec":     spec,
+		}
+	}
+	ann := map[string]string{
+		"deployment.kubernetes.io/revision": "3",
+		"kubernetes.io/change-cause":        "deploy v1",
+	}
+	expectedTpl := baseTemplate("web:v1", "500m", "preserved", "beta-1")
+	makeUpdated := func(uid types.UID, tpl map[string]any, updatedAnn map[string]any) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"namespace": "prod", "name": "web", "uid": string(uid), "annotations": updatedAnn},
+			"spec":     map[string]any{"template": tpl},
+		}}
+	}
+	okAnn := map[string]any{
+		"deployment.kubernetes.io/revision": "4",
+		"kubernetes.io/change-cause":        "deploy v1",
+	}
+
+	// Known-only templates preserve typed semantic equality ("0.5" == "500m") and ignore pod-template-hash.
+	knownOnlyExpected := baseTemplate("web:v1", "500m", "", "")
+	if !ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", withHash(baseTemplate("web:v1", "0.5", "", ""), "h9"), okAnn), "dep-uid", knownOnlyExpected, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored rejected semantically equivalent known-only template")
+	}
+	// Templates with unknown fields succeed when raw content matches after ignoring pod-template-hash.
+	if !ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", withHash(baseTemplate("web:v1", "500m", "preserved", "beta-1"), "h9"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored rejected exact matching template with unknown fields")
+	}
+	// Conservative fallback: when unknown fields are present and known formatting also differs, report uncertainty.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "0.5", "preserved", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored should conservatively reject mixed unknown fields and reformatted quantity")
+	}
+	// Altered known field fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:mutated", "500m", "preserved", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered known image field")
+	}
+	// Stripped or altered unknown top-level spec field (which typed normalization drops) fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted stripped unknown spec field")
+	}
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "mutated", "beta-1"), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered unknown spec field")
+	}
+	// Stripped unknown field nested inside containers slice fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", baseTemplate("web:v1", "500m", "preserved", ""), okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted stripped unknown container field")
+	}
+	// Wrong UID or altered non-kept annotation fails.
+	if ConfirmDeploymentRollbackStored(makeUpdated("other-uid", expectedTpl, okAnn), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted wrong UID")
+	}
+	if ConfirmDeploymentRollbackStored(makeUpdated("dep-uid", expectedTpl, map[string]any{"kubernetes.io/change-cause": "other"}), "dep-uid", expectedTpl, ann) {
+		t.Fatal("ConfirmDeploymentRollbackStored accepted altered non-kept annotation")
+	}
+}
+
+func TestRollbackUnknownFieldDiffersGenericNoopWhilePreservingLegacyComparison(t *testing.T) {
+	liveTpl := podTemplateV1()
+	liveTpl["spec"].(map[string]any)["xUnknownField"] = "live-val"
+	targetTpl := podTemplateV1()
+	targetTpl["spec"].(map[string]any)["xUnknownField"] = "target-val"
+
+	dep := deploymentObject(liveTpl, nil, nil)
+	rs := deploymentReplicaSet("web-h1", "1", "h1", targetTpl, nil)
+	client := newAppsClient(dep, rs)
+	m := NewWorkloadManager(client, appsDiscovery())
+
+	plan, err := m.PrepareDeploymentRollbackPlan(context.Background(), dep, 1)
+	if err != nil {
+		t.Fatalf("PrepareDeploymentRollbackPlan: %v", err)
+	}
+	if !plan.SameTemplate {
+		t.Fatal("plan.SameTemplate = false, want true (preserve legacy typed comparison)")
+	}
+	if plan.SameTemplateExact {
+		t.Fatal("plan.SameTemplateExact = true, want false when unknown unstructured field differs")
+	}
+
+	// Legacy rollback preserves typed comparison and refuses as unchanged with zero writes.
+	if err := m.RollbackWorkload(context.Background(), "Deployment", "prod", "web", 1); !errors.Is(err, rollouts.ErrTemplateUnchanged) {
+		t.Fatalf("legacy RollbackWorkload = %v, want ErrTemplateUnchanged", err)
+	}
+	if n := len(patchActions(client)); n != 0 {
+		t.Fatalf("legacy rollback issued %d patches, want 0", n)
+	}
+}

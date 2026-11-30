@@ -72,12 +72,22 @@ func registerRollbackAction(e *Engine) error {
 			}
 		}
 
+		replicas, err := readNormalizedReplicas(live.Object, targetDesc)
+		if err != nil {
+			return nil, err
+		}
+		strategy, err := readOptionalMapField(live.Object, "spec", "strategy")
+		if err != nil {
+			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable /spec/strategy", err)
+		}
+
 		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
 		objRef := targetObjectRef(apiVersion, "Deployment", call.Target.Namespace, call.Target.Name, uid)
 		deltas := rollbackImageDeltas(plan)
 
+		noop := plan.SameTemplateExact
 		summary := fmt.Sprintf("Roll back Deployment %s/%s to revision %d (ReplicaSet %s)", call.Target.Namespace, call.Target.Name, params.Revision, plan.ReplicaSetName)
-		if plan.SameTemplate {
+		if noop {
 			summary = fmt.Sprintf("Deployment %s/%s already runs the pod template of revision %d (no-op)", call.Target.Namespace, call.Target.Name, params.Revision)
 		}
 
@@ -103,13 +113,15 @@ func registerRollbackAction(e *Engine) error {
 			DigestInput: buildDigestInput(def, target, map[string]any{"revision": params.Revision}, digestChanges, map[string]any{
 				"replicaSetName":    plan.ReplicaSetName,
 				"replicaSetUid":     string(plan.ReplicaSetUID),
+				"replicas":          replicas,
+				"strategy":          strategy,
 				"liveTemplate":      plan.LiveTemplate,
 				"targetTemplate":    plan.TargetTemplate,
 				"liveAnnotations":   plan.LiveNonKeptAnnotations,
 				"targetAnnotations": plan.TargetNonKeptAnnotations,
-				"noop":              plan.SameTemplate,
+				"noop":              noop,
 			}),
-			Noop:         plan.SameTemplate,
+			Noop:         noop,
 			TargetObject: live,
 			State: preparedRollbackState{
 				gvr:        gvr,

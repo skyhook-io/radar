@@ -38,6 +38,19 @@ type contractFixtureFile struct {
 		HTTPStatus int           `json:"httpStatus"`
 		Body       ErrorResponse `json:"body"`
 	} `json:"errors"`
+	ParameterValidation struct {
+		Valid []struct {
+			Name     string   `json:"name"`
+			ActionID ActionID `json:"actionId"`
+			Raw      string   `json:"raw"`
+			Expected int64    `json:"expected"`
+		} `json:"valid"`
+		Invalid []struct {
+			Name     string   `json:"name"`
+			ActionID ActionID `json:"actionId"`
+			Raw      string   `json:"raw"`
+		} `json:"invalid"`
+	} `json:"parameterValidation"`
 }
 
 func assertRoundTripExact[T any](t *testing.T, label string, raw json.RawMessage) T {
@@ -199,9 +212,15 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		if e.Body.Dispatch != DispatchNotDispatched && e.Body.Retry == RetryLater {
 			t.Errorf("error fixture %q illegally pairs dispatch=%q with retry=later", e.Body.Code, e.Body.Dispatch)
 		}
+		if e.Body.Code == ErrCodeConnectionChanged && (e.HTTPStatus != 409 || e.Body.Retry != RetryNone || e.Body.Dispatch != DispatchNotDispatched) {
+			t.Errorf("connection_changed fixture = %+v, want 409/none/not_dispatched", e)
+		}
+		if e.Body.Code == ErrCodeTargetReplaced && (e.HTTPStatus != 409 || e.Body.Retry != RetryNone || e.Body.Dispatch != DispatchNotDispatched) {
+			t.Errorf("target_replaced fixture = %+v, want 409/none/not_dispatched", e)
+		}
 	}
 	allCodes := []ErrorCode{
-		ErrCodeInvalidRequest, ErrCodePreviewRequired, ErrCodeIdentityRequired,
+		ErrCodeInvalidRequest, ErrCodeConnectionChanged, ErrCodePreviewRequired, ErrCodeIdentityRequired,
 		ErrCodeForbidden, ErrCodeActionNotFound, ErrCodeTargetNotFound,
 		ErrCodePreviewMismatch, ErrCodeTargetReplaced, ErrCodeActionVersionMismatch,
 		ErrCodeAPIVersionUnavailable, ErrCodeExecutionConflict,
@@ -214,5 +233,33 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 	}
 	if len(seenCodes) != len(allCodes) {
 		t.Errorf("contract_fixtures.json has unexpected error codes: got %d unique, want %d", len(seenCodes), len(allCodes))
+	}
+
+	if len(fx.ParameterValidation.Valid) == 0 || len(fx.ParameterValidation.Invalid) == 0 {
+		t.Fatal("contract_fixtures.json missing parameterValidation fixtures")
+	}
+	for _, tc := range fx.ParameterValidation.Valid {
+		got, err := DecodeParameters(tc.ActionID, json.RawMessage(tc.Raw))
+		if err != nil {
+			t.Errorf("parameterValidation.valid.%s (%s %s) failed: %v", tc.Name, tc.ActionID, tc.Raw, err)
+			continue
+		}
+		switch v := got.(type) {
+		case ScaleParams:
+			if int64(v.Replicas) != tc.Expected {
+				t.Errorf("parameterValidation.valid.%s = %d, want %d", tc.Name, v.Replicas, tc.Expected)
+			}
+		case RollbackParams:
+			if v.Revision != tc.Expected {
+				t.Errorf("parameterValidation.valid.%s = %d, want %d", tc.Name, v.Revision, tc.Expected)
+			}
+		default:
+			t.Errorf("parameterValidation.valid.%s unexpected type %T", tc.Name, got)
+		}
+	}
+	for _, tc := range fx.ParameterValidation.Invalid {
+		if err := ValidateParameters(tc.ActionID, json.RawMessage(tc.Raw)); err == nil {
+			t.Errorf("parameterValidation.invalid.%s (%s %s) unexpectedly succeeded", tc.Name, tc.ActionID, tc.Raw)
+		}
 	}
 }
