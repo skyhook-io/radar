@@ -574,8 +574,8 @@ func TestMountedD4PreviewFactsAdmissionAndTunnelFailClosed(t *testing.T) {
 	if staleRec.Code != http.StatusConflict {
 		t.Fatalf("stale connection preview status = %d, want 409; body=%s", staleRec.Code, staleRec.Body.String())
 	}
-	if errResp := decodeD4Error(t, staleRec); errResp.Code != pkgactions.ErrCodeInvalidRequest || errResp.Retry != pkgactions.RetryNone {
-		t.Fatalf("stale connection error = %+v, want invalid_request/none", errResp)
+	if errResp := decodeD4Error(t, staleRec); errResp.Code != pkgactions.ErrCodeConnectionChanged || errResp.Retry != pkgactions.RetryNone || errResp.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("stale connection error = %+v, want connection_changed/none/not_dispatched", errResp)
 	}
 	if got := deployGets.Load(); got != 0 {
 		t.Fatalf("stale connection preview issued %d target GETs, want 0", got)
