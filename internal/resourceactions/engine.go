@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -18,6 +19,7 @@ import (
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
@@ -447,9 +449,11 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 	}
 
 	dispatchPres := prepared.Preconditions
-	result, err := def.Dispatch(ctx, call, prepared, req.FromPreview.Digest, dispatchPres, req.ExecutionID)
+	dispatchCtx := k8score.WithSingleAttemptWrite(ctx)
+	targetDesc := formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name)
+	result, err := def.Dispatch(dispatchCtx, call, prepared, req.FromPreview.Digest, dispatchPres, req.ExecutionID)
 	if err != nil {
-		firstErr := asActionError(err).WithExecutionID(req.ExecutionID)
+		firstErr := asDispatchError(err, targetDesc).WithExecutionID(req.ExecutionID)
 		if !canRetryGuardedConflict(dispatchPres, firstErr) {
 			return nil, 0, firstErr.AuditOutcome, firstErr
 		}
@@ -471,7 +475,7 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 			// 409 did not come from an etcd RV mismatch (e.g., admission webhook 409).
 			// Treat as a non-retryable refusal rather than retrying or returning retry:later.
 			refusal := ErrActionNotApplicable(
-				"Kubernetes rejected the change for "+formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name),
+				"Kubernetes rejected the change for "+targetDesc,
 				firstErr.Cause,
 			).WithExecutionID(req.ExecutionID)
 			return nil, 0, refusal.AuditOutcome, refusal
@@ -485,9 +489,9 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 			}, http.StatusOK, "noop", nil
 		}
 
-		result, err = def.Dispatch(ctx, call, prepared2, req.FromPreview.Digest, prepared2.Preconditions, req.ExecutionID)
+		result, err = def.Dispatch(dispatchCtx, call, prepared2, req.FromPreview.Digest, prepared2.Preconditions, req.ExecutionID)
 		if err != nil {
-			retryErr := asActionError(err).WithExecutionID(req.ExecutionID)
+			retryErr := asDispatchError(err, targetDesc).WithExecutionID(req.ExecutionID)
 			return nil, 0, retryErr.AuditOutcome, retryErr
 		}
 	}
@@ -669,6 +673,17 @@ func asActionError(err error) *Error {
 		return ae
 	}
 	return ErrTemporarilyUnavailable(http.StatusServiceUnavailable, err.Error(), err)
+}
+
+func asDispatchError(err error, targetDesc string) *Error {
+	if err == nil {
+		return nil
+	}
+	var ae *Error
+	if errors.As(err, &ae) && ae != nil {
+		return ae
+	}
+	return ErrDispatchUnknown("write outcome is unknown; inspect "+targetDesc+" before retrying", err)
 }
 
 func requireStrategyGuard(id ActionID, want PreconditionStrategy) func(Precondition) error {

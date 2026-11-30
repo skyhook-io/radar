@@ -9,7 +9,24 @@ import (
 	"k8s.io/client-go/rest"
 
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
+
+func newUserTypedClient(cfg *rest.Config) (kubernetes.Interface, error) {
+	hc, err := k8score.SingleAttemptWriteHTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return kubernetes.NewForConfigAndClient(cfg, hc)
+}
+
+func newUserDynamicClient(cfg *rest.Config) (dynamic.Interface, error) {
+	hc, err := k8score.SingleAttemptWriteHTTPClientFor(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return dynamic.NewForConfigAndClient(cfg, hc)
+}
 
 // ClientFromContext returns a typed client scoped to the user on the context.
 // When a user is attached (auth enabled), returns an impersonated client so
@@ -33,7 +50,7 @@ func ClientFromContext(ctx context.Context) kubernetes.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := kubernetes.NewForConfig(UserRESTConfig(conn.Config(), user))
+		client, err := newUserTypedClient(UserRESTConfig(conn.Config(), user))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
@@ -52,7 +69,7 @@ func DynamicClientFromContext(ctx context.Context) dynamic.Interface {
 			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		client, err := dynamic.NewForConfig(UserRESTConfig(conn.Config(), user))
+		client, err := newUserDynamicClient(UserRESTConfig(conn.Config(), user))
 		if err != nil {
 			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil

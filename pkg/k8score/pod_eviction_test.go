@@ -185,3 +185,66 @@ func TestEvictPodOnceSendsSingleUIDPreconditionedPostWithoutRetries(t *testing.T
 		})
 	}
 }
+
+func TestEvictPodOnceNoRetryWithRetryAfter(t *testing.T) {
+	pdbCause := &metav1.StatusDetails{Causes: []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "budget blocked"}}}
+	for _, tc := range []struct {
+		name          string
+		status        int
+		body          string
+		wantPDBDenied bool
+	}{
+		{
+			name:          "generic_429_with_retry_after",
+			status:        http.StatusTooManyRequests,
+			body:          marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429}),
+			wantPDBDenied: false,
+		},
+		{
+			name:          "pdb_429_with_retry_after",
+			status:        http.StatusTooManyRequests,
+			body:          marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonTooManyRequests, Code: 429, Details: pdbCause}),
+			wantPDBDenied: true,
+		},
+		{
+			name:          "503_with_retry_after",
+			status:        http.StatusServiceUnavailable,
+			body:          marshalStatus(t, metav1.Status{Status: metav1.StatusFailure, Reason: metav1.StatusReasonServiceUnavailable, Code: 503}),
+			wantPDBDenied: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var attempts atomic.Int32
+			cfg := &rest.Config{
+				Host: "http://apiserver.test",
+				Transport: k8sRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+					attempts.Add(1)
+					rec := httptest.NewRecorder()
+					rec.Header().Set("Content-Type", "application/json")
+					rec.Header().Set("Retry-After", "1")
+					rec.WriteHeader(tc.status)
+					_, _ = io.WriteString(rec, tc.body)
+					return rec.Result(), nil
+				}),
+			}
+			// Raw kubernetes.NewForConfig (without WrapSingleAttemptWriteHTTPClient)
+			// directly pins EvictPodOnce's own MaxRetries(0) guard.
+			client, err := kubernetes.NewForConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := EvictPodOnce(context.Background(), client, PodEvictionRequest{
+				Namespace: "shop", Name: "web-1", UID: "pod-uid-1",
+			})
+			if err == nil || res != nil {
+				t.Fatalf("EvictPodOnce = (%+v, %v), want error", res, err)
+			}
+			if attempts.Load() != 1 {
+				t.Fatalf("eviction POST attempts = %d, want 1", attempts.Load())
+			}
+			if errors.Is(err, ErrPodEvictionPDBDenied) != tc.wantPDBDenied {
+				t.Fatalf("PDB denied = %v, want %v (err=%v)", errors.Is(err, ErrPodEvictionPDBDenied), tc.wantPDBDenied, err)
+			}
+		})
+	}
+}

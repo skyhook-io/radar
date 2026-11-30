@@ -1004,6 +1004,26 @@ func InstallTestServingConnection(name string, cfg *rest.Config, dyn dynamic.Int
 	return ServingConnectionID(), nil
 }
 
+// InstallTestServingConnectionFromConfig builds shared Kubernetes clients from
+// cfg through the production client constructor, installs them with discovery,
+// and admits the resulting connection.
+func InstallTestServingConnectionFromConfig(name string, cfg *rest.Config, disc discovery.DiscoveryInterface) (string, error) {
+	clients, err := newSharedKubernetesClients(cfg)
+	if err != nil {
+		return "", err
+	}
+	RetireServingConnection()
+	clientMu.Lock()
+	contextName = name
+	installedConn.Store(installedConnectionLocked(cfg, clients))
+	clientMu.Unlock()
+	if _, err := SetTestResourceDiscovery(disc); err != nil {
+		return "", err
+	}
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: name})
+	return ServingConnectionID(), nil
+}
+
 // SnapshotTestConnection records the connection status, serving connection,
 // clients and discovery, and returns a func that restores them, so a test
 // that installs or retires connections leaves the package as it found it.

@@ -100,6 +100,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		next:       transport,
 		generation: generation,
 	}
+	observedClient = *k8score.WrapSingleAttemptWriteHTTPClient(&observedClient)
 	// The discovery client needs its own shallow copy: client-go applies its
 	// 32s discovery default only when it builds the http.Client itself, so a
 	// caller-supplied client must replicate it — and the Timeout must NOT land
