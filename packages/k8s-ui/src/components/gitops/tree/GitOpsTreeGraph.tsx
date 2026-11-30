@@ -15,7 +15,7 @@ import {
   type NodeTypes,
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
-import { AlertTriangle, ChevronRight, Clock3, Hand, Loader2, Maximize, Pause, Search, X } from 'lucide-react'
+import { AlertTriangle, ChevronRight, Clock3, Hand, Loader2, Maximize, Pause, Search, X, XCircle } from 'lucide-react'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { Input } from '../../ui/Input'
 import { clsx } from 'clsx'
@@ -269,12 +269,14 @@ function EdgeLegend({ edges, calm }: { edges: Edge[]; calm: boolean }) {
 }
 
 // ActivitySummary counts the cards shown that are in progress, that wait for
-// approval (a person's promote, or a confirmation webhook) and whose reconcile
-// request Flux hasn't picked up, so the one node nothing will move until
-// someone acts is found in a large tree without scanning it.
+// approval (a person's promote, or a confirmation webhook), that can't
+// proceed and whose reconcile request Flux hasn't picked up, so the one node
+// nothing will move until someone acts is found in a large tree without
+// scanning it.
 function ActivitySummary({ nodes }: { nodes: Node[] }) {
   let working = 0
   let awaiting = 0
+  let blocked = 0
   let unanswered = 0
   const now = Date.now()
   for (const flowNode of nodes) {
@@ -283,9 +285,10 @@ function ActivitySummary({ nodes }: { nodes: Node[] }) {
     const kind = nodeActivity(node.data, now)?.kind
     if (kind === 'working') working++
     else if (kind === 'awaiting') awaiting++
+    else if (kind === 'blocked') blocked++
     else if (kind === 'unanswered') unanswered++
   }
-  if (working === 0 && awaiting === 0 && unanswered === 0) return null
+  if (working === 0 && awaiting === 0 && blocked === 0 && unanswered === 0) return null
   return (
     <div className="absolute left-4 top-4 z-10 flex items-center gap-3 rounded-md border border-theme-border bg-theme-surface/90 px-2.5 py-1.5 text-xs backdrop-blur">
       {working > 0 && (
@@ -298,6 +301,12 @@ function ActivitySummary({ nodes }: { nodes: Node[] }) {
         <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.warning)}>
           <Hand className="h-3 w-3" aria-hidden />
           {awaiting} waiting for approval
+        </span>
+      )}
+      {blocked > 0 && (
+        <span className={clsx('flex items-center gap-1 font-medium', SEVERITY_TEXT.error)}>
+          <XCircle className="h-3 w-3" aria-hidden />
+          {blocked} can't proceed
         </span>
       )}
       {unanswered > 0 && (
@@ -788,9 +797,10 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
 // rollout waits: the same spinner the fleet row and the detail header show
 // for a pass in flight, with how long it has run (amber past half its
 // timeout); a hand for a wait only an approval ends; a pause or clock for a
-// rollout holding between steps; an amber warning, with its age, for a
-// reconcile request Flux hasn't picked up. Sync stays in front, and so does a
-// failing verdict: activity never hides that something is broken.
+// rollout holding between steps; a red cross for a rollout that can't
+// proceed; an amber warning, with its age, for a reconcile request Flux hasn't
+// picked up. Sync stays in front, and so does a failing verdict: activity
+// never hides that something is broken.
 function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity: NodeActivity; now: number }) {
   const prefix = activityPrefix(node)
   if (activity.kind === 'awaiting') {
@@ -798,6 +808,14 @@ function ActivityLine({ node, activity, now }: { node: GitOpsTreeNode; activity:
       <span className="flex min-w-0 items-center gap-1">
         <Hand className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
         <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span></span>
+      </span>
+    )
+  }
+  if (activity.kind === 'blocked') {
+    return (
+      <span className="flex min-w-0 items-center gap-1">
+        <XCircle className={clsx('h-3.5 w-3.5 shrink-0', SEVERITY_TEXT.error)} aria-hidden />
+        <span className="truncate">{prefix}<span className={clsx('font-medium', SEVERITY_TEXT.error)}>{activity.label}</span></span>
       </span>
     )
   }

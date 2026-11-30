@@ -59,6 +59,13 @@ type PodInfo struct {
 	StepPhase             string          `json:"stepPhase,omitempty"`
 	RevisionIdentity      string          `json:"revisionIdentity,omitempty"`
 	UpdatedRevision       *bool           `json:"updatedRevision,omitempty"`
+	// Terminating marks a Pod being deleted: no longer a replica, so a
+	// rollout's verdict doesn't count it (health.UpdatedRevisionFailure).
+	Terminating bool `json:"terminating,omitempty"`
+	// CannotSchedule marks a Pod no node could take past the startup grace,
+	// which a rollout's verdict counts as unable to start
+	// (health.PodCannotSchedule).
+	CannotSchedule bool `json:"cannotSchedule,omitempty"`
 }
 
 func IsPodReady(pod *corev1.Pod) bool {
@@ -142,6 +149,8 @@ func BuildPodInfo(pod *corev1.Pod, now time.Time) PodInfo {
 		StepID:                annotations["workflows.argoproj.io/node-id"],
 		StepName:              annotations["workflows.argoproj.io/node-name"],
 		StepPhase:             labels["workflows.argoproj.io/phase"],
+		Terminating:           pod.DeletionTimestamp != nil,
+		CannotSchedule:        health.PodCannotSchedule(pod, now),
 	}
 }
 
