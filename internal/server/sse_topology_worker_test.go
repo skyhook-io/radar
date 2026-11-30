@@ -433,6 +433,22 @@ func drainForTopologyFrame(ch chan SSEEvent) bool {
 	}
 }
 
+func TestStoppedBroadcasterStartsNoChangeReader(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	cfg := k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}}
+	stopped := NewSSEBroadcaster()
+	stopped.Stop()
+	adm := admitSSETestCache(t, cfg)
+	stopped.startAdmissionWorkers()
+
+	changes := adm.Connection().ResourceCache().ChangesRaw()
+	changes <- k8s.ResourceChange{Kind: "Pod", Name: "unread", Operation: "add"}
+	time.Sleep(50 * time.Millisecond)
+	if len(changes) != 1 {
+		t.Fatal("a stopped broadcaster started a reader that consumed the new admission's changes")
+	}
+}
+
 func TestTopologyWorkerStopsWithBroadcaster(t *testing.T) {
 	b := NewSSEBroadcaster()
 

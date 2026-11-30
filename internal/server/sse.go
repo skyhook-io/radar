@@ -232,6 +232,13 @@ func (b *SSEBroadcaster) startAdmissionWorkers() {
 	b.admissionMu.Lock()
 	defer b.admissionMu.Unlock()
 
+	// The connection observer outlives Stop. A reader started after Stop
+	// would race the live broadcaster's reader for the same change channel.
+	select {
+	case <-b.stopCh:
+		return
+	default:
+	}
 	adm, ok := k8s.ServingAdmission()
 	if !ok || adm.ID() == b.lastAdmissionID {
 		return
