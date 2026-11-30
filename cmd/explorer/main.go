@@ -493,6 +493,9 @@ func main() {
 		HubAPIURL:                   hubAPIURL,
 		HubAppURL:                   hubAppURL,
 		CloudTunnelConfigured:       cloudTunnelConfigured,
+		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
+		// when unset, and a derived value must not override the joined Hub.
+		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
