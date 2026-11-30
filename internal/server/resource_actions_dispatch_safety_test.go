@@ -93,6 +93,8 @@ type mountedDispatchStub struct {
 	mu            sync.Mutex
 	writeMode     string
 	onDeployGet   func()
+	lastReadUA    string
+	lastWriteUA   string
 	lastAuth      string
 	lastImpUser   string
 	lastImpGroup  string
@@ -108,10 +110,10 @@ func (s *mountedDispatchStub) setMode(mode string) {
 	s.redirectCount.Store(0)
 }
 
-func (s *mountedDispatchStub) headers() (authHdr, impUser, impGroup string) {
+func (s *mountedDispatchStub) headers() (authHdr, impUser, impGroup, readUA, writeUA string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.lastAuth, s.lastImpUser, s.lastImpGroup
+	return s.lastAuth, s.lastImpUser, s.lastImpGroup, s.lastReadUA, s.lastWriteUA
 }
 
 func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -146,11 +148,17 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	}
 	switch {
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
+		s.mu.Lock()
+		s.lastReadUA = r.Header.Get("User-Agent")
+		s.mu.Unlock()
 		writeJSON(http.StatusOK, "", depObj("10", 2))
 		if s.onDeployGet != nil {
 			s.onDeployGet()
 		}
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/web-1":
+		s.mu.Lock()
+		s.lastReadUA = r.Header.Get("User-Agent")
+		s.mu.Unlock()
 		isCtrl := true
 		writeJSON(http.StatusOK, "", corev1.Pod{
 			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
@@ -170,6 +178,7 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		s.lastAuth = r.Header.Get("Authorization")
 		s.lastImpUser = r.Header.Get("Impersonate-User")
 		s.lastImpGroup = r.Header.Get("Impersonate-Group")
+		s.lastWriteUA = r.Header.Get("User-Agent")
 		mode := s.writeMode
 		s.mu.Unlock()
 		pdbCause := &metav1.StatusDetails{Causes: []metav1.StatusCause{{Type: policyv1.DisruptionBudgetCause, Message: "budget blocked"}}}
@@ -292,6 +301,7 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 			name         string
 			credMode     pkgauth.CredentialMode
 			saToken      string
+			userAgent    string
 			caller       *auth.User
 			actionPath   string
 			target       pkgactions.TargetRef
@@ -313,6 +323,12 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 				target: podTarget, modes: []string{"429_retry_after", "308_redirect"},
 				wantAuth: "Bearer caller-jwt-999",
 			},
+			{
+				name: "impersonation_custom_user_agent", credMode: pkgauth.CredentialsImpersonate, userAgent: "radar-custom-ua/1.0",
+				caller: &auth.User{Username: "alice", Groups: []string{"ops"}}, actionPath: "apps/Deployment/scale",
+				target: scaleTarget, params: scaleParams, modes: []string{"503_retry_after"},
+				wantImpUser: "alice", wantImpGroup: "ops",
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Cleanup(k8s.SnapshotTestConnection())
@@ -323,12 +339,20 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 				stub := &mountedDispatchStub{}
 				cfg := newInMemoryK8sServer(t, stub)
 				cfg.BearerToken = tc.saToken
+				cfg.UserAgent = tc.userAgent
 				connID, err := k8s.InstallTestServingConnectionFromConfig(tc.name, cfg, mountedActionsDiscovery())
 				if err != nil {
 					t.Fatalf("InstallTestServingConnectionFromConfig: %v", err)
 				}
 				srv := New(Config{DevMode: true, CloudConnect: CloudConnectConfig{CloudTunnelConfigured: true}})
+				wantUA := tc.userAgent
+				if wantUA == "" {
+					wantUA = rest.DefaultKubernetesUserAgent()
+				}
 				fp := previewMountedAction(t, srv.router, tc.actionPath, tc.target, tc.params, connID, tc.caller)
+				if _, _, _, gotReadUA, _ := stub.headers(); gotReadUA != wantUA {
+					t.Fatalf("preview read User-Agent=%q, want %q", gotReadUA, wantUA)
+				}
 
 				for _, mode := range tc.modes {
 					stub.setMode(mode)
@@ -344,9 +368,12 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 					if stub.writeCount.Load() != 1 || stub.redirectCount.Load() != 0 {
 						t.Fatalf("%s writes=%d redirects=%d, want 1/0", mode, stub.writeCount.Load(), stub.redirectCount.Load())
 					}
-					gotAuth, gotUser, gotGroup := stub.headers()
+					gotAuth, gotUser, gotGroup, gotReadUA, gotWriteUA := stub.headers()
 					if gotAuth != tc.wantAuth || gotUser != tc.wantImpUser || gotGroup != tc.wantImpGroup {
 						t.Fatalf("%s headers auth=%q user=%q group=%q, want %q/%q/%q", mode, gotAuth, gotUser, gotGroup, tc.wantAuth, tc.wantImpUser, tc.wantImpGroup)
+					}
+					if gotReadUA != wantUA || gotWriteUA != wantUA {
+						t.Fatalf("%s User-Agent read=%q write=%q, want %q", mode, gotReadUA, gotWriteUA, wantUA)
 					}
 				}
 			})
