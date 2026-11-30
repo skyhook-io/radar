@@ -550,6 +550,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -672,7 +673,7 @@ func TestRetryCurrentConnectionInterruptsInClusterRecovery(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- reinitializeCurrentContextIfOperationCurrent("in-cluster", currentOperationGen(), func(ctx context.Context, _ func(string)) error {
+		recovery <- reconnectInCluster("in-cluster", currentOperationGen(), func(_ *Connection, ctx context.Context, _ func(string)) error {
 			close(entered)
 			select {
 			case <-ctx.Done():
@@ -804,13 +805,17 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 	ContextSwitchTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { ContextSwitchTimeout = previousDeadline })
 
+	previousBuild := Current()
 	initialized := false
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, progress func(string)) error {
+		func(build *Connection, ctx context.Context, progress func(string)) error {
 			if ctx.Err() != nil || progress == nil {
 				t.Fatalf("invalid subsystem init inputs: ctxErr=%v progressNil=%t", ctx.Err(), progress == nil)
+			}
+			if build != Current() || build == previousBuild || build.ID() != "" {
+				t.Fatal("reconnect must initialize a new, installed and unadmitted candidate")
 			}
 			initialized = true
 			<-ctx.Done()
@@ -846,6 +851,7 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -876,10 +882,10 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 		contextSwitchMu.Unlock()
 	})
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(context.Context, func(string)) error {
+		func(*Connection, context.Context, func(string)) error {
 			CancelOngoingOperations()
 			return nil
 		},
@@ -903,12 +909,13 @@ func TestInClusterRuntimeReconnectClassifiesCancelledSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, _ func(string)) error {
+		func(_ *Connection, ctx context.Context, _ func(string)) error {
 			CancelOngoingOperations()
 			return ctx.Err()
 		},
@@ -1156,4 +1163,16 @@ func TestTryKubeconfigSummaryWhileWriterIsBusy(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("diagnostics waited for the kubeconfig writer")
 	}
+}
+
+// SwitchContext switches the K8s client to use a different context
+// This reinitializes all clients (k8sClient, discoveryClient, dynamicClient)
+func SwitchContext(name string) error {
+	p, err := prepareContext(name)
+	if err != nil {
+		return err
+	}
+	ResetAllSubsystems()
+	installPreparedContext(p, savedNamespaceScopePreference(name))
+	return nil
 }

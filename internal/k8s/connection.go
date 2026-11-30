@@ -128,13 +128,20 @@ func installedConnectionLocked(config *rest.Config, clients *sharedKubernetesCli
 	return &Connection{config: config, clients: clients, contextName: contextName, contextBinding: contextBinding, clusterName: clusterName, contextNamespace: contextNamespace, scopeOverride: namespaceScopeOverride}
 }
 
-// A switch can displace an intermediate build on the old clients after
-// subsystem teardown. Even an unadmitted build may have a captured probe.
-func replaceConnectionLocked(next *Connection) *Connection {
-	previous := Current()
-	previous.PortForwards().Close()
+// newCandidateLocked installs a build on prepared clients after the previous
+// admission has retired and its resources have closed.
+func newCandidateLocked(config *rest.Config, clients *sharedKubernetesClients, scopeOverride string) *Connection {
+	namespaceScopeOverride = scopeOverride
+	next := installedConnectionLocked(config, clients)
 	installedConn.Store(next)
-	return previous
+	return next
+}
+
+func newCandidateOnCurrentClients(scopeOverride string) *Connection {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	previous := Current()
+	return newCandidateLocked(previous.config, previous.clients, scopeOverride)
 }
 
 // fresh returns a new, unadmitted connection on the same clients, with no

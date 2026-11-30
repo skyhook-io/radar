@@ -290,7 +290,10 @@ func TestResetAllSubsystemsIsolatesInFlightPermissionProbe(t *testing.T) {
 	t.Cleanup(ResetTestState)
 	client := kubernetes.NewForConfigOrDie(&rest.Config{Host: "http://127.0.0.1:1"})
 	t.Cleanup(ReconnectTestClient(client))
-	reset := sync.OnceFunc(ResetAllSubsystems)
+	reset := sync.OnceFunc(func() {
+		ResetAllSubsystems()
+		newCandidateOnCurrentClients("")
+	})
 	t.Cleanup(SetTestPermissionProbeClient(reset))
 	before := Current()
 

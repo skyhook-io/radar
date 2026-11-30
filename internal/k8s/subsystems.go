@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-	"sync"
 	"time"
 )
 
@@ -136,21 +135,9 @@ func (conn *Connection) initAllSubsystems(ctx context.Context, progress func(str
 		return ctx.Err()
 	}
 
-	// 4. Remaining subsystems — all independent, run in parallel.
-	// These are fast individually but running them in parallel saves the serial sum.
 	t = time.Now()
-	var remainingWg sync.WaitGroup
-
-	remainingWg.Add(1)
-	go func() {
-		defer remainingWg.Done()
-		mt := time.Now()
-		conn.initMetricsHistory()
-		logTiming("   Metrics history init: %v (parallel)", time.Since(mt))
-	}()
-
-	remainingWg.Wait()
-	logTiming("   Remaining subsystems (parallel): %v", time.Since(t))
+	conn.initMetricsHistory()
+	logTiming("   Metrics history init: %v", time.Since(t))
 	logTiming(" InitAllSubsystems total: %v", time.Since(subsystemStart))
 
 	return nil
@@ -247,22 +234,26 @@ func runCRDWarmupSequence(ctx context.Context, deferredDone <-chan struct{}, sti
 	}
 }
 
-// ResetAllSubsystems retires the installed build and gives Retry and rescope
-// a fresh connection on the same clients.
+// ResetAllSubsystems retires and closes the installed connection.
 func ResetAllSubsystems() {
-	resetAllSubsystems(Current())
+	conn := Current()
+	RetireServingConnection()
+	conn.Close()
 }
 
-func resetAllSubsystems(conn *Connection) {
-	// The point of no return: nothing can be admitted against the connection
-	// whose resources are about to go.
-	RetireServingConnection()
-	// Install the fresh connection first, so lock-free readers never see the
-	// one being closed.
-	clientMu.Lock()
-	replaceConnectionLocked(Current().fresh())
-	clientMu.Unlock()
-	conn.Close()
+func openCandidate(operation context.Context, build *Connection, initialize, beforeAdmit func() error) error {
+	if err := initialize(); err != nil {
+		return err
+	}
+	if err := beforeAdmit(); err != nil {
+		return err
+	}
+	if !Admit(operation, build, ConnectionStatus{
+		State: StateConnected, Context: build.ContextName(), ClusterName: build.ClusterName(),
+	}) {
+		return context.Canceled
+	}
+	return nil
 }
 
 // safeReset calls fn inside a deferred recover so a panic in one subsystem's

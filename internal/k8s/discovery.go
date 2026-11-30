@@ -75,7 +75,9 @@ func GetResourceDiscovery() *ResourceDiscovery { return Current().Discovery() }
 // clients. A build still running for the old one lands there, unserved.
 func ResetResourceDiscovery() {
 	clientMu.Lock()
-	replaceConnectionLocked(Current().fresh())
+	previous := Current()
+	previous.PortForwards().Close()
+	installedConn.Store(previous.fresh())
 	clientMu.Unlock()
 }
 

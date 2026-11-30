@@ -661,11 +661,9 @@ func InitializeCluster() {
 		})
 		log.Printf("[ops] InitializeCluster FAILED: %v (errorType=%s, %v elapsed)", err, errorType, time.Since(clusterStart))
 
-		// Drain subsystem goroutine in background to prevent goroutine leak.
-		// Cleanup is handled by the next context switch or retry.
-		go func() {
-			<-subsystemErr
-		}()
+		// The timeline may still be opening. Let startup finish while this
+		// candidate closes. A Retry waits for the same Close before reopening.
+		go build.Close()
 		return
 	}
 	connected.Store(true)
@@ -680,6 +678,7 @@ func InitializeCluster() {
 
 	// Connectivity confirmed — wait for subsystem init to finish
 	if err := <-subsystemErr; err != nil {
+		build.Close()
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -691,14 +690,11 @@ func InitializeCluster() {
 	}
 	k8s.LogTiming(" Total cluster init: %v", time.Since(clusterStart))
 
-	if !k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
+	k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
 		State:       k8s.StateConnected,
 		Context:     build.ContextName(),
 		ClusterName: build.ClusterName(),
-	}) {
-		return
-	}
-
+	})
 }
 
 // mcpPortFileDisabled suppresses port-file writes AND removals — an ephemeral

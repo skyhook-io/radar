@@ -428,6 +428,7 @@ func TestLateDiscoveryStaysOnItsConnection(t *testing.T) {
 			}
 			if transition == "rescope" {
 				ResetAllSubsystems()
+				newCandidateOnCurrentClients("")
 				b := Current()
 				if b == a || b.clients != a.clients || b.Config() != a.Config() || b.ID() != "" {
 					t.Fatal("rescope must install a new candidate with the original clients and config")
