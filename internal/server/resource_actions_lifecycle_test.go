@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -685,8 +686,10 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	}
 
 	// 7. Generic no-op respects unknown unstructured field differences: when live and target differ
-	// ONLY in spec.xUnknownField, generic rollback is NOT a no-op and dispatches the PATCH.
+	// ONLY in spec.xUnknownField (plus Deployment annotations), generic rollback is NOT a no-op,
+	// preview reports both annotations and podSpec without leaking values, and execute dispatches the PATCH.
 	mu.Lock()
+	deploy["metadata"].(map[string]any)["annotations"] = savedAnnotations
 	deploy["spec"].(map[string]any)["template"] = map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
 		"spec": map[string]any{
@@ -707,6 +710,27 @@ func TestMountedD4DeploymentRollbackRedactionUnstructuredDigestAndNoop(t *testin
 	}
 	var prevUnknownOnly pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prevUnknownOnly)
+	rawUnknownPreview := rec.Body.String()
+	for _, forbidden := range []string{"SUPER_SECRET_LIVE_VALUE", "SECRET_TARGET_CAUSE", "DIFFERENT_METADATA_ONLY", "xUnknownField", "live-only", "kept-in-rev3"} {
+		if strings.Contains(rawUnknownPreview, forbidden) {
+			t.Fatalf("unknown-only rollback preview leaked %q: %s", forbidden, rawUnknownPreview)
+		}
+	}
+	var unknownPreview struct {
+		Detail struct {
+			ChangedSections       []string `json:"changedSections"`
+			ChangedAnnotationKeys []string `json:"changedAnnotationKeys"`
+		} `json:"detail"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &unknownPreview); err != nil {
+		t.Fatalf("decode unknown-only detail: %v", err)
+	}
+	if !reflect.DeepEqual(unknownPreview.Detail.ChangedSections, []string{"annotations", "podSpec"}) {
+		t.Fatalf("unknown-only preview changedSections = %v, want [annotations podSpec]", unknownPreview.Detail.ChangedSections)
+	}
+	if !reflect.DeepEqual(unknownPreview.Detail.ChangedAnnotationKeys, []string{"kubernetes.io/change-cause"}) {
+		t.Fatalf("unknown-only preview changedAnnotationKeys = %v, want [kubernetes.io/change-cause]", unknownPreview.Detail.ChangedAnnotationKeys)
+	}
 	beforePatch := patchCalls
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/rollback/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: json.RawMessage(`{"revision":3}`),
@@ -1188,6 +1212,8 @@ func TestMountedD4RestartDigestDriftAndFixedTimestampRetry(t *testing.T) {
 		"apiVersion": "apps/v1", "kind": "Deployment",
 		"metadata": map[string]any{"namespace": "shop", "name": "web", "uid": "uid-dep", "resourceVersion": "10", "generation": int64(1)},
 		"spec": map[string]any{
+			"replicas": int64(2),
+			"strategy": map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": "25%", "maxUnavailable": "25%"}},
 			"template": map[string]any{
 				"metadata": map[string]any{"labels": map[string]any{"app": "web"}, "annotations": map[string]any{}},
 				"spec": map[string]any{

@@ -183,10 +183,7 @@ func (m *WorkloadManager) PrepareDeploymentRollbackPlan(ctx context.Context, dep
 
 	liveNonKept := nonKeptDeploymentAnnotations(deployment.GetAnnotations())
 	targetNonKept := nonKeptDeploymentAnnotations(targetRS.GetAnnotations())
-	diff := summarizeDeploymentRollbackDiff(liveTemplate, targetTemplate, liveNonKept, targetNonKept)
-	if !sameExact && len(diff.ChangedSections) == 0 {
-		diff.ChangedSections = []string{"podSpec"}
-	}
+	diff := summarizeDeploymentRollbackDiff(liveTemplate, targetTemplate, liveNonKept, targetNonKept, !sameExact)
 
 	return &DeploymentRollbackPlan{
 		Revision:                 revision,
@@ -323,7 +320,7 @@ func rollbackDeploymentUnchangedError(revision int64, namespace, name string) er
 	return fmt.Errorf("revision %d of Deployment %s/%s: %w", revision, namespace, name, rollouts.ErrTemplateUnchanged)
 }
 
-func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeAnn, afterAnn map[string]string) DeploymentRollbackDiff {
+func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeAnn, afterAnn map[string]string, templateChanged bool) DeploymentRollbackDiff {
 	var diff DeploymentRollbackDiff
 	var sections []string
 
@@ -335,29 +332,33 @@ func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeA
 	before, errBefore := normalizePodTemplate(beforeMap, true)
 	after, errAfter := normalizePodTemplate(afterMap, true)
 	if errBefore != nil || errAfter != nil {
-		diff.ChangedSections = capSlice(append(sections, "template"), maxRollbackDiffItems)
+		sections = append(sections, "template")
+		sort.Strings(sections)
+		diff.ChangedSections = capSlice(sections, maxRollbackDiffItems)
 		return diff
 	}
 
-	addIf := func(cond bool, section string) {
+	hasTemplateSection := false
+	addTemplateIf := func(cond bool, section string) {
 		if cond {
 			sections = append(sections, section)
+			hasTemplateSection = true
 		}
 	}
-	addIf(!maps.Equal(before.Labels, after.Labels), "podLabels")
-	addIf(!maps.Equal(before.Annotations, after.Annotations), "podAnnotations")
-	addIf(!apiequality.Semantic.DeepEqual(before.Spec.Containers, after.Spec.Containers), "containers")
-	addIf(!apiequality.Semantic.DeepEqual(before.Spec.InitContainers, after.Spec.InitContainers), "initContainers")
-	addIf(!apiequality.Semantic.DeepEqual(before.Spec.Volumes, after.Spec.Volumes), "volumes")
-	addIf(before.Spec.ServiceAccountName != after.Spec.ServiceAccountName ||
+	addTemplateIf(!maps.Equal(before.Labels, after.Labels), "podLabels")
+	addTemplateIf(!maps.Equal(before.Annotations, after.Annotations), "podAnnotations")
+	addTemplateIf(!apiequality.Semantic.DeepEqual(before.Spec.Containers, after.Spec.Containers), "containers")
+	addTemplateIf(!apiequality.Semantic.DeepEqual(before.Spec.InitContainers, after.Spec.InitContainers), "initContainers")
+	addTemplateIf(!apiequality.Semantic.DeepEqual(before.Spec.Volumes, after.Spec.Volumes), "volumes")
+	addTemplateIf(before.Spec.ServiceAccountName != after.Spec.ServiceAccountName ||
 		!apiequality.Semantic.DeepEqual(before.Spec.AutomountServiceAccountToken, after.Spec.AutomountServiceAccountToken), "serviceAccount")
-	addIf(!apiequality.Semantic.DeepEqual(before.Spec.SecurityContext, after.Spec.SecurityContext), "securityContext")
-	addIf(!apiequality.Semantic.DeepEqual(before.Spec.NodeSelector, after.Spec.NodeSelector) ||
+	addTemplateIf(!apiequality.Semantic.DeepEqual(before.Spec.SecurityContext, after.Spec.SecurityContext), "securityContext")
+	addTemplateIf(!apiequality.Semantic.DeepEqual(before.Spec.NodeSelector, after.Spec.NodeSelector) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.Affinity, after.Spec.Affinity) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.Tolerations, after.Spec.Tolerations) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.TopologySpreadConstraints, after.Spec.TopologySpreadConstraints) ||
 		before.Spec.PriorityClassName != after.Spec.PriorityClassName, "scheduling")
-	addIf(len(sections) == 0 && !apiequality.Semantic.DeepEqual(before, after), "podSpec")
+	addTemplateIf(!hasTemplateSection && (templateChanged || !apiequality.Semantic.DeepEqual(before, after)), "podSpec")
 
 	sort.Strings(sections)
 	diff.ChangedSections = capSlice(sections, maxRollbackDiffItems)

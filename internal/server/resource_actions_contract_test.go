@@ -989,7 +989,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			wantCode:   pkgactions.ErrCodeInvalidRequest,
 		},
 		{
-			name:       "scale_trailing_json_in_precondition",
+			name:       "execute_body_trailing_json",
 			action:     "apps/Deployment/scale",
 			params:     `{"replicas":5}`,
 			tamperPre:  `{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web","uid":"dep-uid-1"},"strategy":"resource_version","uid":"dep-uid-1","resourceVersion":"10"}`,
@@ -1009,7 +1009,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 			fp.Preconditions = []json.RawMessage{json.RawMessage(tc.tamperPre)}
 
 			getsBefore := getCount
-			if tc.name == "scale_trailing_json_in_precondition" {
+			if tc.name == "execute_body_trailing_json" {
 				rawBody := `{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5},"executionId":"tamper-trailing","fromPreview":{"digest":"` + fp.Digest + `","actionVersion":1,"apiVersion":"apps/v1","preconditions":[` + tc.tamperPre + `]}} trailing`
 				rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/"+tc.action+"/execute", rawBody, nil)
 			} else {

@@ -622,3 +622,122 @@ func TestRollbackUnknownFieldDiffersGenericNoopWhilePreservingLegacyComparison(t
 		t.Fatalf("legacy rollback issued %d patches, want 0", n)
 	}
 }
+
+func TestPrepareDeploymentRollbackPlanReportsPodSpecAlongsideAnnotations(t *testing.T) {
+	templateWithSecretEnv := func(image string, mutateSpec func(map[string]any)) map[string]any {
+		spec := map[string]any{
+			"containers": []any{map[string]any{
+				"name":  "app",
+				"image": image,
+				"env":   []any{map[string]any{"name": "API_SECRET", "value": "SECRET_ENV_VALUE"}},
+			}},
+		}
+		if mutateSpec != nil {
+			mutateSpec(spec)
+		}
+		return map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
+			"spec":     spec,
+		}
+	}
+
+	cases := []struct {
+		name              string
+		liveTpl           map[string]any
+		targetTpl         map[string]any
+		wantSame          bool
+		wantSameExact     bool
+		wantSections      []string
+		wantAnnKeys       []string
+		forbiddenInOutput []string
+	}{
+		{
+			name: "known_unsummarized_template_field_with_annotation_change",
+			liveTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["hostNetwork"] = true
+			}),
+			targetTpl:         templateWithSecretEnv("web:v1", nil),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "hostNetwork"},
+		},
+		{
+			name: "unknown_template_field_with_annotation_change",
+			liveTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          true,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "podSpec"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField"},
+		},
+		{
+			name: "specific_template_section_with_annotation_change_omits_podspec",
+			liveTpl: templateWithSecretEnv("web:v2", func(spec map[string]any) {
+				spec["hostNetwork"] = true
+				spec["xUnknownField"] = "SECRET_LIVE_UNKNOWN"
+			}),
+			targetTpl: templateWithSecretEnv("web:v1", func(spec map[string]any) {
+				spec["xUnknownField"] = "SECRET_TARGET_UNKNOWN"
+			}),
+			wantSame:          false,
+			wantSameExact:     false,
+			wantSections:      []string{"annotations", "containers"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE", "SECRET_LIVE_UNKNOWN", "SECRET_TARGET_UNKNOWN", "xUnknownField", "hostNetwork"},
+		},
+		{
+			name:              "annotation_only_change_omits_podspec",
+			liveTpl:           withHash(templateWithSecretEnv("web:v1", nil), "h-live"),
+			targetTpl:         templateWithSecretEnv("web:v1", nil),
+			wantSame:          true,
+			wantSameExact:     true,
+			wantSections:      []string{"annotations"},
+			wantAnnKeys:       []string{"kubernetes.io/change-cause"},
+			forbiddenInOutput: []string{"SECRET_ENV_VALUE", "SECRET_LIVE_CAUSE", "SECRET_TARGET_CAUSE"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dep := deploymentObject(tc.liveTpl, map[string]any{
+				"deployment.kubernetes.io/revision": "2",
+				"kubernetes.io/change-cause":        "SECRET_LIVE_CAUSE",
+			}, nil)
+			rs := deploymentReplicaSet("web-h1", "1", "h1", tc.targetTpl, map[string]any{
+				"kubernetes.io/change-cause": "SECRET_TARGET_CAUSE",
+			})
+			client := newAppsClient(dep, rs)
+			m := NewWorkloadManager(client, appsDiscovery())
+
+			plan, err := m.PrepareDeploymentRollbackPlan(context.Background(), dep, 1)
+			if err != nil {
+				t.Fatalf("PrepareDeploymentRollbackPlan: %v", err)
+			}
+			if plan.SameTemplate != tc.wantSame || plan.SameTemplateExact != tc.wantSameExact {
+				t.Fatalf("same=(%v,%v), want (%v,%v)", plan.SameTemplate, plan.SameTemplateExact, tc.wantSame, tc.wantSameExact)
+			}
+			if !reflect.DeepEqual(plan.Diff.ChangedSections, tc.wantSections) {
+				t.Fatalf("ChangedSections = %v, want %v", plan.Diff.ChangedSections, tc.wantSections)
+			}
+			if !reflect.DeepEqual(plan.Diff.ChangedAnnotationKeys, tc.wantAnnKeys) {
+				t.Fatalf("ChangedAnnotationKeys = %v, want %v", plan.Diff.ChangedAnnotationKeys, tc.wantAnnKeys)
+			}
+			rawDiff, err := json.Marshal(plan.Diff)
+			if err != nil {
+				t.Fatalf("marshal diff: %v", err)
+			}
+			for _, forbidden := range tc.forbiddenInOutput {
+				if strings.Contains(string(rawDiff), forbidden) {
+					t.Fatalf("diff leaked %q: %s", forbidden, rawDiff)
+				}
+			}
+		})
+	}
+}
