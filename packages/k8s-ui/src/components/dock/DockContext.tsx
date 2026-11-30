@@ -23,6 +23,10 @@ export interface DockTab {
   shell?: string
   /** Terminal: a short line shown in the toolbar, e.g. what the session is connected to. */
   sessionNote?: string
+  /** Terminal: the host's cluster connection when the tab opened. A tab from
+   *  another connection is never reused, so reopening a terminal after that
+   *  connection closed gives a fresh tab. */
+  connectionId?: string
   /** An already-created debug container. Reconnects use the reviewed connection. */
   debugSession?: { connectionId?: string; apiBase: string; podUID: string; image: string }
   // Workload logs props
@@ -82,7 +86,8 @@ function matchesDockTab(t: DockTab, tabData: Omit<DockTab, 'id'>): boolean {
   if (t.type === 'traffic-flows') {
     return true // Singleton — always reuse existing tab
   }
-  if (t.podUID !== tabData.podUID || t.debugSession?.podUID !== tabData.debugSession?.podUID ||
+  if (t.podUID !== tabData.podUID || t.connectionId !== tabData.connectionId ||
+      t.debugSession?.podUID !== tabData.debugSession?.podUID ||
       t.debugSession?.connectionId !== tabData.debugSession?.connectionId ||
       t.debugSession?.apiBase !== tabData.debugSession?.apiBase) return false
   return t.namespace === tabData.namespace &&
@@ -91,7 +96,8 @@ function matchesDockTab(t: DockTab, tabData: Omit<DockTab, 'id'>): boolean {
          t.shell === tabData.shell
 }
 
-export function DockProvider({ children }: { children: ReactNode }) {
+/** `connectionId` reports the host's current cluster connection; Pod terminal tabs record it. */
+export function DockProvider({ children, connectionId }: { children: ReactNode; connectionId?: () => string | undefined }) {
   const [tabs, setTabs] = useState<DockTab[]>([])
   const [activeTabId, setActiveTabId] = useState<string | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
@@ -103,7 +109,8 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const tabsRef = useRef<DockTab[]>(tabs)
   useEffect(() => { tabsRef.current = tabs }, [tabs])
 
-  const addTab = useCallback((tabData: Omit<DockTab, 'id'>) => {
+  const addTab = useCallback((requested: Omit<DockTab, 'id'>) => {
+    const tabData = requested.type === 'terminal' && connectionId ? { ...requested, connectionId: connectionId() } : requested
     const existingTab = tabsRef.current.find(tab => matchesDockTab(tab, tabData))
 
     if (existingTab) {
@@ -123,7 +130,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
     setIsExpanded(true)
 
     return id
-  }, [])
+  }, [connectionId])
 
   const removeTab = useCallback((id: string) => {
     setTabs(prev => {

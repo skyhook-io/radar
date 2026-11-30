@@ -113,7 +113,7 @@ function buildConfigLine(cfg: {
 //   run           nothing to take a resource or question from.
 //   running/stopping human starts reuse the live run. Automatic investigations
 //                 are immutable, so they retain a separate fresh human start.
-//   stale         the original session is closed after a cluster switch;
+//   stale         the cluster connection it ran on has closed;
 //                 the resource may not exist in the active context. Do not
 //                 silently start a different-cluster investigation from here.
 //   needsConsent  the consent card owns the surface until it's answered.

@@ -14,6 +14,7 @@ import (
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/internal/timeline"
 )
 
 // ContextSwitchTimeout is now defined in deadlines.go as a package variable
@@ -29,43 +30,21 @@ const connectionProbeTimeoutHeadroom = time.Second
 // ContextSwitchCallback is called when the context is switched
 type ContextSwitchCallback func(newContext string)
 
-// NamespaceRescopeCallback is called when the active cache namespace changes
-// without switching kubeconfig contexts.
-type NamespaceRescopeCallback func(namespace string)
-
 // ContextSwitchProgressCallback is called with progress updates during context switch
 type ContextSwitchProgressCallback func(message string)
 
-// TimelineResetFunc is called to reset the timeline store
-type TimelineResetFunc func()
-
-// TimelineReinitFunc is called to reinitialize the timeline store
-// Returns error if reinitialization fails
-type TimelineReinitFunc func() error
-
-// Returns error if reinitialization fails
+type TimelineReinitFunc func(*timeline.StoreBinding) error
 
 var (
 	beforeContextSwitchCallbacks   []ContextSwitchCallback
 	contextSwitchCallbacks         []func(string, string)
-	namespaceRescopeCallbacks      []NamespaceRescopeCallback
 	contextSwitchProgressCallbacks []ContextSwitchProgressCallback
 	contextSwitchMu                sync.RWMutex
-	timelineResetFunc              TimelineResetFunc
 	timelineReinitFunc             TimelineReinitFunc
-	// sessionStopFunc terminates active port-forward / exec sessions. Invoked at
-	// the point of no return — immediately before the cache is torn down — so a
-	// pre-teardown failure (connectivity test, scope-target validation) doesn't
-	// kill the user's sessions for an operation that never changed the cache.
-	sessionStopFunc func()
 
-	// contextOpMu serializes the destructive context-changing operations
-	// (PerformContextSwitch, PerformNamespaceRescope, and runtime auth-loss
-	// demotion). operationGen only decides which operation gets to roll back /
-	// notify; it does NOT stop two operations from running ResetAllSubsystems +
-	// InitAllSubsystems concurrently on the shared cache singletons. This mutex
-	// does — a second request waits for the first to finish rather than
-	// interleaving teardown/init.
+	// contextOpMu serializes connection teardown and candidate installation
+	// through admission (or failure). The generation also detects operations
+	// superseded outside this gate, such as by an in-cluster Retry probe.
 	contextOpMu sync.RWMutex
 	// Incremented BEFORE contextOpMu is acquired — that ordering is the
 	// mechanism: it makes a queued-but-blocked operation visible to runtime
@@ -81,9 +60,7 @@ var (
 	// operationGen bumps on every CancelOngoingOperations (i.e. at the start of
 	// every context switch / rescope, and on runtime auth-loss demotion). An
 	// operation captures the generation it owns; if a newer operation has since
-	// started, the older one must not apply destructive side effects (e.g. a
-	// namespace-rescope rollback against the context a newer switch already
-	// moved to).
+	// started, the older one must not publish a superseded admission.
 	operationGen uint64
 )
 
@@ -142,25 +119,6 @@ func OperationContext() context.Context {
 	return operationCtx
 }
 
-// SetSessionStopper registers the callback that terminates active port-forward /
-// exec sessions. The destructive cache operations call it once they commit to
-// tearing the cache down. Registered by the server (which owns sessions) to
-// avoid a server→k8s import cycle.
-func SetSessionStopper(fn func()) {
-	contextSwitchMu.Lock()
-	defer contextSwitchMu.Unlock()
-	sessionStopFunc = fn
-}
-
-func stopActiveSessions() {
-	contextSwitchMu.RLock()
-	fn := sessionStopFunc
-	contextSwitchMu.RUnlock()
-	if fn != nil {
-		fn()
-	}
-}
-
 // OnBeforeContextSwitch registers a callback fired at the very start of
 // PerformContextSwitch, BEFORE the client is repointed at the new cluster — for
 // teardown that must happen against the old context (e.g. cancelling in-flight
@@ -184,14 +142,6 @@ func OnContextSwitchComplete(callback func(name, switchID string)) {
 	contextSwitchMu.Lock()
 	defer contextSwitchMu.Unlock()
 	contextSwitchCallbacks = append(contextSwitchCallbacks, callback)
-}
-
-// OnNamespaceRescope registers a callback for local --namespace-scope cache
-// rescope completion.
-func OnNamespaceRescope(callback NamespaceRescopeCallback) {
-	contextSwitchMu.Lock()
-	defer contextSwitchMu.Unlock()
-	namespaceRescopeCallbacks = append(namespaceRescopeCallbacks, callback)
 }
 
 // OnContextSwitchProgress registers a callback for progress updates during context switch
@@ -224,12 +174,11 @@ func reportProgress(message string) {
 	}
 }
 
-// RegisterTimelineFuncs registers the timeline store reset/reinit functions
-// This breaks the import cycle by allowing main to register timeline functions
-func RegisterTimelineFuncs(reset TimelineResetFunc, reinit TimelineReinitFunc) {
+// RegisterTimelineInit sets how a build initializes its timeline store. The
+// app registers it so internal/k8s needn't know the configured store type.
+func RegisterTimelineInit(reinit TimelineReinitFunc) {
 	contextSwitchMu.Lock()
 	defer contextSwitchMu.Unlock()
-	timelineResetFunc = reset
 	timelineReinitFunc = reinit
 }
 
@@ -319,12 +268,6 @@ func connectionProbeHTTPTimeout(ctx context.Context) time.Duration {
 	return timeout
 }
 
-// PerformContextSwitch orchestrates a full context switch:
-// 1. Tears down all subsystems
-// 2. Switches the K8s client to the new context
-// 3. Tests connectivity to ensure cluster is reachable
-// 4. Reinitializes all subsystems (same sequence as initial boot)
-// 5. Notifies all registered callbacks
 // ErrContextSwitchPreflight is returned by PerformContextSwitch when the switch
 // is rejected BEFORE any teardown (e.g. --namespace-scope with no usable target
 // for the new context). Callers must treat it as "request rejected, still
@@ -353,10 +296,14 @@ func BlockClusterAccess(err error) {
 	dropClusterClients()
 }
 
-func dropClusterClients() *Connection {
+func dropClusterClients() {
 	clientMu.Lock()
-	defer clientMu.Unlock()
-	return replaceConnectionLocked(installedConnectionLocked(nil, &sharedKubernetesClients{generation: clusterBuildSequence.Add(1)}))
+	previous := Current()
+	installedConn.Store(installedConnectionLocked(nil, &sharedKubernetesClients{generation: clusterBuildSequence.Add(1)}))
+	clientMu.Unlock()
+
+	RetireServingConnection()
+	previous.Close()
 }
 
 func contextOperationsBlockedErr() error {
@@ -548,61 +495,6 @@ func PerformContextSwitchIfOperationCurrent(newContext string, observedOperation
 	return performContextSwitch(newContext, observedOperationGen, true, nil)
 }
 
-// reinitializeCurrentContextIfOperationCurrent restores subsystems after an
-// in-cluster auth failure. There is no kubeconfig source to reload or context
-// to switch; projected credentials are read by the existing rest.Config. The
-// generation check keeps a user operation that started during the recovery
-// probe authoritative.
-func reinitializeCurrentContextIfOperationCurrent(
-	contextName string,
-	observedOperationGen uint64,
-	initSubsystems func(context.Context, func(string)) error,
-) error {
-	reconnectStart := time.Now()
-	activeContextOperations.Add(1)
-	contextOpMu.Lock()
-	defer func() {
-		activeContextOperations.Add(-1)
-		contextOpMu.Unlock()
-	}()
-
-	if currentOperationGen() != observedOperationGen {
-		return ErrReconnectSuperseded
-	}
-	if !IsInCluster() || GetContextName() != contextName {
-		return ErrReconnectSuperseded
-	}
-
-	reportProgress("Restoring cluster caches...")
-	ResetAllSubsystems()
-	InvalidateServerVersionCache()
-	InvalidatePlatformCache()
-
-	operation := OperationContext()
-	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
-	defer initCancel()
-	build := Current()
-	if err := initSubsystems(initCtx, reportProgress); err != nil {
-		if currentOperationGen() != observedOperationGen {
-			return ErrReconnectSuperseded
-		}
-		return fmt.Errorf("subsystem init failed: %w", err)
-	}
-	if currentOperationGen() != observedOperationGen {
-		return ErrReconnectSuperseded
-	}
-
-	reportProgress("Building topology...")
-	notifyContextSwitchCallbacks(contextName, "")
-	if !Admit(operation, build, ConnectionStatus{
-		State: StateConnected, Context: contextName, ClusterName: build.ClusterName(),
-	}) {
-		return ErrReconnectSuperseded
-	}
-	log.Printf("[ops] In-cluster reconnect to %q COMPLETE (%v total)", contextName, time.Since(reconnectStart))
-	return nil
-}
-
 func performContextSwitch(newContext string, observedOperationGen uint64, requireOperationCurrent bool, checked *checkedSwitch) (switchErr error) {
 	switchStart := time.Now()
 	log.Printf("[ops] Context switch START → %q", newContext)
@@ -675,6 +567,23 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 		}
 	}
 
+	var prepared *preparedContext
+	if checked != nil {
+		prepared = checked.prepared
+	}
+	if prepared == nil {
+		prepared, err = prepareContext(newContext)
+		if err != nil {
+			elapsed := time.Since(switchStart).Truncate(time.Millisecond)
+			log.Printf("[ops] Context switch FAILED preparing clients: %v (%v since switch start)", err, elapsed)
+			errorlog.Record("context-switch", "error",
+				"stage=SwitchContext target=%q elapsed=%v: %s", newContext, elapsed, kubeconfigDiagnosticError(err))
+			// Nothing has been torn down yet: the current connection still serves.
+			return fmt.Errorf("%w: failed to switch context: %w", ErrContextSwitchPreflight, err)
+		}
+	}
+
+	scopeOverride := savedNamespaceScopePreference(newContext)
 	localRetry := checked != nil && checked.localRetry
 	progress := reportProgress
 	var tracker *ContextSwitchTracker
@@ -693,6 +602,7 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 			reportProgress(message)
 		}
 	}
+	var build *Connection
 	defer func() {
 		if tracker != nil {
 			if p := recover(); p != nil {
@@ -704,10 +614,7 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 			CancelOngoingOperations()
 			// Drop clients immediately, but stop the informers owned by the
 			// connection they belonged to.
-			displaced := dropClusterClients()
-			resetAllSubsystems(displaced)
-			InvalidateServerVersionCache()
-			InvalidatePlatformCache()
+			dropClusterClients()
 			msg := "Cluster switch stopped. The previous connection was closed. Choose a cluster to connect."
 			if retryInterrupted {
 				switchErr = ErrReconnectSuperseded
@@ -716,8 +623,11 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 			SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: newContext, ErrorType: switchStoppedErrorType, Error: msg})
 			return
 		}
-		if switchErr != nil && (checked != nil || !requireOperationCurrent) {
-			SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: GetContextName(), Error: switchErr.Error(), ErrorType: ClassifyError(switchErr)})
+		if switchErr != nil {
+			build.Close()
+			if checked != nil || !requireOperationCurrent {
+				SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: GetContextName(), Error: switchErr.Error(), ErrorType: ClassifyError(switchErr)})
+			}
 		}
 	}()
 	// Fire before-switch callbacks while the OLD context is still active, so
@@ -731,45 +641,24 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 	// plugin and block the new context's connectivity test.
 	operation, _ := CancelOngoingOperations()
 
-	// Step 1: Tear down all subsystems. Stop sessions first — past this point the
-	// previous cluster's caches are gone, so lingering port-forwards / exec
-	// terminals would be reading state we can no longer serve.
-	stopActiveSessions()
 	progress("Stopping caches...")
 	t := time.Now()
 	ResetAllSubsystems()
 	logTiming("   [ops] ResetAllSubsystems: %v", time.Since(t))
 
-	// Step 2: Switch the K8s client to the new context
 	progress("Connecting to cluster...")
 	t = time.Now()
 	log.Printf("Switching K8s client to context %q...", newContext)
-	if checked != nil && checked.prepared != nil {
-		installPreparedContext(checked.prepared)
-	} else if err := SwitchContext(newContext); err != nil {
-		elapsed := time.Since(switchStart).Truncate(time.Millisecond)
-		log.Printf("[ops] Context switch FAILED at SwitchContext: %v (%v since switch start)", err, elapsed)
-		errorlog.Record("context-switch", "error",
-			"stage=SwitchContext target=%q elapsed=%v: %s", newContext, elapsed, kubeconfigDiagnosticError(err))
-		return fmt.Errorf("failed to switch context: %w", err)
-	}
+	build = installPreparedContext(prepared, scopeOverride)
 	logTiming("   [ops] SwitchContext: %v", time.Since(t))
 	if tracker != nil {
-		SetConnectionStatus(ConnectionStatus{State: StateConnecting, Context: newContext, ClusterName: GetClusterName(), ProgressMsg: "Loading cluster data…"})
+		SetConnectionStatus(ConnectionStatus{State: StateConnecting, Context: newContext, ClusterName: build.ClusterName(), ProgressMsg: "Loading cluster data…"})
 	}
-	ClearNamespaceScopeOverride()
-	RestoreNamespaceScopePreference(GetContextName())
 	if err := requireNamespaceScopeTarget(newContext); err != nil {
 		return err
 	}
 
-	InvalidateServerVersionCache()
-	InvalidatePlatformCache()
-
-	// Step 3: Test connectivity before proceeding with initialization. A
-	// checked switch already probed the same client config before teardown.
-	// Contexts are derived from the operation context so they're canceled
-	// if another context switch starts while this one is in progress.
+	// A checked switch already probed this candidate's config.
 	if checked == nil || checked.prepared == nil {
 		progress("Testing cluster connectivity...")
 		t = time.Now()
@@ -781,7 +670,7 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 		if tracker != nil {
 			tracker.recordProbeTimeout(checked.ctx, timeout)
 		}
-		connCtx, connCancel := NewOperationContext(timeout)
+		connCtx, connCancel := context.WithTimeout(operation, timeout)
 		defer connCancel()
 		if tracker != nil && !tracker.setCanStop(checked.ctx, true) {
 			return context.Canceled
@@ -806,9 +695,6 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 		log.Printf("[ops] Cluster connectivity verified (%v)", time.Since(t))
 	}
 
-	// Step 4: Initialize all subsystems (same function as initial boot).
-	// Teardown above is non-blocking, so old informers may still be draining.
-
 	t = time.Now()
 	var initCtx context.Context
 	var initCancel context.CancelFunc
@@ -826,36 +712,33 @@ func performContextSwitch(newContext string, observedOperationGen uint64, requir
 		initCtx, initCancel = context.WithTimeout(operation, ContextSwitchTimeout)
 	}
 	defer initCancel()
-	build := Current()
-	if err := build.initAllSubsystems(initCtx, progress, discoveryWait, tracker); err != nil {
-		if (tracker != nil && !tracker.setCanStop(checked.ctx, false)) || (localRetry && checked.ctx.Err() != nil) {
+	err = openCandidate(operation, build, func() error {
+		if err := build.initAllSubsystems(initCtx, progress, discoveryWait, tracker); err != nil {
+			if (tracker != nil && !tracker.setCanStop(checked.ctx, false)) || (localRetry && checked.ctx.Err() != nil) {
+				return context.Canceled
+			}
+			elapsed := time.Since(switchStart).Truncate(time.Millisecond)
+			log.Printf("[ops] Context switch FAILED at subsystem init: %v (%v since switch start)", err, elapsed)
+			errorlog.Record("context-switch", "error",
+				"stage=InitAllSubsystems target=%q elapsed=%v: %v", newContext, elapsed, err)
+			return fmt.Errorf("subsystem init failed: %w", err)
+		}
+		logTiming("   [ops] InitAllSubsystems: %v", time.Since(t))
+		return nil
+	}, func() error {
+		progress("Building topology...")
+		var switchID string
+		if (tracker != nil || localRetry) && checked.ctx.Err() != nil {
 			return context.Canceled
 		}
-		elapsed := time.Since(switchStart).Truncate(time.Millisecond)
-		log.Printf("[ops] Context switch FAILED at subsystem init: %v (%v since switch start)", err, elapsed)
-		errorlog.Record("context-switch", "error",
-			"stage=InitAllSubsystems target=%q elapsed=%v: %v", newContext, elapsed, err)
-		return fmt.Errorf("subsystem init failed: %w", err)
-	}
-	logTiming("   [ops] InitAllSubsystems: %v", time.Since(t))
-
-	// Step 5: Notify all registered callbacks
-	progress("Building topology...")
-	var switchID string
-	if (tracker != nil || localRetry) && checked.ctx.Err() != nil {
-		return context.Canceled
-	}
-	if tracker != nil {
-		switchID = tracker.Snapshot().ID
-	}
-	notifyContextSwitchCallbacks(newContext, switchID)
-
-	// Cache initialization has its own deadline. Admission still belongs to
-	// the outer operation after a successful build.
-	if !Admit(operation, build, ConnectionStatus{
-		State: StateConnected, Context: newContext, ClusterName: build.ClusterName(),
-	}) {
-		return context.Canceled
+		if tracker != nil {
+			switchID = tracker.Snapshot().ID
+		}
+		notifyContextSwitchCallbacks(newContext, switchID)
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	log.Printf("[ops] Context switch to %q COMPLETE (%v total)", newContext, time.Since(switchStart))
 
@@ -880,128 +763,125 @@ func requireNamespaceScopeTarget(contextName string) error {
 	return fmt.Errorf("--namespace-scope requires --namespace, a namespace on context %q, or a saved namespace pick", contextName)
 }
 
-// PerformNamespaceRescope rebuilds all cache-backed subsystems for a new
-// namespace while keeping the current kubeconfig context. It is intended for
-// local --namespace-scope sessions only; multi-user deployments must not let
-// one user's namespace pick reshape the process-wide cache for everyone.
-func PerformNamespaceRescope(namespace string) error {
+var ErrNamespaceScopePreferenceSave = errors.New("failed to save namespace pick")
+
+// ErrNamespaceScopeContextChanged refuses a rescope validated against a context
+// that a switch has since replaced; nothing was saved or torn down.
+var ErrNamespaceScopeContextChanged = errors.New("the cluster changed while the namespace was being applied")
+
+// PerformNamespaceRescope replaces the connection for a local namespace pin on
+// validatedContext, the context the caller checked the namespace against. The
+// bool reports whether a new scope was admitted.
+func PerformNamespaceRescope(validatedContext, namespace string) (changed bool, rescopeErr error) {
 	if namespace == "" {
-		return fmt.Errorf("namespace is required")
+		return false, fmt.Errorf("namespace is required")
 	}
-	// Serialize against any other in-flight switch / rescope (see contextOpMu).
-	// previousNamespace is read under the lock so two rescopes can't both decide
-	// the namespace changed and run teardown/init concurrently.
 	activeContextOperations.Add(1)
 	contextOpMu.Lock()
 	defer func() {
 		activeContextOperations.Add(-1)
 		contextOpMu.Unlock()
 	}()
-	previousNamespace := GetNamespaceScopeTarget()
-	if namespace == previousNamespace {
-		return nil
+
+	clientMu.RLock()
+	selectedContext := contextName
+	previousOverride := namespaceScopeOverride
+	previousNamespace := namespaceScopeTargetLocked(previousOverride, selectedContext, contextNamespace)
+	persist := namespaceScopePersister
+	clientMu.RUnlock()
+	// The request may have waited here behind a switch.
+	if selectedContext != validatedContext {
+		return false, ErrNamespaceScopeContextChanged
+	}
+	var saved []string
+	if persist != nil && selectedContext != "" {
+		var err error
+		saved, err = persist(selectedContext, []string{namespace})
+		if err != nil {
+			return false, fmt.Errorf("%w: %w", ErrNamespaceScopePreferenceSave, err)
+		}
+	}
+	// While nothing serves (after a failed rescope or a Stop), the current
+	// scope still has to be opened.
+	if namespace == previousNamespace && ServingConnectionID() != "" {
+		return false, nil
 	}
 
 	rescopeStart := time.Now()
 	safeNamespace := SanitizeForLog(namespace)
-	safePreviousNamespace := SanitizeForLog(previousNamespace)
 	log.Printf("[ops] Namespace rescope START → %q", safeNamespace)
 
 	operation, myGen := CancelOngoingOperations()
+	var build *Connection
+	defer func() {
+		if rescopeErr == nil {
+			return
+		}
+		if build != nil {
+			build.Close()
+			clientMu.Lock()
+			namespaceScopeOverride = previousOverride
+			clientMu.Unlock()
+		}
+		if persist != nil && selectedContext != "" {
+			if _, err := persist(selectedContext, saved); err != nil {
+				log.Printf("[namespace] failed to restore saved pick after rescope failure for context %q: %v", selectedContext, err)
+			}
+		}
+		if build != nil {
+			SetConnectionStatusIfCurrent(operation, ConnectionStatus{
+				State: StateDisconnected, Context: selectedContext, ClusterName: build.ClusterName(),
+				Error: rescopeErr.Error(), ErrorType: ClassifyError(rescopeErr),
+			})
+		}
+	}()
 	reportProgress("Testing cluster connectivity...")
 	t := time.Now()
-	connCtx, connCancel := NewOperationContext(connectionTestOperationTimeout())
+	connCtx, connCancel := context.WithTimeout(operation, connectionTestOperationTimeout())
 	defer connCancel()
 	if err := TestClusterConnection(connCtx); err != nil {
 		elapsed := time.Since(rescopeStart).Truncate(time.Millisecond)
 		log.Printf("[ops] Namespace rescope FAILED at connectivity test: %v (%v since rescope start)", err, elapsed)
 		errorlog.Record("namespace-rescope", "error",
 			"stage=TestClusterConnection namespace=%q elapsed=%v: %v", safeNamespace, elapsed, err)
-		return fmt.Errorf("cluster connection failed: %w", err)
+		return false, fmt.Errorf("cluster connection failed: %w", err)
 	}
 	log.Printf("[ops] Cluster connectivity verified (%v)", time.Since(t))
 
-	// Connectivity passed, so we're committed to rebuilding the cache for the new
-	// namespace. Stop sessions now (not before the connectivity test) so a failed
-	// pre-rescope check doesn't tear down port-forwards / exec for nothing.
-	stopActiveSessions()
-	build, err := reinitializeNamespaceScope(namespace, "Stopping caches...")
-	if err != nil {
-		elapsed := time.Since(rescopeStart).Truncate(time.Millisecond)
-		log.Printf("[ops] Namespace rescope FAILED at subsystem init: %v (%v since rescope start)", err, elapsed)
-		errorlog.Record("namespace-rescope", "error",
-			"stage=InitAllSubsystems namespace=%q elapsed=%v: %v", safeNamespace, elapsed, err)
-		// If a newer context switch / rescope started while our init was running,
-		// it canceled our operation context (hence this failure) and now owns the
-		// cache state. Rolling back here would reset the newer operation's
-		// subsystems and pin the cache to OUR previous namespace — clobbering it.
-		// Bail without rolling back; the newer operation is authoritative.
-		if currentOperationGen() != myGen {
-			log.Printf("[ops] Namespace rescope to %q superseded by a newer operation; skipping rollback", safeNamespace)
-			return fmt.Errorf("namespace rescope to %q superseded by a newer operation", namespace)
-		}
-		rollback, rollbackErr := reinitializeNamespaceScope(previousNamespace, "Restoring previous namespace...")
-		if rollbackErr != nil {
-			log.Printf("[ops] Namespace rescope rollback to %q FAILED: %v", safePreviousNamespace, rollbackErr)
-			errorlog.Record("namespace-rescope", "error",
-				"stage=Rollback namespace=%q elapsed=%v: %v", safePreviousNamespace, time.Since(rescopeStart).Truncate(time.Millisecond), rollbackErr)
-			SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: GetContextName(), ClusterName: GetClusterName(), Error: rollbackErr.Error(), ErrorType: ClassifyError(rollbackErr)})
-			return fmt.Errorf("subsystem init failed: %w; rollback to previous namespace %q failed: %v", err, previousNamespace, rollbackErr)
-		}
-		// The rollback rebuilt the caches: a new admission with a fresh ID.
-		if !Admit(operation, rollback, ConnectionStatus{State: StateConnected, Context: rollback.ContextName(), ClusterName: rollback.ClusterName()}) {
-			return context.Canceled
-		}
-		notifyNamespaceRescopeCallbacks(previousNamespace)
-		return fmt.Errorf("subsystem init failed: %w; restored previous namespace %q", err, previousNamespace)
-	}
-
-	// A newer operation may have started after our init completed; it now owns
-	// the cache, so don't announce our (now-stale) namespace to callbacks.
-	if currentOperationGen() != myGen {
-		log.Printf("[ops] Namespace rescope to %q superseded by a newer operation after init", safeNamespace)
-		return fmt.Errorf("namespace rescope to %q superseded by a newer operation", namespace)
-	}
-
-	reportProgress("Building topology...")
-	log.Printf("[ops] Namespace rescope to %q COMPLETE (%v total)", safeNamespace, time.Since(rescopeStart))
-	// The rebuild retired the previous connection; admit the rescoped one.
-	if !Admit(operation, build, ConnectionStatus{State: StateConnected, Context: build.ContextName(), ClusterName: build.ClusterName()}) {
-		return context.Canceled
-	}
-	notifyNamespaceRescopeCallbacks(namespace)
-
-	return nil
-}
-
-func reinitializeNamespaceScope(namespace, resetMessage string) (*Connection, error) {
-	reportProgress(resetMessage)
-	t := time.Now()
+	reportProgress("Stopping caches...")
+	t = time.Now()
 	ResetAllSubsystems()
 	logTiming("   [ops] ResetAllSubsystems: %v", time.Since(t))
+	build = newCandidateOnCurrentClients(namespace)
 
-	SetNamespaceScopeOverride(namespace)
-	InvalidateServerVersionCache()
-	InvalidatePlatformCache()
-
-	t = time.Now()
-	initCtx, initCancel := NewOperationContext(ContextSwitchTimeout)
+	superseded := func() error {
+		return fmt.Errorf("namespace rescope to %q superseded by a newer operation", namespace)
+	}
+	// Cache initialization has its own deadline. Admission belongs to the
+	// outer operation after a successful build.
+	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
 	defer initCancel()
-	build := Current()
-	if err := build.InitSubsystems(initCtx, reportProgress); err != nil {
-		return nil, err
-	}
-	logTiming("   [ops] InitAllSubsystems: %v", time.Since(t))
-	return build, nil
-}
-
-func notifyNamespaceRescopeCallbacks(namespace string) {
-	contextSwitchMu.RLock()
-	callbacks := make([]NamespaceRescopeCallback, len(namespaceRescopeCallbacks))
-	copy(callbacks, namespaceRescopeCallbacks)
-	contextSwitchMu.RUnlock()
-
-	for _, callback := range callbacks {
-		callback(namespace)
-	}
+	t = time.Now()
+	err := openCandidate(operation, build, func() error {
+		if err := build.InitSubsystems(initCtx, reportProgress); err != nil {
+			elapsed := time.Since(rescopeStart).Truncate(time.Millisecond)
+			log.Printf("[ops] Namespace rescope FAILED at subsystem init: %v (%v since rescope start)", err, elapsed)
+			errorlog.Record("namespace-rescope", "error",
+				"stage=InitAllSubsystems namespace=%q elapsed=%v: %v", safeNamespace, elapsed, err)
+			if currentOperationGen() != myGen {
+				return superseded()
+			}
+			return fmt.Errorf("subsystem init failed: %w", err)
+		}
+		logTiming("   [ops] InitAllSubsystems: %v", time.Since(t))
+		return nil
+	}, func() error {
+		if currentOperationGen() != myGen {
+			return superseded()
+		}
+		reportProgress("Building topology...")
+		log.Printf("[ops] Namespace rescope to %q COMPLETE (%v total)", safeNamespace, time.Since(rescopeStart))
+		return nil
+	})
+	return err == nil, err
 }

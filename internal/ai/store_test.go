@@ -229,7 +229,7 @@ func TestStoreLoadEventsRejectsCorruptTranscript(t *testing.T) {
 			if backlog != nil || ch != nil || cancel != nil {
 				t.Fatalf("corrupt hydration returned partial success: backlog=%+v channel=%t cancel=%t", backlog, ch != nil, cancel != nil)
 			}
-			if err := manager.AddTurn("run-corrupt", "continue?", false, "", false); !errors.Is(err, ErrHistoryCorrupt) {
+			if err := manager.AddTurn("run-corrupt", "continue?", false, "", false, nil); !errors.Is(err, ErrHistoryCorrupt) {
 				t.Fatalf("AddTurn() error = %v, want ErrHistoryCorrupt", err)
 			}
 		})

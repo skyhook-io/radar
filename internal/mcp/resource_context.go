@@ -198,7 +198,7 @@ func issueRelatedResourceAccess(ctx context.Context) func(issues.Ref) bool {
 			}
 			return true
 		}
-		clusterScoped, _, _ := k8s.ClassifyKindScope(ref.Kind, ref.Group)
+		clusterScoped, _, _ := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(ref.Kind, ref.Group)
 		return clusterScoped && canReadClusterScopedKind(ctx, ref.Kind, ref.Group, "get")
 	}
 }

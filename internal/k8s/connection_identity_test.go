@@ -73,13 +73,17 @@ func TestAdmissionPublishesSetBeforeListenersAndClosesItOnAuthDemotion(t *testin
 	runtimeAuthRecoveryOwed.Store(false)
 }
 
-func TestAdmitDiscardsSetPreparedForReplacedBuild(t *testing.T) {
+func TestAdmitClosesReplacedCandidate(t *testing.T) {
 	t.Cleanup(SnapshotTestConnection())
 	clearTestConnectionIdentity()
 	clientMu.Lock()
 	a := Current().fresh()
 	installedConn.Store(a)
 	clientMu.Unlock()
+	if err := InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	typed := a.ResourceCache()
 	setA := make(admissionTestSet)
 	started, release := make(chan struct{}), make(chan struct{})
 	admittedA := make(chan bool, 1)
@@ -107,6 +111,15 @@ func TestAdmitDiscardsSetPreparedForReplacedBuild(t *testing.T) {
 	case <-setA:
 	default:
 		t.Fatal("the unused candidate was not closed")
+	}
+	select {
+	case <-typed.Done():
+	default:
+		t.Fatal("the rejected candidate's typed cache is still running")
+	}
+	if promoted, syncing := a.SnapshotCaches(); promoted != nil || syncing != nil ||
+		!a.PortForwards().Closed() || b.PortForwards().Closed() || a.ID() != "" {
+		t.Fatal("admission rejection must detach the candidate without closing the serving connection")
 	}
 	RetireServingConnection()
 }
@@ -191,6 +204,25 @@ func TestCaptureServingConnectionRefusesWithoutServingConnection(t *testing.T) {
 	b, err := CaptureServingConnection()
 	if err != nil || b.ID() != ServingConnectionID() {
 		t.Fatalf("admitted connection: id=%q err=%v", b.ID(), err)
+	}
+}
+
+func TestServingAdmissionAnswersWhileAnOperationHoldsTheGate(t *testing.T) {
+	t.Cleanup(SnapshotTestConnection())
+	clearTestConnectionIdentity()
+	if _, ok := ServingAdmission(); ok {
+		t.Fatal("no serving connection, but ServingAdmission answered")
+	}
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "a"})
+	contextOpMu.Lock()
+	_, captureErr := CaptureServingConnection()
+	a, ok := ServingAdmission()
+	contextOpMu.Unlock()
+	if captureErr == nil {
+		t.Fatal("CaptureServingConnection admitted a write while the gate was held")
+	}
+	if !ok || a.ID() != ServingConnectionID() || a.Done() == nil {
+		t.Fatalf("ServingAdmission while the gate was held: id=%q ok=%v", a.ID(), ok)
 	}
 }
 
@@ -343,6 +375,7 @@ func TestSnapshotRestoresTheAdmissionID(t *testing.T) {
 // build: discovery that lands on it later is served. Only the ID changes.
 func TestReadmissionKeepsTheSameConnection(t *testing.T) {
 	t.Cleanup(SnapshotTestConnection())
+	installedConn.Store(&Connection{})
 	clearTestConnectionIdentity()
 	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "a"})
 	built, first := Current(), ServingConnectionID()
@@ -370,6 +403,7 @@ func TestReadmissionKeepsPortForwardManager(t *testing.T) {
 		t.Fatal("readmission replaced the forward manager")
 	}
 	ResetAllSubsystems()
+	newCandidateOnCurrentClients("")
 	if Current().PortForwards() == manager {
 		t.Fatal("rebuild reused the closed forward manager")
 	}

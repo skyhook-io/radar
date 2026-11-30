@@ -626,6 +626,8 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		defer stopWaiting()
 		select {
 		case applicationsBuildSlot <- struct{}{}:
+		case <-cache.Done():
+			return nil, fmt.Errorf("%w: cluster cache retired while waiting for Applications build", errResourceCacheUnavailable)
 		case <-queued.Done():
 			return nil, fmt.Errorf("%w: waiting for another Applications build: %v", errResourceCacheUnavailable, queued.Err())
 		}

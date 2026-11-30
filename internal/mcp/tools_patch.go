@@ -55,7 +55,7 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 		return nil, nil, fmt.Errorf("patch must be valid JSON")
 	}
 
-	gvr, namespaced, err := resolveMutationGVR(kind, group)
+	gvr, namespaced, err := resolveMutationGVR(ctx, kind, group)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -75,7 +75,7 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	if err != nil {
 		return nil, nil, err
 	}
-	if patchType == types.StrategicMergePatchType && !strategicPatchSupported(kind, group, gvr) {
+	if patchType == types.StrategicMergePatchType && !strategicPatchSupported(ctx, kind, group, gvr) {
 		return nil, nil, fmt.Errorf("patch_type=strategic is only supported for Kubernetes built-in resources discovered as non-CRD; use patch_type=merge or patch_type=json for CRDs or unknown resources")
 	}
 
@@ -179,8 +179,8 @@ func patchTypeName(patchType types.PatchType) string {
 	}
 }
 
-func strategicPatchSupported(kind, group string, gvr schema.GroupVersionResource) bool {
-	if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+func strategicPatchSupported(ctx context.Context, kind, group string, gvr schema.GroupVersionResource) bool {
+	if discovery := k8s.BoundOrCurrent(ctx).Discovery(); discovery != nil {
 		if res, ok := discovery.GetResourceWithGroup(kind, gvr.Group); ok && res.Name == gvr.Resource {
 			return !res.IsCRD
 		}

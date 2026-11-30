@@ -104,7 +104,8 @@ func RetireServingConnection() {
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
-		_ = set.Close()
+		// A panicking member must not stop the teardown that follows retirement.
+		safeReset("integrations", func() { _ = set.Close() })
 	}
 	notifyConnectionChange(status)
 }
@@ -182,13 +183,14 @@ func AdmitStartup(operation context.Context, conn *Connection, status Connection
 }
 
 // Admit publishes the exact build initialized for this operation. The caller
-// holds the context operation gate.
+// holds the context operation gate. A rejected candidate is closed.
 func Admit(operation context.Context, conn *Connection, status ConnectionStatus) bool {
 	return admit(operation, conn, status, buildIntegrations)
 }
 
 func admit(operation context.Context, conn *Connection, status ConnectionStatus, build func(context.Context, *Connection) (io.Closer, func())) bool {
 	if conn == nil || operation.Err() != nil {
+		conn.Close()
 		return false
 	}
 	var set io.Closer
@@ -203,8 +205,9 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 		connectionStatusMu.Unlock()
 		clientMu.RUnlock()
 		if set != nil {
-			_ = set.Close()
+			safeReset("integrations", func() { _ = set.Close() })
 		}
+		conn.Close()
 		return false
 	}
 	conn.integrations.Store(&integrationSlot{set: set})

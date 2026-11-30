@@ -885,7 +885,7 @@ func TestLoadSavedNamespacePreference_ExplicitAllBeatsKubeconfigNamespace(t *tes
 	prevNs := k8s.SetTestContextNamespace("default")
 	t.Cleanup(func() { k8s.SetTestContextNamespace(prevNs) })
 
-	if err := persistNamespacePick("test-ctx", nil, true); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, true); err != nil {
 		t.Fatalf("persistNamespacePick: %v", err)
 	}
 
@@ -937,7 +937,7 @@ func TestLoadSavedNamespacePreference_SkipsSeedUnderForceNamespaceScope(t *testi
 func TestPersistNamespacePick_ExplicitAllRoundTrip(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	if err := persistNamespacePick("test-ctx", nil, true); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, true); err != nil {
 		t.Fatalf("persistNamespacePick(explicitAll): %v", err)
 	}
 	saved, ok := settings.Load().ActiveNamespaces["test-ctx"]
@@ -948,7 +948,7 @@ func TestPersistNamespacePick_ExplicitAllRoundTrip(t *testing.T) {
 		t.Fatalf("explicit-all marker holds namespaces: %v", saved)
 	}
 
-	if err := persistNamespacePick("test-ctx", nil, false); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, false); err != nil {
 		t.Fatalf("persistNamespacePick(prune): %v", err)
 	}
 	if _, ok := settings.Load().ActiveNamespaces["test-ctx"]; ok {

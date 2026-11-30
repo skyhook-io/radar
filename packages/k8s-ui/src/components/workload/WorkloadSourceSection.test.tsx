@@ -521,8 +521,33 @@ describe('WorkloadSourceSection', () => {
     expect(rows[3].textContent).toContain('init')
   })
 
+  it('keeps a missing commit to one line, with the CI fix behind a toggle', () => {
+    const data = makeResponse({ images: [makeImage({ unknown: { reason: 'no_source_metadata' } })] })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.textContent).toContain("Commit not known: the image doesn't record it.")
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('How to add it'))
+    expect(toggle).toBeDefined()
+    act(() => {
+      toggle!.click()
+    })
+    expect(host.textContent).toContain('org.opencontainers.image.source')
+    expect(host.querySelector('a')?.getAttribute('href')).toContain('docs/workload-source.md')
+  })
+
+  it('gives sidecar and init images no CI instructions', () => {
+    const data = makeResponse({
+      images: [makeImage({ kind: 'sidecar', container: 'istio-proxy', unknown: { reason: 'no_source_metadata' } })],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.textContent).toContain('Commit not known')
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add it'))).toBe(false)
+  })
+
   it.each([
-    ['no_source_metadata', "doesn't say which commit it was built from", 'docs/workload-source.md'],
     [
       'platform_unknown',
       "Radar can't tell which platform build these Pods run, and the builds it checked don't agree (or there were too many to check).",

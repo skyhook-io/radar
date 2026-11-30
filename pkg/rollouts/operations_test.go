@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1468,5 +1469,42 @@ func TestPromoteFullJudgesTheReappliedFlagFromItsOwnWrite(t *testing.T) {
 	}
 	if bodies := statusPatchBodies(t, client); len(bodies) != 2 {
 		t.Errorf("want the initial patch and one re-apply, got %d: %v", len(bodies), bodies)
+	}
+}
+
+func TestOperationsLookupOrderAndDispatch(t *testing.T) {
+	wantOrder := []string{"abort", "retry", "promote", "promote-full", "skip-step"}
+
+	ops := Operations()
+	gotOrder := make([]string, len(ops))
+	for i, op := range ops {
+		gotOrder[i] = op.Verb
+	}
+	if !slices.Equal(gotOrder, wantOrder) {
+		t.Fatalf("Operations() = %v, want %v", gotOrder, wantOrder)
+	}
+	ops[0].Verb = "mutated"
+	if Operations()[0].Verb != "abort" {
+		t.Fatal("Operations() returned backing slice instead of a copy")
+	}
+
+	for _, excluded := range []string{"", "rollback", "restart", "scale", "undo", "ABORT", " abort ", "promote_full"} {
+		if op, ok := LookupOperation(excluded); ok {
+			t.Errorf("LookupOperation(%q) = %+v, want false", excluded, op)
+		}
+	}
+
+	for _, verb := range wantOrder {
+		op, ok := LookupOperation(verb)
+		if !ok || op.Verb != verb || op.Run == nil {
+			t.Fatalf("LookupOperation(%q) = (%+v, %v), want valid operation", verb, op, ok)
+		}
+		ro := rolloutForTest("prod", "web", func(o map[string]any) {
+			o["status"] = map[string]any{"currentPodHash": "stable-hash", "stableRS": "stable-hash"}
+		})
+		res, err := op.Run(context.Background(), newFakeRollouts(ro), "prod", "web")
+		if err != nil || res.Operation != verb {
+			t.Fatalf("op.Run(%q) = (%q, %v), want (%q, nil)", verb, res.Operation, err, verb)
+		}
 	}
 }

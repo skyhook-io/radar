@@ -36,9 +36,8 @@ func (a Admission) Bind(ctx context.Context) context.Context {
 }
 
 // CaptureServingConnection returns the serving connection a write is admitted
-// against. Like any capture it is refused while a context operation is queued
-// or running: a switch stops sessions before it retires the serving ID, so
-// admitting in that window would let a new session slip past the stop.
+// against. Refused while a context operation is queued or running so nothing
+// is admitted against a connection that is being torn down.
 func CaptureServingConnection() (Admission, error) {
 	var a Admission
 	if !CaptureClusterReads(func() {
@@ -51,6 +50,18 @@ func CaptureServingConnection() (Admission, error) {
 		return Admission{}, ErrNoServingConnection
 	}
 	return a, nil
+}
+
+// ServingAdmission returns the serving connection's admission even while a
+// context operation holds the gate, for owners that only watch it retire and
+// never write through it. Writes use CaptureServingConnection.
+func ServingAdmission() (Admission, bool) {
+	connectionStatusMu.RLock()
+	defer connectionStatusMu.RUnlock()
+	if serving == nil {
+		return Admission{}, false
+	}
+	return Admission{conn: serving, id: serving.id, done: serving.done}, true
 }
 
 type connectionKey struct{}
@@ -74,13 +85,13 @@ func CaptureConnection(ctx context.Context) context.Context {
 	return WithConnection(ctx, Current())
 }
 
-// AdmissionFrom returns the Admission bound to ctx, if any.
+// AdmissionFrom returns the admission bound to ctx, if any.
 func AdmissionFrom(ctx context.Context) (Admission, bool) {
 	if ctx == nil {
 		return Admission{}, false
 	}
 	a, ok := ctx.Value(connectionKey{}).(Admission)
-	return a, ok
+	return a, ok && a.conn != nil
 }
 
 // BoundServingAdmission returns the Admission already bound to ctx (or captures

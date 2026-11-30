@@ -212,6 +212,7 @@ func TestReadmissionKeepsPolicyReportIndex(t *testing.T) {
 		t.Fatal("re-admission did not keep the index and status under a new ID")
 	}
 	ResetAllSubsystems()
+	newCandidateOnCurrentClients("")
 	if Current() == conn || Current().Dynamic() != conn.Dynamic() || GetPolicyReportIndex() != nil || GetKyvernoStatus() != KyvernoStatusWarmup {
 		t.Fatal("rebuild on the same clients did not start with an undecided, empty index")
 	}
