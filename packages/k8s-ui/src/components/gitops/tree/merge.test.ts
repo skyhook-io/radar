@@ -272,3 +272,51 @@ describe('mergeGitOpsTrees', () => {
     expect(pod?.data?.[MERGED_NODE_SOURCE_KEY]).toBe('destination')
   })
 })
+
+describe('mergeGitOpsTrees activity', () => {
+  test("a matched node takes the destination's live activity, absent keys included", () => {
+    const controller: GitOpsResourceTree = {
+      root: ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }),
+      nodes: [
+        ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }),
+        ctrlNode('ro1', 'Rollout', 'web', 'prod', { data: { syncWave: '1' } }),
+        ctrlNode('dep1', 'Deployment', 'api', 'prod', { data: { rollout: { phase: 'progressing', active: true, label: 'Rolling out' } } }),
+      ],
+      edges: [],
+    }
+    const destination: GitOpsResourceTree = {
+      root: destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+      nodes: [
+        destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+        destNode('d-ro1', 'Rollout', 'web', 'prod', { data: { awaiting: { label: 'Waiting for promotion' }, rollout: { phase: 'paused', active: true, manual: true, label: 'Waiting for promotion' } } }),
+        destNode('d-dep1', 'Deployment', 'api', 'prod', { data: {} }),
+      ],
+      edges: [],
+    }
+    const merged = mergeGitOpsTrees(controller, destination)
+    const rollout = merged.nodes.find((n) => n.id === 'ro1')!
+    expect(rollout.data?.awaiting).toEqual({ label: 'Waiting for promotion' })
+    expect(rollout.data?.syncWave).toBe('1')
+    expect(rollout.data?.[MERGED_NODE_SOURCE_KEY]).toBe('controller')
+    expect(merged.nodes.find((n) => n.id === 'dep1')!.data?.rollout).toBeUndefined()
+  })
+})
+
+test('a remote workload being deleted carries its deletion with its activity', () => {
+  const controller: GitOpsResourceTree = {
+    root: ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }),
+    nodes: [ctrlNode('app1', 'Application', 'app1', 'argocd', { role: 'root' }), ctrlNode('dep1', 'Deployment', 'api', 'prod')],
+    edges: [],
+  }
+  const destination: GitOpsResourceTree = {
+    root: destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+    nodes: [
+      destNode('dest-root', 'Application', 'app1', 'argocd', { role: 'root' }),
+      destNode('d-dep1', 'Deployment', 'api', 'prod', { data: { deletionTimestamp: '2026-11-18T10:00:00Z', finalizers: ['example.com/hold'], rollout: { phase: 'progressing', active: true, label: 'Rolling out' } } }),
+    ],
+    edges: [],
+  }
+  const merged = mergeGitOpsTrees(controller, destination).nodes.find((n) => n.id === 'dep1')!
+  expect(merged.data?.deletionTimestamp).toBe('2026-11-18T10:00:00Z')
+  expect(merged.data?.finalizers).toEqual(['example.com/hold'])
+})
