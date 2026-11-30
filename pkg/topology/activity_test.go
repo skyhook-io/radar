@@ -302,3 +302,15 @@ func TestAnnotateWorkloadActivityKeepsAFailureForItsGeneration(t *testing.T) {
 		t.Fatalf("a new spec kept the old failure: %v", newer)
 	}
 }
+
+func TestAnnotateWorkloadActivityDropsAFailureOnceDeleted(t *testing.T) {
+	deleting := argoRollout(map[string]any{})
+	deleting.SetGeneration(3)
+	now := metav1.Now()
+	deleting.SetDeletionTimestamp(&now)
+	data := map[string]any{"rollout": map[string]any{"phase": "stalled", "active": false, "label": "New revision cannot start", "failureGeneration": int64(3)}}
+	AnnotateWorkloadActivity(data, deleting)
+	if len(data) != 0 {
+		t.Fatalf("a Rollout being deleted reads as %v", data)
+	}
+}

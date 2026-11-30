@@ -118,7 +118,7 @@ func AnnotateWorkloadActivity(data map[string]any, obj *unstructured.Unstructure
 	// still under way on the spec it was found for (a canary crash-looping
 	// during a pause still can't start, whatever the pause says); a new spec
 	// starts over.
-	if prior, _ := data["rollout"].(map[string]any); prior != nil {
+	if prior, _ := data["rollout"].(map[string]any); prior != nil && obj.GetDeletionTimestamp() == nil {
 		if generation, ok := prior["failureGeneration"].(int64); ok && generation == obj.GetGeneration() {
 			if live := health.WorkloadRollout(workload); live.Active || live.Phase == health.RolloutStalled {
 				return
