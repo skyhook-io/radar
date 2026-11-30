@@ -34,6 +34,12 @@ describe('routePoints', () => {
   })
 })
 
+describe('routeFits rejects routes that leave a node backwards', () => {
+  it('falls back for a first bend behind the source', () => {
+    expect(routeFits({ points: [{ x: 300, y: 50 }, { x: 200, y: 50 }, { x: 200, y: 200 }, { x: 500, y: 200 }] }, 300, 50, 500, 200)).toBe(false)
+  })
+})
+
 describe('routeFits', () => {
   const route = { points: [{ x: 100, y: 60 }, { x: 185, y: 60 }] }
   it('accepts handles where the layout put the nodes', () => {
@@ -100,6 +106,36 @@ describe('ELK routes in a laid-out topology', () => {
           expect(crossesX && crossesY, `${edge.id} segment ${i} crosses ${other.id}`).toBe(false)
         }
       }
+    }
+  })
+
+  it('routes an edge between two groups around a group laid out between them', async () => {
+    const nodes: TopologyNode[] = [
+      node('deployment/a/one', 'Deployment', 'a'),
+      ...['x', 'y', 'z', 'w'].map(n => node(`deployment/b/${n}`, 'Deployment', 'b')),
+      node('deployment/c/three', 'Deployment', 'c'),
+    ]
+    const edges: TopologyEdge[] = [
+      { id: 'a-b', source: 'deployment/a/one', target: 'deployment/b/x', type: 'uses' },
+      { id: 'b-c', source: 'deployment/b/w', target: 'deployment/c/three', type: 'uses' },
+      { id: 'a-c', source: 'deployment/a/one', target: 'deployment/c/three', type: 'uses' },
+    ]
+    const { elkGraph, groupMap } = buildHierarchicalElkGraph(nodes, edges, 'namespace', new Set())
+    const { nodes: rendered, edgeRoutes } = await applyHierarchicalLayout(
+      elkGraph, nodes, edges, groupMap, 'namespace', new Set(),
+      { onSetLevel: () => {}, onCardClick: () => {} },
+    )
+    const b = rendered.find(n => n.id === 'group-namespace-b')!
+    const box = { x: b.position.x, y: b.position.y, w: Number(b.style?.width), h: Number(b.style?.height) }
+    const route = edgeRoutes.get('a-c')
+    expect(route).toBeDefined()
+    expect(isOrthogonal(route!.points)).toBe(true)
+    for (let i = 1; i < route!.points.length; i++) {
+      const p = route!.points[i - 1]
+      const q = route!.points[i]
+      const crossesX = Math.max(p.x, q.x) > box.x && Math.min(p.x, q.x) < box.x + box.w
+      const crossesY = Math.max(p.y, q.y) > box.y && Math.min(p.y, q.y) < box.y + box.h
+      expect(crossesX && crossesY, `segment ${i} crosses group b`).toBe(false)
     }
   })
 

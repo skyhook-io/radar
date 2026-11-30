@@ -967,8 +967,8 @@ type Point = { x: number; y: number }
  * groups and ungrouped nodes out as boxes and routed a corridor between each
  * connected pair around the other boxes; each edge follows its pair's
  * corridor. Inside a group, the edge leaves its node sideways past every node
- * of the node's column, runs along the group's bottom margin (below every
- * node) to the group's side, and on the other end comes back the same way. A
+ * of the node's column and runs along the group's bottom margin (below every
+ * node) out of the group, and on the other end comes back the same way. A
  * pair with no corridor gets no route and is drawn as a step.
  */
 export function addInterGroupRoutes(
@@ -1022,47 +1022,60 @@ export function addInterGroupRoutes(
     const corridor = corridors.get(`${from}->${to}`)
     if (!corridor || corridor.length < 2) continue
 
-    const points: Point[] = []
-    let path = corridor.map(p => ({ ...p }))
+    // The corridor attaches on a group's side; inside the group the edge runs
+    // in the bottom margin, and the hop between the margin and the
+    // corridor's height is made in the gutter just outside the side, within
+    // the group's own height, so it meets no other group.
+    const first = corridor[0]
+    const last = corridor[corridor.length - 1]
+    const head: Point[] = []
+    const tail: Point[] = []
     if (sourceGroup) {
       const g = groupBox.get(sourceGroup)!
+      const gutterX = sideGutter(g, first.x, JOG)
+      if (gutterX === undefined) continue
       const channel = g.y + g.height - padding.bottom / 2
-      const columnRight = Math.max(...members.get(sourceGroup)!.filter(b => b.x < s.x + s.width && b.x + b.width > s.x).map(b => b.x + b.width))
+      const boxes = members.get(sourceGroup)!
+      const columnRight = Math.max(...boxes.filter(b => b.x < s.x + s.width && b.x + b.width > s.x).map(b => b.x + b.width))
       const start = { x: s.x + s.width, y: s.y + s.height / 2 }
-      points.push(start, { x: columnRight + JOG, y: start.y }, { x: columnRight + JOG, y: channel })
-      path = leaveAt(path, channel)
+      head.push(start, { x: columnRight + JOG, y: start.y })
+      // From the group's last column toward its right side nothing stands in
+      // the way, so the edge goes out at the corridor's height.
+      if (gutterX > columnRight && boxes.every(b => b.x + b.width <= columnRight + 0.5)) {
+        head.push({ x: columnRight + JOG, y: first.y }, { x: gutterX, y: first.y })
+      } else {
+        head.push({ x: columnRight + JOG, y: channel }, { x: gutterX, y: channel }, { x: gutterX, y: first.y })
+      }
+    } else {
+      head.push(first)
     }
-    const tail: Point[] = []
     if (targetGroup) {
       const g = groupBox.get(targetGroup)!
+      const gutterX = sideGutter(g, last.x, JOG)
+      if (gutterX === undefined) continue
       const channel = g.y + g.height - padding.bottom / 2
-      const columnLeft = Math.min(...members.get(targetGroup)!.filter(b => b.x < t.x + t.width && b.x + b.width > t.x).map(b => b.x))
+      const boxes = members.get(targetGroup)!
+      const columnLeft = Math.min(...boxes.filter(b => b.x < t.x + t.width && b.x + b.width > t.x).map(b => b.x))
       const end = { x: t.x, y: t.y + t.height / 2 }
-      path = enterAt(path, channel)
-      tail.push({ x: columnLeft - JOG, y: channel }, { x: columnLeft - JOG, y: end.y }, end)
+      if (gutterX < columnLeft && boxes.every(b => b.x >= columnLeft - 0.5)) {
+        tail.push({ x: gutterX, y: last.y }, { x: columnLeft - JOG, y: last.y })
+      } else {
+        tail.push({ x: gutterX, y: last.y }, { x: gutterX, y: channel }, { x: columnLeft - JOG, y: channel })
+      }
+      tail.push({ x: columnLeft - JOG, y: end.y }, end)
+    } else {
+      tail.push(last)
     }
-    routes.set(e.id, { points: [...points, ...path, ...tail] })
+    routes.set(e.id, { points: [...head, ...corridor.slice(1, -1), ...tail] })
   }
 }
 
-// The corridor with its first run moved to height y: it leaves the group from
-// the bottom margin instead of from wherever ELK attached it on the group's side.
-function leaveAt(corridor: Point[], y: number): Point[] {
-  if (corridor.length === 2) {
-    const midX = (corridor[0].x + corridor[1].x) / 2
-    return [{ x: corridor[0].x, y }, { x: midX, y }, { x: midX, y: corridor[1].y }, corridor[1]]
-  }
-  return [{ x: corridor[0].x, y }, { x: corridor[1].x, y }, ...corridor.slice(1)]
-}
-
-// The corridor with its last run moved to height y.
-function enterAt(corridor: Point[], y: number): Point[] {
-  const n = corridor.length
-  if (n === 2) {
-    const midX = (corridor[0].x + corridor[1].x) / 2
-    return [corridor[0], { x: midX, y: corridor[0].y }, { x: midX, y }, { x: corridor[1].x, y }]
-  }
-  return [...corridor.slice(0, -1), { x: corridor[n - 2].x, y }, { x: corridor[n - 1].x, y }]
+// Just outside the side of box a corridor attaches to, or undefined when it
+// attaches to the top or bottom.
+function sideGutter(box: Box, x: number, gap: number): number | undefined {
+  if (Math.abs(x - (box.x + box.width)) < 2) return box.x + box.width + gap
+  if (Math.abs(x - box.x) < 2) return box.x - gap
+  return undefined
 }
 
 export async function applyHierarchicalLayout(

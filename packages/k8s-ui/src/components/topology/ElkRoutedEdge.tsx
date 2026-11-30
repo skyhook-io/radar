@@ -23,6 +23,11 @@ export function routeFits(route: EdgeRoute, sourceX: number, sourceY: number, ta
   const first = route.points[0]
   const last = route.points[route.points.length - 1]
   if (!first || !last || route.points.length < 2) return false
+  // A route leaving its node backwards or straight up or down can't be joined
+  // to a side handle without crossing the card.
+  const firstBend = route.points[1]
+  const lastBend = route.points[route.points.length - 2]
+  if (route.points.length === 2 ? last.x <= first.x : firstBend.x <= first.x || lastBend.x >= last.x) return false
   return Math.abs(first.x - sourceX) <= X_TOLERANCE && Math.abs(last.x - targetX) <= X_TOLERANCE &&
     Math.abs(first.y - sourceY) <= Y_TOLERANCE && Math.abs(last.y - targetY) <= Y_TOLERANCE
 }
@@ -109,14 +114,17 @@ function labelPoint(points: Array<{ x: number; y: number }>): { x: number; y: nu
   return best
 }
 
-function onPath(points: Array<{ x: number; y: number }>, p: { x: number; y: number }): boolean {
+// ELK puts a label beside its segment; the canvas draws labels on the line.
+// The point on the drawn path nearest ELK's label, if one runs beside it.
+function onPath(points: Array<{ x: number; y: number }>, p: { x: number; y: number }): { x: number; y: number } | undefined {
+  const BESIDE = 16
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1]
     const b = points[i]
-    const within = (v: number, lo: number, hi: number) => v >= Math.min(lo, hi) - 4 && v <= Math.max(lo, hi) + 4
-    if (within(p.x, a.x, b.x) && within(p.y, a.y, b.y)) return true
+    if (a.y === b.y && Math.abs(p.y - a.y) <= BESIDE && p.x >= Math.min(a.x, b.x) && p.x <= Math.max(a.x, b.x)) return { x: p.x, y: a.y }
+    if (a.x === b.x && Math.abs(p.x - a.x) <= BESIDE && p.y >= Math.min(a.y, b.y) && p.y <= Math.max(a.y, b.y)) return { x: a.x, y: p.y }
   }
-  return false
+  return undefined
 }
 
 /**
@@ -134,7 +142,7 @@ export const ElkRoutedEdge = memo(function ElkRoutedEdge(props: EdgeProps) {
     const points = routePoints(route, sourceX, sourceY, targetX, targetY)
     path = roundedPath(points)
     // ELK's label position, unless the line was moved off it next to a node.
-    const at = route.label && onPath(points, route.label) ? route.label : labelPoint(points)
+    const at = (route.label && onPath(points, route.label)) ?? labelPoint(points)
     labelX = at.x
     labelY = at.y
   } else {
