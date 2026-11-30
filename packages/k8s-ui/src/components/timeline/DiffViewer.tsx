@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { clsx } from 'clsx'
 import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
+import { stripTrailingSlashes } from '../../utils/url-path'
 
 interface DiffViewerProps {
   diff: DiffInfo
@@ -245,22 +246,13 @@ interface RunningCodeSide {
 }
 
 function normalizedRunningCodeRepo(side: RunningCodeSide): string {
-  return (side.repository?.value ?? '')
-    .trim()
-    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
-    .replace(/\/+$/, '')
-    .toLowerCase()
-    .replace(/\.git$/, '')
-    .replace(/\/+$/, '')
+  const withoutScheme = (side.repository?.value ?? '').trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+  return stripTrailingSlashes(stripTrailingSlashes(withoutScheme).toLowerCase().replace(/\.git$/, ''))
 }
 
 function runningCodeRepo(side: RunningCodeSide, includeForge = false): string {
-  const stripped = (side.repository?.value ?? '')
-    .trim()
-    .replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
-    .replace(/\/+$/, '')
-    .replace(/\.git$/i, '')
-    .replace(/\/+$/, '')
+  const withoutScheme = (side.repository?.value ?? '').trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+  const stripped = stripTrailingSlashes(stripTrailingSlashes(withoutScheme).replace(/\.git$/i, ''))
   if (includeForge) return stripped
   return stripped.replace(/^(github\.com|gitlab\.com|bitbucket\.org)\//i, '')
 }
