@@ -592,9 +592,6 @@ export function buildHierarchicalElkGraph(
           const count = memberIds.length
           const tier = count === 0 ? 0 : Math.min(3, Math.floor(Math.log10(count)))
           const tierWidthBonus = [0, 120, 300, 500][tier]
-          // GROUP_ACTIVITY_WIDTH keeps room in the header for the in-progress
-          // and waiting counts (GroupNode's GroupActivityCounts), which come
-          // and go without a re-layout and must never squeeze the name.
           const collapsedWidth = Math.max(240 + tierWidthBonus, groupKey.length * 16 + 160) + GROUP_ACTIVITY_WIDTH
 
           // Count unique kinds for pill row height calculation
@@ -741,6 +738,9 @@ export function buildHierarchicalElkGraph(
 // neutral). An empty/unresolved group defaults to healthy.
 const HEALTH_PRIORITY: Record<HealthStatus, number> = { unhealthy: 0, degraded: 1, unknown: 2, healthy: 3, neutral: 4 }
 
+// GROUP_ACTIVITY_WIDTH keeps room in a collapsed group's header for the
+// in-progress and waiting counts (GroupNode's GroupActivityCounts), which come
+// and go without a re-layout and must never squeeze the name.
 const GROUP_ACTIVITY_WIDTH = 88
 
 export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number; changingCount: number; awaitingCount: number } {
@@ -911,7 +911,7 @@ function computeGridDimensions(cardCount: number, groupKey: string): { width: nu
   if (cardCount === 0) return { width: 400, height: 130, columns: 1 }
   const columns = Math.min(4, cardCount)
   const rows = Math.ceil(cardCount / columns)
-  const minWidth = Math.max(400, groupKey.length * 16 + 180)
+  const minWidth = Math.max(400, groupKey.length * 16 + 180 + GROUP_ACTIVITY_WIDTH)
   const width = Math.max(minWidth, columns * (GRID_CARD_W + GRID_GAP) - GRID_GAP + GRID_PAD.left + GRID_PAD.right)
   const height = GRID_PAD.top + rows * (GRID_CARD_H + GRID_GAP) - GRID_GAP + GRID_PAD.bottom
   return { width, height, columns }

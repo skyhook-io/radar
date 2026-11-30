@@ -29,7 +29,7 @@ import { GraphExportButton } from './GraphExportButton'
 import { describeTopologyNode } from './topology-export'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 
-import { K8sResourceNode } from './K8sResourceNode'
+import { baseSubtitle, K8sResourceNode } from './K8sResourceNode'
 import { GroupNode } from './GroupNode'
 import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
@@ -968,12 +968,13 @@ export function TopologyGraph({
   // Activity sync - no relayout. What a controller is doing (utils/node-activity)
   // changes without the graph's structure changing: a sync starts or finishes,
   // a rollout reaches a pause that waits for approval, or stops because it
-  // failed. In every grouping mode, refresh the cards whose activity changed,
+  // failed. In every grouping mode, refresh the cards whose activity or
+  // subtitle changed (a rollout's "3/4 ready" moves while its status stays),
   // the collapsed groups' health and counts, and which ownership edges carry a
   // change, in place.
   const activityKey = useMemo(() => {
     const now = Date.now()
-    return foldHash(workingNodes, n => `${n.id}:${n.status}:${activitySignature(n.data, now)}`)
+    return foldHash(workingNodes, n => `${n.id}:${n.status}:${baseSubtitle(n.kind, n.data)}:${activitySignature(n.data, now)}`)
   }, [workingNodes])
 
   useEffect(() => {

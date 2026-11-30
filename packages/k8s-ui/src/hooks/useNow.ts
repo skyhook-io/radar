@@ -40,7 +40,8 @@ export function useNow(active: boolean, intervalMs = 1000): number {
   const subscribeToClock = useCallback((listener: () => void) => subscribe(intervalMs, listener), [intervalMs])
   const now = useSyncExternalStore(
     active ? subscribeToClock : noop,
-    () => (active ? clock(intervalMs).now : 0),
+    // A stopped clock holds the time it stopped at.
+    () => (active && clock(intervalMs).timer ? clock(intervalMs).now : 0),
     () => 0,
   )
   return active && now > 0 ? now : Date.now()
