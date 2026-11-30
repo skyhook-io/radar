@@ -1310,3 +1310,55 @@ func TestImageTagFallbackAfterCredentialResolveFailure(t *testing.T) {
 		t.Fatalf("got %+v via %q, err %v; want the tag's image", result, used.Image, err)
 	}
 }
+
+// With authentication off on a shared listener, requests have no user but are
+// not the machine's owner: they get the signed-in rules and never Radar's own
+// registry credentials.
+func TestImageRoutesSharedWithoutAuth(t *testing.T) {
+	dockerDir := t.TempDir()
+	t.Setenv("DOCKER_CONFIG", dockerDir)
+	if err := os.WriteFile(filepath.Join(dockerDir, "config.json"), []byte(`{"auths":{"gcr.io":{"auth":"YW1iaWVudDpzZWNyZXQ="}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	previousGoogle := google.Keychain
+	google.Keychain = rejectingImageKeychain{t}
+	t.Cleanup(func() { google.Keychain = previousGoogle })
+	pod := imageTestPod()
+	imageTestCache(t, pod,
+		imageTestSecret("team", "pod-secret", "gcr.io", "pod-user"),
+		imageTestSecret("team", "other-secret", "other.example", "query-user"),
+	)
+	shared := func() bool { return true }
+	for _, route := range []string{"metadata", "inspect", "file"} {
+		t.Run(route+"/requires a Pod", func(t *testing.T) {
+			f := &fakeImageInspector{}
+			h := &Handlers{inspector: f, SharedWithoutAuth: shared, authorize: func(*http.Request, string) (bool, bool) { return true, true }}
+			w := serveImageTest(h, route, url.Values{"image": {"10.0.0.5:8080/x:1"}, "pullSecrets": {"other-secret"}, "path": {"/file.txt"}}, false)
+			if w.Code != http.StatusBadRequest || f.calls != 0 {
+				t.Fatalf("got %d %s, calls=%d", w.Code, w.Body.String(), f.calls)
+			}
+		})
+		t.Run(route+"/Pod pull Secrets only", func(t *testing.T) {
+			f := &fakeImageInspector{check: func(req InspectRequest) {
+				if !req.guarded || len(req.PullSecretNames) != 0 {
+					t.Fatalf("shared request not guarded or kept query secrets: %+v", req)
+				}
+				assertImageCredentials(t, req.keychain, req.Image, "pod-user")
+				assertImageCredentials(t, req.keychain, "other.example/app:v1", "")
+			}}
+			h := &Handlers{
+				inspector:         f,
+				SharedWithoutAuth: shared,
+				authorize:         func(*http.Request, string) (bool, bool) { return true, true },
+				authorizeExec: func(*http.Request, string) (bool, bool) {
+					t.Fatal("exec check on a shared listener: Radar's credentials must never be offered")
+					return true, true
+				},
+			}
+			w := serveImageTest(h, route, url.Values{"image": {pod.Spec.Containers[0].Image}, "namespace": {"team"}, "pod": {"app"}, "pullSecrets": {"other-secret"}, "path": {"/file.txt"}}, false)
+			if w.Code != 200 || f.calls != 1 {
+				t.Fatalf("got %d %s, calls=%d", w.Code, w.Body.String(), f.calls)
+			}
+		})
+	}
+}

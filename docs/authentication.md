@@ -92,8 +92,13 @@ than left to the proxy. A refused request returns 403. Downloaded layers are cac
 for a few minutes and shared by all users, keyed by the image's repository and
 digest, so a cached image is only served after the caller has read its manifest
 from that same repository.
-Without an authenticated user, local image inspection keeps its existing
-credential discovery and network behavior.
+Without authentication on a loopback listener, image inspection keeps its
+existing credential discovery and network behavior: the only user is the
+machine's owner. On a shared listener without authentication, requests follow the
+rules above, with the Pod's pull Secrets always usable (everyone there acts as
+Radar's ServiceAccount) and Radar's own registry credentials never used: they
+can be the host's Docker login or the cloud identity of the node or Pod, which
+reach beyond Radar's Kubernetes identity.
 
 ### Java4Shell registry access
 
@@ -216,6 +221,8 @@ Two things still hold on a shared listener without authentication:
      flags), not from the UI;
    - saved Prometheus credentials are sent only to the server they were
      configured for;
+   - image inspection reads only images a Pod runs, through the Pod's pull
+     Secrets, never with Radar's own registry credentials;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 
