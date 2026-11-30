@@ -103,7 +103,9 @@ function unreadableProvenanceReasonLabel(reason: string | undefined): string | n
   }
 }
 
-function unreadableProvenanceCopy(reason: string | undefined): { content: ReactNode; docsUrl?: string } {
+type UnknownCopy = { content: ReactNode; docsUrl?: string; howTo?: ReactNode }
+
+function unreadableProvenanceCopy(reason: string | undefined): UnknownCopy {
   const label = unreadableProvenanceReasonLabel(reason)
   const docsUrl =
     reason === 'registry_auth_required' || reason === 'registry_blocked'
@@ -117,13 +119,16 @@ function unreadableProvenanceCopy(reason: string | undefined): { content: ReactN
   }
 }
 
-function unknownReasonCopy(reason: string): { content: ReactNode; docsUrl?: string } {
+function unknownReasonCopy(reason: string): UnknownCopy {
   switch (reason) {
     case 'no_source_metadata':
+      // Common for third-party and sidecar images, so the fix stays one click away
+      // instead of repeating on every row.
       return {
-        content: (
+        content: 'Commit not known: the image doesn\'t record it.',
+        howTo: (
           <>
-            This image doesn&apos;t say which commit it was built from. Add{' '}
+            To show it for your own images, add{' '}
             <code className="font-mono text-[11px] text-theme-text-secondary">
               org.opencontainers.image.source
             </code>{' '}
@@ -579,7 +584,30 @@ function ImageSourceRow({
         </div>
       )}
 
-      {unknown && (
+      {unknown && unknown.howTo ? (
+        <div className="text-xs text-theme-text-tertiary">
+          <span>{unknown.content}</span>
+          {!isSecondary && (
+            <Disclosure
+              summary="How to add it"
+              summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
+              chevronClassName="h-3 w-3"
+            >
+              <div className="mt-1 pl-4">
+                {unknown.howTo}
+                {unknown.docsUrl && (
+                  <>
+                    {' '}
+                    <ExternalLinkAnchor href={unknown.docsUrl} className="text-xs font-medium">
+                      Learn more
+                    </ExternalLinkAnchor>
+                  </>
+                )}
+              </div>
+            </Disclosure>
+          )}
+        </div>
+      ) : unknown ? (
         <div className="text-xs text-theme-text-tertiary">
           <span>{unknown.content}</span>
           {unknown.docsUrl && (
@@ -591,7 +619,7 @@ function ImageSourceRow({
             </>
           )}
         </div>
-      )}
+      ) : null}
 
       {groupedAlternatives.length > 0 && (
         <Disclosure
