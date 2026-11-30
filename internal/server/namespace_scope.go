@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"slices"
@@ -376,7 +377,7 @@ func (s *Server) commitPickMutation(r *http.Request, ctxName string, expected, s
 		s.nsPreferences.Store(key, append([]string(nil), survivors...))
 	}
 	if persist && auth.UserFromContext(r.Context()) == nil && !k8s.ForceNamespaceScope {
-		if err := persistNamespacePick(ctxName, survivors, false); err != nil {
+		if _, err := persistNamespacePick(ctxName, survivors, false); err != nil {
 			log.Printf("[namespace] failed to persist namespace pick for context %q: %v", ctxName, err)
 		}
 	}
@@ -632,6 +633,10 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 		cleaned = append(cleaned, ns)
 	}
 
+	// The context the namespaces are validated against; a rescope that waits
+	// behind a switch must not save them for the next cluster.
+	validatedContext := k8s.GetContextName()
+
 	// Verify the user actually has access to every requested namespace. For
 	// namespace-restricted users, picking a namespace they can't see would
 	// create a phantom selection that returns nothing — and would be a quiet
@@ -677,103 +682,52 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// Under --namespace-scope the persisted pick and the live cache scope must
-	// move as one commit. Serialize the whole section (persist → rescope →
-	// re-sync) so two concurrent requests can't persist one namespace while the
-	// cache ends on another. (PerformNamespaceRescope's own lock only serializes
-	// the rebuild, not this handler's persist.)
 	if k8s.ForceNamespaceScope {
 		s.scopeMutationMu.Lock()
 		defer s.scopeMutationMu.Unlock()
-	}
-	// Pairs this handler's persist+set with the preference GET's stale-pick
-	// prune: the prune re-checks the live pick under the same lock before mutating,
-	// so it can't revert a pick set here from a stale snapshot. Lock order is
-	// scopeMutationMu → nsPickMu; the prune takes only nsPickMu.
-	//
-	// nsPickMu MUST NOT be held across k8s operations: PerformNamespaceRescope
-	// waits on the k8s operation lock, and a concurrent context switch holding
-	// that lock fires callbacks that take nsPickMu (finalizePostContextSwitch)
-	// — holding it there closes an AB/BA deadlock. The rescope branch releases
-	// and re-acquires around the k8s call; commitPickMutation's CAS keeps the
-	// unlocked window safe against read-path mutations.
-	//
-	// Released explicitly before the closing handleGetNamespaceScope render:
-	// that path runs the prune, which takes nsPickMu itself — holding it
-	// across the render would self-deadlock (the mutex is not reentrant).
-	// The held-flag closure keeps every early error return covered by the
-	// defer across the release/re-acquire cycle.
-	s.nsPickMu.Lock()
-	nsPickHeld := true
-	unlockNsPick := func() {
-		if nsPickHeld {
-			nsPickHeld = false
-			s.nsPickMu.Unlock()
-		}
-	}
-	defer unlockNsPick()
-
-	// Persist the no-auth (single-user) pick across restarts before acting on it.
-	// Auth-enabled deploys skip persistence — it'd require user-keyed storage we
-	// don't have. Under --namespace-scope a reconnect restores the cache scope
-	// from this saved value, so a rescope must NOT proceed if we can't save the
-	// pick: the cache would rebuild for the new namespace but snap back to the
-	// stale saved one on the next reconnect, diverging from the live override.
-	// Outside scope mode the pick is just a remembered UI preference, so a save
-	// failure is non-fatal — log and continue.
-	if auth.UserFromContext(r.Context()) == nil {
-		if ctxName := k8s.GetContextName(); ctxName != "" {
-			if err := persistNamespacePick(ctxName, cleaned, true); err != nil {
-				log.Printf("[namespace] failed to persist namespace pick for context %q: %v", ctxName, err)
-				if k8s.ForceNamespaceScope {
-					s.writeError(w, http.StatusServiceUnavailable, "failed to save namespace pick: "+err.Error())
-					return
-				}
-			}
-		}
-	}
-
-	if k8s.ForceNamespaceScope {
-		currentScope := k8s.GetNamespaceScopeTarget()
 		if s.authConfig.Enabled() {
-			if cleaned[0] != currentScope {
+			if currentScope := k8s.GetNamespaceScopeTarget(); cleaned[0] != currentScope {
 				s.writeError(w, http.StatusForbidden, "--namespace-scope locks the shared cache to namespace "+currentScope)
 				return
 			}
-		} else if cleaned[0] != currentScope {
-			// A rescope tears down and rebuilds the informer caches for a different
-			// namespace. PerformNamespaceRescope stops active sessions itself, but
-			// only once it commits to the teardown (after its connectivity check),
-			// so a failed rescope doesn't kill port-forwards / exec for nothing.
-			unlockNsPick()
-			if err := k8s.PerformNamespaceRescope(cleaned[0]); err != nil {
-				// We persisted the requested pick above, but the rescope didn't take
-				// (rolled back to the previous namespace, or superseded by a newer op).
-				// Re-sync the saved pick to whatever scope is actually live now, so a
-				// later reconnect doesn't restore the namespace we just rejected.
-				if ctxName := k8s.GetContextName(); ctxName != "" {
-					var livePick []string
-					if live := k8s.GetNamespaceScopeTarget(); live != "" {
-						livePick = []string{live}
-					}
-					if perr := persistNamespacePick(ctxName, livePick, false); perr != nil {
-						log.Printf("[namespace] failed to restore saved pick after rescope failure for context %q: %v", ctxName, perr)
-					}
-				}
+		} else {
+			// Context-switch callbacks take nsPickMu under the operation gate.
+			// Keep it free while the rescope waits for that gate.
+			changed, err := k8s.PerformNamespaceRescope(validatedContext, cleaned[0])
+			if errors.Is(err, k8s.ErrNamespaceScopeContextChanged) {
+				s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
+					"Nothing was changed: the cluster changed while the namespace was being applied. Pick the namespace again.")
+				return
+			}
+			if errors.Is(err, k8s.ErrNamespaceScopePreferenceSave) {
+				log.Printf("[namespace] %v", err)
+				s.writeError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			if err != nil {
 				safeNamespace := strings.ReplaceAll(strings.ReplaceAll(cleaned[0], "\n", ""), "\r", "")
 				safeErr := strings.ReplaceAll(strings.ReplaceAll(err.Error(), "\n", ""), "\r", "")
 				log.Printf("[namespace] failed to rescope cache to namespace %q: %s", safeNamespace, safeErr)
 				s.writeError(w, http.StatusServiceUnavailable, "failed to rescope namespace cache: "+err.Error())
 				return
 			}
-			s.finalizePostContextSwitch()
-			s.nsPickMu.Lock()
-			nsPickHeld = true
+			if changed {
+				s.finalizePostContextSwitch()
+			}
 		}
 	}
 
+	// Serialize view-pick updates with the preference GET's stale-pick prune.
+	s.nsPickMu.Lock()
+	if !k8s.ForceNamespaceScope && auth.UserFromContext(r.Context()) == nil {
+		if ctxName := k8s.GetContextName(); ctxName != "" {
+			if _, err := persistNamespacePick(ctxName, cleaned, true); err != nil {
+				log.Printf("[namespace] failed to persist namespace pick for context %q: %v", ctxName, err)
+			}
+		}
+	}
 	s.setActiveNamespaceForUser(r, cleaned)
-	unlockNsPick()
+	s.nsPickMu.Unlock()
 
 	// Return the fresh scope state so the UI can update without a follow-up GET.
 	s.handleGetNamespaceScope(w, r)
@@ -787,8 +741,10 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 // loadSavedNamespacePreference), while a system-side prune to empty should
 // return the context to that default. explicitAll picks between the two —
 // true persists an empty entry as the user's choice, false deletes the entry.
-func persistNamespacePick(ctxName string, cleaned []string, explicitAll bool) error {
+func persistNamespacePick(ctxName string, cleaned []string, explicitAll bool) ([]string, error) {
+	var previous []string
 	_, err := settings.Update(func(st *settings.Settings) {
+		previous = slices.Clone(st.ActiveNamespaces[ctxName])
 		if st.ActiveNamespaces == nil {
 			st.ActiveNamespaces = map[string][]string{}
 		}
@@ -802,5 +758,5 @@ func persistNamespacePick(ctxName string, cleaned []string, explicitAll bool) er
 			delete(st.ActiveNamespaces, ctxName)
 		}
 	})
-	return err
+	return previous, err
 }

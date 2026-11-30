@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/timeline"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -1636,5 +1638,93 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 	waitForRuntimeAuthCheck(t, recoveredClients.generation)
 	if status := GetConnectionStatus(); status.State != StateDisconnected || status.ErrorType != "auth" {
 		t.Fatalf("second connection status = %+v, want disconnected auth", status)
+	}
+}
+
+func TestAuthRecoveryReopensClosedCandidateWithoutBrowser(t *testing.T) {
+	var versionHits atomic.Int32
+	_, _ = setupCheckedSwitch(t, versionOnlyServer(t, &versionHits), true)
+	setRuntimeAuthRecoveryIntervalsForTest(time.Hour, time.Hour)
+	if err := PerformCheckedContextSwitch(t.Context(), "target"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ResetAllSubsystems)
+	before := Current()
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed := before.ResourceCache()
+	var probes atomic.Int32
+	setRuntimeAuthProbe(func(ctx context.Context) error {
+		attempt := probes.Add(1)
+		if attempt == 1 {
+			return errors.New("unauthorized")
+		}
+		selected := Current()
+		if (attempt == 2 && selected != before) || GetConfig() != selected.Config() || !selected.PortForwards().Closed() {
+			t.Error("headless recovery did not probe the closed connection's config")
+		}
+		return TestClusterConnection(ctx)
+	})
+	setRuntimeAuthEndpointProbe(func(context.Context, *rest.Config) error { return nil })
+	confirmRuntimeAuthFailure(before.ClientGeneration(), currentOperationGen())
+	if Current() != before || ServingConnectionID() != "" || !admissionRetired(admission) ||
+		!before.PortForwards().Closed() || before.ResourceCache() != nil || GetConnectionStatus().State != StateDisconnected {
+		t.Fatal("demotion must retire and close the selected build in place")
+	}
+	select {
+	case <-typed.Done():
+	default:
+		t.Fatal("demotion left the old typed cache running")
+	}
+
+	demoted := GetConnectionStatus()
+	firstOpenErr := errors.New("could not open recovery timeline")
+	var opens int
+	RegisterTimelineInit(func(*timeline.StoreBinding) error {
+		opens++
+		if opens == 1 {
+			return firstOpenErr
+		}
+		return nil
+	})
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
+	type recoveryResult struct {
+		candidate *Connection
+		status    ConnectionStatus
+		err       error
+	}
+	results := make(chan recoveryResult, 2)
+	setRuntimeAuthReconnect(func(name string, generation uint64) error {
+		err := reconnectRuntimeAuth(name, generation)
+		results <- recoveryResult{Current(), GetConnectionStatus(), err}
+		return err
+	})
+	recoverOnce := func() recoveryResult {
+		t.Helper()
+		runtimeAuthRecoveryNudge <- struct{}{}
+		select {
+		case result := <-results:
+			return result
+		case <-time.After(5 * time.Second):
+			t.Fatal("headless recovery did not attempt to reconnect")
+			return recoveryResult{}
+		}
+	}
+	failed := recoverOnce()
+	if !errors.Is(failed.err, firstOpenErr) || failed.status != demoted || failed.candidate == before ||
+		!failed.candidate.PortForwards().Closed() || failed.candidate.ID() != "" {
+		t.Fatalf("failed recovery changed the demotion status or left a candidate open: %+v", failed)
+	}
+	recovered := recoverOnce()
+	if recovered.err != nil {
+		t.Fatal(recovered.err)
+	}
+	after := recovered.candidate
+	if after == before || after.ContextName() != before.ContextName() ||
+		after.ContextBinding() != before.ContextBinding() || after.ID() == before.ID() ||
+		after.ID() == "" || after.PortForwards().Closed() || RuntimeAuthRecoveryOwed() {
+		t.Fatal("recovery did not open a fresh admission for the demoted target")
 	}
 }

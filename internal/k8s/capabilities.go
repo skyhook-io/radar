@@ -643,6 +643,9 @@ func GetCachedCapabilities() *Capabilities {
 // CachedCapabilities returns c's cached capabilities without triggering RBAC
 // checks, or nil if none are cached.
 func (c *Connection) CachedCapabilities() *Capabilities {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
 	state := c.permissions()
 	state.capabilitiesMu.RLock()
 	defer state.capabilitiesMu.RUnlock()
@@ -1733,6 +1736,9 @@ func (c *Connection) CachedPermissionResult() *PermissionCheckResult {
 }
 
 func (c *Connection) cachedPermissionResult() *PermissionCheckResult {
+	if c == nil || c.closed.Load() {
+		return nil
+	}
 	state := c.permissions()
 	state.resourcePermsMu.RLock()
 	defer state.resourcePermsMu.RUnlock()

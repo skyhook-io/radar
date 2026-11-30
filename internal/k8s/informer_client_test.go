@@ -133,7 +133,7 @@ func TestContextSwitchReplacesInformerClients(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareContext: %v", err)
 	}
-	installPreparedContext(p)
+	installPreparedContext(p, "")
 	if got := GetInformerClient(); got != p.clients.informerClientset || got == alphaInformer {
 		t.Error("context switch kept the previous cluster's informer client")
 	}

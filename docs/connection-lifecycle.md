@@ -28,7 +28,7 @@ External MCP callers name no connection. Each Helm write or preview uses the con
 
 The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded, while clients stay subscribed and receive `context_changed` when a context switch completes.
 
-A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. A first load runs the same build as a switch's steps 5–7.
+A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. Startup installs a candidate and runs cache initialization in parallel with its connectivity check. It takes the operation gate for admission, so offline settings saves can complete while the caches warm up.
 
 ```mermaid
 sequenceDiagram
@@ -37,7 +37,7 @@ sequenceDiagram
   participant A as Cluster A
   participant B as Cluster B
   Note over Radar: start · nothing serving · writes get 503
-  Radar->>A: install clients, build caches (as steps 5–7)
+  Radar->>A: install a candidate, probe and build caches in parallel
   Radar->>Radar: admit K7QXM2RDTA-1
   Radar-->>Tab: connected A · K7QXM2RDTA-1
   Tab->>Radar: writes send X-Radar-Connection: K7QXM2RDTA-1
@@ -49,21 +49,24 @@ sequenceDiagram
     Note over Radar: 2. before-switch callbacks: in-flight context operations cancelled
     Radar->>Radar: 3. retire K7QXM2RDTA-1 · writes get 503 · port-forwards & exec sessions end · Diagnose runs go stale
     Radar->>A: 4. close integration members, automatic forwards,<br/>metrics history, PolicyReport index and dynamic informers,<br/>typed informers, timeline
-    Note over Radar: 5. install B's clients · restore the namespace scope ·<br/>drop capability, permission, server-version and platform caches
+    Note over Radar: 5. install B’s candidate with prepared clients and its namespace scope ·<br/>fresh discovery, permissions, version and platform memos
     Radar->>B: 6. build: timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history
-    alt build fails
-      Radar-->>Tab: disconnected · no ID · "Back to A"
-    else build succeeds
+    opt build succeeds
       Note over Radar: 7. after-switch callbacks: per-user namespace picks and RBAC index
-      Radar->>Radar: 8. build integrations and admit K7QXM2RDTA-2
+      Radar->>Radar: 8. build integrations and attempt admission
+    end
+    alt admitted
       Radar-->>Tab: connected B · K7QXM2RDTA-2 (SSE context_changed and status)
       Tab->>Tab: adopt K7QXM2RDTA-2, reset views
       Note over Tab,Radar: a tab still sending K7QXM2RDTA-1 gets 409 context_changed
+    else open fails or is stopped
+      Radar->>Radar: close B’s candidate
+      Radar-->>Tab: disconnected B · no ID
     end
   end
 ```
 
-Switching back to A admits `K7QXM2RDTA-3`, never `-1` again. After a restart the nonce changes (say `P4WNB7ZHQE-1`), so an ID from the previous process also gets 409. The client bundle, REST config and API discovery belong to one connection. A subsystem rebuild on the same clients installs a fresh connection with its own discovery slot. Metrics, Argo CD, cost and currency, traffic, the Helm uninstall memo and the upgrade scan memo are available from the first request after admission. Backend checks and discovery can continue in the background. Reads already using a retired connection keep their captured memo.
+Switching back to A admits `K7QXM2RDTA-3`, never `-1` again. After a restart the nonce changes (say `P4WNB7ZHQE-1`), so an ID from the previous process also gets 409. Every replacement installs a fresh candidate, including a rescope or in-cluster Retry that reuses the client bundle. `Current()` keeps the selected connection through opening, admission, a failed open or auth demotion. A closed selection keeps its identity and REST config for offline settings, Retry and auth recovery. Stop also drops the clients and discovery and requires an explicit cluster selection. Metrics, Argo CD, cost and currency, traffic, the Helm uninstall memo and the upgrade scan memo are available from the first request after admission. Backend checks and discovery can continue in the background. Reads already using a retired connection keep their captured memo.
 
 Saving settings replaces the affected members on the same admission. A Metrics change also replaces cost and traffic because they use that metrics backend. Other members and the Helm memo retain their state. Radar cancels requests on replaced members and stops their automatic forwards as soon as the replacement is published.
 
@@ -119,7 +122,7 @@ Run these on major changes to connection, switching or binding code. **Live** sc
 | B1 | Statuses naming IDs, then one with none (mid-switch); another API base | Sends the latest ID; keeps it through the gap; each base its own | | `connectionBinding.test.tsx` |
 | B2 | Server publishes no ID (older or in-cluster Radar) | No header sent | | `connectionBinding.test.tsx` |
 | B3 | Server refuses a stale restart | The server's "Nothing was changed" message reaches the user | U1 | `connectionBinding.test.tsx` |
-| S1 | Rescope (`--namespace-scope`) rebuild or rollback | New ID after the rebuild; Disconnected if the rollback fails | | `PerformNamespaceRescope` (manual) |
+| S1 | Rescope (`--namespace-scope`) | Success admits the new scope under a fresh ID. A failed open leaves nothing serving and restores the previous saved pin and runtime override. Retry opens the previous pin. | | `TestRescopeFailureKeepsPinAndOfflineProfileThroughRetry` |
 | S2 | Shutdown | No admission after shutdown begins | | `TestConnectionAdmissionsClosedAtShutdown` |
 
 Not covered: a lost `context_changed` with no later status, stalls beyond a switch's time budget, and the unbound writes listed above.

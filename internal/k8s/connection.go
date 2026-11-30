@@ -29,21 +29,24 @@ type Connection struct {
 	forwardOnce                              sync.Once
 	forwards                                 *portforward.Manager
 	closeOnce                                sync.Once
-	timelineOnce                             sync.Once
-	timelineBinding                          *timeline.StoreBinding
-	scopeOverride                            string // guarded by clientMu
-	perms                                    atomic.Pointer[permissionState]
-	cache                                    atomic.Pointer[connectionCache]
-	dynamicCache                             atomic.Pointer[connectionDynamicCache]
-	discovery                                atomic.Pointer[ResourceDiscovery]
-	metricsMu                                sync.Mutex
-	metricsHistory                           atomic.Pointer[MetricsHistoryStore]
-	metricsClosed                            bool
-	ownershipOnce                            sync.Once
-	ownership                                *cachesource.Source
-	integrations                             atomic.Pointer[integrationSlot]
-	serverVersionMemo                        serverVersionMemo
-	nkpAPIMemo                               nkpAPIMemo
+	// closed stays installed after a failed open or auth demotion so Retry keeps
+	// its target; nothing may publish into it or report its permissions then.
+	closed            atomic.Bool
+	timelineOnce      sync.Once
+	timelineBinding   *timeline.StoreBinding
+	scopeOverride     string // guarded by clientMu
+	perms             atomic.Pointer[permissionState]
+	cache             atomic.Pointer[connectionCache]
+	dynamicCache      atomic.Pointer[connectionDynamicCache]
+	discovery         atomic.Pointer[ResourceDiscovery]
+	metricsMu         sync.Mutex
+	metricsHistory    atomic.Pointer[MetricsHistoryStore]
+	metricsClosed     bool
+	ownershipOnce     sync.Once
+	ownership         *cachesource.Source
+	integrations      atomic.Pointer[integrationSlot]
+	serverVersionMemo serverVersionMemo
+	nkpAPIMemo        nkpAPIMemo
 	// id is the ID of the connection's latest admission, written under
 	// connectionStatusMu. Each admission gets a new one, so an ID from before
 	// a retirement is refused even if the same build is admitted again.
@@ -63,6 +66,10 @@ func (c *Connection) Close() {
 		return
 	}
 	c.closeOnce.Do(func() {
+		c.closed.Store(true)
+		// Capabilities and probe results describe a cluster this connection no
+		// longer serves; in-flight probes publish into the detached state.
+		c.ResetPermissions()
 		if slot := c.integrations.Swap(nil); slot != nil && slot.set != nil {
 			safeReset("integrations", func() { _ = slot.set.Close() })
 		}
@@ -128,13 +135,20 @@ func installedConnectionLocked(config *rest.Config, clients *sharedKubernetesCli
 	return &Connection{config: config, clients: clients, contextName: contextName, contextBinding: contextBinding, clusterName: clusterName, contextNamespace: contextNamespace, scopeOverride: namespaceScopeOverride}
 }
 
-// A switch can displace an intermediate build on the old clients after
-// subsystem teardown. Even an unadmitted build may have a captured probe.
-func replaceConnectionLocked(next *Connection) *Connection {
-	previous := Current()
-	previous.PortForwards().Close()
+// newCandidateLocked installs a build on prepared clients after the previous
+// admission has retired and its resources have closed.
+func newCandidateLocked(config *rest.Config, clients *sharedKubernetesClients, scopeOverride string) *Connection {
+	namespaceScopeOverride = scopeOverride
+	next := installedConnectionLocked(config, clients)
 	installedConn.Store(next)
-	return previous
+	return next
+}
+
+func newCandidateOnCurrentClients(scopeOverride string) *Connection {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	previous := Current()
+	return newCandidateLocked(previous.config, previous.clients, scopeOverride)
 }
 
 // fresh returns a new, unadmitted connection on the same clients, with no

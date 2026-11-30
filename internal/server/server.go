@@ -146,11 +146,8 @@ type Server struct {
 	// corrupt other users' views).
 	nsPreferences sync.Map
 
-	// scopeMutationMu serializes a forced (--namespace-scope) namespace change so
-	// its persisted pick and the live cache scope move as one commit. Without it,
-	// two concurrent rescope requests could persist one namespace while the cache
-	// ends on another (PerformNamespaceRescope's own lock only serializes the
-	// rebuild, not this handler's persist step).
+	// scopeMutationMu keeps concurrent forced-scope handlers from reordering
+	// their cache changes and in-memory namespace picks.
 	scopeMutationMu sync.Mutex
 
 	// rootHintOnce keeps the base-path misconfiguration hint to a single log
@@ -348,12 +345,14 @@ func New(cfg Config) *Server {
 
 	// Register a single context-switch callback so every PerformContextSwitch
 	// path (REST switch, CAPI connect, periodic re-auth, …) gets per-user
-	// state cleared automatically. Fires inside step 5 of the swap, strictly
-	// before PerformContextSwitch returns. Mirrors the MCP package's pattern
+	// state cleared before admission. Mirrors the MCP package's pattern
 	// for mcpPermCache.
 	k8s.OnContextSwitch(func(_ string) {
 		s.finalizePostContextSwitch()
 		vulnerabilities.ResetParseCache()
+	})
+	k8s.SetNamespaceScopePreferencePersister(func(ctxName string, pick []string) ([]string, error) {
+		return persistNamespacePick(ctxName, pick, pick != nil)
 	})
 	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
 		if status.State == k8s.StateConnected {
