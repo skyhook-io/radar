@@ -130,6 +130,14 @@ type SourceRequest struct {
 	// proxies only) even when Radar is running outside a cluster — used when auth
 	// is enabled or the server is bound to a shared listener.
 	StrictAddressPolicy bool
+	// Budget optionally tightens the total registry read deadline below the
+	// reader's default (rows not reached before it expires report
+	// budget_exhausted). Values <= 0 or larger than the reader default are ignored.
+	Budget time.Duration
+	// Deadline optionally sets an absolute cutoff for registry reads (tightened
+	// against the reader's default budget). An already-elapsed Deadline skips
+	// uncached network work and reports budget_exhausted for unreached rows.
+	Deadline time.Time
 }
 
 type backoffKey struct {
@@ -291,7 +299,22 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 	if budget <= 0 {
 		budget = sourceReadBudget
 	}
-	readCtx, cancel := context.WithTimeout(ctx, budget)
+	if req.Budget > 0 && req.Budget < budget {
+		budget = req.Budget
+	}
+	var (
+		readCtx context.Context
+		cancel  context.CancelFunc
+	)
+	if !req.Deadline.IsZero() {
+		deadline := req.Deadline
+		if maxDeadline := time.Now().Add(budget); maxDeadline.Before(deadline) {
+			deadline = maxDeadline
+		}
+		readCtx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		readCtx, cancel = context.WithTimeout(ctx, budget)
+	}
 	defer cancel()
 
 	// Resolve RegistryAccess once per distinct (namespace, pull-secret set)

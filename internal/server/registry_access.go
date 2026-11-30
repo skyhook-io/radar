@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -9,60 +10,105 @@ import (
 	corev1 "k8s.io/api/core/v1"
 )
 
-// registryAccess determines which registry credentials the caller may use when
-// inspecting a Pod's images, matching image inspection's per-mode rules:
+// WorkloadSourcePolicy carries the server's authentication and listener scope
+// into mounted handlers (such as MCP) that enforce the same registry credential
+// and network-guard policy as REST.
+type WorkloadSourcePolicy struct {
+	AuthEnabled    bool
+	SharedListener bool
+}
+
+type workloadSourcePolicyKey struct{}
+
+// WithWorkloadSourcePolicy attaches policy to ctx.
+func WithWorkloadSourcePolicy(ctx context.Context, policy WorkloadSourcePolicy) context.Context {
+	return context.WithValue(ctx, workloadSourcePolicyKey{}, policy)
+}
+
+// WorkloadSourcePolicyFromContext retrieves the server policy attached by
+// Server when mounting handlers, if present.
+func WorkloadSourcePolicyFromContext(ctx context.Context) (WorkloadSourcePolicy, bool) {
+	p, ok := ctx.Value(workloadSourcePolicyKey{}).(WorkloadSourcePolicy)
+	return p, ok
+}
+
+func (s *Server) wrapMCPHandler(h http.Handler) http.Handler {
+	wrapped := s.refreshIntegrationProfiles(h)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx := WithWorkloadSourcePolicy(r.Context(), WorkloadSourcePolicy{
+			AuthEnabled:    s.authConfig.Enabled(),
+			SharedListener: s.sharedListener(),
+		})
+		wrapped.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+// RegistryAccessChecks supplies caller-scoped permission checks for
+// ResolveRegistryAccess.
+type RegistryAccessChecks struct {
+	UserPresent    bool
+	AuthEnabled    bool
+	SharedListener bool
+	// MetadataOnly marks a read that fetches only manifests, the image config
+	// and provenance and returns repository and commit values, never file
+	// contents (the workload source read). A signed-in user who can `get` the
+	// Pod may then use Radar's own credentials and all of the Pod's cached pull
+	// Secrets.
+	MetadataOnly     bool
+	CanGetPods       func(namespace string) (bool, bool)
+	CanExecPods      func(namespace string) (bool, bool)
+	CanGetPullSecret func(namespace, secretName string) (bool, bool)
+}
+
+// ResolveRegistryAccess determines which registry credentials the caller may use
+// when reading a Pod's images:
 //   - Auth enabled, no user in context: fail closed (no credentials).
 //   - Auth disabled, local loopback UI: Radar's own ambient credentials plus any
 //     cached Docker-config pull Secrets named by the Pod.
 //   - Auth disabled, in-cluster or shared listener: no ambient Radar
 //     credentials; only cached Docker-config pull Secrets named by the Pod.
-//   - Auth enabled, signed-in user: requires `get pods` in the Pod's namespace;
-//     grants Radar's ambient credentials and all of the Pod's cached pull
-//     Secrets when the user also has `create pods/exec` in the namespace,
-//     otherwise only pull Secrets the user can individually `get`.
-func (s *Server) registryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.RegistryAccess {
+//   - Auth enabled, signed-in user: requires `get pods` in the Pod's namespace.
+//     A MetadataOnly read then gets Radar's ambient credentials and all of the
+//     Pod's cached pull Secrets. Image inspection, which reads file contents,
+//     gets them only when the user also has `create pods/exec` in the
+//     namespace, otherwise only pull Secrets the user can individually `get`.
+func ResolveRegistryAccess(cache *k8s.ResourceCache, pod *corev1.Pod, checks RegistryAccessChecks) images.RegistryAccess {
 	access := images.RegistryAccess{}
-	user := auth.UserFromContext(r.Context())
+	if cache == nil || pod == nil {
+		return access
+	}
 	switch {
-	case user == nil:
-		if s.authConfig.Enabled() {
+	case !checks.UserPresent:
+		if checks.AuthEnabled {
 			return access
 		}
-		access.RadarCredentials = !k8s.IsInCluster() && !s.sharedListener()
+		access.RadarCredentials = !k8s.IsInCluster() && !checks.SharedListener
 	default:
-		if allowed, checked := s.imagePodReadDecision(r, pod.Namespace); !allowed || !checked {
+		if checks.CanGetPods == nil {
 			return access
 		}
-		allowed, checked := s.imageExecDecision(r, pod.Namespace)
-		access.RadarCredentials = allowed && checked
+		if allowed, checked := checks.CanGetPods(pod.Namespace); !allowed || !checked {
+			return access
+		}
+		if checks.MetadataOnly {
+			access.RadarCredentials = true
+		} else if checks.CanExecPods != nil {
+			allowed, checked := checks.CanExecPods(pod.Namespace)
+			access.RadarCredentials = allowed && checked
+		}
 	}
 	for _, secret := range podPullSecrets(cache, pod) {
-		if user != nil && !access.RadarCredentials {
-			if allowed, checked := s.imagePullSecretDecision(r, pod.Namespace, secret.Name); !allowed || !checked {
+		if checks.UserPresent && !access.RadarCredentials {
+			if checks.CanGetPullSecret == nil {
+				continue
+			}
+			if allowed, checked := checks.CanGetPullSecret(pod.Namespace, secret.Name); !allowed || !checked {
 				continue
 			}
 		}
 		access.PullSecrets = append(access.PullSecrets, secret)
 	}
 	return access
-}
-
-// workloadSourceRegistryAccess is the credential rule for the workload source
-// read. That read downloads only manifests, the image config and provenance,
-// and returns repository and commit values, never file contents, so a
-// signed-in user who can `get` the Pod may use Radar's own credentials and all
-// of the Pod's cached pull Secrets for it. Image inspection keeps
-// registryAccess's stricter rule because it reads the image's files. Without a
-// signed-in user the rules are registryAccess's: a shared listener never uses
-// Radar's own credentials.
-func (s *Server) workloadSourceRegistryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.RegistryAccess {
-	if auth.UserFromContext(r.Context()) == nil {
-		return s.registryAccess(r, cache, pod)
-	}
-	if allowed, checked := s.imagePodReadDecision(r, pod.Namespace); !allowed || !checked {
-		return images.RegistryAccess{}
-	}
-	return images.RegistryAccess{RadarCredentials: true, PullSecrets: podPullSecrets(cache, pod)}
 }
 
 // podPullSecrets returns the Docker-config pull Secrets the Pod names that are
@@ -84,4 +130,32 @@ func podPullSecrets(cache *k8s.ResourceCache, pod *corev1.Pod) []*corev1.Secret 
 		secrets = append(secrets, secret)
 	}
 	return secrets
+}
+
+func (s *Server) registryAccessChecks(r *http.Request, metadataOnly bool) RegistryAccessChecks {
+	return RegistryAccessChecks{
+		UserPresent:    auth.UserFromContext(r.Context()) != nil,
+		AuthEnabled:    s.authConfig.Enabled(),
+		SharedListener: s.sharedListener(),
+		MetadataOnly:   metadataOnly,
+		CanGetPods: func(namespace string) (bool, bool) {
+			return s.imagePodReadDecision(r, namespace)
+		},
+		CanExecPods: func(namespace string) (bool, bool) {
+			return s.imageExecDecision(r, namespace)
+		},
+		CanGetPullSecret: func(namespace, secretName string) (bool, bool) {
+			return s.imagePullSecretDecision(r, namespace, secretName)
+		},
+	}
+}
+
+func (s *Server) registryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.RegistryAccess {
+	return ResolveRegistryAccess(cache, pod, s.registryAccessChecks(r, false))
+}
+
+// workloadSourceRegistryAccess is the credential rule for the workload source
+// read (see RegistryAccessChecks.MetadataOnly).
+func (s *Server) workloadSourceRegistryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.RegistryAccess {
+	return ResolveRegistryAccess(cache, pod, s.registryAccessChecks(r, true))
 }

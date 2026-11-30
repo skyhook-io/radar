@@ -40,6 +40,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -1405,6 +1406,16 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 	}
 	conn := admission.Connection()
 	cache := conn.ResourceCache()
+	resolve := func(srv *Server, req *http.Request, ref resourceid.Ref, uid k8stypes.UID) (*gitops.Deployment, *gitops.DeploymentUnknown, resourceid.Ref, k8stypes.UID, bool) {
+		return resolveWorkloadDeployment(
+			conn,
+			cache,
+			func(c *ownership.Catalog) ownership.Access { return srv.ownershipAccess(req, c) },
+			func(c *ownership.Catalog) ownership.Access { return srv.agentOwnershipAccess(req, c) },
+			ref,
+			uid,
+		)
+	}
 
 	t.Run("subject read state Unavailable maps to manager_unavailable", func(t *testing.T) {
 		s := &Server{listenAddress: "127.0.0.1"}
@@ -1412,7 +1423,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		// argoproj.io/Rollout is not collected in the test dynamic cache, so
 		// view.Manager returns Subject.Access=Allowed and Subject.Read.State=Unavailable.
 		uncollectedRef := resourceid.NewRef("argoproj.io", "Rollout", "prod", "api")
-		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, uncollectedRef, "")
+		depRes, unknown, _, _, changed := resolve(s, req, uncollectedRef, "")
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnavailable {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unavailable", depRes, unknown, changed)
 		}
@@ -1428,7 +1439,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "limited"}))
 
 		wlRef := resourceid.NewRef("apps", "Deployment", "prod", "api")
-		depRes, unknown, _, _, changed := env.srv.resolveWorkloadDeployment(req, conn, cache, wlRef, dep.UID)
+		depRes, unknown, _, _, changed := resolve(env.srv, req, wlRef, dep.UID)
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
 		}
@@ -1438,7 +1449,7 @@ func TestWorkloadSource_MissingOwnershipSubjectReasons(t *testing.T) {
 		s := &Server{listenAddress: "127.0.0.1"}
 		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/missing/source", nil)
 		absentRef := resourceid.NewRef("apps", "Deployment", "prod", "missing")
-		depRes, unknown, _, _, changed := s.resolveWorkloadDeployment(req, conn, cache, absentRef, "")
+		depRes, unknown, _, _, changed := resolve(s, req, absentRef, "")
 		if changed || depRes != nil || unknown == nil || unknown.Reason != gitops.DeploymentUnknownManagerUnknown {
 			t.Fatalf("got (dep=%+v, unknown=%+v, changed=%v), want manager_unknown", depRes, unknown, changed)
 		}
@@ -1973,6 +1984,112 @@ func TestWorkloadSource_ConnectionBindingBeforeRBAC(t *testing.T) {
 			t.Fatalf("body = %s, want 'changed during read'", rec.Body.String())
 		}
 	})
+}
+
+func TestWorkloadSource_LazyNodeSAR(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	useTestResourceCache(t, fake.NewClientset(testNamespaces("prod")...))
+
+	var nodeSARCalls atomic.Int32
+	api := newDiscoveryAPI(t, nil, func(attrs authv1.ResourceAttributes) (allowed, fail bool) {
+		if attrs.Group == "" && attrs.Resource == "nodes" && attrs.Verb == "list" {
+			nodeSARCalls.Add(1)
+		}
+		return true, false
+	})
+	api.install(t)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	env.srv.seedUserPerms("alice", nil, perms)
+
+	router := chi.NewRouter()
+	router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+
+	req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/deleted-api/source", &auth.User{Username: "alice"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("deleted workload: status = %d, want 404 (body=%s)", rec.Code, rec.Body.String())
+	}
+	if got := nodeSARCalls.Load(); got != 0 {
+		t.Fatalf("deleted workload triggered %d list-nodes SAR calls, want 0", got)
+	}
+}
+
+func TestWorkloadSource_TwoManagerRBACAmbiguity(t *testing.T) {
+	dep, rs, _ := makeTestDeploymentAndPod("prod", "api", "unused:v1", "", "")
+	makeApp := func(ns, name, uid, rev string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{
+			Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1",
+				"kind":       "Application",
+				"metadata":   map[string]any{"namespace": ns, "name": name, "uid": uid},
+				"spec": map[string]any{
+					"destination": map[string]any{"server": "https://kubernetes.default.svc", "namespace": "prod"},
+				},
+				"status": map[string]any{
+					"sync": map[string]any{"status": "Synced", "revision": rev},
+					"operationState": map[string]any{
+						"phase":      "Succeeded",
+						"finishedAt": "2026-11-28T10:00:00Z",
+						"syncResult": map[string]any{
+							"revision": rev,
+							"source": map[string]any{
+								"repoURL": "https://github.com/acme/gitops.git",
+								"path":    "apps/api",
+							},
+						},
+					},
+					"resources": []any{
+						map[string]any{"group": "apps", "kind": "Deployment", "namespace": "prod", "name": "api"},
+					},
+				},
+			},
+		}
+	}
+	appA := makeApp("argocd-a", "api-a", "argo-uid-a", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	appB := makeApp("argocd-b", "api-b", "argo-uid-b", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+
+	initWorkloadSourceCaches(t,
+		append(testNamespaces("prod", "argocd-a", "argocd-b"), dep, rs),
+		[]runtime.Object{appA, appB},
+		argoAppGVR,
+	)
+
+	env := newAuthTestServer(t)
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod", "argocd-a", "argocd-b"}}
+	perms.SetCanI("get", "apps", "deployments", "prod", true)
+	perms.SetCanI("list", "", "pods", "prod", true)
+	perms.SetCanI("get", "", "pods", "prod", true)
+	perms.SetCanI("get", "argoproj.io", "applications", "argocd-a", true)
+	perms.SetCanI("get", "argoproj.io", "applications", "argocd-b", false)
+	env.srv.seedUserPerms("alice", nil, perms)
+
+	router := chi.NewRouter()
+	router.Get("/api/workloads/{kind}/{namespace}/{name}/source", env.srv.handleWorkloadSource)
+	req := requestWithUser(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", &auth.User{Username: "alice"})
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Deployment != nil {
+		t.Fatalf("expected ambiguous deployment, got %+v", got.Deployment)
+	}
+	if got.DeploymentUnknown == nil || got.DeploymentUnknown.Reason != gitops.DeploymentUnknownManagerAmbiguous {
+		t.Fatalf("deploymentUnknown = %+v, want %q", got.DeploymentUnknown, gitops.DeploymentUnknownManagerAmbiguous)
+	}
 }
 
 func TestWorkloadSource_ConnectionRetirementCancelsInFlightSAR(t *testing.T) {
