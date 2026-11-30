@@ -130,6 +130,10 @@ func TestValidateTargetRefAndExecutionID(t *testing.T) {
 	if err := ValidateTargetRef(TargetRef{Namespace: "shop", Name: "web"}, ScopeNamespaced); err != nil {
 		t.Fatalf("valid namespaced target failed: %v", err)
 	}
+	// Path-segment validation must not broaden to strict DNS-label rules.
+	if err := ValidateTargetRef(TargetRef{Namespace: "shop", Name: "system:App_1.v2"}, ScopeNamespaced); err != nil {
+		t.Fatalf("legitimate non-DNS path segment target failed: %v", err)
+	}
 	if err := ValidateTargetRef(TargetRef{Name: "node-1"}, ScopeCluster); err != nil {
 		t.Fatalf("valid cluster target failed: %v", err)
 	}
@@ -140,9 +144,17 @@ func TestValidateTargetRefAndExecutionID(t *testing.T) {
 	}{
 		{"empty_name", TargetRef{Namespace: "shop"}, ScopeNamespaced},
 		{"padded_name", TargetRef{Namespace: "shop", Name: " web"}, ScopeNamespaced},
+		{"dot_name", TargetRef{Namespace: "shop", Name: "."}, ScopeNamespaced},
+		{"dotdot_name", TargetRef{Namespace: "shop", Name: ".."}, ScopeNamespaced},
+		{"slash_name", TargetRef{Namespace: "shop", Name: "web/scale"}, ScopeNamespaced},
+		{"percent_name", TargetRef{Namespace: "shop", Name: "web%2fscale"}, ScopeNamespaced},
 		{"missing_namespace", TargetRef{Name: "web"}, ScopeNamespaced},
 		{"padded_namespace", TargetRef{Namespace: "shop ", Name: "web"}, ScopeNamespaced},
+		{"dotdot_namespace", TargetRef{Namespace: "..", Name: "web"}, ScopeNamespaced},
+		{"slash_namespace", TargetRef{Namespace: "shop/other", Name: "web"}, ScopeNamespaced},
+		{"percent_namespace", TargetRef{Namespace: "shop%20ns", Name: "web"}, ScopeNamespaced},
 		{"cluster_with_namespace", TargetRef{Namespace: "default", Name: "node-1"}, ScopeCluster},
+		{"cluster_slash_name", TargetRef{Name: "node/1"}, ScopeCluster},
 		{"bad_scope", TargetRef{Name: "web"}, TargetScope("unknown")},
 	} {
 		if err := ValidateTargetRef(tc.target, tc.scope); err == nil {

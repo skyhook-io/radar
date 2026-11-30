@@ -100,9 +100,12 @@ func registerCronJobTriggerAction(e *Engine) error {
 		jobName := k8score.DeriveCronJobTriggerJobName(call.Target.Namespace, call.Target.Name, executionID)
 		provenance := ActionProvenance(def.ID, sourceUID, digest)
 
-		job, err := k8score.BuildCronJobJob(st.cronJob, call.Target.Namespace, call.Target.Name, jobName, map[string]string{
-			ExecutionIDAnnotation:      executionID,
-			ActionProvenanceAnnotation: provenance,
+		job, err := k8score.BuildCronJobJob(st.cronJob, call.Target.Namespace, call.Target.Name, jobName, k8score.CronJobJobOptions{
+			ExtraAnnotations: map[string]string{
+				ExecutionIDAnnotation:      executionID,
+				ActionProvenanceAnnotation: provenance,
+			},
+			OmitBlockOwnerDeletion: true,
 		})
 		if err != nil {
 			return nil, ErrActionNotApplicable("failed to build Job from CronJob template: "+err.Error(), err)
@@ -123,6 +126,9 @@ func registerCronJobTriggerAction(e *Engine) error {
 		if apierrors.IsAlreadyExists(err) {
 			existing, getErr := call.Client.Resource(batchJobsGVR).Namespace(call.Target.Namespace).Get(ctx, jobName, metav1.GetOptions{})
 			if getErr != nil {
+				if apierrors.IsUnexpectedServerError(err) {
+					return nil, ErrDispatchUnknown("write outcome is unknown; inspect "+jobDesc+" before retrying", getErr)
+				}
 				return nil, ErrDispatchUnknown("Job "+jobName+" already existed during create and could not be verified", getErr)
 			}
 			// A matching AlreadyExists Job was created by an earlier/concurrent
@@ -136,7 +142,10 @@ func registerCronJobTriggerAction(e *Engine) error {
 					Replayed: true,
 				}, nil
 			}
-			return nil, ErrExecutionConflict(jobDesc + " is already occupied by a different attempt or Job")
+			return nil, ErrExecutionConflict(cronJobTriggerProvenanceConflictMessage(
+				existing, call.Target.Namespace, jobName, executionID, provenance,
+				jobDesc+" is already occupied by a different attempt or Job",
+			))
 		}
 
 		return nil, ClassifyPreconditionedWriteError(err, jobDesc)
@@ -157,9 +166,22 @@ func inspectCronJobTriggerEvidence(ctx context.Context, id ActionID, call Action
 	}
 	provenance := ActionProvenance(id, sourceUID, digest)
 	if !matchesCronJobTriggerProvenance(existing, call.Target.Namespace, jobName, call.Target.Name, types.UID(sourceUID), executionID, provenance) {
-		return nil, false, ErrExecutionConflict(jobDesc + " already exists for a different attempt or workload")
+		return nil, false, ErrExecutionConflict(cronJobTriggerProvenanceConflictMessage(
+			existing, call.Target.Namespace, jobName, executionID, provenance,
+			jobDesc+" already exists for a different attempt or workload",
+		))
 	}
 	return existing, true, nil
+}
+
+func cronJobTriggerProvenanceConflictMessage(job *unstructured.Unstructured, namespace, jobName, executionID, provenance, defaultMsg string) string {
+	if job != nil && job.GetUID() != "" && job.GetNamespace() == namespace && job.GetName() == jobName {
+		ann := job.GetAnnotations()
+		if ann[ExecutionIDAnnotation] == executionID && ann[ActionProvenanceAnnotation] == provenance {
+			return fmt.Sprintf("Job %s/%s has matching attempt annotations but incomplete controller ownerReference provenance", namespace, jobName)
+		}
+	}
+	return defaultMsg
 }
 
 // matchesCronJobTriggerProvenance verifies attempt provenance metadata only

@@ -163,7 +163,7 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 	var evictTransportErr error
 	evictPostCount := 0
 	var lastEvictionBody string
-	var sarSubresourceSeen string
+	var sarChecked []authv1.ResourceAttributes
 
 	s := setupTypedAndDynamicK8sRoundTripStub(t, func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
@@ -190,8 +190,8 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 		case r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews":
 			var sar authv1.SelfSubjectAccessReview
 			_ = json.NewDecoder(r.Body).Decode(&sar)
-			if sar.Spec.ResourceAttributes != nil && sar.Spec.ResourceAttributes.Subresource != "" {
-				sarSubresourceSeen = sar.Spec.ResourceAttributes.Subresource
+			if sar.Spec.ResourceAttributes != nil {
+				sarChecked = append(sarChecked, *sar.Spec.ResourceAttributes)
 			}
 			sar.APIVersion = authv1.SchemeGroupVersion.String()
 			sar.Kind = "SelfSubjectAccessReview"
@@ -233,11 +233,17 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 		return w.Result(), nil
 	})
 
-	// 1. Access checks pods/eviction subresource.
+	// 1. Access checks exact named pods get and pods/eviction create.
 	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Pod/evict/access",
 		`{"target":{"namespace":"shop","name":"web-abc"}}`, nil)
-	if rec.Code != http.StatusOK || sarSubresourceSeen != "eviction" {
-		t.Fatalf("evict access status=%d subresource=%q body=%s", rec.Code, sarSubresourceSeen, rec.Body.String())
+	if rec.Code != http.StatusOK || len(sarChecked) != 2 {
+		t.Fatalf("evict access status=%d sarChecked=%+v body=%s", rec.Code, sarChecked, rec.Body.String())
+	}
+	if sarChecked[0].Group != "" || sarChecked[0].Resource != "pods" || sarChecked[0].Subresource != "" ||
+		sarChecked[0].Verb != "get" || sarChecked[0].Namespace != "shop" || sarChecked[0].Name != "web-abc" ||
+		sarChecked[1].Group != "" || sarChecked[1].Resource != "pods" || sarChecked[1].Subresource != "eviction" ||
+		sarChecked[1].Verb != "create" || sarChecked[1].Namespace != "shop" || sarChecked[1].Name != "web-abc" {
+		t.Fatalf("evict access SARs = %+v, want named pods/get and pods/eviction/create", sarChecked)
 	}
 
 	// 2. Unmanaged pod refused with 422 action_not_applicable.
@@ -372,6 +378,7 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 		{"transport_loss", 0, "", "", io.ErrUnexpectedEOF, ""},
 		{"missing_201_body", http.StatusCreated, "application/json", "", nil, ""},
 		{"unreadable_200_html", http.StatusOK, "text/html", "<html>proxy</html>", nil, ""},
+		{"typeless_200_status_json", http.StatusOK, "application/json", `{"status":"Success"}`, nil, ""},
 		{"truncated_201_json", http.StatusCreated, "application/json", `{"kind":"Status","status":"Succ`, nil, ""},
 		{"non_success_200_status", http.StatusOK, "application/json", statusJSON(429, metav1.StatusReasonTooManyRequests, "secret-200", pdbCause("budget")), nil, "secret-200"},
 	} {
@@ -463,6 +470,63 @@ func TestMountedD4PodEvictionUIDGuardAndClassification(t *testing.T) {
 		if rec.Code != http.StatusAccepted || evictPostCount != before+1 ||
 			!strings.Contains(lastEvictionBody, `"uid":"pod-uid-1"`) || strings.Contains(lastEvictionBody, `"resourceVersion"`) {
 			t.Fatalf("fresh Running execute status=%d postCount=%d/%d body=%s", rec.Code, evictPostCount, before+1, lastEvictionBody)
+		}
+	})
+
+	t.Run("target_replaced_and_terminal_or_terminating_drift_refuse_before_post", func(t *testing.T) {
+		mu.Lock()
+		origUID := pod.UID
+		origOwners := pod.OwnerReferences
+		origPhase := pod.Status.Phase
+		origDel := pod.DeletionTimestamp
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			pod.UID = origUID
+			pod.OwnerReferences = origOwners
+			pod.Status.Phase = origPhase
+			pod.DeletionTimestamp = origDel
+			mu.Unlock()
+		}()
+
+		// Replacement Pod with different UID reports 409 target_replaced (even if unmanaged), 0 POSTs.
+		mu.Lock()
+		pod.UID = "pod-uid-replacement"
+		pod.OwnerReferences = nil
+		before := evictPostCount
+		mu.Unlock()
+		rec := execEvict(t, "evict-replaced", &prev.FromPreview)
+		e := decodeD4Error(t, rec)
+		if rec.Code != http.StatusConflict || e.Code != pkgactions.ErrCodeTargetReplaced ||
+			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
+			t.Fatalf("replaced pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
+		}
+
+		// Same-UID Pod reaching Succeeded or Terminating reports 422 action_not_applicable, 0 POSTs.
+		mu.Lock()
+		pod.UID = origUID
+		pod.OwnerReferences = origOwners
+		pod.Status.Phase = corev1.PodSucceeded
+		before = evictPostCount
+		mu.Unlock()
+		rec = execEvict(t, "evict-succeeded", &prev.FromPreview)
+		e = decodeD4Error(t, rec)
+		if rec.Code != http.StatusUnprocessableEntity || e.Code != pkgactions.ErrCodeActionNotApplicable ||
+			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
+			t.Fatalf("succeeded pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
+		}
+
+		now := metav1.Now()
+		mu.Lock()
+		pod.Status.Phase = origPhase
+		pod.DeletionTimestamp = &now
+		before = evictPostCount
+		mu.Unlock()
+		rec = execEvict(t, "evict-terminating", &prev.FromPreview)
+		e = decodeD4Error(t, rec)
+		if rec.Code != http.StatusUnprocessableEntity || e.Code != pkgactions.ErrCodeActionNotApplicable ||
+			e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || evictPostCount != before {
+			t.Fatalf("terminating pod status=%d err=%+v postCount=%d/%d", rec.Code, e, evictPostCount, before)
 		}
 	})
 

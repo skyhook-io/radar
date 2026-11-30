@@ -102,8 +102,10 @@ func TestTriggerCronJobDefaultNameFitsTheJobNameLabel(t *testing.T) {
 			if got := job.GetAnnotations()["cronjob.kubernetes.io/instantiate"]; got != "manual" {
 				t.Errorf("instantiate annotation = %q", got)
 			}
-			if refs := job.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != "cj-uid" || refs[0].Name != cronJobName {
-				t.Errorf("ownerReferences = %v", refs)
+			if refs := job.GetOwnerReferences(); len(refs) != 1 || refs[0].UID != "cj-uid" || refs[0].Name != cronJobName ||
+				refs[0].Controller == nil || !*refs[0].Controller ||
+				refs[0].BlockOwnerDeletion == nil || !*refs[0].BlockOwnerDeletion {
+				t.Errorf("ownerReferences = %v, want controller=true and legacy blockOwnerDeletion=true", refs)
 			}
 			if job.GetLabels()["app"] != "report" {
 				t.Errorf("labels = %v, want the jobTemplate's", job.GetLabels())
@@ -222,5 +224,47 @@ func TestTriggerIndexedCronJobGivenNameLeavesRoomForTheIndex(t *testing.T) {
 				t.Errorf("err = %v, want it to name the 61-character limit", err)
 			}
 		})
+	}
+}
+
+func TestBuildCronJobJobReviewedOmitsBlockOwnerDeletionWhileLegacyPreservesIt(t *testing.T) {
+	cronJob := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "batch/v1",
+		"kind":       "CronJob",
+		"metadata":   map[string]any{"name": "nightly", "namespace": "ops", "uid": "cj-uid"},
+		"spec": map[string]any{
+			"jobTemplate": map[string]any{
+				"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
+					"containers": []any{map[string]any{"name": "app", "image": "busybox:1.36"}},
+				}}},
+			},
+		},
+	}}
+
+	legacyJob, err := BuildCronJobJob(cronJob, "ops", "nightly", "nightly-legacy", CronJobJobOptions{})
+	if err != nil {
+		t.Fatalf("legacy BuildCronJobJob: %v", err)
+	}
+	legacyRefs := legacyJob.GetOwnerReferences()
+	if len(legacyRefs) != 1 || legacyRefs[0].Controller == nil || !*legacyRefs[0].Controller ||
+		legacyRefs[0].BlockOwnerDeletion == nil || !*legacyRefs[0].BlockOwnerDeletion {
+		t.Fatalf("legacy ownerReferences = %+v, want controller=true and blockOwnerDeletion=true", legacyRefs)
+	}
+
+	reviewedName := DeriveCronJobTriggerJobName("ops", "nightly", "exec-1")
+	reviewedJob, err := BuildCronJobJob(cronJob, "ops", "nightly", reviewedName, CronJobJobOptions{
+		ExtraAnnotations:       map[string]string{"radar.skyhook.io/execution-id": "exec-1"},
+		OmitBlockOwnerDeletion: true,
+	})
+	if err != nil {
+		t.Fatalf("reviewed BuildCronJobJob: %v", err)
+	}
+	refs := reviewedJob.GetOwnerReferences()
+	if len(refs) != 1 || refs[0].UID != "cj-uid" || refs[0].Name != "nightly" || refs[0].Kind != "CronJob" ||
+		refs[0].Controller == nil || !*refs[0].Controller || refs[0].BlockOwnerDeletion != nil {
+		t.Fatalf("reviewed ownerReferences = %+v, want controller=true without blockOwnerDeletion", refs)
+	}
+	if reviewedJob.GetName() != reviewedName || reviewedJob.GetAnnotations()["radar.skyhook.io/execution-id"] != "exec-1" {
+		t.Fatalf("reviewed job metadata = name:%q ann:%v", reviewedJob.GetName(), reviewedJob.GetAnnotations())
 	}
 }

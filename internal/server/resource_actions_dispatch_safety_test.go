@@ -92,6 +92,7 @@ func mountedActionsDiscovery() *fakediscovery.FakeDiscovery {
 type mountedDispatchStub struct {
 	mu            sync.Mutex
 	writeMode     string
+	deployRV      string
 	onDeployGet   func()
 	lastReadUA    string
 	lastWriteUA   string
@@ -105,6 +106,7 @@ type mountedDispatchStub struct {
 func (s *mountedDispatchStub) setMode(mode string) {
 	s.mu.Lock()
 	s.writeMode = mode
+	s.deployRV = "10"
 	s.mu.Unlock()
 	s.writeCount.Store(0)
 	s.redirectCount.Store(0)
@@ -150,8 +152,12 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
 		s.mu.Lock()
 		s.lastReadUA = r.Header.Get("User-Agent")
+		rv := s.deployRV
+		if rv == "" {
+			rv = "10"
+		}
 		s.mu.Unlock()
-		writeJSON(http.StatusOK, "", depObj("10", 2))
+		writeJSON(http.StatusOK, "", depObj(rv, 2))
 		if s.onDeployGet != nil {
 			s.onDeployGet()
 		}
@@ -195,6 +201,17 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		case "308_redirect":
 			w.Header().Set("Location", "http://apiserver.in-memory/redirected")
 			w.WriteHeader(http.StatusPermanentRedirect)
+		case "unexpected_409_moved_rv":
+			s.mu.Lock()
+			s.deployRV = "11"
+			s.mu.Unlock()
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusConflict)
+			_, _ = io.WriteString(w, "gateway conflict")
+		case "unexpected_403_plain_text":
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "proxy forbidden")
 		case "legacy_retry_then_ok":
 			if n == 1 {
 				writeJSON(http.StatusServiceUnavailable, "0", failStatus(503, metav1.StatusReasonServiceUnavailable, nil))
@@ -269,6 +286,8 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 		}{
 			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "503_retry_after", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "308_redirect", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
+			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "unexpected_409_moved_rv", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
+			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "unexpected_403_plain_text", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"core/Pod/evict", podTarget, nil, evictFP, "429_retry_after", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"core/Pod/evict", podTarget, nil, evictFP, "pdb_429_retry_after", http.StatusTooManyRequests, pkgactions.ErrCodeTemporarilyUnavailable, pkgactions.RetryLater},
 			{"core/Pod/evict", podTarget, nil, evictFP, "307_redirect", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
@@ -282,6 +301,8 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 			}
 			if got := decodeD4Error(t, rec); got.Code != tc.wantCode || got.Retry != tc.wantRetry {
 				t.Fatalf("%s %s err=%+v, want %q/%q", tc.actionPath, tc.mode, got, tc.wantCode, tc.wantRetry)
+			} else if tc.wantCode == pkgactions.ErrCodeDispatchUnknown && got.Dispatch != pkgactions.DispatchUnknown {
+				t.Fatalf("%s %s dispatch=%q, want unknown", tc.actionPath, tc.mode, got.Dispatch)
 			}
 			if stub.writeCount.Load() != 1 || stub.redirectCount.Load() != 0 {
 				t.Fatalf("%s %s writes=%d redirects=%d, want 1/0", tc.actionPath, tc.mode, stub.writeCount.Load(), stub.redirectCount.Load())

@@ -9,9 +9,12 @@ import (
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/resourceactions"
@@ -294,5 +297,115 @@ func TestMCPLiveDispatchBoundVerbs(t *testing.T) {
 		Tool: "fluxcd", Kind: "gitrepository", Action: "sync-with-source", Namespace: "flux-system", Name: "podinfo",
 	}); err == nil || !strings.Contains(err.Error(), "only supported for Kustomization and HelmRelease") {
 		t.Errorf("handleManageGitOps GitRepository sync-with-source err = %v, want unsupported error", err)
+	}
+}
+
+func TestMCPLiveDispatchPatchOnlyParityWithGetDenied(t *testing.T) {
+	depGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}
+	stsGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "statefulsets"}
+	dsGVR := schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "daemonsets"}
+	cjGVR := schema.GroupVersionResource{Group: "batch", Version: "v1", Resource: "cronjobs"}
+
+	objs := []runtime.Object{
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "Deployment",
+			"metadata": map[string]any{"name": "web", "namespace": "shop"},
+			"spec":     map[string]any{"replicas": int64(2)},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "StatefulSet",
+			"metadata": map[string]any{"name": "db", "namespace": "shop"},
+			"spec":     map[string]any{"replicas": int64(3)},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "DaemonSet",
+			"metadata": map[string]any{"name": "agent", "namespace": "shop"},
+			"spec":     map[string]any{},
+		}},
+		&unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "batch/v1", "kind": "CronJob",
+			"metadata": map[string]any{"name": "nightly", "namespace": "ops"},
+			"spec":     map[string]any{"suspend": false},
+		}},
+	}
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		depGVR: "DeploymentList",
+		stsGVR: "StatefulSetList",
+		dsGVR:  "DaemonSetList",
+		cjGVR:  "CronJobList",
+	}, objs...)
+	dyn.PrependReactor("get", "*", func(a clienttesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(a.GetResource().GroupResource(), "", nil)
+	})
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true},
+		{Group: "apps", Version: "v1", Kind: "StatefulSet", Name: "statefulsets", Namespaced: true},
+		{Group: "apps", Version: "v1", Kind: "DaemonSet", Name: "daemonsets", Namespaced: true},
+		{Group: "batch", Version: "v1", Kind: "CronJob", Name: "cronjobs", Namespaced: true},
+	}); err != nil {
+		t.Fatalf("InitTestDynamicResourceCache: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	ctx := context.Background()
+	replicas := int32(4)
+	cases := []struct {
+		name string
+		call func() (*mcpsdk.CallToolResult, error)
+	}{
+		{"scale_deployment", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageWorkload(ctx, nil, manageWorkloadInput{Action: "scale", Kind: "deployment", Namespace: "shop", Name: "web", Replicas: &replicas})
+			return res, err
+		}},
+		{"pause_deployment", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageWorkload(ctx, nil, manageWorkloadInput{Action: "pause", Kind: "deployment", Namespace: "shop", Name: "web"})
+			return res, err
+		}},
+		{"resume_deployment", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageWorkload(ctx, nil, manageWorkloadInput{Action: "resume", Kind: "deployment", Namespace: "shop", Name: "web"})
+			return res, err
+		}},
+		{"restart_statefulset", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageWorkload(ctx, nil, manageWorkloadInput{Action: "restart", Kind: "statefulset", Namespace: "shop", Name: "db"})
+			return res, err
+		}},
+		{"restart_daemonset", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageWorkload(ctx, nil, manageWorkloadInput{Action: "restart", Kind: "daemonset", Namespace: "shop", Name: "agent"})
+			return res, err
+		}},
+		{"suspend_cronjob", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageCronJob(ctx, nil, manageCronJobInput{Action: "suspend", Namespace: "ops", Name: "nightly"})
+			return res, err
+		}},
+		{"resume_cronjob", func() (*mcpsdk.CallToolResult, error) {
+			res, _, err := handleManageCronJob(ctx, nil, manageCronJobInput{Action: "resume", Namespace: "ops", Name: "nightly"})
+			return res, err
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dyn.ClearActions()
+			res, err := tc.call()
+			if err != nil {
+				t.Fatalf("%s failed under GET-denied RBAC: %v", tc.name, err)
+			}
+			out := decodeToolResult(t, res)
+			if out["status"] != "ok" {
+				t.Fatalf("%s result = %+v, want status=ok", tc.name, out)
+			}
+			var gets, patches int
+			for _, a := range dyn.Actions() {
+				switch a.GetVerb() {
+				case "get":
+					gets++
+				case "patch":
+					patches++
+				}
+			}
+			if gets != 0 || patches != 1 {
+				t.Fatalf("%s actions: gets=%d patches=%d, want 0/1 (actions=%v)", tc.name, gets, patches, dyn.Actions())
+			}
+		})
 	}
 }

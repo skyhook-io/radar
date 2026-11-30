@@ -114,6 +114,10 @@ type ActionDefinition struct {
 	ValidateGuard    func(pre Precondition) error
 	Prepare          func(ctx context.Context, call ActionCall, params any) (*PreparedAction, error)
 	Replay           func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (EvidenceLookup, error)
+	// ReplayPrepared optionally inspects the live UID-verified object already
+	// fetched by Prepare for same-ID attempt evidence before digest comparison,
+	// closing the checkReplay-to-Prepare race without another Kubernetes read.
+	ReplayPrepared   func(prepared *PreparedAction, digest string, pres []Precondition, executionID string) (EvidenceLookup, error)
 	Dispatch         func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error)
 	useSharedCatalog bool
 }
@@ -375,7 +379,7 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionCall, req pkgactions.ExecuteRequest) (*pkgactions.ExecuteResponse, int, string, *Error) {
 	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "execute")
 	if actionErr != nil {
-		return nil, 0, "rejected", actionErr
+		return nil, 0, actionErr.AuditOutcome, actionErr
 	}
 	params, err := decodeParams(def, req.Parameters)
 	if err != nil {
@@ -389,20 +393,26 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		call.Now = time.Now()
 	}
 
+	replayedResponse := func(result *ExecuteResult) (*pkgactions.ExecuteResponse, int, string) {
+		return &pkgactions.ExecuteResponse{
+			ExecutionID: req.ExecutionID,
+			Outcome:     result.Outcome,
+			Effects:     result.Effects,
+		}, http.StatusOK, "replayed"
+	}
+
 	checkReplay := func() (*pkgactions.ExecuteResponse, int, string, *Error, bool) {
 		if def.Replay == nil {
 			return nil, 0, "", nil, false
 		}
 		ev, replayErr := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 		if replayErr != nil {
-			return nil, 0, "rejected", asActionError(replayErr).WithExecutionID(req.ExecutionID), true
+			ae := asActionError(replayErr).WithExecutionID(req.ExecutionID)
+			return nil, 0, ae.AuditOutcome, ae, true
 		}
 		if ev.Matched && ev.Result != nil {
-			return &pkgactions.ExecuteResponse{
-				ExecutionID: req.ExecutionID,
-				Outcome:     ev.Result.Outcome,
-				Effects:     ev.Result.Effects,
-			}, http.StatusOK, "replayed", nil, true
+			resp, status, outcome := replayedResponse(ev.Result)
+			return resp, status, outcome, nil, true
 		}
 		return nil, 0, "", nil, false
 	}
@@ -414,30 +424,61 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		return resp, status, outcome, replayErr
 	}
 
-	prepareAndVerify := func() (*PreparedAction, *Error) {
+	prepareAndVerify := func() (*PreparedAction, *pkgactions.ExecuteResponse, int, string, *Error) {
 		prepared, err := def.Prepare(ctx, call, params)
 		if err != nil {
-			return nil, asActionError(err).WithExecutionID(req.ExecutionID)
+			prepErr := asActionError(err).WithExecutionID(req.ExecutionID)
+			if shouldRecheckReplayOnPrepareError(def, prepErr) {
+				if resp, status, outcome, replayErr, done := checkReplay(); done {
+					return nil, resp, status, outcome, replayErr
+				}
+			}
+			return nil, nil, 0, prepErr.AuditOutcome, prepErr
 		}
 		if prepared.Target.UID != pres[0].UID {
-			return nil, ErrTargetReplaced("target object was replaced after preview").WithExecutionID(req.ExecutionID)
+			prepErr := ErrTargetReplaced("target object was replaced after preview").WithExecutionID(req.ExecutionID)
+			if shouldRecheckReplayOnPrepareError(def, prepErr) {
+				if resp, status, outcome, replayErr, done := checkReplay(); done {
+					return nil, resp, status, outcome, replayErr
+				}
+			}
+			return nil, nil, 0, prepErr.AuditOutcome, prepErr
+		}
+		if def.ReplayPrepared != nil {
+			ev, replayErr := def.ReplayPrepared(prepared, req.FromPreview.Digest, pres, req.ExecutionID)
+			if replayErr != nil {
+				ae := asActionError(replayErr).WithExecutionID(req.ExecutionID)
+				return nil, nil, 0, ae.AuditOutcome, ae
+			}
+			if ev.Matched && ev.Result != nil {
+				resp, status, outcome := replayedResponse(ev.Result)
+				return nil, resp, status, outcome, nil
+			}
 		}
 		liveDigest, err := ComputeDigest(prepared.DigestInput)
 		if err != nil {
-			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
+			ae := ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to verify preview digest", err).WithExecutionID(req.ExecutionID)
+			return nil, nil, 0, ae.AuditOutcome, ae
 		}
 		if liveDigest != req.FromPreview.Digest {
-			return nil, ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
+			if def.Replay != nil && def.ReplayPrepared == nil {
+				if resp, status, outcome, replayErr, done := checkReplay(); done {
+					return nil, resp, status, outcome, replayErr
+				}
+			}
+			ae := ErrPreviewMismatch("target state or intended change no longer matches preview digest").WithExecutionID(req.ExecutionID)
+			return nil, nil, 0, ae.AuditOutcome, ae
 		}
 		if err := validatePreparedPreconditions(pres, prepared.Preconditions); err != nil {
-			return nil, err.WithExecutionID(req.ExecutionID)
+			ae := err.WithExecutionID(req.ExecutionID)
+			return nil, nil, 0, ae.AuditOutcome, ae
 		}
-		return prepared, nil
+		return prepared, nil, 0, "", nil
 	}
 
-	prepared, prepErr := prepareAndVerify()
-	if prepErr != nil {
-		return nil, 0, prepErr.AuditOutcome, prepErr
+	prepared, replayResp, replayStatus, prepOutcome, prepErr := prepareAndVerify()
+	if replayResp != nil || prepErr != nil {
+		return replayResp, replayStatus, prepOutcome, prepErr
 	}
 	if prepared.Noop {
 		return &pkgactions.ExecuteResponse{
@@ -466,9 +507,9 @@ func (e *Engine) Execute(ctx context.Context, def ActionDefinition, call ActionC
 		}
 
 		sentRV := dispatchPres[0].ResourceVersion
-		prepared2, prepErr2 := prepareAndVerify()
-		if prepErr2 != nil {
-			return nil, 0, prepErr2.AuditOutcome, prepErr2
+		prepared2, replayResp2, replayStatus2, prepOutcome2, prepErr2 := prepareAndVerify()
+		if replayResp2 != nil || prepErr2 != nil {
+			return replayResp2, replayStatus2, prepOutcome2, prepErr2
 		}
 		if prepared2.Preconditions[0].ResourceVersion == sentRV {
 			// Consistent quorum GET still shows the exact RV that was sent, so the
@@ -527,7 +568,7 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 	}
 	pres, actionErr := validateExecutionEnvelope(def, call, req.Target, req.ExecutionID, req.FromPreview, "observe")
 	if actionErr != nil {
-		return nil, actionErr
+		return nil, observeErrorRetryHint(actionErr)
 	}
 
 	call.Target = req.Target
@@ -536,7 +577,7 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 	}
 	ev, err := def.Replay(ctx, call, req.FromPreview.Digest, pres, req.ExecutionID)
 	if err != nil {
-		return nil, asActionError(err).WithExecutionID(req.ExecutionID)
+		return nil, observeErrorRetryHint(asActionError(err).WithExecutionID(req.ExecutionID))
 	}
 	dispatch := pkgactions.ObserveDispatch{State: pkgactions.ObserveStateUnknown, Terminal: ev.EvidenceDestroyed}
 	if ev.Matched {
@@ -546,6 +587,34 @@ func (e *Engine) Observe(ctx context.Context, def ActionDefinition, call ActionC
 		ExecutionID: req.ExecutionID,
 		Dispatch:    dispatch,
 	}, nil
+}
+
+// observeErrorRetryHint suppresses write-reapproval hints on read-only /observe
+// errors so a version or API mismatch never suggests approving a new write,
+// while preserving retry:later for genuinely transient read failures.
+func observeErrorRetryHint(err *Error) *Error {
+	if err == nil || err.Retry != pkgactions.RetryReapprove {
+		return err
+	}
+	cp := *err
+	cp.Retry = pkgactions.RetryNone
+	return &cp
+}
+
+func shouldRecheckReplayOnPrepareError(def ActionDefinition, prepErr *Error) bool {
+	if def.Replay == nil || prepErr == nil {
+		return false
+	}
+	switch prepErr.Code {
+	case pkgactions.ErrCodeActionNotApplicable:
+		return true
+	case pkgactions.ErrCodeTargetNotFound, pkgactions.ErrCodeTargetReplaced:
+		// Native restart evidence lives on the target itself; external-carrier
+		// actions (CronJob trigger) can still recover durable Job evidence.
+		return def.ReplayPrepared == nil
+	default:
+		return false
+	}
 }
 
 func validateExecutionEnvelope(
@@ -641,7 +710,7 @@ func validatePreparedPreconditions(envelope, live []Precondition) *Error {
 }
 
 func canRetryGuardedConflict(dispatchPres []Precondition, err *Error) bool {
-	if err == nil || !err.guardedConflict || !apierrors.IsConflict(err.Cause) {
+	if err == nil || !err.guardedConflict || !apierrors.IsConflict(err.Cause) || apierrors.IsUnexpectedServerError(err.Cause) {
 		return false
 	}
 	return len(dispatchPres) == 1 &&

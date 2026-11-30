@@ -83,27 +83,34 @@ func registerRollbackAction(e *Engine) error {
 
 		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
 		objRef := targetObjectRef(apiVersion, "Deployment", call.Target.Namespace, call.Target.Name, uid)
-		deltas := rollbackImageDeltas(plan)
 
 		noop := plan.SameTemplateExact
 		summary := fmt.Sprintf("Roll back Deployment %s/%s to revision %d (ReplicaSet %s)", call.Target.Namespace, call.Target.Name, params.Revision, plan.ReplicaSetName)
+		changes := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: rollbackImageDeltas(plan)}}
+		detail := rollbackPreviewDetail{
+			Revision:              plan.Revision,
+			ReplicaSetName:        plan.ReplicaSetName,
+			ReplicaSetUID:         string(plan.ReplicaSetUID),
+			ChangedSections:       plan.Diff.ChangedSections,
+			ImageChanges:          plan.Diff.ImageChanges,
+			ChangedAnnotationKeys: plan.Diff.ChangedAnnotationKeys,
+		}
 		if noop {
 			summary = fmt.Sprintf("Deployment %s/%s already runs the pod template of revision %d (no-op)", call.Target.Namespace, call.Target.Name, params.Revision)
+			changes = []pkgactions.Change{}
+			detail = rollbackPreviewDetail{
+				Revision:       plan.Revision,
+				ReplicaSetName: plan.ReplicaSetName,
+				ReplicaSetUID:  string(plan.ReplicaSetUID),
+			}
 		}
 
 		digestChanges := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{}}}
 		return &PreparedAction{
 			Target:  target,
 			Summary: summary,
-			Changes: []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: deltas}},
-			Detail: rollbackPreviewDetail{
-				Revision:              plan.Revision,
-				ReplicaSetName:        plan.ReplicaSetName,
-				ReplicaSetUID:         string(plan.ReplicaSetUID),
-				ChangedSections:       plan.Diff.ChangedSections,
-				ImageChanges:          plan.Diff.ImageChanges,
-				ChangedAnnotationKeys: plan.Diff.ChangedAnnotationKeys,
-			},
+			Changes: changes,
+			Detail:  detail,
 			Preconditions: []Precondition{{
 				Object:          objRef,
 				Strategy:        PreconditionResourceVersion,

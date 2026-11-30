@@ -247,6 +247,14 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 	def.Replay = func(ctx context.Context, call ActionCall, digest string, pres []Precondition, executionID string) (EvidenceLookup, error) {
 		return inspectNativeRestartEvidence(ctx, def, call, digest, pres[0].UID, executionID)
 	}
+	def.ReplayPrepared = func(prepared *PreparedAction, digest string, pres []Precondition, executionID string) (EvidenceLookup, error) {
+		live, ok := prepared.TargetObject.(*unstructured.Unstructured)
+		if !ok || live == nil {
+			return EvidenceLookup{}, nil
+		}
+		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, prepared.Target.Namespace, prepared.Target.Name)
+		return evalNativeRestartEvidence(def, prepared.Target.APIVersion, live, targetDesc, digest, pres[0].UID, executionID)
+	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, digest string, pres []Precondition, executionID string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedRestartState)
@@ -294,6 +302,10 @@ func inspectNativeRestartEvidence(ctx context.Context, def ActionDefinition, cal
 		}
 		return EvidenceLookup{}, ClassifyReadError(err, targetDesc)
 	}
+	return evalNativeRestartEvidence(def, apiVersion, live, targetDesc, digest, expectedUID, executionID)
+}
+
+func evalNativeRestartEvidence(def ActionDefinition, apiVersion string, live *unstructured.Unstructured, targetDesc, digest, expectedUID, executionID string) (EvidenceLookup, error) {
 	if string(live.GetUID()) != expectedUID {
 		// A different UID replaced the previewed workload; its annotations can
 		// never carry evidence for expectedUID.

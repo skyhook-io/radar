@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -173,7 +174,7 @@ func AssessPodEviction(pod corev1.Pod, pdbs []policyv1.PodDisruptionBudget) PodE
 // status cause. Other statuses carrying DisruptionBudget (such as HTTP 403 in
 // Kubernetes 1.37+) return false so callers do not classify them as retry-later.
 func IsPodEvictionPDBDenied(err error) bool {
-	if !apierrors.IsTooManyRequests(err) {
+	if !apierrors.IsTooManyRequests(err) || apierrors.IsUnexpectedServerError(err) {
 		return false
 	}
 	var apiStatus apierrors.APIStatus
@@ -196,8 +197,7 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 	if rc := client.PolicyV1().RESTClient(); rc != nil {
 		// client-go's fake PolicyV1 client returns a typed-nil *rest.RESTClient.
 		if concrete, ok := rc.(*rest.RESTClient); !ok || concrete != nil {
-			var status metav1.Status
-			if err := rc.Post().
+			res := rc.Post().
 				AbsPath("/api/v1").
 				Namespace(eviction.Namespace).
 				Resource("pods").
@@ -205,15 +205,25 @@ func dispatchPodEvictionNoRetry(ctx context.Context, client kubernetes.Interface
 				SubResource("eviction").
 				Body(eviction).
 				MaxRetries(0).
-				Do(ctx).
-				Into(&status); err != nil {
+				Do(ctx)
+			var statusCode int
+			res.StatusCode(&statusCode)
+			// Result.Get decodes using the response's own Kubernetes type metadata
+			// (rejecting typeless JSON like {"status":"Success"}), while supporting
+			// every serializer negotiated by the client (including protobuf).
+			obj, err := res.Get()
+			if err != nil {
+				// Never propagate a StatusError synthesized from a 2xx body (for
+				// example a 200 carrying StatusFailure with code 429) as an HTTP 429
+				// PDB denial.
+				if statusCode >= http.StatusOK && statusCode < http.StatusMultipleChoices {
+					return fmt.Errorf("pod eviction returned HTTP %d without a confirmed Kubernetes Status Success: %s", statusCode, err.Error())
+				}
 				return err
 			}
-			// Result.Into(&status) returns nil without checking status.Status when
-			// decoding into a *metav1.Status; verify explicit StatusSuccess and
-			// return a plain non-StatusError otherwise.
-			if status.Status != metav1.StatusSuccess {
-				return fmt.Errorf("pod eviction response did not confirm %s status (got %q)", metav1.StatusSuccess, status.Status)
+			status, ok := obj.(*metav1.Status)
+			if !ok || status.Status != metav1.StatusSuccess {
+				return fmt.Errorf("pod eviction response did not confirm Kubernetes Status %s (got %T)", metav1.StatusSuccess, obj)
 			}
 			return nil
 		}
