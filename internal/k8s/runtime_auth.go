@@ -82,6 +82,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 	// Informer LISTs share this transport; without a per-request deadline a
 	// LIST that stalls without a TCP reset freezes that kind's cache.
 	clientConfig.Wrap(k8score.WrapRequestDeadlines(serverURL.Path))
+	clientConfig.Wrap(k8score.WrapSingleAttemptWrite)
 	httpClient, err := rest.HTTPClientFor(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes HTTP client: %w", err)
@@ -100,7 +101,6 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 		next:       transport,
 		generation: generation,
 	}
-	observedClient = *k8score.WrapSingleAttemptWriteHTTPClient(&observedClient)
 	// The discovery client needs its own shallow copy: client-go applies its
 	// 32s discovery default only when it builds the http.Client itself, so a
 	// caller-supplied client must replicate it — and the Timeout must NOT land

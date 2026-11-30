@@ -992,16 +992,7 @@ func CloseTestConnectionDynamicCache(conn *Connection) {
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.
 func InstallTestServingConnection(name string, cfg *rest.Config, dyn dynamic.Interface, disc discovery.DiscoveryInterface) (string, error) {
-	RetireServingConnection()
-	clientMu.Lock()
-	contextName = name
-	installedConn.Store(installedConnectionLocked(cfg, &sharedKubernetesClients{dynamic: dyn}))
-	clientMu.Unlock()
-	if _, err := SetTestResourceDiscovery(disc); err != nil {
-		return "", err
-	}
-	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: name})
-	return ServingConnectionID(), nil
+	return installTestServingConnectionClients(name, cfg, &sharedKubernetesClients{dynamic: dyn}, disc)
 }
 
 // InstallTestServingConnectionFromConfig builds shared Kubernetes clients from
@@ -1012,6 +1003,10 @@ func InstallTestServingConnectionFromConfig(name string, cfg *rest.Config, disc 
 	if err != nil {
 		return "", err
 	}
+	return installTestServingConnectionClients(name, cfg, clients, disc)
+}
+
+func installTestServingConnectionClients(name string, cfg *rest.Config, clients *sharedKubernetesClients, disc discovery.DiscoveryInterface) (string, error) {
 	RetireServingConnection()
 	clientMu.Lock()
 	contextName = name
