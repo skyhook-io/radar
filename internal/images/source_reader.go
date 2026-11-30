@@ -858,7 +858,7 @@ func shouldTryNextCredential(c credential, res sourceFetchResult) bool {
 func (r *SourceReader) lookupCachedGroup(g *sourceGroup, strictPolicy bool, creds []credential) (sourceFetchResult, bool) {
 	for _, c := range creds {
 		cacheKey := sourceCacheKey(g.ref, g.platform, g.platformAssumed, strictPolicy, c)
-		if cached, hit := r.getCached(cacheKey); hit && cached.failureReason == "" {
+		if cached, hit := r.getCached(cacheKey); hit && !cached.skipped && cached.failureReason == "" {
 			return cached, true
 		}
 	}
@@ -869,6 +869,9 @@ func (r *SourceReader) lookupCachedGroup(g *sourceGroup, strictPolicy bool, cred
 		cached, hit := r.getCached(cacheKey)
 		if !hit {
 			return sourceFetchResult{}, false
+		}
+		if cached.skipped {
+			continue
 		}
 		if cached.failureReason == "" {
 			return cached, true
@@ -896,6 +899,9 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 	for _, c := range creds {
 		cacheKey := sourceCacheKey(g.ref, g.platform, g.platformAssumed, strictPolicy, c)
 		if cached, hit := r.getCached(cacheKey); hit {
+			if cached.skipped {
+				continue
+			}
 			if cached.failureReason == "" {
 				return cached
 			}
@@ -1114,7 +1120,11 @@ func (r *SourceReader) runCredentialFetch(ctx context.Context, ref name.Referenc
 	// resolve to anonymous so we neither duplicate the request nor cache an
 	// anonymous outcome under the "radar" credential identity.
 	if c.id() != "anonymous" && auth == authn.Anonymous {
-		return sourceFetchResult{skipped: true}
+		// Remember it: ambient credentials rarely appear, and resolving them can
+		// run credential helpers or call a metadata server on every poll.
+		skipped := sourceFetchResult{skipped: true}
+		r.storeCached(cacheKey, skipped, sourceFailureTTL)
+		return skipped
 	}
 
 	res, provRateLimited, provInterrupted, err := r.fetchImageSource(ctx, ref, platform, platformAssumed, strictPolicy, auth)
