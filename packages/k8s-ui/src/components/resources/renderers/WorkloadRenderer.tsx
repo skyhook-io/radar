@@ -23,7 +23,9 @@ import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
 import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
+import { apiVersionToGroup } from '../../../utils/navigation'
 import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
+import { resourceKey } from '../../../utils/resource-refs'
 
 export interface ScalerDiagnosis {
   ref: ResourceRef
@@ -162,10 +164,12 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
 
   // Scale dialog state
   const currentReplicas: number = spec.replicas ?? 1
-  const targetIdentity = `${kind}/${metadata.namespace ?? ''}/${metadata.name ?? ''}/${metadata.uid ?? ''}`
+  const targetLocator = resourceKey(apiVersionToGroup(data?.apiVersion), kind, metadata.namespace ?? '', metadata.name ?? '')
+  const targetIdentity = `${targetLocator}/${metadata.uid ?? ''}`
   const scaleSession = useReviewedActionSession(
     resourceActionAdapter,
     isScaleBlocked ? null : targetIdentity,
+    isScaleBlocked ? null : targetLocator,
   )
   const [legacyScaleTarget, setLegacyScaleTarget] = useState<string | null>(null)
   const [targetReplicas, setTargetReplicas] = useState(currentReplicas)

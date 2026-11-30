@@ -1,6 +1,6 @@
 import { isCoreNode } from '../resources/resource-utils'
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
-import { resourceRefKey } from '../../utils/resource-refs'
+import { resourceKey, resourceRefKey } from '../../utils/resource-refs'
 import { useEffect, useLayoutEffect, useState, useRef, useId } from 'react'
 import {
   RefreshCw,
@@ -364,7 +364,7 @@ export function ResourceActionsBar({
         : resource.group
 
   const actionIdentity = `${resourceTarget.key}/${resourceTarget.uid ?? ''}`
-  const reviewedAction = useReviewedActionSession(resourceActionAdapter, actionIdentity)
+  const reviewedAction = useReviewedActionSession(resourceActionAdapter, actionIdentity, resourceTarget.key)
 
   const startReviewedAction = (
     config: Omit<ReviewedActionStartConfig, 'identity' | 'kind' | 'namespace' | 'name' | 'uid'>,
@@ -1596,8 +1596,14 @@ export function RevisionHistoryDialog({ kind, group, apiVersion, uid, namespace,
   const reviewedRollbackActive = rollbackMode === 'd4'
   const rollbackUnknownReason = resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…"
   const rollbackUnknownId = useId()
-  const targetIdentity = `${kind}/${namespace}/${name}/${uid ?? ''}`
-  const rollbackSession = useReviewedActionSession(resourceActionAdapter, open ? targetIdentity : null)
+  const resolvedGroup = group !== undefined && group !== '' ? group : apiVersion ? apiVersionToGroup(apiVersion) : ''
+  const targetLocator = resourceKey(resolvedGroup, kind, namespace, name)
+  const targetIdentity = `${targetLocator}/${uid ?? ''}`
+  const rollbackSession = useReviewedActionSession(
+    resourceActionAdapter,
+    open ? targetIdentity : null,
+    open ? targetLocator : null,
+  )
 
   const openReviewedRollback = (revision: number) => {
     if (!rollbackActionId) return

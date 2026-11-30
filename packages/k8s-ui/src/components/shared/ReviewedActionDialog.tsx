@@ -43,8 +43,10 @@ export interface ReviewedActionStartConfig {
 
 export interface ReviewedActionDraft {
   config: ReviewedActionStartConfig
+  locator: string | null
   parameters: Record<string, unknown>
   connectionId?: string
+  context?: string
   lockKey: string
   open: boolean
   preview: ResourceActionPreviewResponse | null
@@ -76,77 +78,56 @@ function isTerminalSessionError(error: Error | null | undefined): boolean {
   )
 }
 
-const IDENTITY_DELIMITERS = new Set(['/', '|', ':', '"', ',', '[', ']', '\u0000'])
-
-function hasIdentityDelimiter(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    if (IDENTITY_DELIMITERS.has(value[i])) return true
-  }
-  return false
-}
-
-export function isSameLocatorIdentity(
-  config: Pick<ReviewedActionStartConfig, 'identity' | 'name' | 'uid'>,
-  activeIdentity: string | null,
-): boolean {
-  if (activeIdentity === null) return false
-  if (activeIdentity === config.identity) return true
-
-  const uid = config.uid ?? ''
-  let prefix: string
-  let suffix: string
-
-  if (uid) {
-    const idx = config.identity.lastIndexOf(uid)
-    if (idx <= 0) return false
-    prefix = config.identity.slice(0, idx)
-    suffix = config.identity.slice(idx + uid.length)
-    if (!IDENTITY_DELIMITERS.has(prefix[prefix.length - 1])) return false
-    if (suffix.length > 0 && !IDENTITY_DELIMITERS.has(suffix[0])) return false
-  } else {
-    if (config.identity.length === 0 || !IDENTITY_DELIMITERS.has(config.identity[config.identity.length - 1])) {
-      return false
-    }
-    prefix = config.identity
-    suffix = ''
-  }
-
-  if (config.name && !prefix.includes(config.name)) return false
-  if (activeIdentity.length < prefix.length + suffix.length) return false
-  if (!activeIdentity.startsWith(prefix) || !activeIdentity.endsWith(suffix)) return false
-
-  const nextUid = activeIdentity.slice(prefix.length, activeIdentity.length - suffix.length)
-  return !hasIdentityDelimiter(nextUid)
-}
-
 /**
  * Shared single-target reviewed-action session managing target identity,
  * pinned connection, stale-response guarding, outcome locks, prepare/repreview,
  * clean low-risk auto-execute, and confirm/reapprove.
+ *
+ * Pass `activeLocator` (explicit resource locator key separate from UID) to keep
+ * terminal `target_replaced` guidance visible if a refetch loads the replacement
+ * UID at the same selected locator on the same connection. Omitting it safely
+ * disables cross-UID retention.
  */
 export function useReviewedActionSession(
   adapter: ResourceActionClientAdapter | undefined,
   activeIdentity: string | null,
+  activeLocator?: string | null,
 ): ReviewedActionSession {
   const [draft, setDraft] = useState<ReviewedActionDraft | null>(null)
   const draftRef = useRef<ReviewedActionDraft | null>(null)
   draftRef.current = draft
+  const normalizedLocator = activeLocator || null
   const activeIdentityRef = useRef(activeIdentity)
+  const activeLocatorRef = useRef(normalizedLocator)
   useLayoutEffect(() => {
     activeIdentityRef.current = activeIdentity
-    return () => { activeIdentityRef.current = null }
-  }, [activeIdentity])
+    activeLocatorRef.current = normalizedLocator
+    return () => {
+      activeIdentityRef.current = null
+      activeLocatorRef.current = null
+    }
+  }, [activeIdentity, normalizedLocator])
   const seqRef = useRef(0)
   const executingRef = useRef(false)
 
+  const currentConnectionId = adapter?.getConnectionId?.()
+  const currentContext = adapter?.context
+
   // Keep a terminal target_replaced error visible when a detail refetch loads the
-  // replacement object's new UID at the same selected locator (before or after
-  // execute's catch settles), while still closing on navigation or active work.
+  // replacement object's new UID at the same selected locator on the same
+  // connection (before or after execute's catch settles), while still closing on
+  // navigation, connection switch, null target, or non-terminal work.
   const retainTargetReplaced =
     draft !== null &&
+    adapter !== undefined &&
+    activeIdentity !== null &&
     !draft.isExecuting &&
     isTargetReplacedError(draft.error) &&
-    isSameLocatorIdentity(draft.config, activeIdentity)
+    draft.locator !== null &&
+    normalizedLocator !== null &&
+    draft.locator === normalizedLocator &&
+    draft.connectionId === currentConnectionId &&
+    (!draft.context || !currentContext || draft.context === currentContext)
 
   const staleIdentity =
     draft !== null &&
@@ -326,8 +307,10 @@ export function useReviewedActionSession(
       const retainedLock = adapter.getOutcomeError(lockKey)
       const initial: ReviewedActionDraft = {
         config,
+        locator: activeLocatorRef.current,
         parameters,
         connectionId,
+        context: adapter.context,
         lockKey,
         open: !config.autoExecuteIfClean || retainedLock !== null,
         preview: null,

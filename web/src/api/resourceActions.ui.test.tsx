@@ -1691,29 +1691,34 @@ describe('D4 resource actions UI regression journeys', () => {
     expect(buttonByText('Apply')!.disabled).toBe(true)
   })
 
+  const deploymentWith = (overrides: { name?: string; uid?: string; replicas?: number }) => {
+    const replicas = overrides.replicas ?? DEPLOYMENT_DATA.spec.replicas
+    return {
+      ...DEPLOYMENT_DATA,
+      metadata: {
+        ...DEPLOYMENT_DATA.metadata,
+        ...(overrides.name !== undefined ? { name: overrides.name } : {}),
+        ...(overrides.uid !== undefined ? { uid: overrides.uid } : {}),
+      },
+      spec: { ...DEPLOYMENT_DATA.spec, replicas },
+      status: { readyReplicas: replicas },
+    }
+  }
+
+  const targetReplacedResponse = (name = 'web') =>
+    Response.json(
+      { code: 'target_replaced', message: `Deployment prod/${name} was replaced.`, retry: 'none', dispatch: 'not_dispatched' },
+      { status: 409 },
+    )
+
   it.each(['late', 'early'] as const)(
     'Retains target_replaced execute guidance across same-target UID refetch (%s order) with zero follow-up previews/executes and closes on target switch',
     async (order) => {
       seedD4()
       let replaced = false
       let resolveExecute!: (response: Response) => void
-      const replacedDeployment = {
-        ...DEPLOYMENT_DATA,
-        metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-2' },
-        spec: { replicas: 5, paused: false },
-        status: { readyReplicas: 5 },
-      }
-      const otherDeployment = {
-        ...DEPLOYMENT_DATA,
-        metadata: { name: 'api', namespace: 'prod', uid: 'uid-api' },
-        spec: { replicas: 1, paused: false },
-        status: { readyReplicas: 1 },
-      }
-      const refusalResponse = () =>
-        Response.json(
-          { code: 'target_replaced', message: 'Deployment prod/web was replaced.', retry: 'none', dispatch: 'not_dispatched' },
-          { status: 409 },
-        )
+      const replacedDeployment = deploymentWith({ uid: 'uid-2', replicas: 5 })
+      const otherDeployment = deploymentWith({ name: 'api', uid: 'uid-api', replicas: 1 })
 
       stubFetch(({ url }) => {
         if (url === '/api/resources/deployments/prod/web') {
@@ -1729,7 +1734,7 @@ describe('D4 resource actions UI regression journeys', () => {
           if (order === 'early') {
             return new Promise<Response>((resolve) => { resolveExecute = resolve })
           }
-          return refusalResponse()
+          return targetReplacedResponse()
         }
         return Response.json({})
       })
@@ -1762,7 +1767,7 @@ describe('D4 resource actions UI regression journeys', () => {
         })
         await vi.waitFor(() => expect(document.body.textContent).toContain('Current: 5 replicas'))
         await act(async () => {
-          resolveExecute(refusalResponse())
+          resolveExecute(targetReplacedResponse())
         })
       }
 
@@ -1789,15 +1794,19 @@ describe('D4 resource actions UI regression journeys', () => {
     },
   )
 
-  it('Retains target_replaced across same-locator UID change in ResourceActionsBar without retaining stale previews or crossing targets', async () => {
+  it('Retains target_replaced across same-locator UID change in ResourceActionsBar without crossing targets, connections, or stale previews', async () => {
     seedD4()
+    let deferExecute = true
     let resolveExecute!: (response: Response) => void
     stubFetch(({ url }) => {
       if (url.endsWith('/apps/Deployment/pause/preview')) {
         return Response.json(makePreview('apps/Deployment/pause', { summary: 'Pause rollout for Deployment prod/web.' }))
       }
       if (url.endsWith('/apps/Deployment/pause/execute')) {
-        return new Promise<Response>((resolve) => { resolveExecute = resolve })
+        if (deferExecute) {
+          return new Promise<Response>((resolve) => { resolveExecute = resolve })
+        }
+        return targetReplacedResponse()
       }
       if (url.endsWith('/apps/Deployment/scale/preview')) {
         return Response.json(makePreview('apps/Deployment/scale'))
@@ -1805,49 +1814,29 @@ describe('D4 resource actions UI regression journeys', () => {
       return Response.json({})
     })
 
-    const replacedDeployment = {
-      ...DEPLOYMENT_DATA,
-      metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-2' },
-    }
-    const thirdDeployment = {
-      ...DEPLOYMENT_DATA,
-      metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-3' },
-    }
-    const otherDeployment = {
-      ...DEPLOYMENT_DATA,
-      metadata: { name: 'api', namespace: 'prod', uid: 'uid-api' },
-    }
+    const onPauseDeployment = vi.fn()
+    const onResumeDeployment = vi.fn()
+    const renderPauseBar = (name: string, data: typeof DEPLOYMENT_DATA) =>
+      render(
+        <ActionsBarHarness
+          resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name }}
+          data={data}
+          onPauseDeployment={onPauseDeployment}
+          onResumeDeployment={onResumeDeployment}
+        />,
+      )
 
-    await render(
-      <ActionsBarHarness
-        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
-        data={DEPLOYMENT_DATA}
-        onPauseDeployment={vi.fn()}
-        onResumeDeployment={vi.fn()}
-      />,
-    )
+    const replacedDeployment = deploymentWith({ uid: 'uid-2' })
+    const thirdDeployment = deploymentWith({ uid: 'uid-3' })
+    const otherDeployment = deploymentWith({ name: 'api', uid: 'uid-api' })
 
     // Clean autoExecuteIfClean Pause enters execute, rerenders new UID before refusal settles, then rerenders again after refusal.
+    await renderPauseBar('web', DEPLOYMENT_DATA)
     await act(async () => buttonByText('Pause rollout')!.click())
     await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1))
 
-    await render(
-      <ActionsBarHarness
-        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
-        data={replacedDeployment}
-        onPauseDeployment={vi.fn()}
-        onResumeDeployment={vi.fn()}
-      />,
-    )
-
-    await act(async () => {
-      resolveExecute(
-        Response.json(
-          { code: 'target_replaced', message: 'Deployment prod/web was replaced.', retry: 'none', dispatch: 'not_dispatched' },
-          { status: 409 },
-        ),
-      )
-    })
+    await renderPauseBar('web', replacedDeployment)
+    await act(async () => { resolveExecute(targetReplacedResponse()) })
 
     await vi.waitFor(() => {
       expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
@@ -1857,32 +1846,27 @@ describe('D4 resource actions UI regression journeys', () => {
       expect(buttonByText('Pause rollout')!.disabled).toBe(true)
     })
 
-    // Another UID change on the same locator keeps the terminal guidance open.
-    await render(
-      <ActionsBarHarness
-        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
-        data={thirdDeployment}
-        onPauseDeployment={vi.fn()}
-        onResumeDeployment={vi.fn()}
-      />,
-    )
+    // Another UID change on the same locator and connection keeps the terminal guidance open.
+    await renderPauseBar('web', thirdDeployment)
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
     expect(document.body.textContent).toContain('Target changed')
     expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
 
     // Navigating to a different resource closes the retained dialog immediately.
-    await render(
-      <ActionsBarHarness
-        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api' }}
-        data={otherDeployment}
-        onPauseDeployment={vi.fn()}
-        onResumeDeployment={vi.fn()}
-      />,
-    )
+    await renderPauseBar('api', otherDeployment)
     await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
     expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+    // Switching cluster connection closes a retained target_replaced dialog even at the same locator.
+    deferExecute = false
+    await renderPauseBar('web', DEPLOYMENT_DATA)
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Target changed'))
+    observeConnectionStatus({ connectionId: 'conn-2' })
+    await renderPauseBar('web', replacedDeployment)
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
 
     // Non-terminal active preview still closes immediately on same-locator UID change (no stale preview carried over).
     calls.length = 0
