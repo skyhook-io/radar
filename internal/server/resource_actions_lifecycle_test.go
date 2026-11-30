@@ -1644,7 +1644,7 @@ func TestMountedD4RestartDigestDriftAndFixedTimestampRetry(t *testing.T) {
 	stampRestart := func(rv, execID, provenance string) {
 		dep["metadata"].(map[string]any)["resourceVersion"] = rv
 		dep["spec"].(map[string]any)["template"].(map[string]any)["metadata"].(map[string]any)["annotations"] = map[string]any{
-			k8score.RestartedAtAnnotation:            "2026-06-01T12:00:00Z",
+			k8score.RestartedAtAnnotation:              "2026-06-01T12:00:00Z",
 			resourceactions.ExecutionIDAnnotation:      execID,
 			resourceactions.ActionProvenanceAnnotation: provenance,
 		}
