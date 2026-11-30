@@ -144,6 +144,11 @@ func redactSecretFindings(obj map[string]any) {
 }
 
 func pruneMapDetail(m map[string]any, pod bool) {
+	if meta, ok := m["metadata"].(map[string]any); ok {
+		if annotations, ok := meta["annotations"].(map[string]any); ok {
+			omitLastApplied(annotations)
+		}
+	}
 	// Metadata/spec/container key drops via the shared profiles (annotations
 	// NOT filtered at Detail level). Per-container conditional pruning
 	// (imagePullPolicy rule, env redaction) can't be a path drop — below.
@@ -182,7 +187,12 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 		result["labels"] = secret.Labels
 	}
 	if len(secret.Annotations) > 0 {
-		result["annotations"] = secret.Annotations
+		annotations := make(map[string]any, len(secret.Annotations))
+		for key, value := range secret.Annotations {
+			annotations[key] = value
+		}
+		omitLastApplied(annotations)
+		result["annotations"] = annotations
 	}
 
 	return result
@@ -193,6 +203,29 @@ func minifySecretDetail(secret *corev1.Secret) map[string]any {
 func dropAppliedCopies(obj map[string]any) {
 	metadata, _ := obj["metadata"].(map[string]any)
 	annotations, _ := metadata["annotations"].(map[string]any)
-	delete(annotations, "objectset.rio.cattle.io/applied")
-	delete(annotations, "kubectl.kubernetes.io/last-applied-configuration")
+	delete(annotations, wranglerAppliedAnnotation)
+	delete(annotations, corev1.LastAppliedConfigAnnotation)
+}
+
+// isAppliedManifestAnnotation reports whether key names an annotation that
+// holds a full copy of an applied manifest (kubectl's last-applied, Rancher
+// wrangler's objectset). Such a copy repeats values that redaction hides in
+// the live fields.
+func isAppliedManifestAnnotation(key string) bool {
+	return key == corev1.LastAppliedConfigAnnotation || key == wranglerAppliedAnnotation
+}
+
+const wranglerAppliedAnnotation = "objectset.rio.cattle.io/applied"
+
+// omitLastApplied replaces each applied-manifest annotation with its size. The copy repeats values that redaction
+// hides in the live fields (a Secret's stringData, sensitive env values,
+// credential keys in a custom resource). The note keeps the fact that the
+// object was created with kubectl apply.
+func omitLastApplied(annotations map[string]any) {
+	for key, value := range annotations {
+		if isAppliedManifestAnnotation(key) {
+			text, _ := value.(string)
+			annotations[key] = fmt.Sprintf("[omitted: %d bytes]", len(text))
+		}
+	}
 }

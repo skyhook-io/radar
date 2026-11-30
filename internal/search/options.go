@@ -11,6 +11,10 @@ import (
 type Options struct {
 	// Limit defaults to DefaultLimit when non-positive and is capped at MaxLimit.
 	Limit int
+	// RedactSnippets makes snippets quote fields as the AI detail view
+	// (get_resource) shows them, so a match never displays a value that view
+	// redacts. Agent callers set it.
+	RedactSnippets bool
 	// Include defaults to IncludeSummary.
 	Include IncludeMode
 	// Selection must be resolved for this query, caller and pin against the
