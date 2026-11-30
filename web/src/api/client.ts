@@ -4559,7 +4559,9 @@ export function useAutoPromConnect(): void {
     queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
       prev ? { ...prev, discovering: true } : prev,
     );
+    let sent = false;
     const timeout = window.setTimeout(() => {
+      sent = true;
       // Direct apiFetch (not via the usePrometheusConnect mutation) so the
       // meta-driven toast handler stays silent — the user didn't click anything.
       apiFetch(`${getApiBase()}/prometheus/connect?optional=true`, {
@@ -4591,7 +4593,17 @@ export function useAutoPromConnect(): void {
           attemptedRef.current = null;
         });
     }, delay);
-    return () => window.clearTimeout(timeout);
+    return () => {
+      window.clearTimeout(timeout);
+      if (sent) return;
+      // Canceled before it was sent (an OpenObserve check began, say): forget
+      // the attempt so the probe runs once this context is eligible again.
+      attemptedRef.current = null;
+      queryClient.setQueryData<PrometheusStatus>(
+        ["prometheus-status"],
+        (prev) => (prev?.discovering ? { ...prev, discovering: false } : prev),
+      );
+    };
   }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, sourceChecking, statusLoading, queryClient]);
 }
 
