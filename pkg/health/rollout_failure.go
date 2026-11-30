@@ -28,20 +28,39 @@ func UpdatedRevisionFailure(activity WorkloadRolloutActivity, pods []*corev1.Pod
 		return activity
 	}
 	var failed *corev1.Pod
+	var reason string
 	for _, pod := range pods {
-		if pod.Labels[label] != value || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded || Pod(pod, now).Level != LevelUnhealthy {
+		if pod.Labels[label] != value || pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodFailed || pod.Status.Phase == corev1.PodSucceeded {
+			continue
+		}
+		problem := podCannotStartReason(pod, now)
+		if problem == "" {
 			continue
 		}
 		if failed == nil || pod.Name < failed.Name {
-			failed = pod
+			failed, reason = pod, problem
 		}
 	}
 	if failed == nil {
 		return activity
 	}
-	detail := fmt.Sprintf("%s in the new revision", PodProblemReason(failed, now))
+	detail := fmt.Sprintf("%s in the new revision", reason)
 	if namePod {
-		detail = fmt.Sprintf("%s · Pod %s", PodProblemReason(failed, now), failed.Name)
+		detail = fmt.Sprintf("%s · Pod %s", reason, failed.Name)
 	}
 	return activity.with(RolloutStalled, false, "New revision cannot start", detail)
+}
+
+// podCannotStartReason names why a pod can't run: an unhealthy verdict, or a
+// pod no node could take past the startup grace. Pod() leaves scheduling out
+// of its verdict, and without it a StatefulSet, which has no progress
+// deadline, would read as rolling out forever.
+func podCannotStartReason(pod *corev1.Pod, now time.Time) string {
+	if Pod(pod, now).Level == LevelUnhealthy {
+		return PodProblemReason(pod, now)
+	}
+	if PodCannotSchedule(pod, now) {
+		return corev1.PodReasonUnschedulable
+	}
+	return ""
 }

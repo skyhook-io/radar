@@ -23,4 +23,11 @@ describe('new revision failure on the workload page', () => {
     const crashing = { name: 'web-abc-1', phase: 'Running', reason: 'CrashLoopBackOff', healthLevel: 'unhealthy', updatedRevision: true } as unknown as WorkloadPodInfo
     expect(getWorkloadRolloutActivity(pausedForPromotion, 'Rollout', [crashing]).label).toBe('New revision cannot start')
   })
+
+  it('names a new Pod the scheduler has not placed past its startup grace', () => {
+    const unschedulable = { name: 'web-abc-1', phase: 'Pending', reason: 'Pending', healthLevel: 'degraded', updatedRevision: true, cannotSchedule: true } as unknown as WorkloadPodInfo
+    const activity = getWorkloadRolloutActivity(pausedForPromotion, 'Rollout', [unschedulable])
+    expect(activity.label).toBe('New revision cannot start')
+    expect(activity.detail).toBe('Unschedulable · Pod web-abc-1')
+  })
 })

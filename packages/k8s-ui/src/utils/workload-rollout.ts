@@ -302,10 +302,12 @@ function withUpdatedRevisionFailure(
   // A Pod being deleted or finished (one evicted and already replaced) is no
   // replica of anything, as in pkg/health's UpdatedRevisionFailure.
   const failed = pods
-    .filter((pod) => pod.updatedRevision === true && pod.healthLevel === 'unhealthy' && !pod.terminating && pod.phase !== 'Failed' && pod.phase !== 'Succeeded')
+    .filter((pod) => pod.updatedRevision === true && (pod.healthLevel === 'unhealthy' || pod.cannotSchedule) && !pod.terminating && pod.phase !== 'Failed' && pod.phase !== 'Succeeded')
     .sort((a, b) => a.name.localeCompare(b.name))[0]
   if (!failed) return rollout
-  const reason = failed.reason || failed.lastTerminationReason || failed.phase || 'Pod failed'
+  const reason = failed.healthLevel !== 'unhealthy' && failed.cannotSchedule
+    ? 'Unschedulable'
+    : failed.reason || failed.lastTerminationReason || failed.phase || 'Pod failed'
   return merge(rollout, 'stalled', false, 'New revision cannot start', `${reason} · Pod ${failed.name}`)
 }
 

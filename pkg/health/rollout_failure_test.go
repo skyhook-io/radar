@@ -55,3 +55,37 @@ func TestUpdatedRevisionFailure(t *testing.T) {
 		t.Fatalf("still applying = %+v", got)
 	}
 }
+
+func unschedulablePod(name string, created time.Time) *corev1.Pod {
+	return &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "shop", Labels: map[string]string{"pod-template-hash": "new"}, CreationTimestamp: metav1.Time{Time: created}},
+		Status: corev1.PodStatus{Phase: corev1.PodPending, Conditions: []corev1.PodCondition{{
+			Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable,
+		}}},
+	}
+}
+
+// A StatefulSet has no progress deadline, so a new Pod no node can take would
+// otherwise read as rolling out forever. Inside the startup grace a cluster
+// autoscaler may still be adding the node.
+func TestUpdatedRevisionFailureUnschedulable(t *testing.T) {
+	now := time.Now()
+	rolling := WorkloadRolloutActivity{Phase: RolloutProgressing, Active: true, Label: "Rolling out"}
+
+	stuck := unschedulablePod("web-new-a", now.Add(-6*time.Minute))
+	got := UpdatedRevisionFailure(rolling, []*corev1.Pod{stuck}, "pod-template-hash", "new", true, now)
+	if got.Phase != RolloutStalled || got.Label != "New revision cannot start" || got.Detail != "Unschedulable · Pod web-new-a" {
+		t.Fatalf("unschedulable past the grace = %+v", got)
+	}
+
+	fresh := unschedulablePod("web-new-a", now.Add(-time.Minute))
+	if got := UpdatedRevisionFailure(rolling, []*corev1.Pod{fresh}, "pod-template-hash", "new", true, now); got != rolling {
+		t.Fatalf("unschedulable inside the grace = %+v", got)
+	}
+
+	gated := unschedulablePod("web-new-a", now.Add(-time.Hour))
+	gated.Status.Conditions[0].Reason = corev1.PodReasonSchedulingGated
+	if got := UpdatedRevisionFailure(rolling, []*corev1.Pod{gated}, "pod-template-hash", "new", true, now); got != rolling {
+		t.Fatalf("scheduling-gated Pod = %+v", got)
+	}
+}
