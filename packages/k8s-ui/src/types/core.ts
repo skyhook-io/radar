@@ -208,6 +208,7 @@ export interface FeatureCapabilities {
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
+  workloadSource?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
   cnpgPostureChecks?: boolean

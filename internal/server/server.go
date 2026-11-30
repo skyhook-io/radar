@@ -897,6 +897,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/runs", s.handleWorkloadRuns)
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
+			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -1629,6 +1630,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
+		WorkloadSource:               true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
 		CNPGPostureChecks:            true,
