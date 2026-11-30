@@ -27,7 +27,7 @@ export type TraefikCertificateState = 'read' | 'denied' | 'loading' | 'notCollec
 /** One variant per TLS mode; a secret's notAfter is present only when its certificate was read. */
 export type TraefikTLSFact =
   | { mode: 'secret'; secret: string; certificate: Exclude<TraefikCertificateState, 'read'> }
-  | { mode: 'secret'; secret: string; certificate: 'read'; notAfter?: string }
+  | { mode: 'secret'; secret: string; certificate: 'read'; notAfter?: string; warningSeconds?: number }
   | { mode: 'resolver'; resolver: string }
   | { mode: 'default' }
   | { mode: 'none' }

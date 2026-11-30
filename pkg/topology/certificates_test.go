@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/health"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
@@ -37,6 +38,15 @@ func genTLSSecret(t *testing.T, namespace, name string, daysFromNow int) *corev1
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Type:       corev1.SecretTypeTLS,
 		Data:       map[string][]byte{"tls.crt": pemBytes},
+	}
+}
+
+func TestGetCertificateExpiryIncludesSealedSecretsKey(t *testing.T) {
+	secret := genTLSSecret(t, "app", "sealed-key", 15)
+	secret.Labels = map[string]string{"sealedsecrets.bitnami.com/sealed-secrets-key": "active"}
+	got, err := GetCertificateExpiry(&mockProvider{secrets: []*corev1.Secret{secret}}, nil, health.CertificateExpiryPolicy{})
+	if err != nil || got["app/sealed-key"].Expiry == "" {
+		t.Fatalf("sealed key expiry missing: %v, %v", got, err)
 	}
 }
 
@@ -86,7 +96,7 @@ func TestGetCertificateExpiry_NamespaceFiltering(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := GetCertificateExpiry(prov, tc.namespaces)
+			got, err := GetCertificateExpiry(prov, tc.namespaces, health.CertificateExpiryPolicy{})
 			if err != nil {
 				t.Fatalf("GetCertificateExpiry: %v", err)
 			}
@@ -106,7 +116,7 @@ func TestGetCertificateExpirySkipsUnreadableServingCertificate(t *testing.T) {
 	secret := genTLSSecret(t, "demo", "gateway", 120)
 	broken := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("invalid DER")})
 	secret.Data[corev1.TLSCertKey] = append(broken, secret.Data[corev1.TLSCertKey]...)
-	got, err := GetCertificateExpiry(&mockProvider{secrets: []*corev1.Secret{secret}}, nil)
+	got, err := GetCertificateExpiry(&mockProvider{secrets: []*corev1.Secret{secret}}, nil, health.CertificateExpiryPolicy{})
 	if err != nil || len(got) != 0 {
 		t.Fatalf("unexpected serving certificate expiry: %v, %v", got, err)
 	}
@@ -119,7 +129,7 @@ func TestGetCertificateExpiry_ExpiredFlag(t *testing.T) {
 			genTLSSecret(t, "ns", "valid", 10),
 		},
 	}
-	got, err := GetCertificateExpiry(prov, nil)
+	got, err := GetCertificateExpiry(prov, nil, health.CertificateExpiryPolicy{})
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}

@@ -33,6 +33,7 @@ import (
 	"github.com/skyhook-io/radar/internal/timeline"
 	versionpkg "github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/argoapi"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/prom"
 )
 
@@ -40,8 +41,9 @@ var clusterConnectionProbe = k8s.TestClusterConnection
 
 // AppConfig holds all parsed configuration for the Radar application.
 type AppConfig struct {
-	Kubeconfig     string
-	KubeconfigDirs []string
+	CertificateExpiryPolicy health.CertificateExpiryPolicy
+	Kubeconfig              string
+	KubeconfigDirs          []string
 	// Zero value is the deliberate one: an entrypoint that never sets this
 	// starts on the kubeconfig's current-context. Only cmd/desktop opts in.
 	RestoreLastDesktopContext   bool
@@ -132,6 +134,7 @@ func SetGlobals(cfg AppConfig) {
 	k8s.ForceNamespaceScope = cfg.NamespaceScope
 	server.DefaultPodShellCommand = cfg.PodShellDefault
 	versionpkg.SetCurrent(cfg.Version)
+	k8s.CertificateExpiryPolicy = cfg.CertificateExpiryPolicy
 }
 
 // NamespaceFanoutError reports a --namespaces list that, with the kubeconfig
@@ -451,6 +454,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		kubecostClusterIDContext = costConfig.ClusterIDContext
 	}
 	effectiveCfg := &config.Config{
+		CertificateWarningPercent: cfg.CertificateExpiryPolicy.Setting(),
 		Kubeconfig:                cfg.Kubeconfig,
 		KubeconfigDirs:            cfg.KubeconfigDirs,
 		Namespace:                 cfg.Namespace,

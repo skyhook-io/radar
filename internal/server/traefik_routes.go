@@ -88,13 +88,14 @@ type traefikBackendFact struct {
 // traefikTLSFact: Mode secret|resolver|default|none. Certificate is
 // read|denied|loading|notCollected|failed|notFound|notTLS for a secret;
 // notLoaded only when no reader was wired. Only read carries
-// NotAfter.
+// NotAfter, and WarningSeconds: how close to expiry the route warns.
 type traefikTLSFact struct {
-	Mode        string     `json:"mode"`
-	Secret      string     `json:"secret,omitempty"`
-	Resolver    string     `json:"resolver,omitempty"`
-	Certificate string     `json:"certificate,omitempty"`
-	NotAfter    *time.Time `json:"notAfter,omitempty"`
+	Mode           string     `json:"mode"`
+	Secret         string     `json:"secret,omitempty"`
+	Resolver       string     `json:"resolver,omitempty"`
+	Certificate    string     `json:"certificate,omitempty"`
+	NotAfter       *time.Time `json:"notAfter,omitempty"`
+	WarningSeconds float64    `json:"warningSeconds,omitempty"`
 }
 
 type traefikMiddlewareUse struct {
@@ -119,7 +120,7 @@ type traefikRoutesInput struct {
 	NSVisible             func(ns string) bool
 	Service               func(ns, name string) (*corev1.Service, bool)
 	Pods                  func(ns string, sel labels.Selector) ([]*corev1.Pod, error)
-	Cert                  func(ns, name string) (state string, notAfter *time.Time)
+	Cert                  func(ns, name string) (state string, notBefore, notAfter *time.Time)
 	Now                   time.Time
 	// Limit caps the full rows; 0 is no cap.
 	Limit int
@@ -340,10 +341,13 @@ func traefikTLS(route *unstructured.Unstructured, in traefikRoutesInput) traefik
 	if secret, _ := tls["secretName"].(string); secret != "" {
 		fact := traefikTLSFact{Mode: "secret", Secret: secret, Certificate: "notLoaded"}
 		if in.Cert != nil {
-			state, notAfter := in.Cert(route.GetNamespace(), secret)
+			state, notBefore, notAfter := in.Cert(route.GetNamespace(), secret)
 			fact.Certificate = state
 			if state == "read" {
 				fact.NotAfter = notAfter
+				if notAfter != nil {
+					fact.WarningSeconds = traefikCertWarningWindow(notBefore, notAfter).Seconds()
+				}
 			}
 		}
 		return fact
@@ -388,7 +392,7 @@ func traefikRowProblems(row traefikRouteRow, now time.Time) []string {
 	add("middleware_missing", missingMw)
 	if row.TLS.Certificate == "read" && row.TLS.NotAfter != nil {
 		add("cert_expired", row.TLS.NotAfter.Before(now))
-		add("cert_expiring", !row.TLS.NotAfter.Before(now) && row.TLS.NotAfter.Sub(now) <= traefikCertExpiringWithin)
+		add("cert_expiring", !row.TLS.NotAfter.Before(now) && row.TLS.NotAfter.Sub(now).Seconds() <= row.TLS.WarningSeconds)
 	}
 	return problems
 }
@@ -573,14 +577,14 @@ func (s *Server) handleTraefikRoutes(w http.ResponseWriter, r *http.Request) {
 			}
 			return lister.Pods(ns).List(sel)
 		},
-		Cert: func(ns, name string) (string, *time.Time) {
+		Cert: func(ns, name string) (string, *time.Time, *time.Time) {
 			key := [2]string{ns, name}
 			a, ok := certMemo[key]
 			if !ok {
 				a = readTraefikCert(s, r, cache, ns, name)
 				certMemo[key] = a
 			}
-			return a.state, a.notAfter
+			return a.state, a.notBefore, a.notAfter
 		},
 		Now: time.Now(),
 	}
@@ -673,8 +677,15 @@ func rowUsesMiddleware(row traefikRouteRow, ns, name string) bool {
 }
 
 type traefikCertAnswer struct {
-	state    string
-	notAfter *time.Time
+	state               string
+	notBefore, notAfter *time.Time
+}
+
+// traefikCertWarningWindow keeps the route's 14-day warning, shortened to the
+// certificate's own warning window so a short-lived certificate isn't flagged
+// for its whole life.
+func traefikCertWarningWindow(notBefore, notAfter *time.Time) time.Duration {
+	return min(traefikCertExpiringWithin, k8s.CertificateExpiryPolicy.Resolve(notBefore, notAfter).WarningWindow)
 }
 
 // readTraefikCert reads only a TLS Secret's expiry, where the caller may
@@ -698,7 +709,7 @@ func readTraefikCert(s *Server, r *http.Request, cache *k8s.ResourceCache, ns, n
 	if !isTLS || cert.NotAfter == nil {
 		return traefikCertAnswer{state: "notTLS"}
 	}
-	return traefikCertAnswer{state: "read", notAfter: cert.NotAfter}
+	return traefikCertAnswer{state: "read", notBefore: cert.NotBefore, notAfter: cert.NotAfter}
 }
 
 // traefikUnreadSecretState says why a namespace's Secrets can't be read from
