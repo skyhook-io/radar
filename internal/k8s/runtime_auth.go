@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -380,17 +379,16 @@ func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) e
 	if config == nil {
 		return errors.New("Kubernetes config is not initialized")
 	}
-	rawHost := strings.TrimSpace(config.Host)
-	if rawHost == "" {
+	if strings.TrimSpace(config.Host) == "" {
 		return errors.New("Kubernetes API host is empty")
 	}
-	if !strings.Contains(rawHost, "://") {
-		rawHost = "https://" + rawHost
-	}
-	endpoint, err := url.Parse(rawHost)
+	// Resolve the endpoint the way the serving client does, before credentials
+	// are stripped: a scheme-less host is HTTP unless TLS settings make it HTTPS.
+	endpoint, _, err := rest.DefaultServerUrlFor(config)
 	if err != nil || endpoint.Hostname() == "" {
 		return fmt.Errorf("invalid Kubernetes API host %q", config.Host)
 	}
+	rawHost := endpoint.String()
 
 	// Strip every credential carrier so this is a pure reachability check —
 	// including client certs and transport wrappers, which CopyConfig carries

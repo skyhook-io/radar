@@ -2,12 +2,17 @@ package k8s
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"sync/atomic"
 	"time"
 
 	"k8s.io/client-go/rest"
 )
+
+// ErrClusterUnreachable refuses a write while the serving connection's API
+// server doesn't answer reachability checks. Nothing was sent.
+var ErrClusterUnreachable = errors.New("cluster API server unreachable")
 
 // reachabilitySettings is how admissions watch their API server; nil until
 // the binary opts in, because test fixtures admit connections to invented
@@ -114,8 +119,10 @@ func setAPIUnreachable(id string, unreachable bool) {
 	}
 	status, changed := updateConnectionStatusLocked(connectionStatus)
 	connectionStatusMu.Unlock()
+	// Observers only: reachability is not a lifecycle transition, so the auth
+	// pipeline's connected/disconnected hooks must not run for it.
 	if changed {
-		connectionStatusChanged(status)
+		notifyConnectionChange(status)
 	}
 }
 

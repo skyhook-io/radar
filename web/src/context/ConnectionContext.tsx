@@ -526,6 +526,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
     sseActiveRef.current = true
     sseGenerationRef.current += 1
     observeConnectionStatus(status)
+    const previousState = connectionRef.current.state
     setConnection(prev => {
       // Don't transition back to 'connecting' from 'connected'. This happens when the
       // pod restarts and the SSE reconnects while the new pod's K8s cache is still
@@ -544,7 +545,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       return status
     })
 
-    if (status.state === 'connected') {
+    // A frame that only says the API server stopped answering is not a
+    // reconnect: refetching now would just fail against the dead endpoint.
+    const onlyLostReachability = status.state === 'connected' && Boolean(status.apiUnreachableSince) && previousState === 'connected'
+    if (status.state === 'connected' && !onlyLostReachability) {
       refreshCachesOnConnect()
     }
   }, [refreshCachesOnConnect])

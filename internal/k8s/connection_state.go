@@ -108,6 +108,7 @@ func RetireServingConnection() {
 		status.State = StateConnecting
 	}
 	status.ConnectionID = ""
+	status.APIUnreachableSince = ""
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
@@ -246,6 +247,7 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 	conn.done = make(chan struct{})
 	conn.apiUnreachableSince = time.Time{}
 	serving = conn
+	id, done := conn.id, conn.done
 	status, changed := updateConnectionStatusLocked(status)
 	connectionStatusMu.Unlock()
 	clientMu.RUnlock()
@@ -259,7 +261,7 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 		start()
 	}
 	if settings := reachabilitySettings.Load(); settings != nil {
-		go watchReachability(conn, conn.id, conn.done, *settings)
+		go watchReachability(conn, id, done, *settings)
 	}
 	return true
 }
@@ -361,17 +363,14 @@ func clusterReachableNow(timeout time.Duration) bool {
 	return clusterLivenessProbe(ctx) == nil
 }
 
+// defaultClusterLivenessProbe checks the serving connection's endpoint without
+// credentials, so a hung exec plugin can't hold it past its deadline.
 func defaultClusterLivenessProbe(ctx context.Context) error {
-	client := GetClient()
-	if client == nil {
-		return errors.New("kubernetes client is not initialized")
+	admission, ok := ServingAdmission()
+	if !ok {
+		return errors.New("no serving connection")
 	}
-	restClient := client.Discovery().RESTClient()
-	if restClient == nil {
-		return errors.New("kubernetes discovery client is not initialized")
-	}
-	_, err := restClient.Get().AbsPath("/version").Do(ctx).Raw()
-	return err
+	return defaultRuntimeAuthEndpointProbe(ctx, admission.Connection().ConfigCopy())
 }
 
 func isClusterUnreachableMessage(message string) bool {

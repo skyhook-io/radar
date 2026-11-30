@@ -346,7 +346,6 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 		log.Fatalf("Invalid startup configuration: %v", err)
 	}
 	helm.Initialize(connectionruntime.HelmMemoFor)
-	k8s.EnableReachabilityChecks()
 	if k8s.IsInCluster() && config.Load().OpenObserve != nil {
 		log.Print(openobserve.IgnoredInClusterMessage)
 	}

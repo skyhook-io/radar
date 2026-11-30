@@ -559,6 +559,7 @@ func main() {
 	// zero entry mutates the corresponding exported variable in the k8s
 	// package. Must run before InitializeK8s so the first connect attempt
 	// already observes the operator-chosen bounds.
+	k8s.EnableReachabilityChecks()
 	k8s.ConfigureDeadlines(k8s.DeadlineOptions{
 		ContextSwitchTimeout: *contextSwitchTimeout,
 		FirstPaintBackstop:   *firstPaintBackstop,

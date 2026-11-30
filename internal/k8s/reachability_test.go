@@ -3,6 +3,9 @@ package k8s
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -144,5 +147,30 @@ func TestReachabilityNeverFlagsADisconnectedStatus(t *testing.T) {
 	SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: "watched", ErrorType: "auth-rejected"})
 	if got := GetConnectionStatus(); got.APIUnreachableSince != "" || got.ConnectionID != id {
 		t.Fatalf("status = %+v, want the flag hidden while disconnected", got)
+	}
+}
+
+// A kubeconfig may name a plain-HTTP endpoint without a scheme (a local proxy).
+// The serving client treats it as HTTP; the probe must too, or a healthy
+// cluster would be flagged forever and refuse every write.
+func TestReachabilityProbeUsesTheServingClientsScheme(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(server.Close)
+	host := strings.TrimPrefix(server.URL, "http://")
+	if err := defaultRuntimeAuthEndpointProbe(context.Background(), &rest.Config{Host: host}); err != nil {
+		t.Fatalf("scheme-less HTTP endpoint: %v, want reachable", err)
+	}
+}
+
+func TestRetirementClearsThePublishedFlag(t *testing.T) {
+	p := &scriptedProbe{}
+	installWatchedConnection(t, p)
+	p.fail.Store(true)
+	waitForStatus(t, "the flag", func(s ConnectionStatus) bool { return s.APIUnreachableSince != "" })
+	RetireServingConnection()
+	if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
+		t.Fatalf("retired connection's flag still published: %+v", got)
 	}
 }

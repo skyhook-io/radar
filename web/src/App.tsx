@@ -2008,7 +2008,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   className={`block w-2.5 h-2.5 shrink-0 rounded-full ${
                     clusterConnectionState === 'disconnected' || liveUpdatesDisconnected
                       ? 'bg-red-500'
-                      : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
+                      : apiUnreachable
+                        ? 'bg-amber-400'
+                        : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
                         ? 'bg-amber-400 animate-pulse'
                         : 'bg-green-500'
                   }`}

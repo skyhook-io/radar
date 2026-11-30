@@ -388,6 +388,10 @@ func TestBoundWriteRefusedWhileAPIUnreachable(t *testing.T) {
 			t.Fatalf("header %q: code=%d called=%v body=%s", header, rec.Code, called, rec.Body)
 		}
 	}
+	// Reviewed resource actions admit through the same check, in their own envelope.
+	if _, rerr := s.admitResourceAction(restartRequest(idA)); rerr == nil || rerr.Status != http.StatusServiceUnavailable || !strings.Contains(rerr.Message, "can't reach") {
+		t.Fatalf("resource action while unreachable: %+v", rerr)
+	}
 	rec := httptest.NewRecorder()
 	s.bindWrite(func(http.ResponseWriter, *http.Request) {})(rec, restartRequest("stale-id"))
 	if rec.Code != http.StatusConflict {
