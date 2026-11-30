@@ -329,12 +329,9 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 			callbacks.Add(1)
 		}
 	})
-	var beforeSwitchCalls atomic.Int32
-	var beforeSwitchArg atomic.Value
-	OnBeforeContextSwitch(func(contextName string) {
-		beforeSwitchCalls.Add(1)
-		beforeSwitchArg.Store(contextName)
-	})
+	var effects atomic.Int32
+	RegisterAdmissionEffect(func(AdmissionEvent) { effects.Add(1) })
+	before, beforeStatus := Current(), GetConnectionStatus()
 	admission, err := CaptureServingConnection()
 	if err != nil {
 		t.Fatalf("capture serving connection: %v", err)
@@ -368,13 +365,8 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 	if probes.Load() != 1 {
 		t.Fatalf("confirmation probes = %d, want 1", probes.Load())
 	}
-	// Quiesce-in-place contract: fired exactly once, with the CURRENT context
-	// (consumers must not infer "changed" by comparing against the active name).
-	if beforeSwitchCalls.Load() != 1 {
-		t.Fatalf("before-switch callbacks = %d, want 1", beforeSwitchCalls.Load())
-	}
-	if got := beforeSwitchArg.Load(); got != GetContextName() {
-		t.Fatalf("before-switch context = %v, want the current context %q", got, GetContextName())
+	if Current() != before || status.Context != beforeStatus.Context || effects.Load() != 0 {
+		t.Fatalf("auth demotion changed the selected context or ran an admission effect: %+v, effects %d", status, effects.Load())
 	}
 	if currentOperationGen() == genBefore {
 		t.Fatal("demotion did not cancel ongoing operations (operation generation unchanged)")
@@ -815,19 +807,16 @@ func TestPerformContextSwitchIfOperationCurrentAbortsWhenSuperseded(t *testing.T
 	if err != nil {
 		t.Fatalf("capture serving connection: %v", err)
 	}
-	var beforeSwitchFired atomic.Int32
-	OnBeforeContextSwitch(func(string) { beforeSwitchFired.Add(1) })
-
 	observedGen := currentOperationGen()
-	CancelOngoingOperations()
+	operation, _ := CancelOngoingOperations()
 
 	err = PerformContextSwitchIfOperationCurrent("any-context", observedGen)
 	if !errors.Is(err, ErrReconnectSuperseded) {
 		t.Fatalf("error = %v, want ErrReconnectSuperseded", err)
 	}
-	if admissionRetired(admission) || beforeSwitchFired.Load() != 0 {
-		t.Fatalf("superseded reconnect ran teardown: retired=%t beforeSwitch=%d",
-			admissionRetired(admission), beforeSwitchFired.Load())
+	if admissionRetired(admission) || operation.Err() != nil {
+		t.Fatalf("superseded reconnect ran teardown: retired=%t operation=%v",
+			admissionRetired(admission), operation.Err())
 	}
 }
 
@@ -1696,6 +1685,8 @@ func TestAuthRecoveryReopensClosedCandidateWithoutBrowser(t *testing.T) {
 		err       error
 	}
 	results := make(chan recoveryResult, 2)
+	var effects []AdmissionEvent
+	RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
 	setRuntimeAuthReconnect(func(name string, generation uint64) error {
 		err := reconnectRuntimeAuth(name, generation)
 		results <- recoveryResult{Current(), GetConnectionStatus(), err}
@@ -1726,5 +1717,8 @@ func TestAuthRecoveryReopensClosedCandidateWithoutBrowser(t *testing.T) {
 		after.ContextBinding() != before.ContextBinding() || after.ID() == before.ID() ||
 		after.ID() == "" || after.PortForwards().Closed() || RuntimeAuthRecoveryOwed() {
 		t.Fatal("recovery did not open a fresh admission for the demoted target")
+	}
+	if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: before.ContextName()}); len(effects) != 1 || effects[0] != want {
+		t.Fatalf("recovery effects = %+v, want [%+v]", effects, want)
 	}
 }

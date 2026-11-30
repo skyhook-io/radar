@@ -277,9 +277,8 @@ func confirmRuntimeAuthFailure(generation, operationGeneration uint64) {
 	// episode's escalated one.
 	resetInconclusiveStreak()
 
-	// The whole teardown below runs while holding contextOpMu: connection-change
-	// and before-switch callbacks must never take contextOpMu or trigger a
-	// synchronous context operation, or this deadlocks.
+	// Connection-change observers run under contextOpMu during demotion and
+	// must not start another synchronous context operation.
 	currentContext := GetContextName()
 	// The raw error stays in the log only — exec-plugin failures can embed
 	// credential material (a malformed plugin's stdout is quoted verbatim by
@@ -290,9 +289,6 @@ func confirmRuntimeAuthFailure(generation, operationGeneration uint64) {
 	}
 	log.Printf("[k8s] Runtime Kubernetes authentication lost for context %q (%s); stopping cluster-backed work",
 		SanitizeForLog(currentContext), SanitizeForLog(demotionErr.Error()))
-	// Quiesce-in-place: fired with the current context so registered
-	// consumers cancel cluster-bound work; no actual switch follows.
-	notifyBeforeContextSwitch(currentContext)
 	CancelOngoingOperations()
 	ResetAllSubsystems()
 	startRuntimeAuthRecovery()

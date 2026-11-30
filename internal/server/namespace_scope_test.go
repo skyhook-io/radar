@@ -1151,7 +1151,7 @@ func TestLoadSavedNamespacePreference_PostBeforeFirstLoadBurnsSeed(t *testing.T)
 // finalizePostContextSwitch takes nsPickMu itself; no caller may hold it.
 // This pins the lock discipline: it must complete promptly when nothing
 // holds the lock, and the rescope path in handleSetActiveNamespace releases
-// the lock before any k8s operation whose callbacks reach finalize.
+// the lock free while it waits for the admission that reaches finalize.
 func TestFinalizePostContextSwitch_TakesNsPickMuItself(t *testing.T) {
 	s := newTestServer(t)
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"alpha"})

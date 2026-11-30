@@ -572,11 +572,24 @@ func SetTestIntegrations(set io.Closer) func() {
 	}
 }
 
+func SnapshotTestAdmissionHooks() func() {
+	effect := admissionEffect
+	connectionCallbacksMu.RLock()
+	callbacks := connectionCallbacks
+	connectionCallbacksMu.RUnlock()
+	return func() {
+		RegisterAdmissionEffect(effect)
+		connectionCallbacksMu.Lock()
+		connectionCallbacks = callbacks
+		connectionCallbacksMu.Unlock()
+	}
+}
+
 func AdmitTestIntegrations(build func(context.Context, *Connection) (io.Closer, func())) bool {
 	contextOpMu.Lock()
 	defer contextOpMu.Unlock()
 	conn := Current()
-	return admit(context.Background(), conn, ConnectionStatus{State: StateConnected, Context: conn.ContextName()}, build)
+	return admit(context.Background(), conn, ConnectionStatus{State: StateConnected, Context: conn.ContextName()}, AdmissionStartup, "", build)
 }
 
 func PublishTestConnectionStatus(status ConnectionStatus) {
@@ -587,7 +600,7 @@ func PublishTestConnectionStatus(status ConnectionStatus) {
 		}
 		build := Current()
 		clientMu.Unlock()
-		admit(context.Background(), build, status, nil)
+		admit(context.Background(), build, status, AdmissionStartup, "", nil)
 		return
 	}
 	SetConnectionStatus(status)
@@ -746,10 +759,9 @@ func ResetTestState() {
 	connectionCallbacksMu.Unlock()
 
 	contextSwitchMu.Lock()
-	beforeContextSwitchCallbacks = nil
-	contextSwitchCallbacks = nil
 	contextSwitchProgressCallbacks = nil
 	contextSwitchMu.Unlock()
+	admissionEffect = nil
 
 	runtimeAuthChecksMu.Lock()
 	runtimeAuthChecks = make(map[uint64]struct{})
