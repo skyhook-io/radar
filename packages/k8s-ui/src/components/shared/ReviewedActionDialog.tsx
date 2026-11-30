@@ -215,11 +215,20 @@ export function useReviewedActionSession(
         config.onCompleted?.(result)
       } catch (err) {
         if (seqRef.current !== seq) return
-        if (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity) {
+        const error = err instanceof Error ? err : new Error(String(err))
+        const canRetainTargetReplaced =
+          isTargetReplacedError(error) &&
+          activeIdentityRef.current !== null &&
+          current.locator !== null &&
+          activeLocatorRef.current === current.locator &&
+          current.connectionId === adapter.getConnectionId?.()
+        if (
+          !canRetainTargetReplaced &&
+          (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity)
+        ) {
           setDraft(null)
           return
         }
-        const error = err instanceof Error ? err : new Error(String(err))
         const invalidatePreview =
           isTargetReplacedError(error) || isConnectionChangedError(error) || requiresReapproval(error)
         setDraft((prev) =>

@@ -111,11 +111,15 @@ export function PodEvictAction({ pod, adapter, access, enabled = true }: PodEvic
   const effectiveAccess = access ?? queriedAccess
   const canOffer = enabled && supported && effectiveAccess === 'allowed' && isPodEvictEligible(pod)
 
+  const activeLocator =
+    enabled && namespace && name
+      ? JSON.stringify([currentConnectionId ?? '', adapter.context ?? '', namespace, name])
+      : null
   const activeIdentity =
-    enabled && podUID && namespace && name
+    activeLocator && podUID
       ? JSON.stringify([currentConnectionId ?? '', adapter.context ?? '', namespace, name, podUID])
       : null
-  const session = useReviewedActionSession(adapter, activeIdentity)
+  const session = useReviewedActionSession(adapter, activeIdentity, activeLocator)
 
   const openDialog = () => {
     if (!activeIdentity) return

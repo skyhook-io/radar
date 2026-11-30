@@ -786,6 +786,106 @@ describe('PodEvictAction integration on shared D4 dialog and adapter', () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['resource', 'pods', 'shop', 'checkout-0'] })
   })
 
+  it('retains target_replaced notice across early and late same-locator Pod UID changes without extra preview/execute, and dismisses on target/connection switch or other errors', async () => {
+    seedCapabilities()
+    let resolveExecute!: (res: Response) => void
+    const targetReplacedResponse = () =>
+      Response.json(
+        {
+          code: 'target_replaced',
+          message: 'Pod shop/checkout-0 was replaced.',
+          retry: 'none',
+          dispatch: 'not_dispatched',
+        },
+        { status: 409 },
+      )
+
+    stubFetch(({ url }) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/preview')) return Response.json(makePreview())
+      if (url.endsWith('/execute')) return new Promise<Response>((resolve) => { resolveExecute = resolve })
+      return Response.json({})
+    })
+
+    const podWith = (overrides: { name?: string; uid: string }): PodEvictTarget => ({
+      ...basePod,
+      metadata: { ...basePod.metadata, ...overrides },
+    })
+
+    const startDeferredExecute = async () => {
+      calls.length = 0
+      await renderNode(<PodEvictHarness pod={basePod} />)
+      await vi.waitFor(() => expect(buttonsByText('Evict Pod')).toHaveLength(1))
+      await act(async () => buttonsByText('Evict Pod')[0].click())
+      await vi.waitFor(() => expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(false))
+      await act(async () => buttonsByText('Evict Pod').at(-1)!.click())
+      await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1))
+    }
+
+    const expectRetainedNotice = async () => {
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+        expect(document.body.textContent).toContain('Target changed')
+        expect(document.body.textContent).toContain('Pod shop/checkout-0 was replaced. Close and reselect it before trying again.')
+        expect(document.body.textContent).toContain('Reselection required')
+        expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+      })
+      expect(showApiSuccess).not.toHaveBeenCalled()
+      expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+      expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+    }
+
+    // Early order: replacement UID renders before deferred 409 target_replaced settles.
+    await startDeferredExecute()
+    await renderNode(<PodEvictHarness pod={podWith({ uid: 'pod-uid-4' })} />)
+    await act(async () => { resolveExecute(targetReplacedResponse()) })
+    await expectRetainedNotice()
+
+    // Another same-locator UID refetch keeps the retained notice visible with zero extra preview/execute.
+    await renderNode(<PodEvictHarness pod={podWith({ uid: 'pod-uid-5' })} />)
+    await expectRetainedNotice()
+
+    // Different Pod locator closes the retained notice immediately without extra preview/execute.
+    await renderNode(<PodEvictHarness pod={podWith({ name: 'checkout-1', uid: 'pod-uid-other' })} />)
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+    // Late order through shared #2999 retention: 409 target_replaced settles first, then replacement UID renders.
+    await startDeferredExecute()
+    await act(async () => { resolveExecute(targetReplacedResponse()) })
+    await expectRetainedNotice()
+    await renderNode(<PodEvictHarness pod={podWith({ uid: 'pod-uid-4' })} />)
+    await expectRetainedNotice()
+
+    // Switching cluster connection closes the retained notice even at the same locator.
+    await act(async () => { observeConnectionStatus({ connectionId: 'conn-2' }) })
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+
+    // Connection switch while deferred target_replaced is in flight dismisses it instead of retaining.
+    await act(async () => { observeConnectionStatus({ connectionId: 'conn-1' }) })
+    await startDeferredExecute()
+    await act(async () => { observeConnectionStatus({ connectionId: 'conn-2' }) })
+    await act(async () => { resolveExecute(targetReplacedResponse()) })
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+    // Non-target_replaced deferred error after UID change is still dismissed.
+    await act(async () => { observeConnectionStatus({ connectionId: 'conn-1' }) })
+    await startDeferredExecute()
+    await renderNode(<PodEvictHarness pod={podWith({ uid: 'pod-uid-6' })} />)
+    await act(async () => {
+      resolveExecute(
+        Response.json(
+          { code: 'temporarily_unavailable', message: 'PDB refusal', retry: 'later', dispatch: 'not_dispatched' },
+          { status: 429 },
+        ),
+      )
+    })
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+  })
+
   it('wires WorkloadView Pod detail to exact /access, skips inactive drawer layers, and runs confirmed eviction', async () => {
     seedCapabilities()
     const fullPod = {
