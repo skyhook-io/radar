@@ -119,4 +119,15 @@ func TestClosedConnectionReportsNothingNew(t *testing.T) {
 	if conn.Discovery() != nil {
 		t.Fatal("late discovery published into a closed connection")
 	}
+	state = conn.permissions()
+	state.capabilitiesMu.Lock()
+	state.cachedCapabilities = &Capabilities{}
+	state.capabilitiesMu.Unlock()
+	if conn.CachedCapabilities() != nil {
+		t.Fatal("closed connection reports capabilities computed after it closed")
+	}
+	var none *Connection
+	if none.CachedPermissionResult() != nil || none.CachedCapabilities() != nil {
+		t.Fatal("no installed connection must report nothing")
+	}
 }
