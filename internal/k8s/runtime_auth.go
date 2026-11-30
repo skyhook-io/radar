@@ -395,14 +395,14 @@ func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) e
 // ExecProvider it shares with the original.
 func endpointProbeConfig(config *rest.Config) (*rest.Config, error) {
 	if config == nil {
-		return nil, errors.New("Kubernetes config is not initialized")
+		return nil, fmt.Errorf("%w: Kubernetes config is not initialized", errProbeSetup)
 	}
 	if strings.TrimSpace(config.Host) == "" {
-		return nil, errors.New("Kubernetes API host is empty")
+		return nil, fmt.Errorf("%w: Kubernetes API host is empty", errProbeSetup)
 	}
 	endpoint, _, err := rest.DefaultServerUrlFor(config)
 	if err != nil || endpoint.Hostname() == "" {
-		return nil, fmt.Errorf("invalid Kubernetes API host %q", config.Host)
+		return nil, fmt.Errorf("%w: invalid Kubernetes API host %q", errProbeSetup, config.Host)
 	}
 	endpoint.User = nil
 	return &rest.Config{

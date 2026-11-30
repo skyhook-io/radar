@@ -8,15 +8,19 @@ import (
 	"net"
 	"net/url"
 	"testing"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 )
 
 const helmUnreachableMessage = `failed to list helm releases: Kubernetes cluster unreachable: Get "https://127.0.0.1:64287/version": dial tcp 127.0.0.1:64287: connect: connection refused`
 
 func withClusterLivenessProbe(t *testing.T, probe func(context.Context) error) {
 	t.Helper()
+	// Helm's detector flags only where a reachability watcher could clear it.
+	t.Cleanup(SetTestReachabilityChecks(time.Hour, time.Hour, func(context.Context, *rest.Config) error { return nil }))
 	previous := clusterLivenessProbe
 	clusterLivenessProbe = probe
 	t.Cleanup(func() { clusterLivenessProbe = previous })
@@ -426,6 +430,7 @@ func TestClassifyErrorNil(t *testing.T) {
 func TestLateConnectionPublicationsPreserveStoppedSwitch(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
+	t.Cleanup(SetTestReachabilityChecks(time.Hour, time.Hour, func(context.Context, *rest.Config) error { return nil }))
 	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "previous"})
 	startup := OperationContext()
 	started, release := make(chan struct{}), make(chan struct{})
@@ -445,5 +450,30 @@ func TestLateConnectionPublicationsPreserveStoppedSwitch(t *testing.T) {
 	close(release)
 	if <-done || SetConnectionStatusIfCurrent(startup, ConnectionStatus{State: StateConnected, Context: "previous"}) || GetConnectionStatus().ErrorType != switchStoppedErrorType {
 		t.Fatal("old liveness or startup result overwrote a stopped switch")
+	}
+}
+
+func TestFlagIfClusterUnreachableIgnoresProbeSetupFailures(t *testing.T) {
+	ResetTestState()
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "kind-demo"})
+	withClusterLivenessProbe(t, func(context.Context) error {
+		return fmt.Errorf("%w: open /ca.crt: no such file", errProbeSetup)
+	})
+	if FlagIfClusterUnreachable(helmUnreachableMessage) {
+		t.Fatal("flagged on a probe that never reached the endpoint")
+	}
+	if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
+		t.Fatalf("status = %+v, want unflagged", got)
+	}
+}
+
+func TestFlagIfClusterUnreachableNeedsReachabilityChecks(t *testing.T) {
+	ResetTestState()
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "kind-demo"})
+	previous := clusterLivenessProbe
+	clusterLivenessProbe = func(context.Context) error { return errors.New("still unreachable") }
+	t.Cleanup(func() { clusterLivenessProbe = previous })
+	if FlagIfClusterUnreachable(helmUnreachableMessage) {
+		t.Fatal("flagged with no reachability watcher to clear it")
 	}
 }

@@ -344,23 +344,24 @@ func FlagIfClusterUnreachable(message string) bool {
 		return false
 	}
 	admission, ok := ServingAdmission()
-	if !ok {
+	// Without the reachability watcher nothing would ever clear the flag.
+	if !ok || reachabilitySettings.Load() == nil {
 		return false
 	}
 	if admission.APIUnreachable() {
 		return true
 	}
-	if clusterReachableNow(2 * time.Second) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := clusterLivenessProbe(ctx)
+	cancel()
+	// Only a check that reached the network and failed confirms an outage: a
+	// probe that couldn't be set up (an unreadable CA file) proves nothing, and
+	// the watcher could never clear a flag raised on it.
+	if err == nil || errors.Is(err, errProbeSetup) {
 		return false
 	}
 	setAPIUnreachable(admission.ID(), true)
 	return admission.APIUnreachable()
-}
-
-func clusterReachableNow(timeout time.Duration) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return clusterLivenessProbe(ctx) == nil
 }
 
 // defaultClusterLivenessProbe checks the serving connection's endpoint without
