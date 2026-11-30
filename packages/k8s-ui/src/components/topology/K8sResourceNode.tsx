@@ -908,7 +908,8 @@ export const K8sResourceNode = memo(function K8sResourceNode({
 // TopologyActivityLine replaces the subtitle while a controller is at work or
 // a rollout waits: a spinner with how long the pass has run, an amber hand for
 // a wait only an approval ends, a pause or clock for a rollout holding between
-// steps. The card's own subtitle (readiness, failing Pods) follows the label,
+// steps, an amber warning with its age for a reconcile request Flux hasn't
+// picked up. The card's own subtitle (readiness, failing Pods) follows the label,
 // so a wait never hides a problem. The hover says what it is doing or waiting
 // for.
 function TopologyActivityLine({ activity, subtitle, now }: { activity: NodeActivity; subtitle: string; now: number }) {
@@ -918,6 +919,16 @@ function TopologyActivityLine({ activity, subtitle, now }: { activity: NodeActiv
       <>
         <Hand className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
         <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+      </>
+    )
+  } else if (activity.kind === 'unanswered') {
+    line = (
+      <>
+        <TriangleAlert className={clsx('h-3 w-3 shrink-0', SEVERITY_TEXT.warning)} aria-hidden />
+        <span className="truncate"><span className={clsx('font-medium', SEVERITY_TEXT.warning)}>{activity.label}</span>{subtitle ? ` · ${subtitle}` : ''}</span>
+        {activity.requestedAt && (
+          <span className="shrink-0 tabular-nums text-theme-text-tertiary">· {formatCompactAge(activity.requestedAt, now)} ago</span>
+        )}
       </>
     )
   } else if (activity.kind === 'holding') {

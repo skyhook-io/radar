@@ -12,11 +12,11 @@ function node(id: string, data: Record<string, unknown>, status: TopologyNode['s
 
 describe('collapsed group activity', () => {
   it('counts what is in progress and what waits for approval, not requests nobody picked up', () => {
-    const until = new Date(Date.now() + 60_000).toISOString()
     const nodes = [
       node('rolling', { rollout: { phase: 'progressing', active: true, label: 'Rolling out' } }),
       node('syncing', { inFlight: { since: new Date().toISOString() } }),
-      node('requested', { inFlight: { requested: true, until } }),
+      node('requested', { inFlight: { requested: true, requestedAt: new Date().toISOString() } }),
+      node('unanswered', { inFlight: { requested: true, requestedAt: new Date(Date.now() - 3_600_000).toISOString() } }),
       node('promote', { awaiting: { label: 'Waiting for promotion' } }, 'degraded'),
       node('paused', { rollout: { phase: 'paused', active: true, label: 'Rollout paused' } }),
       node('idle', {}),
@@ -83,8 +83,8 @@ describe('topology activity sync without a layout', () => {
   })
 
   it('restores a renewed request a late layout overwrote', () => {
-    const old = { inFlight: { requested: true, until: new Date(Date.now() + 10_000).toISOString() } }
-    const renewed = { inFlight: { requested: true, until: new Date(Date.now() + 600_000).toISOString() } }
+    const old = { inFlight: { requested: true, requestedAt: new Date(Date.now() - 600_000).toISOString() } }
+    const renewed = { inFlight: { requested: true, requestedAt: new Date().toISOString() } }
     const stale = [{ id: 'ks', type: 'k8sResource', position: { x: 0, y: 0 }, data: { status: 'healthy', nodeData: old } }]
     const after = refreshGroupActivity(stale, new Map([['ks', node('ks', renewed)]]), new Map(), 'group-none-')
     expect(after[0].data.nodeData).toBe(renewed)

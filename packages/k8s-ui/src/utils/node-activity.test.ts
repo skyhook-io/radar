@@ -62,15 +62,18 @@ describe('nodeChanging', () => {
   it('is work under way, not a request', () => {
     expect(nodeChanging({ inFlight: { since: '2026-11-18T10:00:00Z' } }, now)).toBe(true)
     expect(nodeChanging({ rollout: { phase: 'applying', active: true, label: 'Applying change' } }, now)).toBe(true)
-    expect(nodeChanging({ inFlight: { requested: true, until: '2026-11-18T10:06:00Z' } }, now)).toBe(false)
+    expect(nodeChanging({ inFlight: { requested: true, requestedAt: '2026-11-18T10:04:00Z' } }, now)).toBe(false)
+    expect(nodeChanging({ inFlight: { requested: true } }, now)).toBe(false)
     expect(nodeChanging({ awaiting: { label: 'Waiting for promotion' } }, now)).toBe(false)
   })
 })
 
 describe('activityTicks', () => {
-  it('ticks only for an elapsed time or a lapsing request', () => {
+  it('ticks only for an elapsed time or a request, and an unanswered one only with an age', () => {
     expect(activityTicks(nodeActivity({ inFlight: { since: '2026-11-18T10:00:00Z' } }, now))).toBe(true)
-    expect(activityTicks(nodeActivity({ inFlight: { requested: true, until: '2026-11-18T10:06:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true, requestedAt: '2026-11-18T10:04:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true, requestedAt: '2026-11-18T09:00:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true } }, now))).toBe(false)
     expect(activityTicks(nodeActivity({ rollout: { phase: 'progressing', active: true, label: 'Rolling out' } }, now))).toBe(false)
     expect(activityTicks(nodeActivity({ awaiting: { label: 'Waiting for promotion' } }, now))).toBe(false)
   })
