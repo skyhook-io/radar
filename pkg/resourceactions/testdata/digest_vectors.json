@@ -548,6 +548,7 @@
           "container": "api",
           "noop": false,
           "paused": false,
+          "podTemplateHash": "v1:sha256:1157b10639d3822ebd48810b3d16410139c6ef24b149b78e359c4a0cda9544bc",
           "replicas": 3,
           "resource": "memory",
           "strategy": {
@@ -555,8 +556,8 @@
           }
         }
       },
-      "canonicalJson": "{\"actionId\":\"apps/Deployment/setContainerResources\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":\"512Mi\",\"before\":\"256Mi\",\"path\":\"/spec/template/spec/containers/1/resources/limits/memory\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"after\":{\"limit\":\"512Mi\",\"request\":\"128Mi\"},\"before\":{\"limit\":\"256Mi\",\"request\":\"128Mi\"},\"container\":\"api\",\"noop\":false,\"paused\":false,\"replicas\":3,\"resource\":\"memory\",\"strategy\":{\"type\":\"RollingUpdate\"}},\"parameters\":{\"container\":\"api\",\"limit\":\"512Mi\",\"resource\":\"memory\"},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
-      "digest": "v1:sha256:ed8d63da332cea8939110427566a4bd87853251bba7554e05852959e0724fc39"
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/setContainerResources\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":\"512Mi\",\"before\":\"256Mi\",\"path\":\"/spec/template/spec/containers/1/resources/limits/memory\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"after\":{\"limit\":\"512Mi\",\"request\":\"128Mi\"},\"before\":{\"limit\":\"256Mi\",\"request\":\"128Mi\"},\"container\":\"api\",\"noop\":false,\"paused\":false,\"podTemplateHash\":\"v1:sha256:1157b10639d3822ebd48810b3d16410139c6ef24b149b78e359c4a0cda9544bc\",\"replicas\":3,\"resource\":\"memory\",\"strategy\":{\"type\":\"RollingUpdate\"}},\"parameters\":{\"container\":\"api\",\"limit\":\"512Mi\",\"resource\":\"memory\"},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:100e0171f91520201e422df6f1b59a9aa4b713482f9a4dbd46b13a8e70d00726"
     }
   ]
 }

@@ -3,12 +3,16 @@ package resourceactions
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"reflect"
+	"regexp"
 	"strconv"
+	"strings"
 
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -18,77 +22,60 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
+const maxLiveResourceQuantityLen = 64
+
+var liveQuantityExponent = regexp.MustCompile(`[eE]([+-]?[0-9]+)$`)
+
 func init() {
 	registerEngineActions(registerContainerResourcesAction)
 }
 
+// containerResourcePair holds canonical request/limit strings and their scaled
+// integer counts. An empty string represents an absent field; explicit zero is
+// stored as "0".
 type containerResourcePair struct {
 	Request      string
 	Limit        string
 	RequestValue int64
 	LimitValue   int64
-	HasRequest   bool
-	HasLimit     bool
+}
+
+func nullableQuantity(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
 }
 
 func (p containerResourcePair) String() string {
 	request := p.Request
-	if !p.HasRequest {
+	if request == "" {
 		request = "unset"
 	}
 	limit := p.Limit
-	if !p.HasLimit {
+	if limit == "" {
 		limit = "unset"
 	}
 	return "request=" + request + ", limit=" + limit
 }
 
-func (p containerResourcePair) equal(other containerResourcePair) bool {
-	return p.HasRequest == other.HasRequest &&
-		p.HasLimit == other.HasLimit &&
-		p.Request == other.Request &&
-		p.Limit == other.Limit
-}
-
-func (p containerResourcePair) wire() containerResourcePairWire {
-	var out containerResourcePairWire
-	if p.HasRequest {
-		v := p.Request
-		out.Request = &v
-	}
-	if p.HasLimit {
-		v := p.Limit
-		out.Limit = &v
-	}
-	return out
-}
-
-func (p containerResourcePair) digestMap() map[string]any {
-	var reqVal, limVal any
-	if p.HasRequest {
-		reqVal = p.Request
-	}
-	if p.HasLimit {
-		limVal = p.Limit
-	}
-	return map[string]any{
-		"request": reqVal,
-		"limit":   limVal,
-	}
-}
-
-type containerResourcePairWire struct {
-	Request *string `json:"request"`
-	Limit   *string `json:"limit"`
+func (p containerResourcePair) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Request any `json:"request"`
+		Limit   any `json:"limit"`
+	}{
+		Request: nullableQuantity(p.Request),
+		Limit:   nullableQuantity(p.Limit),
+	})
 }
 
 type containerResourcesPreviewDetail struct {
-	Container string                    `json:"container"`
-	Resource  string                    `json:"resource"`
-	Before    containerResourcePairWire `json:"before"`
-	After     containerResourcePairWire `json:"after"`
-	Rollout   string                    `json:"rollout"`
-	Notes     []string                  `json:"notes,omitempty"`
+	Container string                `json:"container"`
+	Resource  string                `json:"resource"`
+	Before    containerResourcePair `json:"before"`
+	After     containerResourcePair `json:"after"`
+	Rollout   string                `json:"rollout"`
+	Notes     []string              `json:"notes,omitempty"`
 }
 
 type preparedContainerResourcesState struct {
@@ -144,6 +131,10 @@ func registerContainerResourcesAction(e *Engine) error {
 		if err != nil {
 			return nil, err
 		}
+		podTemplateHash, err := hashPodTemplate(live.Object, targetDesc, "spec", "template")
+		if err != nil {
+			return nil, err
+		}
 		before, err := readContainerResourcePair(containerMap, params.Container, params.Resource, targetDesc)
 		if err != nil {
 			return nil, err
@@ -151,34 +142,36 @@ func registerContainerResourcesAction(e *Engine) error {
 
 		after := before
 		if params.Request != "" {
-			canon, scaled, parseErr := pkgactions.ParseDesiredResourceQuantity(params.Request, params.Resource)
-			if parseErr != nil {
-				return nil, ErrInvalidRequest("parameters.request: " + parseErr.Error())
+			canon, scaled, parseErr := parseLiveResourceQuantity(params.Request, params.Resource)
+			if parseErr != nil || scaled <= 0 {
+				return nil, ErrInvalidRequest("parameters.request must be a positive canonical resource quantity")
 			}
 			after.Request = canon
 			after.RequestValue = scaled
-			after.HasRequest = true
 		}
 		if params.Limit != "" {
-			if !after.HasRequest {
+			canon, scaled, parseErr := parseLiveResourceQuantity(params.Limit, params.Resource)
+			if parseErr != nil || scaled <= 0 {
+				return nil, ErrInvalidRequest("parameters.limit must be a positive canonical resource quantity")
+			}
+			after.Limit = canon
+			after.LimitValue = scaled
+		}
+
+		noop := before == after
+		if !noop {
+			if params.Limit != "" && after.Request == "" {
 				return nil, ErrActionNotApplicable(
 					fmt.Sprintf("include an explicit %s request with this limit; Kubernetes otherwise defaults a new Pod's request to its limit", params.Resource),
 					nil,
 				)
 			}
-			canon, scaled, parseErr := pkgactions.ParseDesiredResourceQuantity(params.Limit, params.Resource)
-			if parseErr != nil {
-				return nil, ErrInvalidRequest("parameters.limit: " + parseErr.Error())
+			if after.Request != "" && after.Limit != "" && after.RequestValue > after.LimitValue {
+				return nil, ErrActionNotApplicable(
+					fmt.Sprintf("the resulting %s request %s exceeds the limit %s; adjust the request and limit together", params.Resource, after.Request, after.Limit),
+					nil,
+				)
 			}
-			after.Limit = canon
-			after.LimitValue = scaled
-			after.HasLimit = true
-		}
-		if after.HasRequest && after.HasLimit && after.RequestValue > after.LimitValue {
-			return nil, ErrActionNotApplicable(
-				fmt.Sprintf("the resulting %s request %s exceeds the limit %s; adjust the request and limit together", params.Resource, after.Request, after.Limit),
-				nil,
-			)
 		}
 
 		replicas, err := readNormalizedReplicas(live.Object, targetDesc)
@@ -205,30 +198,21 @@ func registerContainerResourcesAction(e *Engine) error {
 			APIVersion: apiVersion,
 		}
 		objRef := targetObjectRef(apiVersion, "Deployment", call.Target.Namespace, call.Target.Name, uid)
-		noop := before.equal(after)
 
-		var changes []pkgactions.Change
+		changes := []pkgactions.Change{}
 		if !noop {
 			deltas := make([]pkgactions.Delta, 0, 2)
-			if before.HasRequest != after.HasRequest || before.Request != after.Request {
-				var beforeVal any
-				if before.HasRequest {
-					beforeVal = before.Request
-				}
+			if before.Request != after.Request {
 				deltas = append(deltas, pkgactions.Delta{
 					Path:   k8score.JSONPointer("spec", "template", "spec", "containers", strconv.Itoa(containerIdx), "resources", "requests", params.Resource),
-					Before: beforeVal,
+					Before: nullableQuantity(before.Request),
 					After:  after.Request,
 				})
 			}
-			if before.HasLimit != after.HasLimit || before.Limit != after.Limit {
-				var beforeVal any
-				if before.HasLimit {
-					beforeVal = before.Limit
-				}
+			if before.Limit != after.Limit {
 				deltas = append(deltas, pkgactions.Delta{
 					Path:   k8score.JSONPointer("spec", "template", "spec", "containers", strconv.Itoa(containerIdx), "resources", "limits", params.Resource),
-					Before: beforeVal,
+					Before: nullableQuantity(before.Limit),
 					After:  after.Limit,
 				})
 			}
@@ -237,8 +221,6 @@ func registerContainerResourcesAction(e *Engine) error {
 				ChangeType: pkgactions.ChangeTypeUpdate,
 				Deltas:     deltas,
 			}}
-		} else {
-			changes = []pkgactions.Change{}
 		}
 
 		rolloutNote, notes := buildContainerResourcesGuidance(params, before, after, replicas, strategyType, noop)
@@ -266,8 +248,8 @@ func registerContainerResourcesAction(e *Engine) error {
 			Detail: containerResourcesPreviewDetail{
 				Container: params.Container,
 				Resource:  params.Resource,
-				Before:    before.wire(),
-				After:     after.wire(),
+				Before:    before,
+				After:     after,
 				Rollout:   rolloutNote,
 				Notes:     notes,
 			},
@@ -278,14 +260,15 @@ func registerContainerResourcesAction(e *Engine) error {
 				ResourceVersion: live.GetResourceVersion(),
 			}},
 			DigestInput: buildDigestInput(def, target, digestParams, changes, map[string]any{
-				"container": params.Container,
-				"resource":  params.Resource,
-				"before":    before.digestMap(),
-				"after":     after.digestMap(),
-				"noop":      noop,
-				"replicas":  replicas,
-				"strategy":  strategy,
-				"paused":    false,
+				"container":       params.Container,
+				"resource":        params.Resource,
+				"before":          before,
+				"after":           after,
+				"noop":            noop,
+				"podTemplateHash": podTemplateHash,
+				"replicas":        replicas,
+				"strategy":        strategy,
+				"paused":          false,
 			}),
 			Noop:         noop,
 			TargetObject: live,
@@ -334,6 +317,43 @@ func resourceDimensionLabel(dimension string) string {
 	return dimension
 }
 
+// parseLiveResourceQuantity parses a non-negative Kubernetes quantity returned
+// by the API server, bounding length and exponent width before delegating to
+// k8s.io/apimachinery/pkg/api/resource.ParseQuantity.
+func parseLiveResourceQuantity(raw, dimension string) (string, int64, error) {
+	if len(raw) > maxLiveResourceQuantityLen {
+		return "", 0, errors.New("live resource quantity exceeds the supported range")
+	}
+	if exponent := liveQuantityExponent.FindStringSubmatch(raw); exponent != nil && len(strings.TrimLeft(exponent[1], "+-")) > 2 {
+		return "", 0, errors.New("live resource exponent exceeds the supported range")
+	}
+	var scale resource.Scale
+	var bound *resource.Quantity
+	switch dimension {
+	case "cpu":
+		scale = resource.Milli
+		bound = resource.NewMilliQuantity(math.MaxInt64, resource.DecimalSI)
+	case "memory":
+		scale = resource.Scale(0)
+		bound = resource.NewQuantity(math.MaxInt64, resource.DecimalSI)
+	default:
+		return "", 0, fmt.Errorf("unsupported resource dimension %q", dimension)
+	}
+	q, err := resource.ParseQuantity(raw)
+	if err != nil || q.Sign() < 0 {
+		return "", 0, errors.New("Kubernetes returned an invalid resource quantity")
+	}
+	if _, exact := q.AsScale(scale); !exact || q.Cmp(*bound) > 0 {
+		return "", 0, fmt.Errorf("live %s cannot be represented exactly in millicores or bytes", dimension)
+	}
+	scaled := q.ScaledValue(scale)
+	canon, err := pkgactions.CanonicalResourceValue(scaled, dimension)
+	if err != nil {
+		return "", 0, err
+	}
+	return canon, scaled, nil
+}
+
 func findRegularContainer(obj *unstructured.Unstructured, name, targetDesc string) (int, map[string]any, error) {
 	raw, found, err := unstructured.NestedFieldNoCopy(obj.Object, "spec", "template", "spec", "containers")
 	if err != nil {
@@ -373,10 +393,9 @@ func readContainerResourcePair(container map[string]any, containerName, dimensio
 		key   string
 		canon *string
 		val   *int64
-		has   *bool
 	}{
-		{"requests", &pair.Request, &pair.RequestValue, &pair.HasRequest},
-		{"limits", &pair.Limit, &pair.LimitValue, &pair.HasLimit},
+		{"requests", &pair.Request, &pair.RequestValue},
+		{"limits", &pair.Limit, &pair.LimitValue},
 	} {
 		raw, found, err := unstructured.NestedFieldNoCopy(container, "resources", field.key, dimension)
 		if err != nil {
@@ -389,13 +408,12 @@ func readContainerResourcePair(container map[string]any, containerName, dimensio
 		if !ok {
 			return pair, ErrActionNotApplicable(fmt.Sprintf("%s container %q resources.%s.%s must be a string quantity", targetDesc, containerName, field.key, dimension), nil)
 		}
-		canon, scaled, err := pkgactions.ParseLiveResourceQuantity(s, dimension)
+		canon, scaled, err := parseLiveResourceQuantity(s, dimension)
 		if err != nil {
 			return pair, ErrActionNotApplicable(fmt.Sprintf("%s container %q resources.%s.%s: %v", targetDesc, containerName, field.key, dimension, err), err)
 		}
 		*field.canon = canon
 		*field.val = scaled
-		*field.has = true
 	}
 	return pair, nil
 }
@@ -420,17 +438,17 @@ func buildContainerResourcesGuidance(
 
 	label := resourceDimensionLabel(params.Resource)
 	var notes []string
-	if before.HasRequest != after.HasRequest || before.Request != after.Request {
+	if before.Request != after.Request {
 		notes = append(notes, buildRequestGuidanceNotes(params, before, after, label, replicas)...)
 	}
-	if before.HasLimit != after.HasLimit || before.Limit != after.Limit {
+	if before.Limit != after.Limit {
 		if params.Resource == "cpu" {
 			notes = append(notes, "A container that reaches its CPU limit is throttled.")
 		} else {
 			notes = append(notes, "Compare actual memory usage with the new limit. Exceeding it can OOM-kill the container.")
 		}
 	}
-	if before.HasLimit && (!before.HasRequest || before.Request == before.Limit) && (!after.HasRequest || !after.HasLimit || after.Request != after.Limit) {
+	if before.Limit != "" && (before.Request == "" || before.Request == before.Limit) && (after.Request == "" || after.Limit == "" || after.Request != after.Limit) {
 		notes = append(notes, "If current Pods have Guaranteed QoS, splitting request and limit can make replacements Burstable.")
 	}
 	if replicas == 0 {
@@ -448,16 +466,12 @@ func buildRequestGuidanceNotes(
 	replicas int64,
 ) []string {
 	notes := []string{"The request can change scheduling and node capacity requirements."}
-	hasPrev := before.HasRequest
-	prevCanon := before.Request
-	prevValue := before.RequestValue
-	if !hasPrev && before.HasLimit {
-		hasPrev = true
-		prevCanon = before.Limit
-		prevValue = before.LimitValue
+	prevCanon, prevValue := before.Request, before.RequestValue
+	if prevCanon == "" && before.Limit != "" {
+		prevCanon, prevValue = before.Limit, before.LimitValue
 		notes = append(notes, fmt.Sprintf("Where admission inherited the prior %s limit as the request, the previous effective request was %s.", label, prevCanon))
 	}
-	if !hasPrev || prevValue == 0 {
+	if prevCanon == "" || prevValue == 0 {
 		return append(notes, "Setting the request can change utilization-based HPA decisions.")
 	}
 	delta := after.RequestValue - prevValue
@@ -469,8 +483,10 @@ func buildRequestGuidanceNotes(
 		delta, amount, utilization = -delta, "less", "raises"
 	}
 	if replicas > 0 && delta <= math.MaxInt64/replicas {
-		notes = append(notes, fmt.Sprintf("Across %d desired replicas, %s requests %s %s %s before surge or admission changes.",
-			replicas, params.Container, pkgactions.CanonicalResourceValue(delta*replicas, params.Resource), amount, label))
+		if formatted, err := pkgactions.CanonicalResourceValue(delta*replicas, params.Resource); err == nil {
+			notes = append(notes, fmt.Sprintf("Across %d desired replicas, %s requests %s %s %s before surge or admission changes.",
+				replicas, params.Container, formatted, amount, label))
+		}
 	}
 	return append(notes, "At the same usage, this "+utilization+" measured utilization for an HPA using this "+label+" request.")
 }
@@ -529,7 +545,7 @@ func confirmContainerResourcesStored(
 		return false
 	}
 	actual, err := readContainerResourcePair(gotContainer, params.Container, params.Resource, "Deployment")
-	if err != nil || !actual.equal(desired) {
+	if err != nil || actual != desired {
 		return false
 	}
 	return preservesContainerResourcesSpec(live, stored, gotContainer, params.Container, params.Resource)

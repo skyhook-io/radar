@@ -5,20 +5,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"math/big"
 	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const (
-	maxResourceQuantityLen     = 40
-	maxLiveResourceQuantityLen = 64
+	maxResourceQuantityLen = 40
+	dns1123LabelPattern    = `^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
+	quantityNumberBody     = `[0-9]+(?:\.[0-9]{1,9})?|\.[0-9]{1,9}`
+	cpuQuantityPattern     = `^(?:` + quantityNumberBody + `)m?$`
+	memoryQuantityPattern  = `^(?:` + quantityNumberBody + `)(?:[kMGTPE]|[KMGTPE]i)?$`
+	anyQuantityPattern     = `^(?:` + quantityNumberBody + `)(?:m|[kMGTPE]|[KMGTPE]i)?$`
 )
 
 // ContainerResourcesParams are the validated, canonical parameters for
@@ -31,8 +32,7 @@ type ContainerResourcesParams struct {
 }
 
 var (
-	desiredQuantityRE    = regexp.MustCompile(`^([0-9]+(?:\.[0-9]{1,9})?|\.[0-9]{1,9})([a-zA-Z]*)$`)
-	liveQuantityExponent = regexp.MustCompile(`[eE]([+-]?[0-9]+)$`)
+	desiredQuantityRE = regexp.MustCompile(`^(` + quantityNumberBody + `)([a-zA-Z]*)$`)
 
 	memoryUnitBytes = map[string]int64{
 		"": 1, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "P": 1e15, "E": 1e18,
@@ -55,30 +55,37 @@ func formatScaledInt64(n, base int64, suffixes [7]string) string {
 // CanonicalResourceValue formats a non-negative integer count of millicores
 // (for "cpu") or bytes (for "memory") using the shortest canonical Kubernetes
 // quantity spelling.
-func CanonicalResourceValue(n int64, dimension string) string {
-	if dimension == "cpu" {
+func CanonicalResourceValue(n int64, dimension string) (string, error) {
+	if n < 0 {
+		return "", errors.New("resource quantity must be non-negative")
+	}
+	switch dimension {
+	case "cpu":
 		if n%1000 == 0 {
-			return strconv.FormatInt(n/1000, 10)
+			return strconv.FormatInt(n/1000, 10), nil
 		}
-		return strconv.FormatInt(n, 10) + "m"
+		return strconv.FormatInt(n, 10) + "m", nil
+	case "memory":
+		if n == 0 {
+			return "0", nil
+		}
+		decimal := formatScaledInt64(n, 1000, decimalSISuffixes)
+		binary := formatScaledInt64(n, 1024, binarySISuffixes)
+		if len(binary) <= len(decimal) {
+			return binary, nil
+		}
+		return decimal, nil
+	default:
+		return "", fmt.Errorf("unsupported resource dimension %q", dimension)
 	}
-	if n == 0 {
-		return "0"
-	}
-	decimal := formatScaledInt64(n, 1000, decimalSISuffixes)
-	binary := formatScaledInt64(n, 1024, binarySISuffixes)
-	if len(binary) <= len(decimal) {
-		return binary
-	}
-	return decimal
 }
 
-// ParseDesiredResourceQuantity parses and normalizes a user-supplied positive
+// parseDesiredResourceQuantity parses and normalizes a user-supplied positive
 // CPU or memory quantity using exact rational arithmetic before converting to
 // 64-bit millicores ("cpu") or bytes ("memory").
-func ParseDesiredResourceQuantity(raw, dimension string) (string, int64, error) {
+func parseDesiredResourceQuantity(raw, dimension string) (string, int64, error) {
 	if raw == "" {
-		return "", 0, nil
+		return "", 0, errors.New("resource quantity must be a non-empty string")
 	}
 	if len(raw) > maxResourceQuantityLen {
 		return "", 0, fmt.Errorf("resource quantity may contain up to %d characters", maxResourceQuantityLen)
@@ -87,16 +94,19 @@ func ParseDesiredResourceQuantity(raw, dimension string) (string, int64, error) 
 	if match == nil {
 		return "", 0, fmt.Errorf("invalid %s quantity; use a positive decimal with a Kubernetes unit", dimension)
 	}
-	unit := memoryUnitBytes[match[2]]
-	if dimension == "cpu" {
+	var unit int64
+	switch dimension {
+	case "cpu":
 		switch match[2] {
 		case "":
 			unit = 1000
 		case "m":
 			unit = 1
-		default:
-			unit = 0
 		}
+	case "memory":
+		unit = memoryUnitBytes[match[2]]
+	default:
+		return "", 0, fmt.Errorf("unsupported resource dimension %q", dimension)
 	}
 	number, ok := new(big.Rat).SetString(match[1])
 	if !ok || unit == 0 {
@@ -107,34 +117,11 @@ func ParseDesiredResourceQuantity(raw, dimension string) (string, int64, error) 
 		return "", 0, fmt.Errorf("%s must be positive, fit in 64 bits, and be exact in millicores or bytes", dimension)
 	}
 	scaled := number.Num().Int64()
-	return CanonicalResourceValue(scaled, dimension), scaled, nil
-}
-
-// ParseLiveResourceQuantity parses a non-negative Kubernetes quantity returned
-// by the API server, bounding length and exponent width before delegating to
-// k8s.io/apimachinery/pkg/api/resource.ParseQuantity.
-func ParseLiveResourceQuantity(raw, dimension string) (string, int64, error) {
-	if len(raw) > maxLiveResourceQuantityLen {
-		return "", 0, errors.New("live resource quantity exceeds the supported range")
+	canon, err := CanonicalResourceValue(scaled, dimension)
+	if err != nil {
+		return "", 0, err
 	}
-	if exponent := liveQuantityExponent.FindStringSubmatch(raw); exponent != nil && len(strings.TrimLeft(exponent[1], "+-")) > 2 {
-		return "", 0, errors.New("live resource exponent exceeds the supported range")
-	}
-	q, err := resource.ParseQuantity(raw)
-	if err != nil || q.Sign() < 0 {
-		return "", 0, errors.New("Kubernetes returned an invalid resource quantity")
-	}
-	scale := resource.Scale(0)
-	bound := resource.NewQuantity(math.MaxInt64, resource.DecimalSI)
-	if dimension == "cpu" {
-		scale = resource.Milli
-		bound = resource.NewMilliQuantity(math.MaxInt64, resource.DecimalSI)
-	}
-	if _, exact := q.AsScale(scale); !exact || q.Cmp(*bound) > 0 {
-		return "", 0, fmt.Errorf("live %s cannot be represented exactly in millicores or bytes", dimension)
-	}
-	scaled := q.ScaledValue(scale)
-	return CanonicalResourceValue(scaled, dimension), scaled, nil
+	return canon, scaled, nil
 }
 
 func decodeContainerResourcesParams(raw json.RawMessage) (ContainerResourcesParams, error) {
@@ -188,13 +175,18 @@ func decodeContainerResourcesParams(raw json.RawMessage) (ContainerResourcesPara
 		return ContainerResourcesParams{}, errors.New("parameters must specify at least one of request or limit")
 	}
 
-	reqVal, _, err := ParseDesiredResourceQuantity(reqRaw, dimension)
-	if err != nil {
-		return ContainerResourcesParams{}, fmt.Errorf("parameters.request: %w", err)
+	var reqVal, limVal string
+	if hasReq {
+		reqVal, _, err = parseDesiredResourceQuantity(reqRaw, dimension)
+		if err != nil {
+			return ContainerResourcesParams{}, fmt.Errorf("parameters.request: %w", err)
+		}
 	}
-	limVal, _, err := ParseDesiredResourceQuantity(limRaw, dimension)
-	if err != nil {
-		return ContainerResourcesParams{}, fmt.Errorf("parameters.limit: %w", err)
+	if hasLim {
+		limVal, _, err = parseDesiredResourceQuantity(limRaw, dimension)
+		if err != nil {
+			return ContainerResourcesParams{}, fmt.Errorf("parameters.limit: %w", err)
+		}
 	}
 
 	return ContainerResourcesParams{

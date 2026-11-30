@@ -241,6 +241,11 @@ func TestMountedD4SetContainerResourcesHappyNoopPatchAndFreshActorReceipt(t *tes
 			if st.totalWrites != 0 || prev.PreviewedAs.User != "alice@example.com" || len(prev.Changes) != 1 || len(prev.Changes[0].Deltas) == 0 {
 				t.Fatalf("preview = %+v writes=%d", prev, st.totalWrites)
 			}
+			for _, hidden := range []string{"checkout:1", "proxy:1", "init:1"} {
+				if strings.Contains(rec.Body.String(), hidden) {
+					t.Fatalf("preview leaked pod template value %q: %s", hidden, rec.Body.String())
+				}
+			}
 			detail := prev.Detail.(map[string]any)
 			before := detail["before"].(map[string]any)
 			after := detail["after"].(map[string]any)
@@ -369,6 +374,38 @@ func TestMountedD4SetContainerResourcesHappyNoopPatchAndFreshActorReceipt(t *tes
 			t.Fatalf("drifted noop execute = %d writes=%d body=%s", rec.Code, st.totalWrites, rec.Body.String())
 		}
 	})
+
+	// Missing-request container with an existing limit: unchanged limit is a true no-op, not refused as a defaulting edit.
+	t.Run("missing_request_unchanged_limit_noop", func(t *testing.T) {
+		s, st := setupMountedSizingStub(t, newMountedSizingDeployment())
+		params := json.RawMessage(`{"container":"proxy","resource":"memory","limit":"0.0625Gi"}`)
+
+		rec := doD4Request(t, s.router, http.MethodPost, sizingActionPathPrefix+"/preview", map[string]any{
+			"target":     map[string]string{"namespace": "prod", "name": "web"},
+			"parameters": params,
+		}, human)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("missing-request noop preview = %d: %s", rec.Code, rec.Body.String())
+		}
+		var prev pkgactions.PreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &prev)
+		detail := prev.Detail.(map[string]any)
+		before := detail["before"].(map[string]any)
+		after := detail["after"].(map[string]any)
+		if len(prev.Changes) != 0 || before["request"] != nil || before["limit"] != "64Mi" || after["request"] != nil || after["limit"] != "64Mi" {
+			t.Fatalf("missing-request noop preview = %+v detail=%+v", prev, detail)
+		}
+
+		rec = doD4Request(t, s.router, http.MethodPost, sizingActionPathPrefix+"/execute", pkgactions.ExecuteRequest{
+			Target:      pkgactions.TargetRef{Namespace: "prod", Name: "web"},
+			Parameters:  params,
+			ExecutionID: "exec-proxy-noop",
+			FromPreview: &prev.FromPreview,
+		}, human)
+		if rec.Code != http.StatusOK || st.totalWrites != 0 || !strings.Contains(rec.Body.String(), `"outcome":"noop"`) || !strings.Contains(rec.Body.String(), `"effects":[]`) {
+			t.Fatalf("missing-request noop execute = %d writes=%d body=%s", rec.Code, st.totalWrites, rec.Body.String())
+		}
+	})
 }
 
 func TestMountedD4SetContainerResourcesValidationRefusalsAndAccess(t *testing.T) {
@@ -491,8 +528,24 @@ func TestMountedD4SetContainerResourcesDriftRetryAndAdmissionReceipts(t *testing
 			wantStatus: http.StatusConflict, wantCode: pkgactions.ErrCodePreviewMismatch, wantRetry: pkgactions.RetryReapprove,
 		},
 		{
-			name:       "replicas_drifted",
-			mutateObj:  func(o *unstructured.Unstructured) { _ = unstructured.SetNestedField(o.Object, int64(5), "spec", "replicas") },
+			name: "replicas_drifted",
+			mutateObj: func(o *unstructured.Unstructured) {
+				_ = unstructured.SetNestedField(o.Object, int64(5), "spec", "replicas")
+			},
+			wantStatus: http.StatusConflict, wantCode: pkgactions.ErrCodePreviewMismatch, wantRetry: pkgactions.RetryReapprove,
+		},
+		{
+			name: "container_image_drifted",
+			mutateObj: func(o *unstructured.Unstructured) {
+				findTestContainer(t, o, "api")["image"] = "checkout:2"
+			},
+			wantStatus: http.StatusConflict, wantCode: pkgactions.ErrCodePreviewMismatch, wantRetry: pkgactions.RetryReapprove,
+		},
+		{
+			name: "pod_template_drifted",
+			mutateObj: func(o *unstructured.Unstructured) {
+				_ = unstructured.SetNestedField(o.Object, "release-2", "spec", "template", "metadata", "annotations", "deploy.example.com/version")
+			},
 			wantStatus: http.StatusConflict, wantCode: pkgactions.ErrCodePreviewMismatch, wantRetry: pkgactions.RetryReapprove,
 		},
 		{

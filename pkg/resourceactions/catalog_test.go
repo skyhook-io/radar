@@ -3,6 +3,7 @@ package resourceactions
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -67,6 +68,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 	sizingEntry.ParametersSchema["properties"].(map[string]any)["resource"].(map[string]any)["enum"].([]string)[0] = "gpu"
 	sizingEntry.ParametersSchema["anyOf"].([]map[string]any)[0]["required"].([]string)[0] = "tampered"
+	sizingEntry.ParametersSchema["allOf"].([]map[string]any)[0]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"] = ".*"
 
 	after := Catalog()
 	if !reflect.DeepEqual(after, baseline) {
@@ -311,21 +313,46 @@ func formatInt64(n int64) string {
 }
 
 func TestContainerResourcesQuantityValidationAndCanonicalization(t *testing.T) {
+	// Verify published JSON Schema patterns for container label and quantity spelling/domain.
+	entry, ok := LookupCatalogEntry(ActionDeploymentSetContainerResources)
+	if !ok {
+		t.Fatal("missing catalog entry for setContainerResources")
+	}
+	props := entry.ParametersSchema["properties"].(map[string]any)
+	containerRE := regexp.MustCompile(props["container"].(map[string]any)["pattern"].(string))
+	anyQtyRE := regexp.MustCompile(props["request"].(map[string]any)["pattern"].(string))
+	allOf := entry.ParametersSchema["allOf"].([]map[string]any)
+	cpuRE := regexp.MustCompile(allOf[0]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"].(string))
+	memRE := regexp.MustCompile(allOf[1]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"].(string))
+	if !containerRE.MatchString("api-1") || containerRE.MatchString("API") || containerRE.MatchString("-api") {
+		t.Fatal("container schema pattern failed DNS-1123 checks")
+	}
+	if !anyQtyRE.MatchString("500m") || !anyQtyRE.MatchString("1.5Gi") || anyQtyRE.MatchString("1e3") || anyQtyRE.MatchString("+1") || anyQtyRE.MatchString("1K") {
+		t.Fatal("quantity schema pattern failed spelling checks")
+	}
+	if !cpuRE.MatchString(".5") || !cpuRE.MatchString("250m") || cpuRE.MatchString("512Mi") {
+		t.Fatal("cpu schema pattern failed domain checks")
+	}
+	if !memRE.MatchString("512Mi") || !memRE.MatchString("2G") || memRE.MatchString("250m") {
+		t.Fatal("memory schema pattern failed domain checks")
+	}
+
 	for _, tc := range []struct {
 		dimension, supplied, want string
 	}{
 		{"cpu", "1000m", "1"}, {"cpu", ".5", "500m"}, {"cpu", "1000", "1000"},
 		{"memory", "1024Mi", "1Gi"}, {"memory", "1073741824", "1Gi"}, {"memory", "1.25Gi", "1280Mi"},
 		{"memory", "2G", "2G"}, {"memory", "1.5Ki", "1536"}, {"memory", "0.000000001G", "1"},
+		{"cpu", "", ""}, {"gpu", "1", ""},
 		{"cpu", "100.1m", ""}, {"memory", "1.5", ""}, {"memory", "400m", ""},
 		{"memory", "8Ei", ""}, {"cpu", "9223372036854775808m", ""},
 		{"cpu", "0", ""}, {"cpu", "-1", ""}, {"cpu", "1e999999999", ""}, {"memory", "0.999999999999999999", ""},
 		{"cpu", "+1", ""}, {"cpu", " 1", ""}, {"memory", "1e3", ""}, {"memory", "1K", ""},
 		{"cpu", strings.Repeat("1", 41), ""},
 	} {
-		got, _, err := ParseDesiredResourceQuantity(tc.supplied, tc.dimension)
+		got, _, err := parseDesiredResourceQuantity(tc.supplied, tc.dimension)
 		if (err != nil) != (tc.want == "") || got != tc.want {
-			t.Errorf("ParseDesiredResourceQuantity(%q, %q) = (%q, %v), want %q", tc.supplied, tc.dimension, got, err, tc.want)
+			t.Errorf("parseDesiredResourceQuantity(%q, %q) = (%q, %v), want %q", tc.supplied, tc.dimension, got, err, tc.want)
 		}
 	}
 
@@ -339,26 +366,17 @@ func TestContainerResourcesQuantityValidationAndCanonicalization(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		dimension, raw, want string
+		n         int64
+		dimension string
+		want      string
 	}{
-		{"cpu", "0", "0"},
-		{"cpu", "1000m", "1"},
-		{"cpu", "500m", "500m"},
-		{"memory", "0", "0"},
-		{"memory", "1024Mi", "1Gi"},
-		{"memory", "536870912", "512Mi"},
-		{"memory", "1280Mi", "1280Mi"},
-		{"memory", "2G", "2G"},
-		{"memory", "1536", "1536"},
-		{"memory", "9223372036854775808", ""},
-		{"memory", "1e999999999", ""},
-		{"memory", "400m", ""},
-		{"cpu", "-100m", ""},
-		{"memory", strings.Repeat("1", 65), ""},
+		{0, "cpu", "0"}, {500, "cpu", "500m"}, {2000, "cpu", "2"},
+		{0, "memory", "0"}, {1024 * 1024, "memory", "1Mi"}, {2_000_000_000, "memory", "2G"},
+		{-1, "cpu", ""}, {-1, "memory", ""}, {1, "gpu", ""}, {1, "", ""},
 	} {
-		got, _, err := ParseLiveResourceQuantity(tc.raw, tc.dimension)
+		got, err := CanonicalResourceValue(tc.n, tc.dimension)
 		if (err != nil) != (tc.want == "") || got != tc.want {
-			t.Errorf("ParseLiveResourceQuantity(%q, %q) = (%q, %v), want %q", tc.raw, tc.dimension, got, err, tc.want)
+			t.Errorf("CanonicalResourceValue(%d, %q) = (%q, %v), want %q", tc.n, tc.dimension, got, err, tc.want)
 		}
 	}
 }

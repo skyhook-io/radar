@@ -21,21 +21,21 @@ const (
 	FamilyDeploymentPause              Family = pkgactions.FamilyDeploymentPause
 	FamilyDeploymentContainerResources Family = pkgactions.FamilyDeploymentContainerResources
 	FamilyWorkloadRollback             Family = pkgactions.FamilyWorkloadRollback
-	FamilyWorkloadImages    Family = "workload-images"
-	FamilyCronJob           Family = pkgactions.FamilyCronJob
-	FamilyRolloutDelivery   Family = "rollout-delivery"
-	FamilyArgoWorkflows     Family = "argo-workflows"
-	FamilyArgoCD            Family = "argocd"
-	FamilyFluxCD            Family = "fluxcd"
-	FamilyCNPG              Family = "cnpg"
-	FamilyVelero            Family = "velero"
-	FamilyNode              Family = "node"
-	FamilyPodSession        Family = "pod-session"
-	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
-	FamilyGenericResource   Family = "generic-resource"
-	FamilyHelm              Family = "helm"
-	FamilyCAPI              Family = "capi"
-	FamilyOperationalProbes Family = "operational-probes"
+	FamilyWorkloadImages               Family = "workload-images"
+	FamilyCronJob                      Family = pkgactions.FamilyCronJob
+	FamilyRolloutDelivery              Family = "rollout-delivery"
+	FamilyArgoWorkflows                Family = "argo-workflows"
+	FamilyArgoCD                       Family = "argocd"
+	FamilyFluxCD                       Family = "fluxcd"
+	FamilyCNPG                         Family = "cnpg"
+	FamilyVelero                       Family = "velero"
+	FamilyNode                         Family = "node"
+	FamilyPodSession                   Family = "pod-session"
+	FamilyPodEvict                     Family = pkgactions.FamilyPodEvict
+	FamilyGenericResource              Family = "generic-resource"
+	FamilyHelm                         Family = "helm"
+	FamilyCAPI                         Family = "capi"
+	FamilyOperationalProbes            Family = "operational-probes"
 )
 
 const helmActionPrefix = "helm.radar.skyhook.io/Release/"

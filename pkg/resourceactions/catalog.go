@@ -159,6 +159,7 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 					"type":      "string",
 					"minLength": 1,
 					"maxLength": 63,
+					"pattern":   dns1123LabelPattern,
 				},
 				"resource": map[string]any{
 					"type": "string",
@@ -168,17 +169,49 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 					"type":      "string",
 					"minLength": 1,
 					"maxLength": maxResourceQuantityLen,
+					"pattern":   anyQuantityPattern,
 				},
 				"limit": map[string]any{
 					"type":      "string",
 					"minLength": 1,
 					"maxLength": maxResourceQuantityLen,
+					"pattern":   anyQuantityPattern,
 				},
 			},
 			"required": []string{"container", "resource"},
 			"anyOf": []map[string]any{
 				{"required": []string{"request"}},
 				{"required": []string{"limit"}},
+			},
+			"allOf": []map[string]any{
+				{
+					"if": map[string]any{
+						"properties": map[string]any{
+							"resource": map[string]any{"const": "cpu"},
+						},
+						"required": []string{"resource"},
+					},
+					"then": map[string]any{
+						"properties": map[string]any{
+							"request": map[string]any{"pattern": cpuQuantityPattern},
+							"limit":   map[string]any{"pattern": cpuQuantityPattern},
+						},
+					},
+				},
+				{
+					"if": map[string]any{
+						"properties": map[string]any{
+							"resource": map[string]any{"const": "memory"},
+						},
+						"required": []string{"resource"},
+					},
+					"then": map[string]any{
+						"properties": map[string]any{
+							"request": map[string]any{"pattern": memoryQuantityPattern},
+							"limit":   map[string]any{"pattern": memoryQuantityPattern},
+						},
+					},
+				},
 			},
 			"additionalProperties": false,
 		}
