@@ -104,6 +104,9 @@ func handlePatchResource(ctx context.Context, req *mcp.CallToolRequest, input pa
 	}
 	patched, err := client.Patch(ctx, name, patchType, []byte(patchBody), opts)
 	if err != nil {
+		if gvr.Group == "" && gvr.Resource == "secrets" {
+			err = secretWriteError(err, "patch")
+		}
 		return nil, nil, fmt.Errorf("failed to patch resource: %w", err)
 	}
 
