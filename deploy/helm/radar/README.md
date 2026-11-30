@@ -15,6 +15,11 @@ Deploy Radar to your Kubernetes cluster for web-based cluster visualization and 
 
 ### Quick Start
 
+To check the chart's signature before installing, install from OCI instead.
+Only OCI charts are signed, from version 1.20.3; the `helm repo add`
+repository below is unsigned. Steps:
+[Install from OCI and verify the signature](../../../docs/in-cluster.md#install-from-oci-and-verify-the-signature).
+
 ```bash
 helm repo add skyhook https://skyhook-io.github.io/helm-charts
 helm repo update skyhook

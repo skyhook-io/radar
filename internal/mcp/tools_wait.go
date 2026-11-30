@@ -127,7 +127,7 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 		namespaced bool
 	}
 	r, err := waitStep(ctx, func() (resolved, error) {
-		g, ns, e := resolveMutationGVR(kind, strings.TrimSpace(input.Group))
+		g, ns, e := resolveMutationGVR(ctx, kind, strings.TrimSpace(input.Group))
 		return resolved{g, ns}, e
 	})
 	if err != nil {
@@ -136,7 +136,7 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 	gvr := r.gvr
 	if prefix, suffix, ok := strings.Cut(name, "/"); ok {
 		other, err := waitStep(ctx, func() (schema.GroupVersionResource, error) {
-			g, _, e := resolveMutationGVR(prefix, strings.TrimSpace(input.Group))
+			g, _, e := resolveMutationGVR(ctx, prefix, strings.TrimSpace(input.Group))
 			return g, e
 		})
 		if err != nil || other != gvr {
@@ -230,7 +230,7 @@ func waitForUntil(ctx context.Context, dyn dynamic.Interface, input waitForInput
 	for {
 		if r.namespaced {
 			allowed, e := waitStep(ctx, func() (bool, error) {
-				return namespaceWithinPin(namespace) && checkNamespaceAccess(ctx, namespace), nil
+				return namespaceWithinPin(ctx, namespace) && checkNamespaceAccess(ctx, namespace), nil
 			})
 			if e != nil {
 				lastErr = e

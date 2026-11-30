@@ -64,6 +64,9 @@ func (conn *Connection) initResourceDiscovery(ctx context.Context) error {
 }
 
 func (c *Connection) publishDiscovery(core *k8score.ResourceDiscovery) {
+	if c == nil || c.closed.Load() {
+		return
+	}
 	c.discovery.CompareAndSwap(nil, &ResourceDiscovery{ResourceDiscovery: core})
 }
 
@@ -75,7 +78,9 @@ func GetResourceDiscovery() *ResourceDiscovery { return Current().Discovery() }
 // clients. A build still running for the old one lands there, unserved.
 func ResetResourceDiscovery() {
 	clientMu.Lock()
-	replaceConnectionLocked(Current().fresh())
+	previous := Current()
+	previous.PortForwards().Close()
+	installedConn.Store(previous.fresh())
 	clientMu.Unlock()
 }
 

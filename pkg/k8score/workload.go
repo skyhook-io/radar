@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -990,6 +991,20 @@ func (m *WorkloadManager) SetDeploymentPaused(ctx context.Context, namespace, na
 	return nil
 }
 
+var scalableWorkloadKinds = []string{"deployments", "statefulsets", "rollouts"}
+var rollbackableWorkloadKinds = []string{"deployments", "statefulsets", "daemonsets", "rollouts"}
+
+// ScalableWorkloadKinds lists the normalized kinds supported by ScaleWorkload.
+func ScalableWorkloadKinds() []string { return slices.Clone(scalableWorkloadKinds) }
+
+// RollbackableWorkloadKinds lists the normalized kinds supported by RollbackWorkload.
+func RollbackableWorkloadKinds() []string { return slices.Clone(rollbackableWorkloadKinds) }
+
+// SupportsWorkloadRollback reports whether RollbackWorkload accepts the normalized kind.
+func SupportsWorkloadRollback(kind string) bool {
+	return slices.Contains(rollbackableWorkloadKinds, kind)
+}
+
 // ScaleWorkload scales a Deployment, StatefulSet, or Rollout to the specified replica count.
 func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, name string, replicas int32) error {
 	if m.dynClient == nil {
@@ -998,11 +1013,13 @@ func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, na
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 	var gvr schema.GroupVersionResource
-	switch normalizedKind {
-	case "rollouts":
+	switch {
+	case !slices.Contains(scalableWorkloadKinds, normalizedKind):
+		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
+	case normalizedKind == "rollouts":
 		// Fixed, not discovered: the CRD may not be in discovery's cache yet.
 		gvr = rollouts.GVR
-	case "deployments", "statefulsets":
+	default:
 		found, ok, err := m.workloadGVR(normalizedKind)
 		if err != nil {
 			return err
@@ -1011,8 +1028,6 @@ func (m *WorkloadManager) ScaleWorkload(ctx context.Context, kind, namespace, na
 			return fmt.Errorf("unknown resource kind: %s", kind)
 		}
 		gvr = found
-	default:
-		return fmt.Errorf("scaling not supported for %s (only deployments, statefulsets, and rollouts)", kind)
 	}
 
 	patch := fmt.Sprintf(`{"spec":{"replicas":%d}}`, replicas)
@@ -1465,7 +1480,7 @@ func (m *WorkloadManager) RollbackWorkload(ctx context.Context, kind, namespace,
 
 	normalizedKind := NormalizeWorkloadKind(kind)
 
-	if normalizedKind == "rollouts" {
+	if normalizedKind == "rollouts" && SupportsWorkloadRollback(normalizedKind) {
 		_, err := rollouts.Undo(ctx, m.dynClient, namespace, name, revision)
 		return err
 	}
@@ -1478,9 +1493,7 @@ func (m *WorkloadManager) RollbackWorkload(ctx context.Context, kind, namespace,
 		return fmt.Errorf("unknown resource kind: %s", kind)
 	}
 
-	switch normalizedKind {
-	case "deployments", "statefulsets", "daemonsets":
-	default:
+	if !SupportsWorkloadRollback(normalizedKind) {
 		return fmt.Errorf("rollback not supported for %s", kind)
 	}
 

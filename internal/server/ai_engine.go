@@ -86,9 +86,24 @@ func (s *Server) refreshAIEngine(ctx context.Context) {
 		runs.MarkHistoryUnavailable(s.aiHistoryDB)
 	}
 	s.aiDiagnoser, s.aiRuns = d, runs
+	go s.attachRestoredRuns()
 	if s.aiChecked {
 		// The startup block reports the engine chosen at boot; this is the
 		// only record of one turned on later.
 		log.Printf("[ai] AI investigations enabled via %s (agent CLI found since startup)", d.DefaultAgent())
+	}
+}
+
+// attachRestoredRuns ties investigations restored from history to the serving
+// connection. Nothing is serving yet at startup; the connected status retries.
+// The connected status is published while the admission still holds the
+// context-operation gate, so this reads the admission without waiting on it.
+func (s *Server) attachRestoredRuns() {
+	runs := s.aiRunManager()
+	if runs == nil {
+		return
+	}
+	if admission, ok := k8s.ServingAdmission(); ok {
+		runs.AttachRestored(admission)
 	}
 }

@@ -62,6 +62,10 @@ func (s *Server) bindWrite(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (s *Server) bindWriteHandler(next http.Handler) http.Handler {
+	return s.bindWrite(next.ServeHTTP)
+}
+
 // admitWrite is bindWrite's check: it captures the serving connection, or
 // answers the refusal and returns false. For handlers that only learn from
 // the body whether a request writes to the cluster.

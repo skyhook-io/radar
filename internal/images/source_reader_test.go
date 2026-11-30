@@ -3960,3 +3960,39 @@ func TestSourceReader_BatchNewestPodAtSorting(t *testing.T) {
 		t.Fatalf("replicated ordering changed: %+v, want 3 pods first", repl)
 	}
 }
+
+type anonymousKeychain struct{ calls *atomic.Int32 }
+
+func (a anonymousKeychain) Resolve(authn.Resource) (authn.Authenticator, error) {
+	a.calls.Add(1)
+	return authn.Anonymous, nil
+}
+
+func TestSourceReader_RadarCredentialsResolvingToAnonymousAreRemembered(t *testing.T) {
+	host, rt := newSourceTestRegistry(t, nil)
+	var calls atomic.Int32
+	reader := newSourceReader(newGuardedTransport(false), func(ctx context.Context, c credential, ref name.Reference) (authn.Keychain, string, bool) {
+		if c.radar {
+			return anonymousKeychain{calls: &calls}, "", true
+		}
+		return clusterKeychain(ctx, c, ref)
+	})
+	reader.transport = rt
+
+	digestRef := fmt.Sprintf("%s/private/app@sha256:%064x", host, 7)
+	pod := makePod("default", "app-1", "node-1", "app", host+"/private/app:v1", digestRef)
+	req := SourceRequest{
+		Pods:     []*corev1.Pod{pod},
+		Platform: amd64Platform,
+		Access:   func(context.Context, *corev1.Pod) RegistryAccess { return RegistryAccess{RadarCredentials: true} },
+	}
+	first := reader.Read(context.Background(), req)
+	second := reader.Read(context.Background(), req)
+	if calls.Load() != 1 {
+		t.Fatalf("Radar's credentials resolved %d times over two reads, want 1", calls.Load())
+	}
+	if len(first) != 1 || len(second) != 1 || first[0].Unknown == nil || second[0].Unknown == nil ||
+		first[0].Unknown.Reason != second[0].Unknown.Reason {
+		t.Fatalf("reads disagree: first %+v, second %+v", first, second)
+	}
+}

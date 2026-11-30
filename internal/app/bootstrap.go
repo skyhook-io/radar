@@ -351,8 +351,8 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 
 	RegisterLastContextMemory(cfg)
 
-	k8s.RegisterTimelineFuncs(timeline.ResetStore, func() error {
-		if err := timeline.ReinitStore(timelineStoreCfg); err != nil {
+	k8s.RegisterTimelineInit(func(binding *timeline.StoreBinding) error {
+		if err := binding.InitStore(timelineStoreCfg); err != nil {
 			log.Printf("Warning: timeline init failed, continuing degraded: %v", err)
 		}
 		return nil
@@ -661,11 +661,9 @@ func InitializeCluster() {
 		})
 		log.Printf("[ops] InitializeCluster FAILED: %v (errorType=%s, %v elapsed)", err, errorType, time.Since(clusterStart))
 
-		// Drain subsystem goroutine in background to prevent goroutine leak.
-		// Cleanup is handled by the next context switch or retry.
-		go func() {
-			<-subsystemErr
-		}()
+		// The timeline may still be opening. Let startup finish while this
+		// candidate closes. A Retry waits for the same Close before reopening.
+		go build.Close()
 		return
 	}
 	connected.Store(true)
@@ -680,6 +678,7 @@ func InitializeCluster() {
 
 	// Connectivity confirmed — wait for subsystem init to finish
 	if err := <-subsystemErr; err != nil {
+		build.Close()
 		k8s.SetConnectionStatusIfCurrent(operation, k8s.ConnectionStatus{
 			State:     k8s.StateDisconnected,
 			Context:   k8s.GetContextName(),
@@ -691,14 +690,11 @@ func InitializeCluster() {
 	}
 	k8s.LogTiming(" Total cluster init: %v", time.Since(clusterStart))
 
-	if !k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
+	k8s.AdmitStartup(operation, build, k8s.ConnectionStatus{
 		State:       k8s.StateConnected,
 		Context:     build.ContextName(),
 		ClusterName: build.ClusterName(),
-	}) {
-		return
-	}
-
+	})
 }
 
 // mcpPortFileDisabled suppresses port-file writes AND removals — an ephemeral
@@ -763,11 +759,15 @@ func mcpPortFilePath() string {
 func Shutdown(srv *server.Server) {
 	log.Println("Shutting down...")
 	RemoveMCPPortFile()
+	srv.StopInvestigations()
 	// Closed first, so nothing stopped below can admit a connection.
 	k8s.CloseConnectionAdmissions()
 	k8s.CancelOngoingOperations()
 	srv.Stop()
 	k8s.ResetAllSubsystems()
+	// A switch may still be closing the previous connection's timeline store;
+	// waiting here keeps the process from exiting mid-flush.
+	timeline.ResetStore()
 }
 
 // CheckClusterAccess verifies connectivity to the Kubernetes cluster.

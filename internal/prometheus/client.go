@@ -313,7 +313,7 @@ func (c *Client) Close() error {
 	c.mu.Unlock()
 	c.handles.Close()
 	if c.scans != nil {
-		c.scans.Invalidate()
+		c.scans.Close()
 	}
 	if c.unsubscribe != nil {
 		c.unsubscribe()

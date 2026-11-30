@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,9 +22,12 @@ import (
 	"github.com/skyhook-io/radar/internal/opencost"
 	"github.com/skyhook-io/radar/internal/openobserve/oofake"
 	"github.com/skyhook-io/radar/internal/prometheus"
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/internal/traffic"
+	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 )
 
@@ -38,7 +44,7 @@ func admitRuntime(t *testing.T, runtime *Runtime) Set {
 		t.Fatal("could not admit the fixture")
 	}
 	set := SetFor(k8s.Current())
-	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil {
+	if set.ArgoCD == nil || set.Cost == nil || set.Currency == nil || set.Traffic == nil || set.Helm == nil || set.Upgrade == nil {
 		t.Fatal("the first capture did not see all integration members")
 	}
 	return set
@@ -118,7 +124,7 @@ func TestSettingsSwapKeepsUnchangedMembersAndCancelsOldQuery(t *testing.T) {
 	}
 	current := SetFor(conn)
 	if current.Metrics != old.Metrics || current.ArgoCD != old.ArgoCD || current.Traffic != old.Traffic ||
-		current.Helm != old.Helm || current.Cost == old.Cost || current.Currency == old.Currency {
+		current.Helm != old.Helm || current.Upgrade != old.Upgrade || current.Cost == old.Cost || current.Currency == old.Currency {
 		t.Fatal("cost edit did not preserve the other members")
 	}
 	if _, err := old.Cost.Selected(t.Context()); !errors.Is(err, context.Canceled) {
@@ -138,7 +144,7 @@ func TestSettingsSwapKeepsUnchangedMembersAndCancelsOldQuery(t *testing.T) {
 	}
 	next := SetFor(conn)
 	if next.Metrics == current.Metrics || next.Cost == current.Cost || next.Traffic == current.Traffic ||
-		next.Currency == current.Currency || next.Helm != current.Helm || next.ArgoCD != current.ArgoCD {
+		next.Currency == current.Currency || next.Helm != current.Helm || next.Upgrade != current.Upgrade || next.ArgoCD != current.ArgoCD {
 		t.Fatal("metrics edit did not replace exactly metrics and its dependents")
 	}
 	if !old.Metrics.Closed() || await(t, retired) == nil {
@@ -681,12 +687,12 @@ func TestOfflineMetricsSaveKeepsScopeClearedNotice(t *testing.T) {
 	}
 }
 
-func TestRescopeAndRollbackReplaceTheIntegrationSet(t *testing.T) {
+func TestRescopeFailureKeepsPinAndOfflineProfileThroughRetry(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Cleanup(k8s.SnapshotTestConnection())
 	t.Cleanup(k8s.SetTestLocalMode())
 	prevNS := k8s.GetNamespaceScopeTarget()
 	t.Cleanup(func() { k8s.SetNamespaceScopeOverride(prevNS) })
-	t.Cleanup(k8s.ResetAllSubsystems)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -704,34 +710,147 @@ func TestRescopeAndRollbackReplaceTheIntegrationSet(t *testing.T) {
 		}
 	}))
 	t.Cleanup(api.Close)
-	installTestBuild(t, &rest.Config{Host: api.URL})
-	k8s.SetNamespaceScopeOverride("initial")
-	runtime := New(nil, Settings{})
+	path := filepath.Join(t.TempDir(), "kubeconfig")
+	if err := os.WriteFile(path, []byte(`apiVersion: v1
+kind: Config
+clusters:
+- name: cluster
+  cluster:
+    server: `+api.URL+`
+contexts:
+- name: local
+  context:
+    cluster: cluster
+    namespace: initial
+    user: user
+current-context: local
+users:
+- name: user
+  user:
+    token: test-token
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.SetTestRegistryEntry("local", path, "local"))
+	t.Cleanup(k8s.SetTestProfileSource(path, "local", "user"))
+	k8s.SetTestConfig(&rest.Config{Host: api.URL})
+	target, err := k8s.CurrentProfileTarget()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolver := connections.NewResolver(config.NewProfileStore(), target, nil)
+	runtime := New(resolver, Settings{})
 	k8s.RegisterIntegrationBuilder(runtime.Build)
 	t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
-	k8s.RegisterTimelineFuncs(nil, func() error {
-		if k8s.GetNamespaceScopeTarget() == "refused" {
-			return errors.New("test namespace cannot initialize")
+
+	var saved []string
+	var saves []string
+	saveErr := errors.New("settings disk unavailable")
+	k8s.SetNamespaceScopePreferencePersister(func(contextName string, pick []string) ([]string, error) {
+		if contextName != "local" {
+			t.Fatalf("saved pick to context %q", contextName)
+		}
+		if slices.Equal(pick, []string{"save-error"}) {
+			return nil, saveErr
+		}
+		previous := saved
+		saved = pick
+		saves = append(saves, pick...)
+		return previous, nil
+	})
+	t.Cleanup(func() { k8s.SetNamespaceScopePreferencePersister(nil) })
+	k8s.SetNamespaceScopePreferenceResolver(func(name string) (string, bool) {
+		if name == "local" && len(saved) == 1 {
+			return saved[0], true
+		}
+		return "", false
+	})
+	t.Cleanup(func() { k8s.SetNamespaceScopePreferenceResolver(nil) })
+	scopeMode := k8s.ForceNamespaceScope
+	k8s.ForceNamespaceScope = true
+	t.Cleanup(func() { k8s.ForceNamespaceScope = scopeMode })
+	var attemptedScopes []string
+	initErr := errors.New("test namespace cannot initialize")
+	k8s.RegisterTimelineInit(func(*timeline.StoreBinding) error {
+		scope := k8s.GetNamespaceScopeTarget()
+		attemptedScopes = append(attemptedScopes, scope)
+		if scope == "refused" {
+			return initErr
 		}
 		return nil
 	})
-	t.Cleanup(func() { k8s.RegisterTimelineFuncs(nil, nil) })
-	before := admitRuntime(t, runtime)
-	if err := k8s.PerformNamespaceRescope("selected"); err != nil {
+	t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
+	if err := k8s.PerformContextSwitch("local"); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(k8s.ResetAllSubsystems)
+	before := SetFor(k8s.Current())
+	if changed, err := k8s.PerformNamespaceRescope("other-context", "selected"); changed || !errors.Is(err, k8s.ErrNamespaceScopeContextChanged) || len(saves) != 0 {
+		t.Fatalf("a rescope validated on another context changed = %t, error = %v, saves %v", changed, err, saves)
+	}
+	if changed, err := k8s.PerformNamespaceRescope("local", "selected"); err != nil || !changed {
+		t.Fatalf("rescope changed = %t, error = %v", changed, err)
+	}
 	selected := SetFor(k8s.Current())
-	id := k8s.ServingConnectionID()
 	if !before.Metrics.Closed() || selected.Metrics == nil || selected.Metrics == before.Metrics || selected.Helm == before.Helm {
 		t.Fatal("rescope did not replace the set")
 	}
-	if err := k8s.PerformNamespaceRescope("refused"); err == nil {
-		t.Fatal("the refused scope unexpectedly initialized")
+	selectedConn := k8s.Current()
+	if changed, err := k8s.PerformNamespaceRescope("local", "save-error"); changed || !errors.Is(err, saveErr) ||
+		!errors.Is(err, k8s.ErrNamespaceScopePreferenceSave) || k8s.Current() != selectedConn || selected.Metrics.Closed() {
+		t.Fatalf("save failure disturbed the serving scope: %v", err)
 	}
-	rolledBack := SetFor(k8s.Current())
-	if !selected.Metrics.Closed() || rolledBack.Metrics == nil || rolledBack.Metrics == selected.Metrics ||
-		rolledBack.Helm == selected.Helm || k8s.ServingConnectionID() == id || k8s.GetNamespaceScopeTarget() != "selected" {
-		t.Fatal("rollback did not admit fresh members on the previous namespace")
+	if changed, err := k8s.PerformNamespaceRescope("local", "refused"); !errors.Is(err, initErr) || changed {
+		t.Fatalf("the refused scope unexpectedly initialized: %v", err)
+	}
+	failed := k8s.Current()
+	disconnected := SetFor(failed)
+	if !selected.Metrics.Closed() || disconnected.Metrics != nil || disconnected.Helm != nil ||
+		k8s.ServingConnectionID() != "" || k8s.GetConnectionStatus().State != k8s.StateDisconnected ||
+		k8s.GetNamespaceScopeTarget() != "selected" || !failed.PortForwards().Closed() ||
+		failed == selectedConn || failed.NamespaceScopeTarget() != "refused" {
+		t.Fatal("failed rescope left serving integrations or did not retain the closed candidate")
+	}
+	if !slices.Equal(attemptedScopes, []string{"initial", "selected", "refused"}) ||
+		!slices.Equal(saves, []string{"selected", "refused", "selected"}) {
+		t.Fatalf("scopes opened %v, picks saved %v", attemptedScopes, saves)
+	}
+
+	offlineTarget, err := k8s.CurrentProfileTarget()
+	if err != nil || offlineTarget.Binding != target.Binding || offlineTarget.Fingerprint != target.Fingerprint ||
+		offlineTarget.Source != path || offlineTarget.Context != "local" {
+		t.Fatalf("offline profile target = %+v, error %v", offlineTarget, err)
+	}
+	metricsURL := "http://127.0.0.1:1/metrics"
+	selectedProfile := resolver.Resolve(offlineTarget, config.IntegrationMetrics, false)
+	pending, err := resolver.Prepare(offlineTarget, connections.Update{
+		Target: offlineTarget, Revision: selectedProfile.View.Revision,
+		Kind: config.IntegrationMetrics, Action: "save", URL: &metricsURL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit := runtime.PrepareProfiles(failed, offlineTarget, pending.Selected)
+	if err := edit.Commit(func() error { return resolver.Commit(t.Context(), pending) }); err != nil {
+		t.Fatalf("save while disconnected: %v", err)
+	}
+	if err := k8s.RetryCurrentConnection(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	retry := k8s.Current()
+	metrics := SetFor(retry).Metrics
+	if retry == failed || retry.ContextName() != "local" || retry.Config().Host != api.URL ||
+		retry.NamespaceScopeTarget() != "selected" || retry.ID() == "" || metrics == nil {
+		t.Fatal("retry did not admit the previous scope with the saved integration")
+	}
+	if url, _ := metrics.CurrentConfig(); url != metricsURL {
+		t.Fatalf("retry loaded metrics URL %q, want %q", url, metricsURL)
+	}
+	if changed, err := k8s.PerformNamespaceRescope("local", "refused"); changed || !errors.Is(err, initErr) {
+		t.Fatalf("repeat of the failed scope did not attempt an open: changed %t, error %v", changed, err)
+	}
+	if !slices.Equal(attemptedScopes, []string{"initial", "selected", "refused", "selected", "refused"}) {
+		t.Fatalf("scopes opened %v", attemptedScopes)
 	}
 }
 
@@ -739,5 +858,70 @@ func TestMetricsAvailabilityWithoutASet(t *testing.T) {
 	got := (Set{}).MetricsAvailability(t.Context())
 	if got.State != prometheus.AvailabilityAbsent || got.Err != nil || got.Address != "" {
 		t.Fatalf("availability = %+v, want absent with no error", got)
+	}
+}
+
+type noopUpgradeAuthorizer struct{}
+
+func (noopUpgradeAuthorizer) Namespaces() []string { return []string{} }
+func (noopUpgradeAuthorizer) CanList(string, string, string) upgrade.EvidenceAuthorizationDecision {
+	return upgrade.EvidenceAuthorizationDecision{}
+}
+func (noopUpgradeAuthorizer) CanGetSubresource(string, string, string) upgrade.EvidenceAuthorizationDecision {
+	return upgrade.EvidenceAuthorizationDecision{}
+}
+func (noopUpgradeAuthorizer) FilterNamespacesByCanList(string, string, []string) ([]string, bool) {
+	return nil, true
+}
+
+func TestUpgradeMemoIsolatedAcrossIntegrationSets(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.RetireServingConnection)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/version" {
+			_, _ = io.WriteString(w, `{"major":"1","minor":"34","gitVersion":"v1.34.0"}`)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(api.Close)
+
+	runtime := New(nil, Settings{})
+	admitCluster := func() (context.Context, Set) {
+		t.Helper()
+		installTestBuild(t, &rest.Config{Host: api.URL})
+		if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+			t.Fatalf("init resource cache: %v", err)
+		}
+		t.Cleanup(k8s.ResetResourceCache)
+		set := admitRuntime(t, runtime)
+		return k8s.CaptureConnection(t.Context()), set
+	}
+
+	authz := func(context.Context) upgrade.EvidenceAuthorizer { return noopUpgradeAuthorizer{} }
+
+	ctxA, setA := admitCluster()
+	firstA, err := upgrade.ScanMemoized(ctxA, setA.Upgrade, authz, "1.35", false)
+	if err != nil || firstA.FromCache {
+		t.Fatalf("first scan on A = fromCache=%v err=%v, want fresh scan", firstA.FromCache, err)
+	}
+	secondA, err := upgrade.ScanMemoized(ctxA, setA.Upgrade, authz, "1.35", false)
+	if err != nil || !secondA.FromCache || secondA.ScanID != firstA.ScanID {
+		t.Fatalf("second scan on A = fromCache=%v scanID=%s err=%v, want cached hit %s", secondA.FromCache, secondA.ScanID, err, firstA.ScanID)
+	}
+
+	ctxB, setB := admitCluster()
+	if setB.Upgrade == setA.Upgrade {
+		t.Fatal("cluster B reused cluster A's upgrade memo")
+	}
+	firstB, err := upgrade.ScanMemoized(ctxB, setB.Upgrade, authz, "1.35", false)
+	if err != nil || firstB.FromCache || firstB.ScanID == firstA.ScanID {
+		t.Fatalf("first scan on B = fromCache=%v scanID=%s err=%v, want fresh scan distinct from A (%s)", firstB.FromCache, firstB.ScanID, err, firstA.ScanID)
+	}
+
+	// No integration set yet (no memo): not ready, rather than an unbounded scan.
+	if _, err := upgrade.ScanMemoized(ctxB, nil, authz, "1.35", false); !errors.Is(err, upgrade.ErrScanNotReady) {
+		t.Fatalf("nil-memo scan err = %v, want %v", err, upgrade.ErrScanNotReady)
 	}
 }
