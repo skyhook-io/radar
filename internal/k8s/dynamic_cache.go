@@ -101,6 +101,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 
 		cfg := k8score.DynamicCacheConfig{
 			RequiredWatchKinds:          relationshipWatchKinds(),
+			ExtraWatchKinds:             customRelationWatchKinds,
 			DynamicClient:               client,
 			DirectClient:                directClient,
 			Discovery:                   sharedDiscovery,

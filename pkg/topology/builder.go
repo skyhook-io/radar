@@ -4884,6 +4884,8 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 		helmReleaseIDs,
 	)
 
+	nodes, edges = b.addCustomRelationEdges(nodes, edges, opts, relations.CustomFamilies())
+
 	// 17. Annotate workload nodes with NetworkPolicy coverage (optional)
 	if opts.ShowPolicyEffect {
 		annotateNodePolicyCoverage(nodes, edges, netpols, deployments, statefulsets, daemonsets)

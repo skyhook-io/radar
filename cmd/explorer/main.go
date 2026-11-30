@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
@@ -208,7 +209,13 @@ func main() {
 	firstPaintBackstop := flag.Duration("first-paint-backstop", k8s.EnvDurationOr("RADAR_FIRST_PAINT_BACKSTOP", 5*time.Minute), "Hard upper bound on the initial critical-cache sync wait before Radar falls through to partial-data render (default: 5m). Env: RADAR_FIRST_PAINT_BACKSTOP")
 	namespaceListTimeout := flag.Duration("namespace-list-timeout", k8s.EnvDurationOr("RADAR_NAMESPACE_LIST_TIMEOUT", 5*time.Second), "Timeout for the cluster-wide namespace LIST used to decide if the user is RBAC-namespace-restricted (default: 5s). Widen to 30s or more on slow control planes — a timeout here is misreported in the UI as 'Limited list — RBAC'. Env: RADAR_NAMESPACE_LIST_TIMEOUT")
 	maxScopeCandidates := flag.Int("max-scope-candidates", k8s.EnvIntOr("RADAR_MAX_SCOPE_CANDIDATES", 20), "Cap on the namespace-fallback probe fanout for users who can list namespaces cluster-wide but not list a specific kind cluster-wide (default: 20). Raise for clusters with more than 20 namespaces to avoid silently marking kinds as denied in dropped namespaces. Env: RADAR_MAX_SCOPE_CANDIDATES")
+	relationsFile := flag.String("relations-file", os.Getenv("RADAR_RELATIONS_FILE"), "YAML or JSON file of custom relationship rules: which field of a resource names which other resource. Read once at startup; an invalid file stops Radar. Rules from Radar Hub with the same name are overridden by this file. Env: RADAR_RELATIONS_FILE")
 	flag.Parse()
+	if *relationsFile != "" {
+		if err := customrelations.Default.LoadFile(*relationsFile); err != nil {
+			log.Fatalf("%v", err)
+		}
+	}
 	if *noVersionCheck {
 		versionpkg.SetDisabled(true)
 	}
@@ -586,6 +593,10 @@ func main() {
 	t = time.Now()
 	srv := app.CreateServer(cfg)
 	k8s.LogTiming(" Server created: %v", time.Since(t))
+	customrelations.Default.OnChange(func() {
+		srv.RefreshTopology()
+		k8s.ReconcileCustomRelationWatches(srv.RefreshTopology)
+	})
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
@@ -643,6 +654,10 @@ func main() {
 				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
 				Handler:              srv.Handler(),
 				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
+					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
+				},
+				CustomRelationsRevision: customrelations.Default.HubRevision,
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {

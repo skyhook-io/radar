@@ -915,6 +915,8 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/agent/metrics-cluster-identity", s.handleMetricsClusterIdentity)
 			r.Get("/agent/metrics-pod-sample", s.handleMetricsPodSample)
 			r.Post("/agent/metrics-source/refresh", s.handleMetricsSourceRefresh)
+			r.Post("/agent/custom-relations/refresh", s.handleCustomRelationsRefresh)
+			r.Get("/custom-relations/status", s.handleCustomRelationsStatus)
 			r.Get("/agent/workload-rightsizing-inventory", s.handleWorkloadRightsizingInventory)
 			r.Get("/agent/workload-rightsizing-scope/{kind}/{namespace}/{name}", s.handleWorkloadRightsizingScope)
 			r.Get("/agent/workload-metrics-scope/{kind}/{namespace}/{name}", s.handleWorkloadMetricsScope)

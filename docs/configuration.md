@@ -15,6 +15,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--namespace` | (context namespace) | Initial namespace filter (supports multi-select in the UI; also used as RBAC fallback for namespace-scoped users). Unset, Radar uses your saved pick, then the kubeconfig context's namespace, then all namespaces ([Namespace Picker](#namespace-picker)) |
 | `--namespaces` | (context namespace) | Initial namespace filters as a comma-separated list, e.g. `--namespaces ns1,ns2,ns3`. Use this when your identity can list resources in specific namespaces but cannot list namespaces cluster-wide. |
 | `--namespace-scope` | `false` | Pin namespaced informer caches to a **single** namespace for large clusters (scoping to multiple namespaces is not supported yet). Requires `--namespace`, a kubeconfig context namespace, or a saved local single-namespace pick. Local mode can rebuild the cache when switching namespaces; auth/cloud mode locks the shared cache to the startup namespace. |
+| `--relations-file` | | YAML or JSON file of [custom relationship rules](#custom-relationship-rules), read once at startup. An invalid file stops Radar. Env: `RADAR_RELATIONS_FILE` |
 | `--port` | `9280` | Server port |
 | `--listen-address` | `127.0.0.1` | HTTP listen IP address (IPv4 or IPv6), or `localhost`. Bind a specific local IP or use `0.0.0.0` for all interfaces. Non-loopback access needs authentication and network controls. |
 | `--base-path` | | Serve Radar under a URL prefix such as `/radar`. Use when an ingress forwards a subpath without stripping it — everything, including `/api/health`, moves under the prefix. Not supported with `--cloud-url`. |
@@ -1377,6 +1378,83 @@ events not fully visible**.
 - In a namespace whose consumer inventories are unreadable or unsynced, an eligible claim with an observed consumer or a Bound claim with `Unused=False` still passes; any other eligible claim is neither a finding nor a pass (`pvc-consumers`).
 - A Released Delete PV within its 1 h grace, with incomplete event coverage (complete only when the caller can see all namespaces) and no observed current warning, is unknown: neither evaluated nor passed (`pv-deletion-events`).
 - PV thresholds use time since `status.lastPhaseTransitionTime`, which also excludes warnings from before the current phase. Without a nonzero transition time, release duration is unknown: a Released Delete PV without a recent deletion warning is neither evaluated nor passed (`pv-release-time`); a recent warning still establishes failure. A Released Retain PV is flagged with **release time unknown** and **PV age**, without implying the 24 h grace elapsed.
+
+## Custom relationship rules
+
+Radar links resources through owner references, label selectors and the
+integrations it knows. A team's own CRDs often name other objects in a field
+Radar can't interpret, such as an `InternalApp` naming its Service in
+`.spec.serviceName`. A rules file says which field names what:
+
+```yaml
+version: 1
+rules:
+- name: app-backing-service          # unique; lowercase letters, digits, dashes
+  source: {group: platform.acme.io, kind: InternalApp}
+  edge: uses                         # uses (default), configures, manages, exposes, routes-to
+  label: backend                     # optional edge label, up to 40 characters
+  ref:
+    path: .spec.serviceName          # client-go JSONPath, without braces
+    target: {group: "", kind: Service}
+- name: app-dependencies
+  source: {group: platform.acme.io, kind: InternalApp}
+  ref:
+    path: .spec.dependencies[*].serviceRef   # objects with name and optional namespace
+    crossNamespace: true                     # allow targets in other namespaces
+    target: {group: "", kind: Service}
+- name: pipeline-outputs
+  source: {group: platform.acme.io, kind: Pipeline}
+  edge: manages
+  ref:
+    path: .spec.outputs[*]           # objects naming their own kind
+    targets:                         # the kinds a value may name; others are skipped
+    - {group: apps, kind: Deployment}
+    - {group: platform.acme.io, kind: WorkerPool, scope: namespaced}
+```
+
+A value can be a bare name (the source's namespace), a `namespace/name` string
+with `format: namespace/name`, an object with `name` and `namespace`, or, with
+`targets`, an object that also carries `kind` and `group` or `apiVersion`.
+`fields` renames the keys read from an object. A value naming another namespace
+is reported as an error unless the rule sets `crossNamespace: true`.
+
+Every relationship surface reads the rules: Related Resources, the AI resource
+context and MCP tools, the neighborhood walk, and the resources topology, where
+a CRD object is drawn when it links to something already drawn (up to 50 per
+kind, and only when CRDs are shown). The traffic view does not draw them yet,
+and neither does the resources topology for a rule whose source is a built-in
+kind such as a Deployment; Related Resources, AI context and MCP still answer it.
+The AI resource context lists `uses` links as dependencies and dependents;
+`configures` links show in Related Resources and the topology but, apart from
+a few kinds Radar treats as configuration (cert-manager issuers, KEDA trigger
+authentications, Flux sources), not in the AI resource context. The `protects` edge type isn't accepted: Radar reads
+it as network-policy coverage. Application grouping doesn't use these rules.
+
+Limits: one document up to 256 KiB, 100 rules, 20 rules that read every
+namespace (`crossNamespace`, or a cluster-scoped target), 100 targets per object.
+Radar watches every kind a rule names, so a rule over a very large CRD costs
+the memory of watching it. In-cluster, Radar's ServiceAccount must be able to
+list each kind; add private API groups to the chart's `rbac.additionalCrdGroups`.
+
+Rules come from two places, merged by name: `--relations-file`, and the rules
+an owner saves for the organization in Radar Hub, which a connected Radar
+fetches at start, on reconnect, when Hub announces a change, and every 15
+minutes. A rule in the local file overrides a Hub rule with the same name. A
+Hub document Radar can't use leaves the previous rules in effect.
+`GET /api/custom-relations/status` shows the rules in effect, where each came
+from, overridden rules, any rejected document with its problems, and for each
+kind the rules read whether Radar holds its objects: `ready`, `syncing`,
+`built_in`, `not_installed` (the cluster doesn't serve it) or `not_watched`
+(usually Radar's ServiceAccount may not list it). A rule over a kind that isn't
+`ready` or `built_in` links nothing yet.
+
+| `edge` | Drawn | Related Resources on the source | on the target |
+|---|---|---|---|
+| `uses` | source → target | Dependencies | Dependents |
+| `configures` | target → source | Config | Consumers |
+| `manages` | source → target | Manages | Managed by |
+| `exposes` | source → target | Backends | Routed from |
+| `routes-to` | source → target | Backends | Routed from |
 
 ## Radar Cloud
 
