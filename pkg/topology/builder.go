@@ -351,6 +351,7 @@ func buildConsumerIndex(refs map[string]map[string]bool, workloadNamespaces map[
 // buildResourcesTopology creates a comprehensive resource view
 func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	nodes := make([]Node, 0)
+	revisions := newRevisionIndex(b.provider)
 	edges := make([]Edge, 0)
 	warnings := make([]string, 0)
 	drawn := newDrawnNodes()
@@ -453,7 +454,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, deploy)
+		annotateRollout(nodes[len(nodes)-1].Data, deploy, revisions)
 
 		// Track ConfigMap/Secret/PVC references
 		refs := extractWorkloadReferences(deploy.Spec.Template.Spec, opts.ForRelationshipCache)
@@ -604,7 +605,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				Status: getDeploymentStatus(int32(ready), int32(total)),
 				Data:   rolloutData,
 			})
-			annotateRollout(rolloutData, rollout)
+			annotateRollout(rolloutData, rollout, revisions)
 
 			for _, run := range activeAnalysisRuns(status) {
 				runID := fmt.Sprintf("analysisrun/%s/%s", ns, run.name)
@@ -2602,7 +2603,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, ds)
+		annotateRollout(nodes[len(nodes)-1].Data, ds, revisions)
 
 		refs := extractWorkloadReferences(ds.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(dsID, ds.Namespace, refs)
@@ -2655,7 +2656,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
-		annotateRollout(nodes[len(nodes)-1].Data, sts)
+		annotateRollout(nodes[len(nodes)-1].Data, sts, revisions)
 
 		refs := extractWorkloadReferences(sts.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(stsID, sts.Namespace, refs)

@@ -43,8 +43,9 @@ describe('nodeActivity', () => {
     expect(nodeActivity({ rollout: { phase: 'paused', active: true, label: 'Rollout paused' } }, now))
       .toEqual({ kind: 'holding', label: 'Rollout paused', phase: 'paused', note: undefined })
     expect(nodeActivity({ rollout: { phase: 'waiting', active: true, manual: true, label: 'Waiting for Pod restart' } }, now)?.kind).toBe('holding')
-    // A stalled rollout is a failure the node's own status already shows.
-    expect(nodeActivity({ rollout: { phase: 'stalled', active: false, label: 'Rollout stalled' } }, now)).toBeUndefined()
+    // A rollout that can't proceed says so, even when old Pods keep it healthy.
+    expect(nodeActivity({ rollout: { phase: 'stalled', active: false, label: 'New revision cannot start', detail: 'ImagePullBackOff · Pod web-1' } }, now))
+      .toEqual({ kind: 'blocked', label: 'New revision cannot start', note: 'ImagePullBackOff · Pod web-1' })
   })
 })
 

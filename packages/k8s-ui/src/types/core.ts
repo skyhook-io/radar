@@ -2039,6 +2039,10 @@ export interface WorkloadPodInfo {
   stepPhase?: string
   revisionIdentity?: string
   updatedRevision?: boolean
+  /** Being deleted; absent from older Radars. */
+  terminating?: boolean
+  /** No node could take it past the startup grace; absent from older Radars. */
+  cannotSchedule?: boolean
 }
 
 // SSE event types for workload log streaming
