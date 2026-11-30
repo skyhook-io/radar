@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
@@ -28,8 +29,10 @@ func (s *Server) handleUpgradeReadiness(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
+	ctx := k8s.CaptureConnection(r.Context())
+	memo := connectionruntime.Capture(ctx).Upgrade
 	refresh := r.URL.Query().Get("refresh") == "true"
-	outcome, err := upgrade.ScanMemoized(r.Context(), func(ctx context.Context) upgrade.EvidenceAuthorizer {
+	outcome, err := upgrade.ScanMemoized(ctx, memo, func(ctx context.Context) upgrade.EvidenceAuthorizer {
 		return httpUpgradeAuthorizer{s: s, r: r.WithContext(ctx)}
 	}, r.URL.Query().Get("target"), refresh)
 	if err != nil {
@@ -55,8 +58,6 @@ func (s *Server) writeUpgradeReadinessError(w http.ResponseWriter, err error) {
 		s.writeError(w, http.StatusServiceUnavailable, "Unable to determine the cluster Kubernetes version")
 	case errors.Is(err, upgrade.ErrScanNotReady):
 		s.writeError(w, http.StatusServiceUnavailable, "Cache not initialized")
-	case errors.Is(err, upgrade.ErrScanStaleContext):
-		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		s.writeError(w, http.StatusInternalServerError, "Upgrade impact scan failed")
 	}

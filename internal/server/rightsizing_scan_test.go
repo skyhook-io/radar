@@ -160,8 +160,7 @@ func TestHasExplicitNamespaceFilter(t *testing.T) {
 func TestScanIDUsesOriginalScopeAndRechecksPermissions(t *testing.T) {
 	s := newTestServer(t)
 	manager := installTestMetrics(t, "").RightsizingScans()
-	manager.Invalidate()
-	t.Cleanup(manager.Invalidate)
+	t.Cleanup(manager.Close)
 	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	for _, resource := range []string{"deployments", "statefulsets", "daemonsets"} {

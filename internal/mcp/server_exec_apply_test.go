@@ -6,10 +6,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 )
 
 func TestApplyMountExcludesExecTools(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	enableExecToolsForTest(t)
 	enableHTTPToolsForTest(t)
 	for _, base := range []string{"", "/radar"} {

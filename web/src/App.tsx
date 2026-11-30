@@ -9,6 +9,7 @@ import { HomeView } from './components/home/HomeView'
 import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
 import { switchInProgress } from './api/contextSwitch'
+import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
@@ -2796,7 +2797,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
       <CapabilitiesProvider>
         <RadarUpgradeProvider>
           <ContextSwitchProvider>
-            <DockProvider>
+            <DockProvider connectionId={connectionHeaderValue}>
               <KeyboardShortcutProvider>
                 <AppInner
                   manageDocumentTitle={manageDocumentTitle}
