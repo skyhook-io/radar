@@ -1416,7 +1416,8 @@ A value can be a bare name (the source's namespace), a `namespace/name` string
 with `format: namespace/name`, an object with `name` and `namespace`, or, with
 `targets`, an object that also carries `kind` and `group` or `apiVersion`.
 `fields` renames the keys read from an object. A value naming another namespace
-is reported as an error unless the rule sets `crossNamespace: true`.
+is reported as an error unless the rule sets `crossNamespace: true`, which a
+cluster-scoped source naming a namespaced target always needs.
 
 Every relationship surface reads the rules: Related Resources, the AI resource
 context and MCP tools, the neighborhood walk, and the resources topology, where

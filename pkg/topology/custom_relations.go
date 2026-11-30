@@ -49,7 +49,7 @@ func (b *Builder) addCustomRelationEdges(nodes []Node, edges []Edge, opts BuildO
 			}
 			for _, u := range objs {
 				s := declaring{ref: resourceid.NewRef(source.Kind.Group, source.Kind.Kind, u.GetNamespace(), u.GetName()), obj: u}
-				if !opts.MatchesNamespaceFilter(s.ref.Namespace) {
+				if s.ref.Namespace != "" && !opts.MatchesNamespaceFilter(s.ref.Namespace) {
 					continue
 				}
 				targets, err := f.UnambiguousDeclaredTargets(s.ref.GroupKind(), s.obj)

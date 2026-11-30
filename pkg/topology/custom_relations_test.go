@@ -180,3 +180,36 @@ rules:
 		}
 	}
 }
+
+// A cluster-scoped source already drawn is linked while a namespace filter
+// is active: the filter narrows namespaced objects only.
+func TestCustomRelationEdgesFromClusterScopedSourceUnderNamespaceFilter(t *testing.T) {
+	poolGVR := schema.GroupVersionResource{Group: "platform.acme.io", Version: "v1", Resource: "clusterpools"}
+	pool := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "platform.acme.io/v1", "kind": "ClusterPool",
+		"metadata": map[string]any{"name": "pool"},
+		"spec":     map[string]any{"service": map[string]any{"name": "web", "namespace": "shop"}},
+	}}
+	dyn := &genericIdentityDynamic{
+		watched:   []schema.GroupVersionResource{poolGVR},
+		kinds:     map[schema.GroupVersionResource]string{poolGVR: "ClusterPool"},
+		resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{poolGVR: {pool}},
+		listCalls: map[schema.GroupVersionResource]int{},
+	}
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: pool-service
+  source: {group: platform.acme.io, kind: ClusterPool}
+  ref: {path: .spec.service, crossNamespace: true, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	poolNode := Node{ID: "clusterpool/pool", Kind: "ClusterPool", Name: "pool", Data: map[string]any{"apiVersion": "platform.acme.io/v1"}}
+	b := &Builder{dynamic: dyn}
+	_, edges := b.addCustomRelationEdges([]Node{poolNode, serviceNode("shop", "web")}, nil, BuildOptions{Namespaces: []string{"shop"}, IncludeGenericCRDs: true}, set.Families())
+	if len(edges) != 1 || edges[0].Source != "clusterpool/pool" || edges[0].Target != "service/shop/web" {
+		t.Fatalf("edges %+v", edges)
+	}
+}

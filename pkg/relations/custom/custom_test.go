@@ -329,3 +329,11 @@ func TestConcurrentDeclared(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestParseRejectsVersionedGroups(t *testing.T) {
+	_, err := Parse([]byte("version: 1\nrules:\n- name: a\n  source: {group: apps/v1, kind: Deployment}\n  ref: {path: .a, target: {group: v1, kind: Service}}\n"))
+	var errs Errors
+	if !errors.As(err, &errs) || !strings.Contains(err.Error(), "source.group") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -121,9 +121,17 @@ func (m *Manager) SetHub(revision, yaml string) error {
 		log.Printf("[custom-relations] Hub rules revision %s rejected; keeping the previous rules: %v", revision, err)
 		return err
 	}
+	previous := m.hub
 	m.hub = layer{set: true, rules: doc.Rules, status: SourceStatus{Revision: revision, RuleCount: len(doc.Rules), UpdatedAt: time.Now()}}
 	changed := m.applyLocked()
 	mergeErr := m.mergeErr
+	if mergeErr != nil {
+		// Keep the rules still in effect, reporting the rejected revision.
+		rejected := m.hub.status
+		m.hub = previous
+		m.hub.status.Revision, m.hub.status.UpdatedAt = rejected.Revision, rejected.UpdatedAt
+		setError(&m.hub.status, mergeErr)
+	}
 	m.mu.Unlock()
 	m.notify(changed)
 	return mergeErr

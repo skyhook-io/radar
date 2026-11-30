@@ -249,6 +249,9 @@ func (x *extractor) place(t Target, namespace, name, sourceNamespace string) (re
 		return resourceid.Ref{}, false, fmt.Errorf("%s %s is namespaced, but the value names no namespace and its source has none", t.Kind, name)
 	}
 	if namespace != sourceNamespace && !x.rule.Ref.CrossNamespace {
+		if sourceNamespace == "" {
+			return resourceid.Ref{}, false, fmt.Errorf("%s %s/%s is namespaced and its source is cluster-scoped; the rule needs crossNamespace", t.Kind, namespace, name)
+		}
 		return resourceid.Ref{}, false, fmt.Errorf("%s %s/%s is in another namespace, and the rule does not set crossNamespace", t.Kind, namespace, name)
 	}
 	return resourceid.NewRef(t.Group, t.Kind, namespace, name), true, nil

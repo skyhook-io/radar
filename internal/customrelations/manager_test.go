@@ -103,3 +103,31 @@ func TestInvalidFileFailsStartup(t *testing.T) {
 		t.Fatal("missing file accepted")
 	}
 }
+
+// A Hub document valid on its own but over a limit once merged with the
+// local file leaves the Hub rules that were in effect.
+func TestHubDocumentOverMergedLimitKeepsPreviousHubRules(t *testing.T) {
+	m, _ := newManager(t)
+	wide := func(prefix string, n int) string {
+		doc := "version: 1\nrules:\n"
+		for i := range n {
+			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
+		}
+		return doc
+	}
+	path := filepath.Join(t.TempDir(), "relations.yaml")
+	_ = os.WriteFile(path, []byte(wide("f", 15)), 0o600)
+	if err := m.LoadFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetHub("r1", hubDoc); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetHub("r2", wide("h", 10)); err == nil {
+		t.Fatal("25 wide rules accepted")
+	}
+	st := m.Status()
+	if st.Hub.Revision != "r2" || st.Hub.RuleCount != 2 || st.Hub.Error == "" || len(st.Rules) != 17 {
+		t.Fatalf("hub %+v, %d rules", st.Hub, len(st.Rules))
+	}
+}

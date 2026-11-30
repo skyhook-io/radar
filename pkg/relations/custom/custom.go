@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"k8s.io/client-go/util/jsonpath"
 	"sigs.k8s.io/yaml"
@@ -373,6 +374,9 @@ func validateSet(rules []Rule) Errors {
 		if r.Source.Kind == "" {
 			add("source.kind", "is required")
 		}
+		if strings.Contains(r.Source.Group, "/") {
+			add("source.group", "is an API group without a version, such as apps")
+		}
 		switch r.Edge {
 		case "", EdgeUses, EdgeConfigures, EdgeManages, EdgeExposes, EdgeRoutesTo:
 		case "protects":
@@ -380,7 +384,7 @@ func validateSet(rules []Rule) Errors {
 		default:
 			add("edge", "must be uses, configures, manages, exposes or routes-to")
 		}
-		if len(r.Label) > maxLabelLen {
+		if utf8.RuneCountInString(r.Label) > maxLabelLen {
 			add("label", fmt.Sprintf("is longer than %d characters", maxLabelLen))
 		}
 		if r.Ref == nil {
@@ -412,6 +416,9 @@ func validateSet(rules []Rule) Errors {
 			}
 			if t.Kind == "" {
 				add(field+".kind", "is required")
+			}
+			if strings.Contains(t.Group, "/") {
+				add(field+".group", "is an API group without a version, such as apps")
 			}
 			switch t.Scope {
 			case "", ScopeNamespaced, ScopeCluster:

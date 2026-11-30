@@ -1,6 +1,8 @@
 package k8s
 
 import (
+	"context"
+	"slices"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -57,7 +59,8 @@ func customRelationWatchKinds() []schema.GroupKind {
 // ReconcileCustomRelationWatches starts watches for kinds the relationship
 // rules now read, without waiting for the next periodic reconcile, and calls
 // synced once each of those watches has listed its objects (or after a
-// bound), so a topology drawn before then can be drawn again.
+// bound), so a topology drawn before then can be drawn again. With no kinds
+// to watch it calls nothing; the caller already refreshed.
 func ReconcileCustomRelationWatches(synced func()) {
 	c := GetDynamicResourceCache()
 	if c == nil {
@@ -73,12 +76,24 @@ func ReconcileCustomRelationWatches(synced func()) {
 			}
 		}
 	}
+	if len(gvrs) == 0 {
+		return
+	}
 	go func() {
-		deadline := time.Now().Add(customRelationSyncWait)
+		// Watches start asynchronously: wait for each to exist, then to
+		// list its objects, all within one bound.
+		ctx, cancel := context.WithTimeout(context.Background(), customRelationSyncWait)
+		defer cancel()
 		for _, gvr := range gvrs {
-			if remaining := time.Until(deadline); remaining > 0 {
-				c.WaitForSync(gvr, remaining)
+			for !slices.Contains(c.WatchedGVRs(), gvr) {
+				select {
+				case <-ctx.Done():
+					synced()
+					return
+				case <-time.After(250 * time.Millisecond):
+				}
 			}
+			c.WaitForSyncContext(ctx, gvr, "")
 		}
 		synced()
 	}()
