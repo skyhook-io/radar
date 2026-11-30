@@ -415,7 +415,7 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 		t.Fatalf("plain GitOps() = (%#v, %v), want (nil, nil)", gitops, err)
 	}
 
-	// 3. Restart omits non-applicable autoscaler while keeping gitops.
+	// 3. Restart and setContainerResources omit non-applicable autoscaler while keeping gitops (single target GET).
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/restart/preview",
 		`{"target":{"namespace":"prod","name":"web"}}`, nil)
 	_, restartFacts := decodeRawPreview(t, rec)
@@ -424,6 +424,24 @@ func TestMountedD4PreviewFactsPositiveKnownAbsentOmittedAndDigestInvariance(t *t
 	}
 	if _, hasGit := restartFacts[pkgactions.FactGitOps]; !hasGit {
 		t.Fatalf("restart must include gitops fact, got %+v", restartFacts)
+	}
+
+	deployGets.Store(0)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/setContainerResources/preview",
+		`{"target":{"namespace":"prod","name":"web"},"parameters":{"container":"app","resource":"cpu","request":"250m"}}`, nil)
+	sizingPreview, sizingFacts := decodeRawPreview(t, rec)
+	if got := deployGets.Load(); got != 1 {
+		t.Fatalf("setContainerResources target Deployment GET count = %d, want 1", got)
+	}
+	if _, hasAuto := sizingFacts[pkgactions.FactAutoscaler]; hasAuto {
+		t.Fatalf("setContainerResources must omit autoscaler fact, got %+v", sizingFacts)
+	}
+	sizingGit, err := sizingPreview.Facts[pkgactions.FactGitOps].GitOps()
+	if err != nil {
+		t.Fatalf("setContainerResources GitOps(): %v", err)
+	}
+	if sizingGit == nil || len(sizingGit.Controllers) != 1 || sizingGit.Controllers[0].Name != "web-app" {
+		t.Fatalf("setContainerResources gitops = %+v, want argocd/web-app", sizingGit)
 	}
 
 	// 4. CronJob suspend and resume keep gitops (omitting autoscaler), while run-now (trigger) omits all facts.

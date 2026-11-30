@@ -74,7 +74,7 @@ func ValidateParameters(id ActionID, raw json.RawMessage) error {
 
 // DecodeParameters validates raw JSON parameters against the closed v1
 // parameter schema for id and returns the typed parameter struct
-// (ScaleParams, RollbackParams, or struct{}).
+// (ScaleParams, RollbackParams, ContainerResourcesParams, or struct{}).
 func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 	spec, ok := catalogByID[id]
 	if !ok {
@@ -93,6 +93,8 @@ func DecodeParameters(id ActionID, raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 		return RollbackParams{Revision: n}, nil
+	case paramSchemaSetContainerResources:
+		return decodeContainerResourcesParams(raw)
 	default:
 		return decodeNoParams(raw)
 	}

@@ -23,7 +23,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 124
+	const wantTotal = 125
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -44,25 +44,26 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	}
 
 	wantFamilies := map[Family]int{
-		FamilyRestart:           4,
-		FamilyScale:             3,
-		FamilyDeploymentPause:   2,
-		FamilyWorkloadRollback:  4,
-		FamilyWorkloadImages:    4,
-		FamilyCronJob:           3,
-		FamilyRolloutDelivery:   5,
-		FamilyArgoWorkflows:     2,
-		FamilyArgoCD:            7,
-		FamilyFluxCD:            26,
-		FamilyCNPG:              23,
-		FamilyVelero:            12,
-		FamilyNode:              5,
-		FamilyPodSession:        7,
-		FamilyPodEvict:          1,
-		FamilyGenericResource:   4,
-		FamilyHelm:              6,
-		FamilyCAPI:              1,
-		FamilyOperationalProbes: 5,
+		FamilyRestart:                      4,
+		FamilyScale:                        3,
+		FamilyDeploymentPause:              2,
+		FamilyDeploymentContainerResources: 1,
+		FamilyWorkloadRollback:             4,
+		FamilyWorkloadImages:               4,
+		FamilyCronJob:                      3,
+		FamilyRolloutDelivery:              5,
+		FamilyArgoWorkflows:                2,
+		FamilyArgoCD:                       7,
+		FamilyFluxCD:                       26,
+		FamilyCNPG:                         23,
+		FamilyVelero:                       12,
+		FamilyNode:                         5,
+		FamilyPodSession:                   7,
+		FamilyPodEvict:                     1,
+		FamilyGenericResource:              4,
+		FamilyHelm:                         6,
+		FamilyCAPI:                         1,
+		FamilyOperationalProbes:            5,
 	}
 	for fam, want := range wantFamilies {
 		if got := byFamily[fam]; got != want {

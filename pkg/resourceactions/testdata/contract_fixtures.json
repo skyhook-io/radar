@@ -100,6 +100,107 @@
         "observe": false
       },
       {
+        "id": "apps/Deployment/setContainerResources",
+        "actionVersion": 1,
+        "family": "deployment-container-resources",
+        "verb": "setContainerResources",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "resource": {
+                    "const": "cpu"
+                  }
+                },
+                "required": [
+                  "resource"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "limit": {
+                    "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})m?$"
+                  },
+                  "request": {
+                    "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})m?$"
+                  }
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "resource": {
+                    "const": "memory"
+                  }
+                },
+                "required": [
+                  "resource"
+                ]
+              },
+              "then": {
+                "properties": {
+                  "limit": {
+                    "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})(?:[kMGTPE]|[KMGTPE]i)?$"
+                  },
+                  "request": {
+                    "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})(?:[kMGTPE]|[KMGTPE]i)?$"
+                  }
+                }
+              }
+            }
+          ],
+          "anyOf": [
+            {
+              "required": [
+                "request"
+              ]
+            },
+            {
+              "required": [
+                "limit"
+              ]
+            }
+          ],
+          "properties": {
+            "container": {
+              "maxLength": 63,
+              "minLength": 1,
+              "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+              "type": "string"
+            },
+            "limit": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})(?:m|[kMGTPE]|[KMGTPE]i)?$",
+              "type": "string"
+            },
+            "request": {
+              "maxLength": 40,
+              "minLength": 1,
+              "pattern": "^(?:[0-9]+(?:\\.[0-9]{1,9})?|\\.[0-9]{1,9})(?:m|[kMGTPE]|[KMGTPE]i)?$",
+              "type": "string"
+            },
+            "resource": {
+              "enum": [
+                "cpu",
+                "memory"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "container",
+            "resource"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/StatefulSet/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -779,6 +880,36 @@
         "name": "rollback_extreme_negative_exponent",
         "actionId": "apps/Deployment/rollback",
         "raw": "{\"revision\":1e-999999999999999999}"
+      },
+      {
+        "name": "sizing_missing_request_and_limit",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"memory\"}"
+      },
+      {
+        "name": "sizing_null_limit",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"memory\",\"request\":\"256Mi\",\"limit\":null}"
+      },
+      {
+        "name": "sizing_empty_request",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"cpu\",\"request\":\"\"}"
+      },
+      {
+        "name": "sizing_sub_millicore_cpu",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"cpu\",\"request\":\"100.1m\"}"
+      },
+      {
+        "name": "sizing_overflow_binary_memory",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"memory\",\"limit\":\"8Ei\"}"
+      },
+      {
+        "name": "sizing_unknown_field",
+        "actionId": "apps/Deployment/setContainerResources",
+        "raw": "{\"container\":\"api\",\"resource\":\"memory\",\"limit\":\"512Mi\",\"extra\":true}"
       }
     ]
   }

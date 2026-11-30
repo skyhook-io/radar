@@ -3,6 +3,7 @@ package resourceactions
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -16,6 +17,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionDeploymentResume,
 		ActionDeploymentRollback,
 		ActionDeploymentScale,
+		ActionDeploymentSetContainerResources,
 		ActionStatefulSetRestart,
 		ActionStatefulSetScale,
 		ActionRolloutRestart,
@@ -25,13 +27,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobTrigger,
 		ActionPodEvict,
 	}
-	if len(wantIDs) != 14 {
-		t.Fatalf("wantIDs count = %d, want 14", len(wantIDs))
+	if len(wantIDs) != 15 {
+		t.Fatalf("wantIDs count = %d, want 15", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 14 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/14", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 15 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/15", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -60,6 +62,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 	scaleEntry.ParametersSchema["required"].([]string)[0] = "tampered"
 	scaleEntry.ParametersSchema["properties"].(map[string]any)["replicas"].(map[string]any)["maximum"] = int64(999999)
+	sizingEntry, ok := LookupCatalogEntry(ActionDeploymentSetContainerResources)
+	if !ok {
+		t.Fatal("LookupCatalogEntry(ActionDeploymentSetContainerResources) returned false")
+	}
+	sizingEntry.ParametersSchema["properties"].(map[string]any)["resource"].(map[string]any)["enum"].([]string)[0] = "gpu"
+	sizingEntry.ParametersSchema["anyOf"].([]map[string]any)[0]["required"].([]string)[0] = "tampered"
+	sizingEntry.ParametersSchema["allOf"].([]map[string]any)[0]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"] = ".*"
 
 	after := Catalog()
 	if !reflect.DeepEqual(after, baseline) {
@@ -70,7 +79,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 }
 
-func TestValidateParametersAll14Actions(t *testing.T) {
+func TestValidateParametersAll15Actions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
@@ -101,6 +110,39 @@ func TestValidateParametersAll14Actions(t *testing.T) {
 					`{"revision":0}`, `{"revision":-0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":1e-1}`, `{"revision":9007199254740992}`, `{"revision":9007199254740993}`, `{"revision":9007199254740990.5}`, `{"revision":"2"}`,
 					`{"revision":+1}`, `{"Revision":2}`,
 					`{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`, `{"revision":1} trailing`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			case ActionDeploymentSetContainerResources:
+				for _, valid := range []string{
+					`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`,
+					`{"container":"api","resource":"cpu","request":"250m"}`,
+					`{"container":"api","resource":"memory","limit":"1024Mi"}`,
+					`{"container":"api","resource":"memory","request":"1.5Ki","limit":"2G"}`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{
+					``, `null`, `[]`, `{}`,
+					`{"container":"api","resource":"memory"}`,
+					`{"container":"api","resource":"gpu","limit":"1"}`,
+					`{"container":"API","resource":"cpu","request":"250m"}`,
+					`{"container":"","resource":"cpu","request":"250m"}`,
+					`{"container":null,"resource":"memory","limit":"512Mi"}`,
+					`{"container":"api","resource":"memory","request":"256Mi","limit":null}`,
+					`{"container":"api","resource":"memory","limit":""}`,
+					`{"container":"api","resource":"cpu","request":500}`,
+					`{"container":"api","resource":"cpu","request":"0"}`,
+					`{"container":"api","resource":"cpu","request":"-1"}`,
+					`{"container":"api","resource":"cpu","request":"100.1m"}`,
+					`{"container":"api","resource":"memory","limit":"8Ei"}`,
+					`{"container":"api","resource":"memory","limit":"512Mi","extra":true}`,
+					`{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}`,
+					`{"container":"api","resource":"memory","limit":"512Mi"} trailing`,
 				} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
 						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
@@ -268,4 +310,73 @@ func TestParameterIntegerRangeSchemaParityAndBoundedWork(t *testing.T) {
 func formatInt64(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestContainerResourcesQuantityValidationAndCanonicalization(t *testing.T) {
+	// Verify published JSON Schema patterns for container label and quantity spelling/domain.
+	entry, ok := LookupCatalogEntry(ActionDeploymentSetContainerResources)
+	if !ok {
+		t.Fatal("missing catalog entry for setContainerResources")
+	}
+	props := entry.ParametersSchema["properties"].(map[string]any)
+	containerRE := regexp.MustCompile(props["container"].(map[string]any)["pattern"].(string))
+	anyQtyRE := regexp.MustCompile(props["request"].(map[string]any)["pattern"].(string))
+	allOf := entry.ParametersSchema["allOf"].([]map[string]any)
+	cpuRE := regexp.MustCompile(allOf[0]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"].(string))
+	memRE := regexp.MustCompile(allOf[1]["then"].(map[string]any)["properties"].(map[string]any)["request"].(map[string]any)["pattern"].(string))
+	if !containerRE.MatchString("api-1") || containerRE.MatchString("API") || containerRE.MatchString("-api") {
+		t.Fatal("container schema pattern failed DNS-1123 checks")
+	}
+	if !anyQtyRE.MatchString("500m") || !anyQtyRE.MatchString("1.5Gi") || anyQtyRE.MatchString("1e3") || anyQtyRE.MatchString("+1") || anyQtyRE.MatchString("1K") {
+		t.Fatal("quantity schema pattern failed spelling checks")
+	}
+	if !cpuRE.MatchString(".5") || !cpuRE.MatchString("250m") || cpuRE.MatchString("512Mi") {
+		t.Fatal("cpu schema pattern failed domain checks")
+	}
+	if !memRE.MatchString("512Mi") || !memRE.MatchString("2G") || memRE.MatchString("250m") {
+		t.Fatal("memory schema pattern failed domain checks")
+	}
+
+	for _, tc := range []struct {
+		dimension, supplied, want string
+	}{
+		{"cpu", "1000m", "1"}, {"cpu", ".5", "500m"}, {"cpu", "1000", "1000"},
+		{"memory", "1024Mi", "1Gi"}, {"memory", "1073741824", "1Gi"}, {"memory", "1.25Gi", "1280Mi"},
+		{"memory", "2G", "2G"}, {"memory", "1.5Ki", "1536"}, {"memory", "0.000000001G", "1"},
+		{"cpu", "", ""}, {"gpu", "1", ""},
+		{"cpu", "100.1m", ""}, {"memory", "1.5", ""}, {"memory", "400m", ""},
+		{"memory", "8Ei", ""}, {"cpu", "9223372036854775808m", ""},
+		{"cpu", "0", ""}, {"cpu", "-1", ""}, {"cpu", "1e999999999", ""}, {"memory", "0.999999999999999999", ""},
+		{"cpu", "+1", ""}, {"cpu", " 1", ""}, {"memory", "1e3", ""}, {"memory", "1K", ""},
+		{"cpu", strings.Repeat("1", 41), ""},
+	} {
+		got, _, err := parseDesiredResourceQuantity(tc.supplied, tc.dimension)
+		if (err != nil) != (tc.want == "") || got != tc.want {
+			t.Errorf("parseDesiredResourceQuantity(%q, %q) = (%q, %v), want %q", tc.supplied, tc.dimension, got, err, tc.want)
+		}
+	}
+
+	got, err := DecodeParameters(ActionDeploymentSetContainerResources, json.RawMessage(`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`))
+	if err != nil {
+		t.Fatalf("DecodeParameters valid container resources failed: %v", err)
+	}
+	want := ContainerResourcesParams{Container: "api", Resource: "cpu", Request: "500m", Limit: "1"}
+	if got != want {
+		t.Fatalf("DecodeParameters = %+v, want %+v", got, want)
+	}
+
+	for _, tc := range []struct {
+		n         int64
+		dimension string
+		want      string
+	}{
+		{0, "cpu", "0"}, {500, "cpu", "500m"}, {2000, "cpu", "2"},
+		{0, "memory", "0"}, {1024 * 1024, "memory", "1Mi"}, {2_000_000_000, "memory", "2G"},
+		{-1, "cpu", ""}, {-1, "memory", ""}, {1, "gpu", ""}, {1, "", ""},
+	} {
+		got, err := CanonicalResourceValue(tc.n, tc.dimension)
+		if (err != nil) != (tc.want == "") || got != tc.want {
+			t.Errorf("CanonicalResourceValue(%d, %q) = (%q, %v), want %q", tc.n, tc.dimension, got, err, tc.want)
+		}
+	}
 }
