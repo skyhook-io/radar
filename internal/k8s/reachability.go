@@ -3,7 +3,9 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -40,8 +42,23 @@ func EnableReachabilityChecks() {
 	reachabilitySettings.Store(&reachabilityConfig{
 		interval: 15 * time.Second,
 		recheck:  5 * time.Second,
-		probe:    defaultRuntimeAuthEndpointProbe,
+		probe:    defaultReachabilityProbe,
 	})
+}
+
+// defaultReachabilityProbe is the endpoint probe auth recovery uses, except
+// that a gateway's 502, 503 or 504 counts as unreachable: a proxy in front of
+// the API server answers those when its upstream is gone.
+func defaultReachabilityProbe(ctx context.Context, probeConfig *rest.Config) error {
+	status, err := probeEndpoint(ctx, probeConfig)
+	if err != nil {
+		return err
+	}
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return fmt.Errorf("API endpoint answered %d", status)
+	}
+	return nil
 }
 
 // watchReachability checks one admission's API server until the admission
@@ -49,8 +66,8 @@ func EnableReachabilityChecks() {
 // state: the admission keeps serving its caches whether or not the server
 // answers, and credential loss stays with the auth pipeline.
 func watchReachability(conn *Connection, id string, done <-chan struct{}, settings reachabilityConfig) {
-	config := conn.ConfigCopy()
-	if config == nil || config.Host == "" {
+	config, err := endpointProbeConfig(conn.Config())
+	if err != nil {
 		return
 	}
 	failures := 0
@@ -68,13 +85,16 @@ func watchReachability(conn *Connection, id string, done <-chan struct{}, settin
 			return
 		default:
 		}
-		if err == nil {
+		switch {
+		case err == nil:
 			failures = 0
-		} else {
+		case errors.Is(err, errProbeSetup):
+			// Never reached the endpoint: no evidence either way.
+		default:
 			failures++
 		}
 		flagged := failures >= reachabilityFailuresToFlag
-		if failures == 0 || flagged {
+		if err == nil || flagged {
 			setAPIUnreachable(id, flagged)
 		}
 		next := settings.interval

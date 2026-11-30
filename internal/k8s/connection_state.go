@@ -370,7 +370,11 @@ func defaultClusterLivenessProbe(ctx context.Context) error {
 	if !ok {
 		return errors.New("no serving connection")
 	}
-	return defaultRuntimeAuthEndpointProbe(ctx, admission.Connection().ConfigCopy())
+	probeConfig, err := endpointProbeConfig(admission.Connection().Config())
+	if err != nil {
+		return err
+	}
+	return defaultReachabilityProbe(ctx, probeConfig)
 }
 
 func isClusterUnreachableMessage(message string) bool {

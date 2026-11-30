@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,18 +13,20 @@ import (
 
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
-// scriptedProbe answers reachability checks from fail (true = unreachable)
-// and counts them.
+// scriptedProbe answers reachability checks from fail (true = unreachable),
+// or alternates failing and passing by call number, and counts them.
 type scriptedProbe struct {
-	fail  atomic.Bool
-	calls atomic.Int64
+	fail      atomic.Bool
+	alternate atomic.Bool
+	calls     atomic.Int64
 }
 
 func (p *scriptedProbe) probe(context.Context, *rest.Config) error {
-	p.calls.Add(1)
-	if p.fail.Load() {
+	n := p.calls.Add(1)
+	if p.fail.Load() || (p.alternate.Load() && n%2 == 1) {
 		return errors.New("dial tcp: connection refused")
 	}
 	return nil
@@ -86,14 +89,15 @@ func TestReachabilityNeedsTwoFailuresInARow(t *testing.T) {
 	installWatchedConnection(t, p)
 	waitForStatus(t, "a passing check", func(ConnectionStatus) bool { return p.calls.Load() >= 1 })
 
-	// Alternate failing and passing checks: never two failures in a row.
-	for i := 0; i < 20; i++ {
-		p.fail.Store(i%2 == 0)
-		want := p.calls.Load() + 1
-		waitForStatus(t, "the next check", func(ConnectionStatus) bool { return p.calls.Load() >= want })
+	// Every other check fails, decided by call number rather than timing:
+	// never two failures in a row.
+	p.alternate.Store(true)
+	start := p.calls.Load()
+	for p.calls.Load() < start+20 {
 		if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
-			t.Fatalf("flagged after a single failed check (round %d)", i)
+			t.Fatalf("flagged after a single failed check (call %d)", p.calls.Load())
 		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -172,5 +176,65 @@ func TestRetirementClearsThePublishedFlag(t *testing.T) {
 	RetireServingConnection()
 	if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
 		t.Fatalf("retired connection's flag still published: %+v", got)
+	}
+}
+
+// A probe that never reached the endpoint says nothing: an unreadable CA file
+// must not close the write gate on a cluster the serving client still reaches.
+func TestReachabilityIgnoresProbeSetupFailures(t *testing.T) {
+	var calls atomic.Int64
+	ResetTestState()
+	t.Cleanup(ResetTestState)
+	t.Cleanup(SetTestReachabilityChecks(time.Millisecond, time.Millisecond, func(context.Context, *rest.Config) error {
+		calls.Add(1)
+		return fmt.Errorf("%w: open /ca.crt: no such file", errProbeSetup)
+	}))
+	if _, err := InstallTestServingConnection("watched", &rest.Config{Host: "https://watched.test"}, nil, fake.NewClientset().Discovery()); err != nil {
+		t.Fatal(err)
+	}
+	waitForStatus(t, "several checks", func(ConnectionStatus) bool { return calls.Load() >= 10 })
+	if got := GetConnectionStatus(); got.APIUnreachableSince != "" {
+		t.Fatalf("flagged on probe setup failures: %+v", got)
+	}
+}
+
+// A gateway answering 502/503/504 fronts an API server that is gone; any other
+// status, including 401 and 500, is the endpoint answering.
+func TestDefaultReachabilityProbeCountsGatewayErrors(t *testing.T) {
+	for status, wantErr := range map[int]bool{
+		http.StatusOK: false, http.StatusUnauthorized: false, http.StatusInternalServerError: false,
+		http.StatusBadGateway: true, http.StatusServiceUnavailable: true, http.StatusGatewayTimeout: true,
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }))
+		probeConfig, err := endpointProbeConfig(&rest.Config{Host: server.URL})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := defaultReachabilityProbe(context.Background(), probeConfig); (err != nil) != wantErr {
+			t.Errorf("status %d: err = %v, want error %v", status, err, wantErr)
+		}
+		if err := defaultRuntimeAuthEndpointProbe(context.Background(), &rest.Config{Host: server.URL}); err != nil {
+			t.Errorf("status %d: auth recovery's probe must count any answer as reachable, got %v", status, err)
+		}
+		server.Close()
+	}
+}
+
+func TestEndpointProbeConfigCarriesNoCredentials(t *testing.T) {
+	config := &rest.Config{
+		Host:            "https://admin:secret@cluster.test:6443",
+		BearerToken:     "token",
+		Username:        "user",
+		Password:        "pass",
+		ExecProvider:    &clientcmdapi.ExecConfig{Command: "aws"},
+		TLSClientConfig: rest.TLSClientConfig{CAData: []byte("ca"), CertData: []byte("cert"), KeyData: []byte("key"), ServerName: "api.cluster.test"},
+	}
+	got, err := endpointProbeConfig(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Host != "https://cluster.test:6443" || got.BearerToken != "" || got.Username != "" || got.ExecProvider != nil ||
+		got.CertData != nil || got.KeyData != nil || string(got.CAData) != "ca" || got.ServerName != "api.cluster.test" {
+		t.Fatalf("probe config = %+v", got)
 	}
 }

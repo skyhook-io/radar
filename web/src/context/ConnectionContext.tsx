@@ -305,7 +305,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         data.state === 'connected' && data.contextSwitch?.phase === 'succeeded' && data.contextSwitch.target === data.context) {
       followSwitch(data.contextSwitch.id)
     }
-    const becameConnected = current.state !== 'connected' && data.state === 'connected'
+    // The API server answering again is a reconnect for the data too: what the
+    // views fetched during the outage may have failed or gone stale.
+    const becameConnected = data.state === 'connected' &&
+      (current.state !== 'connected' || (Boolean(current.apiUnreachableSince) && !data.apiUnreachableSince))
     setConnection({
       state: data.state,
       context: data.context,
