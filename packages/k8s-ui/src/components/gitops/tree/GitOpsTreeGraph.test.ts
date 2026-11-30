@@ -250,6 +250,19 @@ describe('work in flight', () => {
     expect(edges.every((e) => e.animated === false && e.data?.flowing === true)).toBe(true)
   })
 
+  it('keeps a few marching edges still on a big tree', () => {
+    const working = { ...root, data: { inFlight: { since: new Date().toISOString() } } }
+    const moving = Array.from({ length: 50 }, (_, i) => child(`d${i}`))
+    const idle = Array.from({ length: 550 }, (_, i) => child(`s${i}`, { ref: { kind: 'Service', name: `s${i}`, namespace: 'shop' } }))
+    const edges = (list: GitOpsTreeNode[], source: string) => list.map((c) => ({ source, target: c.id, type: 'owns' as const }))
+    const big = { root: working, nodes: [working, child('idle'), ...moving, ...idle], edges: [...edges(moving, 'root'), { source: 'root', target: 'idle', type: 'owns' as const }, ...edges(idle, 'idle')] }
+    const shown = buildFlowGraph(big, 'full', '')
+    expect(50 * shown.nodes.length).toBeGreaterThan(25_000)
+    expect(shown.calm).toBe(true)
+    const small = { root: working, nodes: [working, ...moving], edges: edges(moving, 'root') }
+    expect(buildFlowGraph(small, 'full', '').calm).toBe(false)
+  })
+
   it('does not spin for a node being deleted', () => {
     const tree = {
       root,

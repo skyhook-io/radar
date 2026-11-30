@@ -388,10 +388,13 @@ function getEdgeColor(type: string): string {
 }
 
 // Past this many marching edges (a root with hundreds of children mid-
-// reconcile), they stay dashed but still: dozens of animated paths cost
-// frames and say nothing a still dash doesn't. Clocks on cards slow down the
-// same way past CALM_CARDS working cards.
+// reconcile), or once marching edges times shown cards pass
+// MAX_MARCHING_LOAD (each animated frame costs more on a bigger canvas), they
+// stay dashed but still: animated paths cost frames and say nothing a still
+// dash doesn't. Clocks on cards slow down the same way past CALM_CARDS
+// working cards.
 const MAX_MARCHING_EDGES = 60
+const MAX_MARCHING_LOAD = 25_000
 const CALM_CARDS = 12
 
 export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTreePreset, query: string, filters?: GitOpsTreeFilters, expandedGroups?: Set<string>, causeByRef?: Map<string, NodeCause>): { nodes: Node[]; edges: Edge[]; calm: boolean; builtAt: number } {
@@ -413,7 +416,7 @@ export function buildFlowGraph(tree: GitOpsResourceTree | null, preset: GitOpsTr
   // depends on: a source feeding the root is drawn into it and carries nothing.
   const carriesChange = (edge: GitOpsResourceTree['edges'][number]) => working.has(edge.source) && !upstreamTargets.has(edge.target)
   const marching = shownEdges.filter(carriesChange).length
-  const calm = marching > MAX_MARCHING_EDGES || working.size > CALM_CARDS
+  const calm = marching > MAX_MARCHING_EDGES || marching * positioned.size > MAX_MARCHING_LOAD || working.size > CALM_CARDS
   const nodes = Array.from(positioned.entries()).map(([id, position]) => {
     const node = byID.get(id)!
     return {
