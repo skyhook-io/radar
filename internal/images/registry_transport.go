@@ -86,6 +86,11 @@ type guardedTransport struct {
 	// credentials: the node, too, follows a registry's redirect to an HTTP
 	// download URL, and the client sends no credentials there.
 	tlsForCredentials bool
+	// tlsToNamed refuses plain HTTP to the named registry itself. The client
+	// probes some registries (private IPs, localhost, .local) over HTTP too,
+	// and takes the token realm from whichever answer wins: an unencrypted
+	// answer would let anyone on the path send the credentials elsewhere.
+	tlsToNamed bool
 	// uncapped lifts the response size cap, for layer downloads: a layer
 	// can be gigabytes. go-containerregistry still bounds manifest and token
 	// bodies and checks each blob's size and digest.
@@ -178,6 +183,9 @@ func (g *guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	host, port := req.URL.Hostname(), req.URL.Port()
 	if port == "" {
 		port = map[string]string{"https": "443", "http": "80"}[req.URL.Scheme]
+	}
+	if req.URL.Scheme != "https" && g.tlsToNamed && isNamed(ctx, host, port) {
+		return nil, errCredentialsOverHTTP
 	}
 	proxyURL, err := g.proxy(req)
 	if err != nil {

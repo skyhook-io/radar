@@ -1227,6 +1227,7 @@ func (r *SourceReader) roundTripper(strictPolicy, authenticated bool) (http.Roun
 	// into private space.
 	rt.privateAfterNamed = authenticated
 	rt.tlsForCredentials = true
+	rt.tlsToNamed = authenticated
 	rt.requireTLS = false
 	return rt, rt.closeIdle
 }

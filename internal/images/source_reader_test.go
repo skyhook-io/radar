@@ -29,6 +29,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/mutate"
 	"github.com/google/go-containerregistry/pkg/v1/random"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/static"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"golang.org/x/net/dns/dnsmessage"
@@ -3994,5 +3995,54 @@ func TestSourceReader_RadarCredentialsResolvingToAnonymousAreRemembered(t *testi
 	if len(first) != 1 || len(second) != 1 || first[0].Unknown == nil || second[0].Unknown == nil ||
 		first[0].Unknown.Reason != second[0].Unknown.Reason {
 		t.Fatalf("reads disagree: first %+v, second %+v", first, second)
+	}
+}
+
+// A registry the client also probes over HTTP (a loopback or private IP) must
+// not hand an authenticated read a token realm from an unencrypted answer:
+// anyone on the path could name their own token server and receive the
+// credentials.
+func TestSourceReader_AuthenticatedReadNeverTakesAChallengeOverHTTP(t *testing.T) {
+	prev := SetTestRegistryTransport(nil)
+	t.Cleanup(func() { SetTestRegistryTransport(prev) })
+
+	var tokenHits atomic.Int32
+	tokenSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tokenHits.Add(1)
+		_, _ = io.WriteString(w, `{"token":"t"}`)
+	}))
+	t.Cleanup(tokenSrv.Close)
+	var registryHits atomic.Int32
+	plainRegistry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		registryHits.Add(1)
+		w.Header().Set("Www-Authenticate", `Bearer realm="`+tokenSrv.URL+`/token",service="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(plainRegistry.Close)
+
+	host := strings.TrimPrefix(plainRegistry.URL, "http://")
+	reg, err := name.NewRegistry(host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := withRegistryHost(context.Background(), host)
+	creds := &authn.Basic{Username: "u", Password: "secret"}
+	reader := newSourceReader(newGuardedTransport(false), clusterKeychain)
+
+	anonRT, closeAnon := reader.roundTripper(false, false)
+	defer closeAnon()
+	_, _ = transport.NewWithContext(ctx, reg, authn.Anonymous, anonRT, []string{reg.Scope("pull")})
+	if registryHits.Load() == 0 {
+		t.Fatal("anonymous probe should still reach a plain-HTTP registry")
+	}
+
+	authRT, closeAuth := reader.roundTripper(false, true)
+	defer closeAuth()
+	registryHits.Store(0)
+	if _, err := transport.NewWithContext(ctx, reg, creds, authRT, []string{reg.Scope("pull")}); err == nil {
+		t.Fatal("authenticated read accepted a plain-HTTP challenge")
+	}
+	if registryHits.Load() != 0 || tokenHits.Load() != 0 {
+		t.Fatalf("authenticated read used plain HTTP: registry=%d token=%d", registryHits.Load(), tokenHits.Load())
 	}
 }
