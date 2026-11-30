@@ -5,6 +5,7 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -52,6 +53,10 @@ type Connection struct {
 	// a retirement is refused even if the same build is admitted again.
 	id   string
 	done chan struct{}
+	// apiUnreachableSince is when this admission's API server stopped
+	// answering reachability checks; zero while it answers. Written under
+	// connectionStatusMu and reset on each admission.
+	apiUnreachableSince time.Time
 }
 
 type integrationSlot struct {

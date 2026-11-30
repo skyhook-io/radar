@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -366,4 +367,47 @@ func TestBoundDeleteUsesAdmittedDiscoveryAcrossSwitch(t *testing.T) {
 		}
 	}
 	t.Fatalf("A never received the deployment delete: %v", a.Actions())
+}
+
+// While the serving connection's API server doesn't answer, a write is refused
+// before any Kubernetes work instead of waiting out a transport timeout. A
+// stale tab still gets 409: the connection check comes first.
+func TestBoundWriteRefusedWhileAPIUnreachable(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SetTestLocalMode())
+	a := fakeCluster(t)
+	idA := install(t, "cluster-a", a)
+	k8s.SetTestAPIUnreachable(true)
+	s := &Server{}
+
+	for _, header := range []string{idA, ""} {
+		rec := httptest.NewRecorder()
+		called := false
+		s.bindWrite(func(http.ResponseWriter, *http.Request) { called = true })(rec, restartRequest(header))
+		if rec.Code != http.StatusServiceUnavailable || called || !strings.Contains(rec.Body.String(), errCodeClusterUnavailable) || !strings.Contains(rec.Body.String(), "can't reach") {
+			t.Fatalf("header %q: code=%d called=%v body=%s", header, rec.Code, called, rec.Body)
+		}
+	}
+	rec := httptest.NewRecorder()
+	s.bindWrite(func(http.ResponseWriter, *http.Request) {})(rec, restartRequest("stale-id"))
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale connection while unreachable: code=%d, want 409", rec.Code)
+	}
+
+	status := httptest.NewRecorder()
+	s.handleConnectionStatus(status, httptest.NewRequest(http.MethodGet, "/api/connection?contexts=0", nil))
+	var body map[string]any
+	if err := json.Unmarshal(status.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["state"] != "connected" || body["connectionId"] != idA || body["apiUnreachableSince"] == nil {
+		t.Fatalf("status = %v, want connected %s with apiUnreachableSince", body, idA)
+	}
+
+	k8s.SetTestAPIUnreachable(false)
+	rec = httptest.NewRecorder()
+	s.bindWrite(s.handleRestartWorkload)(rec, restartRequest(idA))
+	if rec.Code != http.StatusOK || writes(a) == 0 {
+		t.Fatalf("after the server answers again: code=%d writes=%d body=%s", rec.Code, writes(a), rec.Body)
+	}
 }

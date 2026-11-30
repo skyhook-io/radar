@@ -23,6 +23,10 @@ export interface ConnectionState {
   // The connection Radar is serving (see connectionBinding.ts). Empty while a
   // switch is between connections; never sent by an in-cluster or older Radar.
   connectionId?: string
+  // Set while the serving connection's API server doesn't answer Radar's
+  // reachability checks (RFC 3339). The state stays 'connected' and the cache
+  // keeps serving its last state. Absent: reachable, or an older Radar.
+  apiUnreachableSince?: string
   // Per-kind readiness while the initial informer sync runs ('connecting'
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
@@ -310,6 +314,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       errorType: data.errorType,
       progressMessage: data.progressMessage,
       disconnectedAt: data.disconnectedAt,
+      apiUnreachableSince: data.apiUnreachableSince,
       syncStatus: data.syncStatus,
     })
     if (becameConnected) {

@@ -43,6 +43,13 @@ type ConnectionStatus struct {
 	// admission of one cluster, unique for this process and across restarts.
 	// Empty while nothing is serving. Set by the publisher; callers leave it empty.
 	ConnectionID string `json:"connectionId,omitempty"`
+
+	// APIUnreachableSince is set while the serving connection's API server has
+	// stopped answering (RFC 3339, UTC). The connection stays connected and
+	// keeps serving its last known state; the field clears when the server
+	// answers again. Absent means no signal: reachable, or an older Radar.
+	// Set by the publisher; callers leave it empty.
+	APIUnreachableSince string `json:"apiUnreachableSince,omitempty"`
 }
 
 var (
@@ -237,6 +244,7 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 	connectionAdmissions++
 	conn.id = bootNonce + "-" + strconv.FormatUint(connectionAdmissions, 10)
 	conn.done = make(chan struct{})
+	conn.apiUnreachableSince = time.Time{}
 	serving = conn
 	status, changed := updateConnectionStatusLocked(status)
 	connectionStatusMu.Unlock()
@@ -249,6 +257,9 @@ func admit(operation context.Context, conn *Connection, status ConnectionStatus,
 	}
 	if start != nil {
 		start()
+	}
+	if settings := reachabilitySettings.Load(); settings != nil {
+		go watchReachability(conn, conn.id, conn.done, *settings)
 	}
 	return true
 }
@@ -277,6 +288,7 @@ func SetConnectionStatusIfCurrent(operation context.Context, status ConnectionSt
 func updateConnectionStatusLocked(status ConnectionStatus) (ConnectionStatus, bool) {
 	status.DisconnectedAt = outageStart(connectionStatus, status, time.Now())
 	status.ConnectionID = servingIDLocked()
+	status.APIUnreachableSince = apiUnreachableSinceLocked(status)
 	if connectionStatus == status {
 		return status, false
 	}
@@ -313,16 +325,15 @@ func notifyConnectionChange(status ConnectionStatus) {
 	}
 }
 
-// MarkDisconnectedIfClusterUnreachable updates the shared connection state when
-// a live Kubernetes request proves that the current cluster endpoint is gone.
-func MarkDisconnectedIfClusterUnreachable(message string) bool {
+// FlagIfClusterUnreachable flags the serving connection's API server as
+// unreachable when a live Kubernetes request failed in transport and a fresh
+// check confirms the endpoint is gone. The connection stays connected; the
+// reachability watcher clears the flag once the server answers again.
+func FlagIfClusterUnreachable(message string) bool {
 	if isAuthClassification(ClassifyError(errors.New(message))) {
 		// Credential loss must go through the demotion pipeline — it confirms
 		// with a fresh probe, gates on endpoint reachability, and quiesces
-		// cluster-backed work. Publishing disconnected directly would skip
-		// the teardown AND disarm the pipeline (candidate intake requires
-		// StateConnected), leaving informers hammering the dead credential
-		// for the whole outage.
+		// cluster-backed work.
 		generation := Current().ClientGeneration()
 		reportRuntimeAuthFailure(generation, errors.New(message))
 		return false
@@ -330,29 +341,18 @@ func MarkDisconnectedIfClusterUnreachable(message string) bool {
 	if !isClusterUnreachableMessage(message) {
 		return false
 	}
-	var current ConnectionStatus
-	var operation context.Context
-	if !CaptureClusterReads(func() {
-		operation = OperationContext()
-		current = GetConnectionStatus()
-	}) || current.ErrorType == switchStoppedErrorType {
+	admission, ok := ServingAdmission()
+	if !ok {
 		return false
 	}
-	if current.State == StateDisconnected && current.Error == message {
+	if admission.APIUnreachable() {
 		return true
 	}
 	if clusterReachableNow(2 * time.Second) {
 		return false
 	}
-
-	status := ConnectionStatus{
-		State:       StateDisconnected,
-		Context:     current.Context,
-		ClusterName: current.ClusterName,
-		Error:       message,
-		ErrorType:   ClassifyError(errors.New(message)),
-	}
-	return SetConnectionStatusIfCurrent(operation, status)
+	setAPIUnreachable(admission.ID(), true)
+	return admission.APIUnreachable()
 }
 
 func clusterReachableNow(timeout time.Duration) bool {

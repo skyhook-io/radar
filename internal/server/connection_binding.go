@@ -110,6 +110,13 @@ func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admissi
 			"Nothing was changed: the cluster changed since this view loaded. Check the current cluster and try again.")
 		return k8s.Admission{}, false
 	}
+	// Refused before any Kubernetes work: sent now, the write would wait out a
+	// transport timeout and fail with a raw network error.
+	if admitted.APIUnreachable() {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+			"Nothing was changed: Radar can't reach the cluster's API server right now. Try again once it answers.")
+		return k8s.Admission{}, false
+	}
 	return admitted, true
 }
 
@@ -143,10 +150,15 @@ func publishedStatus(status k8s.ConnectionStatus) k8s.ConnectionStatus {
 	return status
 }
 
-// connectionIdentityFields adds the connection ID to a status map where it is published.
+// connectionIdentityFields adds the publisher-derived fields to a status map:
+// the connection ID where it is published, and since when the serving
+// connection's API server has stopped answering.
 func connectionIdentityFields(status k8s.ConnectionStatus, into map[string]any) map[string]any {
 	if connectionIdentityPublished() {
 		into["connectionId"] = status.ConnectionID
+	}
+	if status.APIUnreachableSince != "" {
+		into["apiUnreachableSince"] = status.APIUnreachableSince
 	}
 	return into
 }
