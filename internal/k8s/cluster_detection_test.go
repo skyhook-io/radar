@@ -288,7 +288,7 @@ func TestInvalidatePlatformCacheRetiresInflightNKPRead(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	finished := make(chan bool, 1)
-	go func() { finished <- isNKP(context.Background()) }()
+	go func() { finished <- IsNKP(context.Background()) }()
 	<-entered
 	invalidated := make(chan struct{})
 	go func() { InvalidatePlatformCache(); close(invalidated) }()
@@ -298,7 +298,112 @@ func TestInvalidatePlatformCacheRetiresInflightNKPRead(t *testing.T) {
 		t.Fatal("platform invalidation waited for a Kubernetes read")
 	}
 	unblock()
-	if <-finished || isNKP(context.Background()) || reads.Load() != 2 {
+	if <-finished || IsNKP(context.Background()) || reads.Load() != 2 {
 		t.Fatal("stale namespace lookup survived invalidation")
+	}
+}
+
+func TestServerVersionAndNKPMemosStayWithConnectionAcrossSwitch(t *testing.T) {
+	versionEnteredA, versionReleaseA := make(chan struct{}), make(chan struct{})
+	nkpEnteredA, nkpReleaseA := make(chan struct{}), make(chan struct{})
+	var versionEnteredOnce, nkpEnteredOnce sync.Once
+	var versionReleaseOnce, nkpReleaseOnce sync.Once
+	unblockA := func() {
+		versionReleaseOnce.Do(func() { close(versionReleaseA) })
+		nkpReleaseOnce.Do(func() { close(nkpReleaseA) })
+	}
+	t.Cleanup(unblockA)
+
+	var versionReadsA, nkpReadsA, versionReadsB atomic.Int32
+	serverA := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			versionReadsA.Add(1)
+			versionEnteredOnce.Do(func() { close(versionEnteredA) })
+			<-versionReleaseA
+			_ = json.NewEncoder(w).Encode(version.Info{GitVersion: "v1.30.1"})
+		case "/api/v1/namespaces/kommander-flux":
+			nkpReadsA.Add(1)
+			nkpEnteredOnce.Do(func() { close(nkpEnteredA) })
+			<-nkpReleaseA
+			_ = json.NewEncoder(w).Encode(corev1.Namespace{
+				TypeMeta:   metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"},
+				ObjectMeta: metav1.ObjectMeta{Name: "kommander-flux"},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(serverA.Close)
+
+	serverB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/version":
+			versionReadsB.Add(1)
+			_ = json.NewEncoder(w).Encode(version.Info{GitVersion: "v1.32.4"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(serverB.Close)
+
+	clientA, err := kubernetes.NewForConfig(&rest.Config{Host: serverA.URL})
+	if err != nil {
+		t.Fatalf("create client A: %v", err)
+	}
+	clientB, err := kubernetes.NewForConfig(&rest.Config{Host: serverB.URL})
+	if err != nil {
+		t.Fatalf("create client B: %v", err)
+	}
+
+	ResetResourceCache()
+	previous := SetTestClient(clientA)
+	t.Cleanup(func() {
+		SetTestClient(previous)
+		ResetResourceCache()
+	})
+	connA := Current()
+	ctxA := WithConnection(context.Background(), connA)
+
+	versionChA := make(chan string, 1)
+	nkpChA := make(chan bool, 1)
+	go func() { versionChA <- ServerVersionFor(connA) }()
+	go func() { nkpChA <- IsNKP(ctxA) }()
+
+	<-versionEnteredA
+	<-nkpEnteredA
+
+	// Install B and run the switch invalidations while A's reads are still in flight.
+	SetTestClient(clientB)
+	InvalidateServerVersionCache()
+	InvalidatePlatformCache()
+	connB := Current()
+	ctxB := WithConnection(context.Background(), connB)
+
+	if got := ServerVersionFor(connB); got != "v1.32.4" {
+		t.Fatalf("ServerVersionFor(connB) = %q, want v1.32.4", got)
+	}
+	if IsNKP(ctxB) {
+		t.Fatal("IsNKP(connB) = true, want false")
+	}
+
+	unblockA()
+
+	if got := <-versionChA; got != "v1.30.1" {
+		t.Fatalf("in-flight ServerVersionFor(connA) = %q, want A's v1.30.1", got)
+	}
+	if got := ServerVersionFor(connA); got != "v1.30.1" || versionReadsA.Load() != 1 {
+		t.Fatalf("cached ServerVersionFor(connA) = %q (reads=%d), want v1.30.1 with 1 read", got, versionReadsA.Load())
+	}
+	if got := <-nkpChA; !got {
+		t.Fatal("in-flight IsNKP(connA) = false, want true (must not be discarded by B's install)")
+	}
+	if !IsNKP(ctxA) || nkpReadsA.Load() != 1 {
+		t.Fatalf("cached IsNKP(connA) failed or re-read (reads=%d), want true with 1 read", nkpReadsA.Load())
+	}
+	if got := GetServerVersion(); got != "v1.32.4" || versionReadsB.Load() != 1 {
+		t.Fatalf("GetServerVersion() = %q (reads=%d), want B's v1.32.4 with 1 read", got, versionReadsB.Load())
 	}
 }

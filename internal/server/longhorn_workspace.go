@@ -21,7 +21,7 @@ import (
 // cluster-wide list, and a claim is named only with PVC access in its
 // namespace.
 func (s *Server) handleLonghornWorkspace(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	reader, current, ok := s.longhornReader(r)
@@ -43,6 +43,7 @@ func (s *Server) handleLonghornWorkspace(w http.ResponseWriter, r *http.Request)
 // caller, as veleroReader does. ok=false when the connection changes during
 // capture; current reports whether it is still the one serving.
 func (s *Server) longhornReader(r *http.Request) (reader *longhornsvc.Reader, current func() bool, ok bool) {
+	conn := k8s.BoundOrCurrent(r.Context())
 	var cache *k8s.ResourceCache
 	var discovery *k8s.ResourceDiscovery
 	var dynamicCache *k8s.DynamicResourceCache
@@ -51,9 +52,9 @@ func (s *Server) longhornReader(r *http.Request) (reader *longhornsvc.Reader, cu
 	var forced bool
 	captured := k8s.CaptureClusterReads(func() {
 		operation = k8s.OperationContext()
-		cache, discovery, dynamicCache = k8s.GetResourceCache(), k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
-		clusterContext = k8s.ActiveClusterContext()
-		forced, target = k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
+		clusterContext = k8s.TimelineClusterContext(conn.ContextName())
+		forced, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
 	})
 	if !captured || cache == nil {
 		return nil, nil, false

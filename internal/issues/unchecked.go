@@ -211,7 +211,7 @@ func (p *CacheProvider) crdDiscoveryPending() bool {
 		return false
 	}
 	if p.dynamic == nil {
-		return p.cache.CustomResourcesPending()
+		return p.cache.CustomResourcesPendingWith(p.dynamic)
 	}
 	return p.dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete
 }

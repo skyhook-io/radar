@@ -26,14 +26,14 @@ func TestSecretCorrelationHistoryComplete(t *testing.T) {
 	secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "shop", CreationTimestamp: metav1.NewTime(now.Add(-time.Hour))}}
 	initCache(t, deployment, secret)
 	coverage := issuesapi.HistoryCoverage{Incomplete: true, CompleteSince: now.Add(-time.Minute)}
-	if historyCoversObjects(deployment, meaningfulchanges.DirectConfigReferences(deployment), "shop", coverage) {
+	if historyCoversObjects(k8s.GetResourceCache(), deployment, meaningfulchanges.DirectConfigReferences(k8s.GetResourceCache(), deployment), "shop", coverage) {
 		t.Fatal("old referenced Secret incorrectly treated as complete")
 	}
 	fresh := secret.DeepCopy()
 	fresh.CreationTimestamp = metav1.NewTime(now)
 	k8s.ResetTestState()
 	initCache(t, deployment, fresh)
-	if !historyCoversObjects(deployment, meaningfulchanges.DirectConfigReferences(deployment), "shop", coverage) {
+	if !historyCoversObjects(k8s.GetResourceCache(), deployment, meaningfulchanges.DirectConfigReferences(k8s.GetResourceCache(), deployment), "shop", coverage) {
 		t.Fatal("new referenced Secret should cover its whole lifetime")
 	}
 }
@@ -47,7 +47,7 @@ func TestRolloutWithWorkloadRefHistoryNotComplete(t *testing.T) {
 		"spec":     map[string]any{"workloadRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "api"}}}}
 	initCache(t)
 	coverage := issuesapi.HistoryCoverage{Incomplete: true, CompleteSince: now.Add(-time.Minute)}
-	if historyCoversObjects(rollout, nil, "shop", coverage) {
+	if historyCoversObjects(k8s.GetResourceCache(), rollout, nil, "shop", coverage) {
 		t.Fatal("a Rollout templated from another workload treated as complete")
 	}
 }

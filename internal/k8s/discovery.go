@@ -64,6 +64,9 @@ func (conn *Connection) initResourceDiscovery(ctx context.Context) error {
 }
 
 func (c *Connection) publishDiscovery(core *k8score.ResourceDiscovery) {
+	if c == nil || c.closed.Load() {
+		return
+	}
 	c.discovery.CompareAndSwap(nil, &ResourceDiscovery{ResourceDiscovery: core})
 }
 
@@ -75,7 +78,9 @@ func GetResourceDiscovery() *ResourceDiscovery { return Current().Discovery() }
 // clients. A build still running for the old one lands there, unserved.
 func ResetResourceDiscovery() {
 	clientMu.Lock()
-	installedConn.Store(installedConn.Load().fresh())
+	previous := Current()
+	previous.PortForwards().Close()
+	installedConn.Store(previous.fresh())
 	clientMu.Unlock()
 }
 
@@ -115,10 +120,7 @@ func ServedGVR(group, kind string) (schema.GroupVersionResource, bool) {
 // connection's, so a bound write resolves on the cluster it was admitted to,
 // else the installed connection's.
 func ServedGVRFor(ctx context.Context) func(group, kind string) (schema.GroupVersionResource, bool) {
-	if c := ConnectionFrom(ctx); c != nil {
-		return c.ServedGVR
-	}
-	return ServedGVR
+	return BoundOrCurrent(ctx).ServedGVR
 }
 
 // ServedGVR is the package ServedGVR for this connection's discovery.

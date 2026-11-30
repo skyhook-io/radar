@@ -10,6 +10,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/issuecorrelation"
 	"github.com/skyhook-io/radar/internal/issues"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
@@ -56,7 +57,7 @@ func (s *Server) handleIssueRecentChanges(w http.ResponseWriter, r *http.Request
 	if !s.requireConnected(w) {
 		return
 	}
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.BoundOrCurrent(r.Context()))
 	if provider == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

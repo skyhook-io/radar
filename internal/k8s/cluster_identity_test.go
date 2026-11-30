@@ -89,6 +89,8 @@ func TestClusterSafetyBindingFailsClosedWithoutInClusterIdentity(t *testing.T) {
 	clientMu.Lock()
 	contextBinding = "kcb1_source"
 	kubeconfigMode = "single"
+	// A connection records its binding when installed, as a switch does.
+	installedConn.Store(installedConnectionLocked(nil, &sharedKubernetesClients{clientset: &kubernetes.Clientset{}}))
 	clientMu.Unlock()
 	if got := ClusterSafetyBinding(context.Background()); got != "kcb1_source" {
 		t.Fatalf("kubeconfig source binding = %q, want kcb1_source", got)

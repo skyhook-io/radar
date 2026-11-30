@@ -60,7 +60,7 @@ func setupFakeCacheForFilterTests(t *testing.T) {
 	// Mark connected so handlers don't bail early on requireConnected-style
 	// checks. (The MCP handlers don't use requireConnected directly, but
 	// downstream code paths do.)
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
 }
 
 // withRestrictedUser primes the perm cache for a namespace-restricted user
@@ -74,7 +74,7 @@ func setupFakeCacheForFilterTests(t *testing.T) {
 func withRestrictedUser(t *testing.T, username string, allowed []string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: allowed})
 	return ctx
 }
 
@@ -85,7 +85,7 @@ func withRestrictedUser(t *testing.T, username string, allowed []string) context
 func withClusterAdmin(t *testing.T, username string) context.Context {
 	t.Helper()
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: username, Groups: nil})
-	getPermCache().Set(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	seedTestPermCache(username, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 	return ctx
 }
 

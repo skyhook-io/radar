@@ -65,7 +65,7 @@ func (s *Server) handleVeleroBackupNow(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return
 	}
 	var req VeleroBackupNowRequest
@@ -119,7 +119,7 @@ func (s *Server) handleVeleroBackupNow(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if deployments, read := s.veleroDeployments(r, k8s.GetResourceCache(), namespace); read {
+	if deployments, read := s.veleroDeployments(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), namespace); read {
 		server := veleropkg.ServerConfigFromDeployments(deployments, true)
 		if server.Down() {
 			s.writeError(w, http.StatusConflict, "The Velero server is stopped; start it before backing up.")

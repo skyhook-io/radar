@@ -20,7 +20,7 @@ import (
 
 func TestResourceSelectionUsesCapturedNamespaceCache(t *testing.T) {
 	useTestResourceCache(t, fake.NewClientset(&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "read-a"}}))
-	started := readCache()
+	started := readCache(k8s.Current())
 	useTestResourceCache(t, fake.NewClientset())
 	request := httptest.NewRequest("GET", "/api/resources/services/read-a/api", nil)
 	selection, code := testServerSrv.requestNamespaceSelection(request, started, []string{"read-a"})

@@ -500,7 +500,7 @@ func TestDeleteResourceRefusesUntilConnected(t *testing.T) {
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 	dyn := setupDeletionResource(t, gvr, "ConfigMapList", k8s.APIResource{Version: "v1", Kind: "ConfigMap", Name: "configmaps", Namespaced: true}).(*dynamicfake.FakeDynamicClient)
 	prev := k8s.GetConnectionStatus()
-	t.Cleanup(func() { k8s.SetConnectionStatus(prev) })
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prev) })
 	for _, tc := range []struct {
 		status k8s.ConnectionStatus
 		want   string
@@ -508,7 +508,7 @@ func TestDeleteResourceRefusesUntilConnected(t *testing.T) {
 		{k8s.ConnectionStatus{State: k8s.StateConnecting}, "cluster_connecting"},
 		{k8s.ConnectionStatus{State: k8s.StateDisconnected, Error: "dial tcp: i/o timeout"}, "cluster_disconnected"},
 	} {
-		k8s.SetConnectionStatus(tc.status)
+		k8s.PublishTestConnectionStatus(tc.status)
 		for _, kind := range []string{"ConfigMap", "UndiscoveredKind"} {
 			for _, dryRun := range []bool{true, false} {
 				result, _, err := handleDeleteResource(context.Background(), nil, deleteResourceInput{Kind: kind, Namespace: "demo", Name: "held", DryRun: &dryRun, Confirm: "stale"})
@@ -652,12 +652,12 @@ func TestDeleteResourcePreservesPendingPropagation(t *testing.T) {
 					t.Fatalf("preview hides finalizer management: %+v", preview)
 				}
 				input.Confirm = preview["confirm"].(string)
-				target, err := verifyMutationConfirmation(context.Background(), "delete_resource", input.Confirm)
+				confirmation, err := verifyMutationConfirmation(context.Background(), "delete_resource", input.Confirm)
 				if err != nil {
 					t.Fatal(err)
 				}
 				var approved deleteConfirmation
-				if err := json.Unmarshal([]byte(target), &approved); err != nil || string(approved.Propagation) != effectivePolicy {
+				if err := json.Unmarshal([]byte(confirmation.Target), &approved); err != nil || string(approved.Propagation) != effectivePolicy {
 					t.Fatalf("token policy: %+v, %v", approved, err)
 				}
 				input.DryRun = ptr.To(false)

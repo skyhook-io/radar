@@ -55,14 +55,14 @@ func (s *Server) handleWorkloadRightsizingScope(w http.ResponseWriter, r *http.R
 		s.writeError(w, 400, "Invalid rightsizing workload")
 		return
 	}
-	if outsideNamespacePin(ns) != nil {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if outsideNamespacePin(conn, ns) != nil {
 		s.writeError(w, 403, "Workload is outside Radar's namespace scope")
 		return
 	}
 	if !s.requireConnected(w) {
 		return
 	}
-	generation := k8s.Current().ClientGeneration()
 	client, typed := s.getDynamicClientForRequest(r), s.getClientForRequest(r)
 	if client == nil || typed == nil {
 		s.writeError(w, 503, "Kubernetes is unavailable")
@@ -94,7 +94,7 @@ func (s *Server) handleWorkloadRightsizingScope(w http.ResponseWriter, r *http.R
 	}
 	var guard *sizingGuardError
 	if errors.As(err, &guard) {
-		uid := s.sizingClusterIdentity(w, ctx, generation)
+		uid := s.sizingClusterIdentity(w, ctx, conn)
 		if uid != "" {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(guard.status)
@@ -133,18 +133,14 @@ func (s *Server) handleWorkloadRightsizingScope(w http.ResponseWriter, r *http.R
 	}
 	readSizingHPA(ctx, typed, &scope)
 	slices.SortFunc(scope.Pods, func(a, b rightsizing.Pod) int { return cmp.Compare(a.Name, b.Name) })
-	scope.ClusterUID = s.sizingClusterIdentity(w, ctx, generation)
+	scope.ClusterUID = s.sizingClusterIdentity(w, ctx, conn)
 	if scope.ClusterUID != "" {
 		s.writeJSON(w, scope)
 	}
 }
 
-func (s *Server) sizingClusterIdentity(w http.ResponseWriter, ctx context.Context, generation uint64) string {
-	uid, err := cloud.DiscoverClusterUID(ctx, k8s.GetClientInterface())
-	if k8s.Current().ClientGeneration() != generation {
-		s.writeError(w, 409, "Kubernetes connection changed. Retry the request")
-		return ""
-	}
+func (s *Server) sizingClusterIdentity(w http.ResponseWriter, ctx context.Context, conn *k8s.Connection) string {
+	uid, err := cloud.DiscoverClusterUID(ctx, conn.ClientInterface())
 	if err != nil || uid == "" {
 		s.writeError(w, 503, "Could not verify cluster identity")
 		return ""

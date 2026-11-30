@@ -27,86 +27,51 @@ import (
 // A request admitted against a connection (WithConnection) gets that
 // connection's client, never a newer connection's.
 func ClientFromContext(ctx context.Context) kubernetes.Interface {
-	if b := ConnectionFrom(ctx); b != nil {
-		if user := pkgauth.UserFromContext(ctx); user != nil {
-			if b.Config() == nil {
-				return nil
-			}
-			client, err := kubernetes.NewForConfig(UserRESTConfig(b.Config(), user))
-			if err != nil {
-				log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
-				return nil
-			}
-			return client
-		}
-		return b.ClientInterface()
-	}
+	conn := BoundOrCurrent(ctx)
 	if user := pkgauth.UserFromContext(ctx); user != nil {
-		client, err := UserClient(user)
+		if conn.Config() == nil {
+			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
+			return nil
+		}
+		client, err := kubernetes.NewForConfig(UserRESTConfig(conn.Config(), user))
 		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", user.Username, err)
+			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
 		}
 		return client
 	}
-	// Guard against the typed-nil trap: GetClient returns *Clientset, which
-	// can be nil before the K8s connection is established. Assigning it to
-	// kubernetes.Interface would produce a non-nil interface wrapping a nil
-	// pointer, and callers' `if client == nil` checks would slip through.
-	if c := GetClient(); c != nil {
-		return c
-	}
-	return nil
+	return conn.ClientInterface()
 }
 
 // DynamicClientFromContext is the dynamic-client analog of ClientFromContext.
 // Same nil-on-impersonation-failure contract.
 func DynamicClientFromContext(ctx context.Context) dynamic.Interface {
-	if b := ConnectionFrom(ctx); b != nil {
-		if user := pkgauth.UserFromContext(ctx); user != nil {
-			if b.Config() == nil {
-				return nil
-			}
-			client, err := dynamic.NewForConfig(UserRESTConfig(b.Config(), user))
-			if err != nil {
-				log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
-				return nil
-			}
-			return client
-		}
-		return b.Dynamic()
-	}
+	conn := BoundOrCurrent(ctx)
 	if user := pkgauth.UserFromContext(ctx); user != nil {
-		client, err := UserDynamicClient(user)
+		if conn.Config() == nil {
+			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
+			return nil
+		}
+		client, err := dynamic.NewForConfig(UserRESTConfig(conn.Config(), user))
 		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", user.Username, err)
+			log.Printf("[auth] Impersonation failed for %s: %v", SanitizeForLog(user.Username), err)
 			return nil
 		}
 		return client
 	}
-	// Same typed-nil guard as ClientFromContext.
-	if c := GetDynamicClient(); c != nil {
-		return c
-	}
-	return nil
+	return conn.Dynamic()
 }
 
 // ConfigFromContext is the REST-config analog of ClientFromContext.
 // Returns nil on impersonation failure (same fail-closed contract).
 func ConfigFromContext(ctx context.Context) *rest.Config {
-	if c := ConnectionFrom(ctx); c != nil {
-		if user := pkgauth.UserFromContext(ctx); user != nil && c.Config() != nil {
-			return UserRESTConfig(c.Config(), user)
-		}
-		return c.ConfigCopy()
-	}
+	conn := BoundOrCurrent(ctx)
 	if user := pkgauth.UserFromContext(ctx); user != nil {
-		cfg, err := UserConfig(user)
-		if err != nil {
-			log.Printf("[auth] Impersonation failed for %s: %v", user.Username, err)
+		if conn.Config() == nil {
+			log.Printf("[auth] Impersonation failed for %s: K8s config not initialized", SanitizeForLog(user.Username))
 			return nil
 		}
-		return cfg
+		return UserRESTConfig(conn.Config(), user)
 	}
-	return GetConfig()
+	return conn.ConfigCopy()
 }

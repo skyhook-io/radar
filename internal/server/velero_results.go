@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"io"
 	"log"
 	"net"
@@ -48,10 +49,13 @@ var downloadRequestGVR = schema.GroupVersionResource{
 }
 
 // Only Backups and Restores have run artifacts.
-var veleroRunKinds = map[string]string{
-	"backups":  "Backup",
-	"restores": "Restore",
-}
+var veleroRunKinds = func() map[string]string {
+	m := make(map[string]string)
+	for _, rk := range velerosvc.RunKinds() {
+		m[rk.Resource] = rk.Kind
+	}
+	return m
+}()
 
 // VeleroMessage is one warning or error, with the scope Velero filed it under.
 type VeleroMessage struct {
@@ -179,7 +183,7 @@ func (s *Server) openVeleroRun(w http.ResponseWriter, r *http.Request, artifact 
 		s.writeError(w, http.StatusBadRequest, "namespace and name are required")
 		return veleroRun{}, false
 	}
-	if s.refuseOutsideVeleroPin(w, namespace) {
+	if s.refuseOutsideVeleroPin(w, r, namespace) {
 		return veleroRun{}, false
 	}
 
@@ -229,7 +233,7 @@ func (s *Server) openVeleroRun(w http.ResponseWriter, r *http.Request, artifact 
 	}
 	// Only the Velero server answers a DownloadRequest. When the caller can see
 	// that it is not running, say so now rather than after the full wait.
-	if deployments, read := s.veleroDeployments(r, k8s.GetResourceCache(), namespace); read {
+	if deployments, read := s.veleroDeployments(r, k8s.BoundOrCurrent(r.Context()).ResourceCache(), namespace); read {
 		if server := veleropkg.ServerConfigFromDeployments(deployments, true); server.Down() {
 			s.writeError(w, http.StatusServiceUnavailable,
 				fmt.Sprintf("The Velero server (Deployment %s in namespace %s) has no pods, and only it can serve the run %s. Start it, then try again.",

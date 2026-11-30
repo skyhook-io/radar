@@ -41,7 +41,7 @@ func (s *Server) handleCNPGPoolerAction(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	namespace, name, action := chi.URLParam(r, "namespace"), chi.URLParam(r, "name"), chi.URLParam(r, "action")
-	if action != "pause" && action != "resume" {
+	if !cnpgsvc.IsPoolerAction(action) {
 		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown Pooler action %q: must be pause or resume", action))
 		return
 	}

@@ -63,7 +63,7 @@ func (s *Server) handleServiceEndpointSlices(w http.ResponseWriter, r *http.Requ
 		s.writeErrorCode(w, readStatusFor(failure.code), string(failure.code), failure.message)
 		return
 	}
-	cache, ok := s.gateResourceRead(w, "endpointslices", endpointSliceGroup)
+	cache, ok := s.gateResourceRead(w, k8s.BoundOrCurrent(r.Context()), "endpointslices", endpointSliceGroup)
 	if !ok {
 		return
 	}

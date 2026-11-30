@@ -1,7 +1,9 @@
 package k8s
 
 import (
+	"context"
 	"fmt"
+	"io"
 	"maps"
 	"time"
 
@@ -45,8 +47,12 @@ func swapTestConnectionLocked(next *Connection) {
 	prev := installedConn.Load()
 	installedConn.Store(next)
 	connectionStatusMu.Lock()
+	if prev != nil && next != nil && next.integrations.Load() == nil {
+		next.integrations.Store(prev.integrations.Load())
+	}
 	if serving != nil && serving == prev && next != nil {
 		next.id = prev.id
+		next.done = prev.done
 		serving = next
 	}
 	connectionStatusMu.Unlock()
@@ -69,7 +75,7 @@ func setTestDiscovery(d *ResourceDiscovery) func() {
 }
 
 // Test cache fixtures can start without clients or rebuild after a standalone
-// reset. Production installs the fresh connection in ResetAllSubsystems.
+// reset. Production installs a fresh candidate after closing the previous connection.
 func testCacheState() *connectionCache {
 	clientMu.Lock()
 	defer clientMu.Unlock()
@@ -208,6 +214,11 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
+	cache := &ResourceCache{
+		secretsEnabled:              true,
+		cronJobScheduleObservations: cronJobScheduleObservations,
+		secretWriteTimes:            secretWriteTimes,
+	}
 	cfg := k8score.CacheConfig{
 		Client:        client,
 		ResourceTypes: enabled,
@@ -218,7 +229,7 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		OnTransform: func(obj any) {
 			secretWriteTimes.capture(obj)
 		},
-		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange),
+		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
 	}
 
@@ -227,12 +238,7 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		return err
 	}
 
-	cache := &ResourceCache{
-		ResourceCache:               core,
-		secretsEnabled:              true,
-		cronJobScheduleObservations: cronJobScheduleObservations,
-		secretWriteTimes:            secretWriteTimes,
-	}
+	cache.ResourceCache = core
 	if err := state.installTestCache(cache, true); err != nil {
 		return err
 	}
@@ -389,7 +395,7 @@ func servedAPIResources(resources []APIResource) []*metav1.APIResourceList {
 			byGV[gv] = list
 			lists = append(lists, list)
 		}
-		list.APIResources = append(list.APIResources, metav1.APIResource{Name: r.Name, Kind: r.Kind, Namespaced: r.Namespaced, Verbs: r.Verbs})
+		list.APIResources = append(list.APIResources, metav1.APIResource{Name: r.Name, Kind: r.Kind, Namespaced: r.Namespaced, Verbs: r.Verbs, ShortNames: r.ShortNames})
 	}
 	return lists
 }
@@ -545,6 +551,48 @@ func SetTestInformerClient(request *kubernetes.Clientset, informer kubernetes.In
 	return func() { restoreTestConnection(prev) }
 }
 
+func SetTestIntegrations(set io.Closer) func() {
+	clientMu.Lock()
+	conn := Current()
+	if conn == nil {
+		conn = &Connection{}
+		installedConn.Store(conn)
+	}
+	replacement := &integrationSlot{set: set}
+	slot := conn.integrations.Swap(replacement)
+	clientMu.Unlock()
+	return func() {
+		conn.integrations.CompareAndSwap(replacement, slot)
+		if current := Current(); current != nil {
+			current.integrations.CompareAndSwap(replacement, slot)
+		}
+		if set != nil {
+			_ = set.Close()
+		}
+	}
+}
+
+func AdmitTestIntegrations(build func(context.Context, *Connection) (io.Closer, func())) bool {
+	contextOpMu.Lock()
+	defer contextOpMu.Unlock()
+	conn := Current()
+	return admit(context.Background(), conn, ConnectionStatus{State: StateConnected, Context: conn.ContextName()}, build)
+}
+
+func PublishTestConnectionStatus(status ConnectionStatus) {
+	if status.State == StateConnected && ServingConnectionID() == "" {
+		clientMu.Lock()
+		if Current() == nil {
+			installedConn.Store(&Connection{})
+		}
+		build := Current()
+		clientMu.Unlock()
+		admit(context.Background(), build, status, nil)
+		return
+	}
+	SetConnectionStatus(status)
+}
+
 // ReconnectTestClient installs c as a new connection under the current context
 // name, as a reconnect does: a connection that was serving is retired and the
 // new one admitted with a new ID. Returns a func that restores the previous state.
@@ -565,7 +613,7 @@ func ReconnectTestClient(c *kubernetes.Clientset) func() {
 	if wasServing {
 		status := GetConnectionStatus()
 		status.State = StateConnected
-		SetConnectionStatus(status)
+		PublishTestConnectionStatus(status)
 	}
 	return restore
 }
@@ -700,7 +748,6 @@ func ResetTestState() {
 	contextSwitchMu.Lock()
 	beforeContextSwitchCallbacks = nil
 	contextSwitchCallbacks = nil
-	namespaceRescopeCallbacks = nil
 	contextSwitchProgressCallbacks = nil
 	contextSwitchMu.Unlock()
 
@@ -737,6 +784,7 @@ func ResetTestState() {
 	SetFallbackNamespace("")
 	ClearNamespaceScopeOverride()
 	SetNamespaceScopePreferenceResolver(nil)
+	SetNamespaceScopePreferencePersister(nil)
 
 	// Reset operation context so stale cancellations don't leak between tests
 	CancelOngoingOperations()
@@ -904,6 +952,30 @@ func InitTestReplayClients(client dynamic.Interface, catalog discovery.Discovery
 	return InitDynamicResourceCache(nil)
 }
 
+// InstallTestConnection installs a fresh Connection with empty cache slots
+// without retiring the previous connection, so tests can bind a request to one
+// connection and install another with distinct caches while the first stays live.
+func InstallTestConnection(name string, cfg *rest.Config, client *kubernetes.Clientset, dyn dynamic.Interface) *Connection {
+	clientMu.Lock()
+	contextName = name
+	next := installedConnectionLocked(cfg, &sharedKubernetesClients{clientset: client, dynamic: dyn})
+	installedConn.Store(next)
+	clientMu.Unlock()
+	return next
+}
+
+// CloseTestConnectionCaches detaches and stops conn's typed and dynamic caches,
+// the way a switch tears down a retiring connection.
+func CloseTestConnectionCaches(conn *Connection) {
+	conn.closeDynamicResourceCache()
+	conn.closeResourceCache()
+}
+
+// CloseTestConnectionDynamicCache detaches and stops only conn's dynamic cache.
+func CloseTestConnectionDynamicCache(conn *Connection) {
+	conn.closeDynamicResourceCache()
+}
+
 // InstallTestServingConnection installs a named connection's config, dynamic
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.
@@ -916,7 +988,7 @@ func InstallTestServingConnection(name string, cfg *rest.Config, dyn dynamic.Int
 	if _, err := SetTestResourceDiscovery(disc); err != nil {
 		return "", err
 	}
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: name})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: name})
 	return ServingConnectionID(), nil
 }
 
@@ -930,6 +1002,10 @@ func SnapshotTestConnection() func() {
 	status, admitted, closed := connectionStatus, serving, admissionsClosed
 	// The ID by value: re-admitting the same connection changes it in place.
 	admittedID := servingIDLocked()
+	var done chan struct{}
+	if admitted != nil {
+		done = admitted.done
+	}
 	previous, name := installedConn.Load(), contextName
 	connectionStatusMu.RUnlock()
 	clientMu.RUnlock()
@@ -939,6 +1015,12 @@ func SnapshotTestConnection() func() {
 		connectionStatus, serving, admissionsClosed = status, admitted, closed
 		if admitted != nil {
 			admitted.id = admittedID
+			select {
+			case <-done:
+				done = make(chan struct{})
+			default:
+			}
+			admitted.done = done
 		}
 		installedConn.Store(previous)
 		contextName = name

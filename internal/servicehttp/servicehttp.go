@@ -100,7 +100,7 @@ func friendlyDialError(err error) string {
 // apiserver, so we re-create the authorization it would have enforced for
 // services/proxy as the calling user, or as Radar's ServiceAccount on an
 // unauthenticated MCP listener. The no-auth UI retains operator access.
-func authorizeCurl(ctx context.Context, namespace, name string, requireServiceAccountPermission bool) (bool, error) {
+func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name string, requireServiceAccountPermission bool) (bool, error) {
 	user := auth.UserFromContext(ctx)
 	attrs := &authv1.ResourceAttributes{
 		Namespace:   namespace,
@@ -115,7 +115,7 @@ func authorizeCurl(ctx context.Context, namespace, name string, requireServiceAc
 		if !requireServiceAccountPermission {
 			return true, nil
 		}
-		client := k8s.GetClient()
+		client := conn.Client()
 		if client == nil {
 			return false, fmt.Errorf("k8s client not initialized")
 		}
@@ -131,9 +131,9 @@ func authorizeCurl(ctx context.Context, namespace, name string, requireServiceAc
 		if user.Token == "" {
 			return false, nil
 		}
-		client, err := k8s.UserClient(user)
-		if err != nil {
-			return false, err
+		client := k8s.ClientFromContext(ctx)
+		if client == nil {
+			return false, fmt.Errorf("k8s client not initialized")
 		}
 		result, err := client.AuthorizationV1().SelfSubjectAccessReviews().Create(ctx, &authv1.SelfSubjectAccessReview{
 			Spec: authv1.SelfSubjectAccessReviewSpec{ResourceAttributes: attrs},
@@ -143,7 +143,7 @@ func authorizeCurl(ctx context.Context, namespace, name string, requireServiceAc
 		}
 		return result.Status.Allowed, nil
 	}
-	client := k8s.GetClient()
+	client := conn.Client()
 	if client == nil {
 		return false, fmt.Errorf("k8s client not initialized")
 	}
@@ -229,7 +229,8 @@ func do(ctx context.Context, req Request, send func(context.Context, string, str
 		return Response{}, &Error{Status: http.StatusBadRequest, Message: "invalid path"}
 	}
 
-	if allowed, err := authorizeCurl(ctx, req.Namespace, req.Name, mcpRequest); err != nil {
+	conn := k8s.BoundOrCurrent(ctx)
+	if allowed, err := authorizeCurl(ctx, conn, req.Namespace, req.Name, mcpRequest); err != nil {
 		log.Printf("[servicehttp] Failed to authorize curl %s/%s: %v", req.Namespace, req.Name, err)
 		return Response{}, &Error{Status: http.StatusInternalServerError, Message: "authorization check failed"}
 	} else if !allowed {
@@ -243,7 +244,7 @@ func do(ctx context.Context, req Request, send func(context.Context, string, str
 	// the requested port is real, and — critically — lets us build the dial target
 	// from the trusted cache object's fields rather than the raw request, so a
 	// crafted name/namespace/port can never steer where we connect.
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Services() == nil {
 		return Response{}, &Error{Status: http.StatusServiceUnavailable, Message: "Service cache not ready"}
 	}

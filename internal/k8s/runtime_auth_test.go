@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/timeline"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -333,14 +335,10 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 		beforeSwitchCalls.Add(1)
 		beforeSwitchArg.Store(contextName)
 	})
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() {
-		select {
-		case sessionStopped <- struct{}{}:
-		default:
-		}
-	})
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	genBefore := currentOperationGen()
 
 	var callers sync.WaitGroup
@@ -354,9 +352,9 @@ func TestRuntimeAuthFailureDemotesAndQuiescesOnce(t *testing.T) {
 	callers.Wait()
 
 	select {
-	case <-sessionStopped:
+	case <-admission.Done():
 	case <-time.After(2 * time.Second):
-		t.Fatal("runtime auth teardown did not stop sessions")
+		t.Fatal("runtime auth teardown did not retire the serving admission")
 	}
 	waitForRuntimeAuthCheck(t, generation)
 
@@ -393,9 +391,10 @@ func TestRuntimeAuthFailureKeepsStateWhenEndpointIsUnreachable(t *testing.T) {
 		endpointProbes.Add(1)
 		return errors.New("dial tcp: network is unreachable")
 	})
-	var sessionsStopped atomic.Int32
-	SetSessionStopper(func() { sessionsStopped.Add(1) })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	reportRuntimeAuthFailure(generation, errors.New("getting credentials: exec plugin failed"))
 	waitForRuntimeAuthCheck(t, generation)
@@ -406,8 +405,8 @@ func TestRuntimeAuthFailureKeepsStateWhenEndpointIsUnreachable(t *testing.T) {
 	if endpointProbes.Load() != 1 {
 		t.Fatalf("endpoint probes = %d, want 1", endpointProbes.Load())
 	}
-	if sessionsStopped.Load() != 0 {
-		t.Fatalf("session stops = %d, want 0", sessionsStopped.Load())
+	if admissionRetired(admission) {
+		t.Fatal("admission retired when endpoint was unreachable")
 	}
 	runtimeAuthChecksMu.Lock()
 	cooldownGeneration := runtimeAuthCooldownGeneration
@@ -511,7 +510,7 @@ func TestRuntimeAuthFailureIgnoresNonConnectedState(t *testing.T) {
 	for _, state := range []ConnectionState{StateConnecting, StateDisconnected} {
 		t.Run(string(state), func(t *testing.T) {
 			generation := prepareRuntimeAuthTest(t)
-			SetConnectionStatus(ConnectionStatus{State: state, Context: "test-context"})
+			PublishTestConnectionStatus(ConnectionStatus{State: state, Context: "test-context"})
 			var probes atomic.Int32
 			setRuntimeAuthProbe(func(context.Context) error {
 				probes.Add(1)
@@ -562,9 +561,10 @@ func TestRuntimeAuthFailureWinsAgainstQueuedContextOperation(t *testing.T) {
 		<-releaseEndpoint
 		return nil
 	})
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() { sessionStopped <- struct{}{} })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	contextOpMu.Lock()
 	mutexLocked := true
@@ -587,7 +587,7 @@ func TestRuntimeAuthFailureWinsAgainstQueuedContextOperation(t *testing.T) {
 	mutexLocked = false
 
 	select {
-	case <-sessionStopped:
+	case <-admission.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("queued context operation prevented runtime auth teardown")
 	}
@@ -660,7 +660,7 @@ func TestRuntimeAuthRecoveryRearmsThroughSwitchContext(t *testing.T) {
 	if err := SwitchContext("recovered"); err != nil {
 		t.Fatalf("SwitchContext() error = %v", err)
 	}
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: "recovered"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "recovered"})
 
 	clientMu.RLock()
 	recoveredGeneration := installedConn.Load().ClientGeneration()
@@ -740,13 +740,13 @@ func TestRuntimeAuthRecoveryReconnectsWhenCredentialsReturn(t *testing.T) {
 		reconnects.Add(1)
 		// The real reconnect (performContextSwitch) publishes Connected
 		// while holding contextOpMu; the stub mirrors that contract.
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
 	// The publish-side hook alone must set the debt and start the worker —
 	// this is the startup-expired-credentials path, no demotion involved.
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		ErrorType: "auth",
@@ -788,12 +788,12 @@ func TestRuntimeAuthRecoveryStopsWhenNoLongerNeeded(t *testing.T) {
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		ErrorType: "auth",
 	})
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: "recovery-context"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "recovery-context"})
 
 	deadline := time.Now().Add(2 * time.Second)
 	for runtimeAuthRecoveryActive.Load() {
@@ -810,22 +810,24 @@ func TestRuntimeAuthRecoveryStopsWhenNoLongerNeeded(t *testing.T) {
 func TestPerformContextSwitchIfOperationCurrentAbortsWhenSuperseded(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
-	var sessionsStopped atomic.Int32
-	SetSessionStopper(func() { sessionsStopped.Add(1) })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	var beforeSwitchFired atomic.Int32
 	OnBeforeContextSwitch(func(string) { beforeSwitchFired.Add(1) })
 
 	observedGen := currentOperationGen()
 	CancelOngoingOperations()
 
-	err := PerformContextSwitchIfOperationCurrent("any-context", observedGen)
+	err = PerformContextSwitchIfOperationCurrent("any-context", observedGen)
 	if !errors.Is(err, ErrReconnectSuperseded) {
 		t.Fatalf("error = %v, want ErrReconnectSuperseded", err)
 	}
-	if sessionsStopped.Load() != 0 || beforeSwitchFired.Load() != 0 {
-		t.Fatalf("superseded reconnect ran teardown: sessions=%d beforeSwitch=%d",
-			sessionsStopped.Load(), beforeSwitchFired.Load())
+	if admissionRetired(admission) || beforeSwitchFired.Load() != 0 {
+		t.Fatalf("superseded reconnect ran teardown: retired=%t beforeSwitch=%d",
+			admissionRetired(admission), beforeSwitchFired.Load())
 	}
 }
 
@@ -840,11 +842,11 @@ func TestRuntimeAuthRecoveryContinuesWhenSuperseded(t *testing.T) {
 		if reconnects.Add(1) == 1 {
 			return ErrReconnectSuperseded
 		}
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		ErrorType: "auth",
@@ -885,11 +887,11 @@ func TestRuntimeAuthRecoveryRetargetsNewEpisode(t *testing.T) {
 			return ErrReconnectSuperseded
 		}
 		reconnectedContext.Store(contextName)
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "context-a",
 		ErrorType: "auth",
@@ -897,7 +899,7 @@ func TestRuntimeAuthRecoveryRetargetsNewEpisode(t *testing.T) {
 
 	// New episode on a different context: the publish-side hook nudges the
 	// worker awake so it retargets without waiting out the backoff.
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "context-b",
 		ErrorType: "auth",
@@ -933,11 +935,11 @@ func TestRuntimeAuthRecoverySurvivesErrorTypeFlip(t *testing.T) {
 	var reconnects atomic.Int32
 	setRuntimeAuthReconnect(func(contextName string, _ uint64) error {
 		reconnects.Add(1)
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		ErrorType: "auth",
@@ -947,7 +949,7 @@ func TestRuntimeAuthRecoverySurvivesErrorTypeFlip(t *testing.T) {
 	// A failed user retry with a hung plugin republishes as "timeout", and a
 	// Helm handler marking the cluster unreachable does the same with no user
 	// action at all. Neither settles the recovery debt.
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		Error:     "cluster connection failed: auth plugin timeout: context deadline exceeded",
@@ -1030,7 +1032,7 @@ func TestInconclusiveStreakResetsOnConclusiveOutcomes(t *testing.T) {
 
 	// A connected publish is conclusive: the next episode's first
 	// inconclusive probe must restart at the short cooldown.
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: "test-context"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "test-context"})
 	if got := nextInconclusiveCooldown(); got != runtimeAuthInconclusiveProbeCooldown {
 		t.Fatalf("cooldown after connected publish = %v, want %v", got, runtimeAuthInconclusiveProbeCooldown)
 	}
@@ -1182,12 +1184,12 @@ func TestRuntimeAuthRecoveryYieldsToActiveContextOperation(t *testing.T) {
 		return nil
 	})
 	setRuntimeAuthReconnect(func(contextName string, _ uint64) error {
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
 	activeContextOperations.Add(1)
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "recovery-context",
 		ErrorType: "auth",
@@ -1218,7 +1220,7 @@ func TestSetConnectionStatusStartsRecoveryForAuthTypes(t *testing.T) {
 			t.Cleanup(ResetTestState)
 			setRuntimeAuthRecoveryIntervalsForTest(time.Hour, time.Hour)
 
-			SetConnectionStatus(ConnectionStatus{
+			PublishTestConnectionStatus(ConnectionStatus{
 				State:     StateDisconnected,
 				Context:   "some-context",
 				ErrorType: errorType,
@@ -1248,11 +1250,11 @@ func TestRuntimeAuthRecoveryStaticCredentialsReconnectViaDiskReread(t *testing.T
 		if reconnects.Add(1) == 1 {
 			return errors.New("cluster connection failed: Unauthorized")
 		}
-		SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
+		PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: contextName})
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "openshift-context",
 		ErrorType: "auth",
@@ -1283,7 +1285,7 @@ func TestResetTestStateWaitsForRecoveryWorker(t *testing.T) {
 		<-release
 		return errors.New("dial tcp: connection refused")
 	})
-	SetConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: "previous-test", ErrorType: "auth"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateDisconnected, Context: "previous-test", ErrorType: "auth"})
 	select {
 	case <-started:
 	case <-time.After(2 * time.Second):
@@ -1369,7 +1371,7 @@ func TestRuntimeAuthRecoveryStaticCredentialsSkipDiskRereadWhenOffline(t *testin
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "openshift-context",
 		ErrorType: "auth",
@@ -1409,7 +1411,7 @@ func TestRuntimeAuthRecoveryExecCredentialsSkipDiskRereadAttempts(t *testing.T) 
 		return nil
 	})
 
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:     StateDisconnected,
 		Context:   "eks-context",
 		ErrorType: "auth",
@@ -1476,7 +1478,7 @@ func prepareRuntimeAuthTest(t *testing.T) uint64 {
 		kubeconfigPath = previousPath
 		clientMu.Unlock()
 	})
-	SetConnectionStatus(ConnectionStatus{
+	PublishTestConnectionStatus(ConnectionStatus{
 		State:       StateConnected,
 		Context:     "test-context",
 		ClusterName: "test-cluster",
@@ -1572,7 +1574,7 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 		kubeconfigPath = previousPath
 		clientMu.Unlock()
 	})
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: "exec-test"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "exec-test"})
 
 	if _, err := clients.clientset.Discovery().RESTClient().Get().AbsPath("/version").DoRaw(context.Background()); err != nil {
 		t.Fatalf("initial GET /version error = %v", err)
@@ -1582,15 +1584,16 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessionStopped := make(chan struct{}, 1)
-	SetSessionStopper(func() { sessionStopped <- struct{}{} })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	admission1, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture first serving connection: %v", err)
+	}
 	_, requestErr := clients.clientset.Discovery().RESTClient().Get().AbsPath("/version").DoRaw(context.Background())
 	if ClassifyError(requestErr) != "auth" {
 		t.Fatalf("expired credential request error = %v, want auth", requestErr)
 	}
 	select {
-	case <-sessionStopped:
+	case <-admission1.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("runtime exec credential failure did not quiesce Radar")
 	}
@@ -1613,7 +1616,11 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 	clientMu.Lock()
 	installedConn.Store(installedConnectionLocked(config, recoveredClients))
 	clientMu.Unlock()
-	SetConnectionStatus(ConnectionStatus{State: StateConnected, Context: "exec-test"})
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "exec-test"})
+	admission2, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture second serving connection: %v", err)
+	}
 
 	time.Sleep(150 * time.Millisecond)
 	if err := os.WriteFile(statePath, []byte("fail"), 0o600); err != nil {
@@ -1624,12 +1631,100 @@ func TestRuntimeAuthExecCredentialExpiry(t *testing.T) {
 		t.Fatalf("second expired credential request error = %v, want auth", requestErr)
 	}
 	select {
-	case <-sessionStopped:
+	case <-admission2.Done():
 	case <-time.After(3 * time.Second):
 		t.Fatal("second runtime exec credential failure did not quiesce Radar")
 	}
 	waitForRuntimeAuthCheck(t, recoveredClients.generation)
 	if status := GetConnectionStatus(); status.State != StateDisconnected || status.ErrorType != "auth" {
 		t.Fatalf("second connection status = %+v, want disconnected auth", status)
+	}
+}
+
+func TestAuthRecoveryReopensClosedCandidateWithoutBrowser(t *testing.T) {
+	var versionHits atomic.Int32
+	_, _ = setupCheckedSwitch(t, versionOnlyServer(t, &versionHits), true)
+	setRuntimeAuthRecoveryIntervalsForTest(time.Hour, time.Hour)
+	if err := PerformCheckedContextSwitch(t.Context(), "target"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(ResetAllSubsystems)
+	before := Current()
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatal(err)
+	}
+	typed := before.ResourceCache()
+	var probes atomic.Int32
+	setRuntimeAuthProbe(func(ctx context.Context) error {
+		attempt := probes.Add(1)
+		if attempt == 1 {
+			return errors.New("unauthorized")
+		}
+		selected := Current()
+		if (attempt == 2 && selected != before) || GetConfig() != selected.Config() || !selected.PortForwards().Closed() {
+			t.Error("headless recovery did not probe the closed connection's config")
+		}
+		return TestClusterConnection(ctx)
+	})
+	setRuntimeAuthEndpointProbe(func(context.Context, *rest.Config) error { return nil })
+	confirmRuntimeAuthFailure(before.ClientGeneration(), currentOperationGen())
+	if Current() != before || ServingConnectionID() != "" || !admissionRetired(admission) ||
+		!before.PortForwards().Closed() || before.ResourceCache() != nil || GetConnectionStatus().State != StateDisconnected {
+		t.Fatal("demotion must retire and close the selected build in place")
+	}
+	select {
+	case <-typed.Done():
+	default:
+		t.Fatal("demotion left the old typed cache running")
+	}
+
+	demoted := GetConnectionStatus()
+	firstOpenErr := errors.New("could not open recovery timeline")
+	var opens int
+	RegisterTimelineInit(func(*timeline.StoreBinding) error {
+		opens++
+		if opens == 1 {
+			return firstOpenErr
+		}
+		return nil
+	})
+	t.Cleanup(func() { RegisterTimelineInit(nil) })
+	type recoveryResult struct {
+		candidate *Connection
+		status    ConnectionStatus
+		err       error
+	}
+	results := make(chan recoveryResult, 2)
+	setRuntimeAuthReconnect(func(name string, generation uint64) error {
+		err := reconnectRuntimeAuth(name, generation)
+		results <- recoveryResult{Current(), GetConnectionStatus(), err}
+		return err
+	})
+	recoverOnce := func() recoveryResult {
+		t.Helper()
+		runtimeAuthRecoveryNudge <- struct{}{}
+		select {
+		case result := <-results:
+			return result
+		case <-time.After(5 * time.Second):
+			t.Fatal("headless recovery did not attempt to reconnect")
+			return recoveryResult{}
+		}
+	}
+	failed := recoverOnce()
+	if !errors.Is(failed.err, firstOpenErr) || failed.status != demoted || failed.candidate == before ||
+		!failed.candidate.PortForwards().Closed() || failed.candidate.ID() != "" {
+		t.Fatalf("failed recovery changed the demotion status or left a candidate open: %+v", failed)
+	}
+	recovered := recoverOnce()
+	if recovered.err != nil {
+		t.Fatal(recovered.err)
+	}
+	after := recovered.candidate
+	if after == before || after.ContextName() != before.ContextName() ||
+		after.ContextBinding() != before.ContextBinding() || after.ID() == before.ID() ||
+		after.ID() == "" || after.PortForwards().Closed() || RuntimeAuthRecoveryOwed() {
+		t.Fatal("recovery did not open a fresh admission for the demoted target")
 	}
 }

@@ -1,10 +1,8 @@
 package server
 
 import (
-	"context"
 	"net/http"
 
-	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/capacityapi"
 )
@@ -38,7 +36,7 @@ func (s *Server) karpenterCapability(r *http.Request, conn *k8s.Connection) k8s.
 		}
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationNotDetected}
 	}
-	if !s.canListNodePools(r, conn) {
+	if !s.canListNodePools(r) {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationDenied, ReasonCode: "nodepools_list_denied"}
 	}
 
@@ -60,18 +58,6 @@ func (s *Server) karpenterCapability(r *http.Request, conn *k8s.Connection) k8s.
 	return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "nodepools_syncing"}
 }
 
-func (s *Server) canListNodePools(r *http.Request, conn *k8s.Connection) bool {
-	if conn == k8s.Current() {
-		return s.canRead(r, karpenterGroup, karpenterNodePoolResource, "", "list")
-	}
-	// The server's permission cache and access reviews follow the installed
-	// cluster. A request still bound to a replaced connection asks its own.
-	user := auth.UserFromContext(r.Context())
-	if user == nil || s.permCache == nil {
-		return true
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), accessReviewTimeout)
-	defer cancel()
-	allowed, _ := canReadUserSARWith(ctx, conn.Client(), user, karpenterGroup, karpenterNodePoolResource, "", "list")
-	return allowed
+func (s *Server) canListNodePools(r *http.Request) bool {
+	return s.canRead(r, karpenterGroup, karpenterNodePoolResource, "", "list")
 }

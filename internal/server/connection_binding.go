@@ -2,9 +2,36 @@ package server
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 )
+
+func bindRequestConnection(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isConnectionLifecycleRequest(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(k8s.CaptureConnection(r.Context())))
+	})
+}
+
+// Connection-lifecycle routes change or report the active connection and then
+// read the new one, so they must not stay pinned to the pre-switch connection.
+func isConnectionLifecycleRequest(r *http.Request) bool {
+	p := r.URL.Path
+	switch r.Method {
+	case http.MethodGet:
+		return p == "/api/connection"
+	case http.MethodPost:
+		return p == "/api/connection/retry" ||
+			p == "/api/cluster/namespace" ||
+			strings.HasPrefix(p, "/api/contexts/") ||
+			(strings.HasPrefix(p, "/api/capi/clusters/") && strings.HasSuffix(p, "/connect"))
+	}
+	return false
+}
 
 // connectionHeader carries the connection a browser tab is on; connectionParam
 // carries it on a WebSocket URL.
@@ -33,6 +60,10 @@ func (s *Server) bindWrite(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r.WithContext(admitted.Bind(r.Context())))
 	}
+}
+
+func (s *Server) bindWriteHandler(next http.Handler) http.Handler {
+	return s.bindWrite(next.ServeHTTP)
 }
 
 // admitWrite is bindWrite's check: it captures the serving connection, or
