@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 
@@ -90,6 +91,11 @@ func admitConnection(r *http.Request) (k8s.Admission, connectionAdmissionState, 
 	if connectionIdentityPublished() && want != "" && want != admitted.ID() {
 		return k8s.Admission{}, admissionContextChanged, nil
 	}
+	// Refused before any Kubernetes work: sent now, the write would wait out a
+	// transport timeout and fail with a raw network error.
+	if admitted.APIUnreachable() {
+		return k8s.Admission{}, admissionUnavailable, k8s.ErrClusterUnreachable
+	}
 	return admitted, admissionAllowed, nil
 }
 
@@ -97,9 +103,14 @@ func admitConnection(r *http.Request) (k8s.Admission, connectionAdmissionState, 
 // answers the refusal and returns false. For handlers that only learn from
 // the body whether a request writes to the cluster.
 func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admission, bool) {
-	admitted, state, _ := admitConnection(r)
+	admitted, state, err := admitConnection(r)
 	switch state {
 	case admissionUnavailable:
+		if errors.Is(err, k8s.ErrClusterUnreachable) {
+			s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+				"Nothing was changed: Radar can't reach the cluster's API server right now. Try again once it answers.")
+			return k8s.Admission{}, false
+		}
 		// Nothing serving: a switch, rescope or rebuild in progress, a lost
 		// connection, or shutdown. The caller can retry once one is serving.
 		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
@@ -143,10 +154,15 @@ func publishedStatus(status k8s.ConnectionStatus) k8s.ConnectionStatus {
 	return status
 }
 
-// connectionIdentityFields adds the connection ID to a status map where it is published.
+// connectionIdentityFields adds the publisher-derived fields to a status map:
+// the connection ID where it is published, and since when the serving
+// connection's API server has stopped answering.
 func connectionIdentityFields(status k8s.ConnectionStatus, into map[string]any) map[string]any {
 	if connectionIdentityPublished() {
 		into["connectionId"] = status.ConnectionID
+	}
+	if status.APIUnreachableSince != "" {
+		into["apiUnreachableSince"] = status.APIUnreachableSince
 	}
 	return into
 }

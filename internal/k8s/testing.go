@@ -718,6 +718,19 @@ func SetTestPolicyReportIndex(idx *policyreports.Index) func() {
 	}
 }
 
+// SetTestReachabilityChecks makes admissions after it watch their API server
+// with the given intervals and probe, and returns a restore func.
+func SetTestReachabilityChecks(interval, recheck time.Duration, probe func(context.Context, *rest.Config) error) func() {
+	previous := reachabilitySettings.Swap(&reachabilityConfig{interval: interval, recheck: recheck, probe: probe})
+	return func() { reachabilitySettings.Store(previous) }
+}
+
+// SetTestAPIUnreachable flags or clears the serving connection's API server
+// as unreachable, the way the reachability watcher does.
+func SetTestAPIUnreachable(unreachable bool) {
+	setAPIUnreachable(ServingConnectionID(), unreachable)
+}
+
 // ResetTestState tears down the resource cache and resets all package-level
 // state so the next test starts clean.
 //
@@ -749,6 +762,10 @@ func ResetTestState() {
 	// Reset connection state
 	connectionStatusMu.Lock()
 	connectionStatus = ConnectionStatus{}
+	if serving != nil && serving.done != nil {
+		close(serving.done) // ends the admission's watchers
+		serving.done = nil
+	}
 	serving = nil
 	clusterLivenessProbe = defaultClusterLivenessProbe
 	connectionStatusMu.Unlock()

@@ -173,11 +173,11 @@ func (s *Server) admitResourceAction(r *http.Request) (*http.Request, *resourcea
 	admitted, state, err := admitConnection(r)
 	switch state {
 	case admissionUnavailable:
-		return nil, resourceactions.ErrTemporarilyUnavailable(
-			http.StatusServiceUnavailable,
-			"Radar has no usable cluster connection right now; try again once connected",
-			err,
-		)
+		message := "Radar has no usable cluster connection right now; try again once connected"
+		if errors.Is(err, k8s.ErrClusterUnreachable) {
+			message = "Radar can't reach the cluster's API server right now; try again once it answers"
+		}
+		return nil, resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, message, err)
 	case admissionContextChanged:
 		return nil, resourceactions.ErrConnectionChanged("the active cluster connection changed since this view loaded; reload the page and try again")
 	}
