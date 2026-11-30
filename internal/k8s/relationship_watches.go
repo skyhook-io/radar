@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -71,7 +72,7 @@ func ReconcileCustomRelationWatches(synced func()) {
 	var gvrs []schema.GroupVersionResource
 	if d := GetResourceDiscovery(); d != nil {
 		for _, k := range customRelationWatchKinds() {
-			if gvr, ok := d.GetGVRWithGroup(k.Kind, k.Group); ok {
+			if gvr, ok := d.GetGVRWithGroup(k.Kind, k.Group); ok && d.SupportsWatchGVR(gvr) {
 				gvrs = append(gvrs, gvr)
 			}
 		}
@@ -80,21 +81,25 @@ func ReconcileCustomRelationWatches(synced func()) {
 		return
 	}
 	go func() {
-		// Watches start asynchronously: wait for each to exist, then to
-		// list its objects, all within one bound.
+		// Watches start asynchronously: wait for each to exist, then to list
+		// its objects, all within one bound. Each kind waits on its own, so a
+		// kind Radar may not list delays none of the others.
 		ctx, cancel := context.WithTimeout(context.Background(), customRelationSyncWait)
 		defer cancel()
+		var wg sync.WaitGroup
 		for _, gvr := range gvrs {
-			for !slices.Contains(c.WatchedGVRs(), gvr) {
-				select {
-				case <-ctx.Done():
-					synced()
-					return
-				case <-time.After(250 * time.Millisecond):
+			wg.Go(func() {
+				for !slices.Contains(c.WatchedGVRs(), gvr) {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(250 * time.Millisecond):
+					}
 				}
-			}
-			c.WaitForSyncContext(ctx, gvr, "")
+				c.WaitForSyncContext(ctx, gvr, "")
+			})
 		}
+		wg.Wait()
 		synced()
 	}()
 }
