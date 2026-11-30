@@ -15,7 +15,7 @@ import (
 )
 
 func schedulingHistoryRow(cj *batchv1.CronJob, reason string, at time.Time) timeline.TimelineEvent {
-	return timeline.TimelineEvent{ID: "event-" + reason, UID: string(cj.UID), Kind: "CronJob", APIVersion: "batch/v1", Namespace: cj.Namespace, Name: cj.Name, Source: timeline.SourceK8sEvent, EventType: timeline.EventTypeWarning, Reason: reason, Message: "original Kubernetes report", Timestamp: at, Count: 1, ClusterContext: ActiveClusterContext()}
+	return timeline.TimelineEvent{ID: "event-" + reason, UID: string(cj.UID), Kind: "CronJob", APIVersion: "batch/v1", Namespace: cj.Namespace, Name: cj.Name, Source: timeline.SourceK8sEvent, EventType: timeline.EventTypeWarning, Reason: reason, Message: "original Kubernetes report", Timestamp: at, Count: 1, ClusterContext: TimelineClusterContext(Current().ContextName())}
 }
 func schedulingEditRow(cj *batchv1.CronJob, path string, at time.Time) timeline.TimelineEvent {
 	row := schedulingHistoryRow(cj, "", at)
