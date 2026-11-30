@@ -78,6 +78,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/urlutil"
@@ -197,6 +198,9 @@ type Server struct {
 
 	// accessReviews collapses identical access reviews in flight at once.
 	accessReviews pkgauth.AccessReviews
+
+	// actionEngine serves the D4 resource-actions API; nil falls back to DefaultEngine.
+	actionEngine *resourceactions.Engine
 
 	// aiMu guards aiDiagnoser and aiRuns: refreshAIEngine turns the engine on
 	// when an agent CLI is installed while Radar runs. Read them through
@@ -881,11 +885,19 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/revisions", s.handleWorkloadRevisions)
 			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyWorkloadRollback), s.bindWrite(s.handleRollbackWorkload))
 
+			// Generic reviewed resource-actions API (D4).
+			r.Get("/resource-actions", s.handleResourceActionCatalog)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/access", s.handleResourceActionAccess)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/preview", s.handleResourceActionPreview)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/observe", s.handleResourceActionObserve)
+			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{verb}/execute", s.resourceActionEngine().ActionIDs(), s.handleResourceActionExecute)
+
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)
 			r.Get("/workloads/{kind}/{namespace}/{name}/runs", s.handleWorkloadRuns)
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
+			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -1618,6 +1630,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
+		WorkloadSource:               true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
 		CNPGPostureChecks:            true,
@@ -1628,6 +1641,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
 		WorkloadRestartPreconditions: true,
+		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
 		ServiceEndpointSlices:        true,
@@ -1696,6 +1710,10 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
 	caps.Features = advertisedFeatures()
+	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
+		ContractVersion: pkgactions.ContractVersion,
+		Actions:         s.resourceActionEngine().ActionIDs(),
+	}
 	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
 	caps.Features.PodFileUpload = !cloudMode()
 	caps.AuthEnabled = s.authConfig.Enabled()

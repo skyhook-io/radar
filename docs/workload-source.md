@@ -1,0 +1,122 @@
+# Workload source (running commit & deployed revision)
+
+`GET /api/workloads/{kind}/{namespace}/{name}/source` answers two separate questions about a running workload without conflating them:
+
+1. **Code source (`images[]`):** Which source repository and commit built the container images currently running in the workload's Pods?
+2. **Deployment source (`deployment`):** Which Git repository, chart, and revision did the workload's GitOps manager last deploy?
+
+Keeping these apart matters: an application repository's commit (baked into the container image) and a GitOps repository's commit (synced by Argo CD or Flux) are often in different repositories and advance on different schedules.
+
+Supported workload kinds are `Deployment`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Rollout`, `Job`, `CronJob`, and `Workflow` (singular or plural). Pod membership is resolved by controller ownership (`k8s.WorkloadPods`), never by label selector.
+
+## Image source detection order
+
+For each distinct `(container, recorded digest, platform)` group across the workload's eligible Pods, Radar fetches the image's manifest/config (and, when the recorded digest is an OCI image index, its BuildKit SLSA provenance attestation) and resolves **repository** and **revision** independently, highest trust first:
+
+| Precedence | `from` value | Source |
+|---|---|---|
+| 1 | `provenance` | BuildKit SLSA provenance attestation (`https://slsa.dev/provenance/v0.2` or `/v1`) attached to the OCI image index — parses both BuildKit's resolved remote-Git `configSource` (`invocation.configSource` in v0.2, `buildDefinition.externalParameters.configSource` in v1) and the client-supplied `vcs` extension, preferring `configSource` when both exist and differ (retaining the other in `source.alternatives`) |
+| 2 | `oci-label` | Image config labels `org.opencontainers.image.source` and `org.opencontainers.image.revision` |
+| 3 | `label-schema` | Legacy image config labels `org.label-schema.vcs-url` and `org.label-schema.vcs-ref` |
+| 4 | `pod-env` | Literal container env vars `DD_GIT_REPOSITORY_URL` and `DD_GIT_COMMIT_SHA` on the Pod spec (when all Pods in the group agree) |
+| 5 | `image-env` | Image config `ENV` entries `DD_GIT_REPOSITORY_URL` and `DD_GIT_COMMIT_SHA` |
+| Candidate only | `image-tag` | A 7–40 hex commit-like image tag (with at least one `a–f` letter, optional `sha-` prefix) emitted only as `revisionCandidate` when no revision was resolved |
+
+A non-suspect `pod-env` fact outranks an inheritable fact (`oci-label`, `label-schema`, `image-env`) flagged `suspect: "may_be_inherited"`; the displaced suspect fact is retained in `source.alternatives`.
+
+### Why provenance beats labels
+
+Container image config labels are **inherited across `FROM`**. Popular base images (Chainguard, Bitnami, distroless, and internal corporate base images) commonly set `org.opencontainers.image.source` and `org.opencontainers.image.revision` to the base image's repository and commit. If an application build forgets to overwrite those labels, reading labels first silently attributes the workload to the base image's repository.
+
+BuildKit SLSA provenance attestations are generated per build rather than inherited from a base layer, so provenance always outranks labels. Because repository and revision are resolved independently, a build whose provenance or labels supply only one field can still combine facts from two origins, and every fact reports its `from` origin.
+
+When a lower-precedence source disagrees with the winning value, it is recorded in `source.alternatives` (up to 4 entries). Inheritable values (`oci-label`, `label-schema`, `image-env`) are flagged with `suspect: "may_be_inherited"` when any of these hold:
+
+- Provenance reports a different repository or revision.
+- `org.opencontainers.image.created` is more than 24 hours older than the image config's `created` timestamp (suppressed for repository facts when the repository owner matches the running image reference's first path component after the registry host and the repository leaf matches the image leaf after lowercasing and removing `-`, `_`, and `.`, e.g. `argoproj/argo-cd` ↔ `quay.io/argoproj/argocd`; revision facts still flag stale `created`).
+- The label repository matches `org.opencontainers.image.base.name`.
+
+When repository and revision resolve from **different** origins, if exactly one origin is inheritable (`oci-label`, `label-schema`, `image-env`) that inheritable fact is flagged with `suspect: "unpaired"` (unless already flagged `may_be_inherited`); when both origins are inheritable, the lower-precedence fact is flagged `unpaired` so callers treat the cross-origin pairing as unverified.
+
+A provenance revision ending in `-dirty` is stripped to the commit SHA and flagged with `suspect: "dirty_checkout"`.
+
+## Response fields and unknown reasons
+
+The endpoint responds with `Cache-Control: private, no-store` (on both success and error responses):
+
+- **`workload`**: `{group, kind, namespace, name}` of the requested workload.
+- **`observedAt`**: RFC 3339 UTC timestamp when Radar assembled the response.
+- **`images`**: One entry per distinct `(container, digest, platform)` group across eligible Pods (empty array `[]` when the workload has no eligible Pods). Replicated workloads (`Deployment`, `ReplicaSet`, `StatefulSet`, `DaemonSet`, `Rollout`) include only active (non-completed) Pods and sort rows by container kind, container name, and `pods` descending; batch workloads (`Job`, `CronJob`, `Workflow`) also include completed (`Succeeded`/`Failed`) Pods, capped at 20 newest Pods per container name, and sort rows newest-first by `newestPodAt` (then by `pods`):
+  - `container`, `kind` (`container` | `sidecar` | `init` | `ephemeral`), `image`, `digest`, `platform`, `platformAssumed`, `pods`, `newestPodAt` (RFC 3339 timestamp of the newest `creationTimestamp` among Pods in the row). Each Pod uses only its own Node's platform (never borrowed from another Pod). When a Pod's platform is unknown (`platformAssumed: true`) and an OCI index has exactly one runnable non-attestation manifest, Radar selects it and reports its real platform with `platformAssumed: false`. When the index has multiple matching runnable children (up to 4, including when a Node reports `linux/arm` without variant), Radar reads them and reports `source` only if all children agree on repository and revision; otherwise it reports `unknown.reason: "platform_unknown"`. `arm64` and `arm64/v8` are treated as equal, and an index with no matching platform reports `platform_unknown`.
+  - `source`: `{repository?, revision?, revisionCandidate?, alternatives?}` where each fact is `{value, from, suspect?}`. Repository URLs are normalized and redacted (userinfo, query, fragment dropped; `http://` stays `http://`; SCP/SSH rewrite to `https://` only for `github.com`, `gitlab.com`, and `bitbucket.org`, keeping `ssh://host/path` for other hosts; DNS-shaped hosts or zone-free IP literals only; percent-encoded spaces `%20` allowed in paths).
+  - `provenance`: `read` | `none` | `no_index` | `unreadable` | `not_checked`. When provenance retrieval fails (e.g. HTTP 429 or deadline) or hits the attestation/layer cap with matching candidates remaining, already-read image config evidence is preserved and `provenance` reports `unreadable`; if no source evidence was found at all, `unknown.reason` reports the provenance failure (`rate_limited`, `budget_exhausted`, or `registry_unavailable`) instead of `no_source_metadata`.
+  - `unknown`: `{reason}` when no source evidence could be resolved or the registry read failed.
+- **`deployment`** (omitted when `deploymentUnknown` is set):
+  - `scope`: always `"manager"` — reports the manager's last deployed state, not proof about this individual workload.
+  - `manager`: `{group, kind, namespace, name}` of the single GitOps manager lead.
+  - `tool`: `argocd` | `fluxcd`.
+  - `syncStatus`: optional sync state when known (e.g. `Synced`, `OutOfSync`, `Reconciling`).
+  - `sources`: array of `{repoURL?, path?, chart?, ref?, appliedRef?, revision?, comparedRevision?, targetRevision?}` (URLs strictly parsed as hierarchical URLs on allowed schemes `http`, `https`, `ssh`, `git`, `oci`, `s3`, `gs`, schemeless SCP/Bucket endpoints, or host-only FQDN OCI registries, with userinfo/query/fragment stripped; empty `[]` when the manager has not yet recorded a deployed revision/history).
+    - **Argo CD `Application`**: reports what was **deployed** — revision(s) and source(s) paired from the newest `status.history[]` entry, else a succeeded non-dry-run **full** `status.operationState.syncResult` (excluding selective syncs with `operation.sync.resources`). Never promotes `status.sync` comparison state into a deployment (comparison goes only to `syncStatus` and per-source `comparedRevision` when the positional `status.sync.revision(s)` entry differs from the deployed revision) and never reads current `spec.source(s)`. Preserves each multi-source entry's `ref` alias in `ref`.
+    - **Flux `Kustomization`**: parses `status.lastAppliedRevision` (splitting on the last `@`, e.g. `main@sha1:<sha>` → `appliedRef: "main"`, `revision: "<sha>"`), sets `comparedRevision` from `status.lastAttemptedRevision`'s revision when it differs from `lastAppliedRevision`, and reads `syncedAt` from status. Always sets `path` from the Kustomization's own `spec.path`. When the referenced source object is readable, sets `repoURL` and `targetRevision` from it even if the source artifact or spec has moved past `lastAppliedRevision`, setting `sourceCurrent: false` whenever readiness, generation, or artifact revision cannot be confirmed; omits `repoURL` and `targetRevision` only when the source object cannot be read (missing, denied, or cross-namespace without access). Emits `sources: []` (with `syncStatus` when known) if `status.lastAppliedRevision` is empty.
+    - **Flux `HelmRelease`**: reads `chart`, deployed version, and `syncedAt` strictly from the deployed `status.history` snapshot (never `spec`), and sets `comparedRevision` from `status.lastAttemptedRevision` when it differs from `lastAppliedRevision` and the deployed version. When the backing source object is readable, sets `repoURL` (and `targetRevision` from `spec.chart.spec.version`) from it even if the release or source has changed since the deployed snapshot, setting `sourceCurrent: false`; omits `repoURL` and `targetRevision` only when the backing source cannot be read. Emits `sources: []` (with `syncStatus` when known) if no deployed release is recorded.
+  - `syncedAt`: RFC 3339 timestamp from the deployed entry when known (for Argo CD: the chosen `status.history[]` entry's `deployedAt` or succeeded full `status.operationState.finishedAt`; for Flux: the matching succeeded history entry or deployed release `lastDeployed`).
+  - `sourceCurrent`: omitted unless `false`, which indicates the manager's source has changed (or couldn't be confirmed) since the recorded deployment; `repoURL` and `path` are the current ones when readable.
+- **`deploymentUnknown`** (omitted when `deployment` is set): `{reason, tool?}`. When `reason` is `manager_unsupported` because the lead is a native Helm release, `tool` is set to `"helm"`.
+
+### Image `unknown.reason` values
+
+| Reason | Meaning |
+|---|---|
+| `no_source_metadata` | The image config (and index provenance, if any) was read cleanly, but contained no VCS labels, provenance, `DD_GIT_*` env, or commit-like tag. |
+| `platform_unknown` | The Pod's platform is unknown, unmatched in the OCI index, or matches multiple children whose source evidence disagrees (or exceeds 4 runnable children). |
+| `registry_auth_required` | The registry rejected anonymous access and the caller had no authorized pull Secret or ambient credentials that could read the image. |
+| `registry_blocked` | Radar's network guard refused the registry address or redirect (always-blocked addresses including link-local, AWS IPv6 IMDS `fd00:ec2::254`, Alibaba IMDS `100.100.100.200`, `0.0.0.0/8`, and NAT64 `64:ff9b::/96` / `64:ff9b:1::/48`; loopback under strict policy — in-cluster, auth enabled, or shared listener; a public registry redirecting or pointing its token realm into private/CGNAT space; credentials over plain HTTP; or unpinned proxy under strict policy). |
+| `registry_unavailable` | Network, TLS, or upstream registry error (including unreadable or capped BuildKit provenance when no other source evidence was found). |
+| `rate_limited` | The registry returned HTTP 429 (backed off per registry host and credential class — anonymous vs authenticated — so anonymous 429s do not block pull Secrets) while reading the image or its provenance (when no other source evidence was found). |
+| `image_not_found` | The recorded digest no longer exists in the registry (or is hidden behind auth). |
+| `image_identity_unknown` | The Pod has no registry digest in `status.*ContainerStatuses[].imageID` (e.g. Pending, image not yet pulled, or node-loaded tarball). |
+| `budget_exhausted` | The per-request registry lookup budget (8s), uncached group cap (32), or outstanding lookup cap elapsed before the fetch finished (including provenance reads when no other source evidence was found). |
+
+### Deployment `deploymentUnknown.reason` values
+
+| Reason | Meaning |
+|---|---|
+| `no_manager` | The ownership view found no GitOps manager or claim for the workload within what Radar collects and the caller may read (including a stale claim whose named manager is `missing`). |
+| `no_manager_found` | Nothing names a GitOps manager (no manager's list, label or annotation), but some managers' records couldn't be checked: unreadable, deploying to another cluster, or a Flux HelmRelease from before Flux 2.8, which keeps no inventory. GitOps tools stamp what they apply, so this usually means none. |
+| `manager_unknown` | Radar couldn't follow the workload's controller chain or read the workload itself, so it can't say what manages it. |
+| `manager_ambiguous` | Multiple managers record the workload (`shared`), a recorder and a claim disagree (`disagree`), or a claim was `omitted`, `remote`, `unresolved`, or too weak (non-copied Argo `tracking-id`, Flux `HelmRelease`, and Flux `Kustomization` claims with `unreadable` or `unchecked` checks are accepted without a recorder match). |
+| `manager_unreadable` | A single manager lead was identified, but the caller lacks exact `get` access to the manager (or its namespace) or it is absent from the informer cache. |
+| `manager_unsupported` | The manager kind does not expose cache-only deployment source metadata (including native Helm releases, which also set `tool: "helm"` because Radar's informer cache strips Helm release Secret payloads). |
+| `manager_unavailable` | Radar's ownership read session is unavailable or the permission check on the manager was transiently undecided. |
+
+## CI setup for best coverage
+
+To give Radar accurate, tamper-evident commit attribution:
+
+1. **Keep BuildKit provenance enabled (recommended).** `docker buildx build` emits SLSA provenance by default (`--provenance=mode=min` or `mode=max`) and records the Git source and revision in provenance automatically (`BUILDX_GIT_INFO`, on unless disabled) when building from a Git checkout, even if `.git` is excluded from the build context by `.dockerignore`; `BUILDX_GIT_LABELS` additionally writes OCI labels. Provenance requires a builder that stores attestations (for example, `docker/setup-buildx-action`'s `docker-container` driver) and pushing the OCI image index rather than stripping attestations.
+2. **Set OCI labels on the final stage.** Use `docker/metadata-action` (or explicit `--label` flags) to set `org.opencontainers.image.source`, `org.opencontainers.image.revision`, and `org.opencontainers.image.created` so single-manifest images and child-digest pulls still carry fresh, non-inherited metadata.
+3. **Or pass `DD_GIT_*` environment variables.** Setting `DD_GIT_REPOSITORY_URL` and `DD_GIT_COMMIT_SHA` on the Pod spec (`env`) or image (`ENV`) works even when the container registry is unreachable or private without readable pull Secrets.
+
+## Authorization and private-registry credentials
+
+- **Endpoint gate:** Requires namespace access, `get` on the workload kind, `list pods`, and `get pods` in the workload's namespace.
+- **Node platform:** Reading each Pod's own Node OS/architecture from the cache requires `list nodes` (platforms are never borrowed from another Pod). When a Pod's platform is unknown (`platformAssumed: true`), a single-platform OCI index reveals its real platform; a multi-arch index checks up to 4 runnable children and reports source only when all agree, otherwise `platform_unknown`.
+- **Private registries:** Uses Radar's guarded registry transport and per-mode network rules, with a looser credential rule for signed-in users (below) — see [Java4Shell registry access](authentication.md#java4shell-registry-access). In particular:
+  - In **local loopback** mode with auth off, Radar may use readable workload pull Secrets and ambient credentials on the host, and allows loopback connections only for the registry endpoint named by the Pod (still requiring HTTPS whenever a request may carry credentials).
+  - Under **strict address policy** (running in-cluster, auth enabled, or on a shared listener), loopback addresses and unpinned proxies are refused (`registry_blocked`).
+  - Always-blocked addresses are refused in every mode before any private-address exception: link-local, unspecified, multicast, AWS EC2 IPv6 IMDS (`fd00:ec2::254/128`), Alibaba Cloud IMDS (`100.100.100.200/32`), `0.0.0.0/8`, and NAT64 (`64:ff9b::/96` and `64:ff9b:1::/48`).
+  - Authenticated reads allow a second private token or blob host (RFC 1918 / CGNAT) **only when the Pod's named registry itself resolves to private/CGNAT space** (or is an IP literal in that space), while still requiring HTTPS whenever credentials are sent. An authenticated read also talks to the named registry only over HTTPS, so a plain-HTTP answer (which the client accepts for private-IP, `localhost` and `.local` registries) can never choose where the credentials go. A public named registry can never redirect or point its token realm into private/CGNAT space (`registry_blocked`). Anonymous reads restrict private addresses strictly to the Pod's named registry.
+  - On a **shared listener without authentication** (`auth.mode: none` on `0.0.0.0`, including the default Helm chart and Docker image), Radar's own ambient cloud/Docker credentials are disabled; only Pod pull Secrets held in Radar's cache are used, and cross-site browser reads are refused.
+  - When **signed in**, any user who can `get` the Pod may have Radar read its image's source with Radar's own credentials and all of the Pod's pull Secrets held in Radar's cache, without `get` on the Secret or `create pods/exec`. Image inspection reads image files, while Java4Shell reads only the image manifest and config; both keep their existing stricter credential rules unchanged. The workload source read fetches manifests, image config, and BuildKit provenance and returns only repository and commit values, so viewers and the hosted AI reader get the same private-image coverage as Radar itself.
+  - **Upgrade note:** Upgrading an installation that already sets `RADAR_ECR_REGISTRIES` (or its legacy name `RADAR_JAVA4SHELL_ECR_REGISTRIES`) or runs with GKE Workload Identity ADC extends that ambient private-registry metadata access to all signed-in Pod readers for workload source lookups. Setting `RADAR_ECR_REGISTRIES=""` explicitly overrides the legacy variable.
+  - Registry lookups are cached by `(digest, platform, policy, credential identity)` with normalized, length-bounded (≤512 bytes) values under an 8 MiB LRU byte budget, so a cached private result is only ever served to callers authorized for that exact credential. Anonymous successes are cached for 24 hours, pull-Secret successes (keyed by Secret UID and resourceVersion) for 1 hour, ambient (`radar`) credential successes for 5 minutes, and ambient (`radar`) credential failures for 30 seconds (so a fresh `docker login` takes effect quickly).
+- **Deployment block:** Uses the REST ownership view (`ownershipAccess`) to select the manager lead, then checks exact `get` access (`agentOwnershipAccess`) on the manager and on any referenced Flux source (cross-namespace sources the caller cannot read omit `repoURL`).
+
+## Known limits
+
+- **Child-digest pulls cannot see provenance:** If a kubelet records a single-platform child manifest digest rather than the multi-arch OCI image index digest, BuildKit's attestation manifest is not reachable from that digest (`provenance: "no_index"`). Radar deliberately never resolves a mutable tag to look for an index. Labels and `DD_GIT_*` env still work.
+- **Manager-level deployment facts:** `deployment` reports what the Argo CD Application or Flux Kustomization/HelmRelease last deployed (`scope: "manager"`), not proof that this specific workload's running Pods match that revision (for instance, during a rollout or when a resource is ignored/drifted).
+- **Flux `HelmRelease` `spec.chartRef` omits `targetRevision`:** For Flux v2 `HelmRelease` objects using `spec.chartRef` (instead of `spec.chart.spec.version`), `targetRevision` is not populated; the deployed chart version and source URL are still reported.
+- **Image automation is not modelled:** Tools such as Argo CD Image Updater or Flux Image Update Automation that rewrite image tags outside or ahead of the recorded manifest revision are not modelled separately; the image row shows the commit of the image actually running, while `deployment` shows the manager's last deployed revision.
+- **Informer-cache-only deployment reads:** The deployment block makes no live Kubernetes API calls. Native Helm releases return `manager_unsupported` because Radar's informer cache strips Helm release Secret payloads to digests.

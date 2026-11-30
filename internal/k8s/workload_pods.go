@@ -44,73 +44,122 @@ import (
 // and start a watch; that wait is bounded by ctx and dynamicRootReadBudget,
 // past which the answer is ErrWorkloadCacheWarming.
 func WorkloadPods(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, error) {
+	pods, _, err := WorkloadPodsWithUID(ctx, cache, kind, namespace, name)
+	return pods, err
+}
+
+// WorkloadPodsWithUID is WorkloadPods plus the observed UID of the root
+// workload object so callers that join Pod membership with other cache views
+// can detect a same-name recreation during the read.
+func WorkloadPodsWithUID(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, types.UID, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
-		return nil, fmt.Errorf("unsupported workload kind: %s", kind)
+		return nil, "", fmt.Errorf("unsupported workload kind: %s", kind)
 	}
 	kind = canonical
 	if cache == nil || cache.ResourceCache == nil || cache.Pods() == nil {
-		return nil, fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
+		return nil, "", fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
 	}
 	// Membership is answered from the pod lister, so a namespace it does not
 	// cover is refused before the root is read; a dynamic root outside a
 	// forced namespace scope would otherwise surface as a cache failure.
 	if err := requireCovers(cache, "pods", namespace); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var obj runtime.Object
 	var err error
 	gvr, typed := lookupTypedBuiltinGVR(kind)
 	if typed {
 		if _, known := cache.InformerSynced(gvr.Resource); !known {
-			return nil, fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
+			return nil, "", fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
 		}
 		if err := requireCovers(cache, gvr.Resource, namespace); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		obj, err = FetchResource(cache, kind, namespace, name)
 	} else {
 		conn := cache.connection()
 		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
 		if discovery == nil || dynamicCache == nil {
-			return nil, fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
 		}
 		var found bool
 		gvr, found = discovery.GetGVRWithGroup(kind, "argoproj.io")
 		if !found {
-			return nil, fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
 		}
 		obj, err = readDynamicRoot(ctx, dynamicCache, gvr, namespace, name)
 		if errors.Is(err, ErrWorkloadCacheWarming) {
-			return nil, err
+			return nil, "", err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, "", ctxErr
 		}
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			return nil, fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
+			return nil, "", fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
 		}
 		if err != nil && !errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, err
+			return nil, "", err
 		}
 		if !dynamicCache.IsNamespaceSynced(gvr, namespace) {
-			return nil, fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
 		}
 		if errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+			return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 		}
 	}
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+		return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, objectMeta.GetUID())
+	uid := objectMeta.GetUID()
+	pods, err := WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, uid)
+	if err != nil {
+		return nil, "", err
+	}
+	return pods, uid, nil
+}
+
+// WorkloadObjectUID reads the current cached UID of a supported workload without
+// making live API calls, returning ok=false when the workload is absent or its
+// informer is unavailable.
+func WorkloadObjectUID(cache *ResourceCache, kind, namespace, name string) (types.UID, bool) {
+	canonical := CanonicalWorkloadKind(kind)
+	if canonical == "" || cache == nil || cache.ResourceCache == nil {
+		return "", false
+	}
+	gvr, typed := lookupTypedBuiltinGVR(canonical)
+	var obj runtime.Object
+	var err error
+	if typed {
+		obj, err = FetchResource(cache, canonical, namespace, name)
+	} else {
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
+		if discovery == nil || dynamicCache == nil {
+			return "", false
+		}
+		var found bool
+		gvr, found = discovery.GetGVRWithGroup(canonical, "argoproj.io")
+		if !found || !dynamicCache.HasCoveringInformer(gvr, namespace) {
+			return "", false
+		}
+		obj, err = dynamicCache.GetWatched(gvr, namespace, name)
+	}
+	if err != nil || obj == nil {
+		return "", false
+	}
+	objectMeta, err := meta.Accessor(obj)
+	if err != nil {
+		return "", false
+	}
+	return objectMeta.GetUID(), true
 }
 
 // dynamicRootReadBudget bounds how long a membership read waits for a Rollout

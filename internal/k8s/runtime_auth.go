@@ -82,6 +82,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 	// Informer LISTs share this transport; without a per-request deadline a
 	// LIST that stalls without a TCP reset freezes that kind's cache.
 	clientConfig.Wrap(k8score.WrapRequestDeadlines(serverURL.Path))
+	clientConfig.Wrap(k8score.WrapSingleAttemptWrite)
 	httpClient, err := rest.HTTPClientFor(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes HTTP client: %w", err)

@@ -94,6 +94,28 @@ func AdmissionFrom(ctx context.Context) (Admission, bool) {
 	return a, ok && a.conn != nil
 }
 
+// BoundServingAdmission returns the Admission already bound to ctx (or captures
+// the current connection once if ctx is unbound) and checks inside
+// CaptureClusterReads that it is still the serving connection. Unlike
+// CaptureServingConnection, it never replaces an existing binding with a newer
+// serving connection.
+func BoundServingAdmission(ctx context.Context) (Admission, context.Context, error) {
+	boundCtx := CaptureConnection(ctx)
+	a, ok := AdmissionFrom(boundCtx)
+	if !ok || a.conn == nil {
+		return Admission{}, boundCtx, ErrNoServingConnection
+	}
+	stillServing := false
+	if !CaptureClusterReads(func() {
+		connectionStatusMu.RLock()
+		stillServing = a.conn == serving && a.id == servingIDLocked()
+		connectionStatusMu.RUnlock()
+	}) || !stillServing {
+		return Admission{}, boundCtx, ErrNoServingConnection
+	}
+	return a, boundCtx, nil
+}
+
 // ConnectionFrom returns the connection a request was bound to, or nil.
 func ConnectionFrom(ctx context.Context) *Connection {
 	if ctx == nil {
