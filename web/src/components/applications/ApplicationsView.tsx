@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import {
   AlertBanner,
   ApplicationsList,
@@ -50,6 +50,9 @@ import {
   type IssueResourceRef,
   type AppEnvIssues,
   type AppEnvironmentChange,
+  type AppEnvironmentTab,
+  baselineEnv,
+  envRank,
   type SelectedAppWorkload,
   type SelectedResource,
 } from "@skyhook-io/k8s-ui";
@@ -287,6 +290,11 @@ function AppDetailRoute({
   onBack: () => void;
   onOpenResource: (resource: SelectedResource) => void;
 }) {
+  const location = useLocation();
+  const environmentAutoPicked = (location.state as { environmentAutoPicked?: boolean } | null)?.environmentAutoPicked === true;
+  useEffect(() => {
+    if (app.identity?.key) rememberEnvironment(app.identity.key, app.key);
+  }, [app.identity?.key, app.key]);
   const navigate = useNavigate();
   const timelineSource = useTimelineSource();
   const appNamespaces = useMemo(
@@ -786,6 +794,7 @@ function AppDetailRoute({
         environmentCode={environmentCode}
         showEnvironmentsPanel={false}
         environmentPicker="title"
+        highlightEnvironmentPicker={environmentAutoPicked}
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}
@@ -900,6 +909,7 @@ function useEnvironmentCode(codeApps: AppRow[]): AppCodeEnv[] {
         ready,
         desired,
         codeNote,
+        version: a.appVersion || [...new Set((a.versions ?? []).filter(Boolean))].sort().join(", "),
         complete: supported.length === a.workloads.length,
         rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
         workloads: unavailable
@@ -938,6 +948,26 @@ const ALL_ENVIRONMENTS_KEY = "__all-environments__";
 
 // Params that belong to one environment's page and must not carry into another scope.
 const INSTANCE_PARAMS = ["app", "view", "workload", "tab", "run"] as const;
+
+// The environment last opened for each app in this browser tab, so a tab chosen
+// on the all-environments page opens where the user just was.
+const LAST_ENVIRONMENT_PREFIX = "radar.app-environment:";
+
+function rememberEnvironment(identityKey: string, appKey: string) {
+  try {
+    sessionStorage.setItem(LAST_ENVIRONMENT_PREFIX + identityKey, appKey);
+  } catch {
+    // Storage unavailable: tabs fall back to the baseline environment.
+  }
+}
+
+function rememberedEnvironment(identityKey: string): string | null {
+  try {
+    return sessionStorage.getItem(LAST_ENVIRONMENT_PREFIX + identityKey);
+  } catch {
+    return null;
+  }
+}
 
 function appHistoryNamespacesOf(a: AppRow): string[] {
   const ns = new Set(a.workloads.map((w) => w.namespace).filter(Boolean));
@@ -1070,6 +1100,23 @@ function AppEnvironmentsRoute({
     [searchParams, setSearchParams],
   );
   const first = siblings[0];
+  const openTab = (tab: AppEnvironmentTab) => {
+    const identity = first.identity?.key;
+    const remembered = identity ? rememberedEnvironment(identity) : null;
+    const target =
+      siblings.find((a) => a.key === remembered)?.key ??
+      baselineEnv(environmentCode, envRank)?.appKey ??
+      siblings[0].key;
+    const params = new URLSearchParams(searchParams);
+    for (const p of INSTANCE_PARAMS) params.delete(p);
+    params.delete("appGroup");
+    params.set("app", target);
+    const app = siblings.find((a) => a.key === target);
+    const singleWorkload = app?.workloads.length === 1;
+    if (tab === "deploys" || singleWorkload) params.set("tab", tab);
+    else params.set("view", tab);
+    setSearchParams(params, { state: { environmentAutoPicked: true } });
+  };
   return (
     <ApplicationEnvironmentsView
       name={first.identity!.key}
@@ -1083,7 +1130,10 @@ function AppEnvironmentsRoute({
       changesLoading={events.isLoading || historyResults.some((r) => r.isLoading)}
       changesNotes={changesNotes}
       multiWorkload={siblings.some((a) => a.workloads.length > 1)}
+      apps={siblings}
+      costAvailable={siblings.some((a) => a.workloads.some((w) => isOpenCostWorkloadKind(w.kind)))}
       onSwitch={openEnvironment}
+      onOpenTab={openTab}
       onBack={onBack}
     />
   );

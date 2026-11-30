@@ -1,8 +1,9 @@
 import { useMemo, type ReactNode } from "react";
-import { ArrowLeft, Boxes, ExternalLink } from "lucide-react";
+import { Activity, ArrowLeft, BarChart3, Boxes, Coins, ExternalLink, FileText, History, Layers, Network, Terminal } from "lucide-react";
 import { AppEnvironmentsPanel, type AppEnvIssues } from "./AppCodeAcrossEnvs";
 import { historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
-import { EnvSwitcher, type AppIdentityInstance } from "./ApplicationDetail";
+import { AppGroupContextStrip, EnvSwitcher, type AppIdentityInstance } from "./ApplicationDetail";
+import { DetailShell, type DetailShellTab } from "../shared/DetailShell";
 import { commitRepoLabel, repoIdentity, type AppCodeChange, type AppCodeEnv } from "../../utils/app-code";
 import {
   CHIP,
@@ -13,6 +14,7 @@ import {
   worstHealth,
   type AppHealth,
   type AppHistoryAnchor,
+  type AppRow,
   type AppSourceRef,
 } from "../../utils/applications";
 import { formatRelativeAgeTime } from "../../utils/format";
@@ -28,6 +30,10 @@ import { Tooltip } from "../ui/Tooltip";
 export type AppEnvironmentChange =
   | { kind: "code"; env: string; appKey: string; change: AppCodeChange }
   | { kind: "delivery"; env: string; appKey: string; record: AppHistoryAnchor; source: AppSourceRef };
+
+/** A per-environment tab offered on the all-environments page. Choosing one
+ *  opens it in one environment, picked by the host. */
+export type AppEnvironmentTab = "deploys" | "topology" | "timeline" | "logs" | "metrics" | "cost" | "yaml";
 
 export interface ApplicationEnvironmentsViewProps {
   /** The application's name across environments (its identity key). */
@@ -49,8 +55,15 @@ export interface ApplicationEnvironmentsViewProps {
   /** What the changes cover (recording window, failed reads). */
   changesNotes?: string[];
   multiWorkload?: boolean;
+  /** The app's instances, one per environment, for the facts shared across them. */
+  apps?: AppRow[];
+  /** The environments' pages offer a Cost tab. */
+  costAvailable?: boolean;
   /** Open one environment, optionally on a tab. */
   onSwitch: (appKey: string, tab?: "deploys") => void;
+  /** Open a per-environment tab; the host picks which environment. Omit to show
+   *  no tab bar. */
+  onOpenTab?: (tab: AppEnvironmentTab) => void;
   onBack: () => void;
 }
 
@@ -359,13 +372,49 @@ export function ApplicationEnvironmentsView({
   changesLoading,
   changesNotes,
   multiWorkload = false,
+  apps,
+  costAvailable = false,
   onSwitch,
+  onOpenTab,
   onBack,
 }: ApplicationEnvironmentsViewProps) {
+  // The same tabs, in the same order, as one environment's page shows, so
+  // switching between it and this page moves nothing.
+  const tabs = useMemo<DetailShellTab<"overview" | AppEnvironmentTab>[]>(() => {
+    const deploys = !!apps?.some((a) => a.sourceRef);
+    if (multiWorkload) {
+      return [
+        { id: "overview", label: "Overview" },
+        { id: "deploys", label: "Deploys", hidden: !deploys },
+        { id: "topology", label: "Topology" },
+        { id: "timeline", label: "Timeline" },
+        { id: "cost", label: "Cost", icon: <Coins className="h-4 w-4" />, hidden: !costAvailable },
+      ];
+    }
+    return [
+      { id: "overview", label: "Overview", icon: <Layers className="h-4 w-4" /> },
+      { id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />, hidden: !deploys },
+      { id: "topology", label: "Topology", icon: <Network className="h-4 w-4" /> },
+      { id: "timeline", label: "Timeline", icon: <Activity className="h-4 w-4" /> },
+      { id: "logs", label: "Logs", icon: <Terminal className="h-4 w-4" /> },
+      { id: "metrics", label: "Metrics", icon: <BarChart3 className="h-4 w-4" /> },
+      { id: "cost", label: "Cost", icon: <Coins className="h-4 w-4" />, hidden: !costAvailable },
+      { id: "yaml", label: "YAML", icon: <FileText className="h-4 w-4" /> },
+    ];
+  }, [apps, costAvailable, multiWorkload]);
   const actual = instances.filter((i) => !i.aggregate);
   const verdict = headerVerdict(actual);
   const envTokens = useMemo(() => new Set(actual.map((i) => i.env)), [actual]);
   const meta = HEALTH_META[verdict.tone];
+  const body = (
+      <div className="h-full overflow-auto">
+        <div className="grid w-full max-w-[2400px] gap-4 p-4 sm:p-6">
+          <AppEnvironmentsPanel envs={envs} envTokens={envTokens} onSwitch={(k) => onSwitch(k)} issues={issues} />
+          <IssuesSection envs={envs} issues={issues} issueLists={issueLists} envTokens={envTokens} onSwitch={(k) => onSwitch(k)} />
+          <ChangesSection changes={changes} loading={changesLoading} notes={changesNotes} multiWorkload={multiWorkload} envs={envs} onSwitch={onSwitch} />
+        </div>
+      </div>
+  );
   return (
     <div className="flex min-h-0 w-full flex-1 flex-col bg-theme-base">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-theme-border px-4 py-3 sm:px-6">
@@ -391,12 +440,48 @@ export function ApplicationEnvironmentsView({
           </span>
         </Tooltip>
       </div>
-      <div className="min-h-0 flex-1 overflow-auto">
-        <div className="grid w-full max-w-[2400px] gap-4 p-4 sm:p-6">
-          <AppEnvironmentsPanel envs={envs} envTokens={envTokens} onSwitch={(k) => onSwitch(k)} issues={issues} />
-          <IssuesSection envs={envs} issues={issues} issueLists={issueLists} envTokens={envTokens} onSwitch={(k) => onSwitch(k)} />
-          <ChangesSection changes={changes} loading={changesLoading} notes={changesNotes} multiWorkload={multiWorkload} envs={envs} onSwitch={onSwitch} />
-        </div>
+      {apps && apps.length > 0 && <AppGroupContextStrip apps={apps} />}
+      <div className="min-h-0 flex-1">
+        {onOpenTab && multiWorkload ? (
+          // A multi-workload app's own page uses the application view tabs.
+          <div className="flex h-full flex-col">
+            <div className="flex shrink-0 items-center border-b border-theme-border px-4 sm:px-6" role="tablist" aria-label="Application views">
+              <div className="flex min-w-0 gap-1 overflow-x-auto">
+                {tabs.filter((t) => !t.hidden).map((t) => {
+                  const active = t.id === "overview";
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      onClick={() => t.id !== "overview" && onOpenTab(t.id)}
+                      className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
+                        active
+                          ? "border-skyhook-500 text-theme-text-primary"
+                          : "border-transparent text-theme-text-secondary hover:border-theme-border-light hover:text-theme-text-primary"
+                      }`}
+                    >
+                      {t.icon}
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="min-h-0 flex-1">{body}</div>
+          </div>
+        ) : onOpenTab ? (
+          <DetailShell
+            compactHeader
+            identity={null}
+            tabs={tabs}
+            activeTab="overview"
+            onTabChange={(id) => id !== "overview" && onOpenTab(id)}
+          >
+            {body}
+          </DetailShell>
+        ) : body}
       </div>
     </div>
   );

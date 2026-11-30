@@ -326,6 +326,8 @@ type ApplicationDetailBaseProps = {
    *  dropdown beside the title (the title then names the app across
    *  environments). Default "strip". */
   environmentPicker?: "strip" | "title";
+  /** Ring the title's environment picker briefly: Radar picked the environment. */
+  highlightEnvironmentPicker?: boolean;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -399,6 +401,61 @@ function ContextFact({
   );
 }
 
+function displayVersionOf(app: AppRow): string {
+  if (app.appVersion) return app.appVersion;
+  return Array.from(new Set((app.versions || []).filter(Boolean))).sort().join(", ");
+}
+
+/** The per-environment context strip's facts for an app across all its
+ *  environments, in the same slots: chips only when every environment agrees,
+ *  counts and totals where they differ. Keeps the header still when switching
+ *  between one environment and all of them. */
+export function AppGroupContextStrip({ apps }: { apps: AppRow[] }) {
+  const first = apps[0];
+  if (!first) return null;
+  const same = <T,>(f: (a: AppRow) => T) => apps.every((a) => f(a) === f(first));
+  const workloadClass = workloadClassOf(first.workload_class);
+  const namespaces = Array.from(new Set(apps.flatMap((a) => namespacesOf(a)))).sort();
+  const { ready, desired } = servingReadiness(apps.flatMap((a) => a.workloads ?? []));
+  const versionByEnv = apps.map((a) => ({ env: a.identity?.env ?? namespaceOf(a), version: displayVersionOf(a) }));
+  const sameVersion = versionByEnv.every((v) => v.version === versionByEnv[0].version);
+  return (
+    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-theme-border px-4 py-2 sm:px-6">
+      {same((a) => `${a.tier}|${a.confidence}`) && (
+        <ProvenanceBadge tier={first.tier} appKey={first.key} confidence={first.confidence} />
+      )}
+      {same((a) => `${a.category}|${a.addonReason}`) && <CategoryChip category={first.category} addonReason={first.addonReason} />}
+      {same((a) => workloadClassOf(a.workload_class)) && (
+        <ClassBadge workloadClass={workloadClass} composition={classCompositionOf(first)} />
+      )}
+      {namespaces.length > 0 && (
+        <ContextFact label="Namespaces">
+          <Tooltip content={namespaces.join(", ")} delay={150}>
+            <span>{namespaces.length} namespaces</span>
+          </Tooltip>
+        </ContextFact>
+      )}
+      {workloadClass !== "job" && desired > 0 && (
+        <ContextFact label="Ready"><ReadyBar ready={ready} desired={desired} width="w-16" /></ContextFact>
+      )}
+      {versionByEnv.some((v) => v.version) && (
+        <ContextFact label="Version">
+          {sameVersion ? (
+            <VersionInfo app={first} variant="fact" />
+          ) : (
+            <Tooltip
+              content={<span className="block space-y-0.5">{versionByEnv.map((v) => <span key={v.env} className="block"><span className="text-theme-text-tertiary">{v.env}:</span> <span className="font-mono">{v.version || "unknown"}</span></span>)}</span>}
+              delay={150}
+            >
+              <span>{new Set(versionByEnv.map((v) => v.version)).size} versions</span>
+            </Tooltip>
+          )}
+        </ContextFact>
+      )}
+    </div>
+  );
+}
+
 function collapseIdentityInstances(
   instances: AppIdentityInstance[],
   activeKey: string,
@@ -467,6 +524,7 @@ export function ApplicationDetail({
   environmentCode,
   showEnvironmentsPanel = true,
   environmentPicker = "strip",
+  highlightEnvironmentPicker = false,
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
@@ -854,6 +912,7 @@ export function ApplicationDetail({
               showVersions={false}
               code={environmentCode ?? undefined}
               variant="menu"
+              highlight={highlightEnvironmentPicker}
             />
           )}
           {unavailable == null && !singleWorkloadScope && workloads.length > 0 && (
@@ -3771,6 +3830,7 @@ export function EnvSwitcher({
   showVersions,
   code,
   variant = "pills",
+  highlight = false,
 }: {
   instances: AppIdentityInstance[];
   identityKey?: string;
@@ -3780,8 +3840,17 @@ export function EnvSwitcher({
   code?: AppCodeEnv[];
   /** "menu": a single dropdown beside the app's title, whatever the count. */
   variant?: "pills" | "menu";
+  /** Briefly ring the trigger: Radar chose this environment for the user. */
+  highlight?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [ringed, setRinged] = useState(highlight);
+  useEffect(() => {
+    if (!highlight) return;
+    setRinged(true);
+    const t = setTimeout(() => setRinged(false), 2000);
+    return () => clearTimeout(t);
+  }, [highlight, activeKey]);
   const { shouldRender, isOpen } = useAnimatedUnmount(
     open,
     overlayExitMs("menu"),
@@ -3876,7 +3945,8 @@ export function EnvSwitcher({
         aria-expanded={open}
         aria-label={menu ? `Environment: ${active?.env ?? "none"}` : undefined}
         className={clsx(
-          "inline-flex items-center gap-1.5 rounded-md bg-theme-surface ring-1 ring-inset ring-theme-border hover:bg-theme-hover",
+          "inline-flex items-center gap-1.5 rounded-md bg-theme-surface ring-inset hover:bg-theme-hover transition-shadow",
+          ringed ? "ring-2 ring-skyhook-500" : "ring-1 ring-theme-border",
           menu ? "px-2.5 py-1 text-sm" : "px-2 py-0.5 text-xs",
         )}
       >

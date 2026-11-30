@@ -46,6 +46,9 @@ export interface AppCodeEnvInput {
   stale?: boolean
   /** Why no code can be read for this environment (shown in place of a commit). */
   codeNote?: string
+  /** The image version the environment runs (its tag or app version), shown
+   *  when no commit is known. */
+  version?: string
   /** The environment instance's health and serving readiness, for display. */
   health?: string
   ready?: number
@@ -100,6 +103,7 @@ export interface AppCodeEnv {
   /** Every workload of the environment has a source read. */
   complete: boolean
   codeNote?: string
+  version?: string
   health?: string
   ready?: number
   desired?: number
@@ -255,6 +259,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     rolloutNote: input.rolloutNote,
     complete: input.complete !== false && !input.stale,
     codeNote: input.codeNote,
+    version: input.version || undefined,
     health: input.health,
     ready: input.ready,
     desired: input.desired,
@@ -520,9 +525,9 @@ export function appCodeChangesFromEvents(events: RecordedEvent[], workloads: App
  *  before staging before dev) whose code is known, else the first known, else
  *  the first. */
 export function baselineEnv(envs: AppCodeEnv[], rank: (env: string) => number | null): AppCodeEnv | undefined {
+  const byRank = (list: AppCodeEnv[]) => [...list].sort((a, b) => (rank(b.env) ?? -1) - (rank(a.env) ?? -1))
   const known = envs.filter((e) => e.commits.length > 0 && e.status !== 'unreadable' && e.status !== 'loading')
-  const ranked = [...known].sort((a, b) => (rank(b.env) ?? -1) - (rank(a.env) ?? -1))
-  return ranked[0] ?? envs[0]
+  return byRank(known)[0] ?? byRank(envs)[0]
 }
 
 function deliveryNote(reads: AppCodeWorkloadRead[]): string | undefined {

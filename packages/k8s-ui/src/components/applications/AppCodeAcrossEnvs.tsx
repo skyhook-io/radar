@@ -34,7 +34,14 @@ function CommitLink({ commit }: { commit: AppCommit }) {
   );
 }
 
-function Commits({ commits, note }: { commits: AppCommit[]; note?: string }) {
+function Commits({ commits, note, version }: { commits: AppCommit[]; note?: string; version?: string }) {
+  if (commits.length === 0 && version) {
+    return (
+      <Tooltip content={note ?? "The image doesn't say which commit it was built from."} delay={150}>
+        <span className="font-mono text-theme-text-secondary">{version}</span>
+      </Tooltip>
+    );
+  }
   if (commits.length === 0) {
     return <span className="text-theme-text-tertiary">{note ?? "commit not known"}</span>;
   }
@@ -170,7 +177,7 @@ function EnvRow({
             {env.workloads.length} workloads{env.commits.length > 0 ? ` · ${envCommitLabel(env)}` : ""}
           </span>
         ) : (
-          <Commits commits={env.commits} note={env.codeNote} />
+          <Commits commits={env.commits} note={env.codeNote} version={env.version} />
         )}
         {env.rolloutNote && (
           <span className="mt-1 block">
