@@ -47,12 +47,14 @@ var actionReads = []string{"/exec", "/logs", "/logs/stream", "/debug"}
 // write check and the daily update check. A success is never someone's action;
 // a failure still counts as an error.
 var automaticReads = map[string]bool{
-	"POST /api/nodes/{name}/drain-plan":    true,
-	"POST /api/resources/schemas":          true,
-	"POST /api/gitops/write-evidence":      true,
-	"POST /api/opencost/application":       true,
-	"POST /api/opencost/application/trend": true,
-	"POST /api/version-check/browser":      true,
+	"POST /api/nodes/{name}/drain-plan":                        true,
+	"POST /api/resources/schemas":                              true,
+	"POST /api/gitops/write-evidence":                          true,
+	"POST /api/opencost/application":                           true,
+	"POST /api/opencost/application/trend":                     true,
+	"POST /api/version-check/browser":                          true,
+	"POST /api/resource-actions/{group}/{kind}/{verb}/access":  true,
+	"POST /api/resource-actions/{group}/{kind}/{verb}/observe": true,
 }
 
 // Named UI moments without an API call of their own.

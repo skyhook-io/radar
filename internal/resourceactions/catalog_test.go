@@ -23,7 +23,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 	reg := NewDefaultRegistry()
 	entries := reg.Entries()
 
-	const wantTotal = 123
+	const wantTotal = 124
 	if len(entries) != wantTotal {
 		t.Fatalf("catalog entry count = %d, want %d", len(entries), wantTotal)
 	}
@@ -58,6 +58,7 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 		FamilyVelero:            12,
 		FamilyNode:              5,
 		FamilyPodSession:        7,
+		FamilyPodEvict:          1,
 		FamilyGenericResource:   4,
 		FamilyHelm:              6,
 		FamilyCAPI:              1,
@@ -112,12 +113,11 @@ func TestDefaultCatalogCountFamiliesAndProviderTables(t *testing.T) {
 		}
 	}
 
-	// Out-of-scope operations not present on main must not be registered.
+	// Out-of-scope operations must not be registered.
 	for _, excluded := range []ActionID{
 		"batch/Job/suspend",
 		"batch/Job/resume",
 		"external-secrets.io/ExternalSecret/refresh",
-		"core/Pod/evict",
 		"source.toolkit.fluxcd.io/GitRepository/sync-with-source",
 		"notification.toolkit.fluxcd.io/Alert/sync-with-source",
 	} {

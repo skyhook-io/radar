@@ -66,17 +66,21 @@ func (s *Server) bindWriteHandler(next http.Handler) http.Handler {
 	return s.bindWrite(next.ServeHTTP)
 }
 
-// admitWrite is bindWrite's check: it captures the serving connection, or
-// answers the refusal and returns false. For handlers that only learn from
-// the body whether a request writes to the cluster.
-func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admission, bool) {
+type connectionAdmissionState int
+
+const (
+	admissionAllowed connectionAdmissionState = iota
+	admissionUnavailable
+	admissionContextChanged
+)
+
+// admitConnection captures the serving connection and verifies any caller-named
+// connection ID against it. Shared by bindWrite/admitWrite and the D4
+// resource-action handlers, which each encode rejections in their own envelope.
+func admitConnection(r *http.Request) (k8s.Admission, connectionAdmissionState, error) {
 	admitted, err := k8s.CaptureServingConnection()
 	if err != nil {
-		// Nothing serving: a switch, rescope or rebuild in progress, a lost
-		// connection, or shutdown. The caller can retry once one is serving.
-		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
-			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
-		return k8s.Admission{}, false
+		return k8s.Admission{}, admissionUnavailable, err
 	}
 	want := r.Header.Get(connectionHeader)
 	if want == "" {
@@ -84,6 +88,24 @@ func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admissi
 		want = r.URL.Query().Get(connectionParam)
 	}
 	if connectionIdentityPublished() && want != "" && want != admitted.ID() {
+		return k8s.Admission{}, admissionContextChanged, nil
+	}
+	return admitted, admissionAllowed, nil
+}
+
+// admitWrite is bindWrite's check: it captures the serving connection, or
+// answers the refusal and returns false. For handlers that only learn from
+// the body whether a request writes to the cluster.
+func (s *Server) admitWrite(w http.ResponseWriter, r *http.Request) (k8s.Admission, bool) {
+	admitted, state, _ := admitConnection(r)
+	switch state {
+	case admissionUnavailable:
+		// Nothing serving: a switch, rescope or rebuild in progress, a lost
+		// connection, or shutdown. The caller can retry once one is serving.
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
+		return k8s.Admission{}, false
+	case admissionContextChanged:
 		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
 			"Nothing was changed: the cluster changed since this view loaded. Check the current cluster and try again.")
 		return k8s.Admission{}, false
