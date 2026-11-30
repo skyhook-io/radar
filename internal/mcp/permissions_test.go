@@ -232,16 +232,16 @@ func TestClampToNamespacePinLeavesAuthorizationToTheCaller(t *testing.T) {
 	})
 
 	k8s.ForceNamespaceScope = false
-	if got, ok := clampToNamespacePin([]string{"anything"}); !ok || len(got) != 1 || got[0] != "anything" {
+	if got, ok := clampToNamespacePin(context.Background(), []string{"anything"}); !ok || len(got) != 1 || got[0] != "anything" {
 		t.Errorf("without a pin the request passes through untouched, got %v ok=%v", got, ok)
 	}
 
 	k8s.ForceNamespaceScope = true
 	k8s.SetNamespaceScopeOverride("pinned")
-	if _, ok := clampToNamespacePin([]string{"other"}); ok {
+	if _, ok := clampToNamespacePin(context.Background(), []string{"other"}); ok {
 		t.Error("a namespace outside the pin must be refused")
 	}
-	if got, ok := clampToNamespacePin([]string{"pinned"}); !ok || got[0] != "pinned" {
+	if got, ok := clampToNamespacePin(context.Background(), []string{"pinned"}); !ok || got[0] != "pinned" {
 		t.Errorf("the pinned namespace is allowed, got %v ok=%v", got, ok)
 	}
 }

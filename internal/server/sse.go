@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -39,14 +38,8 @@ type SSEBroadcaster struct {
 	// settles within one cycle of a namespace switch.
 	lastBroadcastMaxEstimated atomic.Int64
 
-	// watchStopCh is closed to stop the current watchResourceChanges goroutine.
-	// On context switch, it is replaced with a fresh channel to restart the watcher.
-	watchStopCh chan struct{}
-	watchMu     sync.Mutex
-
-	// warmupDone is closed when deferred informers finish syncing. During warmup,
-	// topology broadcasts use longer debounce. Protected by watchMu (same as watchStopCh).
-	warmupDone chan struct{}
+	admissionMu     sync.Mutex
+	lastAdmissionID string
 
 	// topoTrigger carries broadcast requests to the topology worker. One slot:
 	// a request already waiting subsumes any later one, so a full slot means
@@ -59,20 +52,6 @@ type SSEBroadcaster struct {
 	// delivered; past a few seconds per cycle the channel overflows on top of
 	// that and changes are lost outright.
 	topoTrigger chan struct{}
-
-	// topoEpoch counts resets of the cluster view (context switch, namespace
-	// rescope). A build reads the process-global caches for seconds, so one
-	// that started before a reset describes a cluster the UI has already left
-	// by the time it finishes. Every build captures the epoch up front and
-	// every publish re-checks it, so an in-flight build is discarded rather
-	// than shown.
-	topoEpoch atomic.Uint64
-
-	// topoEpochAtCycleStart reads the epoch a cycle is built against. A real
-	// context switch lands on another goroutine at an arbitrary point inside a
-	// build, so injecting the capture is the only deterministic way to exercise
-	// a build that spans one.
-	topoEpochAtCycleStart func() uint64
 
 	// topoBuild is the cycle the worker runs per trigger. A seam for the same
 	// reason: the worker's scheduling (what a trigger arriving mid-build does)
@@ -92,7 +71,7 @@ type ClientInfo struct {
 	DeniedKinds map[topology.NodeKind]bool
 	// Authorize authorizes a per-resource change frame for this client's user
 	// via SubjectAccessReview, memoized in a connection-lived TTL cache
-	// (context-scoped, independent of the shared permission cache) so a
+	// (keyed by admission ID, independent of the shared permission cache) so a
 	// long-lived stream doesn't re-SAR every frame. Bound at subscribe time to
 	// the request's user + a connection-lived context, so the broadcast
 	// goroutine can gate diff-bearing k8s_event frames per kind without holding a
@@ -177,12 +156,11 @@ func NewSSEBroadcaster() *SSEBroadcaster {
 		register:    make(chan clientRegistration),
 		unregister:  make(chan chan SSEEvent),
 		stopCh:      make(chan struct{}),
-		watchStopCh: make(chan struct{}),
-		warmupDone:  make(chan struct{}),
 		topoTrigger: make(chan struct{}, 1),
 	}
-	b.topoEpochAtCycleStart = b.topoEpoch.Load
-	b.topoBuild = b.broadcastTopologyUpdate
+	b.topoBuild = func() bool {
+		return b.broadcastTopologyUpdate((*topology.Builder).Build)
+	}
 	return b
 }
 
@@ -199,8 +177,7 @@ func (b *SSEBroadcaster) Start() {
 
 	go b.run()
 	go b.topologyWorker(topologyRetryDelay)
-	go b.watchResourceChanges()
-	go b.watchDeferredSync()
+	b.startAdmissionWorkers()
 	go b.heartbeat()
 }
 
@@ -252,78 +229,53 @@ func (b *SSEBroadcaster) registerCRDDiscoveryCallback() {
 	})
 }
 
-// isWarmingUp returns true if the initial warmup phase is still in progress.
-func (b *SSEBroadcaster) isWarmingUp() bool {
-	b.watchMu.Lock()
-	ch := b.warmupDone
-	b.watchMu.Unlock()
-	select {
-	case <-ch:
-		return false
-	default:
-		return true
+func (b *SSEBroadcaster) startAdmissionWorkers() {
+	b.admissionMu.Lock()
+	defer b.admissionMu.Unlock()
+
+	adm, ok := k8s.ServingAdmission()
+	if !ok || adm.ID() == b.lastAdmissionID {
+		return
 	}
+	b.lastAdmissionID = adm.ID()
+	warmupDone := b.watchDeferredSync(adm)
+	go b.watchResourceChanges(adm, warmupDone)
 }
 
 // watchDeferredSync waits for deferred informers (secrets, events, etc.) to
 // finish syncing and then broadcasts a topology update + deferred_ready event
 // so the UI can fill in the missing data (config edges, event counts, etc.).
-// It captures a local copy of watchStopCh so it exits on context switch,
-// and is restarted alongside the resource watcher via restartResourceWatcher.
-func (b *SSEBroadcaster) watchDeferredSync() {
-	b.watchMu.Lock()
-	watchStop := b.watchStopCh
-	warmupCh := b.warmupDone // capture local copy — context switch may replace the field
-	b.watchMu.Unlock()
-
-	// Wait for cache to exist first
-	for {
-		cache := k8s.GetResourceCache()
-		if cache != nil {
-			ch := cache.DeferredDone()
-			if ch == nil {
-				return // no deferred informers
-			}
-			select {
-			case <-ch:
-				// Verify cache is still current (not torn down by context switch)
-				if k8s.GetResourceCache() == nil {
-					return
-				}
-				log.Printf("SSE broadcaster: deferred informers synced, broadcasting topology update")
-				b.Broadcast(SSEEvent{
-					Event: "deferred_ready",
-					Data:  map[string]any{},
-				})
-				b.requestTopologyBroadcast()
-
-				// Signal warmup complete — debounce can drop to normal.
-				// Close the local copy (not b.warmupDone) so a context switch
-				// that replaced the field won't have its new channel closed.
-				select {
-				case <-warmupCh:
-					// Already closed (e.g. context switch race)
-				default:
-					log.Printf("SSE broadcaster: warmup phase complete, switching to normal debounce")
-					close(warmupCh)
-				}
-
-				return
-			case <-b.stopCh:
-				return
-			case <-watchStop:
-				return
-			}
-		}
-		// Cache not ready yet — wait a bit and retry
-		select {
-		case <-time.After(100 * time.Millisecond):
-		case <-b.stopCh:
-			return
-		case <-watchStop:
-			return
-		}
+func (b *SSEBroadcaster) watchDeferredSync(adm k8s.Admission) <-chan struct{} {
+	warmupDone := make(chan struct{})
+	var deferredDone <-chan struct{}
+	if cache := adm.Connection().ResourceCache(); cache != nil {
+		deferredDone = cache.DeferredDone()
 	}
+	if deferredDone == nil {
+		close(warmupDone)
+		return warmupDone
+	}
+
+	go func() {
+		select {
+		case <-deferredDone:
+			// Stopping a retired connection's cache also closes deferredDone, and
+			// select picks between ready cases at random.
+			if admissionRetired(adm) {
+				return
+			}
+			log.Printf("SSE broadcaster: deferred informers synced, broadcasting topology update")
+			b.Broadcast(SSEEvent{
+				Event: "deferred_ready",
+				Data:  map[string]any{},
+			})
+			b.requestTopologyBroadcast()
+			close(warmupDone)
+		case <-b.stopCh:
+		case <-adm.Done():
+		}
+	}()
+	return warmupDone
 }
 
 // registerConnectionStateCallback registers for connection state changes
@@ -348,6 +300,7 @@ func (b *SSEBroadcaster) registerConnectionStateCallback() {
 
 		// When we become connected, build and broadcast topology to all clients
 		if status.State == k8s.StateConnected {
+			b.startAdmissionWorkers()
 			log.Printf("SSE broadcaster: connection became connected, scheduling topology broadcast")
 			b.requestTopologyBroadcast()
 		}
@@ -355,7 +308,6 @@ func (b *SSEBroadcaster) registerConnectionStateCallback() {
 }
 
 // registerContextSwitchCallback registers for context switch notifications
-// When context switches, we invalidate in-flight builds and notify clients
 func (b *SSEBroadcaster) registerContextSwitchCallback() {
 	// Register for progress updates during context switch
 	k8s.OnContextSwitchProgress(func(message string) {
@@ -367,24 +319,8 @@ func (b *SSEBroadcaster) registerContextSwitchCallback() {
 		})
 	})
 
-	resetCacheView := func() {
-		b.topoEpoch.Add(1)
-
-		// Reset warmup phase for the new context (under watchMu to synchronize
-		// with isWarmingUp and watchDeferredSync which read this field)
-		b.watchMu.Lock()
-		b.warmupDone = make(chan struct{})
-		b.watchMu.Unlock()
-
-		// Restart the resource change watcher for the new cache
-		b.restartResourceWatcher()
-	}
-
 	// Register for context switch completion
 	k8s.OnContextSwitchComplete(func(newContext, switchID string) {
-		log.Printf("SSE broadcaster: context switched to %q, invalidating topology builds", newContext)
-		resetCacheView()
-
 		// Broadcast context_changed event to all clients
 		b.mu.RLock()
 		clientCount := len(b.clients)
@@ -396,18 +332,6 @@ func (b *SSEBroadcaster) registerContextSwitchCallback() {
 			data["switchId"] = switchID
 		}
 		b.Broadcast(SSEEvent{Event: "context_changed", Data: data})
-
-		// Broadcast the new topology so clients can complete the switch.
-		// Handed to the worker so the context switch isn't blocked on a build.
-		log.Printf("SSE broadcaster: scheduling topology broadcast")
-		b.requestTopologyBroadcast()
-	})
-
-	k8s.OnNamespaceRescope(func(namespace string) {
-		log.Printf("SSE broadcaster: namespace cache rescoped to %q, invalidating topology builds", k8s.SanitizeForLog(namespace))
-		resetCacheView()
-		log.Printf("SSE broadcaster: scheduling topology broadcast")
-		b.requestTopologyBroadcast()
 	})
 }
 
@@ -453,74 +377,13 @@ func (b *SSEBroadcaster) run() {
 	}
 }
 
-// restartResourceWatcher stops the current watchResourceChanges and
-// watchDeferredSync goroutines and spawns new ones for the current
-// resource cache. Called on context switch since the old cache's
-// changes channel is abandoned (never closed — see cache.go Stop()).
-func (b *SSEBroadcaster) restartResourceWatcher() {
-	b.watchMu.Lock()
-	defer b.watchMu.Unlock()
-
-	close(b.watchStopCh)
-	b.watchStopCh = make(chan struct{})
-
-	go b.watchResourceChanges()
-	go b.watchDeferredSync()
-}
-
 // watchResourceChanges listens for K8s resource changes and broadcasts topology updates.
-// If the cache isn't ready yet (server starts before cluster init), it waits for
-// the connection state to become connected before starting the watch loop.
-// It captures a local copy of watchStopCh so that restartResourceWatcher() can
-// stop this goroutine by closing the old channel without a data race.
-func (b *SSEBroadcaster) watchResourceChanges() {
-	// Capture local stop channel — restartResourceWatcher() will close it
-	// when a context switch happens, causing this goroutine to exit.
-	b.watchMu.Lock()
-	watchStop := b.watchStopCh
-	b.watchMu.Unlock()
-
-	cache := k8s.GetResourceCache()
+func (b *SSEBroadcaster) watchResourceChanges(adm k8s.Admission, warmupDone <-chan struct{}) {
+	conn := adm.Connection()
+	cache := conn.ResourceCache()
 	if cache == nil {
-		// Cache not ready yet — wait for connection to be established
-		ch := make(chan struct{}, 1)
-		k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
-			// Check if this watcher was replaced by a context switch.
-			// Without this, callbacks accumulate in the connectionCallbacks
-			// slice on each restart and fire uselessly on future state changes.
-			select {
-			case <-watchStop:
-				return
-			default:
-			}
-			if status.State == k8s.StateConnected {
-				select {
-				case ch <- struct{}{}:
-				default:
-				}
-			}
-		})
-		// If already connected by the time we register, check again
-		if k8s.IsConnected() {
-			select {
-			case ch <- struct{}{}:
-			default:
-			}
-		}
-		select {
-		case <-ch:
-			cache = k8s.GetResourceCache()
-			if cache == nil {
-				log.Println("Warning: Resource cache still nil after connection")
-				return
-			}
-		case <-b.stopCh:
-			return
-		case <-watchStop:
-			return
-		}
+		return
 	}
-
 	changes := cache.Changes()
 	if changes == nil {
 		return
@@ -539,13 +402,8 @@ func (b *SSEBroadcaster) watchResourceChanges() {
 	//   large-cluster optimizations). Minimum 1s — even at small scale we
 	//   don't need faster topology refreshes than that.
 	const warmupDebounce = 5 * time.Second
-	b.watchMu.Lock()
-	warmupCh := b.warmupDone // local copy under lock; nil-ed after firing to avoid closed-channel spin
-	b.watchMu.Unlock()
-	warmupComplete := false
-	log.Printf("SSE watcher: using %v warmup debounce until initial sync completes", warmupDebounce)
-
 	debounceTimer := time.NewTimer(0)
+	defer debounceTimer.Stop()
 	<-debounceTimer.C // drain initial timer
 	pendingUpdate := false
 
@@ -554,13 +412,8 @@ func (b *SSEBroadcaster) watchResourceChanges() {
 		case <-b.stopCh:
 			return
 
-		case <-watchStop:
+		case <-adm.Done():
 			return
-
-		case <-warmupCh:
-			warmupCh = nil // prevent closed-channel spin on next iteration
-			warmupComplete = true
-			log.Printf("SSE watcher: warmup complete (%d resources), debounce now dynamic by estimated node count (min 1s)", cache.GetResourceCount())
 
 		case change, ok := <-changes:
 			if !ok {
@@ -575,7 +428,7 @@ func (b *SSEBroadcaster) watchResourceChanges() {
 				group, resource := change.Group, change.Resource
 				namespace := change.Namespace
 				if resource == "" {
-					if g, r, clusterScoped, ok := k8s.BoundOrCurrent(context.Background()).Discovery().ResolveChangeGVR(change.Kind, change.Group); ok {
+					if g, r, clusterScoped, ok := conn.Discovery().ResolveChangeGVR(change.Kind, change.Group); ok {
 						group, resource = g, r
 						if clusterScoped {
 							namespace = ""
@@ -597,8 +450,10 @@ func (b *SSEBroadcaster) watchResourceChanges() {
 			// within one debounce cycle.
 			if !pendingUpdate {
 				dur := warmupDebounce
-				if warmupComplete {
+				select {
+				case <-warmupDone:
 					dur = topologyDebounceFor(b.lastBroadcastMaxEstimated.Load(), cache)
+				default:
 				}
 				debounceTimer.Reset(dur)
 				pendingUpdate = true
@@ -656,16 +511,16 @@ func resourceChangeEventData(change k8s.ResourceChange, group string) map[string
 // broadcastTopologyUpdate sends the current topology to all clients. Reports
 // false when the cluster view was torn down and nothing could be built, so the
 // worker can re-arm the trigger it consumed instead of dropping it.
-func (b *SSEBroadcaster) broadcastTopologyUpdate() bool {
-	// Skip if resource cache is torn down (e.g. during context switch).
-	if k8s.GetResourceCache() == nil {
+func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, topology.BuildOptions) (*topology.Topology, error)) bool {
+	adm, ok := k8s.ServingAdmission()
+	if !ok {
 		return false
 	}
-
-	// The cluster this cycle describes. A switch landing mid-cycle re-triggers
-	// the worker, so abandoning here costs nothing and keeps the previous
-	// cluster's graph off the wire.
-	epoch := b.topoEpochAtCycleStart()
+	conn := adm.Connection()
+	cache := conn.ResourceCache()
+	if cache == nil {
+		return false
+	}
 
 	b.mu.RLock()
 	clients := make(map[chan SSEEvent]ClientInfo, len(b.clients))
@@ -681,11 +536,11 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate() bool {
 		return true
 	}
 
-	if b.topoEpoch.Load() != epoch {
+	if admissionRetired(adm) {
 		return true
 	}
 
-	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(cache)).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 
 	// Group clients by namespace filter + viewMode
 	// Use comma-separated namespaces string as map key since slices aren't comparable
@@ -727,7 +582,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate() bool {
 		// Re-checked per group, not just once: a cycle with many groups is
 		// many builds long, and every one after the switch is both wrong and
 		// time the new cluster's build spends waiting for this one to finish.
-		if b.topoEpoch.Load() != epoch {
+		if admissionRetired(adm) {
 			return true
 		}
 
@@ -738,12 +593,12 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate() bool {
 		}
 		opts.ShowPolicyEffect = group.showPolicyEffect
 
-		topo, err := builder.Build(opts)
+		topo, err := build(builder, opts)
 		if err != nil {
 			log.Printf("Error building topology for broadcast: %v", err)
 			continue
 		}
-		if b.topoEpoch.Load() != epoch {
+		if admissionRetired(adm) {
 			return true
 		}
 		topo.StripNodeKinds(group.deniedKinds)
@@ -809,6 +664,15 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate() bool {
 	// falls through to the bootstrap proxy in topologyDebounceFor.
 	b.lastBroadcastMaxEstimated.Store(maxEstimated)
 	return true
+}
+
+func admissionRetired(adm k8s.Admission) bool {
+	select {
+	case <-adm.Done():
+		return true
+	default:
+		return false
+	}
 }
 
 // deniedKindsKey builds a stable grouping key from a denied-kinds set so that
@@ -1125,19 +989,16 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	}
 
 	// Send initial topology immediately (only if connected)
-	if status.State == k8s.StateConnected {
-		// Same rule as the broadcast cycle: this build reads the caches for as
-		// long as any other, so a switch landing inside it would otherwise make
-		// the previous cluster's graph this client's first frame.
-		epoch := b.topoEpoch.Load()
-		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(k8s.GetResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery()))
+	if adm, ok := k8s.ServingAdmission(); status.State == k8s.StateConnected && ok {
+		conn := adm.Connection()
+		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 		opts := topology.DefaultBuildOptions()
 		opts.Namespaces = namespaces
 		if viewMode == "traffic" {
 			opts.ViewMode = topology.ViewModeTraffic
 		}
 		opts.ShowPolicyEffect = policyEffect
-		if topo, err := builder.Build(opts); err == nil && b.topoEpoch.Load() == epoch {
+		if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
 			topo.StripNodeKinds(deniedKinds)
 			topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authorize)))
 			topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))

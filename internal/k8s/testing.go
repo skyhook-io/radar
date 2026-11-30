@@ -75,7 +75,7 @@ func setTestDiscovery(d *ResourceDiscovery) func() {
 }
 
 // Test cache fixtures can start without clients or rebuild after a standalone
-// reset. Production installs the fresh connection in ResetAllSubsystems.
+// reset. Production installs a fresh candidate after closing the previous connection.
 func testCacheState() *connectionCache {
 	clientMu.Lock()
 	defer clientMu.Unlock()
@@ -748,7 +748,6 @@ func ResetTestState() {
 	contextSwitchMu.Lock()
 	beforeContextSwitchCallbacks = nil
 	contextSwitchCallbacks = nil
-	namespaceRescopeCallbacks = nil
 	contextSwitchProgressCallbacks = nil
 	contextSwitchMu.Unlock()
 
@@ -785,6 +784,7 @@ func ResetTestState() {
 	SetFallbackNamespace("")
 	ClearNamespaceScopeOverride()
 	SetNamespaceScopePreferenceResolver(nil)
+	SetNamespaceScopePreferencePersister(nil)
 
 	// Reset operation context so stale cancellations don't leak between tests
 	CancelOngoingOperations()

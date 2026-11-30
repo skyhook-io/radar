@@ -286,12 +286,12 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 	defer cancelFacet()
 
 	conn := admission.Connection()
-	if conn == nil || conn.ResourceCache() != cache || !resourceReadCacheIsCurrent(cache) {
+	if conn == nil || conn.ResourceCache() != cache || !resourceReadCacheIsCurrent(conn, cache) {
 		result["sourceError"] = "cluster connection changed during read"
 		return
 	}
 	current := func() bool {
-		return k8s.StillBound(boundCtx) && resourceReadCacheIsCurrent(cache) && conn.ResourceCache() == cache
+		return k8s.StillBound(boundCtx) && resourceReadCacheIsCurrent(conn, cache) && conn.ResourceCache() == cache
 	}
 	reportFacetCtxError := func() bool {
 		if !current() {

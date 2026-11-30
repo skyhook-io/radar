@@ -36,7 +36,6 @@ type RightsizingScanProgress struct {
 }
 
 type RightsizingScanRequest struct {
-	Generation uint64
 	Namespaces []string
 	Scope      RightsizingScanScope
 	ID         string
@@ -60,14 +59,14 @@ type rightsizingScanJob struct {
 }
 
 type RightsizingScanManager struct {
-	mu         sync.Mutex
-	generation uint64
-	jobs       map[string]*rightsizingScanJob
-	active     int
-	duration   time.Duration
-	retention  time.Duration
-	prepare    func() (scanRunner, func() bool)
-	member     *Client
+	mu        sync.Mutex
+	closed    bool
+	jobs      map[string]*rightsizingScanJob
+	active    int
+	duration  time.Duration
+	retention time.Duration
+	prepare   func() (scanRunner, func() bool)
+	member    *Client
 }
 
 func (client *Client) newRightsizingScanManager() *RightsizingScanManager {
@@ -103,16 +102,22 @@ func newRightsizingScanManager(prepare func() (scanRunner, func() bool)) *Rights
 
 func (client *Client) RightsizingScans() *RightsizingScanManager { return client.scans }
 
-func (m *RightsizingScanManager) Generation() uint64 {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.generation
+func (m *RightsizingScanManager) isClosedLocked() bool {
+	return m.closed || (m.member != nil && m.member.Closed())
 }
 
-func (m *RightsizingScanManager) Invalidate() {
+// Close terminates the scan manager: running scans are canceled and no new
+// scans or lookups are accepted.
+func (m *RightsizingScanManager) Close() {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.generation++
+	if m.closed {
+		return
+	}
+	m.closed = true
 	for _, job := range m.jobs {
 		job.cancel()
 		close(job.changed)
@@ -123,15 +128,14 @@ func (m *RightsizingScanManager) Invalidate() {
 
 // Namespaces reveals only the owning caller's original scope, for reauthorization
 // without applying a different tab's current namespace view filter.
-func (m *RightsizingScanManager) Namespaces(ctx context.Context, id string, generation uint64) ([]string, error) {
+func (m *RightsizingScanManager) Namespaces(ctx context.Context, id string) ([]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	job := m.jobs[id]
-	valid := generation == m.generation && job != nil && job.owner == scanOwner(ctx) && job.valid()
-	if m.member != nil && m.member.Closed() {
+	if m.isClosedLocked() {
 		return nil, portforward.ErrClosed
 	}
-	if !valid {
+	job := m.jobs[id]
+	if job == nil || job.owner != scanOwner(ctx) || !job.valid() {
 		return nil, ErrRightsizingScanNotFound
 	}
 	return slices.Clone(job.namespaces), nil
@@ -182,13 +186,9 @@ func (m *RightsizingScanManager) Resolve(ctx context.Context, request Rightsizin
 	}
 	owner, key := scanOwner(ctx), scanScopeKey(request.Namespaces, request.Scope)
 	m.mu.Lock()
-	if m.member != nil && m.member.Closed() {
+	if m.isClosedLocked() {
 		m.mu.Unlock()
 		return nil, portforward.ErrClosed
-	}
-	if request.Generation != m.generation {
-		m.mu.Unlock()
-		return nil, ErrRightsizingScanScopeChanged
 	}
 	m.sweepLocked()
 	var job *rightsizingScanJob
@@ -259,11 +259,10 @@ func (m *RightsizingScanManager) Resolve(ctx context.Context, request Rightsizin
 		}
 	}
 	defer m.mu.Unlock()
-	valid := m.generation == request.Generation && m.jobs[job.result.ScanID] == job && job.valid()
-	if m.member != nil && m.member.Closed() {
+	if m.isClosedLocked() {
 		return nil, portforward.ErrClosed
 	}
-	if !valid {
+	if m.jobs[job.result.ScanID] != job || !job.valid() {
 		return nil, ErrRightsizingScanNotFound
 	}
 	out := cloneScanSnapshot(job.result)

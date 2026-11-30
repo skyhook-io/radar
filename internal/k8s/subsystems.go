@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-	"sync"
 	"time"
 )
 
@@ -35,10 +34,11 @@ func (conn *Connection) initAllSubsystems(ctx context.Context, progress func(str
 	contextSwitchMu.RLock()
 	tlReinitFn := timelineReinitFunc
 	contextSwitchMu.RUnlock()
+	binding := conn.captureTimeline()
 	if tlReinitFn != nil {
 		progress("Initializing timeline...")
 		t := time.Now()
-		if err := tlReinitFn(); err != nil {
+		if err := tlReinitFn(binding); err != nil {
 			return fmt.Errorf("timeline init failed: %w", err)
 		}
 		logTiming("   Timeline init: %v", time.Since(t))
@@ -135,21 +135,9 @@ func (conn *Connection) initAllSubsystems(ctx context.Context, progress func(str
 		return ctx.Err()
 	}
 
-	// 4. Remaining subsystems — all independent, run in parallel.
-	// These are fast individually but running them in parallel saves the serial sum.
 	t = time.Now()
-	var remainingWg sync.WaitGroup
-
-	remainingWg.Add(1)
-	go func() {
-		defer remainingWg.Done()
-		mt := time.Now()
-		conn.initMetricsHistory()
-		logTiming("   Metrics history init: %v (parallel)", time.Since(mt))
-	}()
-
-	remainingWg.Wait()
-	logTiming("   Remaining subsystems (parallel): %v", time.Since(t))
+	conn.initMetricsHistory()
+	logTiming("   Metrics history init: %v", time.Since(t))
 	logTiming(" InitAllSubsystems total: %v", time.Since(subsystemStart))
 
 	return nil
@@ -246,37 +234,26 @@ func runCRDWarmupSequence(ctx context.Context, deferredDone <-chan struct{}, sti
 	}
 }
 
-// ResetAllSubsystems tears down all subsystems in reverse order of init.
-// Init order: 1) timeline, 2) resource cache + API discovery, 3) dynamic cache,
-// 4) metrics history.
-// Safe to call on first boot when singletons are nil.
-// Each reset is wrapped in a panic recover so a failure in one subsystem
-// does not prevent remaining subsystems from being torn down.
+// ResetAllSubsystems retires and closes the installed connection.
 func ResetAllSubsystems() {
-	resetAllSubsystems(Current())
+	conn := Current()
+	RetireServingConnection()
+	conn.Close()
 }
 
-func resetAllSubsystems(conn *Connection) {
-	// The point of no return: nothing can be admitted against the connection
-	// whose resources are about to go.
-	RetireServingConnection()
-	safeReset("automatic port-forwards", conn.PortForwards().Close)
-	safeReset("metrics history", conn.closeMetricsHistory)
-
-	safeReset("dynamic resource cache", conn.closeDynamicResourceCache)
-
-	// Readers use the installed connection's permissions to interpret the
-	// typed cache. Detach that cache before installing the fresh connection.
-	safeReset("resource cache", conn.closeResourceCache)
-	safeReset("resource discovery", ResetResourceDiscovery)
-
-	// Step 1: timeline
-	contextSwitchMu.RLock()
-	tlResetFn := timelineResetFunc
-	contextSwitchMu.RUnlock()
-	if tlResetFn != nil {
-		safeReset("timeline", tlResetFn)
+func openCandidate(operation context.Context, build *Connection, initialize, beforeAdmit func() error) error {
+	if err := initialize(); err != nil {
+		return err
 	}
+	if err := beforeAdmit(); err != nil {
+		return err
+	}
+	if !Admit(operation, build, ConnectionStatus{
+		State: StateConnected, Context: build.ContextName(), ClusterName: build.ClusterName(),
+	}) {
+		return context.Canceled
+	}
+	return nil
 }
 
 // safeReset calls fn inside a deferred recover so a panic in one subsystem's

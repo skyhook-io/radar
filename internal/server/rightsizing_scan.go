@@ -40,9 +40,8 @@ func (s *Server) handleRightsizingScan(w http.ResponseWriter, r *http.Request) {
 		s.writeRightsizingScanError(w, ctx, err)
 		return
 	}
-	generation := manager.Generation()
 	if id != "" {
-		original, err := manager.Namespaces(ctx, id, generation)
+		original, err := manager.Namespaces(ctx, id)
 		if err != nil {
 			s.writeRightsizingScanError(w, ctx, err)
 			return
@@ -54,7 +53,7 @@ func (s *Server) handleRightsizingScan(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	request := prometheuspkg.RightsizingScanRequest{
-		Generation: generation, Namespaces: namespaces, Scope: s.resolveRightsizingScanScope(r, namespaces),
+		Namespaces: namespaces, Scope: s.resolveRightsizingScanScope(r, namespaces),
 		ID: id, Start: r.Method == http.MethodPost, Refresh: r.Method == http.MethodPost, Cancel: r.Method == http.MethodDelete,
 	}
 	if request.Cancel {

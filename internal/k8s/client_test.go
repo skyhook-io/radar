@@ -326,24 +326,35 @@ func TestProspectiveNamespaceScopeTarget(t *testing.T) {
 	}
 }
 
+func admissionRetired(a Admission) bool {
+	select {
+	case <-a.Done():
+		return true
+	default:
+		return false
+	}
+}
+
 // A --namespace-scope switch to a context with no usable scope target must fail
-// at the pre-flight guard *before* tearing down or stopping sessions, so the
-// user keeps their current caches and port-forwards / exec terminals.
+// at the pre-flight guard *before* tearing down or retiring the serving
+// admission, so the user keeps their current caches and sessions.
 func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 
 	ForceNamespaceScope = true
 	t.Cleanup(func() { ForceNamespaceScope = false })
 
 	// No saved pick, no startup --namespace, and the context isn't in any
 	// kubeconfig → prospective scope target is empty → the switch must bail before
-	// CancelOngoingOperations / ResetAllSubsystems / stopActiveSessions.
-	err := PerformContextSwitch("nonexistent-ctx")
+	// CancelOngoingOperations / ResetAllSubsystems.
+	err = PerformContextSwitch("nonexistent-ctx")
 	if err == nil {
 		t.Fatal("expected pre-flight failure for a context with no scope target")
 	}
@@ -352,8 +363,8 @@ func TestContextSwitchPreflightLeavesSessionsAlone(t *testing.T) {
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped before a switch that failed pre-flight")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired before a switch that failed pre-flight")
 	}
 }
 
@@ -392,19 +403,22 @@ func TestContextSwitchMissingSourceLeavesSessionsAlone(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	t.Cleanup(SnapshotTestConnection())
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	if err := os.Remove(target); err != nil {
 		t.Fatalf("remove target kubeconfig: %v", err)
 	}
 
-	err := PerformContextSwitch("target")
+	err = PerformContextSwitch("target")
 	if !errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 	}
-	if stopped {
-		t.Fatal("sessions were stopped for a context whose source disappeared")
+	if admissionRetired(admission) {
+		t.Fatal("admission retired for a context whose source disappeared")
 	}
 }
 
@@ -472,12 +486,15 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 				clientMu.Unlock()
 			})
 
-			stopped := false
-			SetSessionStopper(func() { stopped = true })
-			t.Cleanup(func() { SetSessionStopper(nil) })
+			t.Cleanup(SnapshotTestConnection())
+			PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "current"})
+			admission, err := CaptureServingConnection()
+			if err != nil {
+				t.Fatalf("capture serving connection: %v", err)
+			}
 			tt.rewrite(t, target)
 
-			err := PerformContextSwitch("target")
+			err = PerformContextSwitch("target")
 			if !errors.Is(err, ErrContextSwitchPreflight) {
 				t.Fatalf("expected ErrContextSwitchPreflight, got %v", err)
 			}
@@ -487,8 +504,8 @@ func TestContextSwitchInvalidCachedSourceLeavesSessionsAlone(t *testing.T) {
 			if strings.Contains(err.Error(), target) {
 				t.Fatalf("preflight error leaked the kubeconfig path: %v", err)
 			}
-			if stopped {
-				t.Fatal("sessions were stopped for an invalid cached context source")
+			if admissionRetired(admission) {
+				t.Fatal("admission retired for an invalid cached context source")
 			}
 		})
 	}
@@ -533,6 +550,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -542,9 +560,6 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
 	beforeSwitch := false
 	OnBeforeContextSwitch(func(string) { beforeSwitch = true })
 
@@ -555,8 +570,8 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("in-cluster reconnect incorrectly attempted a context switch: %v", err)
 	}
-	if stopped || beforeSwitch {
-		t.Fatalf("in-cluster reconnect ran teardown: stopped=%t beforeSwitch=%t", stopped, beforeSwitch)
+	if beforeSwitch {
+		t.Fatal("in-cluster reconnect ran context-switch teardown")
 	}
 }
 
@@ -580,9 +595,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
 	probeCalled := false
 	setRuntimeAuthProbe(func(context.Context) error {
 		probeCalled = true
@@ -602,9 +614,6 @@ func TestRetryCurrentConnectionInClusterProbesBeforeReinitialize(t *testing.T) {
 	}
 	if !probeCalled || !reconnectCalled {
 		t.Fatalf("retry calls = probe %t, reconnect %t", probeCalled, reconnectCalled)
-	}
-	if stopped {
-		t.Fatal("in-cluster retry stopped active sessions")
 	}
 }
 
@@ -628,9 +637,11 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		clientMu.Unlock()
 	})
 
-	stopped := false
-	SetSessionStopper(func() { stopped = true })
-	t.Cleanup(func() { SetSessionStopper(nil) })
+	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "in-cluster"})
+	admission, err := CaptureServingConnection()
+	if err != nil {
+		t.Fatalf("capture serving connection: %v", err)
+	}
 	probeErr := errors.New("probe failed")
 	setRuntimeAuthProbe(func(context.Context) error { return probeErr })
 	reconnectCalled := false
@@ -639,15 +650,15 @@ func TestRetryCurrentConnectionInClusterProbeFailureKeepsCaches(t *testing.T) {
 		return nil
 	})
 
-	err := RetryCurrentConnection()
+	err = RetryCurrentConnection()
 	if !errors.Is(err, probeErr) {
 		t.Fatalf("RetryCurrentConnection error = %v, want %v", err, probeErr)
 	}
 	if reconnectCalled {
 		t.Fatal("probe failure reinitialized in-cluster caches")
 	}
-	if stopped {
-		t.Fatal("probe failure stopped active sessions")
+	if admissionRetired(admission) {
+		t.Fatal("probe failure retired the serving admission")
 	}
 }
 
@@ -662,7 +673,7 @@ func TestRetryCurrentConnectionInterruptsInClusterRecovery(t *testing.T) {
 	entered, release := make(chan struct{}), make(chan struct{})
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- reinitializeCurrentContextIfOperationCurrent("in-cluster", currentOperationGen(), func(ctx context.Context, _ func(string)) error {
+		recovery <- reconnectInCluster("in-cluster", currentOperationGen(), func(_ *Connection, ctx context.Context, _ func(string)) error {
 			close(entered)
 			select {
 			case <-ctx.Done():
@@ -794,13 +805,17 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 	ContextSwitchTimeout = 100 * time.Millisecond
 	t.Cleanup(func() { ContextSwitchTimeout = previousDeadline })
 
+	previousBuild := Current()
 	initialized := false
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, progress func(string)) error {
+		func(build *Connection, ctx context.Context, progress func(string)) error {
 			if ctx.Err() != nil || progress == nil {
 				t.Fatalf("invalid subsystem init inputs: ctxErr=%v progressNil=%t", ctx.Err(), progress == nil)
+			}
+			if build != Current() || build == previousBuild || build.ID() != "" {
+				t.Fatal("reconnect must initialize a new, installed and unadmitted candidate")
 			}
 			initialized = true
 			<-ctx.Done()
@@ -836,6 +851,7 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 	t.Cleanup(func() {
 		clientMu.Lock()
@@ -866,10 +882,10 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 		contextSwitchMu.Unlock()
 	})
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(context.Context, func(string)) error {
+		func(*Connection, context.Context, func(string)) error {
 			CancelOngoingOperations()
 			return nil
 		},
@@ -893,12 +909,13 @@ func TestInClusterRuntimeReconnectClassifiesCancelledSupersededInit(t *testing.T
 	contextName = "in-cluster"
 	kubeconfigMode = "in-cluster"
 	initializationStarted = true
+	installedConn.Store(installedConnectionLocked(nil, nil))
 	clientMu.Unlock()
 
-	err := reinitializeCurrentContextIfOperationCurrent(
+	err := reconnectInCluster(
 		"in-cluster",
 		currentOperationGen(),
-		func(ctx context.Context, _ func(string)) error {
+		func(_ *Connection, ctx context.Context, _ func(string)) error {
 			CancelOngoingOperations()
 			return ctx.Err()
 		},
@@ -1146,4 +1163,16 @@ func TestTryKubeconfigSummaryWhileWriterIsBusy(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("diagnostics waited for the kubeconfig writer")
 	}
+}
+
+// SwitchContext switches the K8s client to use a different context
+// This reinitializes all clients (k8sClient, discoveryClient, dynamicClient)
+func SwitchContext(name string) error {
+	p, err := prepareContext(name)
+	if err != nil {
+		return err
+	}
+	ResetAllSubsystems()
+	installPreparedContext(p, savedNamespaceScopePreference(name))
+	return nil
 }

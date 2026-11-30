@@ -522,10 +522,15 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	// Authoritatively detect whether a GitOps/Helm controller owns this resource, so
 	// the Apply confirmation can warn that a direct change will be reverted — rather
 	// than relying on the agent to self-report it. Best effort: "" (unknown) on miss.
+	var lease ai.ConnectionLease
+	if admitted, ok := k8s.AdmissionFrom(r.Context()); ok {
+		lease = admitted
+	}
 	spec := ai.StartSpec{
 		Kind: kind, Group: group, Namespace: namespace, Name: name,
 		Question: question, Namespaces: namespaces, LookBack: lookBack, AskedAt: askedAt,
 		Agent: agent, Profile: profile, Model: model, Effort: effort,
+		Lease: lease,
 	}
 	if targeted {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
@@ -638,15 +643,19 @@ func (s *Server) handleDiagnoseTurn(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusBadRequest, "apply requires the confirmed fix text")
 		return
 	}
+	var lease ai.ConnectionLease
+	if admitted, ok := k8s.AdmissionFrom(r.Context()); ok {
+		lease = admitted
+	}
 	var err error
 	if body.ExplainAssessment != nil {
 		if body.Apply || body.Verify || body.Question != "" || body.Fix != "" {
 			s.writeError(w, http.StatusBadRequest, "explanation cannot be combined with a question, apply, fix, or verification")
 			return
 		}
-		err = runs.AddExplanation(id, *body.ExplainAssessment)
+		err = runs.AddExplanation(id, *body.ExplainAssessment, lease)
 	} else {
-		err = runs.AddTurn(id, strings.TrimSpace(body.Question), body.Apply, body.Fix, body.Verify)
+		err = runs.AddTurn(id, strings.TrimSpace(body.Question), body.Apply, body.Fix, body.Verify, lease)
 	}
 	switch {
 	case errors.Is(err, ai.ErrRunNotFound):

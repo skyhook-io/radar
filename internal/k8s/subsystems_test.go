@@ -16,17 +16,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/rest"
 
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
 func TestInitAllSubsystemsPropagatesTimelineInitFailure(t *testing.T) {
 	timelineErr := errors.New("timeline init failed")
-	RegisterTimelineFuncs(nil, func() error {
+	RegisterTimelineInit(func(*timeline.StoreBinding) error {
 		return timelineErr
 	})
 	t.Cleanup(func() {
-		RegisterTimelineFuncs(nil, nil)
+		RegisterTimelineInit(nil)
 	})
 
 	ctx, cancel := context.WithCancel(context.Background())
