@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { activityLapsesAt, nodeActivity, parseSpecDuration } from './node-activity'
+import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration } from './node-activity'
 
 const now = Date.parse('2026-11-18T10:05:00Z')
 
@@ -55,5 +55,16 @@ describe('parseSpecDuration', () => {
     expect(parseSpecDuration('1h30m')).toBe(5_400_000)
     expect(parseSpecDuration('soon')).toBeUndefined()
     expect(parseSpecDuration(undefined)).toBeUndefined()
+  })
+})
+
+describe('activityTicks', () => {
+  it('ticks only for an elapsed time or a request, and an unanswered one only with an age', () => {
+    expect(activityTicks(nodeActivity({ inFlight: { since: '2026-11-18T10:00:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true, requestedAt: '2026-11-18T10:04:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true, requestedAt: '2026-11-18T09:00:00Z' } }, now))).toBe(true)
+    expect(activityTicks(nodeActivity({ inFlight: { requested: true } }, now))).toBe(false)
+    expect(activityTicks(nodeActivity({ rollout: { phase: 'progressing', active: true, label: 'Rolling out' } }, now))).toBe(false)
+    expect(activityTicks(nodeActivity({ awaiting: { label: 'Waiting for promotion' } }, now))).toBe(false)
   })
 })

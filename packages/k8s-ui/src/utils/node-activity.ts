@@ -15,7 +15,7 @@
 //             promote: a timed pause, a paused Deployment, OnDelete waiting
 //             for Pods to be deleted. Still.
 export type NodeActivity =
-  | { kind: 'working'; label?: string; since?: string; timeout?: string; note?: string }
+  | { kind: 'working'; label?: string; since?: string; timeout?: string; note?: string; requested?: boolean }
   | { kind: 'awaiting'; label: string; note?: string }
   | { kind: 'holding'; label: string; phase: string; note?: string }
   | { kind: 'unanswered'; label: string; requestedAt?: string; note: string }
@@ -47,7 +47,7 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
       const requestedAt = text(inFlight.requestedAt)
       const at = Date.parse(requestedAt ?? '')
       if (Number.isFinite(at) && now - at < REQUEST_GRACE_MS) {
-        return { kind: 'working', label: 'Reconcile requested', timeout: text(inFlight.timeout), note: 'Requested; the controller has not picked it up yet' }
+        return { kind: 'working', label: 'Reconcile requested', timeout: text(inFlight.timeout), note: 'Requested; the controller has not picked it up yet', requested: true }
       }
       return { kind: 'unanswered', label: 'Not picked up yet', requestedAt, note: "Flux hasn't handled this reconcile request; check that its controller is running" }
     } else {
@@ -64,6 +64,14 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
     return { kind: 'holding', label, phase, note: text(rollout.detail) }
   }
   return undefined
+}
+
+// activityTicks reports activity whose display changes with time alone: an
+// elapsed time, a request's grace running out, or how long ago an unanswered
+// request was made. A moving rollout carries none.
+export function activityTicks(activity: NodeActivity | undefined): boolean {
+  if (activity?.kind === 'unanswered') return Boolean(activity.requestedAt)
+  return activity?.kind === 'working' && (Boolean(activity.since) || Boolean(activity.requested))
 }
 
 // activityLapsesAt is when the node's activity changes by itself, if it does:

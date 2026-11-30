@@ -24,7 +24,7 @@ import type { GitOpsIssue, GitOpsResourceTree, GitOpsTreeNode, GitOpsTreeRef, He
 import { displayKind } from '../../../types'
 import { healthToSeverity, SEVERITY_DOT, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatCompactAge } from '../../../utils/format'
-import { activityLapsesAt, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
+import { activityLapsesAt, activityTicks, nodeActivity, parseSpecDuration, type NodeActivity } from '../../../utils/node-activity'
 import { useNow } from '../../../hooks/useNow'
 import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
@@ -637,8 +637,7 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
   const terminating = isNodeTerminating(node)
   // Deletion and absence dominate: a card being torn down isn't "working".
   const settledOut = terminating || Boolean(node.missing)
-  const tickingKind = settledOut ? undefined : nodeActivity(node.data)?.kind
-  const ticking = tickingKind === 'working' || tickingKind === 'unanswered'
+  const ticking = !settledOut && activityTicks(nodeActivity(node.data))
   const now = useNow(ticking, data.calm ? 5000 : 1000)
   const activity = settledOut ? undefined : nodeActivity(node.data, now)
   const gitopsTool = gitopsToolForNode(node)
@@ -985,9 +984,9 @@ function normalizeHealth(status?: string): HealthStatus {
   return 'unknown'
 }
 
-// nodeTone is the card's stripe and dot. Suspended is paused on purpose, the
-// product's neutral tone as on every other surface, so it no longer shares
-// Progressing's yellow (the server still sends that tone for it).
+// nodeTone is the card's stripe and dot. Suspended is paused on purpose and
+// takes the product's neutral tone, as on every other surface, though the
+// server sends Progressing's yellow for it.
 export function nodeTone(node: GitOpsTreeNode): HealthStatus {
   if (node.missing) return 'unhealthy'
   if (node.health === 'Suspended') return 'neutral'
