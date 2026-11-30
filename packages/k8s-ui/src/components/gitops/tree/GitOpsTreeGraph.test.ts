@@ -218,6 +218,15 @@ describe('work in flight', () => {
     expect(edges.find((e) => e.id === 'web->rs')).toMatchObject({ animated: false, data: { flowing: false } })
   })
 
+  it('stops marching once a reconcile request has gone unanswered', () => {
+    const tree = (requestedAt: string) => {
+      const requested = { ...root, data: { inFlight: { requested: true, requestedAt } } }
+      return { root: requested, nodes: [requested, child('web')], edges: [{ source: 'root', target: 'web', type: 'owns' as const }] }
+    }
+    expect(buildFlowGraph(tree(new Date().toISOString()), 'full', '').edges[0]?.data?.flowing).toBe(true)
+    expect(buildFlowGraph(tree(new Date(Date.now() - 3 * 60_000).toISOString()), 'full', '').edges[0]?.data?.flowing).toBe(false)
+  })
+
   it('does not march into what the working node depends on', () => {
     const release = node({ id: 'hr', role: 'root', ref: { kind: 'HelmRelease', name: 'podinfo', namespace: 'flux-system' }, data: { inFlight: { since: new Date().toISOString() } } })
     const chart = node({ id: 'chart', role: 'declared', dependency: true, ref: { kind: 'HelmChart', name: 'podinfo', namespace: 'flux-system' } })

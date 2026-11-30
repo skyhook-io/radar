@@ -3,8 +3,11 @@
 // and inFlight. Shared by the GitOps tree and topology so both say the same
 // thing. A Radar that predates these keys sends none, and nothing shows.
 //
-//   working   a controller is at it: a GitOps pass running or requested, or a
-//             workload rollout moving. Spins.
+//   working   a controller is at it: a GitOps pass running or just requested,
+//             or a workload rollout moving. Spins.
+//   unanswered  a reconcile request the controller hasn't picked up past
+//             REQUEST_GRACE_MS: a running controller answers within seconds,
+//             so this points at one that isn't running. Still, amber.
 //   awaiting  nothing happens until it's approved: an Argo Rollout on a pause
 //             only a promote lifts, a Flagger Canary at its confirmation
 //             webhook (which may be a person or automation). Still.
@@ -15,6 +18,11 @@ export type NodeActivity =
   | { kind: 'working'; label?: string; since?: string; timeout?: string; note?: string }
   | { kind: 'awaiting'; label: string; note?: string }
   | { kind: 'holding'; label: string; phase: string; note?: string }
+  | { kind: 'unanswered'; label: string; requestedAt?: string; note: string }
+
+// REQUEST_GRACE_MS is how long a reconcile request spins before it reads as
+// not picked up.
+const REQUEST_GRACE_MS = 2 * 60_000
 
 type Data = Record<string, unknown> | undefined
 
@@ -34,12 +42,14 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
   const inFlight = record(data?.inFlight)
   if (inFlight) {
     if (inFlight.requested === true) {
-      // An unanswered request lapses at `until`; the graph isn't rebuilt
-      // when it does, so it is let go here.
-      const until = Date.parse(text(inFlight.until) ?? '')
-      if (!Number.isFinite(until) || now < until) {
+      // The graph isn't rebuilt when a request outlasts its grace, so it is
+      // told here. One that can't be dated has no grace to give.
+      const requestedAt = text(inFlight.requestedAt)
+      const at = Date.parse(requestedAt ?? '')
+      if (Number.isFinite(at) && now - at < REQUEST_GRACE_MS) {
         return { kind: 'working', label: 'Reconcile requested', timeout: text(inFlight.timeout), note: 'Requested; the controller has not picked it up yet' }
       }
+      return { kind: 'unanswered', label: 'Not picked up yet', requestedAt, note: "Flux hasn't handled this reconcile request; check that its controller is running" }
     } else {
       return { kind: 'working', since: text(inFlight.since), timeout: text(inFlight.timeout), note: text(inFlight.message) }
     }
@@ -56,13 +66,14 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
   return undefined
 }
 
-// activityLapsesAt is when the node's activity lapses by itself, if it does: the
-// moment a graph showing it must look again without being told.
+// activityLapsesAt is when the node's activity changes by itself, if it does:
+// a request outlasting its grace. The moment a graph showing it must look
+// again without being told.
 export function activityLapsesAt(data: Data): number | undefined {
   const inFlight = record(data?.inFlight)
   if (inFlight?.requested !== true) return undefined
-  const until = Date.parse(text(inFlight.until) ?? '')
-  return Number.isFinite(until) ? until : undefined
+  const at = Date.parse(text(inFlight.requestedAt) ?? '')
+  return Number.isFinite(at) ? at + REQUEST_GRACE_MS : undefined
 }
 
 // parseSpecDuration reads a spec timeout as written ("10m", "5m0s", "1h30m",

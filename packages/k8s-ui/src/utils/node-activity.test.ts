@@ -15,12 +15,19 @@ describe('nodeActivity', () => {
     })
   })
 
-  it('lets a requested reconcile go when it lapses', () => {
-    const data = { inFlight: { requested: true, until: '2026-11-18T10:06:00Z' } }
+  it('spins for a fresh request, then says the controller has not picked it up', () => {
+    const data = { inFlight: { requested: true, requestedAt: '2026-11-18T10:04:00Z' } }
     expect(nodeActivity(data, now)?.kind).toBe('working')
-    expect(nodeActivity(data, Date.parse('2026-11-18T10:06:01Z'))).toBeUndefined()
+    expect(nodeActivity(data, Date.parse('2026-11-18T10:06:00Z'))).toMatchObject({ kind: 'unanswered', label: 'Not picked up yet', requestedAt: '2026-11-18T10:04:00Z' })
+    expect(nodeActivity(data, Date.parse('2026-11-25T10:00:00Z'))?.kind).toBe('unanswered')
     expect(activityLapsesAt(data)).toBe(Date.parse('2026-11-18T10:06:00Z'))
     expect(activityLapsesAt({ inFlight: { since: '2026-11-18T10:00:00Z' } })).toBeUndefined()
+  })
+
+  it('reads a request that cannot be dated as not picked up, without an age', () => {
+    const data = { inFlight: { requested: true } }
+    expect(nodeActivity(data, now)).toMatchObject({ kind: 'unanswered', requestedAt: undefined })
+    expect(activityLapsesAt(data)).toBeUndefined()
   })
 
   it('puts a wait on a person before everything else', () => {
