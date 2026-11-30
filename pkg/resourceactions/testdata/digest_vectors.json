@@ -497,6 +497,66 @@
       },
       "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":true,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Pending\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
       "digest": "v1:sha256:77e6d41cd87a37a17270cd62dd8ca26f2100a9658819d457e7d20945793b4565"
+    },
+    {
+      "name": "deployment_set_container_resources",
+      "input": {
+        "v": 1,
+        "actionId": "apps/Deployment/setContainerResources",
+        "actionVersion": 1,
+        "target": {
+          "group": "apps",
+          "kind": "Deployment",
+          "namespace": "shop",
+          "name": "checkout",
+          "uid": "uid-deploy-1",
+          "apiVersion": "apps/v1"
+        },
+        "parameters": {
+          "container": "api",
+          "limit": "512Mi",
+          "resource": "memory"
+        },
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "apps/v1",
+              "kind": "Deployment",
+              "namespace": "shop",
+              "name": "checkout",
+              "uid": "uid-deploy-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/template/spec/containers/1/resources/limits/memory",
+                "before": "256Mi",
+                "after": "512Mi"
+              }
+            ]
+          }
+        ],
+        "inputs": {
+          "after": {
+            "limit": "512Mi",
+            "request": "128Mi"
+          },
+          "before": {
+            "limit": "256Mi",
+            "request": "128Mi"
+          },
+          "container": "api",
+          "noop": false,
+          "paused": false,
+          "replicas": 3,
+          "resource": "memory",
+          "strategy": {
+            "type": "RollingUpdate"
+          }
+        }
+      },
+      "canonicalJson": "{\"actionId\":\"apps/Deployment/setContainerResources\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":\"512Mi\",\"before\":\"256Mi\",\"path\":\"/spec/template/spec/containers/1/resources/limits/memory\"}],\"object\":{\"apiVersion\":\"apps/v1\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"}}],\"inputs\":{\"after\":{\"limit\":\"512Mi\",\"request\":\"128Mi\"},\"before\":{\"limit\":\"256Mi\",\"request\":\"128Mi\"},\"container\":\"api\",\"noop\":false,\"paused\":false,\"replicas\":3,\"resource\":\"memory\",\"strategy\":{\"type\":\"RollingUpdate\"}},\"parameters\":{\"container\":\"api\",\"limit\":\"512Mi\",\"resource\":\"memory\"},\"target\":{\"apiVersion\":\"apps/v1\",\"group\":\"apps\",\"kind\":\"Deployment\",\"name\":\"checkout\",\"namespace\":\"shop\",\"uid\":\"uid-deploy-1\"},\"v\":1}",
+      "digest": "v1:sha256:ed8d63da332cea8939110427566a4bd87853251bba7554e05852959e0724fc39"
     }
   ]
 }

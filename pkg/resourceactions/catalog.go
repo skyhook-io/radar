@@ -4,30 +4,32 @@ import "fmt"
 
 // Shared catalog families for v1 reviewable actions.
 const (
-	FamilyRestart          Family = "restart"
-	FamilyScale            Family = "scale"
-	FamilyDeploymentPause  Family = "deployment-pause"
-	FamilyWorkloadRollback Family = "workload-rollback"
-	FamilyCronJob          Family = "cronjob"
-	FamilyPodEvict         Family = "pod-evict"
+	FamilyRestart                      Family = "restart"
+	FamilyScale                        Family = "scale"
+	FamilyDeploymentPause              Family = "deployment-pause"
+	FamilyDeploymentContainerResources Family = "deployment-container-resources"
+	FamilyWorkloadRollback             Family = "workload-rollback"
+	FamilyCronJob                      Family = "cronjob"
+	FamilyPodEvict                     Family = "pod-evict"
 )
 
 // Stable v1 reviewable resource-action identifiers.
 const (
-	ActionDaemonSetRestart   ActionID = "apps/DaemonSet/restart"
-	ActionDeploymentPause    ActionID = "apps/Deployment/pause"
-	ActionDeploymentRestart  ActionID = "apps/Deployment/restart"
-	ActionDeploymentResume   ActionID = "apps/Deployment/resume"
-	ActionDeploymentRollback ActionID = "apps/Deployment/rollback"
-	ActionDeploymentScale    ActionID = "apps/Deployment/scale"
-	ActionStatefulSetRestart ActionID = "apps/StatefulSet/restart"
-	ActionStatefulSetScale   ActionID = "apps/StatefulSet/scale"
-	ActionRolloutRestart     ActionID = "argoproj.io/Rollout/restart"
-	ActionRolloutScale       ActionID = "argoproj.io/Rollout/scale"
-	ActionCronJobResume      ActionID = "batch/CronJob/resume"
-	ActionCronJobSuspend     ActionID = "batch/CronJob/suspend"
-	ActionCronJobTrigger     ActionID = "batch/CronJob/trigger"
-	ActionPodEvict           ActionID = "core/Pod/evict"
+	ActionDaemonSetRestart                ActionID = "apps/DaemonSet/restart"
+	ActionDeploymentPause                 ActionID = "apps/Deployment/pause"
+	ActionDeploymentRestart               ActionID = "apps/Deployment/restart"
+	ActionDeploymentResume                ActionID = "apps/Deployment/resume"
+	ActionDeploymentRollback              ActionID = "apps/Deployment/rollback"
+	ActionDeploymentScale                 ActionID = "apps/Deployment/scale"
+	ActionDeploymentSetContainerResources ActionID = "apps/Deployment/setContainerResources"
+	ActionStatefulSetRestart              ActionID = "apps/StatefulSet/restart"
+	ActionStatefulSetScale                ActionID = "apps/StatefulSet/scale"
+	ActionRolloutRestart                  ActionID = "argoproj.io/Rollout/restart"
+	ActionRolloutScale                    ActionID = "argoproj.io/Rollout/scale"
+	ActionCronJobResume                   ActionID = "batch/CronJob/resume"
+	ActionCronJobSuspend                  ActionID = "batch/CronJob/suspend"
+	ActionCronJobTrigger                  ActionID = "batch/CronJob/trigger"
+	ActionPodEvict                        ActionID = "core/Pod/evict"
 )
 
 type parameterSchemaKind uint8
@@ -36,6 +38,7 @@ const (
 	paramSchemaEmpty parameterSchemaKind = iota
 	paramSchemaScale
 	paramSchemaRollback
+	paramSchemaSetContainerResources
 )
 
 type catalogSpec struct {
@@ -67,6 +70,7 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionDeploymentResume, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionDeploymentRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionDeploymentSetContainerResources, actionVersion: 1, family: FamilyDeploymentContainerResources, scope: ScopeNamespaced, schema: paramSchemaSetContainerResources, observe: false},
 	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -145,6 +149,37 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 				},
 			},
 			"required":             []string{"revision"},
+			"additionalProperties": false,
+		}
+	case paramSchemaSetContainerResources:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"container": map[string]any{
+					"type":      "string",
+					"minLength": 1,
+					"maxLength": 63,
+				},
+				"resource": map[string]any{
+					"type": "string",
+					"enum": []string{"cpu", "memory"},
+				},
+				"request": map[string]any{
+					"type":      "string",
+					"minLength": 1,
+					"maxLength": maxResourceQuantityLen,
+				},
+				"limit": map[string]any{
+					"type":      "string",
+					"minLength": 1,
+					"maxLength": maxResourceQuantityLen,
+				},
+			},
+			"required": []string{"container", "resource"},
+			"anyOf": []map[string]any{
+				{"required": []string{"request"}},
+				{"required": []string{"limit"}},
+			},
 			"additionalProperties": false,
 		}
 	default:

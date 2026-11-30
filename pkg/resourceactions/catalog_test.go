@@ -16,6 +16,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionDeploymentResume,
 		ActionDeploymentRollback,
 		ActionDeploymentScale,
+		ActionDeploymentSetContainerResources,
 		ActionStatefulSetRestart,
 		ActionStatefulSetScale,
 		ActionRolloutRestart,
@@ -25,13 +26,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobTrigger,
 		ActionPodEvict,
 	}
-	if len(wantIDs) != 14 {
-		t.Fatalf("wantIDs count = %d, want 14", len(wantIDs))
+	if len(wantIDs) != 15 {
+		t.Fatalf("wantIDs count = %d, want 15", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 14 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/14", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 15 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/15", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -60,6 +61,12 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 	scaleEntry.ParametersSchema["required"].([]string)[0] = "tampered"
 	scaleEntry.ParametersSchema["properties"].(map[string]any)["replicas"].(map[string]any)["maximum"] = int64(999999)
+	sizingEntry, ok := LookupCatalogEntry(ActionDeploymentSetContainerResources)
+	if !ok {
+		t.Fatal("LookupCatalogEntry(ActionDeploymentSetContainerResources) returned false")
+	}
+	sizingEntry.ParametersSchema["properties"].(map[string]any)["resource"].(map[string]any)["enum"].([]string)[0] = "gpu"
+	sizingEntry.ParametersSchema["anyOf"].([]map[string]any)[0]["required"].([]string)[0] = "tampered"
 
 	after := Catalog()
 	if !reflect.DeepEqual(after, baseline) {
@@ -70,7 +77,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 }
 
-func TestValidateParametersAll14Actions(t *testing.T) {
+func TestValidateParametersAll15Actions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {
@@ -101,6 +108,39 @@ func TestValidateParametersAll14Actions(t *testing.T) {
 					`{"revision":0}`, `{"revision":-0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":1e-1}`, `{"revision":9007199254740992}`, `{"revision":9007199254740993}`, `{"revision":9007199254740990.5}`, `{"revision":"2"}`,
 					`{"revision":+1}`, `{"Revision":2}`,
 					`{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`, `{"revision":1} trailing`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			case ActionDeploymentSetContainerResources:
+				for _, valid := range []string{
+					`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`,
+					`{"container":"api","resource":"cpu","request":"250m"}`,
+					`{"container":"api","resource":"memory","limit":"1024Mi"}`,
+					`{"container":"api","resource":"memory","request":"1.5Ki","limit":"2G"}`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{
+					``, `null`, `[]`, `{}`,
+					`{"container":"api","resource":"memory"}`,
+					`{"container":"api","resource":"gpu","limit":"1"}`,
+					`{"container":"API","resource":"cpu","request":"250m"}`,
+					`{"container":"","resource":"cpu","request":"250m"}`,
+					`{"container":null,"resource":"memory","limit":"512Mi"}`,
+					`{"container":"api","resource":"memory","request":"256Mi","limit":null}`,
+					`{"container":"api","resource":"memory","limit":""}`,
+					`{"container":"api","resource":"cpu","request":500}`,
+					`{"container":"api","resource":"cpu","request":"0"}`,
+					`{"container":"api","resource":"cpu","request":"-1"}`,
+					`{"container":"api","resource":"cpu","request":"100.1m"}`,
+					`{"container":"api","resource":"memory","limit":"8Ei"}`,
+					`{"container":"api","resource":"memory","limit":"512Mi","extra":true}`,
+					`{"container":"api","container":"proxy","resource":"memory","limit":"512Mi"}`,
+					`{"container":"api","resource":"memory","limit":"512Mi"} trailing`,
 				} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
 						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
@@ -268,4 +308,57 @@ func TestParameterIntegerRangeSchemaParityAndBoundedWork(t *testing.T) {
 func formatInt64(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestContainerResourcesQuantityValidationAndCanonicalization(t *testing.T) {
+	for _, tc := range []struct {
+		dimension, supplied, want string
+	}{
+		{"cpu", "1000m", "1"}, {"cpu", ".5", "500m"}, {"cpu", "1000", "1000"},
+		{"memory", "1024Mi", "1Gi"}, {"memory", "1073741824", "1Gi"}, {"memory", "1.25Gi", "1280Mi"},
+		{"memory", "2G", "2G"}, {"memory", "1.5Ki", "1536"}, {"memory", "0.000000001G", "1"},
+		{"cpu", "100.1m", ""}, {"memory", "1.5", ""}, {"memory", "400m", ""},
+		{"memory", "8Ei", ""}, {"cpu", "9223372036854775808m", ""},
+		{"cpu", "0", ""}, {"cpu", "-1", ""}, {"cpu", "1e999999999", ""}, {"memory", "0.999999999999999999", ""},
+		{"cpu", "+1", ""}, {"cpu", " 1", ""}, {"memory", "1e3", ""}, {"memory", "1K", ""},
+		{"cpu", strings.Repeat("1", 41), ""},
+	} {
+		got, _, err := ParseDesiredResourceQuantity(tc.supplied, tc.dimension)
+		if (err != nil) != (tc.want == "") || got != tc.want {
+			t.Errorf("ParseDesiredResourceQuantity(%q, %q) = (%q, %v), want %q", tc.supplied, tc.dimension, got, err, tc.want)
+		}
+	}
+
+	got, err := DecodeParameters(ActionDeploymentSetContainerResources, json.RawMessage(`{"container":"api","resource":"cpu","request":".5","limit":"1000m"}`))
+	if err != nil {
+		t.Fatalf("DecodeParameters valid container resources failed: %v", err)
+	}
+	want := ContainerResourcesParams{Container: "api", Resource: "cpu", Request: "500m", Limit: "1"}
+	if got != want {
+		t.Fatalf("DecodeParameters = %+v, want %+v", got, want)
+	}
+
+	for _, tc := range []struct {
+		dimension, raw, want string
+	}{
+		{"cpu", "0", "0"},
+		{"cpu", "1000m", "1"},
+		{"cpu", "500m", "500m"},
+		{"memory", "0", "0"},
+		{"memory", "1024Mi", "1Gi"},
+		{"memory", "536870912", "512Mi"},
+		{"memory", "1280Mi", "1280Mi"},
+		{"memory", "2G", "2G"},
+		{"memory", "1536", "1536"},
+		{"memory", "9223372036854775808", ""},
+		{"memory", "1e999999999", ""},
+		{"memory", "400m", ""},
+		{"cpu", "-100m", ""},
+		{"memory", strings.Repeat("1", 65), ""},
+	} {
+		got, _, err := ParseLiveResourceQuantity(tc.raw, tc.dimension)
+		if (err != nil) != (tc.want == "") || got != tc.want {
+			t.Errorf("ParseLiveResourceQuantity(%q, %q) = (%q, %v), want %q", tc.raw, tc.dimension, got, err, tc.want)
+		}
+	}
 }

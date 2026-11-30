@@ -16,10 +16,11 @@ import (
 
 // Catalog families for existing callable Radar Kubernetes actions.
 const (
-	FamilyRestart           Family = pkgactions.FamilyRestart
-	FamilyScale             Family = pkgactions.FamilyScale
-	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
-	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
+	FamilyRestart                      Family = pkgactions.FamilyRestart
+	FamilyScale                        Family = pkgactions.FamilyScale
+	FamilyDeploymentPause              Family = pkgactions.FamilyDeploymentPause
+	FamilyDeploymentContainerResources Family = pkgactions.FamilyDeploymentContainerResources
+	FamilyWorkloadRollback             Family = pkgactions.FamilyWorkloadRollback
 	FamilyWorkloadImages    Family = "workload-images"
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = "rollout-delivery"
@@ -46,9 +47,10 @@ func HelmActionID(verb string) ActionID { return ActionID(helmActionPrefix + ver
 // Provider-table families (Argo Rollouts, FluxCD, CNPG actions, Velero run
 // artifacts) derive their IDs from the provider tables directly.
 const (
-	// Deployment pause/resume.
-	ActionDeploymentPause  ActionID = pkgactions.ActionDeploymentPause
-	ActionDeploymentResume ActionID = pkgactions.ActionDeploymentResume
+	// Deployment pause/resume and container sizing.
+	ActionDeploymentPause                 ActionID = pkgactions.ActionDeploymentPause
+	ActionDeploymentResume                ActionID = pkgactions.ActionDeploymentResume
+	ActionDeploymentSetContainerResources ActionID = pkgactions.ActionDeploymentSetContainerResources
 
 	// CronJob operations.
 	ActionCronJobTrigger ActionID = pkgactions.ActionCronJobTrigger
@@ -213,9 +215,10 @@ func registerExistingCatalog(r *Registry) error {
 	cloudInstallTarget := resourceid.GroupKind{Group: "cloud.radar.skyhook.io", Kind: "Install"}
 
 	entries := []Entry{
-		// Deployment pause/resume (2).
+		// Deployment pause/resume (2) and container sizing (1).
 		catalogEntry(FamilyDeploymentPause, deployTarget, "pause"),
 		catalogEntry(FamilyDeploymentPause, deployTarget, "resume"),
+		catalogEntry(FamilyDeploymentContainerResources, deployTarget, "setContainerResources"),
 
 		// CronJob operations (3).
 		catalogEntry(FamilyCronJob, cronJobTarget, "trigger"),
