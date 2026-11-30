@@ -1,3 +1,5 @@
+import { stripTrailingSlashes } from './url-path'
+
 type ParsedRepo =
   | { provider: 'github' | 'gitlab' | 'bitbucket'; owner: string; repo: string }
   | { provider: 'azure-devops'; org: string; project: string; repo: string }
@@ -50,7 +52,7 @@ function parseHttpRepoUrl(repoURL: string | undefined | null): URL | null {
 
 function detectProvider(url: URL): ParsedRepo {
   const hostname = url.hostname.toLowerCase()
-  const pathParts = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '').split('/')
+  const pathParts = stripTrailingSlashes(url.pathname.replace(/^\/+/, '')).split('/')
 
   if (hostname === 'github.com' || hostname === 'bitbucket.org') {
     if (pathParts.length < 2) return { provider: 'unknown' }
@@ -156,7 +158,7 @@ function parseKnownForge(repoURL: string | undefined | null): KnownForge | null 
   if (hostname !== 'github.com' && hostname !== 'gitlab.com' && hostname !== 'bitbucket.org') {
     return null
   }
-  const rawParts = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '').split('/')
+  const rawParts = stripTrailingSlashes(url.pathname.replace(/^\/+/, '')).split('/')
   if (rawParts.some((seg) => !seg || seg === '.' || seg === '..')) return null
 
   const last = stripDotGit(rawParts[rawParts.length - 1])
@@ -198,7 +200,7 @@ export function buildForgePathBrowseUrl(
 ): string | null {
   const forge = parseKnownForge(repoURL)
   if (!forge || !path) return null
-  const cleaned = path.trim().replace(/^\.\/+/, '').replace(/^\/+/, '').replace(/\/+$/, '')
+  const cleaned = stripTrailingSlashes(path.trim().replace(/^\.\/+/, '').replace(/^\/+/, ''))
   if (!cleaned || cleaned === '.') return null
   const segments = cleaned.split('/').filter((seg) => seg.length > 0 && seg !== '.')
   if (segments.length === 0 || segments.some((seg) => seg === '..')) return null
@@ -247,7 +249,7 @@ export function formatRepoDisplayName(repoURL: string | undefined | null): strin
   if (forge) return `${forge.owner}/${forge.repo}`
   const url = parseHttpRepoUrl(repoURL)
   if (!url) return repoURL.trim()
-  const path = stripDotGit(url.pathname.replace(/^\/+/, '').replace(/\/+$/, ''))
+  const path = stripDotGit(stripTrailingSlashes(url.pathname.replace(/^\/+/, '')))
   const host = url.port ? `${url.hostname}:${url.port}` : url.hostname
   return path ? `${host}/${path}` : host
 }

@@ -27,6 +27,7 @@ import { Disclosure } from '../ui/Disclosure'
 import { RadarUpgradeNote } from '../ui/RadarUpgradeNote'
 import { Tooltip } from '../ui/Tooltip'
 import { Section } from '../ui/drawer-components'
+import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
 const CREDENTIALS_DOCS_URL = `${DOCS_URL}#authorization-and-private-registry-credentials`
@@ -219,7 +220,7 @@ function deploymentToolPrefix(tool: string, kind: string): string {
 
 function cleanRepoPath(path: string | undefined): string {
   if (!path) return ''
-  const trimmed = path.trim().replace(/^\.\/+/, '').replace(/^\/+/, '').replace(/\/+$/, '')
+  const trimmed = stripTrailingSlashes(path.trim().replace(/^\.\/+/, '').replace(/^\/+/, ''))
   return trimmed === '.' ? '' : trimmed
 }
 
