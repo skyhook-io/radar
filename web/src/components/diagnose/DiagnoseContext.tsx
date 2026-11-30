@@ -128,6 +128,8 @@ interface DiagnoseCtx {
   agentsCheckFailed: boolean;
   // RADAR_AI_CLI_BIN is set; with "needs-restart" it is what's broken.
   cliOverride: boolean;
+  // "off" only because Radar listens beyond loopback.
+  sharedListener: boolean;
   agentLabel: string; // label of the selected agent, e.g. "Claude Code"
   hosted: boolean; // selected agent runs on the host's backend, not this machine
   questions: boolean; // the selected agent accepts a question without a resource
@@ -623,6 +625,7 @@ function RoutedDiagnoseProvider({
   const [checkingAgents, setCheckingAgents] = useState(false);
   const [agentsCheckFailed, setAgentsCheckFailed] = useState(false);
   const [cliOverride, setCliOverride] = useState(false);
+  const [sharedListener, setSharedListener] = useState(false);
   // A click and a window-focus re-check can overlap; only the newest one may
   // apply its answer, or a stale "nothing installed" could land last.
   const agentCheckSeq = useRef(0);
@@ -639,6 +642,7 @@ function RoutedDiagnoseProvider({
       if (!latest()) return;
       setAgentsCheckFailed(false);
       setCliOverride(!!r.cliOverride);
+      setSharedListener(!!r.sharedListener);
       setConsented(r.consented ?? {});
       setEligible(!!r.eligible);
       const supported = r.agents.filter(
@@ -1379,6 +1383,7 @@ function RoutedDiagnoseProvider({
     checkingAgents,
     agentsCheckFailed,
     cliOverride,
+    sharedListener,
     agentLabel,
     hosted,
     questions,
