@@ -78,6 +78,13 @@ function isTerminalSessionError(error: Error | null | undefined): boolean {
   )
 }
 
+function matchesPreviewTarget(config: ReviewedActionStartConfig, preview: ResourceActionPreviewResponse): boolean {
+  if (preview.actionId !== config.actionId) return false
+  if ((preview.target.namespace ?? '') !== config.namespace || preview.target.name !== config.name) return false
+  if (config.uid && preview.target.uid !== config.uid) return false
+  return true
+}
+
 /**
  * Shared single-target reviewed-action session managing target identity,
  * pinned connection, stale-response guarding, outcome locks, prepare/repreview,
@@ -171,8 +178,12 @@ export function useReviewedActionSession(
           lockKey: current.lockKey,
         })
         if (seqRef.current !== seq) return
+        if (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity) {
+          setDraft(null)
+          return
+        }
         if (result.status === 'reapprove') {
-          if (config.uid && result.preview && result.preview.target.uid !== config.uid) {
+          if (result.preview && !matchesPreviewTarget(config, result.preview)) {
             setDraft((prev) =>
               prev
                 ? {
@@ -192,7 +203,7 @@ export function useReviewedActionSession(
               ? {
                   ...prev,
                   open: true,
-                  preview: result.preview ?? prev.preview,
+                  preview: result.preview ?? null,
                   isExecuting: false,
                   reapproveNotice: result.reason ?? DEFAULT_REAPPROVE_MSG,
                 }
@@ -205,6 +216,19 @@ export function useReviewedActionSession(
       } catch (err) {
         if (seqRef.current !== seq) return
         const error = err instanceof Error ? err : new Error(String(err))
+        const canRetainTargetReplaced =
+          isTargetReplacedError(error) &&
+          activeIdentityRef.current !== null &&
+          current.locator !== null &&
+          activeLocatorRef.current === current.locator &&
+          current.connectionId === adapter.getConnectionId?.()
+        if (
+          !canRetainTargetReplaced &&
+          (activeIdentityRef.current === null || activeIdentityRef.current !== config.identity)
+        ) {
+          setDraft(null)
+          return
+        }
         const invalidatePreview =
           isTargetReplacedError(error) || isConnectionChangedError(error) || requiresReapproval(error)
         setDraft((prev) =>
@@ -256,8 +280,8 @@ export function useReviewedActionSession(
         })
         .then(
           (preview) => {
-            if (seqRef.current !== seq) return
-            if (config.uid && preview.target.uid !== config.uid) {
+            if (seqRef.current !== seq || activeIdentityRef.current !== config.identity) return
+            if (!matchesPreviewTarget(config, preview)) {
               setDraft((prev) =>
                 prev && seqRef.current === seq
                   ? { ...prev, open: true, preview: null, isPreviewing: false, error: createTargetReplacedError() }
@@ -274,7 +298,7 @@ export function useReviewedActionSession(
             )
           },
           (err: unknown) => {
-            if (seqRef.current !== seq) return
+            if (seqRef.current !== seq || activeIdentityRef.current !== config.identity) return
             setDraft((prev) =>
               prev && seqRef.current === seq
                 ? {
@@ -371,6 +395,7 @@ export function useReviewedActionSession(
     ) {
       return
     }
+    if (activeIdentityRef.current === null || current.config.identity !== activeIdentityRef.current) return
     if (adapter.getOutcomeError(current.lockKey)) return
     await runExecute(current, current.parameters, current.preview, seqRef.current)
   }, [adapter, runExecute])
@@ -409,6 +434,7 @@ export interface ReviewedActionDialogProps {
   fallbackEffect?: string
   disruptive?: boolean
   incompleteReason?: string
+  notes?: ReactNode[]
   children?: ReactNode
 }
 
@@ -418,6 +444,7 @@ export function ReviewedActionDialog({
   fallbackEffect,
   disruptive,
   incompleteReason: callerIncompleteReason,
+  notes: extraNotes,
   children,
 }: ReviewedActionDialogProps) {
   const draft = session.draft
@@ -430,6 +457,7 @@ export function ReviewedActionDialog({
   const previewUser = draft.preview?.previewedAs?.user?.trim()
   const notes = [
     ...factItems.notes,
+    ...(extraNotes ?? []),
     ...(previewUser && previewUser !== 'local-kubeconfig' ? [`Previewed as ${previewUser}`] : []),
   ]
   const isOutcomeLocked = Boolean(activeError && isResourceActionDispatchUncertain(activeError))

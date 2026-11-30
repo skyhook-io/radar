@@ -1,10 +1,12 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
+  RESOURCE_ACTION_IDS,
   buildResourceActionTarget,
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
   parseResourceActionId,
+  readResourceActionError,
   requiresReapproval,
   supportsReviewedAction,
   type ResourceActionAccessRequest,
@@ -296,12 +298,12 @@ export function previewResourceAction<P extends Record<string, unknown> = Record
   return sendResourceActionRequest<ResourceActionPreviewResponse>(resourceActionPath(actionId, 'preview'), 'preview', payload, options)
 }
 
-export function executeResourceAction<P extends Record<string, unknown> = Record<string, unknown>>(
+export async function executeResourceAction<P extends Record<string, unknown> = Record<string, unknown>>(
   actionId: ResourceActionID,
   request: { target: ResourceActionTarget; parameters?: P; executionId: string; fromPreview: ResourceActionFromPreview },
   options?: ResourceActionRequestOptions,
 ): Promise<ResourceActionExecuteResponse> {
-  return sendResourceActionRequest<ResourceActionExecuteResponse>(
+  const response = await sendResourceActionRequest<ResourceActionExecuteResponse>(
     resourceActionPath(actionId, 'execute'),
     'execute',
     {
@@ -313,6 +315,17 @@ export function executeResourceAction<P extends Record<string, unknown> = Record
     options,
     request.executionId,
   )
+  if (actionId === RESOURCE_ACTION_IDS.podEvict && response.outcome !== 'accepted') {
+    throw new ResourceActionError({
+      message: 'Kubernetes did not confirm whether eviction was accepted.',
+      status: 200,
+      code: 'dispatch_unknown',
+      retry: 'none',
+      dispatch: 'unknown',
+      executionId: response.executionId,
+    })
+  }
+  return response
 }
 
 function targetReplacedError(): ResourceActionError {
@@ -406,7 +419,7 @@ function invalidateQueriesForAction(queryClient: QueryClient, actionId: Resource
   for (const queryKey of keys) queryClient.invalidateQueries({ queryKey })
 }
 
-const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; accepted?: string }> = {
+const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; accepted?: { title: string; detail?: string } }> = {
   scale: { applied: 'Workload scaled', noop: 'Workload already at requested replicas' },
   restart: { applied: 'Workload restarting', noop: 'Restart already requested' },
   'Deployment/pause': { applied: 'Rollout paused', noop: 'Rollout already paused' },
@@ -415,16 +428,22 @@ const ACTION_SUCCESS_COPY: Record<string, { applied: string; noop?: string; acce
   'CronJob/trigger': { applied: 'CronJob triggered' },
   'CronJob/suspend': { applied: 'CronJob suspended', noop: 'CronJob already suspended' },
   'CronJob/resume': { applied: 'CronJob resumed', noop: 'CronJob already active' },
-  'Pod/evict': { applied: 'Eviction accepted', accepted: 'Eviction accepted' },
+  'Pod/evict': {
+    applied: 'Eviction accepted',
+    accepted: {
+      title: 'Eviction accepted',
+      detail: 'Kubernetes accepted the eviction request. Termination and controller follow-up happen separately.',
+    },
+  },
 }
 
 function reportActionSuccess(actionId: ResourceActionID, response: ResourceActionExecuteResponse) {
   const parsed = parseResourceActionId(actionId)
   const copy =
     (parsed ? ACTION_SUCCESS_COPY[`${parsed.kind}/${parsed.verb}`] ?? ACTION_SUCCESS_COPY[parsed.verb] : undefined) ??
-    { applied: 'Action completed', noop: 'No change required', accepted: 'Action accepted' }
+    { applied: 'Action completed', noop: 'No change required' }
   if (response.outcome === 'noop') showApiNotice(copy.noop ?? 'No change required', undefined, 'info')
-  else if (response.outcome === 'accepted') showApiSuccess(copy.accepted ?? 'Action accepted')
+  else if (response.outcome === 'accepted') showApiSuccess(copy.accepted?.title ?? 'Action accepted', copy.accepted?.detail)
   else showApiSuccess(copy.applied)
 }
 
@@ -446,7 +465,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
   const getConnectionId = useCallback(() => connectionHeaderValue(apiBase), [apiBase])
 
   const preview = useCallback<ResourceActionClientAdapter['preview']>(
-    ({ actionId, target, parameters, connectionId }) => {
+    (params) => {
       if (support !== 'supported') {
         return Promise.reject(
           new ResourceActionError({
@@ -458,13 +477,16 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
           }),
         )
       }
-      return previewResourceAction(actionId, { target, parameters }, { apiBase, connectionId: connectionId ?? connectionHeaderValue(apiBase) })
+      const connectionId = 'connectionId' in params ? params.connectionId : connectionHeaderValue(apiBase)
+      return previewResourceAction(params.actionId, { target: params.target, parameters: params.parameters }, { apiBase, connectionId })
     },
     [apiBase, blockedReason, support],
   )
 
   const execute = useCallback<ResourceActionClientAdapter['execute']>(
-    async ({ actionId, kind, target, uid, parameters, preview: approvedPreview, connectionId, lockKey, suppressToast }) => {
+    async (params) => {
+      const { actionId, kind, target, uid, parameters, preview: approvedPreview, lockKey, suppressToast } = params
+      const connectionId = 'connectionId' in params ? params.connectionId : connectionHeaderValue(apiBase)
       const previous = outcomes.get(lockKey)
       if (previous.error) throw previous.error
       if (previous.pending) {
@@ -486,7 +508,7 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
           uid,
           parameters,
           preview: approvedPreview,
-          options: { apiBase, connectionId: connectionId ?? connectionHeaderValue(apiBase) },
+          options: { apiBase, connectionId },
         })
         if (result.status === 'completed' && result.response) {
           invalidateQueriesForAction(queryClient, actionId, kind, target)
@@ -520,6 +542,10 @@ export function useResourceActionAdapter(): ResourceActionClientAdapter {
                 })
           markShownInline(retainedError)
           throw retainedError
+        }
+        const info = readResourceActionError(error)
+        if (info?.code === 'target_replaced' || info?.code === 'target_not_found' || info?.status === 404) {
+          invalidateQueriesForAction(queryClient, actionId, kind, target)
         }
         throw error
       } finally {
