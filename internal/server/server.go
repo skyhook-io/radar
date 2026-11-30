@@ -243,6 +243,7 @@ type Config struct {
 	PrometheusHeaderFlags   bool
 	LocalConnections        *connections.Resolver
 	IntegrationRuntime      *connectionruntime.Runtime
+	RecordLastContext       func(string)
 	OpenCostCurrency        string      // ISO 4217 code labeling values returned by OpenCost endpoints
 	OpenCostManaged         bool        // true when an explicit CLI/Helm flag owns the running value
 	AuthConfig              auth.Config // Authentication configuration
@@ -343,13 +344,8 @@ func New(cfg Config) *Server {
 	s.aiHistoryDB = cfg.AIHistoryDB
 	s.refreshAIEngine(context.Background())
 
-	// Register a single context-switch callback so every PerformContextSwitch
-	// path (REST switch, CAPI connect, periodic re-auth, …) gets per-user
-	// state cleared before admission. Mirrors the MCP package's pattern
-	// for mcpPermCache.
-	k8s.OnContextSwitch(func(_ string) {
-		s.finalizePostContextSwitch()
-		vulnerabilities.ResetParseCache()
+	k8s.RegisterAdmissionEffect(func(event k8s.AdmissionEvent) {
+		s.applyAdmissionEffect(event, cfg.RecordLastContext)
 	})
 	k8s.SetNamespaceScopePreferencePersister(func(ctxName string, pick []string) ([]string, error) {
 		return persistNamespacePick(ctxName, pick, pick != nil)
@@ -423,6 +419,20 @@ func New(cfg Config) *Server {
 
 	s.setupRoutes()
 	return s
+}
+
+func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContext func(string)) {
+	switch event.Reason {
+	case k8s.AdmissionSwitch:
+		s.finalizePostContextSwitch()
+		vulnerabilities.ResetParseCache()
+		s.broadcaster.broadcastContextChanged(event.Context, event.SwitchID)
+		if recordLastContext != nil {
+			recordLastContext(event.Context)
+		}
+	case k8s.AdmissionRescope:
+		s.finalizePostContextSwitch()
+	}
 }
 
 func (s *Server) setupRoutes() {
@@ -4904,12 +4914,6 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per-user state (permCache, namespace picks, capabilities cache) is
-	// cleared by the OnContextSwitch callback registered in New().
-	// PerformContextSwitch published the connected status while still holding
-	// the context-operation lock; publishing again here would race a queued
-	// operation's teardown.
-
 	// The optional info read can outlive the switch, especially if an exec
 	// plugin blocks. Release admission first and discard any mixed-cluster read.
 	var operation context.Context
@@ -5193,10 +5197,6 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusInternalServerError, "failed to switch context: "+err.Error())
 		return
 	}
-
-	// Per-user state cleared via the OnContextSwitch callback (see New()).
-	// Connected status was published by PerformContextSwitch under the
-	// context-operation lock.
 
 	// Use %q on user-influenced values (context name derived from an uploaded
 	// kubeconfig YAML, temp path partly includes the system TMPDIR) so a

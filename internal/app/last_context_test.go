@@ -1,6 +1,10 @@
 package app
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -8,6 +12,9 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/settings"
+	"github.com/skyhook-io/radar/internal/timeline"
+	"k8s.io/client-go/tools/clientcmd"
+	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 )
 
 func useTempHome(t *testing.T) string {
@@ -18,14 +25,57 @@ func useTempHome(t *testing.T) string {
 	return dir
 }
 
-func TestPersistLastContextRemembersTheSwitch(t *testing.T) {
+func TestLastContextMemoryRecordsOnlyAdmittedSwitches(t *testing.T) {
 	useTempHome(t)
-	t.Cleanup(k8s.SetTestRegistryEntry("prod-eu", filepath.Join(t.TempDir(), "config"), "prod-eu"))
-
-	persistLastContext(remembering(), "prod-eu")
-
-	if saved := rememberedName(); saved != "prod-eu" {
-		t.Errorf("remembered context = %q, want %q", saved, "prod-eu")
+	k8s.ResetTestState()
+	t.Cleanup(k8s.ResetTestState)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/version" {
+			_, _ = io.WriteString(w, `{"gitVersion":"v1.31.0"}`)
+			return
+		}
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`)
+	}))
+	t.Cleanup(api.Close)
+	path := filepath.Join(t.TempDir(), "config")
+	if err := clientcmd.WriteToFile(clientcmdapi.Config{
+		Clusters: map[string]*clientcmdapi.Cluster{"cluster": {Server: api.URL}},
+		Contexts: map[string]*clientcmdapi.Context{
+			"staging": {Cluster: "cluster"},
+			"prod-eu": {Cluster: "cluster"},
+		},
+		CurrentContext: "staging",
+	}, path); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.SetTestLocalMode())
+	t.Cleanup(k8s.SetTestRegistryEntry("staging", path, "staging"))
+	t.Cleanup(k8s.SetTestRegistryEntry("prod-eu", path, "prod-eu"))
+	k8s.InstallTestConnection("staging", nil, nil, nil)
+	cfg := RegisterCallbacks(remembering(), timeline.DefaultStoreConfig())
+	srv := CreateServer(cfg)
+	t.Cleanup(srv.Stop)
+	t.Cleanup(k8s.ResetAllSubsystems)
+	t.Cleanup(func() { k8s.RegisterTimelineInit(nil) })
+	t.Cleanup(func() { k8s.RegisterIntegrationBuilder(nil) })
+	k8s.RegisterIntegrationBuilder(func(context.Context, *k8s.Connection) (io.Closer, func()) {
+		k8s.CancelOngoingOperations()
+		return nil, nil
+	})
+	if err := k8s.PerformContextSwitch("prod-eu"); err != context.Canceled || k8s.ServingConnectionID() != "" {
+		t.Fatalf("expected the switch to reach and fail admission, got %v, serving ID %q", err, k8s.ServingConnectionID())
+	}
+	if saved := rememberedName(); saved != "staging" {
+		t.Fatalf("rejected admission changed the remembered context to %q", saved)
+	}
+	k8s.RegisterIntegrationBuilder(cfg.IntegrationRuntime.Build)
+	if err := k8s.PerformContextSwitch("prod-eu"); err != nil {
+		t.Fatal(err)
+	}
+	if saved := rememberedName(); saved != "prod-eu" || k8s.ServingConnectionID() == "" {
+		t.Fatalf("after switch remembered context = %q, serving ID = %q", saved, k8s.ServingConnectionID())
 	}
 }
 
@@ -38,7 +88,9 @@ func TestRegisterLastContextMemoryRemembersInitialContext(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestContextName(previous) })
 	t.Cleanup(k8s.SetTestRegistryEntry("prod-eu", path, "prod-eu"))
 
-	RegisterLastContextMemory(remembering())
+	if record := RegisterLastContextMemory(remembering()); record == nil {
+		t.Fatal("expected a recorder with memory enabled")
+	}
 
 	saved := settings.Load().LastDesktopContext
 	if saved == nil || saved.Name != "prod-eu" || saved.SourceFile != path || saved.InFileName != "prod-eu" {

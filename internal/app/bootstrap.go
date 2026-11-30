@@ -94,6 +94,7 @@ type AppConfig struct {
 	PrometheusSavedURL          string
 	LocalConnections            *connections.Resolver
 	IntegrationRuntime          *connectionruntime.Runtime
+	recordLastContext           func(string)
 	operatorSettingsLoaded      bool
 	BeylaJobSelector            string
 	WorkloadMetricsScope        prom.WorkloadMetricsScope
@@ -349,7 +350,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 		log.Print(openobserve.IgnoredInClusterMessage)
 	}
 
-	RegisterLastContextMemory(cfg)
+	cfg.recordLastContext = RegisterLastContextMemory(cfg)
 
 	k8s.RegisterTimelineInit(func(binding *timeline.StoreBinding) error {
 		if err := binding.InitStore(timelineStoreCfg); err != nil {
@@ -389,16 +390,7 @@ func RegisterCallbacks(cfg AppConfig, timelineStoreCfg timeline.StoreConfig) App
 	}
 	cfg.IntegrationRuntime = connectionruntime.New(cfg.LocalConnections, startup)
 	k8s.RegisterIntegrationBuilder(cfg.IntegrationRuntime.Build)
-	k8s.OnBeforeContextSwitch(clearLaunchScopeOnContextSwitch(cfg.IntegrationRuntime))
 	return cfg
-}
-
-func clearLaunchScopeOnContextSwitch(runtime *connectionruntime.Runtime) k8s.ContextSwitchCallback {
-	return func(next string) {
-		if next != k8s.GetContextName() {
-			runtime.ClearLaunchScope()
-		}
-	}
 }
 
 func persistKubecostContextBindings(cfg AppConfig) AppConfig {
@@ -507,6 +499,7 @@ func CreateServer(cfg AppConfig) *server.Server {
 		PrometheusHeaderFlags: cfg.PrometheusHeaderFlags,
 		LocalConnections:      cfg.LocalConnections,
 		IntegrationRuntime:    cfg.IntegrationRuntime,
+		RecordLastContext:     cfg.recordLastContext,
 		OpenCostCurrency:      cfg.OpenCostCurrency,
 		OpenCostManaged:       cfg.OpenCostFlagSet,
 		DiagConfig: &server.DiagConfig{

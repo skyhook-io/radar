@@ -152,8 +152,8 @@ func (s *Server) setActiveNamespaceForUser(r *http.Request, namespaces []string)
 func (s *Server) clearAllNamespacePreferences() {
 	// Under nsPickMu so an in-flight seed can't land between the two map
 	// wipes (a seeded preference without its marker would let a later clear
-	// re-seed). No caller holds nsPickMu: handleSetActiveNamespace releases
-	// it before any k8s operation whose callbacks reach this function.
+	// re-seed). The rescope handler waits for the operation gate before
+	// taking nsPickMu, since admission takes the locks in that order.
 	s.nsPickMu.Lock()
 	defer s.nsPickMu.Unlock()
 	s.nsPreferences.Range(func(k, _ any) bool {
@@ -169,11 +169,8 @@ func (s *Server) clearAllNamespacePreferences() {
 }
 
 // finalizePostContextSwitch clears all per-user state that referenced the
-// previous cluster. Order is load-bearing: callers MUST run this AFTER
-// PerformContextSwitch, never before — running it first opens a window
-// where an in-flight request repopulates permCache with the OLD cluster's
-// SAR results, and those entries (TTL 2m) then authorize NEW cluster
-// requests.
+// previous connection. Admission runs this before notifying observers so
+// they can refresh against the new connection with fresh per-user state.
 func (s *Server) finalizePostContextSwitch() {
 	s.invalidatePostContextSwitchCaches()
 	s.clearAllNamespacePreferences()
@@ -691,9 +688,9 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 				return
 			}
 		} else {
-			// Context-switch callbacks take nsPickMu under the operation gate.
-			// Keep it free while the rescope waits for that gate.
-			changed, err := k8s.PerformNamespaceRescope(validatedContext, cleaned[0])
+			// Admission takes nsPickMu under the operation gate. Keep it free
+			// while the rescope waits for that gate.
+			err := k8s.PerformNamespaceRescope(validatedContext, cleaned[0])
 			if errors.Is(err, k8s.ErrNamespaceScopeContextChanged) {
 				s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,
 					"Nothing was changed: the cluster changed while the namespace was being applied. Pick the namespace again.")
@@ -710,9 +707,6 @@ func (s *Server) handleSetActiveNamespace(w http.ResponseWriter, r *http.Request
 				log.Printf("[namespace] failed to rescope cache to namespace %q: %s", safeNamespace, safeErr)
 				s.writeError(w, http.StatusServiceUnavailable, "failed to rescope namespace cache: "+err.Error())
 				return
-			}
-			if changed {
-				s.finalizePostContextSwitch()
 			}
 		}
 	}

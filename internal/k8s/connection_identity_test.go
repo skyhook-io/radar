@@ -28,12 +28,27 @@ func TestAdmissionPublishesSetBeforeListenersAndClosesItOnAuthDemotion(t *testin
 	installedConn.Store(build)
 	clientMu.Unlock()
 	set := make(admissionTestSet)
-	var listened bool
+	var order []string
+	RegisterAdmissionEffect(func(event AdmissionEvent) {
+		order = append(order, "effect")
+		if want := (AdmissionEvent{Reason: AdmissionStartup, Context: "startup"}); event != want {
+			t.Errorf("effect = %+v, want %+v", event, want)
+		}
+		status := GetConnectionStatus()
+		if id := ServingConnectionID(); id == "" || id != build.ID() || status.ConnectionID != id || status.State != StateConnected {
+			t.Errorf("effect saw serving ID %q and status %+v, want connected on %q", id, status, build.ID())
+		}
+	})
+	t.Cleanup(func() { RegisterAdmissionEffect(nil) })
+	RegisterIntegrationBuilder(func(context.Context, *Connection) (io.Closer, func()) {
+		return set, func() { order = append(order, "start") }
+	})
+	t.Cleanup(func() { RegisterIntegrationBuilder(nil) })
 	connectionCallbacksMu.Lock()
 	saved := connectionCallbacks
 	connectionCallbacks = []ConnectionChangeCallback{func(status ConnectionStatus) {
 		if status.State == StateConnected {
-			listened = true
+			order = append(order, "observer")
 			if build.Integrations() != set || status.ConnectionID != build.ID() {
 				t.Fatal("listener saw an admission without its integration set")
 			}
@@ -45,10 +60,11 @@ func TestAdmissionPublishesSetBeforeListenersAndClosesItOnAuthDemotion(t *testin
 		connectionCallbacks = saved
 		connectionCallbacksMu.Unlock()
 	})
-	if !admit(t.Context(), build, ConnectionStatus{State: StateConnected}, func(context.Context, *Connection) (io.Closer, func()) {
-		return set, nil
-	}) || !listened {
-		t.Fatal("build was not published to its listeners")
+	if !AdmitStartup(t.Context(), build, ConnectionStatus{State: StateConnected, Context: "startup"}) {
+		t.Fatal("startup was refused")
+	}
+	if want := []string{"effect", "observer", "start"}; !slices.Equal(order, want) {
+		t.Fatalf("admission order = %v, want %v", order, want)
 	}
 	admission, err := CaptureServingConnection()
 	if err != nil {
@@ -87,8 +103,11 @@ func TestAdmitClosesReplacedCandidate(t *testing.T) {
 	setA := make(admissionTestSet)
 	started, release := make(chan struct{}), make(chan struct{})
 	admittedA := make(chan bool, 1)
+	var effects []AdmissionEvent
+	RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
+	t.Cleanup(func() { RegisterAdmissionEffect(nil) })
 	go func() {
-		admittedA <- admit(t.Context(), a, ConnectionStatus{State: StateConnected, Context: "a"}, func(context.Context, *Connection) (io.Closer, func()) {
+		admittedA <- admit(t.Context(), a, ConnectionStatus{State: StateConnected, Context: "a"}, AdmissionSwitch, "a-switch", func(context.Context, *Connection) (io.Closer, func()) {
 			close(started)
 			<-release
 			return setA, nil
@@ -100,12 +119,15 @@ func TestAdmitClosesReplacedCandidate(t *testing.T) {
 	installedConn.Store(b)
 	clientMu.Unlock()
 	setB := make(admissionTestSet)
-	ok := admit(t.Context(), b, ConnectionStatus{State: StateConnected, Context: "b"}, func(context.Context, *Connection) (io.Closer, func()) {
+	ok := admit(t.Context(), b, ConnectionStatus{State: StateConnected, Context: "b"}, AdmissionSwitch, "b-switch", func(context.Context, *Connection) (io.Closer, func()) {
 		return setB, nil
 	})
 	close(release)
 	if <-admittedA || !ok || b.Integrations() != setB || a.Integrations() != nil {
 		t.Fatal("the replaced build published its integration set")
+	}
+	if want := []AdmissionEvent{{Reason: AdmissionSwitch, Context: "b", SwitchID: "b-switch"}}; !slices.Equal(effects, want) {
+		t.Fatalf("effects = %+v, want %+v", effects, want)
 	}
 	select {
 	case <-setA:

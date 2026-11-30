@@ -166,8 +166,7 @@ func NewSSEBroadcaster() *SSEBroadcaster {
 
 // Start begins the broadcaster's main loop
 func (b *SSEBroadcaster) Start() {
-	// Register for context switch notifications
-	b.registerContextSwitchCallback()
+	b.registerContextSwitchProgressCallback()
 
 	// Register for connection state changes (for graceful startup)
 	b.registerConnectionStateCallback()
@@ -307,9 +306,7 @@ func (b *SSEBroadcaster) registerConnectionStateCallback() {
 	})
 }
 
-// registerContextSwitchCallback registers for context switch notifications
-func (b *SSEBroadcaster) registerContextSwitchCallback() {
-	// Register for progress updates during context switch
+func (b *SSEBroadcaster) registerContextSwitchProgressCallback() {
 	k8s.OnContextSwitchProgress(func(message string) {
 		b.Broadcast(SSEEvent{
 			Event: "context_switch_progress",
@@ -318,21 +315,19 @@ func (b *SSEBroadcaster) registerContextSwitchCallback() {
 			},
 		})
 	})
+}
 
-	// Register for context switch completion
-	k8s.OnContextSwitchComplete(func(newContext, switchID string) {
-		// Broadcast context_changed event to all clients
-		b.mu.RLock()
-		clientCount := len(b.clients)
-		b.mu.RUnlock()
-		log.Printf("SSE broadcaster: broadcasting context_changed to %d clients", clientCount)
+func (b *SSEBroadcaster) broadcastContextChanged(newContext, switchID string) {
+	b.mu.RLock()
+	clientCount := len(b.clients)
+	b.mu.RUnlock()
+	log.Printf("SSE broadcaster: broadcasting context_changed to %d clients", clientCount)
 
-		data := map[string]any{"context": newContext}
-		if switchID != "" {
-			data["switchId"] = switchID
-		}
-		b.Broadcast(SSEEvent{Event: "context_changed", Data: data})
-	})
+	data := map[string]any{"context": newContext}
+	if switchID != "" {
+		data["switchId"] = switchID
+	}
+	b.Broadcast(SSEEvent{Event: "context_changed", Data: data})
 }
 
 // Stop gracefully shuts down the broadcaster

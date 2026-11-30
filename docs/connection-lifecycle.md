@@ -26,7 +26,9 @@ External MCP callers name no connection. Each Helm write or preview uses the con
 - **Not health.** A disconnect without teardown (a failed liveness check, a Helm transport error) keeps the ID: it says which connection was admitted, not whether it is healthy.
 - **Publication.** The ID is published as `connectionId` on `/api/connection`, the Retry result, SSE `connection_state` frames and the SSE initial snapshot.
 
-The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded, while clients stay subscribed and receive `context_changed` when a context switch completes.
+The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded. Clients stay subscribed. A switch, Retry or auth recovery sends `context_changed` only after the new connection is admitted and before the connected `connection_state` frame. A refused, stopped or failed switch sends no `context_changed`. Startup and namespace rescope also send none.
+
+The outage timestamp (`disconnectedAt`) starts when a context first reports disconnected. It carries through errors and connecting statuses for the same context, including retries. A connected status clears it. Changing contexts ends the previous context's outage and starts a fresh timestamp if the new context reports disconnected.
 
 A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. Startup installs a candidate and runs cache initialization in parallel with its connectivity check. It takes the operation gate for admission, so offline settings saves can complete while the caches warm up.
 
@@ -46,20 +48,20 @@ sequenceDiagram
   alt B fails preflight
     Radar-->>Tab: failed · nothing torn down · still K7QXM2RDTA-1
   else B passes
-    Note over Radar: 2. before-switch callbacks: in-flight context operations cancelled
-    Radar->>Radar: 3. retire K7QXM2RDTA-1 · writes get 503 · port-forwards & exec sessions end · Diagnose runs go stale
-    Radar->>A: 4. close integration members, automatic forwards,<br/>metrics history, PolicyReport index and dynamic informers,<br/>typed informers, timeline
-    Note over Radar: 5. install B’s candidate with prepared clients and its namespace scope ·<br/>fresh discovery, permissions, version and platform memos
-    Radar->>B: 6. build: timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history
+    Radar->>Radar: 2. cancel in-flight context operations and retire K7QXM2RDTA-1 ·<br/>writes get 503 · port-forwards & exec sessions end · Diagnose runs go stale
+    Radar->>A: 3. close integration members, automatic forwards,<br/>metrics history, PolicyReport index and dynamic informers,<br/>typed informers, timeline
+    Note over Radar: 4. install B’s candidate with prepared clients and its namespace scope ·<br/>fresh discovery, permissions, version and platform memos
+    Radar->>B: 5. build timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history
     opt build succeeds
-      Note over Radar: 7. after-switch callbacks: per-user namespace picks and RBAC index
-      Radar->>Radar: 8. build integrations and attempt admission
+      Radar->>Radar: 6. build integrations and attempt admission
     end
     alt admitted
-      Radar-->>Tab: connected B · K7QXM2RDTA-2 (SSE context_changed and status)
+      Radar->>Radar: 7. commit admission · clear per-user picks and cached state
+      Radar-->>Tab: SSE context_changed for B
+      Radar-->>Tab: SSE connection_state · connected B · K7QXM2RDTA-2
       Tab->>Tab: adopt K7QXM2RDTA-2, reset views
       Note over Tab,Radar: a tab still sending K7QXM2RDTA-1 gets 409 context_changed
-    else open fails or is stopped
+    else open fails, is stopped or admission is refused
       Radar->>Radar: close B’s candidate
       Radar-->>Tab: disconnected B · no ID
     end

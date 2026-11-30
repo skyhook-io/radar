@@ -73,10 +73,12 @@ func TestTrackedSwitchCancellationPreservesCurrentCluster(t *testing.T) {
 
 func TestTrackedSwitchRefusalKeepsOldConnection(t *testing.T) {
 	_, stopped := setupCheckedSwitch(t, unreachableServer(t), true)
+	var effects atomic.Int32
+	RegisterAdmissionEffect(func(AdmissionEvent) { effects.Add(1) })
 	var tracker ContextSwitchTracker
 	tracker.Start("target", nil)
 	op := awaitSwitchPhase(t, &tracker, "failed")
-	if op.ErrorType != "network" || stopped() || GetConnectionStatus().State != StateConnected {
+	if op.ErrorType != "network" || stopped() || GetConnectionStatus().State != StateConnected || effects.Load() != 0 {
 		t.Fatalf("refusal %+v, old admission retired: %t", op, stopped())
 	}
 }
@@ -122,13 +124,15 @@ func TestTrackedSwitchInitFailureReportsTargetDisconnected(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var hits atomic.Int32
 			_, stopped := setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
+			var effects atomic.Int32
+			RegisterAdmissionEffect(func(AdmissionEvent) { effects.Add(1) })
 			RegisterTimelineInit(init)
 			t.Cleanup(func() { RegisterTimelineInit(nil) })
 			var tracker ContextSwitchTracker
 			tracker.Start("target", nil)
 			op := awaitSwitchPhase(t, &tracker, "failed")
 			status := GetConnectionStatus()
-			if !stopped() || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" {
+			if !stopped() || status.State != StateDisconnected || status.Context != "target" || op.Error == "" || op.Error != status.Error || op.ErrorType != "" || effects.Load() != 0 {
 				t.Fatalf("post-teardown failure: operation %+v, connection %+v", op, status)
 			}
 		})
@@ -139,8 +143,8 @@ func TestRetryCannotReplaceACommittedSwitch(t *testing.T) {
 	var hits atomic.Int32
 	setupCheckedSwitch(t, versionOnlyServer(t, &hits), true)
 	entered, release := make(chan struct{}), make(chan struct{})
-	OnBeforeContextSwitch(func(name string) {
-		if name == "target" {
+	OnContextSwitchProgress(func(message string) {
+		if message == "Stopping caches..." {
 			close(entered)
 			<-release
 		}
@@ -202,9 +206,13 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	})
 	var completed atomic.Int32
 	var tracker ContextSwitchTracker
-	OnContextSwitchComplete(func(name, id string) {
-		if tracker.StopSwitch(id, name) {
-			t.Error("accepted Stop after completion callbacks began")
+	RegisterAdmissionEffect(func(event AdmissionEvent) {
+		switchOp := tracker.Snapshot()
+		if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "target", SwitchID: switchOp.ID}); event != want {
+			t.Errorf("effect = %+v, want %+v", event, want)
+		}
+		if tracker.StopSwitch(event.SwitchID, event.Context) {
+			t.Error("accepted Stop after admission")
 		}
 		completed.Add(1)
 	})
@@ -243,7 +251,7 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	assertNoSwitchFailureLogged(t, op)
 	status := GetConnectionStatus()
 	if !sessionsClosed() || status.State != StateDisconnected || status.Context != "target" || status.ErrorType != switchStoppedErrorType || RuntimeAuthRecoveryOwed() || completed.Load() != 0 {
-		t.Fatalf("stopped switch: %+v, callbacks %d", status, completed.Load())
+		t.Fatalf("stopped switch: %+v, admission effects %d", status, completed.Load())
 	}
 	if GetClient() != nil || GetResourceDiscovery() != nil || GetResourceCache() != nil || GetSyncingResourceCache() != nil {
 		t.Fatal("stopped cluster still has live clients or caches")
@@ -258,7 +266,7 @@ func TestStopCommittedSwitchWhileWaitingForDiscovery(t *testing.T) {
 	awaitSwitchPhase(t, &tracker, "succeeded")
 	unblock()
 	if GetConnectionStatus().State != StateConnected || completed.Load() != 1 || versionHits.Load() != 2 {
-		t.Fatalf("replacement switch: %+v, callbacks %d, probes %d", GetConnectionStatus(), completed.Load(), versionHits.Load())
+		t.Fatalf("replacement switch: %+v, admission effects %d, probes %d", GetConnectionStatus(), completed.Load(), versionHits.Load())
 	}
 }
 
@@ -438,6 +446,8 @@ func TestLocalRetryWarmupOutlivesSwitchTimeoutAndYieldsToPicker(t *testing.T) {
 			defer unblock()
 			var hits atomic.Int32
 			target, _ := setupCheckedSwitch(t, versionOnlyServer(t, &hits), false)
+			var effects []AdmissionEvent
+			RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
 			writeServerKubeconfig(t, filepath.Dir(target), "current.yaml", "current", api.URL)
 			withDeadlinesRestored(t, func() {
 				ConfigureDeadlines(DeadlineOptions{ContextSwitchTimeout: 100 * time.Millisecond, FirstPaintBackstop: 5 * time.Second})
@@ -460,6 +470,9 @@ func TestLocalRetryWarmupOutlivesSwitchTimeoutAndYieldsToPicker(t *testing.T) {
 				unblock()
 				if err := <-done; err != nil {
 					t.Fatalf("slow reachable cluster failed: %v", err)
+				}
+				if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "current"}); len(effects) != 1 || effects[0] != want {
+					t.Fatalf("Retry effects = %+v, want [%+v]", effects, want)
 				}
 				return
 			}
