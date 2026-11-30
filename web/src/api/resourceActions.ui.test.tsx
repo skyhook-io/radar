@@ -2,7 +2,7 @@
 import { act, type ComponentProps } from 'react'
 import { flushSync } from 'react-dom'
 import { createRoot, type Root } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider, useQuery } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   BulkReviewedActionDialog,
@@ -76,6 +76,18 @@ function ActionsBarHarness(props: Omit<ComponentProps<typeof ResourceActionsBar>
 function BulkHarness(props: Omit<ComponentProps<typeof BulkReviewedActionDialog>, 'adapter'>) {
   const adapter = useResourceActionAdapter()
   return <BulkReviewedActionDialog {...props} adapter={adapter} />
+}
+
+function QueryBackedWorkloadHarness({ namespace, name }: { namespace: string; name: string }) {
+  const { data } = useQuery({
+    queryKey: ['resource', 'deployments', namespace, name],
+    queryFn: async () => {
+      const res = await fetch(`/api/resources/deployments/${namespace}/${name}`)
+      return res.json()
+    },
+  })
+  if (!data) return null
+  return <WorkloadHarness kind="deployments" data={data} />
 }
 
 describe('D4 resource actions UI regression journeys', () => {
@@ -1677,5 +1689,210 @@ describe('D4 resource actions UI regression journeys', () => {
     await act(async () => buttonByText('Scale')!.click())
     expect(document.body.textContent).toContain('Radar could not tell whether this took effect')
     expect(buttonByText('Apply')!.disabled).toBe(true)
+  })
+
+  it.each(['late', 'early'] as const)(
+    'Retains target_replaced execute guidance across same-target UID refetch (%s order) with zero follow-up previews/executes and closes on target switch',
+    async (order) => {
+      seedD4()
+      let replaced = false
+      let resolveExecute!: (response: Response) => void
+      const replacedDeployment = {
+        ...DEPLOYMENT_DATA,
+        metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-2' },
+        spec: { replicas: 5, paused: false },
+        status: { readyReplicas: 5 },
+      }
+      const otherDeployment = {
+        ...DEPLOYMENT_DATA,
+        metadata: { name: 'api', namespace: 'prod', uid: 'uid-api' },
+        spec: { replicas: 1, paused: false },
+        status: { readyReplicas: 1 },
+      }
+      const refusalResponse = () =>
+        Response.json(
+          { code: 'target_replaced', message: 'Deployment prod/web was replaced.', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 409 },
+        )
+
+      stubFetch(({ url }) => {
+        if (url === '/api/resources/deployments/prod/web') {
+          return Response.json(replaced ? replacedDeployment : DEPLOYMENT_DATA)
+        }
+        if (url === '/api/resources/deployments/prod/api') {
+          return Response.json(otherDeployment)
+        }
+        if (url.endsWith('/apps/Deployment/scale/preview')) {
+          return Response.json(makePreview('apps/Deployment/scale'))
+        }
+        if (url.endsWith('/apps/Deployment/scale/execute')) {
+          if (order === 'early') {
+            return new Promise<Response>((resolve) => { resolveExecute = resolve })
+          }
+          return refusalResponse()
+        }
+        return Response.json({})
+      })
+
+      await render(<QueryBackedWorkloadHarness namespace="prod" name="web" />)
+      await vi.waitFor(() => expect(buttonByText('Scale')).toBeDefined())
+
+      await act(async () => buttonByText('Scale')!.click())
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+      await vi.waitFor(() => expect(buttonByText('Apply')!.disabled).toBe(false))
+
+      await act(async () => buttonByText('Apply')!.click())
+
+      if (order === 'late') {
+        await vi.waitFor(() => {
+          expect(document.body.textContent).toContain('Target changed')
+          expect(document.body.textContent).toContain('Deployment prod/web was replaced. Close and reselect it before trying again.')
+          expect(buttonByText('Apply')!.disabled).toBe(true)
+        })
+        replaced = true
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: ['resource', 'deployments', 'prod', 'web'] })
+        })
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Current: 5 replicas'))
+      } else {
+        await vi.waitFor(() => expect(buttonByText('Scaling...')!.disabled).toBe(true))
+        replaced = true
+        await act(async () => {
+          await client.invalidateQueries({ queryKey: ['resource', 'deployments', 'prod', 'web'] })
+        })
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Current: 5 replicas'))
+        await act(async () => {
+          resolveExecute(refusalResponse())
+        })
+      }
+
+      await vi.waitFor(() => {
+        expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+        expect(document.body.textContent).toContain('Target changed')
+        expect(document.body.textContent).toContain('Deployment prod/web was replaced. Close and reselect it before trying again.')
+        expect(document.body.textContent).toContain('Reselection required')
+        expect(buttonByText('Apply')!.disabled).toBe(true)
+      })
+
+      // Stepping replicas after replacement refusal must send zero previews or executes.
+      await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(buttonByText('Apply')!.disabled).toBe(true)
+      expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+      expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+      // Switching to a different target must immediately close the terminal dialog without retention.
+      await render(<QueryBackedWorkloadHarness namespace="prod" name="api" />)
+      await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+      expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+      expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+    },
+  )
+
+  it('Retains target_replaced across same-locator UID change in ResourceActionsBar without retaining stale previews or crossing targets', async () => {
+    seedD4()
+    let resolveExecute!: (response: Response) => void
+    stubFetch(({ url }) => {
+      if (url.endsWith('/apps/Deployment/pause/preview')) {
+        return Response.json(makePreview('apps/Deployment/pause', { summary: 'Pause rollout for Deployment prod/web.' }))
+      }
+      if (url.endsWith('/apps/Deployment/pause/execute')) {
+        return new Promise<Response>((resolve) => { resolveExecute = resolve })
+      }
+      if (url.endsWith('/apps/Deployment/scale/preview')) {
+        return Response.json(makePreview('apps/Deployment/scale'))
+      }
+      return Response.json({})
+    })
+
+    const replacedDeployment = {
+      ...DEPLOYMENT_DATA,
+      metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-2' },
+    }
+    const thirdDeployment = {
+      ...DEPLOYMENT_DATA,
+      metadata: { ...DEPLOYMENT_DATA.metadata, uid: 'uid-3' },
+    }
+    const otherDeployment = {
+      ...DEPLOYMENT_DATA,
+      metadata: { name: 'api', namespace: 'prod', uid: 'uid-api' },
+    }
+
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={DEPLOYMENT_DATA}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+
+    // Clean autoExecuteIfClean Pause enters execute, rerenders new UID before refusal settles, then rerenders again after refusal.
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1))
+
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={replacedDeployment}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+
+    await act(async () => {
+      resolveExecute(
+        Response.json(
+          { code: 'target_replaced', message: 'Deployment prod/web was replaced.', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 409 },
+        ),
+      )
+    })
+
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(document.body.textContent).toContain('Target changed')
+      expect(document.body.textContent).toContain('Deployment prod/web was replaced. Close and reselect it before trying again.')
+      expect(document.body.textContent).toContain('Reselection required')
+      expect(buttonByText('Pause rollout')!.disabled).toBe(true)
+    })
+
+    // Another UID change on the same locator keeps the terminal guidance open.
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={thirdDeployment}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+    expect(document.body.textContent).toContain('Target changed')
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+    // Navigating to a different resource closes the retained dialog immediately.
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api' }}
+        data={otherDeployment}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(1)
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+
+    // Non-terminal active preview still closes immediately on same-locator UID change (no stale preview carried over).
+    calls.length = 0
+    await render(<WorkloadHarness kind="deployments" data={DEPLOYMENT_DATA} />)
+    await act(async () => buttonByText('Scale')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(buttonByText('Apply')!.disabled).toBe(false))
+
+    await render(<WorkloadHarness kind="deployments" data={replacedDeployment} />)
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
   })
 })

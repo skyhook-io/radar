@@ -76,6 +76,49 @@ function isTerminalSessionError(error: Error | null | undefined): boolean {
   )
 }
 
+const IDENTITY_DELIMITERS = new Set(['/', '|', ':', '"', ',', '[', ']', '\u0000'])
+
+function hasIdentityDelimiter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (IDENTITY_DELIMITERS.has(value[i])) return true
+  }
+  return false
+}
+
+export function isSameLocatorIdentity(
+  config: Pick<ReviewedActionStartConfig, 'identity' | 'name' | 'uid'>,
+  activeIdentity: string | null,
+): boolean {
+  if (activeIdentity === null) return false
+  if (activeIdentity === config.identity) return true
+
+  const uid = config.uid ?? ''
+  let prefix: string
+  let suffix: string
+
+  if (uid) {
+    const idx = config.identity.lastIndexOf(uid)
+    if (idx <= 0) return false
+    prefix = config.identity.slice(0, idx)
+    suffix = config.identity.slice(idx + uid.length)
+    if (!IDENTITY_DELIMITERS.has(prefix[prefix.length - 1])) return false
+    if (suffix.length > 0 && !IDENTITY_DELIMITERS.has(suffix[0])) return false
+  } else {
+    if (config.identity.length === 0 || !IDENTITY_DELIMITERS.has(config.identity[config.identity.length - 1])) {
+      return false
+    }
+    prefix = config.identity
+    suffix = ''
+  }
+
+  if (config.name && !prefix.includes(config.name)) return false
+  if (activeIdentity.length < prefix.length + suffix.length) return false
+  if (!activeIdentity.startsWith(prefix) || !activeIdentity.endsWith(suffix)) return false
+
+  const nextUid = activeIdentity.slice(prefix.length, activeIdentity.length - suffix.length)
+  return !hasIdentityDelimiter(nextUid)
+}
+
 /**
  * Shared single-target reviewed-action session managing target identity,
  * pinned connection, stale-response guarding, outcome locks, prepare/repreview,
@@ -96,8 +139,20 @@ export function useReviewedActionSession(
   const seqRef = useRef(0)
   const executingRef = useRef(false)
 
+  // Keep a terminal target_replaced error visible when a detail refetch loads the
+  // replacement object's new UID at the same selected locator (before or after
+  // execute's catch settles), while still closing on navigation or active work.
+  const retainTargetReplaced =
+    draft !== null &&
+    !draft.isExecuting &&
+    isTargetReplacedError(draft.error) &&
+    isSameLocatorIdentity(draft.config, activeIdentity)
+
   const staleIdentity =
-    draft !== null && !draft.isExecuting && (activeIdentity === null || draft.config.identity !== activeIdentity)
+    draft !== null &&
+    !draft.isExecuting &&
+    !retainTargetReplaced &&
+    (activeIdentity === null || draft.config.identity !== activeIdentity)
 
   useEffect(() => {
     if (staleIdentity) {
