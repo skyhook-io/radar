@@ -1,6 +1,7 @@
 import type { Node } from '@xyflow/react'
 import type { TopologyNode, GroupingMode, NodeKind, HealthStatus } from '../../types'
 import { NODE_DIMENSIONS } from './K8sResourceNode'
+import { nodeActivity, nodeChanging } from '../../utils/node-activity'
 
 // --- 3-level display system types ---
 export type GroupDisplayLevel = 'chip' | 'cardGrid' | 'topology'
@@ -591,7 +592,7 @@ export function buildHierarchicalElkGraph(
           const count = memberIds.length
           const tier = count === 0 ? 0 : Math.min(3, Math.floor(Math.log10(count)))
           const tierWidthBonus = [0, 120, 300, 500][tier]
-          const collapsedWidth = Math.max(240 + tierWidthBonus, groupKey.length * 16 + 160)
+          const collapsedWidth = Math.max(240 + tierWidthBonus, groupKey.length * 16 + 160) + GROUP_ACTIVITY_WIDTH
 
           // Count unique kinds for pill row height calculation
           const uniqueKinds = new Set<string>()
@@ -737,13 +738,26 @@ export function buildHierarchicalElkGraph(
 // neutral). An empty/unresolved group defaults to healthy.
 const HEALTH_PRIORITY: Record<HealthStatus, number> = { unhealthy: 0, degraded: 1, unknown: 2, healthy: 3, neutral: 4 }
 
-function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number } {
+// GROUP_ACTIVITY_WIDTH keeps room in a collapsed group's header for the
+// in-progress and waiting counts (GroupNode's GroupActivityCounts), which come
+// and go without a re-layout and must never squeeze the name.
+const GROUP_ACTIVITY_WIDTH = 88
+
+export function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNode>): { worstStatus: HealthStatus; unhealthyCount: number; changingCount: number; awaitingCount: number } {
   let worstPriority = Infinity
   let worstStatus: HealthStatus = 'healthy'
   let unhealthyCount = 0
+  // What is in progress and what waits for approval, so a collapsed group still
+  // says so (utils/node-activity).
+  let changingCount = 0
+  let awaitingCount = 0
+  const now = Date.now()
   for (const id of memberIds) {
     const node = nodeMap.get(id)
     if (!node) continue
+    const data = node.data as Record<string, unknown> | undefined
+    if (nodeChanging(data, now)) changingCount++
+    else if (nodeActivity(data, now)?.kind === 'awaiting') awaitingCount++
     const priority = HEALTH_PRIORITY[node.status] ?? 2
     if (priority < worstPriority) {
       worstPriority = priority
@@ -753,7 +767,7 @@ function computeGroupHealth(memberIds: string[], nodeMap: Map<string, TopologyNo
       unhealthyCount++
     }
   }
-  return { worstStatus, unhealthyCount }
+  return { worstStatus, unhealthyCount, changingCount, awaitingCount }
 }
 
 // Compute workload cards for a card-grid group by finding connected subgraphs.
@@ -897,7 +911,7 @@ function computeGridDimensions(cardCount: number, groupKey: string): { width: nu
   if (cardCount === 0) return { width: 400, height: 130, columns: 1 }
   const columns = Math.min(4, cardCount)
   const rows = Math.ceil(cardCount / columns)
-  const minWidth = Math.max(400, groupKey.length * 16 + 180)
+  const minWidth = Math.max(400, groupKey.length * 16 + 180 + GROUP_ACTIVITY_WIDTH)
   const width = Math.max(minWidth, columns * (GRID_CARD_W + GRID_GAP) - GRID_GAP + GRID_PAD.left + GRID_PAD.right)
   const height = GRID_PAD.top + rows * (GRID_CARD_H + GRID_GAP) - GRID_GAP + GRID_PAD.bottom
   return { width, height, columns }
@@ -945,7 +959,7 @@ export async function applyHierarchicalLayout(
 
       positions.set(group.groupId, pos)
 
-      const { worstStatus, unhealthyCount } = computeGroupHealth(memberIds, nodeMap)
+      const { worstStatus, unhealthyCount, changingCount, awaitingCount } = computeGroupHealth(memberIds, nodeMap)
       // Display level derives from the SAME source of truth as ELK node placement:
       // group.isCollapsed reflects buildHierarchicalElkGraph's isGroupEffectivelyCollapsed
       // decision (an expanded group was laid out with its children). Recomputing a
@@ -989,6 +1003,8 @@ export async function applyHierarchicalLayout(
             hideHeader: hideGroupHeader,
             worstStatus,
             unhealthyCount,
+            changingCount,
+            awaitingCount,
             kindCounts,
             workloadCards,
             gridColumns,

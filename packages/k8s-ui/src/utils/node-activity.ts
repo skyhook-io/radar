@@ -66,6 +66,14 @@ export function nodeActivity(data: Data, now: number = Date.now()): NodeActivity
   return undefined
 }
 
+// nodeChanging is work actually under way: a running pass or a moving
+// rollout, not a request. Graphs that aren't rebuilt when a request outlasts
+// its grace (topology's edges and namespace counts) count only these.
+export function nodeChanging(data: Data, now: number = Date.now()): boolean {
+  const activity = nodeActivity(data, now)
+  return activity?.kind === 'working' && !activity.requested
+}
+
 // activityTicks reports activity whose display changes with time alone: an
 // elapsed time, a request's grace running out, or how long ago an unanswered
 // request was made. A moving rollout carries none.
