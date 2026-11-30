@@ -11,11 +11,10 @@ import {
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
   isTargetReplacedError,
-  previewAdvisoryWarnings,
-  previewBlockingWarnings,
   previewDeltaLines,
   previewFactItems,
   previewHasWarnings,
+  previewWarnings,
   previewWrites,
   requiresReapproval,
   resourceActionDialogResult,
@@ -292,6 +291,7 @@ export function useReviewedActionSession(
         !current ||
         executingRef.current ||
         current.isExecuting ||
+        isResourceActionDispatchUncertain(current.error) ||
         isTargetReplacedError(current.error) ||
         isConnectionChangedError(current.error)
       ) {
@@ -307,7 +307,10 @@ export function useReviewedActionSession(
     seqRef.current += 1
     setDraft((prev) => {
       if (!prev) return null
-      const keepTerminalError = isTargetReplacedError(prev.error) || isConnectionChangedError(prev.error)
+      const keepTerminalError =
+        isResourceActionDispatchUncertain(prev.error) ||
+        isTargetReplacedError(prev.error) ||
+        isConnectionChangedError(prev.error)
       return {
         ...prev,
         ...(parameters ? { parameters } : {}),
@@ -327,6 +330,7 @@ export function useReviewedActionSession(
       !current.preview ||
       executingRef.current ||
       current.isExecuting ||
+      isResourceActionDispatchUncertain(current.error) ||
       isTargetReplacedError(current.error) ||
       isConnectionChangedError(current.error)
     ) {
@@ -386,15 +390,13 @@ export function ReviewedActionDialog({
 
   const { config } = draft
   const activeError = adapter?.getOutcomeError(draft.lockKey) ?? draft.error
-  const blocking = previewBlockingWarnings(draft.preview)
   const factItems = previewFactItems(draft.preview?.facts)
-  const warnings = [...new Set([...previewAdvisoryWarnings(draft.preview), ...factItems.warnings])]
+  const warnings = [...new Set([...previewWarnings(draft.preview), ...factItems.warnings])]
   const previewUser = draft.preview?.previewedAs?.user?.trim()
   const notes = [
     ...factItems.notes,
     ...(previewUser && previewUser !== 'local-kubeconfig' ? [`Previewed as ${previewUser}`] : []),
   ]
-  const disabledReason = blocking.length > 0 ? blocking.join(' ') : undefined
   const isOutcomeLocked = Boolean(activeError && isResourceActionDispatchUncertain(activeError))
   const isTargetReplaced = Boolean(activeError && isTargetReplacedError(activeError))
   const isConnectionChanged = Boolean(activeError && isConnectionChangedError(activeError))
@@ -403,11 +405,11 @@ export function ReviewedActionDialog({
     : isTargetReplaced
       ? 'Close and reselect this object'
       : isConnectionChanged
-        ? 'Reload this view'
+        ? 'Reload or reconnect this view'
         : callerIncompleteReason ??
           (draft.isPreviewing
             ? 'Preparing preview…'
-            : !draft.preview && !disabledReason
+            : !draft.preview
               ? (activeError ? 'Preview failed' : 'Preview required')
               : undefined)
   const deltas = previewDeltaLines(draft.preview).filter((d) => d.path)
@@ -426,7 +428,6 @@ export function ReviewedActionDialog({
       warnings={warnings}
       notes={notes}
       writes={deltas.length > 0 ? [] : previewWrites(draft.preview)}
-      disabledReason={disabledReason}
       incompleteReason={incompleteReason}
       confirmLabel={draft.isExecuting && config.pendingLabel ? config.pendingLabel : config.confirmLabel}
       disruptive={disruptive ?? config.disruptive}

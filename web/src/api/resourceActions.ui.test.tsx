@@ -1272,70 +1272,130 @@ describe('D4 resource actions UI regression journeys', () => {
     }
   })
 
-  it('Surfaces 409 connection-changed reload errors in single and bulk dialogs without stale retry loops', async () => {
+  it('Surfaces 409 connection_changed reload/reconnect guidance in single, low-risk, and bulk dialogs without automatic preview or execute', async () => {
     seedD4()
-    const reloadMessage = 'The active cluster connection changed. Reload this view before trying again.'
-    let connectionSwitched = false
+    const reloadMessage = 'the active cluster connection changed since this view loaded; reload the page and try again'
 
     stubFetch(({ url }) => {
       if (url.endsWith('/apps/Deployment/scale/preview')) {
-        if (connectionSwitched) {
-          return Response.json(
-            { code: 'invalid_request', message: reloadMessage, retry: 'none', dispatch: 'not_dispatched' },
-            { status: 409 },
-          )
-        }
         return Response.json(makePreview('apps/Deployment/scale'))
       }
       if (url.endsWith('/apps/Deployment/scale/execute')) {
         return Response.json(
-          {
-            code: 'preview_mismatch',
-            message: 'the active cluster connection changed since this view loaded',
-            retry: 'reapprove',
-            dispatch: 'not_dispatched',
-          },
+          { code: 'connection_changed', message: reloadMessage, retry: 'none', dispatch: 'not_dispatched' },
           { status: 409 },
         )
       }
-      if (url.endsWith('/apps/Deployment/restart/preview')) {
+      if (url.endsWith('/apps/Deployment/pause/preview') || url.endsWith('/apps/Deployment/restart/preview')) {
         return Response.json(
-          { code: 'invalid_request', message: reloadMessage, retry: 'none', dispatch: 'not_dispatched' },
+          { code: 'connection_changed', message: reloadMessage, retry: 'none', dispatch: 'not_dispatched' },
           { status: 409 },
         )
       }
       return Response.json({})
     })
 
-    // 1. Connection changes between preview and execute -> execute returns preview_mismatch,
-    // refresh preview (still pinned to conn-1) returns 409 invalid_request with reload guidance.
+    // 1. Scale execute directly returns 409 connection_changed -> shows reload/reconnect guidance, disables Confirm, zero automatic re-preview.
     await render(<WorkloadHarness kind="deployments" data={DEPLOYMENT_DATA} />)
     await act(async () => buttonByText('Scale')!.click())
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
     await vi.waitFor(() => expect(buttonByText('Apply')!.disabled).toBe(false))
 
-    connectionSwitched = true
     observeConnectionStatus({ connectionId: 'conn-2' })
     await act(async () => buttonByText('Apply')!.click())
 
     await vi.waitFor(() => {
       expect(document.body.textContent).toContain('Cluster connection changed')
       expect(document.body.textContent).toContain(reloadMessage)
-      expect(document.body.textContent).toContain('Reload this view')
+      expect(document.body.textContent).toContain('Reload or reconnect this view')
       expect(buttonByText('Apply')!.disabled).toBe(true)
     })
     expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/apps/Deployment/scale/preview',
+      '/api/resource-actions/apps/Deployment/scale/execute',
+    ])
+    expect(calls.every((c) => c.connectionId === 'conn-1')).toBe(true)
 
-    const callCountAfterFailure = calls.length
-    // Stepping replicas after a connection-changed error must not fire stale retries.
+    // Stepping replicas after connection_changed must not fire any preview requests.
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Decrease replicas"]')!.click())
-    expect(calls).toHaveLength(callCountAfterFailure)
-    expect(calls.every((c) => c.connectionId === 'conn-1')).toBe(true)
-    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(1)
+    expect(calls).toHaveLength(2)
 
-    // 2. Preview directly returns 409 invalid_request -> surfaces reload guidance and disables Confirm.
+    // 2. Low-risk Pause preview returns 409 connection_changed -> opens dialog with reload/reconnect guidance and zero execute calls.
     calls.length = 0
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={DEPLOYMENT_DATA}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Cluster connection changed')
+      expect(document.body.textContent).toContain(reloadMessage)
+      expect(document.body.textContent).toContain('Reload or reconnect this view')
+      expect(buttonByText('Pause rollout')!.disabled).toBe(true)
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/apps/Deployment/pause/preview'])
+
+    // 3. Bulk execute returns 409 connection_changed -> shows reload/reconnect guidance, disables Confirm, zero automatic re-preview.
+    calls.length = 0
+    stubFetch(({ url, body }) => {
+      const name = (body?.target as { name?: string })?.name ?? 'unknown'
+      if (url.endsWith('/apps/Deployment/scale/preview')) {
+        return Response.json(
+          makePreview('apps/Deployment/scale', {
+            target: { namespace: 'prod', name, uid: `uid-${name}`, apiVersion: 'apps/v1' },
+          }),
+        )
+      }
+      if (url.endsWith('/apps/Deployment/scale/execute')) {
+        return Response.json(
+          { code: 'connection_changed', message: 'The active cluster connection changed.', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 409 },
+        )
+      }
+      return Response.json({})
+    })
+
+    await render(
+      <BulkHarness
+        open
+        mode="scale"
+        kindLabel="Deployment"
+        actionId="apps/Deployment/scale"
+        items={[
+          { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api', uid: 'uid-api' },
+          { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'worker', uid: 'uid-worker' },
+        ]}
+        connectionId="conn-1"
+        initialReplicas={4}
+        commonCurrentReplicas={2}
+        onClose={() => {}}
+        onCompleted={() => {}}
+      />,
+    )
+    await vi.waitFor(() => expect(buttonByText('Scale to 4')!.disabled).toBe(false))
+    await act(async () => buttonByText('Scale to 4')!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Cluster connection changed')
+      expect(document.body.textContent).toContain('Reload or reconnect this view')
+      expect(buttonByText('Scale to 4')!.disabled).toBe(true)
+    })
+    expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(2)
+    expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(2)
+
+    // 4. 409 invalid_request is NOT treated as connection_changed.
+    calls.length = 0
+    stubFetch(() =>
+      Response.json(
+        { code: 'invalid_request', message: 'Parameter schema conflict.', retry: 'none', dispatch: 'not_dispatched' },
+        { status: 409 },
+      ),
+    )
     await render(
       <ActionsBarHarness
         resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
@@ -1345,11 +1405,206 @@ describe('D4 resource actions UI regression journeys', () => {
     )
     await act(async () => buttonByText('Restart')!.click())
     await vi.waitFor(() => {
-      expect(document.body.textContent).toContain('Cluster connection changed')
-      expect(document.body.textContent).toContain(reloadMessage)
-      expect(document.body.textContent).toContain('Reload this view')
+      expect(document.body.textContent).toContain('Parameter schema conflict.')
       expect(buttonByText('Restart')!.disabled).toBe(true)
     })
-    expect(calls).toHaveLength(1)
+    expect(document.body.textContent).not.toContain('Cluster connection changed')
+    expect(document.body.textContent).not.toContain('Reload or reconnect this view')
+  })
+
+  it('Handles direct 409 target_replaced/none in single and bulk dialogs without automatically previewing the replacement', async () => {
+    seedD4()
+    stubFetch(({ url }) => {
+      if (url.endsWith('/apps/Deployment/scale/preview')) {
+        return Response.json(makePreview('apps/Deployment/scale'))
+      }
+      if (url.endsWith('/apps/Deployment/scale/execute')) {
+        return Response.json(
+          { code: 'target_replaced', message: 'Deployment prod/web was replaced.', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 409 },
+        )
+      }
+      return Response.json({})
+    })
+
+    await render(<WorkloadHarness kind="deployments" data={DEPLOYMENT_DATA} />)
+    await act(async () => buttonByText('Scale')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(buttonByText('Apply')!.disabled).toBe(false))
+
+    await act(async () => buttonByText('Apply')!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Target changed')
+      expect(document.body.textContent).toContain('Deployment prod/web was replaced. Close and reselect it before trying again.')
+      expect(document.body.textContent).toContain('Close and reselect this object')
+      expect(buttonByText('Apply')!.disabled).toBe(true)
+    })
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/apps/Deployment/scale/preview',
+      '/api/resource-actions/apps/Deployment/scale/execute',
+    ])
+
+    // Bulk: direct 409 target_replaced/none on one item never re-previews that replacement, even when replicas change later.
+    vi.useFakeTimers()
+    try {
+      calls.length = 0
+      stubFetch(({ url, body }) => {
+        const name = (body?.target as { name?: string })?.name ?? 'unknown'
+        if (url.endsWith('/apps/Deployment/scale/preview')) {
+          return Response.json(
+            makePreview('apps/Deployment/scale', {
+              target: { namespace: 'prod', name, uid: `uid-${name}`, apiVersion: 'apps/v1' },
+            }),
+          )
+        }
+        if (url.endsWith('/apps/Deployment/scale/execute')) {
+          if (name === 'worker') {
+            return Response.json(
+              { code: 'target_replaced', message: 'Deployment prod/worker was replaced.', retry: 'none', dispatch: 'not_dispatched' },
+              { status: 409 },
+            )
+          }
+          return Response.json({ executionId: body?.executionId, outcome: 'applied' })
+        }
+        return Response.json({})
+      })
+
+      await render(
+        <BulkHarness
+          open
+          mode="scale"
+          kindLabel="Deployment"
+          actionId="apps/Deployment/scale"
+          items={[
+            { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'api', uid: 'uid-api' },
+            { kind: 'deployments', group: 'apps', namespace: 'prod', name: 'worker', uid: 'uid-worker' },
+          ]}
+          connectionId="conn-1"
+          initialReplicas={4}
+          commonCurrentReplicas={2}
+          onClose={() => {}}
+          onCompleted={() => {}}
+        />,
+      )
+      await act(async () => { await Promise.resolve() })
+      expect(buttonByText('Scale to 4')!.disabled).toBe(false)
+
+      await act(async () => { buttonByText('Scale to 4')!.click() })
+      await act(async () => { await Promise.resolve() })
+      expect(document.body.textContent).toContain('Target changed')
+      expect(document.body.textContent).toContain('Close and reselect it before trying again.')
+      expect(buttonByText('Scale to 4')!.disabled).toBe(true)
+      expect(calls.filter((c) => c.url.endsWith('/preview'))).toHaveLength(2)
+      expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(2)
+
+      const decBtn = document.querySelector<HTMLButtonElement>('button[aria-label="Decrease replicas"]')!
+      await act(async () => { decBtn.click() })
+      await act(async () => { vi.advanceTimersByTime(260) })
+      await act(async () => { await Promise.resolve() })
+
+      const previewsAt3 = calls.filter(
+        (c) => c.url.endsWith('/preview') && (c.body?.parameters as { replicas?: number })?.replicas === 3,
+      )
+      expect(previewsAt3.map((c) => (c.body?.target as { name?: string })?.name)).toEqual(['api'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('Handles open-enum warning severity, real 422 applicability refusals, and unknown write dispatch values safely in the UI', async () => {
+    seedD4()
+
+    // 1. Low-risk Pause with an unknown warning severity displays the warning, requires explicit review (no auto-execute), and executes on explicit Confirm.
+    stubFetch(({ url, body }) => {
+      if (url.endsWith('/apps/Deployment/pause/preview')) {
+        return Response.json(
+          makePreview('apps/Deployment/pause', {
+            summary: 'Pause rollout for Deployment prod/web.',
+            warnings: [{ code: 'future_guard', severity: 'critical', message: 'Future policy requires operator confirmation.' }],
+          }),
+        )
+      }
+      if (url.endsWith('/apps/Deployment/pause/execute')) {
+        return Response.json({ executionId: body?.executionId, outcome: 'applied' })
+      }
+      return Response.json({})
+    })
+
+    await render(
+      <ActionsBarHarness
+        resource={{ kind: 'deployments', group: 'apps', namespace: 'prod', name: 'web' }}
+        data={DEPLOYMENT_DATA}
+        onPauseDeployment={vi.fn()}
+        onResumeDeployment={vi.fn()}
+      />,
+    )
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(document.body.textContent).toContain('Future policy requires operator confirmation.')
+      expect(buttonByText('Pause rollout')!.disabled).toBe(false)
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/apps/Deployment/pause/preview'])
+
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/apps/Deployment/pause/preview',
+      '/api/resource-actions/apps/Deployment/pause/execute',
+    ])
+
+    // 2. Real server 422 action_not_applicable on preview still prevents the action and disables Confirm.
+    calls.length = 0
+    stubFetch(({ url }) => {
+      if (url.endsWith('/apps/Deployment/pause/preview')) {
+        return Response.json(
+          { code: 'action_not_applicable', message: 'Deployment is terminating.', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 422 },
+        )
+      }
+      return Response.json({})
+    })
+    await act(async () => buttonByText('Pause rollout')!.click())
+    await vi.waitFor(() => {
+      expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1)
+      expect(document.body.textContent).toContain('Deployment is terminating.')
+      expect(buttonByText('Pause rollout')!.disabled).toBe(true)
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/apps/Deployment/pause/preview'])
+    await act(async () => buttonByText('Cancel')!.click())
+
+    // 3. Unknown write dispatch value on HTTP 409 execute (even with retry: reapprove) locks Confirm as uncertain with zero retries.
+    calls.length = 0
+    stubFetch(({ url }) => {
+      if (url.endsWith('/apps/Deployment/scale/preview')) return Response.json(makePreview('apps/Deployment/scale'))
+      if (url.endsWith('/apps/Deployment/scale/execute')) {
+        return Response.json(
+          { code: 'future_ambiguous', message: 'Write status could not be confirmed.', retry: 'reapprove', dispatch: 'partially_applied' },
+          { status: 409 },
+        )
+      }
+      return Response.json({})
+    })
+    await render(<WorkloadHarness kind="deployments" data={DEPLOYMENT_DATA} />)
+    await act(async () => buttonByText('Scale')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Increase replicas"]')!.click())
+    await vi.waitFor(() => expect(buttonByText('Apply')!.disabled).toBe(false))
+
+    await act(async () => buttonByText('Apply')!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Radar could not tell whether this took effect')
+      expect(document.body.textContent).toContain('Inspect the current state in Kubernetes first, then reload this page and review the action again.')
+      expect(buttonByText('Apply')!.disabled).toBe(true)
+    })
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/apps/Deployment/scale/preview',
+      '/api/resource-actions/apps/Deployment/scale/execute',
+    ])
+
+    // Reopening keeps Confirm locked.
+    await act(async () => buttonByText('Cancel')!.click())
+    await act(async () => buttonByText('Scale')!.click())
+    expect(document.body.textContent).toContain('Radar could not tell whether this took effect')
+    expect(buttonByText('Apply')!.disabled).toBe(true)
   })
 })

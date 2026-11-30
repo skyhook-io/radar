@@ -145,25 +145,25 @@ export function readResourceActionError(error: unknown): ResourceActionErrorShap
   return null
 }
 
-/** True when an error means the write may already have been dispatched (or applied), keeping Confirm locked. */
+/** True when an error means the write may already have been dispatched, keeping Confirm locked. */
 export function isResourceActionDispatchUncertain(error: unknown): boolean {
   if (!error) return false
   const info = readResourceActionError(error)
   if (!info) return true
-  if (info.dispatch === 'unknown' || info.dispatch === 'applied' || info.code === 'dispatch_unknown') return true
-  if (info.dispatch === 'not_dispatched' || info.code === 'context_changed' || info.code === 'cluster_unavailable') return false
-  return info.status === undefined || info.status >= 500
+  if (info.code === 'dispatch_unknown') return true
+  if (info.dispatch !== undefined) return info.dispatch !== 'not_dispatched'
+  return info.status === undefined || info.status >= 500 || info.status === 408
 }
 
 export function requiresReapproval(error: unknown): boolean {
   const info = readResourceActionError(error)
-  return info?.code !== 'target_replaced' && info?.retry === 'reapprove' && info.dispatch === 'not_dispatched'
+  if (!info) return false
+  if (info.code === 'target_replaced' || info.code === 'connection_changed') return false
+  return info.retry === 'reapprove' && info.dispatch === 'not_dispatched'
 }
 
 export function isConnectionChangedError(error: unknown): boolean {
-  const info = readResourceActionError(error)
-  if (!info) return false
-  return info.code === 'context_changed' || (info.code === 'invalid_request' && info.status === 409)
+  return readResourceActionError(error)?.code === 'connection_changed'
 }
 
 export function isTargetReplacedError(error: unknown): boolean {
@@ -179,18 +179,12 @@ export function createTargetReplacedError(): Error {
   })
 }
 
-export const previewBlockingWarnings = (p: ResourceActionPreviewResponse | null | undefined): string[] =>
-  (p?.warnings ?? []).filter((w) => w.severity === 'blocks').map((w) => w.message)
-
-export const previewAdvisoryWarnings = (p: ResourceActionPreviewResponse | null | undefined): string[] =>
-  (p?.warnings ?? []).filter((w) => w.severity !== 'blocks').map((w) => w.message)
-
-export const previewHasBlockingWarning = (p: ResourceActionPreviewResponse | null | undefined): boolean =>
-  previewBlockingWarnings(p).length > 0
+export const previewWarnings = (p: ResourceActionPreviewResponse | null | undefined): string[] =>
+  (p?.warnings ?? []).map((w) => w.message?.trim() || w.code?.trim() || 'Review action warning before confirming.')
 
 export function previewVisibleWarnings(p: ResourceActionPreviewResponse | null | undefined): string[] {
   if (!p) return []
-  return [...new Set([...previewBlockingWarnings(p), ...previewAdvisoryWarnings(p), ...previewFactItems(p.facts).warnings])]
+  return [...new Set([...previewWarnings(p), ...previewFactItems(p.facts).warnings])]
 }
 
 export const previewHasWarnings = (p: ResourceActionPreviewResponse | null | undefined): boolean =>
@@ -338,35 +332,45 @@ const ERROR_TITLES: Record<string, string> = {
   preview_mismatch: 'Target changed',
 }
 
+const CONNECTION_CHANGED_GUIDANCE = 'Reload or reconnect this view before trying again.'
+const TARGET_REPLACED_GUIDANCE = 'Close and reselect it before trying again.'
+
+export function formatResourceActionErrorMessage(error: Error): string {
+  if (isResourceActionDispatchUncertain(error)) {
+    return error.message || 'Inspect the current state in Kubernetes first, then reload this page and review the action again.'
+  }
+  if (isConnectionChangedError(error)) {
+    const base = error.message?.trim()
+    if (!base) return `The active cluster connection changed. ${CONNECTION_CHANGED_GUIDANCE}`
+    return /\b(reload|reconnect)\b/i.test(base) ? base : `${base} ${CONNECTION_CHANGED_GUIDANCE}`
+  }
+  if (isTargetReplacedError(error)) {
+    const base = error.message?.trim()
+    if (!base) return `A different object now has this name. ${TARGET_REPLACED_GUIDANCE}`
+    return /reselect/i.test(base) ? base : `${base} ${TARGET_REPLACED_GUIDANCE}`
+  }
+  const code = readResourceActionError(error)?.code
+  return error.message || (code === 'identity_required' ? 'Sign in with a human user identity to run this action.' : '')
+}
+
 export function resourceActionDialogResult(error: Error | null | undefined): ActionConfirmResult | undefined {
   if (!error) return undefined
+  const message = formatResourceActionErrorMessage(error)
   if (isResourceActionDispatchUncertain(error)) {
     return {
       state: 'unknown',
       title: 'Radar could not tell whether this took effect',
-      message: error.message || 'Inspect the current state in Kubernetes first, then reload this page and review the action again.',
+      message,
     }
   }
   if (isConnectionChangedError(error)) {
     return {
       state: 'error',
       title: 'Cluster connection changed',
-      message: error.message || 'The active cluster connection changed. Reload this view before trying again.',
+      message,
     }
   }
   const code = readResourceActionError(error)?.code
-  if (code === 'target_replaced') {
-    const base = error.message?.trim()
-    const guidance = 'Close and reselect it before trying again.'
-    const message = !base
-      ? `A different object now has this name. ${guidance}`
-      : /reselect/i.test(base)
-        ? base
-        : `${base} ${guidance}`
-    return { state: 'error', title: ERROR_TITLES.target_replaced, message }
-  }
   const title = code ? ERROR_TITLES[code] : undefined
-  const message =
-    error.message || (code === 'identity_required' ? 'Sign in with a human user identity to run this action.' : '')
   return title ? { state: 'error', title, message } : { state: 'error', message }
 }

@@ -10,7 +10,7 @@ import {
 import { observeConnectionStatus, resetConnectionBindingForTest } from './connectionBinding'
 import { getApiBase, setApiBase } from './config'
 import type { ResourceActionPreviewResponse } from '@skyhook-io/k8s-ui'
-import { isConnectionChangedError, isResourceActionDispatchUncertain } from '@skyhook-io/k8s-ui'
+import { isConnectionChangedError, isResourceActionDispatchUncertain, previewHasWarnings } from '@skyhook-io/k8s-ui'
 
 function makePreview(overrides: Partial<ResourceActionPreviewResponse> = {}): ResourceActionPreviewResponse {
   return {
@@ -449,10 +449,10 @@ describe('D4 resource actions HTTP client', () => {
       },
     })
 
-    // Case 1: server target_replaced (even with retry: 'reapprove') never re-previews
+    // Case 1: server target_replaced / none / not_dispatched (including Pod evict) never re-previews
     const directReplacedFetch = vi.fn<typeof fetch>(async () =>
       Response.json(
-        { code: 'target_replaced', message: 'object recreated', retry: 'reapprove', dispatch: 'not_dispatched' },
+        { code: 'target_replaced', message: 'object recreated', retry: 'none', dispatch: 'not_dispatched' },
         { status: 409 },
       ),
     )
@@ -465,8 +465,42 @@ describe('D4 resource actions HTTP client', () => {
         parameters: { replicas: 4 },
         preview: firstPreview,
       }),
-    ).rejects.toSatisfy((err: unknown) => err instanceof ResourceActionError && err.code === 'target_replaced')
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.status === 409 &&
+        err.code === 'target_replaced' &&
+        err.retry === 'none' &&
+        err.dispatch === 'not_dispatched',
+    )
     expect(directReplacedFetch).toHaveBeenCalledTimes(1)
+
+    const podReplacedFetch = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { code: 'target_replaced', message: 'Pod was recreated with a new UID.', retry: 'none', dispatch: 'not_dispatched' },
+        { status: 409 },
+      ),
+    )
+    vi.stubGlobal('fetch', podReplacedFetch)
+    await expect(
+      executeReviewedActionWithRecovery({
+        actionId: 'core/Pod/evict',
+        target: { namespace: 'prod', name: 'web-0' },
+        uid: 'pod-1',
+        preview: makePreview({
+          actionId: 'core/Pod/evict',
+          target: { namespace: 'prod', name: 'web-0', uid: 'pod-1', apiVersion: 'v1' },
+        }),
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.status === 409 &&
+        err.code === 'target_replaced' &&
+        err.retry === 'none' &&
+        err.dispatch === 'not_dispatched',
+    )
+    expect(podReplacedFetch).toHaveBeenCalledTimes(1)
 
     // Case 2: preview_mismatch refresh sees replacement UID -> throws target_replaced
     vi.stubGlobal(
@@ -524,8 +558,8 @@ describe('D4 resource actions HTTP client', () => {
     expect(reapprove.preview?.target.uid).toBe('uid-1')
   })
 
-  it('surfaces 409 invalid_request connection-change reload errors in access, preview, and execute reapproval while preserving X-Radar-Connection', async () => {
-    const reloadMessage = 'The active cluster connection changed. Reload this view before trying again.'
+  it('surfaces typed 409 connection_changed across access, preview, and execute without auto re-preview and drops the 409 invalid_request heuristic', async () => {
+    const reloadMessage = 'the active cluster connection changed since this view loaded; reload the page and try again'
     const seen: Array<{ url: string; conn: string | null }> = []
 
     vi.stubGlobal(
@@ -533,20 +567,9 @@ describe('D4 resource actions HTTP client', () => {
       vi.fn<typeof fetch>(async (input, init) => {
         const url = String(input)
         seen.push({ url, conn: new Headers(init?.headers).get('X-Radar-Connection') })
-        if (url.endsWith('/execute')) {
-          return Response.json(
-            {
-              code: 'preview_mismatch',
-              message: 'the active cluster connection changed since this view loaded',
-              retry: 'reapprove',
-              dispatch: 'not_dispatched',
-            },
-            { status: 409 },
-          )
-        }
         return Response.json(
           {
-            code: 'invalid_request',
+            code: 'connection_changed',
             message: reloadMessage,
             retry: 'none',
             dispatch: 'not_dispatched',
@@ -564,11 +587,12 @@ describe('D4 resource actions HTTP client', () => {
       (err: unknown) =>
         err instanceof ResourceActionError &&
         err.status === 409 &&
-        err.code === 'invalid_request' &&
+        err.code === 'connection_changed' &&
         err.retry === 'none' &&
         err.dispatch === 'not_dispatched' &&
         err.message === reloadMessage &&
-        isConnectionChangedError(err),
+        isConnectionChangedError(err) &&
+        !isResourceActionDispatchUncertain(err),
     )
 
     await expect(
@@ -581,10 +605,12 @@ describe('D4 resource actions HTTP client', () => {
       (err: unknown) =>
         err instanceof ResourceActionError &&
         err.status === 409 &&
-        err.code === 'invalid_request' &&
+        err.code === 'connection_changed' &&
         err.retry === 'none' &&
+        err.dispatch === 'not_dispatched' &&
         err.message === reloadMessage &&
-        isConnectionChangedError(err),
+        isConnectionChangedError(err) &&
+        !isResourceActionDispatchUncertain(err),
     )
 
     await expect(
@@ -600,7 +626,7 @@ describe('D4 resource actions HTTP client', () => {
       (err: unknown) =>
         err instanceof ResourceActionError &&
         err.status === 409 &&
-        err.code === 'invalid_request' &&
+        err.code === 'connection_changed' &&
         err.retry === 'none' &&
         err.dispatch === 'not_dispatched' &&
         err.message === reloadMessage &&
@@ -608,12 +634,152 @@ describe('D4 resource actions HTTP client', () => {
         !isResourceActionDispatchUncertain(err),
     )
 
+    // Exactly one call per stage: execute 409 connection_changed must not trigger an automatic preview.
     expect(seen).toEqual([
       { url: '/api/resource-actions/core/Pod/evict/access', conn: 'conn-1' },
       { url: '/api/resource-actions/apps/Deployment/scale/preview', conn: 'conn-1' },
       { url: '/api/resource-actions/apps/Deployment/scale/execute', conn: 'conn-1' },
-      { url: '/api/resource-actions/apps/Deployment/scale/preview', conn: 'conn-1' },
     ])
+
+    // 409 invalid_request is no longer misclassified as connection_changed.
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { code: 'invalid_request', message: 'conflict invalid request', retry: 'none', dispatch: 'not_dispatched' },
+          { status: 409 },
+        ),
+      ),
+    )
+    await expect(
+      previewResourceAction(
+        'apps/Deployment/scale',
+        { target: { namespace: 'prod', name: 'web' }, parameters: { replicas: 4 } },
+        { connectionId: 'conn-1' },
+      ),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.status === 409 &&
+        err.code === 'invalid_request' &&
+        !isConnectionChangedError(err),
+    )
+  })
+
+  it('handles open-enum future error codes, unknown write dispatch values, and unknown warning severities safely', async () => {
+    // 1. Unknown error code with retry: reapprove + dispatch: not_dispatched refreshes preview once for explicit reapproval.
+    const refreshedPreview = makePreview({
+      summary: 'Refreshed preview after future policy drift.',
+      fromPreview: {
+        digest: 'v1:sha256:digest-future-2',
+        actionVersion: 1,
+        apiVersion: 'apps/v1',
+        preconditions: [{ resourceVersion: '15', uid: 'uid-1' }],
+      },
+    })
+    const reapproveCalls: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async (input) => {
+        const url = String(input)
+        reapproveCalls.push(url)
+        if (url.endsWith('/execute')) {
+          return Response.json(
+            { code: 'future_policy_drift', message: 'Policy changed before execution.', retry: 'reapprove', dispatch: 'not_dispatched' },
+            { status: 409 },
+          )
+        }
+        return Response.json(refreshedPreview)
+      }),
+    )
+    const reapprove = await executeReviewedActionWithRecovery({
+      actionId: 'apps/Deployment/scale',
+      target: { namespace: 'prod', name: 'web' },
+      uid: 'uid-1',
+      parameters: { replicas: 4 },
+      preview: makePreview(),
+    })
+    expect(reapprove).toEqual({
+      status: 'reapprove',
+      preview: refreshedPreview,
+      reason: 'Policy changed before execution.',
+    })
+    expect(reapproveCalls).toEqual([
+      '/api/resource-actions/apps/Deployment/scale/execute',
+      '/api/resource-actions/apps/Deployment/scale/preview',
+    ])
+
+    // 2. Unknown error code with retry: later + dispatch: not_dispatched is not uncertain and never auto-retries.
+    const laterFetch = vi.fn<typeof fetch>(async () =>
+      Response.json(
+        { code: 'future_rate_limited', message: 'Try again shortly.', retry: 'later', dispatch: 'not_dispatched' },
+        { status: 503 },
+      ),
+    )
+    vi.stubGlobal('fetch', laterFetch)
+    await expect(
+      executeReviewedActionWithRecovery({
+        actionId: 'apps/Deployment/scale',
+        target: { namespace: 'prod', name: 'web' },
+        uid: 'uid-1',
+        parameters: { replicas: 4 },
+        preview: makePreview(),
+      }),
+    ).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof ResourceActionError &&
+        err.code === 'future_rate_limited' &&
+        err.retry === 'later' &&
+        err.dispatch === 'not_dispatched' &&
+        !isResourceActionDispatchUncertain(err),
+    )
+    expect(laterFetch).toHaveBeenCalledTimes(1)
+
+    // 3. Unknown or removed write dispatch values are normalized to unknown/none even on HTTP 409 with retry: reapprove or known codes.
+    for (const payload of [
+      { code: 'future_ambiguous', message: 'Write may have landed.', retry: 'reapprove', dispatch: 'partially_applied' },
+      { code: 'execution_conflict', message: 'Write already applied.', retry: 'none', dispatch: 'applied' },
+      { code: 'connection_changed', message: 'Connection lost after write.', retry: 'none', dispatch: 'unknown' },
+    ]) {
+      const uncertainFetch = vi.fn<typeof fetch>(async () => Response.json(payload, { status: 409 }))
+      vi.stubGlobal('fetch', uncertainFetch)
+      await expect(
+        executeReviewedActionWithRecovery({
+          actionId: 'apps/Deployment/scale',
+          target: { namespace: 'prod', name: 'web' },
+          uid: 'uid-1',
+          parameters: { replicas: 4 },
+          preview: makePreview(),
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof ResourceActionError &&
+          err.dispatch === 'unknown' &&
+          err.retry === 'none' &&
+          isResourceActionDispatchUncertain(err),
+      )
+      expect(uncertainFetch).toHaveBeenCalledTimes(1)
+    }
+
+    // 4. Preview with unknown warning severity is accepted and triggers previewHasWarnings (blocking auto-execute).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>(async () =>
+        Response.json(
+          makePreview({
+            warnings: [{ code: 'future_caution', severity: 'critical', message: 'Future policy warning.' }],
+          }),
+        ),
+      ),
+    )
+    const previewWithUnknownSeverity = await previewResourceAction('apps/Deployment/scale', {
+      target: { namespace: 'prod', name: 'web' },
+      parameters: { replicas: 4 },
+    })
+    expect(previewWithUnknownSeverity.warnings).toEqual([
+      { code: 'future_caution', severity: 'critical', message: 'Future policy warning.' },
+    ])
+    expect(previewHasWarnings(previewWithUnknownSeverity)).toBe(true)
   })
 
   it('marks preview network errors as not_dispatched rather than dispatch_unknown', async () => {

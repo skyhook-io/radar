@@ -8,11 +8,10 @@ import {
   isResourceActionDispatchUncertain,
   isTargetReplacedError,
   parseResourceActionId,
-  previewAdvisoryWarnings,
-  previewBlockingWarnings,
   previewDeltaLines,
   previewFactItems,
   previewHasWarnings,
+  previewWarnings,
   previewWrites,
   requiresReapproval,
   resourceActionDialogResult,
@@ -146,7 +145,7 @@ describe('preview formatting helpers', () => {
     },
     warnings: [
       { code: 'autoscaler_managed', severity: 'warn', message: 'HPA may override manual replica count.' },
-      { code: 'terminating', severity: 'blocks', message: 'Deployment is terminating.' },
+      { code: 'future_policy_notice', severity: 'critical', message: 'Future policy requires manual review.' },
     ],
     fromPreview: {
       digest: 'v1:sha256:abc',
@@ -156,9 +155,18 @@ describe('preview formatting helpers', () => {
     },
   }
 
-  it('separates blocking and advisory warnings, formats ObjectRef deltas/writes, and exact controller facts', () => {
-    expect(previewBlockingWarnings(samplePreview)).toEqual(['Deployment is terminating.'])
-    expect(previewAdvisoryWarnings(samplePreview)).toEqual(['HPA may override manual replica count.'])
+  it('accepts known and unknown warning severities, formats ObjectRef deltas/writes, and exact controller facts', () => {
+    expect(previewWarnings(samplePreview)).toEqual([
+      'HPA may override manual replica count.',
+      'Future policy requires manual review.',
+    ])
+    expect(
+      previewHasWarnings({
+        ...samplePreview,
+        facts: {},
+        warnings: [{ code: 'future_notice', severity: 'caution', message: 'Review future caution warning.' }],
+      }),
+    ).toBe(true)
     expect(previewDeltaLines(samplePreview)).toEqual([
       { object: 'Deployment prod/api', changeType: 'update', path: '/spec/replicas', before: '2', after: '5' },
     ])
@@ -297,14 +305,14 @@ describe('preview formatting helpers', () => {
 })
 
 describe('error classification', () => {
-  it('distinguishes reapproval, connection-changed 409, identity_required, and uncertain dispatch', () => {
+  it('distinguishes reapproval, typed connection_changed, target_replaced, open-enum codes, and uncertain dispatch', () => {
     const mismatch = { code: 'preview_mismatch', retry: 'reapprove', dispatch: 'not_dispatched' }
     expect(requiresReapproval(mismatch)).toBe(true)
     expect(isResourceActionDispatchUncertain(mismatch)).toBe(false)
     expect(isConnectionChangedError(mismatch)).toBe(false)
 
-    const connChanged = Object.assign(new Error('The active cluster connection changed. Reload this view before trying again.'), {
-      code: 'invalid_request',
+    const connChanged = Object.assign(new Error('The active cluster connection changed.'), {
+      code: 'connection_changed',
       retry: 'none',
       dispatch: 'not_dispatched',
       status: 409,
@@ -315,7 +323,20 @@ describe('error classification', () => {
     expect(resourceActionDialogResult(connChanged)).toEqual({
       state: 'error',
       title: 'Cluster connection changed',
-      message: 'The active cluster connection changed. Reload this view before trying again.',
+      message: 'The active cluster connection changed. Reload or reconnect this view before trying again.',
+    })
+
+    // 409 invalid_request is no longer heuristically classified as connection_changed.
+    const conflictInvalidRequest = Object.assign(new Error('stale parameter format'), {
+      code: 'invalid_request',
+      retry: 'none',
+      dispatch: 'not_dispatched',
+      status: 409,
+    })
+    expect(isConnectionChangedError(conflictInvalidRequest)).toBe(false)
+    expect(resourceActionDialogResult(conflictInvalidRequest)).toEqual({
+      state: 'error',
+      message: 'stale parameter format',
     })
 
     const badRequest = Object.assign(new Error('replicas must be >= 0'), {
@@ -332,11 +353,13 @@ describe('error classification', () => {
 
     const replaced = Object.assign(new Error('UID changed'), {
       code: 'target_replaced',
-      retry: 'reapprove',
+      retry: 'none',
       dispatch: 'not_dispatched',
+      status: 409,
     })
     expect(requiresReapproval(replaced)).toBe(false)
     expect(isTargetReplacedError(replaced)).toBe(true)
+    expect(isResourceActionDispatchUncertain(replaced)).toBe(false)
     expect(resourceActionDialogResult(replaced)).toEqual({
       state: 'error',
       title: 'Target changed',
@@ -355,6 +378,15 @@ describe('error classification', () => {
       message: 'human identity required',
     })
 
+    // Future unknown error codes honor known retry/dispatch fields.
+    const futureReapprove = { code: 'future_policy_drift', retry: 'reapprove', dispatch: 'not_dispatched', status: 409 }
+    expect(requiresReapproval(futureReapprove)).toBe(true)
+    expect(isResourceActionDispatchUncertain(futureReapprove)).toBe(false)
+
+    const futureLater = { code: 'future_rate_limit', retry: 'later', dispatch: 'not_dispatched', status: 503 }
+    expect(requiresReapproval(futureLater)).toBe(false)
+    expect(isResourceActionDispatchUncertain(futureLater)).toBe(false)
+
     const unknownErr = Object.assign(new Error('timeout'), {
       code: 'dispatch_unknown',
       retry: 'none',
@@ -363,7 +395,34 @@ describe('error classification', () => {
     expect(isResourceActionDispatchUncertain(unknownErr)).toBe(true)
     expect(resourceActionDialogResult(unknownErr)?.state).toBe('unknown')
 
-    const appliedErr = { code: 'execution_conflict', retry: 'none', dispatch: 'applied' }
-    expect(isResourceActionDispatchUncertain(appliedErr)).toBe(true)
+    // Unknown or removed dispatch values are treated as ambiguous and never retried.
+    const futureDispatchErr = Object.assign(new Error('write state unclear'), {
+      code: 'future_ambiguous_code',
+      retry: 'reapprove',
+      dispatch: 'partially_applied',
+      status: 409,
+    })
+    expect(isResourceActionDispatchUncertain(futureDispatchErr)).toBe(true)
+    expect(requiresReapproval(futureDispatchErr)).toBe(false)
+    expect(resourceActionDialogResult(futureDispatchErr)?.state).toBe('unknown')
+
+    const removedAppliedDispatchErr = Object.assign(new Error('already applied'), {
+      code: 'execution_conflict',
+      retry: 'none',
+      dispatch: 'applied',
+      status: 409,
+    })
+    expect(isResourceActionDispatchUncertain(removedAppliedDispatchErr)).toBe(true)
+    expect(resourceActionDialogResult(removedAppliedDispatchErr)?.state).toBe('unknown')
+
+    // Known or future codes cannot override write-dispatch uncertainty.
+    const connChangedUncertain = Object.assign(new Error('connection dropped after send'), {
+      code: 'connection_changed',
+      retry: 'none',
+      dispatch: 'unknown',
+      status: 409,
+    })
+    expect(isResourceActionDispatchUncertain(connChangedUncertain)).toBe(true)
+    expect(resourceActionDialogResult(connChangedUncertain)?.state).toBe('unknown')
   })
 })

@@ -5,7 +5,6 @@ import {
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
   parseResourceActionId,
-  previewHasBlockingWarning,
   requiresReapproval,
   supportsReviewedAction,
   type ResourceActionAccessRequest,
@@ -77,7 +76,6 @@ function createExecutionId(): string {
     : `exec-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
 }
 
-const VALID_DISPATCH = new Set<string>(['not_dispatched', 'unknown', 'applied'])
 const VALID_RETRY = new Set<string>(['none', 'reapprove', 'later'])
 const VALID_ACCESS = new Set<string>(['allowed', 'denied', 'unknown'])
 
@@ -176,31 +174,38 @@ function parsePreviewResponse(status: number, raw: unknown): ResourceActionPrevi
 
 async function parseResourceActionErrorResponse(response: Response, stage: ResourceActionStage): Promise<ResourceActionError> {
   const { body, unknownRoute } = await readErrorResponse(response)
-  const rawCode = typeof body.code === 'string' ? body.code : undefined
+  const rawCode = typeof body.code === 'string' && body.code.trim() ? body.code : undefined
+  const rawRetry = typeof body.retry === 'string' ? body.retry : undefined
+  const rawDispatch = typeof body.dispatch === 'string' ? body.dispatch : undefined
   const message =
     (typeof body.message === 'string' && body.message) ||
     (typeof body.error === 'string' && body.error) ||
     `HTTP ${response.status}`
   const executionId = typeof body.executionId === 'string' ? body.executionId : undefined
 
-  if (rawCode && typeof body.retry === 'string' && VALID_RETRY.has(body.retry) && typeof body.dispatch === 'string' && VALID_DISPATCH.has(body.dispatch)) {
+  if (rawCode && rawRetry !== undefined && rawDispatch !== undefined) {
+    const dispatch: ResourceActionDispatch =
+      rawCode === 'dispatch_unknown' || rawDispatch !== 'not_dispatched' ? 'unknown' : 'not_dispatched'
+    const retry: ResourceActionRetry =
+      dispatch === 'not_dispatched' && VALID_RETRY.has(rawRetry) ? (rawRetry as ResourceActionRetry) : 'none'
     const envelope: ResourceActionErrorEnvelope = {
       code: rawCode,
       message,
-      retry: body.retry as ResourceActionRetry,
-      dispatch: body.dispatch as ResourceActionDispatch,
+      retry,
+      dispatch,
       ...(executionId ? { executionId } : {}),
     }
     return new ResourceActionError({ ...envelope, status: response.status, envelope, data: body, unknownRoute })
   }
 
-  // Connection middleware refuses before the handler runs, using error_code.
   const refusal = typeof body.error_code === 'string' ? body.error_code : undefined
-  if (refusal === 'context_changed' || refusal === 'cluster_unavailable') {
-    return new ResourceActionError({ message, status: response.status, code: refusal, retry: 'none', dispatch: 'not_dispatched', data: body, unknownRoute })
-  }
-
-  const dispatch: ResourceActionDispatch = stage === 'execute' && (response.status >= 500 || response.status === 408) ? 'unknown' : 'not_dispatched'
+  const hasUncertainDispatch = rawDispatch !== undefined && rawDispatch !== 'not_dispatched'
+  const dispatch: ResourceActionDispatch =
+    hasUncertainDispatch ||
+    rawCode === 'dispatch_unknown' ||
+    (stage === 'execute' && (response.status >= 500 || response.status === 408))
+      ? 'unknown'
+      : 'not_dispatched'
   const code = rawCode ?? (dispatch === 'unknown' ? 'dispatch_unknown' : refusal ?? `http_${response.status}`)
   return new ResourceActionError({ message, status: response.status, code, retry: 'none', dispatch, data: body, unknownRoute })
 }
@@ -347,16 +352,6 @@ export async function executeReviewedActionWithRecovery<P extends Record<string,
     throw targetReplacedError()
   }
   const expectedUid = uid || preview.target.uid
-  if (previewHasBlockingWarning(preview)) {
-    const blocking = preview.warnings?.find((w) => w.severity === 'blocks')?.message
-    throw new ResourceActionError({
-      message: blocking || 'This action is blocked by preview warnings.',
-      status: 422,
-      code: 'action_not_applicable',
-      retry: 'none',
-      dispatch: 'not_dispatched',
-    })
-  }
 
   try {
     const response = await executeResourceAction(

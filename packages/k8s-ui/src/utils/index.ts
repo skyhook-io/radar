@@ -49,7 +49,6 @@ export {
   isConnectionChangedError,
   isResourceActionDispatchUncertain,
   parseResourceActionId,
-  previewHasBlockingWarning,
   previewHasWarnings,
   requiresReapproval,
   resourceActionLockKey,

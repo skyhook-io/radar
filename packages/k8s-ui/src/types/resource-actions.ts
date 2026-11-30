@@ -111,9 +111,12 @@ export type ResourceActionFact<T = unknown> =
   | { state: 'known'; value: T | null }
   | { state: 'incomplete'; reason: string }
 
+export type KnownResourceActionWarningSeverity = 'warn'
+export type ResourceActionWarningSeverity = KnownResourceActionWarningSeverity | (string & {})
+
 export interface ResourceActionWarning {
   code: string
-  severity: 'warn' | 'blocks'
+  severity: ResourceActionWarningSeverity
   message: string
 }
 
@@ -164,6 +167,7 @@ export type ResourceActionErrorCode =
   | 'forbidden'
   | 'action_not_found'
   | 'target_not_found'
+  | 'connection_changed'
   | 'preview_mismatch'
   | 'target_replaced'
   | 'action_version_mismatch'
@@ -178,7 +182,7 @@ export type ResourceActionRetry =
   | 'reapprove'
   | 'later'
 
-export type ResourceActionDispatch = 'not_dispatched' | 'unknown' | 'applied'
+export type ResourceActionDispatch = 'not_dispatched' | 'unknown'
 
 export interface ResourceActionErrorEnvelope {
   code: ResourceActionErrorCode | (string & {})
