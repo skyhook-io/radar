@@ -493,6 +493,7 @@ func main() {
 		HubAPIURL:                   hubAPIURL,
 		HubAppURL:                   hubAppURL,
 		CloudTunnelConfigured:       cloudTunnelConfigured,
+		JoinedHubOrigin:             joinedHubOrigin(cloudStart, *cloudURL, hubAppURL),
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
