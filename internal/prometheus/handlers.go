@@ -71,16 +71,21 @@ type statusResponse struct {
 
 // handleStatus returns the current Prometheus connection status.
 func (h Routes) handleStatus(w http.ResponseWriter, r *http.Request) {
-	var out statusResponse
+	var st prom.Status
 	if client, connectionErr := h.Capture(r.Context()); connectionErr != nil {
-		out.Status = prom.Status{Available: false, Error: connectionErr.Error()}
+		st = prom.Status{Available: false, Error: connectionErr.Error()}
 	} else {
-		out.Status = client.GetStatus()
+		st = client.GetStatus()
 	}
+	writeJSON(w, http.StatusOK, withOpenObservePath(st))
+}
+
+func withOpenObservePath(st prom.Status) statusResponse {
+	out := statusResponse{Status: st}
 	if fn := openObservePath.Load(); fn != nil {
 		out.OpenObserve = (*fn)()
 	}
-	writeJSON(w, http.StatusOK, out)
+	return out
 }
 
 // checkHubMetricsSource is cloud.CheckMetricsSourceNow; a variable for tests.
@@ -111,7 +116,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if checked && client.relayActive() {
-		writeJSON(w, http.StatusOK, client.GetStatus())
+		writeJSON(w, http.StatusOK, withOpenObservePath(client.GetStatus()))
 		return
 	}
 	if optional {
@@ -134,7 +139,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		if optional {
 			status := client.GetStatus()
 			status.Error = "Prometheus connection failed: " + err.Error()
-			writeJSON(w, http.StatusOK, status)
+			writeJSON(w, http.StatusOK, withOpenObservePath(status))
 			return
 		}
 		// Turned-off port-forwarding is the operator's setting, not a failure.
@@ -145,7 +150,7 @@ func (h Routes) handleConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, client.GetStatus())
+	writeJSON(w, http.StatusOK, withOpenObservePath(client.GetStatus()))
 }
 
 var timeRanges = map[string]struct{ duration, step time.Duration }{
