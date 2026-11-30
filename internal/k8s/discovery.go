@@ -64,6 +64,9 @@ func (conn *Connection) initResourceDiscovery(ctx context.Context) error {
 }
 
 func (c *Connection) publishDiscovery(core *k8score.ResourceDiscovery) {
+	if c.closed.Load() {
+		return
+	}
 	c.discovery.CompareAndSwap(nil, &ResourceDiscovery{ResourceDiscovery: core})
 }
 

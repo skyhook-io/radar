@@ -1733,6 +1733,9 @@ func (c *Connection) CachedPermissionResult() *PermissionCheckResult {
 }
 
 func (c *Connection) cachedPermissionResult() *PermissionCheckResult {
+	if c.closed.Load() {
+		return nil
+	}
 	state := c.permissions()
 	state.resourcePermsMu.RLock()
 	defer state.resourcePermsMu.RUnlock()

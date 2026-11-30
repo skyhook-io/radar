@@ -375,6 +375,7 @@ func TestSnapshotRestoresTheAdmissionID(t *testing.T) {
 // build: discovery that lands on it later is served. Only the ID changes.
 func TestReadmissionKeepsTheSameConnection(t *testing.T) {
 	t.Cleanup(SnapshotTestConnection())
+	installedConn.Store(&Connection{})
 	clearTestConnectionIdentity()
 	PublishTestConnectionStatus(ConnectionStatus{State: StateConnected, Context: "a"})
 	built, first := Current(), ServingConnectionID()

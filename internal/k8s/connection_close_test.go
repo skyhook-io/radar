@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 type closeRecorder struct{ closed *bool }
@@ -96,5 +97,26 @@ func TestConnectionCloseWithEmptyIntegrationSlot(t *testing.T) {
 	log.SetOutput(previous)
 	if strings.Contains(logs.String(), "PANIC") {
 		t.Fatalf("Close panicked on an empty integration slot:\n%s", logs.String())
+	}
+}
+
+// A closed connection stays installed after a failed open or auth demotion so
+// Retry keeps its target; it must not keep reporting what it knew while open.
+func TestClosedConnectionReportsNothingNew(t *testing.T) {
+	conn := &Connection{}
+	state := conn.permissions()
+	state.resourcePermsMu.Lock()
+	state.cachedPermResult = &PermissionCheckResult{Perms: &ResourcePermissions{}}
+	state.resourcePermsMu.Unlock()
+	if conn.CachedPermissionResult() == nil {
+		t.Fatal("open connection lost its permission result")
+	}
+	conn.Close()
+	if conn.CachedPermissionResult() != nil {
+		t.Fatal("closed connection still reports its permission result")
+	}
+	conn.publishDiscovery(&k8score.ResourceDiscovery{})
+	if conn.Discovery() != nil {
+		t.Fatal("late discovery published into a closed connection")
 	}
 }

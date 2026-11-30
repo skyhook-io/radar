@@ -301,8 +301,9 @@ func TestResetAllSubsystemsIsolatesInFlightPermissionProbe(t *testing.T) {
 	if current || Current() == before || Current().Client() != client {
 		t.Fatal("reset must install a fresh connection on the same client")
 	}
-	if !probed.Perms.Pods || before.permissions().cachedPermResult != probed {
-		t.Fatal("the completed probe did not land on its original connection")
+	// The original connection closed, so its probe result is detached, not served.
+	if !probed.Perms.Pods || before.CachedPermissionResult() != nil {
+		t.Fatal("the completed probe was served from the closed connection")
 	}
 	if got := GetCachedPermissionResult(); got != nil {
 		t.Fatalf("the fresh connection served the earlier probe: %+v", got)

@@ -792,7 +792,9 @@ func PerformNamespaceRescope(namespace string) (changed bool, rescopeErr error) 
 			return false, fmt.Errorf("%w: %w", ErrNamespaceScopePreferenceSave, err)
 		}
 	}
-	if namespace == previousNamespace {
+	// While nothing serves (after a failed rescope or a Stop), the current
+	// scope still has to be opened.
+	if namespace == previousNamespace && ServingConnectionID() != "" {
 		return false, nil
 	}
 

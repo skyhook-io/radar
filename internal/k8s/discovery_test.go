@@ -440,8 +440,10 @@ func TestLateDiscoveryStaysOnItsConnection(t *testing.T) {
 			if err := <-done; err != nil {
 				t.Fatal(err)
 			}
-			if a.Discovery() == nil || GetResourceDiscovery() != nil {
-				t.Fatal("late discovery must fill only the original connection")
+			// A closed connection accepts nothing new; a replaced but open one keeps
+			// its own late result. Either way the installed connection gets none.
+			if wantOnA := transition != "rescope"; (a.Discovery() != nil) != wantOnA || GetResourceDiscovery() != nil {
+				t.Fatal("late discovery must not reach the installed connection, nor a closed one")
 			}
 		})
 	}
