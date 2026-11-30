@@ -96,9 +96,10 @@ func (a *DesktopApp) startup(ctx context.Context) {
 
 	// The OS titlebar must track the active kubeconfig context for the same
 	// reason the in-page selector does: a fleet UI showing the wrong cluster
-	// name invites destructive actions on the wrong cluster.
+	// name invites destructive actions on the wrong cluster. A failed switch
+	// leaves the target selected, so the title names it while disconnected too.
 	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
-		if status.State == k8s.StateConnected {
+		if status.Context != "" {
 			a.updateWindowTitle(status.Context)
 		}
 	})
