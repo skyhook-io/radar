@@ -101,7 +101,7 @@ func TestRunManagerProbesMetricsOnlyForReadOnlyTurns(t *testing.T) {
 		t.Fatal("turn did not finish")
 	}
 
-	if err := m.AddTurn(r.ID, "Why is it restarting?", false, "", false); err != nil {
+	if err := m.AddTurn(r.ID, "Why is it restarting?", false, "", false, nil); err != nil {
 		t.Fatalf("AddTurn(follow-up): %v", err)
 	}
 	if call := next(t); !call.request.Metrics.Connected || call.request.Metrics.Address != "http://prom:9090" {
@@ -112,7 +112,7 @@ func TestRunManagerProbesMetricsOnlyForReadOnlyTurns(t *testing.T) {
 		t.Fatalf("follow-up probes = %d, want 1", got)
 	}
 
-	if err := m.AddExplanation(r.ID, 2); err != nil {
+	if err := m.AddExplanation(r.ID, 2, nil); err != nil {
 		t.Fatalf("AddExplanation: %v", err)
 	}
 	if call := next(t); call.request.Explanation == nil || call.request.Metrics.Connected {
@@ -123,7 +123,7 @@ func TestRunManagerProbesMetricsOnlyForReadOnlyTurns(t *testing.T) {
 		t.Fatalf("explanation turn ran the probe (probes = %d)", got)
 	}
 
-	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false, nil); err != nil {
 		t.Fatalf("AddTurn(apply): %v", err)
 	}
 	if call := next(t); !call.request.Apply || call.request.Metrics.Connected {
@@ -134,7 +134,7 @@ func TestRunManagerProbesMetricsOnlyForReadOnlyTurns(t *testing.T) {
 		t.Fatalf("apply turn ran the probe (probes = %d)", got)
 	}
 
-	if err := m.AddTurn(r.ID, "Verify the fix", false, "", true); err != nil {
+	if err := m.AddTurn(r.ID, "Verify the fix", false, "", true, nil); err != nil {
 		t.Fatalf("AddTurn(verify): %v", err)
 	}
 	if call := next(t); !call.request.Verify || call.request.Metrics.Connected {
@@ -148,7 +148,7 @@ func TestRunManagerProbesMetricsOnlyForReadOnlyTurns(t *testing.T) {
 
 func TestRunManagerWithoutMetricsProbeSaysNothing(t *testing.T) {
 	m, r, calls := controlledRunManager(t, nil)
-	if err := m.AddTurn(r.ID, "Why?", false, "", false); err != nil {
+	if err := m.AddTurn(r.ID, "Why?", false, "", false, nil); err != nil {
 		t.Fatalf("AddTurn: %v", err)
 	}
 	select {

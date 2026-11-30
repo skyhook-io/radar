@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
@@ -208,9 +209,59 @@ func getRuntimeAuthReconnect() func(string, uint64) error {
 
 func reconnectRuntimeAuth(contextName string, observedOperationGen uint64) error {
 	if IsInCluster() {
-		return reinitializeCurrentContextIfOperationCurrent(contextName, observedOperationGen, InitAllSubsystems)
+		return reconnectInCluster(contextName, observedOperationGen, (*Connection).InitSubsystems)
 	}
 	return PerformContextSwitchIfOperationCurrent(contextName, observedOperationGen)
+}
+
+func reconnectInCluster(contextName string, observedOperationGen uint64, initialize func(*Connection, context.Context, func(string)) error) error {
+	reconnectStart := time.Now()
+	activeContextOperations.Add(1)
+	contextOpMu.Lock()
+	defer func() {
+		activeContextOperations.Add(-1)
+		contextOpMu.Unlock()
+	}()
+
+	operation := OperationContext()
+	if currentOperationGen() != observedOperationGen || !IsInCluster() || GetContextName() != contextName {
+		return ErrReconnectSuperseded
+	}
+
+	reportProgress("Restoring cluster caches...")
+	ResetAllSubsystems()
+	clientMu.RLock()
+	scopeOverride := namespaceScopeOverride
+	clientMu.RUnlock()
+	build := newCandidateOnCurrentClients(scopeOverride)
+
+	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
+	defer initCancel()
+	err := openCandidate(operation, build, func() error {
+		if err := initialize(build, initCtx, reportProgress); err != nil {
+			if currentOperationGen() != observedOperationGen {
+				return ErrReconnectSuperseded
+			}
+			return fmt.Errorf("subsystem init failed: %w", err)
+		}
+		return nil
+	}, func() error {
+		if currentOperationGen() != observedOperationGen {
+			return ErrReconnectSuperseded
+		}
+		reportProgress("Building topology...")
+		notifyContextSwitchCallbacks(contextName, "")
+		return nil
+	})
+	if err != nil {
+		build.Close()
+		if err == context.Canceled {
+			return ErrReconnectSuperseded
+		}
+		return err
+	}
+	log.Printf("[ops] In-cluster reconnect to %q COMPLETE (%v total)", contextName, time.Since(reconnectStart))
+	return nil
 }
 
 func setRuntimeAuthReconnect(fn func(string, uint64) error) {

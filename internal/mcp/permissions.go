@@ -130,14 +130,14 @@ var (
 	mcpPermCacheOnce sync.Once
 )
 
+// getPermCache returns the unbound-caller fallback permission cache, keyed by
+// installed client generation so a switch or reconnect never serves another
+// cluster's permissions. Bound MCP calls read their connection's own cache via
+// k8s.PermissionCacheFor.
 func getPermCache() *pkgauth.PermissionCache {
 	mcpPermCacheOnce.Do(func() {
 		mcpPermCache = pkgauth.NewPermissionCache().WithConnectionKey(func() string {
 			return strconv.FormatUint(k8s.Current().ClientGeneration(), 10)
-		})
-		// New cluster ⇒ stale RBAC: drop everything we cached for the old one.
-		k8s.OnContextSwitch(func(_ string) {
-			mcpPermCache.Invalidate()
 		})
 	})
 	return mcpPermCache
@@ -268,7 +268,7 @@ func filterNamespacesForUserWithStatus(ctx context.Context, requested []string) 
 // caches are pinned to, so a tool reading them must clamp the scope itself or a
 // namespace-scoped Radar reports spend for namespaces it was told to ignore.
 func scopedNamespacesForUser(ctx context.Context, requested []string) []string {
-	clamped, ok := clampToNamespacePin(requested)
+	clamped, ok := clampToNamespacePin(ctx, requested)
 	if !ok {
 		return []string{}
 	}
@@ -277,8 +277,8 @@ func scopedNamespacesForUser(ctx context.Context, requested []string) []string {
 
 // namespaceWithinPin reports whether a single namespace survives the --namespace
 // pin, for tools that authorize it with their own exact SubjectAccessReview.
-func namespaceWithinPin(namespace string) bool {
-	_, ok := clampToNamespacePin([]string{namespace})
+func namespaceWithinPin(ctx context.Context, namespace string) bool {
+	_, ok := clampToNamespacePin(ctx, []string{namespace})
 	return ok
 }
 
@@ -307,7 +307,7 @@ func pinExcludesVisible(ctx context.Context, requested []string) bool {
 		}
 		requested = visible
 	}
-	_, ok := clampToNamespacePin(requested)
+	_, ok := clampToNamespacePin(ctx, requested)
 	return !ok
 }
 
@@ -319,21 +319,21 @@ const ReasonOutsideNamespacePin = "outside_namespace_pin"
 // and which. Callers use it to attribute a narrowed scope: a pin and an RBAC
 // limit produce the same namespace list, and telling a cluster-admin their
 // access is restricted when the operator pinned the process is a wrong answer.
-func NamespacePinned() (string, bool) {
+func NamespacePinned(ctx context.Context) (string, bool) {
 	if !k8s.ForceNamespaceScope {
 		return "", false
 	}
-	target := k8s.GetNamespaceScopeTarget()
+	target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 	return target, target != ""
 }
 
 // clampToNamespacePin applies only the --namespace pin, reporting false when the
 // request falls outside it.
-func clampToNamespacePin(requested []string) ([]string, bool) {
+func clampToNamespacePin(ctx context.Context, requested []string) ([]string, bool) {
 	if !k8s.ForceNamespaceScope {
 		return requested, true
 	}
-	target := k8s.GetNamespaceScopeTarget()
+	target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 	if target == "" {
 		return nil, false
 	}
@@ -387,7 +387,7 @@ func canReadClusterScopedKind(ctx context.Context, kind, group, verb string) boo
 }
 
 func canReadClusterScopedKindDecision(ctx context.Context, kind, group, verb string) (bool, bool) {
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, gvrGroup, gvrResource := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(kind, group)
 	if !clusterScoped {
 		return true, true
 	}

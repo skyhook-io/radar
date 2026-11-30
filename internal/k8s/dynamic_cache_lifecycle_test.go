@@ -52,8 +52,7 @@ func TestDynamicCacheStartFinishesAfterClose(t *testing.T) {
 	}
 
 	// A cancelled switch drops the clients before tearing down their caches.
-	displaced := dropClusterClients()
-	resetAllSubsystems(displaced)
+	dropClusterClients()
 	if err := InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +84,7 @@ func TestRebuildOnSameClientsReplacesDynamicCache(t *testing.T) {
 	old := Current()
 	first := old.DynamicResourceCache()
 	ResetAllSubsystems()
+	newCandidateOnCurrentClients("")
 	if first == nil || !first.IsStopped() || GetDynamicResourceCache() != nil {
 		t.Fatal("rebuild did not retire the old dynamic cache")
 	}
@@ -161,6 +161,7 @@ func TestCRDCompletionSubscriptionsAcrossBuilds(t *testing.T) {
 	}
 	discover()
 	ResetAllSubsystems()
+	newCandidateOnCurrentClients("")
 	Current().publishDiscovery(buildFakeDiscoveryCore(t))
 	if err := InitDynamicResourceCache(nil); err != nil {
 		t.Fatal(err)

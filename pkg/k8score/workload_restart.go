@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -19,6 +20,16 @@ var (
 	ErrUnsupportedRestartKind = errors.New("only Deployments, StatefulSets, DaemonSets, and Rollouts can be restarted")
 )
 
+var restartableWorkloadKinds = []string{"deployments", "statefulsets", "daemonsets", "rollouts"}
+
+// RestartableWorkloadKinds lists the normalized kinds supported by Radar's restart control.
+func RestartableWorkloadKinds() []string { return slices.Clone(restartableWorkloadKinds) }
+
+// SupportsWorkloadRestart reports whether the restart control accepts the normalized kind.
+func SupportsWorkloadRestart(kind string) bool {
+	return slices.Contains(restartableWorkloadKinds, kind)
+}
+
 // RestartReviewedWorkload uses the exact API group for each supported kind,
 // even when discovery also serves a CRD with the same name.
 func (m *WorkloadManager) RestartReviewedWorkload(ctx context.Context, kind, namespace, name string, review workloadrestart.Preconditions) (workloadrestart.Result, error) {
@@ -26,11 +37,11 @@ func (m *WorkloadManager) RestartReviewedWorkload(ctx context.Context, kind, nam
 		return workloadrestart.Result{}, errors.New("dynamic client not initialized")
 	}
 	kind = NormalizeWorkloadKind(strings.ToLower(kind))
+	if !SupportsWorkloadRestart(kind) {
+		return workloadrestart.Result{}, ErrUnsupportedRestartKind
+	}
 	if kind == "rollouts" {
 		return rollouts.RestartReviewed(ctx, m.dynClient, namespace, name, review)
-	}
-	if kind != "deployments" && kind != "statefulsets" && kind != "daemonsets" {
-		return workloadrestart.Result{}, ErrUnsupportedRestartKind
 	}
 	builtin, _ := resourceid.BuiltinForName(kind)
 	gvr := schema.GroupVersionResource{Group: builtin.Group, Version: builtin.Version, Resource: builtin.Resource}
