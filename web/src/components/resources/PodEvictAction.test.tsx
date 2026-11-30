@@ -516,7 +516,7 @@ describe('PodEvictAction integration on shared D4 dialog and adapter', () => {
     await vi.waitFor(() => expect(calls.filter((c) => c.url.endsWith('/access') && c.connectionId === 'conn-3')).toHaveLength(2))
   })
 
-  it('refuses replaced UID in live preview or reapprove, respects blocking warnings, and keeps pre-dispatch errors unlocked', async () => {
+  it('refuses replaced UID in live preview or reapprove, enforces 422 action_not_applicable, confirms unknown warning severities explicitly, and keeps pre-dispatch errors unlocked', async () => {
     seedCapabilities()
 
     // 1. Live preview returns replaced UID -> blocks confirm, zero execute.
@@ -536,16 +536,61 @@ describe('PodEvictAction integration on shared D4 dialog and adapter', () => {
     expect(calls.filter((c) => c.url.endsWith('/execute'))).toHaveLength(0)
     await act(async () => buttonsByText('Cancel')[0].click())
 
-    // 2. Blocking warning disables confirm.
+    // 2a. Server-ineligible 422 action_not_applicable on /preview disables confirm and never executes.
+    calls.length = 0
     stubFetch(({ url }) => {
       if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
-      if (url.endsWith('/preview')) return Response.json(makePreview({ warnings: [{ code: 'pod_local_storage', severity: 'blocks', message: 'Pod uses emptyDir storage.' }] }))
+      if (url.endsWith('/preview')) {
+        return Response.json(
+          {
+            code: 'action_not_applicable',
+            message: 'Pod uses emptyDir storage and cannot be evicted.',
+            retry: 'none',
+            dispatch: 'not_dispatched',
+          },
+          { status: 422 },
+        )
+      }
       return Response.json({})
     })
     await act(async () => buttonsByText('Evict Pod')[0].click())
-    await vi.waitFor(() => expect(document.body.textContent).toContain('Pod uses emptyDir storage.'))
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Pod uses emptyDir storage and cannot be evicted.')
+      expect(document.body.textContent).toContain('Preview failed')
+    })
+    expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
     expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/core/Pod/evict/preview'])
     await act(async () => buttonsByText('Cancel')[0].click())
+
+    // 2b. Unknown warning severity on /preview is displayed without auto-executing, and remains explicitly confirmable.
+    calls.length = 0
+    vi.mocked(showApiSuccess).mockClear()
+    stubFetch(({ url, body }) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/preview')) {
+        return Response.json(
+          makePreview({
+            warnings: [{ code: 'future_pod_policy', severity: 'critical', message: 'Future policy requires operator review.' }],
+          }),
+        )
+      }
+      if (url.endsWith('/execute')) return makeAcceptedExecuteResponse(body?.executionId)
+      return Response.json({})
+    })
+    await act(async () => buttonsByText('Evict Pod')[0].click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Future policy requires operator review.')
+      expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(false)
+    })
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/core/Pod/evict/preview'])
+    await act(async () => buttonsByText('Evict Pod').at(-1)!.click())
+    await vi.waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(0))
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/core/Pod/evict/preview',
+      '/api/resource-actions/core/Pod/evict/execute',
+    ])
+    expect(showApiSuccess).toHaveBeenCalledWith('Eviction accepted', expect.any(String))
 
     // 3. Transient preview error does NOT falsely claim uncertain dispatch or lock reopen.
     let previewCalls = 0
@@ -629,6 +674,116 @@ describe('PodEvictAction integration on shared D4 dialog and adapter', () => {
       expect(document.body.textContent).toContain('Close and reselect')
     })
     expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+  })
+
+  it('handles typed connection_changed and target_replaced/none without automatic repeats or replacement preview', async () => {
+    seedCapabilities()
+    const connChangedResponse = () =>
+      Response.json(
+        {
+          code: 'connection_changed',
+          message: 'The active cluster connection changed.',
+          retry: 'none',
+          dispatch: 'not_dispatched',
+        },
+        { status: 409 },
+      )
+
+    // 1. /access 409 connection_changed fails closed with zero automatic repeat.
+    stubFetch(() => connChangedResponse())
+    await renderNode(<PodEvictHarness pod={{ ...basePod, metadata: { ...basePod.metadata, uid: 'pod-uid-conn-access' } }} />)
+    await vi.waitFor(() => expect(calls).toHaveLength(1))
+    await act(async () => {})
+    expect(buttonsByText('Evict Pod')).toHaveLength(0)
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/core/Pod/evict/access'])
+
+    // 2. /preview 409 connection_changed shows reload/reconnect guidance with zero automatic repeat.
+    calls.length = 0
+    stubFetch(({ url }) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/preview')) return connChangedResponse()
+      return Response.json({})
+    })
+    await renderNode(<PodEvictHarness pod={basePod} />)
+    await vi.waitFor(() => expect(buttonsByText('Evict Pod')).toHaveLength(1))
+    calls.length = 0
+    await act(async () => buttonsByText('Evict Pod')[0].click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Cluster connection changed')
+      expect(document.body.textContent).toContain('Reload or reconnect this view before trying again.')
+      expect(document.body.textContent).toContain('Reload required')
+      expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+    })
+    expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
+    await act(async () => {})
+    expect(calls.map((c) => c.url)).toEqual(['/api/resource-actions/core/Pod/evict/preview'])
+    await act(async () => buttonsByText('Cancel')[0].click())
+
+    // 3. /execute 409 connection_changed shows reload/reconnect guidance with zero automatic re-preview or execute repeat.
+    calls.length = 0
+    vi.mocked(showApiSuccess).mockClear()
+    stubFetch(({ url }) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/preview')) return Response.json(makePreview())
+      if (url.endsWith('/execute')) return connChangedResponse()
+      return Response.json({})
+    })
+    await act(async () => buttonsByText('Evict Pod')[0].click())
+    await vi.waitFor(() => expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(false))
+    await act(async () => buttonsByText('Evict Pod').at(-1)!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Cluster connection changed')
+      expect(document.body.textContent).toContain('Reload or reconnect this view before trying again.')
+      expect(document.body.textContent).toContain('Reload required')
+      expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+    })
+    expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
+    expect(showApiSuccess).not.toHaveBeenCalled()
+    await act(async () => {})
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/core/Pod/evict/preview',
+      '/api/resource-actions/core/Pod/evict/execute',
+    ])
+    await act(async () => buttonsByText('Cancel')[0].click())
+
+    // 4. Direct /execute 409 target_replaced/none shows reselect guidance with zero automatic replacement preview.
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries')
+    calls.length = 0
+    vi.mocked(showApiSuccess).mockClear()
+    stubFetch(({ url }) => {
+      if (url.endsWith('/access')) return Response.json({ access: 'allowed' })
+      if (url.endsWith('/preview')) return Response.json(makePreview())
+      if (url.endsWith('/execute')) {
+        return Response.json(
+          {
+            code: 'target_replaced',
+            message: 'Pod shop/checkout-0 was replaced.',
+            retry: 'none',
+            dispatch: 'not_dispatched',
+          },
+          { status: 409 },
+        )
+      }
+      return Response.json({})
+    })
+    await act(async () => buttonsByText('Evict Pod')[0].click())
+    await vi.waitFor(() => expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(false))
+    await act(async () => buttonsByText('Evict Pod').at(-1)!.click())
+    await vi.waitFor(() => {
+      expect(document.body.textContent).toContain('Target changed')
+      expect(document.body.textContent).toContain('Pod shop/checkout-0 was replaced. Close and reselect it before trying again.')
+      expect(document.body.textContent).toContain('Reselection required')
+      expect(buttonsByText('Evict Pod').at(-1)!.disabled).toBe(true)
+    })
+    expect(document.body.textContent).not.toContain('Radar could not tell whether this took effect')
+    expect(showApiSuccess).not.toHaveBeenCalled()
+    await act(async () => {})
+    expect(calls.map((c) => c.url)).toEqual([
+      '/api/resource-actions/core/Pod/evict/preview',
+      '/api/resource-actions/core/Pod/evict/execute',
+    ])
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['resources', 'pods'] })
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['resource', 'pods', 'shop', 'checkout-0'] })
   })
 
   it('wires WorkloadView Pod detail to exact /access, skips inactive drawer layers, and runs confirmed eviction', async () => {
