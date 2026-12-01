@@ -609,11 +609,15 @@ Switching contexts in the UI never rewrites your kubeconfig — `kubectl` keeps 
 
 While you're connected, Radar first checks that the new cluster answers and accepts your credentials. If it doesn't, Radar shows why and how to fix it, and your current cluster stays connected: **Back to** returns to it at once. If a switch fails after Radar has already left the previous cluster, the same button switches back to it.
 
-In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
+In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed; an open Logs tab keeps its lines, and **Stream** follows the new cluster. A change made from another tab that still shows the previous cluster is refused, and nothing changes on either cluster. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
 
 ### Expired credentials
 
 If an active context's credentials expire or are rejected, Radar disconnects cluster-backed work and retries automatically. After you re-authenticate, exec-based credentials are re-probed and static credentials are reloaded from kubeconfig on disk, so Radar can reconnect without a restart. Retries start after 30 seconds and back off to 5 minutes; a credential plugin that stops responding is retried less frequently.
+
+### When the API server stops answering
+
+If the cluster's API server stops answering while Radar is connected (a VPN drop, a laptop waking from sleep, an outage), Radar shows a banner and keeps showing the last state it received. Changes made in the UI are refused until the server answers again. The banner appears within about 30 seconds and clears on its own. An authenticating or mTLS proxy that answers on behalf of a down API server hides the outage.
 
 ### Integration settings when switching clusters
 
