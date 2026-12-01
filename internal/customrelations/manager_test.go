@@ -347,4 +347,3 @@ func TestOversizedRuleFileIsReportedNotRead(t *testing.T) {
 		t.Fatalf("oversized file %+v", f)
 	}
 }
-
