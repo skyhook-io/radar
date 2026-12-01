@@ -221,8 +221,8 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         );
           if (!firstOlder) return row;
           return [
-            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip}>
-              <div role="separator" aria-label={historyBoundary!.label} className="flex items-center gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
+            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip} wrapperClassName="block">
+              <div role="separator" tabIndex={0} aria-label={historyBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
                 {historyBoundary!.label}
               </div>
             </Tooltip>,

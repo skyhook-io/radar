@@ -10,6 +10,8 @@ import { ApplicationsView } from './ApplicationsView'
 let apps: AppRow[] = []
 const idle = { data: undefined, isLoading: false, isFetching: false, isPending: false, isSuccess: false, isError: false, error: null }
 let history: Omit<typeof idle, 'data'> & { data?: AppHistory }
+let timelineMode: 'local' | 'retained' = 'local'
+const historyReads: Array<{ kind: string; name: string }> = []
 
 vi.mock('../../api/client', () => ({
   useApplications: () => ({ ...idle, data: { applications: apps }, isSuccess: true, dataUpdatedAt: 0, refetch: () => {} }),
@@ -18,7 +20,10 @@ vi.mock('../../api/client', () => ({
   useHelmRelease: () => idle,
   useIssues: () => idle,
   useRadarFeature: () => ({ support: 'supported' }),
-  useWorkloadHistory: () => ({ data: undefined }),
+  useWorkloadHistory: (kind: string, _ns: string, name: string, _group?: string, enabled?: boolean) => {
+    if (enabled) historyReads.push({ kind, name })
+    return { data: undefined }
+  },
   useTopology: () => idle,
 }))
 vi.mock('../../api/workloadSource', () => ({
@@ -29,7 +34,7 @@ vi.mock('../../api/workloadSource', () => ({
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
 vi.mock('../../context/TimelineSource', () => ({
-  useTimelineSource: () => ({ capabilities: { mode: 'local' }, useEvents: () => ({ data: [], isLoading: false, isError: false }) }),
+  useTimelineSource: () => ({ capabilities: { mode: timelineMode }, useEvents: () => ({ data: [], isLoading: false, isError: false }) }),
 }))
 // The workload view's own content is out of scope here: the stub stands in for
 // any resource the user clicks inside it (a config chip or a topology node).
@@ -69,6 +74,8 @@ function LocationProbe() {
 
 beforeEach(() => {
   history = idle
+  timelineMode = 'local'
+  historyReads.length = 0
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -263,4 +270,22 @@ it('keeps the Environments panel past the code read limit and says why code is n
   const text = container.textContent ?? ''
   expect(text).toContain('13 workloads')
   expect(text).toContain("Code isn't compared for apps with more than 24 workloads across environments.")
+})
+
+it('dates the Deploys history start from a Deployment, StatefulSet or DaemonSet, and not on a retained store', async () => {
+  const job: AppWorkload = { kind: 'Job', group: 'batch', namespace: 'shop', name: 'migrate', health: 'healthy', ready: 1, desired: 1, restarts: 0 }
+  apps = [{ ...app('shop/app', ['web']), workloads: [job, deployment('web')] }]
+  await renderAt('/applications?app=shop%2Fapp&view=deploys')
+  expect(historyReads.length).toBeGreaterThan(0)
+  expect(historyReads.every((r) => r.kind === 'Deployment' && r.name === 'web')).toBe(true)
+
+  historyReads.length = 0
+  apps = [{ ...app('shop/jobs', []), workloads: [job] }]
+  await renderAt('/applications?app=shop%2Fjobs&view=deploys')
+  expect(historyReads).toHaveLength(0)
+
+  timelineMode = 'retained'
+  apps = [app('shop/app2', ['web'])]
+  await renderAt('/applications?app=shop%2Fapp2&view=deploys')
+  expect(historyReads).toHaveLength(0)
 })

@@ -233,6 +233,8 @@ export function ApplicationsView({
 // AppDetailRoute wires the OSS data hooks the shared ApplicationDetail can't:
 // the resources-view topology over the app's namespaces and the per-workload
 // WorkloadView. Split out so useTopology runs unconditionally (Rules of Hooks).
+const CODE_HISTORY_KINDS = new Set(["Deployment", "StatefulSet", "DaemonSet"]);
+
 function AppDetailRoute({
   app,
   apps,
@@ -763,9 +765,14 @@ function AppDetailRoute({
     () => appCodeChangesFromEvents(historyTimelineQuery.data ?? [], app.workloads ?? []),
     [app.workloads, historyTimelineQuery.data],
   );
-  // When recording started is process-wide, so any one workload's history
-  // coverage answers it for the whole app.
-  const boundaryWorkload = requestedDeploys ? appWorkloads[0] : undefined;
+  // When recording started is process-wide, so one workload's history
+  // coverage answers it for the whole app, but only for a kind Radar watches
+  // from startup and records code changes for (a Job's or Kueue workload's
+  // coverage can start later). A retained store keeps code rows across agent
+  // restarts, so the agent's start is no boundary there.
+  const boundaryWorkload = requestedDeploys && timelineSource.capabilities.mode !== "retained"
+    ? appWorkloads.find((w) => CODE_HISTORY_KINDS.has(w.kind) && (w.group ?? "apps") === "apps")
+    : undefined;
   const boundaryHistory = useWorkloadHistory(
     boundaryWorkload?.kind ?? "",
     boundaryWorkload?.namespace ?? "",

@@ -336,6 +336,9 @@ describe('ApplicationDeploys code rows', () => {
     const html = renderToStaticMarkup(<ApplicationDeploys source={src} records={[older]} codeChanges={[{ ...change, timestamp: '2026-11-23T13:00:00Z' }]} historyBoundary={boundary} />)
     expect(html).toContain('Radar started recording code changes at 12:00')
     expect(html.indexOf('Radar started recording')).toBeLessThan(html.indexOf('ddddddd'))
+    // A full-width, focusable separator (its tooltip holds the storage hint).
+    expect(html).toMatch(/<span class="[^"]*\bblock\b[^"]*"[^>]*><div role="separator" tabindex="0"/)
+    expect(html).toContain('focus-visible:ring-accent')
     const recentOnly = renderToStaticMarkup(<ApplicationDeploys source={src} records={[]} codeChanges={[{ ...change, timestamp: '2026-11-23T13:00:00Z' }]} historyBoundary={boundary} />)
     expect(recentOnly).not.toContain('Radar started recording')
   })
