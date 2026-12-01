@@ -101,10 +101,10 @@ func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
 		e.From = ev.Revision.Origin
 	case ev.Revision != nil:
 		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.Revision.Value), Reason: ev.Revision.Suspect}
-	case ev.RevisionCandidate != nil:
-		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.RevisionCandidate.Value), Reason: runningCodeTagOnly}
 	case img.Unknown != nil && img.Unknown.Reason == images.SourceUnknownNotRead:
 		e.State = runningCodeStateNotRead
+	case ev.RevisionCandidate != nil:
+		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.RevisionCandidate.Value), Reason: runningCodeTagOnly}
 	default:
 		e.State = runningCodeStateUnknown
 		switch {
@@ -180,7 +180,12 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		// or a missing time marks nothing.
 		newest := ""
 		ties := 0
+		allTimed := true
 		for _, s := range slots {
+			if s.newest == "" {
+				allTimed = false
+				continue
+			}
 			switch {
 			case s.newest > newest:
 				newest, ties = s.newest, 1
@@ -197,7 +202,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 			e.SetBy = resp.ImageSetBy[name].Manager
 			if len(slots) > 1 {
 				e.Pods = s.pods
-				e.Newest = newest != "" && ties == 1 && s.newest == newest
+				e.Newest = allTimed && newest != "" && ties == 1 && s.newest == newest
 			}
 			out.Containers = append(out.Containers, e)
 		}

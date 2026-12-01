@@ -137,8 +137,8 @@ func TestGetResourceRunningCode_CacheOnlyStates(t *testing.T) {
 	if e := runningCodeEntryByName(t, cold.RunningCode, "app"); e.State != "not_read" || e.Commit != "" || e.Unverified != nil {
 		t.Fatalf("cold app = %+v, want not_read", e)
 	}
-	if e := runningCodeEntryByName(t, cold.RunningCode, "web"); e.Unverified == nil || e.Unverified.Value != "3bddd44" || e.Unverified.Reason != "tag_only" || e.State != "" {
-		t.Fatalf("cold web = %+v, want tag_only from the Pod's image tag", e)
+	if e := runningCodeEntryByName(t, cold.RunningCode, "web"); e.State != "not_read" || e.Unverified != nil {
+		t.Fatalf("cold web = %+v, want not_read before the registry is read", e)
 	}
 	if e := runningCodeEntryByName(t, cold.RunningCode, "proxy"); e.State != "not_read" {
 		t.Fatalf("cold proxy = %+v, want not_read", e)
@@ -169,7 +169,7 @@ func TestGetResourceRunningCode_CacheOnlyStates(t *testing.T) {
 	t.Logf("warm runningCode: %s", mustJSON(t, warm.RunningCode))
 	want := map[string]mcpRunningCodeEntry{
 		"app": {Name: "app", Repo: "github.com/koala-tests/radar-source-fixtures", Commit: "8d2a797", From: imagesource.OriginOCILabel},
-		"web": {Name: "web", Repo: "github.com/acme/web", Unverified: &mcpUnverifiedCommit{Value: "3bddd44", Reason: "tag_only"}},
+		"web": {Name: "web", Repo: "github.com/acme/web", Unverified: &mcpUnverifiedCommit{Value: "3bddd44abcdef", Reason: "tag_only"}},
 		// The repository comes from the Pod's env and the revision from an
 		// inheritable label, so the pairing is unverified.
 		"lib":   {Name: "lib", Repo: "github.com/acme/lib", Unverified: &mcpUnverifiedCommit{Value: "eeeeeee", Reason: imagesource.SuspectUnpaired}},
@@ -243,12 +243,12 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 		return imagesource.Evidence{Revision: &imagesource.Fact{Value: v, Origin: imagesource.OriginProvenance}}
 	}
 	resp := &server.WorkloadSourceResponse{Images: []images.ImageSource{
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 3, Digest: "sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:00:00Z"},
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:05:00Z"},
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:2", Source: rev("2222222bbbb"), NewestPodAt: "2026-11-30T09:00:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 3, Digest: "sha256:1", Platform: "linux/amd64", Source: rev("1111111" + strings.Repeat("a", 33)), NewestPodAt: "2026-11-29T10:00:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:1", Platform: "linux/arm64", Source: rev("1111111" + strings.Repeat("a", 33)), NewestPodAt: "2026-11-29T10:05:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:2", Source: rev("2222222" + strings.Repeat("b", 33)), NewestPodAt: "2026-11-30T09:00:00Z"},
 		{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 6, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownAuthRequired}},
-		{Container: "migrate", Kind: images.ContainerKindInit, Pods: 6, Source: rev("3333333cccc")},
-		{Container: "debug", Kind: images.ContainerKindEphemeral, Pods: 1, Source: rev("4444444dddd")},
+		{Container: "migrate", Kind: images.ContainerKindInit, Pods: 6, Source: rev("3333333" + strings.Repeat("c", 33))},
+		{Container: "debug", Kind: images.ContainerKindEphemeral, Pods: 1, Source: rev("4444444" + strings.Repeat("d", 33))},
 	}}
 	got := projectMCPRunningCode(resp)
 	want := []mcpRunningCodeEntry{
@@ -294,12 +294,12 @@ func TestProjectMCPRunningCode_SinceAndSetBy(t *testing.T) {
 	resp := &server.WorkloadSourceResponse{
 		Images: []images.ImageSource{
 			// One digest on two platforms: the same since.
-			{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "r@sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa"), RunningSince: "2026-11-30T09:02:00Z"},
-			{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "r@sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa"), RunningSince: "2026-11-30T09:02:00Z"},
+			{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "r@sha256:1", Platform: "linux/amd64", Source: rev("1111111" + strings.Repeat("a", 33)), RunningSince: "2026-11-30T09:02:00Z"},
+			{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "r@sha256:1", Platform: "linux/arm64", Source: rev("1111111" + strings.Repeat("a", 33)), RunningSince: "2026-11-30T09:02:00Z"},
 			// One commit in two digests started at different times: no single since.
-			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:1", Source: rev("2222222bbbb"), RunningSince: "2026-11-29T08:00:00Z"},
-			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:2", Source: rev("2222222bbbb"), RunningSince: "2026-11-30T08:00:00Z"},
-			{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 3, Digest: "m@sha256:1", Source: rev("3333333cccc")},
+			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:1", Source: rev("2222222" + strings.Repeat("b", 33)), RunningSince: "2026-11-29T08:00:00Z"},
+			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:2", Source: rev("2222222" + strings.Repeat("b", 33)), RunningSince: "2026-11-30T08:00:00Z"},
+			{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 3, Digest: "m@sha256:1", Source: rev("3333333" + strings.Repeat("c", 33))},
 		},
 		ImageSetBy: map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller", Operation: "Update"}},
 	}
@@ -324,8 +324,8 @@ func TestProjectMCPConfigRevision(t *testing.T) {
 		{"nothing recorded", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{}}, nil},
 		{"sha shortened", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: strings.Repeat("c", 40)}}}, &mcpConfigRevision{Manager: mgr, Revision: "ccccccc"}},
 		{"chart version kept", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Chart: "api", Revision: "1.4.2"}}}, &mcpConfigRevision{Manager: mgr, Revision: "1.4.2"}},
-		{"multi-source agree", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1234"}, {Ref: "values"}, {Revision: "abcdef1234"}}}, &mcpConfigRevision{Manager: mgr, Revision: "abcdef1"}},
-		{"multi-source differ", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1234"}, {Revision: "1.4.2"}}}, nil},
+		{"multi-source agree", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1" + strings.Repeat("0", 33)}, {Ref: "values"}, {Revision: "abcdef1" + strings.Repeat("0", 33)}}}, &mcpConfigRevision{Manager: mgr, Revision: "abcdef1"}},
+		{"multi-source differ", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1" + strings.Repeat("0", 33)}, {Revision: "1.4.2"}}}, nil},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -535,5 +535,64 @@ func TestRunningCodeRowsRequireGetPodsOverMCP(t *testing.T) {
 		if !strings.Contains(resBody, "plain-marker") {
 			t.Fatalf("%s: get_resource include=changes missing workload change: %s", user, resBody)
 		}
+	}
+}
+
+func TestMCPRunningCodeCompactCommitNewestAndNotRead(t *testing.T) {
+	// compactCommit / shortCommitRevision shorten only 40- or 64-char hex SHAs.
+	sha40 := "8d2a797" + strings.Repeat("a", 33)
+	sha64 := "9f1b2c3" + strings.Repeat("b", 57)
+	fluxRev := "main@sha1:" + sha40
+	cases := []struct {
+		in, wantCompact, wantShort string
+	}{
+		{sha40, "8d2a797", "8d2a797"},
+		{sha64, "9f1b2c3", "9f1b2c3"},
+		{"20260412", "20260412", ""},
+		{"3bddd44abcdef", "3bddd44abcdef", ""},
+		{fluxRev, fluxRev, ""},
+	}
+	for _, tc := range cases {
+		if got := compactCommit(tc.in); got != tc.wantCompact {
+			t.Errorf("compactCommit(%q) = %q, want %q", tc.in, got, tc.wantCompact)
+		}
+		if got := shortCommitRevision(tc.in); got != tc.wantShort {
+			t.Errorf("shortCommitRevision(%q) = %q, want %q", tc.in, got, tc.wantShort)
+		}
+	}
+
+	// newest: true is set only when every slot has a start time and one is strictly newest.
+	rev := func(v string) imagesource.Evidence {
+		return imagesource.Evidence{Revision: &imagesource.Fact{Value: v, Origin: imagesource.OriginProvenance}}
+	}
+	missingTime := projectMCPRunningCode(&server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:1", Source: rev(sha40), NewestPodAt: "2026-11-30T09:00:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:2", Source: rev(sha64), NewestPodAt: ""},
+	}})
+	for _, c := range missingTime.Containers {
+		if c.Newest {
+			t.Fatalf("missing start time on a sibling slot must not mark any slot newest: %+v", missingTime.Containers)
+		}
+	}
+
+	// not_read takes precedence over a tag-derived revisionCandidate.
+	cand := imagesource.Evidence{RevisionCandidate: &imagesource.Fact{Value: "20260412", Origin: imagesource.OriginImageTag}}
+	coldEntry := runningCodeEntry(images.ImageSource{
+		Container: "web",
+		Kind:      images.ContainerKindContainer,
+		Source:    cand,
+		Unknown:   &images.SourceUnknown{Reason: images.SourceUnknownNotRead},
+	})
+	if coldEntry.State != runningCodeStateNotRead || coldEntry.Unverified != nil {
+		t.Fatalf("cold tag candidate = %+v, want state=not_read and no unverified", coldEntry)
+	}
+	warmEntry := runningCodeEntry(images.ImageSource{
+		Container: "web",
+		Kind:      images.ContainerKindContainer,
+		Source:    cand,
+		Unknown:   &images.SourceUnknown{Reason: images.SourceUnknownNoMetadata},
+	})
+	if warmEntry.State != "" || warmEntry.Unverified == nil || warmEntry.Unverified.Value != "20260412" || warmEntry.Unverified.Reason != runningCodeTagOnly {
+		t.Fatalf("warm tag candidate = %+v, want unverified tag_only 20260412", warmEntry)
 	}
 }

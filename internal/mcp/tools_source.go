@@ -95,7 +95,7 @@ type mcpDeployment struct {
 }
 
 func shortCommitRevision(rev string) string {
-	if len(rev) < 7 {
+	if len(rev) != 40 && len(rev) != 64 {
 		return ""
 	}
 	for i := 0; i < len(rev); i++ {
