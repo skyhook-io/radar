@@ -52,7 +52,9 @@ func registerScalarActions(e *Engine) error {
 	for _, fk := range gitops.FluxKinds() {
 		var check func(live *unstructured.Unstructured, targetDesc string) error
 		if fk.GVR.Group == "source.toolkit.fluxcd.io" && fk.Kind == "HelmRepository" {
-			check = rejectOCIHelmRepository
+			check = func(live *unstructured.Unstructured, targetDesc string) error {
+				return rejectOCIHelmRepository(live, targetDesc, "spec.suspend is ignored by Flux")
+			}
 		}
 		for _, tc := range []struct {
 			verb       string
@@ -99,7 +101,7 @@ func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, strin
 	return resolveServedGVR(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource)(resolver)
 }
 
-func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc string) error {
+func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc, ignoredReason string) error {
 	val, found, err := unstructured.NestedFieldNoCopy(live.Object, "spec", "type")
 	if err != nil {
 		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", err)
@@ -112,7 +114,7 @@ func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc string)
 		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", fmt.Errorf("expected string, got %T", val))
 	}
 	if strings.EqualFold(strings.TrimSpace(repoType), "oci") {
-		return ErrActionNotApplicable(targetDesc+" uses spec.type=oci, where spec.suspend is ignored by Flux", nil)
+		return ErrActionNotApplicable(targetDesc+" uses spec.type=oci, where "+ignoredReason, nil)
 	}
 	return nil
 }

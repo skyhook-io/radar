@@ -443,6 +443,19 @@
         "observe": false
       },
       {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "helm.toolkit.fluxcd.io/HelmRelease/resume",
         "actionVersion": 1,
         "family": "fluxcd",
@@ -460,6 +473,19 @@
         "actionVersion": 1,
         "family": "fluxcd",
         "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -521,6 +547,19 @@
         "observe": false
       },
       {
+        "id": "source.toolkit.fluxcd.io/Bucket/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "source.toolkit.fluxcd.io/Bucket/resume",
         "actionVersion": 1,
         "family": "fluxcd",
@@ -538,6 +577,19 @@
         "actionVersion": 1,
         "family": "fluxcd",
         "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,
@@ -573,6 +625,19 @@
         "observe": false
       },
       {
+        "id": "source.toolkit.fluxcd.io/HelmChart/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "source.toolkit.fluxcd.io/HelmChart/resume",
         "actionVersion": 1,
         "family": "fluxcd",
@@ -599,6 +664,19 @@
         "observe": false
       },
       {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "source.toolkit.fluxcd.io/HelmRepository/resume",
         "actionVersion": 1,
         "family": "fluxcd",
@@ -616,6 +694,19 @@
         "actionVersion": 1,
         "family": "fluxcd",
         "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/reconcile",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "reconcile",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,

@@ -1404,6 +1404,39 @@ func argoRollbackSyncOperation(app *unstructured.Unstructured, entry map[string]
 
 // --- FluxCD operations ---
 
+// FluxReconcileRequestedAtAnnotation is written by Flux reconciliation requests
+// so the owning controller triggers a reconcile loop.
+const FluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
+
+// BuildFluxReconcileMergePatch builds the JSON merge patch that sets
+// metadata.annotations[reconcile.fluxcd.io/requestedAt]. When uid and
+// resourceVersion are both non-empty, both are included in metadata as
+// optimistic concurrency guards. Passing only one of uid or resourceVersion,
+// or an empty requestedAt, returns an error.
+func BuildFluxReconcileMergePatch(uid, resourceVersion, requestedAt string) ([]byte, error) {
+	if strings.TrimSpace(requestedAt) == "" {
+		return nil, errors.New("requestedAt must not be empty")
+	}
+	hasUID := strings.TrimSpace(uid) != ""
+	hasRV := strings.TrimSpace(resourceVersion) != ""
+	if hasUID != hasRV {
+		return nil, errors.New("uid and resourceVersion must both be set or both be empty")
+	}
+	if (uid != "" && !hasUID) || (resourceVersion != "" && !hasRV) {
+		return nil, errors.New("uid and resourceVersion must not be whitespace")
+	}
+	meta := map[string]any{
+		"annotations": map[string]string{
+			FluxReconcileRequestedAtAnnotation: requestedAt,
+		},
+	}
+	if hasUID {
+		meta["uid"] = uid
+		meta["resourceVersion"] = resourceVersion
+	}
+	return json.Marshal(map[string]any{"metadata": meta})
+}
+
 // ReconcileFlux triggers a reconciliation on a FluxCD resource.
 func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxKindEntry, namespace, name string) (OperationResult, error) {
 	// Pre-flight GET so we can return ErrResourceTerminating cleanly.
@@ -1425,15 +1458,16 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	}
 
 	timestamp := time.Now().Format(time.RFC3339Nano)
-	patch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
+	patchBytes, err := BuildFluxReconcileMergePatch("", "", timestamp)
+	if err != nil {
+		return OperationResult{}, fmt.Errorf("failed to marshal patch: %w", err)
 	}
 
-	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, patch); err != nil {
+	_, err = dynClient.Resource(entry.GVR).Namespace(namespace).Patch(
+		ctx, name, types.MergePatchType, patchBytes, metav1.PatchOptions{},
+	)
+	err = ClassifyPermissionError(err, "patch", entry.GVR, namespace, name)
+	if err != nil {
 		if apierrors.IsNotFound(err) {
 			return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s not found: %w", entry.Kind, namespace, name, err)
 		}
@@ -1607,6 +1641,17 @@ func SyncFluxWithSource(ctx context.Context, dynClient dynamic.Interface, kind, 
 type FluxSyncTarget struct {
 	Entry           FluxKindEntry
 	Namespace, Name string
+}
+
+// SupportsFluxReconcile reports whether the canonical Flux kind honors
+// reconcile.fluxcd.io/requestedAt reconciliation requests.
+func SupportsFluxReconcile(kind string) bool {
+	switch kind {
+	case "GitRepository", "OCIRepository", "HelmRepository", "HelmChart", "Bucket", "Kustomization", "HelmRelease":
+		return true
+	default:
+		return false
+	}
 }
 
 // SupportsFluxSyncWithSource reports whether the canonical Flux kind can start a source-chain sync.

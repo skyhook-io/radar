@@ -112,13 +112,19 @@ func TestDefaultEngineCatalogMatchesSharedFixtureAndRegistry(t *testing.T) {
 	}
 }
 
-func TestPublicCatalogFluxSuspendResumeBidirectionalParity(t *testing.T) {
-	// Derive the authoritative Flux suspend/resume action set from pkg/gitops's
-	// single provider kind table via the internal provider helpers.
+func TestPublicCatalogFluxBidirectionalParity(t *testing.T) {
+	// Derive the authoritative public Flux action set from pkg/gitops's
+	// single provider kind table: suspend + resume for all kinds (16) plus
+	// reconcile for kinds where SupportsFluxReconcile is true (7) = 23.
 	wantFluxIDs := append(FluxActionIDs("suspend"), FluxActionIDs("resume")...)
+	for _, fk := range gitops.FluxKinds() {
+		if gitops.SupportsFluxReconcile(fk.Kind) {
+			wantFluxIDs = append(wantFluxIDs, ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Verb: "reconcile"}.ID())
+		}
+	}
 	slices.Sort(wantFluxIDs)
-	if wantCount := len(gitops.FluxKinds()) * 2; len(wantFluxIDs) != wantCount || wantCount != 16 {
-		t.Fatalf("provider Flux suspend/resume IDs = %d (want %d from %d kinds)", len(wantFluxIDs), wantCount, len(gitops.FluxKinds()))
+	if len(wantFluxIDs) != 23 {
+		t.Fatalf("provider public Flux IDs = %d (want 23)", len(wantFluxIDs))
 	}
 
 	// Collect every Flux entry in the dependency-light public catalog, checking
@@ -143,16 +149,16 @@ func TestPublicCatalogFluxSuspendResumeBidirectionalParity(t *testing.T) {
 	}
 	slices.Sort(gotFluxIDs)
 
-	// Exact bidirectional parity: public Flux entries == provider-derived suspend/resume IDs.
+	// Exact bidirectional parity: public Flux entries == provider-derived suspend/resume + reconcile IDs.
 	if !slices.Equal(gotFluxIDs, wantFluxIDs) {
-		t.Fatalf("public Flux catalog IDs drifted from provider-derived suspend/resume IDs:\npublic:   %v\nprovider: %v", gotFluxIDs, wantFluxIDs)
+		t.Fatalf("public Flux catalog IDs drifted from provider-derived IDs:\npublic:   %v\nprovider: %v", gotFluxIDs, wantFluxIDs)
 	}
 
-	// Internal registry Flux suspend/resume entries must match identically, while
-	// reconcile and sync-with-source stay out of the public catalog and DefaultEngine.
+	// Internal registry Flux entries must match identically for public actions, while
+	// Alert/reconcile and sync-with-source stay out of the public catalog and DefaultEngine.
 	reg := Default()
 	eng := DefaultEngine()
-	var regSuspendResume []ActionID
+	var regPublicFlux []ActionID
 	for _, id := range reg.FamilyActionIDs(FamilyFluxCD) {
 		entry, ok := reg.LookupByID(id)
 		if !ok {
@@ -160,20 +166,31 @@ func TestPublicCatalogFluxSuspendResumeBidirectionalParity(t *testing.T) {
 		}
 		switch entry.Key.Verb {
 		case "suspend", "resume":
-			regSuspendResume = append(regSuspendResume, id)
-		case "reconcile", "sync-with-source":
+			regPublicFlux = append(regPublicFlux, id)
+		case "reconcile":
+			if gitops.SupportsFluxReconcile(entry.Key.Kind) {
+				regPublicFlux = append(regPublicFlux, id)
+				continue
+			}
 			if _, ok := pkgactions.LookupCatalogEntry(id); ok {
-				t.Errorf("non-suspend Flux action %q must not be in public catalog", id)
+				t.Errorf("unsupported Flux reconcile action %q must not be in public catalog", id)
 			}
 			if _, ok := eng.Lookup(id); ok {
-				t.Errorf("non-suspend Flux action %q must not be in DefaultEngine", id)
+				t.Errorf("unsupported Flux reconcile action %q must not be in DefaultEngine", id)
+			}
+		case "sync-with-source":
+			if _, ok := pkgactions.LookupCatalogEntry(id); ok {
+				t.Errorf("Flux sync-with-source action %q must not be in public catalog", id)
+			}
+			if _, ok := eng.Lookup(id); ok {
+				t.Errorf("Flux sync-with-source action %q must not be in DefaultEngine", id)
 			}
 		default:
 			t.Errorf("unexpected Flux verb %q for %q", entry.Key.Verb, id)
 		}
 	}
-	slices.Sort(regSuspendResume)
-	if !slices.Equal(regSuspendResume, gotFluxIDs) {
-		t.Fatalf("registry Flux suspend/resume IDs = %v, want %v", regSuspendResume, gotFluxIDs)
+	slices.Sort(regPublicFlux)
+	if !slices.Equal(regPublicFlux, gotFluxIDs) {
+		t.Fatalf("registry public Flux IDs = %v, want %v", regPublicFlux, gotFluxIDs)
 	}
 }

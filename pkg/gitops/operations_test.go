@@ -2811,3 +2811,56 @@ func TestSetArgoAutoSyncProbesOnceAcrossConflicts(t *testing.T) {
 		t.Fatalf("automated = %#v, want enabled: false", automated)
 	}
 }
+
+func TestFluxReconcileHelpers(t *testing.T) {
+	wantSupported := map[string]bool{
+		"GitRepository":  true,
+		"OCIRepository":  true,
+		"HelmRepository": true,
+		"HelmChart":      true,
+		"Bucket":         true,
+		"Kustomization":  true,
+		"HelmRelease":    true,
+		"Alert":          false,
+		"kustomization":  false,
+		"Unknown":        false,
+	}
+	for kind, want := range wantSupported {
+		if got := SupportsFluxReconcile(kind); got != want {
+			t.Errorf("SupportsFluxReconcile(%q) = %v, want %v", kind, got, want)
+		}
+	}
+
+	const ts = "2026-12-01T10:00:00Z"
+	uncond, err := BuildFluxReconcileMergePatch("", "", ts)
+	if err != nil {
+		t.Fatalf("unconditional BuildFluxReconcileMergePatch: %v", err)
+	}
+	if want := `{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"2026-12-01T10:00:00Z"}}}`; string(uncond) != want {
+		t.Fatalf("unconditional patch = %s, want %s", uncond, want)
+	}
+
+	guarded, err := BuildFluxReconcileMergePatch("uid-1", "42", ts)
+	if err != nil {
+		t.Fatalf("guarded BuildFluxReconcileMergePatch: %v", err)
+	}
+	if want := `{"metadata":{"annotations":{"reconcile.fluxcd.io/requestedAt":"2026-12-01T10:00:00Z"},"resourceVersion":"42","uid":"uid-1"}}`; string(guarded) != want {
+		t.Fatalf("guarded patch = %s, want %s", guarded, want)
+	}
+
+	for _, tc := range []struct {
+		name, uid, rv, req string
+	}{
+		{"empty requestedAt", "uid-1", "42", ""},
+		{"whitespace requestedAt", "uid-1", "42", "   "},
+		{"uid only", "uid-1", "", ts},
+		{"rv only", "", "42", ts},
+		{"whitespace uid", " ", "42", ts},
+		{"whitespace rv", "uid-1", " ", ts},
+		{"both whitespace", " ", " ", ts},
+	} {
+		if _, err := BuildFluxReconcileMergePatch(tc.uid, tc.rv, tc.req); err == nil {
+			t.Errorf("BuildFluxReconcileMergePatch(%s) unexpectedly succeeded", tc.name)
+		}
+	}
+}

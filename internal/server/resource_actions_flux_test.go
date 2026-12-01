@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	authv1 "k8s.io/api/authorization/v1"
 
@@ -804,5 +805,541 @@ func TestLegacyFluxSuspendResumeRoutesKeepExactReadsAndUnconditionalPatch(t *tes
 		if gotPatches[0].ContentType != "application/merge-patch+json" || gotPatches[0].Body != tc.wantBody {
 			t.Fatalf("legacy %s patch = %+v, want unconditional %s", tc.verb, gotPatches[0], tc.wantBody)
 		}
+	}
+}
+
+func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
+	objects := map[string]map[string]any{}
+	for _, fk := range gitops.FluxKinds() {
+		if !gitops.SupportsFluxReconcile(fk.Kind) {
+			continue
+		}
+		apiVersion := fk.GVR.GroupVersion().String()
+		name := strings.ToLower(fk.Kind) + "-demo"
+		path := "/apis/" + apiVersion + "/namespaces/flux-system/" + fk.GVR.Resource + "/" + name
+		spec := map[string]any{"interval": "5m"}
+		if fk.Kind == "HelmRepository" {
+			spec["type"] = "default"
+		}
+		objects[path] = resourceActionFluxObject(apiVersion, fk.Kind, "flux-system", name, "uid-"+name, "10", spec)
+	}
+
+	var (
+		mu        sync.Mutex
+		sarChecks []authv1.ResourceAttributes
+	)
+	s, calls := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			var review authv1.SelfSubjectAccessReview
+			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			sarChecks = append(sarChecks, *review.Spec.ResourceAttributes)
+			review.APIVersion = authv1.SchemeGroupVersion.String()
+			review.Kind = "SelfSubjectAccessReview"
+			review.Status.Allowed = true
+			_ = json.NewEncoder(w).Encode(review)
+			return
+		}
+		obj, ok := objects[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(obj)
+		case http.MethodPatch:
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			meta := obj["metadata"].(map[string]any)
+			if pMeta, ok := patch["metadata"].(map[string]any); ok {
+				if pAnn, ok := pMeta["annotations"].(map[string]any); ok {
+					ann, _ := meta["annotations"].(map[string]any)
+					if ann == nil {
+						ann = map[string]any{}
+						meta["annotations"] = ann
+					}
+					for k, v := range pAnn {
+						ann[k] = v
+					}
+				}
+			}
+			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	for _, fk := range gitops.FluxKinds() {
+		if !gitops.SupportsFluxReconcile(fk.Kind) {
+			continue
+		}
+		name := strings.ToLower(fk.Kind) + "-demo"
+		apiVersion := fk.GVR.GroupVersion().String()
+		wantPatchPath := "/apis/" + apiVersion + "/namespaces/flux-system/" + fk.GVR.Resource + "/" + name
+		basePath := "/api/resource-actions/" + fk.GVR.Group + "/" + fk.Kind + "/reconcile"
+
+		t.Run(fk.Kind, func(t *testing.T) {
+			representative := fk.Kind == "Kustomization"
+			if representative {
+				mu.Lock()
+				sarChecks = nil
+				mu.Unlock()
+				accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/access",
+					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
+				if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
+					t.Fatalf("access = (%d, %s), want 200 allowed", accRec.Code, accRec.Body.String())
+				}
+				mu.Lock()
+				gotChecks := append([]authv1.ResourceAttributes(nil), sarChecks...)
+				mu.Unlock()
+				if len(gotChecks) != 2 ||
+					gotChecks[0].Group != fk.GVR.Group || gotChecks[0].Version != fk.GVR.Version || gotChecks[0].Resource != fk.GVR.Resource ||
+					gotChecks[0].Namespace != "flux-system" || gotChecks[0].Name != name || gotChecks[0].Verb != "get" ||
+					gotChecks[1].Group != fk.GVR.Group || gotChecks[1].Version != fk.GVR.Version || gotChecks[1].Resource != fk.GVR.Resource ||
+					gotChecks[1].Namespace != "flux-system" || gotChecks[1].Name != name || gotChecks[1].Verb != "patch" {
+					t.Fatalf("unexpected SAR checks = %+v", gotChecks)
+				}
+			}
+
+			rec := doD4Request(t, s.router, http.MethodPost, basePath+"/preview",
+				map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("reconcile preview = %d: %s", rec.Code, rec.Body.String())
+			}
+			var prev pkgactions.PreviewResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
+				t.Fatal(err)
+			}
+			if prev.Target.APIVersion != apiVersion || prev.FromPreview.APIVersion != apiVersion {
+				t.Fatalf("apiVersion = (%q, %q), want %q", prev.Target.APIVersion, prev.FromPreview.APIVersion, apiVersion)
+			}
+			if len(prev.Facts) != 0 {
+				t.Fatalf("Flux reconcile preview facts = %+v, want empty {}", prev.Facts)
+			}
+			if prev.Summary != "Request reconciliation for "+fk.Kind+" flux-system/"+name {
+				t.Fatalf("summary = %q", prev.Summary)
+			}
+			if len(prev.Changes) != 1 || len(prev.Changes[0].Deltas) != 1 ||
+				prev.Changes[0].Deltas[0].Path != "/metadata/annotations/reconcile.fluxcd.io~1requestedAt" ||
+				prev.Changes[0].Deltas[0].Before != nil || prev.Changes[0].Deltas[0].After != "<generated-at-execute>" {
+				t.Fatalf("reconcile changes = %+v", prev.Changes)
+			}
+
+			rec = doD4Request(t, s.router, http.MethodPost, basePath+"/execute", pkgactions.ExecuteRequest{
+				Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
+				ExecutionID: "exec-rec-" + name,
+				FromPreview: &prev.FromPreview,
+			}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("reconcile execute = %d: %s", rec.Code, rec.Body.String())
+			}
+			var execResp pkgactions.ExecuteResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &execResp)
+			if execResp.Outcome != pkgactions.OutcomeApplied || len(execResp.Effects) != 1 || execResp.Effects[0].Object.APIVersion != apiVersion {
+				t.Fatalf("reconcile execute resp = %+v", execResp)
+			}
+
+			lastCall := (*calls)[len(*calls)-1]
+			if lastCall.Method != http.MethodPatch || lastCall.Path != wantPatchPath || lastCall.ContentType != "application/merge-patch+json" ||
+				!strings.Contains(lastCall.Body, `"uid":"uid-`+name+`"`) || !strings.Contains(lastCall.Body, `"resourceVersion":"10"`) ||
+				strings.Contains(lastCall.Body, "radar.skyhook.io") {
+				t.Fatalf("reconcile patch call = %+v", lastCall)
+			}
+			var patchObj map[string]any
+			if err := json.Unmarshal([]byte(lastCall.Body), &patchObj); err != nil {
+				t.Fatalf("decode patch body: %v", err)
+			}
+			writtenTS, _ := patchObj["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation].(string)
+			if _, err := time.Parse(time.RFC3339Nano, writtenTS); err != nil {
+				t.Fatalf("patch requestedAt = %q, want RFC3339Nano: %v", writtenTS, err)
+			}
+
+			if representative {
+				obsRec := doD4Request(t, s.router, http.MethodPost, basePath+"/observe", pkgactions.ObserveRequest{
+					ExecutionID: "exec-obs-" + name,
+					Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
+					FromPreview: &prev.FromPreview,
+				}, nil)
+				if obsRec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("observe status = %d, want 422: %s", obsRec.Code, obsRec.Body.String())
+				}
+				if e := decodeD4Error(t, obsRec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+					t.Fatalf("observe error = %+v", e)
+				}
+			}
+		})
+	}
+
+	// Alert/reconcile is statically omitted from the generic Resource Actions catalog -> 404 action_not_found.
+	for _, stage := range []string{"preview", "execute"} {
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/notification.toolkit.fluxcd.io/Alert/reconcile/"+stage,
+			`{"target":{"namespace":"flux-system","name":"pager"}}`, nil)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("Alert reconcile %s status = %d, want 404: %s", stage, rec.Code, rec.Body.String())
+		}
+		if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotFound || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+			t.Fatalf("Alert reconcile %s error = %+v", stage, e)
+		}
+	}
+}
+
+func TestMountedD4FluxReconcileSemantics(t *testing.T) {
+	resources := fluxTestAPIResources(map[string]string{
+		"OCIRepository": "v1beta2",
+		"Bucket":        "",
+	})
+
+	objects := map[string]map[string]any{
+		"/apis/source.toolkit.fluxcd.io/v1beta2/namespaces/flux-system/ocirepositories/app-oci": resourceActionFluxObject(
+			"source.toolkit.fluxcd.io/v1beta2", "OCIRepository", "flux-system", "app-oci", "uid-oci-1", "7", map[string]any{"url": "oci://example/app"},
+		),
+		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/suspended": resourceActionFluxObject(
+			"kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "suspended", "uid-susp", "10", map[string]any{"interval": "5m", "suspend": true},
+		),
+		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/bad-suspend": resourceActionFluxObject(
+			"kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "bad-suspend", "uid-badsusp", "10", map[string]any{"interval": "5m", "suspend": "yes"},
+		),
+		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/empty-spec": resourceActionFluxObject(
+			"kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "empty-spec", "uid-empty", "10", map[string]any{},
+		),
+		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/terminating": func() map[string]any {
+			obj := resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "terminating", "uid-term", "10", map[string]any{"interval": "5m"})
+			obj["metadata"].(map[string]any)["deletionTimestamp"] = "2026-12-01T00:00:00Z"
+			return obj
+		}(),
+		"/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/helmrepositories/oci-repo": resourceActionFluxObject(
+			"source.toolkit.fluxcd.io/v1", "HelmRepository", "flux-system", "oci-repo", "uid-oci-hr", "10", map[string]any{"type": "oci", "url": "oci://example/charts"},
+		),
+		"/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/helmrepositories/switches-to-oci": resourceActionFluxObject(
+			"source.toolkit.fluxcd.io/v1", "HelmRepository", "flux-system", "switches-to-oci", "uid-switch-hr", "10", map[string]any{"type": "default", "url": "https://example.com/charts"},
+		),
+		"/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/apps": func() map[string]any {
+			obj := resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-apps", "10", map[string]any{"interval": "5m", "path": "./v1"})
+			obj["metadata"].(map[string]any)["annotations"] = map[string]any{
+				gitops.FluxReconcileRequestedAtAnnotation: "secret-opaque-token",
+			}
+			return obj
+		}(),
+	}
+
+	var (
+		mu          sync.Mutex
+		bucketCalls int
+		onPatch     func(path string, patch map[string]any) (int, map[string]any)
+	)
+	s, calls := setupInProcessK8sStubWithResources(t, resources, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if strings.Contains(r.URL.Path, "/buckets/") {
+			bucketCalls++
+		}
+		obj, ok := objects[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(obj)
+		case http.MethodPatch:
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if onPatch != nil {
+				status, resp := onPatch(r.URL.Path, patch)
+				if status != 0 {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(resp)
+					return
+				}
+			}
+			meta := obj["metadata"].(map[string]any)
+			if pMeta, ok := patch["metadata"].(map[string]any); ok {
+				if pAnn, ok := pMeta["annotations"].(map[string]any); ok {
+					ann, _ := meta["annotations"].(map[string]any)
+					if ann == nil {
+						ann = map[string]any{}
+						meta["annotations"] = ann
+					}
+					for k, v := range pAnn {
+						ann[k] = v
+					}
+				}
+			}
+			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	// 1. Alternate served version (OCIRepository v1beta2) and unavailable kind (Bucket omitted -> 409, zero API calls).
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/OCIRepository/reconcile/preview",
+		`{"target":{"namespace":"flux-system","name":"app-oci"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("v1beta2 OCIRepository preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var ociPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &ociPrev)
+	if ociPrev.Target.APIVersion != "source.toolkit.fluxcd.io/v1beta2" {
+		t.Fatalf("OCIRepository apiVersion = %q, want v1beta2", ociPrev.Target.APIVersion)
+	}
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/OCIRepository/reconcile/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "app-oci"},
+		ExecutionID: "exec-oci-v1beta2",
+		FromPreview: &ociPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || (*calls)[len(*calls)-1].Path != "/apis/source.toolkit.fluxcd.io/v1beta2/namespaces/flux-system/ocirepositories/app-oci" {
+		t.Fatalf("v1beta2 OCIRepository execute = (%d, %s), lastCall=%+v", rec.Code, rec.Body.String(), (*calls)[len(*calls)-1])
+	}
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/Bucket/reconcile/preview",
+		`{"target":{"namespace":"flux-system","name":"assets"}}`, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("unavailable Bucket preview = %d, want 409", rec.Code)
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("unavailable Bucket error = %+v", e)
+	}
+	if bucketCalls != 0 {
+		t.Fatalf("unavailable Bucket made %d API calls, want 0", bucketCalls)
+	}
+
+	// 2. Eligibility refusals: suspended, unreadable suspend, OCI HelmRepository, terminating, empty spec.
+	for _, tc := range []struct {
+		path, name, wantSubstr string
+	}{
+		{"/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview", "suspended", "resume"},
+		{"/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview", "bad-suspend", "/spec/suspend"},
+		{"/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/reconcile/preview", "oci-repo", "spec.type=oci"},
+		{"/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview", "terminating", "terminating"},
+		{"/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview", "empty-spec", "spec"},
+	} {
+		rec = doD4Request(t, s.router, http.MethodPost, tc.path,
+			map[string]any{"target": map[string]string{"namespace": "flux-system", "name": tc.name}}, nil)
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s preview = %d, want 422: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		e := decodeD4Error(t, rec)
+		if e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || !strings.Contains(e.Message, tc.wantSubstr) {
+			t.Fatalf("%s error = %+v, want substring %q", tc.name, e, tc.wantSubstr)
+		}
+	}
+
+	// In-place HelmRepository switch default -> oci before execute fails closed with zero PATCHes.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/reconcile/preview",
+		`{"target":{"namespace":"flux-system","name":"switches-to-oci"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("default HelmRepository preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var hrPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &hrPrev)
+	mu.Lock()
+	objects["/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/helmrepositories/switches-to-oci"]["spec"].(map[string]any)["type"] = "oci"
+	mu.Unlock()
+	beforeCalls := len(*calls)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/reconcile/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "switches-to-oci"},
+		ExecutionID: "exec-hr-switched-oci",
+		FromPreview: &hrPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
+		t.Fatalf("switched-to-oci execute = (%d, %s), want 422 action_not_applicable", rec.Code, rec.Body.String())
+	}
+	for _, c := range (*calls)[beforeCalls:] {
+		if c.Method == http.MethodPatch {
+			t.Fatalf("switched-to-oci unexpectedly patched: %+v", c)
+		}
+	}
+
+	// 3. Prior annotation redaction + digest binding, spec drift vs status-only churn.
+	ksPath := "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/apps"
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview",
+		`{"target":{"namespace":"flux-system","name":"apps"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("apps preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "secret-opaque-token") {
+		t.Fatalf("preview leaked non-RFC3339 prior annotation: %s", rec.Body.String())
+	}
+	var appsPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &appsPrev)
+	if appsPrev.Changes[0].Deltas[0].Before != nil {
+		t.Fatalf("arbitrary prior before = %v, want nil", appsPrev.Changes[0].Deltas[0].Before)
+	}
+
+	// Changing prior annotation invalidates digest -> 409 preview_mismatch.
+	mu.Lock()
+	objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "other-token"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
+		ExecutionID: "exec-apps-prior-drift",
+		FromPreview: &appsPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
+		t.Fatalf("prior annotation drift = (%d, %s), want 409 preview_mismatch", rec.Code, rec.Body.String())
+	}
+
+	// Changing spec invalidates digest -> 409 preview_mismatch.
+	mu.Lock()
+	objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "secret-opaque-token"
+	objects[ksPath]["spec"].(map[string]any)["path"] = "./v2"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
+		ExecutionID: "exec-apps-spec-drift",
+		FromPreview: &appsPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
+		t.Fatalf("spec drift = (%d, %s), want 409 preview_mismatch", rec.Code, rec.Body.String())
+	}
+
+	// Status + RV churn alone keeps digest valid and patches with the fresh RV.
+	mu.Lock()
+	objects[ksPath]["spec"].(map[string]any)["path"] = "./v1"
+	objects[ksPath]["status"] = map[string]any{"lastHandledReconcileAt": "2026-12-01T00:00:00Z"}
+	objects[ksPath]["metadata"].(map[string]any)["resourceVersion"] = "25"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
+		ExecutionID: "exec-apps-status-churn",
+		FromPreview: &appsPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK || !strings.Contains((*calls)[len(*calls)-1].Body, `"resourceVersion":"25"`) {
+		t.Fatalf("status churn execute = (%d, %s), lastCall=%+v", rec.Code, rec.Body.String(), (*calls)[len(*calls)-1])
+	}
+
+	// Re-preview now shows the valid RFC3339 prior timestamp.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview",
+		`{"target":{"namespace":"flux-system","name":"apps"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("re-preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	var appsPrev2 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &appsPrev2)
+	if beforeStr, ok := appsPrev2.Changes[0].Deltas[0].Before.(string); !ok || beforeStr == "" {
+		t.Fatalf("valid RFC3339 prior before = %#v, want timestamp string", appsPrev2.Changes[0].Deltas[0].Before)
+	}
+
+	// 4. Stored-response verification: stripped, newer/different (redacted!), or wrong UID -> 503 dispatch_unknown.
+	for _, tc := range []struct {
+		name    string
+		respObj map[string]any
+		noLeak  string
+	}{
+		{
+			name:    "stripped annotation",
+			respObj: resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-apps", "31", map[string]any{"interval": "5m"}),
+		},
+		{
+			name: "newer different annotation",
+			respObj: func() map[string]any {
+				o := resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-apps", "32", map[string]any{"interval": "5m"})
+				o["metadata"].(map[string]any)["annotations"] = map[string]any{gitops.FluxReconcileRequestedAtAnnotation: "2099-01-01T00:00:00Z-other-actor"}
+				return o
+			}(),
+			noLeak: "other-actor",
+		},
+		{
+			name: "wrong uid",
+			respObj: func() map[string]any {
+				o := resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "different-uid", "33", map[string]any{"interval": "5m"})
+				return o
+			}(),
+		},
+	} {
+		mu.Lock()
+		onPatch = func(_ string, patch map[string]any) (int, map[string]any) {
+			if tc.name == "wrong uid" {
+				// Copy the written annotation onto a different-UID object to isolate UID mismatch.
+				pAnn := patch["metadata"].(map[string]any)["annotations"]
+				tc.respObj["metadata"].(map[string]any)["annotations"] = pAnn
+			}
+			return http.StatusOK, tc.respObj
+		}
+		mu.Unlock()
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
+			Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
+			ExecutionID: "exec-stored-" + strings.ReplaceAll(tc.name, " ", "-"),
+			FromPreview: &appsPrev2.FromPreview,
+		}, nil)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s status = %d, want 503: %s", tc.name, rec.Code, rec.Body.String())
+		}
+		e := decodeD4Error(t, rec)
+		if e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
+			t.Fatalf("%s error = %+v", tc.name, e)
+		}
+		if tc.noLeak != "" && strings.Contains(rec.Body.String(), tc.noLeak) {
+			t.Fatalf("%s leaked stored annotation in response: %s", tc.name, rec.Body.String())
+		}
+	}
+}
+
+func TestLegacyFluxReconcileRouteKeepsExactNamedWriteAndPayload(t *testing.T) {
+	var (
+		mu         sync.Mutex
+		getCount   int
+		patchCalls []recordedK8sCall
+	)
+
+	s, _ := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method {
+		case http.MethodGet:
+			getCount++
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "10", map[string]any{"suspend": true}))
+		case http.MethodPatch:
+			body, _ := io.ReadAll(r.Body)
+			patchCalls = append(patchCalls, recordedK8sCall{
+				Method:      r.Method,
+				Path:        r.URL.Path,
+				ContentType: r.Header.Get("Content-Type"),
+				Body:        string(body),
+			})
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "11", map[string]any{"suspend": true}))
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	user := &auth.User{Username: "ops-user", Groups: []string{"ops"}}
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/flux/kustomization/flux-system/apps/reconcile", "", user)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy reconcile status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"Reconciliation triggered for FluxCD Kustomization flux-system/apps"`) {
+		t.Fatalf("legacy reconcile body = %s", rec.Body.String())
+	}
+	if getCount != 1 || len(patchCalls) != 1 {
+		t.Fatalf("legacy reconcile calls: gets=%d patches=%d, want 1/1", getCount, len(patchCalls))
+	}
+	p := patchCalls[0]
+	if p.Path != "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/apps" || p.ContentType != "application/merge-patch+json" {
+		t.Fatalf("legacy reconcile patch = %+v", p)
+	}
+	if strings.Contains(p.Body, `"uid"`) || strings.Contains(p.Body, `"resourceVersion"`) {
+		t.Fatalf("legacy reconcile unexpectedly included guard in patch: %s", p.Body)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(p.Body), &payload); err != nil {
+		t.Fatalf("unmarshal legacy patch: %v", err)
+	}
+	meta, _ := payload["metadata"].(map[string]any)
+	ann, _ := meta["annotations"].(map[string]any)
+	if len(payload) != 1 || len(meta) != 1 || len(ann) != 1 {
+		t.Fatalf("legacy reconcile patch shape = %s, want only metadata.annotations.reconcile.fluxcd.io/requestedAt", p.Body)
+	}
+	if _, err := time.Parse(time.RFC3339Nano, ann[gitops.FluxReconcileRequestedAtAnnotation].(string)); err != nil {
+		t.Fatalf("legacy reconcile requestedAt = %v: %v", ann[gitops.FluxReconcileRequestedAtAnnotation], err)
 	}
 }
