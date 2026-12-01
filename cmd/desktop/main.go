@@ -263,6 +263,7 @@ func main() {
 	}
 
 	// The CLI's --max-scope-candidates, applied the same way the CLI applies it.
+	k8s.EnableReachabilityChecks()
 	k8s.ConfigureDeadlines(k8s.DeadlineOptions{MaxScopeCandidates: fileCfg.MaxScopeCandidates})
 
 	// Initialize K8s client — if this fails (e.g., no kubeconfig found, or more

@@ -1,4 +1,5 @@
 export * from './core'
+export * from './resource-actions'
 export * from './read-coverage'
 export * from './fetch-error'
 export * from './cluster-scope'

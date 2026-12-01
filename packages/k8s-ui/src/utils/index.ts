@@ -43,3 +43,15 @@ export * from './read-actions'
 export * from './grant'
 export * from './label-selector'
 export * from './flux-report'
+export {
+  RESOURCE_ACTION_IDS,
+  buildResourceActionTarget,
+  isConnectionChangedError,
+  isResourceActionDispatchUncertain,
+  parseResourceActionId,
+  previewHasWarnings,
+  readResourceActionError,
+  requiresReapproval,
+  resourceActionLockKey,
+  supportsReviewedAction,
+} from './resource-actions'

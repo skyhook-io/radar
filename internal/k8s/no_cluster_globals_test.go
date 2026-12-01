@@ -17,13 +17,19 @@ import (
 )
 
 func TestNoClusterGlobals(t *testing.T) {
-	for _, dir := range []string{".", "../portforward"} {
+	for _, dir := range []string{
+		".", "../portforward", "../helm", "../prometheus", "../argocd", "../opencost", "../traffic", "../openobserve", "../connections", "../connectionruntime", "../server", "../mcp",
+		"../audit", "../auditcontext", "../issues", "../issuecorrelation", "../meaningfulchanges", "../search", "../kueuevisibility", "../upgrade", "../vulnerabilities", "../summarycontext", "../images", "../trace", "../servicehttp", "../reachability",
+	} {
 		t.Run(filepath.Base(dir), func(t *testing.T) { checkClusterGlobals(t, dir) })
 	}
 }
 
 func checkClusterGlobals(t *testing.T, dir string) {
 	denied := []string{
+		"github.com/skyhook-io/radar/internal/helm.UninstallMemo", "*github.com/skyhook-io/radar/internal/helm.UninstallMemo",
+		"github.com/skyhook-io/radar/internal/portforward.Handles", "*github.com/skyhook-io/radar/internal/portforward.Handles",
+		"resourceObservers", "*resourceObservers",
 		"github.com/skyhook-io/radar/internal/portforward.Manager", "*github.com/skyhook-io/radar/internal/portforward.Manager",
 		"map[*github.com/skyhook-io/radar/internal/portforward.Handle]struct{}", "*github.com/skyhook-io/radar/internal/portforward.Handle",
 		"*k8s.io/client-go/kubernetes.Clientset", "k8s.io/client-go/kubernetes.Interface",
@@ -74,8 +80,114 @@ func checkClusterGlobals(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	removed := map[string][]string{
+		"helm":        {"uninstallStarts"},
+		"k8s":         {"SetSessionStopper", "sessionStopFunc", "RestartTrafficSubsystem", "RegisterTrafficFuncs", "RegisterPrometheusFuncs", "RegisterCostResetFunc", "trafficResetFunc", "trafficReinitFunc", "prometheusResetFunc", "prometheusReinitFunc", "costResetFunc", "resourceObserversMu", "resourceObservers", "OnResourceObserved", "notifyResourceObservers"},
+		"portforward": {"onForwardLost", "SetOnForwardLost"},
+		"prometheus": {"discoveryGate", "RegisterRediscoverySignals", "observeResourceChange", "globalClient", "GetClient", "ClientForOperation", "clientMu",
+			"activeRelay", "relayHooks", "relayHooksMu", "notifyRelayChange", "OnRelayChange", "EnableRelay", "DisableRelay", "RelayActive", "OperatorScopeDuringRelay",
+			"scanManager", "RightsizingScans", "note", "noteMu", "SetSourceNote", "ConnectionSource", "Reinitialize", "Initialize", "Reset", "Retire",
+			"Configure", "SetManualURL", "SetHeaders", "HasHeaders", "CurrentHeaders", "CurrentConfig", "SetWorkloadMetricsScope", "Availability", "Prewarm"},
+		"argocd": {"defaultManager", "CurrentManager", "ReadMayRecover", "ManagedResourcesCached", "ApplicationHealthCached", "RevisionMetadataCached", "RepositoriesCached",
+			"SetConfig", "RestoreConfig", "SeedFromEnvVars", "SeedFromEnv", "SeedFromEnvFailed", "IsEnvManaged", "EnvManagedConfig", "EnvManagedError",
+			"IsConfigured", "AnonymousReadAllowed", "TokenSet", "LastProbeError", "TokenContext", "TokenBinding", "TokenBindingUpgradeRequired",
+			"Reset", "Get", "Probe", "Prewarm", "Connecting", "Retrying", "LastReadError", "Address", "RedactToken"},
+		"opencost": {"defaultManager", "CurrentManager", "processCurrencyResolver", "PublishCurrencyResolver", "ResolveCurrency", "InvalidateCurrency", "Selected",
+			"ConfigSnapshot", "Reset", "Configure", "ConfigureStartup", "DisableLocal", "IsEnvManaged", "EnvManagedError", "SelectedSourceSnapshot"},
+		"traffic": {"manager", "initOnce", "metricsConfigMu", "metricsConfigGen", "configuredMetricsURL", "configuredMetricsHeaders", "configuredBeylaJobSelector",
+			"SetMetricsConfig", "SetMetricsURL", "SetMetricsHeaders", "SetBeylaJobSelector", "BeylaJobSelector", "GetManager", "Initialize",
+			"InitializeWithPortForwards", "ReinitializeWithPortForwards", "Reset"},
+		"openobserve": {"Default"},
+		"connections": {"RegisterRefresh", "Refresh", "refreshMu", "refreshOperation"},
+		"upgrade":     {"upgradeScanMemoSingleton", "upgradeScanMemoSingletonOnce", "getUpgradeScanMemo"},
+		"server":      {"lastUsageTrafficSource", "pfManager", "execManager", "StopAllSessions", "StopAllPortForwards", "StopAllExecSessions"},
+	}
+	for _, name := range removed[pkg.Name] {
+		switch obj := checked.Scope().Lookup(name).(type) {
+		case *types.Var, *types.Func:
+			t.Errorf("%s: %s belongs to its owning connection or member", fset.Position(obj.Pos()), name)
+		}
+	}
+	if pkg.Name == "connectionruntime" {
+		runtime := checked.Scope().Lookup("Runtime").Type()
+		for _, method := range []string{"Apply", "ActivateSwitch", "Refresh"} {
+			if obj, _, _ := types.LookupFieldOrMethod(runtime, true, checked, method); obj != nil {
+				t.Errorf("%s: %s must run through the checked edit and admission paths", fset.Position(obj.Pos()), method)
+			}
+		}
+	}
+	installedGetters := []string{
+		"GetResourceCache", "GetDynamicResourceCache", "GetResourceDiscovery",
+		"GetClient", "GetClientInterface", "GetConfig", "Current",
+		"GetContextName", "ActiveClusterContext", "GetNamespaceScopeTarget",
+		"SnapshotCaches", "ReadableCacheForKind",
+		"UserClient", "UserDynamicClient", "UserConfig",
+	}
+	allowedGetterFuncs := map[string]map[string][]string{
+		"mcp": {
+			// Process-wide fallback permission cache keys unbound reads by installed client generation.
+			"getPermCache": {"Current"},
+		},
+	}
+	installedWrappers := []string{
+		"GetServerVersion", "GetCachedPermissionResult", "ClassifyKindScope", "ReadableCacheForKind",
+		"GetDynamicClient", "GetDiscoveryClient", "AllNamespaceNames",
+		"GetPolicyReportIndex", "GetPolicyReportStatus",
+		"MetricsAPIPath", "GetMetricsHistory", "GetSyncingResourceCache",
+	}
+	if pkg.Name == "server" {
+		server := checked.Scope().Lookup("Server").Type()
+		if obj, _, _ := types.LookupFieldOrMethod(server, true, checked, "openCostCurrency"); obj != nil {
+			t.Errorf("%s: currency belongs to the integration set", fset.Position(obj.Pos()))
+		}
+		checkServerInstalledGetters(t, fset, files, info, installedGetters, installedWrappers)
+		return
+	}
 	if pkg.Name == "k8s" {
 		checkConnectionMethodGetters(t, fset, files, checked, info)
+	}
+	var bannedGetters []string
+	switch pkg.Name {
+	case "audit", "auditcontext", "issues", "issuecorrelation", "meaningfulchanges", "search",
+		"kueuevisibility", "upgrade", "vulnerabilities", "summarycontext", "images", "trace",
+		"servicehttp", "reachability", "mcp":
+		bannedGetters = append(slices.Clone(installedGetters), installedWrappers...)
+	case "helm", "prometheus", "argocd", "traffic":
+		bannedGetters = installedGetters
+	case "opencost":
+		bannedGetters = []string{"GetResourceCache", "GetDynamicResourceCache"}
+	}
+	if len(bannedGetters) > 0 {
+		allowed := allowedGetterFuncs[pkg.Name]
+		checkIdent := func(ident *ast.Ident, enclosing string) {
+			fn, ok := info.Uses[ident].(*types.Func)
+			if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" || !slices.Contains(bannedGetters, fn.Name()) {
+				return
+			}
+			if slices.Contains(allowed[enclosing], fn.Name()) {
+				return
+			}
+			t.Errorf("%s: %s must come from the captured connection", fset.Position(ident.Pos()), ident.Name)
+		}
+		for _, file := range files {
+			ast.Inspect(file, func(n ast.Node) bool {
+				switch node := n.(type) {
+				case *ast.FuncDecl:
+					if node.Body != nil {
+						ast.Inspect(node.Body, func(inner ast.Node) bool {
+							if ident, ok := inner.(*ast.Ident); ok {
+								checkIdent(ident, node.Name.Name)
+							}
+							return true
+						})
+					}
+					return false
+				case *ast.Ident:
+					checkIdent(node, "")
+				}
+				return true
+			})
+		}
 	}
 	for _, name := range checked.Scope().Names() {
 		v, ok := checked.Scope().Lookup(name).(*types.Var)
@@ -112,7 +224,9 @@ func checkClusterGlobals(t *testing.T, dir string) {
 		if name == "helmResetFunc" || name == "helmReinitFunc" {
 			t.Errorf("%s: Helm operations use the request connection and need no switch callback", name)
 		}
-		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || strings.Contains(lowerName, "cacheonce") || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
+		// mcpPermCacheOnce initializes the unbound-caller fallback PermissionCache; bound requests use k8s.PermissionCacheFor.
+		cacheOnce := strings.Contains(lowerName, "cacheonce") && !(pkg.Name == "mcp" && name == "mcpPermCacheOnce")
+		if forwardMap || policyCounter || strings.Contains(lowerName, "cachegeneration") || cacheOnce || slices.Contains(denied, typeName) || wrapped || (cacheName && cacheType) {
 			t.Errorf("%s: %s has type %s: cluster state belongs on *Connection", fset.Position(v.Pos()), name, typeName)
 		}
 	}
@@ -212,5 +326,63 @@ func checkConnectionMethodGetters(t *testing.T, fset *token.FileSet, files []*as
 			}
 			return true
 		})
+	}
+}
+
+func checkServerInstalledGetters(t *testing.T, fset *token.FileSet, files []*ast.File, info *types.Info, installedGetters, installedWrappers []string) {
+	t.Helper()
+	banned := append(slices.Clone(installedGetters), installedWrappers...)
+	banned = append(banned,
+		"SnapshotCaches",
+		"GetPodMetrics", "GetNodeMetrics", "MetricsAPIPath", "ResolveMetricsGVR", "GetMetricsHistory",
+		"GetPolicyReportIndex", "GetPolicyReportStatus", "GetKyvernoStatus",
+		"GetCachedCapabilities", "GetContextNamespace", "GetClusterName", "HasNamespaceFallback",
+	)
+	allowed := map[string]bool{
+		"(*Server).refreshAIEngine":          true, // Long-lived AI run manager callback has no request context.
+		"(*Server).handleSetActiveNamespace": true, // Connection-lifecycle handler for namespace rescope.
+		"(*Server).handleSwitchContext":      true, // Connection-lifecycle handler for context switching.
+		"(*Server).handleConnectionStatus":   true, // Connection-lifecycle handler reporting installed connection status.
+		"(*Server).handleConnectionRetry":    true, // Connection-lifecycle handler retrying the installed connection.
+		"currentPermissionConnection":        true, // Server-wide permission cache key callback has no request context.
+		"(*Server).logStartupSummaryBlock":   true, // Startup banner logged once outside any request.
+	}
+	enclosingName := func(decl ast.Decl) string {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			return "<package>"
+		}
+		if fn.Recv == nil || len(fn.Recv.List) == 0 {
+			return fn.Name.Name
+		}
+		switch expr := fn.Recv.List[0].Type.(type) {
+		case *ast.StarExpr:
+			if id, ok := expr.X.(*ast.Ident); ok {
+				return "(*" + id.Name + ")." + fn.Name.Name
+			}
+		case *ast.Ident:
+			return "(" + expr.Name + ")." + fn.Name.Name
+		}
+		return fn.Name.Name
+	}
+	for _, file := range files {
+		for _, decl := range file.Decls {
+			owner := enclosingName(decl)
+			ast.Inspect(decl, func(node ast.Node) bool {
+				ident, ok := node.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				obj := info.Uses[ident]
+				fn, ok := obj.(*types.Func)
+				if !ok || fn.Signature().Recv() != nil || fn.Pkg() == nil || fn.Pkg().Path() != "github.com/skyhook-io/radar/internal/k8s" {
+					return true
+				}
+				if slices.Contains(banned, fn.Name()) && !allowed[owner] {
+					t.Errorf("%s: %s uses k8s.%s: read from the bound connection instead", fset.Position(ident.Pos()), owner, fn.Name())
+				}
+				return true
+			})
+		}
 	}
 }

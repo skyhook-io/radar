@@ -97,7 +97,7 @@ func (s *Server) timelineEventsQuery(r *http.Request, namespaces []string) timel
 		Limit:            timelineEventsPageLimit,
 		// The persistent store retains events from previously-connected
 		// clusters; this endpoint answers for the current one only.
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(k8s.BoundOrCurrent(r.Context()).ContextName()),
 	}
 }
 

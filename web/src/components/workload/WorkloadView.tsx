@@ -115,11 +115,13 @@ import { RightsizingStrip } from '../resource/RightsizingStrip'
 import { PrometheusChartsGrid } from '../resource/PrometheusChartsGrid'
 import { DatadogSetupHint, DatadogWorkloadCharts, useDatadogWorkloadCharts, WorkloadCostRightsizing } from '../resource/DatadogWorkloadCharts'
 import { PodDebugAction, usePodDetailAccess, type PodDebugTarget } from '../resources/PodDebugAction'
+import { PodEvictAction, podEvictAccessKey, type PodEvictTarget } from '../resources/PodEvictAction'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { RestartEventLane } from '../resource/RestartChart'
 import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
@@ -345,7 +347,8 @@ function useActionsBarProps(
   group: string | undefined,
   cascadeEnabled: boolean,
   nodeUID: string,
-  pod?: PodDebugTarget,
+  pod?: PodDebugTarget & PodEvictTarget,
+  podEvictEnabled = true,
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
@@ -364,6 +367,7 @@ function useActionsBarProps(
   const showPortForward = canPortForward || !isLocal
 
   const deleteMutation = useDeleteResource()
+  const resourceActionAdapter = useResourceActionAdapter()
   const restartWorkloadMutation = useRestartWorkload()
   const pauseDeploymentMutation = usePauseDeployment()
   const resumeDeploymentMutation = useResumeDeployment()
@@ -394,8 +398,13 @@ function useActionsBarProps(
   const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
   const isAppsReplicaSet = kind === 'replicasets' && group === 'apps'
   const { support: deploymentPauseSupport } = useRadarFeature('deploymentPause')
+  const deploymentPauseAvailable =
+    deploymentPauseSupport === 'supported' ||
+    (resourceActionAdapter.support === 'supported' &&
+      resourceActionAdapter.supportsAction('apps/Deployment/pause') &&
+      resourceActionAdapter.supportsAction('apps/Deployment/resume'))
   const canPauseDeployments = !workloadWritesPending &&
-    canPauseDeployment({ name: kind, group }, workloadWrites, deploymentPauseSupport === 'supported')
+    canPauseDeployment({ name: kind, group }, workloadWrites, deploymentPauseAvailable)
   const cronJobPermissionsReady = kind === 'cronjobs' && group === 'batch' && !workloadWritesPending
   const allowCronJobTrigger = cronJobPermissionsReady && canTriggerCronJob(workloadWrites)
   const allowCronJobSuspend = cronJobPermissionsReady && canSuspendCronJob(workloadWrites)
@@ -459,6 +468,7 @@ function useActionsBarProps(
     canPortForward: showPortForward,
     onOpenTerminal: openTerminal,
     podDebugAction: pod && <PodDebugAction key={pod.metadata.uid} pod={pod} defaultImage={debugImage} unverifiedReview={unverifiedReview} debugDenial={debugDenial} reviewStatus={reviewStatus} />,
+    podEvictAction: pod && <PodEvictAction pod={pod} adapter={resourceActionAdapter} enabled={podEvictEnabled} />,
     onOpenLogs: openLogs,
     onOpenWorkloadLogs: openWorkloadLogs,
     replicaSetLogs: isAppsReplicaSet && replicaSetLogSupport === 'supported',
@@ -498,6 +508,7 @@ function useActionsBarProps(
           restartWorkloadMutation.mutate(params)
       : undefined,
     isRestarting: restartWorkloadMutation.isPending,
+    resourceActionAdapter,
     onPauseDeployment: canPauseDeployments
       ? (params: Parameters<typeof pauseDeploymentMutation.mutate>[0]) =>
           pauseDeploymentMutation.mutate(params)
@@ -737,6 +748,7 @@ export function WorkloadView({
       ...(apiKind === 'pods' && !effectiveGroup && resource?.metadata?.uid ? [
         queryClient.invalidateQueries({queryKey: ['capabilities', namespace], exact: true}),
         queryClient.invalidateQueries({queryKey: podDebugAccessKey(namespace, name, resource.metadata.uid)}),
+        queryClient.invalidateQueries({queryKey: podEvictAccessKey(namespace, name, resource.metadata.uid)}),
       ] : []),
       ...(apiKind === 'rayjobs' && effectiveGroup === 'ray.io' ? [
         queryClient.refetchQueries({ queryKey: ['resource', 'jobs', namespace, name, 'batch'], type: 'active' }),
@@ -945,7 +957,8 @@ export function WorkloadView({
     effectiveGroup,
     !resourceLoading && Boolean(resource),
     apiKind === 'nodes' && !effectiveGroup ? resource?.metadata?.uid ?? '' : '',
-    apiKind === 'pods' && resource?.apiVersion === 'v1' && resource?.kind === 'Pod' ? resource : undefined,
+    apiKind === 'pods' && !effectiveGroup && resource?.apiVersion === 'v1' && resource?.kind === 'Pod' && resource?.metadata?.namespace === namespace && resource?.metadata?.name === name ? resource : undefined,
+    rest.active !== false && !resourceLoading && !isNotFoundError(resourceError),
   )
   const desktopDownload = useDesktopDownload()
 

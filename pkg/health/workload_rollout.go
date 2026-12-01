@@ -207,6 +207,9 @@ func argoRollout(r *unstructured.Unstructured) WorkloadRolloutActivity {
 		}
 		return base.with(RolloutStalled, false, "Rollout stalled", message)
 	case "paused":
+		if label := argoAwaitedAction(r); label != "" {
+			return base.withAction(RolloutPaused, true, label, argoStepDetail(r, updated, desired, available))
+		}
 		return base.with(RolloutPaused, true, "Rollout paused", argoStepDetail(r, updated, desired, available))
 	case "progressing":
 		if updated == 0 {
@@ -221,6 +224,69 @@ func argoRollout(r *unstructured.Unstructured) WorkloadRolloutActivity {
 		}
 		return base.with(RolloutIdle, false, "Stable", message)
 	}
+}
+
+// argoAwaitedAction names what a paused Rollout waits on a person for, or ""
+// when it will move on by itself or the pause is someone's own:
+//   - an analysis run or experiment that came back inconclusive (promote past
+//     it or abort);
+//   - a canary pause step with no duration, or a blue-green cut-over with
+//     auto-promotion off (the controller then ignores autoPromotionSeconds).
+//
+// Only a pause the controller recorded in status.pauseConditions counts:
+// right after a promote the phase still says Paused while those are already
+// gone, and that Rollout is about to advance. A pause a person set
+// (spec.paused) lifts the way it was set, so it waits on no one else.
+//
+// Mirrored by argoAwaitedAction in packages/k8s-ui/src/utils/workload-rollout.ts;
+// both are checked against workload_rollout_vectors.json.
+func argoAwaitedAction(r *unstructured.Unstructured) string {
+	if paused, _, _ := unstructured.NestedBool(r.Object, "spec", "paused"); paused {
+		return ""
+	}
+	reasons := map[string]bool{}
+	pauses, _, _ := unstructured.NestedSlice(r.Object, "status", "pauseConditions")
+	for _, raw := range pauses {
+		if pause, ok := raw.(map[string]any); ok {
+			if reason, _ := pause["reason"].(string); reason != "" {
+				reasons[reason] = true
+			}
+		}
+	}
+	switch {
+	case reasons["InconclusiveAnalysisRun"]:
+		return "Analysis inconclusive"
+	case reasons["InconclusiveExperiment"]:
+		return "Experiment inconclusive"
+	}
+	if _, blueGreen, _ := unstructured.NestedMap(r.Object, "spec", "strategy", "blueGreen"); blueGreen {
+		auto, set, _ := unstructured.NestedBool(r.Object, "spec", "strategy", "blueGreen", "autoPromotionEnabled")
+		if reasons["BlueGreenPause"] && set && !auto {
+			return "Waiting for promotion"
+		}
+		return ""
+	}
+	if !reasons["CanaryPauseStep"] {
+		return ""
+	}
+	steps, _, _ := unstructured.NestedSlice(r.Object, "spec", "strategy", "canary", "steps")
+	index, found, _ := unstructured.NestedInt64(r.Object, "status", "currentStepIndex")
+	if !found || index < 0 || index >= int64(len(steps)) {
+		return ""
+	}
+	step, _ := steps[index].(map[string]any)
+	pause, isPause := step["pause"]
+	if !isPause {
+		return ""
+	}
+	// Argo Rollouts reads a missing or empty duration as "until promoted";
+	// any other value, 0 included, ends the pause by itself.
+	if timed, ok := pause.(map[string]any); ok {
+		if duration, ok := timed["duration"]; ok && duration != nil && duration != "" {
+			return ""
+		}
+	}
+	return "Waiting for promotion"
 }
 
 func argoFailureMessage(r *unstructured.Unstructured) (string, bool) {

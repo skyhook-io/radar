@@ -187,7 +187,7 @@ func handleGetSubjectPermissions(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, fmt.Errorf("requires list permission on clusterrolebindings (rbac.authorization.k8s.io) to compute reverse-lookup")
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}

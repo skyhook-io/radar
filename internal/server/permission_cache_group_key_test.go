@@ -42,7 +42,7 @@ func TestGetUserNamespaces_GroupChangeNotServedStaleCeiling(t *testing.T) {
 	t.Run("stronger cached, weaker must not inherit", func(t *testing.T) {
 		s := newAuthServer(auth.Config{Mode: "proxy"})
 		// alice/[platform-admins]: cluster-admin ceiling (nil = all namespaces).
-		s.permCache.Set("alice", strong, &auth.UserPermissions{AllowedNamespaces: nil})
+		s.seedUserPerms("alice", strong, &auth.UserPermissions{AllowedNamespaces: nil})
 
 		// Sanity: the cached identity resolves to its own (cluster-admin) ceiling.
 		if got := s.getUserNamespaces(reqAsGroups("alice", strong), requested); !slices.Equal(got, requested) {
@@ -60,7 +60,7 @@ func TestGetUserNamespaces_GroupChangeNotServedStaleCeiling(t *testing.T) {
 	t.Run("weaker cached, stronger must not inherit", func(t *testing.T) {
 		s := newAuthServer(auth.Config{Mode: "proxy"})
 		// bob/[viewers]: namespace-restricted ceiling.
-		s.permCache.Set("bob", weak, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
+		s.seedUserPerms("bob", weak, &auth.UserPermissions{AllowedNamespaces: []string{"default"}})
 
 		// Sanity: the cached identity resolves to its own restricted ceiling.
 		if got := s.getUserNamespaces(reqAsGroups("bob", weak), requested); !slices.Equal(got, []string{"default"}) {

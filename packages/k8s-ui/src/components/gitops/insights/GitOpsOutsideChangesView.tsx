@@ -12,7 +12,7 @@ import { AlertBanner } from '../../ui/drawer-components'
 export function outsideOutcomeText(code: GitOpsOutsideOutcome): string {
   switch (code) {
     case 'reverted':
-      return 'Flux reverts this on its next run if the chart sets this field'
+      return "Flux reverts this on its next run only if the chart sets this field; if it's still here after a run, it stays"
     case 'reported':
       return 'Flux reports this drift and leaves it'
     case 'stays':
@@ -26,7 +26,7 @@ export function outsideOutcomeText(code: GitOpsOutsideOutcome): string {
     case 'opted-out':
       return 'This object opts out of Flux reconciliation'
     case 'suspended':
-      return 'Flux is suspended; nothing changes until it resumes'
+      return 'Flux is suspended and changes nothing until it resumes'
   }
   return "Radar couldn't read this object's Flux policy."
 }
@@ -129,7 +129,11 @@ export function GitOpsOutsideChangesView({
                     <Tooltip content={`Field manager ${change.manager} (${change.operation})`} delay={300}>
                       <span>{change.tool}</span>
                     </Tooltip>
-                    {change.time && <div className="text-theme-text-tertiary">{formatRelativeAgeTime(change.time)}</div>}
+                    {change.time && (
+                      <Tooltip content={`When ${change.tool} last wrote to this object, not necessarily to this field`} delay={300}>
+                        <div className="text-theme-text-tertiary">{formatRelativeAgeTime(change.time)}</div>
+                      </Tooltip>
+                    )}
                   </td>
                   <td className="py-1.5 text-theme-text-secondary">{outsideOutcomeText(change.outcome)}</td>
                 </tr>

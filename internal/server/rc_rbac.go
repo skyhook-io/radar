@@ -68,7 +68,7 @@ func (c *requestScopedChecker) DecideRead(_ context.Context, group, kind, namesp
 		return v
 	}
 
-	gvrGroup, resource := k8s.LookupResourceGVR(kind, group)
+	gvrGroup, resource := k8s.BoundOrCurrent(c.req.Context()).Discovery().LookupResourceGVR(kind, group)
 	if resource == "" {
 		// Unknown kind — passthrough. See doc comment for rationale.
 		c.cache[key] = ownership.Allowed

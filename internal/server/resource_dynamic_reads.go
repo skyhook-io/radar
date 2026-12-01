@@ -23,12 +23,10 @@ import (
 
 var resourceListDynamicSyncWait = 3 * time.Second
 
-// Rows and observations use these captured handles. A lifecycle change before
-// capture completes is retryable rather than mixing data from two clusters.
-func dynamicReadHandles(cache *k8s.ResourceCache, kind, group string) (*k8s.DynamicResourceCache, schema.GroupVersionResource, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
-	if cache == nil || cache != k8s.GetResourceCache() || dynamicCache == nil || discovery == nil {
+func dynamicReadHandles(conn *k8s.Connection, cache *k8s.ResourceCache, kind, group string) (*k8s.DynamicResourceCache, schema.GroupVersionResource, error) {
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
+	if cache == nil || cache != conn.ResourceCache() || dynamicCache == nil || discovery == nil {
 		return nil, schema.GroupVersionResource{}, k8s.ErrDynamicNotReady
 	}
 	var gvr schema.GroupVersionResource
@@ -43,9 +41,6 @@ func dynamicReadHandles(cache *k8s.ResourceCache, kind, group string) (*k8s.Dyna
 	}
 	if !found {
 		return nil, gvr, fmt.Errorf("%w: %s", k8s.ErrUnknownDynamicKind, kind)
-	}
-	if cache != k8s.GetResourceCache() || dynamicCache != k8s.GetDynamicResourceCache() || discovery != k8s.GetResourceDiscovery() {
-		return nil, gvr, k8s.ErrDynamicNotReady
 	}
 	return dynamicCache, gvr, nil
 }
@@ -107,19 +102,20 @@ type dynamicList struct {
 // namespace Radar doesn't collect, or is refused in, narrows a request that
 // named no namespaces (explicit false) instead of leaving a gap in it.
 func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, group string, namespaces []string, explicit bool, limit int) (dynamicList, error) {
-	dynamicCache, gvr, err := dynamicReadHandles(cache, kind, group)
+	conn := k8s.BoundOrCurrent(r.Context())
+	dynamicCache, gvr, err := dynamicReadHandles(conn, cache, kind, group)
 	if err != nil {
 		return dynamicList{}, err
 	}
 	// A context switch stops the old cache before replacing it, so a stopped
 	// cache is as stale as a replaced one.
 	current := func() bool {
-		return cache == k8s.GetResourceCache() && dynamicCache == k8s.GetDynamicResourceCache() && !dynamicCache.IsStopped()
+		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && !dynamicCache.IsStopped()
 	}
 	if !current() {
 		return dynamicList{}, errReadHandlesChanged
 	}
-	clusterScoped, _, _ := k8s.ClassifyKindScope(kind, group)
+	clusterScoped, _, _ := conn.Discovery().ClassifyKindScope(kind, group)
 	direct := k8s.ShouldBypassDynamicInformer(gvr)
 	targets := namespaces
 	var collected, unanswered []string
@@ -319,14 +315,15 @@ func readDynamicResourceList(r *http.Request, cache *k8s.ResourceCache, kind, gr
 }
 
 func readDynamicResourceGet(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string) (*unstructured.Unstructured, error) {
-	dynamicCache, gvr, err := dynamicReadHandles(cache, kind, group)
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache, gvr, err := dynamicReadHandles(conn, cache, kind, group)
 	if err != nil {
 		return nil, err
 	}
 	// A context switch stops the old cache before replacing it, so a stopped
 	// cache is as stale as a replaced one.
 	current := func() bool {
-		return cache == k8s.GetResourceCache() && dynamicCache == k8s.GetDynamicResourceCache() && !dynamicCache.IsStopped()
+		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && !dynamicCache.IsStopped()
 	}
 	if k8s.ShouldBypassDynamicInformer(gvr) || (gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions") || (gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices") {
 		resource, err := dynamicCache.GetDirect(ctx, gvr, namespace, name)

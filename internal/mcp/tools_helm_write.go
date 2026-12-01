@@ -18,6 +18,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"helm.sh/helm/v3/pkg/release"
@@ -335,14 +336,14 @@ func manageHelm(ctx context.Context, _ *mcp.CallToolRequest, in manageHelmInput)
 	}()
 	var upgrade *helm.MCPUpgradeResult
 	var rollback *helm.MCPRollbackResult
-	switch in.Action {
-	case "install":
+	switch helmActionIDs[in.Action] {
+	case resourceactions.ActionHelmInstall:
 		_, err = client.InstallFreshAsUser(&helm.InstallRequest{ReleaseName: in.Name, Namespace: in.Namespace, ChartName: in.Chart, Repository: in.Repository, Version: in.Version, Values: in.Values}, user)
-	case "upgrade":
+	case resourceactions.ActionHelmUpgrade:
 		upgrade, err = client.UpgradeForMCPAsUser(helm.MCPUpgradeRequest{Namespace: in.Namespace, Name: in.Name, Version: in.Version, Repository: in.Repository, Values: in.Values, ReplaceValues: in.ReplaceValues, DryRun: in.DryRun, ExpectedRevision: in.ExpectedRevision}, user)
-	case "rollback":
+	case resourceactions.ActionHelmRollback:
 		rollback, err = client.RollbackForMCPAsUser(helm.MCPRollbackRequest{Namespace: in.Namespace, Name: in.Name, Revision: in.Revision, ExpectedRevision: in.ExpectedRevision, DryRun: in.DryRun}, user)
-	case "uninstall":
+	case resourceactions.ActionHelmUninstall:
 		err = client.UninstallAsUser(in.Namespace, in.Name, user)
 	}
 	if err != nil {

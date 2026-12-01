@@ -68,7 +68,7 @@ func loadJobSetPods(ctx context.Context, namespace, name string) (*unstructured.
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return nil, nil, nil, &workloadError{http.StatusServiceUnavailable, "Pod cache unavailable"}
 	}
@@ -131,9 +131,11 @@ func (s *Server) handleJobSetResources(w http.ResponseWriter, r *http.Request) {
 		s.writeWorkloadError(w, err)
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	metrics := map[string]k8score.PodMetrics{}
 	unavailable := ""
-	gvr, discovered := k8s.ResolveMetricsGVR("pods")
+	gvr, discovered := conn.ResolveMetricsGVR("pods")
 	client := s.getDynamicClientForRequest(r)
 	if !discovered {
 		unavailable = "The Kubernetes resource metrics API is unavailable."

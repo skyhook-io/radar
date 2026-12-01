@@ -9,6 +9,7 @@ import { HomeView } from './components/home/HomeView'
 import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
 import { switchInProgress } from './api/contextSwitch'
+import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
@@ -56,6 +57,7 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RadarUpgradeProvider } from './context/RadarUpgrade'
 import { UserMenu } from './components/UserMenu'
@@ -1270,12 +1272,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
     // Traefik route facts join routes, Middlewares, Services, Pods and Secrets,
     // and Flux outside changes and field writers read managedFields; only
-    // an open view's query refetches.
+    // an open view's query refetches. The header badge keeps the outside-changes
+    // query active on every tab, so it refetches only while its tab is open.
     if (traefikInvalidationRef.current.timer === null) {
       traefikInvalidationRef.current.timer = window.setTimeout(() => {
         traefikInvalidationRef.current = { timer: null }
         queryClient.invalidateQueries({ queryKey: ['traefik'] })
-        queryClient.invalidateQueries({ queryKey: ['gitops-outside-changes'] })
+        queryClient.invalidateQueries({ queryKey: ['gitops-outside-changes'], predicate: (q) => q.meta?.live === true })
         queryClient.invalidateQueries({ queryKey: ['gitops-field-writers'] })
       }, 15000)
     }
@@ -1444,9 +1447,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const syncProgressLabel = connection.syncStatus
     ? `Loading cluster data — ${connection.syncStatus.criticalSynced + connection.syncStatus.deferredSynced} of ${connection.syncStatus.criticalTotal + connection.syncStatus.deferredTotal} ready`
     : 'Connecting'
+  const apiUnreachable = clusterConnected && Boolean(connection.apiUnreachableSince)
   const headerConnectionLabel =
     clusterConnectionState === 'disconnected' ? 'Disconnected' :
     clusterConnectionState === 'connecting' ? syncProgressLabel :
+    apiUnreachable ? "Can't reach the API server" :
     liveUpdatesDisconnected ? 'Live updates disconnected' :
     clusterLoadState.loading ? `Connected — ${clusterLoadState.message}` :
     crdDiscoveryStatus === 'discovering' ? 'Connected — discovering Custom Resources...' :
@@ -1454,6 +1459,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const headerConnectionDisplayLabel =
     clusterConnectionState === 'disconnected' ? 'Disconnected' :
     clusterConnectionState === 'connecting' ? syncProgressLabel :
+    apiUnreachable ? 'API server unreachable' :
     liveUpdatesDisconnected ? 'Live updates disconnected' :
     showClusterWarmupLabel ? clusterLoadState.message :
     crdDiscoveryStatus === 'discovering' ? 'Discovering Custom Resources…' :
@@ -2006,7 +2012,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   className={`block w-2.5 h-2.5 shrink-0 rounded-full ${
                     clusterConnectionState === 'disconnected' || liveUpdatesDisconnected
                       ? 'bg-red-500'
-                      : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
+                      : apiUnreachable
+                        ? 'bg-amber-400'
+                        : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
                         ? 'bg-amber-400 animate-pulse'
                         : 'bg-green-500'
                   }`}
@@ -2216,6 +2224,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
           retained background list out of the focus order + a11y tree (the visual
@@ -2790,7 +2799,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
       <CapabilitiesProvider>
         <RadarUpgradeProvider>
           <ContextSwitchProvider>
-            <DockProvider>
+            <DockProvider connectionId={connectionHeaderValue}>
               <KeyboardShortcutProvider>
                 <AppInner
                   manageDocumentTitle={manageDocumentTitle}

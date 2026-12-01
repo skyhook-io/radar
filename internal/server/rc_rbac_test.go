@@ -16,7 +16,7 @@ func TestRequestScopedCheckerDecidesRefusedAndUnchecked(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	perms.SetCanI("get", "", "secrets", "alpha", false)
 	perms.SetCanI("get", "", "configmaps", "alpha", true)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 	r := httptest.NewRequest(http.MethodGet, "/", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "reader"}))
 	checker := env.srv.newRequestScopedChecker(r)

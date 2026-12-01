@@ -132,8 +132,9 @@ func correlationAccess(ctx context.Context) issuecorrelation.Access {
 	if pkgauth.UserFromContext(ctx) == nil {
 		return access
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	access.Check = func(kind, group, namespace string) issuecorrelation.Decision {
-		resolvedGroup, resource, clusterScoped, ok := k8s.ResolveChangeGVR(kind, group)
+		resolvedGroup, resource, clusterScoped, ok := disc.ResolveChangeGVR(kind, group)
 		if !ok {
 			return issuecorrelation.CheckFailed
 		}

@@ -39,12 +39,6 @@ type Java4ShellPod struct {
 	Node *corev1.Node
 }
 
-type Java4ShellRegistryAccess struct {
-	TimedOut         bool
-	PullSecrets      []*corev1.Secret
-	RadarCredentials bool
-}
-
 type Java4ShellFinding struct {
 	Workload               resourceid.Ref `json:"workload"`
 	Container              string         `json:"container"`
@@ -114,13 +108,13 @@ type java4ShellUnassessedGroup struct {
 // CheckJava4Shell shares registry reads only among Pods with the same image,
 // platform and credential grant. The caller authorizes and captures the
 // credentials for each Pod before a private read.
-func (r *RuntimeInventory) CheckJava4Shell(ctx context.Context, pods []Java4ShellPod, workloadFor func(context.Context, *corev1.Pod) resourceid.Ref, accessFor func(*corev1.Pod) Java4ShellRegistryAccess) (Java4ShellResult, error) {
+func (r *RuntimeInventory) CheckJava4Shell(ctx context.Context, pods []Java4ShellPod, workloadFor func(context.Context, *corev1.Pod) resourceid.Ref, accessFor func(*corev1.Pod) RegistryAccess) (Java4ShellResult, error) {
 	return r.ScanJava4Shell(ctx, pods, workloadFor, accessFor, nil)
 }
 
 // ScanJava4Shell with a progress observer uses the paced registry scan.
 // Its observer receives serial updates for completed image lookup groups.
-func (r *RuntimeInventory) ScanJava4Shell(ctx context.Context, pods []Java4ShellPod, workloadFor func(context.Context, *corev1.Pod) resourceid.Ref, accessFor func(*corev1.Pod) Java4ShellRegistryAccess, progress func(done, total int)) (Java4ShellResult, error) {
+func (r *RuntimeInventory) ScanJava4Shell(ctx context.Context, pods []Java4ShellPod, workloadFor func(context.Context, *corev1.Pod) resourceid.Ref, accessFor func(*corev1.Pod) RegistryAccess, progress func(done, total int)) (Java4ShellResult, error) {
 	if !r.java4ShellActive.CompareAndSwap(false, true) {
 		return Java4ShellResult{}, ErrJava4ShellBusy
 	}
@@ -147,7 +141,7 @@ func (r *RuntimeInventory) ScanJava4Shell(ctx context.Context, pods []Java4Shell
 		if cpu == "unknown" {
 			noVBMIInstanceType = java4ShellInstanceTypeWithoutVBMI(target.Node)
 		}
-		var access Java4ShellRegistryAccess
+		var access RegistryAccess
 		var secrets []credential
 		var credentialScope string
 		accessChecked := false

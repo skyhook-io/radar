@@ -137,7 +137,7 @@ func TestFlaggerUnobservedTemplateDoesNotBecomeMissingOrStartAWatch(t *testing.T
 func TestFlaggerEvidenceIsWithheldWhenDependencyCannotBeRead(t *testing.T) {
 	initFlaggerReferenceCaches(t, referenceCanary("release", "private-provider"), referenceTemplate("private-provider", "absent-credentials"))
 	watchFlaggerTemplates(t)
-	provider := issues.NewCacheProvider()
+	provider := issues.NewCacheProviderFor(k8s.Current())
 	for _, denied := range []string{"", "secrets", "metrictemplates"} {
 		got := issues.Compose(provider, issues.Filters{
 			Namespaces:      []string{"release"},

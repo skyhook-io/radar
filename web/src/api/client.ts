@@ -200,11 +200,17 @@ export function apiFetch(
       }
 
       let authMode: string | undefined;
+      let errorCode: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      if (!authMode && errorCode === "identity_required") {
+        return response;
       }
 
       if (authMode === "oidc") {
@@ -255,6 +261,10 @@ export class ApiError extends Error {
     this.data = data;
     this.unknownRoute = options?.unknownRoute ?? false;
   }
+}
+
+export function shouldRetryReplacedMember(failureCount: number, error: unknown): boolean {
+  return failureCount < 1 && error instanceof ApiError && (error.status === 409 || error.status === 503);
 }
 
 export function isForbiddenError(error: unknown): boolean {
@@ -3072,9 +3082,10 @@ export function useGitOpsFieldWriters(kind: string, namespace: string, name: str
 
 // Fields of a Flux root's managed objects last written by a person's tool.
 // The server lists the members live (bounded) on every request and keeps no
-// cache, so no polling: live updates refresh it at most every 15 s (App.tsx),
-// and the header count and the tab share this one query.
-export function useGitOpsOutsideChanges(kind: string, namespace: string, name: string, group: string | undefined, enabled: boolean) {
+// cache, so no polling: while the tab is open (`live`), live updates refresh it
+// at most every 15 s (App.tsx), and the header count and the tab share this one
+// query.
+export function useGitOpsOutsideChanges(kind: string, namespace: string, name: string, group: string | undefined, enabled: boolean, live: boolean) {
   const { guard, gatedKey, support } = useRadarFeature("gitopsOutsideChanges");
   const params = group ? `?group=${encodeURIComponent(group)}` : "";
   const query = useQuery<GitOpsOutsideChanges>({
@@ -3084,6 +3095,7 @@ export function useGitOpsOutsideChanges(kind: string, namespace: string, name: s
     staleTime: 30000,
     retry: shouldRetryRadarQuery,
     enabled: enabled && Boolean(kind && name) && support !== "unsupported",
+    meta: { live },
   });
   return { ...query, support };
 }
@@ -4773,6 +4785,8 @@ export function useRightsizingScan(namespaces: string[], context = "") {
     if (inaccessible) {
       previous.current = null;
       queryClient.setQueryData(cache.queryKey, null);
+    } else if (current === null) {
+      previous.current = null;
     } else if (current && current.coverage.workloadsEvaluated > 0) {
       previous.current = { scope, result: current };
     }
