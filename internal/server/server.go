@@ -6391,8 +6391,8 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 	}
 
 	// RBAC + cluster scoping both run inside GetDiagnosis before recommendations:
-	// ActiveClusterContext scopes the store query and the stamped drop history to
-	// the current cluster, and `allow` authorizes each returned row per-kind using
+	// the request's connection's timeline context scopes the store query and the
+	// stamped drop history to that cluster, and `allow` authorizes each returned row per-kind using
 	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.

@@ -163,9 +163,10 @@ func setSelfServiceAccount(t *testing.T, nkp bool) {
 	// Hide the shared fixture's cache: its namespace list would answer the
 	// NKP question before the ServiceAccount client is asked.
 	restore := k8s.SwapResourceCacheForTest(nil)
-	k8s.SetTestClient(client)
+	previous := k8s.SetTestClient(client)
 	k8s.InvalidatePlatformCache()
 	t.Cleanup(func() {
+		k8s.SetTestClient(previous)
 		restore()
 		k8s.InvalidatePlatformCache()
 	})
