@@ -126,7 +126,7 @@ func TestListOutsideObjectsSeparatesFailuresFromDenials(t *testing.T) {
 }
 
 func TestBuildOutsideChangesWithoutAClientIsUnavailable(t *testing.T) {
-	if _, err := buildOutsideChanges(context.Background(), nil, nil, nil, fluxHelmOwner(nil), helmOwner, nil); err == nil {
+	if _, err := buildOutsideChanges(context.Background(), nil, nil, k8s.ServedGVR, nil, fluxHelmOwner(nil), helmOwner, nil); err == nil {
 		t.Fatal("no dynamic client answered as if nothing changed")
 	}
 }
@@ -156,7 +156,7 @@ func TestBuildOutsideChangesReturnsNoDataValues(t *testing.T) {
 	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("", "ConfigMap", "prod", "settings")}}
 	root := fluxHelmOwner(nil)
 	root.Object["status"] = map[string]any{"inventory": map[string]any{"entries": []any{}}}
-	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, tree, root, helmOwner, nil)
+	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestBuildOutsideChangesCountsFoldedActionsPerObject(t *testing.T) {
 		map[string]any{"manager": "radar", "operation": "Update", "fieldsType": "FieldsV1", "fieldsV1": restart},
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{deploymentsGVR: "DeploymentList"}, d)
-	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "team", "a")}}, kustomizationRoot(), &topology.ResourceRef{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "flux-system", Name: "apps"}, nil)
+	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, k8s.ServedGVR, &gitopstree.ResourceTree{Nodes: []gitopstree.Node{treeNode("apps", "Deployment", "team", "a")}}, kustomizationRoot(), &topology.ResourceRef{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization", Namespace: "flux-system", Name: "apps"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +268,7 @@ func TestBuildOutsideChangesReadsFullObjectsOnlyForShownValues(t *testing.T) {
 	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{
 		treeNode("apps", "Deployment", "team", "scaled"), treeNode("apps", "Deployment", "team", "paused"), treeNode("apps", "Deployment", "team", "controlled"),
 	}}
-	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, tree, root, helmOwner, nil)
+	resp, err := buildOutsideChanges(context.Background(), dynamicLister(dyn), dyn, k8s.ServedGVR, tree, root, helmOwner, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

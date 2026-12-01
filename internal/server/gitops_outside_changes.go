@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -663,6 +664,9 @@ func (s *Server) handleGitOpsOutsideChanges(w http.ResponseWriter, r *http.Reque
 	if !s.requireConnected(w) {
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	set := connectionruntime.Capture(r.Context())
+	conn := k8s.BoundOrCurrent(r.Context())
 	req, ok := s.parseGitOpsRequest(w, r)
 	if !ok {
 		return
@@ -671,7 +675,7 @@ func (s *Server) handleGitOpsOutsideChanges(w http.ResponseWriter, r *http.Reque
 		s.writeError(w, http.StatusForbidden, "no namespace access")
 		return
 	}
-	tree, root, resolver, err := s.resolveGitOpsTree(r, req)
+	tree, root, resolver, err := s.resolveGitOpsTree(r, req, set)
 	if err != nil {
 		s.writeGitOpsBuildError(w, req, err)
 		return
@@ -695,13 +699,13 @@ func (s *Server) handleGitOpsOutsideChanges(w http.ResponseWriter, r *http.Reque
 	key := contextName + "\x00" + requestCachePrincipal(r) + "\x00" + owner.Kind + "\x00" + owner.Namespace + "\x00" + owner.Name + "\x00" + r.URL.RawQuery
 	ctx := context.WithoutCancel(r.Context())
 	v, _, _ := s.outsideChangesFlight.Do(key, func() (any, error) {
-		resp, err := buildOutsideChanges(ctx, metadataOutsideLister(meta), dyn, tree, root, owner, resolver)
+		resp, err := buildOutsideChanges(ctx, metadataOutsideLister(meta), dyn, conn.ServedGVR, tree, root, owner, resolver)
 		return resp, err
 	})
 	s.writeJSON(w, v.(outsideChangesResponse))
 }
 
-func buildOutsideChanges(ctx context.Context, list outsideLister, dyn dynamic.Interface, tree *gitopstree.ResourceTree, root *unstructured.Unstructured, owner *topology.ResourceRef, resolver *insightsResolver) (resp outsideChangesResponse, err error) {
+func buildOutsideChanges(ctx context.Context, list outsideLister, dyn dynamic.Interface, served func(group, kind string) (schema.GroupVersionResource, bool), tree *gitopstree.ResourceTree, root *unstructured.Unstructured, owner *topology.ResourceRef, resolver *insightsResolver) (resp outsideChangesResponse, err error) {
 	if list == nil || dyn == nil {
 		return outsideChangesResponse{}, errOutsideNoClient
 	}
@@ -715,7 +719,7 @@ func buildOutsideChanges(ctx context.Context, list outsideLister, dyn dynamic.In
 	if p := readGitOpsWritePolicy(owner, root, root); p != nil {
 		resp.Policy = &outsidePolicy{Tool: p.Tool, DriftDetection: p.DriftDetection, Suspended: p.Suspended != nil && *p.Suspended, Interval: p.Interval}
 	}
-	groups, cov := outsideListGroups(tree, root, k8s.ServedGVR)
+	groups, cov := outsideListGroups(tree, root, served)
 	resp.Coverage = cov
 	harmless := map[string]int{}
 	others := map[string]int{}
