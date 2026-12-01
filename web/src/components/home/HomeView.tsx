@@ -155,6 +155,7 @@ export function HomeView({ namespaces, fallbackClusterLoadState, onNavigateToVie
           cluster={data.cluster}
           metrics={data.metrics}
           metricsServerAvailable={data.metricsServerAvailable}
+          selectedNamespaces={namespaces}
           topCRDs={crdsData?.topCRDs}
           issueCount={issueCount}
           hasCriticalIssues={hasCriticalIssues}

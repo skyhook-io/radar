@@ -5,7 +5,7 @@ import { createListRefetchInterval, normalizeResourceList, type ResourceListBody
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
@@ -502,6 +502,9 @@ export interface DashboardMetrics {
   // When false, only requests/capacity are meaningful — live usage (from
   // metrics-server) is unavailable and usage fields are zero.
   usageAvailable: boolean;
+  // Namespaces whose pods were summed into requestsMillis/requestPercent.
+  // Omitted when requests cover the whole cluster or from an older Radar.
+  requestsNamespaces?: ReadNameSet;
 }
 
 export interface MetricSummary {

@@ -194,6 +194,10 @@ type DashboardMetrics struct {
 	// from metrics-server. When false, only RequestsMillis/CapacityMillis are
 	// meaningful — usage fields are zero.
 	UsageAvailable bool `json:"usageAvailable"`
+	// RequestsNamespaces names the namespaces whose pods were summed into
+	// RequestsMillis/RequestPercent. Omitted when requests cover the whole
+	// cluster (matching usage and capacity).
+	RequestsNamespaces *resourceapi.NameSet `json:"requestsNamespaces,omitempty"`
 }
 
 type MetricSummary struct {
@@ -1374,10 +1378,6 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 	// computation (node_metrics.go). Namespace scoping keeps restricted users
 	// from seeing aggregate totals of namespaces they can't read.
 	cr := computeCapacityRequests(nodes, readscope.ListPodsScoped(cache.Pods(), allowedNamespaces))
-	cpuCapacityMillis := cr.cpuCapMillis
-	memCapacityBytes := cr.memCapBytes
-	cpuRequestsMillis := cr.cpuReqMillis
-	memRequestsBytes := cr.memReqBytes
 
 	// Live usage from metrics-server — best-effort. Query via raw REST to avoid
 	// adding k8s.io/metrics dependency; metrics-server forwards impersonation
@@ -1385,29 +1385,15 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 	// missing, forbidden, or slow metrics-server leaves usageAvailable false
 	// rather than discarding the capacity/request data computed above.
 	cpuUsageMillis, memUsageBytes, usageAvailable := s.fetchNodeUsage(ctx)
+	cpu, mem := buildMetricSummaries(cr, cpuUsageMillis, memUsageBytes)
 
-	metrics := &DashboardMetrics{UsageAvailable: usageAvailable}
-	if cpuCapacityMillis > 0 {
-		metrics.CPU = &MetricSummary{
-			UsageMillis:    cpuUsageMillis,
-			RequestsMillis: cpuRequestsMillis,
-			CapacityMillis: cpuCapacityMillis,
-			UsagePercent:   int(cpuUsageMillis * 100 / cpuCapacityMillis),
-			RequestPercent: int(cpuRequestsMillis * 100 / cpuCapacityMillis),
-		}
+	metrics := &DashboardMetrics{
+		CPU:            cpu,
+		Memory:         mem,
+		UsageAvailable: usageAvailable,
 	}
-	if memCapacityBytes > 0 {
-		// Convert bytes to MiB for the "millis" fields (repurposed as MiB)
-		memUsageMiB := memUsageBytes / (1024 * 1024)
-		memRequestsMiB := memRequestsBytes / (1024 * 1024)
-		memCapacityMiB := memCapacityBytes / (1024 * 1024)
-		metrics.Memory = &MetricSummary{
-			UsageMillis:    memUsageMiB,
-			RequestsMillis: memRequestsMiB,
-			CapacityMillis: memCapacityMiB,
-			UsagePercent:   int(memUsageMiB * 100 / memCapacityMiB),
-			RequestPercent: int(memRequestsMiB * 100 / memCapacityMiB),
-		}
+	if cpu != nil || mem != nil {
+		metrics.RequestsNamespaces = requestsScopeNamespaces(cache, allowedNamespaces)
 	}
 
 	return metrics
