@@ -3067,9 +3067,10 @@ export function useGitOpsInsights(
 
 // Fields of a Flux root's managed objects last written by a person's tool.
 // The server lists the members live (bounded) on every request and keeps no
-// cache, so no polling: live updates refresh it at most every 15 s (App.tsx),
-// and the header count and the tab share this one query.
-export function useGitOpsOutsideChanges(kind: string, namespace: string, name: string, group: string | undefined, enabled: boolean) {
+// cache, so no polling: while the tab is open (`live`), live updates refresh it
+// at most every 15 s (App.tsx), and the header count and the tab share this one
+// query.
+export function useGitOpsOutsideChanges(kind: string, namespace: string, name: string, group: string | undefined, enabled: boolean, live: boolean) {
   const { guard, gatedKey, support } = useRadarFeature("gitopsOutsideChanges");
   const params = group ? `?group=${encodeURIComponent(group)}` : "";
   const query = useQuery<GitOpsOutsideChanges>({
@@ -3079,6 +3080,7 @@ export function useGitOpsOutsideChanges(kind: string, namespace: string, name: s
     staleTime: 30000,
     retry: shouldRetryRadarQuery,
     enabled: enabled && Boolean(kind && name) && support !== "unsupported",
+    meta: { live },
   });
   return { ...query, support };
 }

@@ -659,8 +659,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const isRunning = resourceQ.data?.status?.operationState?.phase === 'Running'
   const operationInProgress = isArgoOperationInProgress(resourceQ.data)
   const isFluxWorkload = tool === 'flux' && (kind === 'kustomizations' || kind === 'helmreleases')
-  const outsideQ = useGitOpsOutsideChanges(kind, namespace, name, effectiveGroup, isFluxWorkload)
+  const outsideQ = useGitOpsOutsideChanges(kind, namespace, name, effectiveGroup, isFluxWorkload, appView === 'outside')
   const outsideAvailable = isFluxWorkload && outsideQ.support === 'supported'
+  // Opening the tab catches up on edits made while it was closed.
+  useEffect(() => {
+    if (appView === 'outside' && outsideQ.isStale) void outsideQ.refetch()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appView])
   // The tab state outlives navigation to a root that has no Outside Flux tab.
   useEffect(() => {
     if (appView === 'outside' && !outsideAvailable) setAppView('topology')
