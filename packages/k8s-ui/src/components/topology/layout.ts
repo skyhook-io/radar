@@ -1097,8 +1097,9 @@ export function addInterGroupRoutes(
 
 // Centres for labels of the given widths along a path's segments: each label
 // goes on the longest segment that still has room for it plus a gap. A label
-// that fits nowhere goes, centred, on the segment with the most room left, so
-// it covers as few other labels as possible.
+// that fits nowhere is put on the segment with the most room left, spread
+// along it without moving the labels that fit; every centre stays on its
+// segment.
 export function packLabels(path: Point[], widths: number[]): Point[] {
   const GAP = 8
   const segments = path.slice(1).map((b, i) => ({ a: path[i], b, len: Math.hypot(b.x - path[i].x, b.y - path[i].y), horizontal: path[i].y === b.y }))
@@ -1106,24 +1107,32 @@ export function packLabels(path: Point[], widths: number[]): Point[] {
     .sort((p, q) => q.len - p.len)
   if (segments.length === 0) return widths.map(() => ({ ...path[0] }))
   const size = (si: number, w: number) => (segments[si].horizontal ? w : EDGE_LABEL_HEIGHT) + GAP
-  const placed: number[][] = segments.map(() => [])
+  const fitted: number[][] = segments.map(() => [])
   const used = segments.map(() => 0)
+  const overflow: number[] = []
   widths.forEach((w, i) => {
-    let si = segments.findIndex((seg, k) => used[k] + size(k, w) <= seg.len - GAP)
-    if (si < 0) si = segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0)
+    const si = segments.findIndex((seg, k) => used[k] + size(k, w) <= seg.len - GAP)
+    if (si < 0) { overflow.push(i); return }
     used[si] += size(si, w)
-    placed[si].push(i)
+    fitted[si].push(i)
   })
   const out: Point[] = []
-  const at = (seg: typeof segments[number], f: number) => ({ x: seg.a.x + (seg.b.x - seg.a.x) * f, y: seg.a.y + (seg.b.y - seg.a.y) * f })
+  const at = (si: number, f: number) => {
+    const { a, b } = segments[si]
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+  }
   segments.forEach((seg, si) => {
     let offset = (seg.len - used[si]) / 2
-    for (const i of placed[si]) {
+    for (const i of fitted[si]) {
       const s = size(si, widths[i])
-      out[i] = at(seg, (offset + s / 2) / seg.len)
+      out[i] = at(si, (offset + s / 2) / seg.len)
       offset += s
     }
   })
+  if (overflow.length) {
+    const si = segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0)
+    overflow.forEach((i, k) => { out[i] = at(si, (k + 1) / (overflow.length + 1)) })
+  }
   return out
 }
 
