@@ -55,6 +55,11 @@ var relayHealthProbeInterval = 30 * time.Second
 
 const relayHealthProbeTimeout = 10 * time.Second
 
+// relayProbeGrace keeps a probe waiting past its transport's own timeout: the
+// transports record a failure only while their caller still waits, so a
+// backend that hangs would otherwise never read as unavailable.
+const relayProbeGrace = 2 * time.Second
+
 // relayCheckMinGap is the least time between two checks a status read asks
 // for: on a shared Radar anyone can ask, and OpenObserve shouldn't feel it.
 const relayCheckMinGap = 5 * time.Second
@@ -342,7 +347,7 @@ func (st *relayState) check(ctx, lifetime context.Context) {
 func (st *relayState) sendProbe(ctx, lifetime context.Context) {
 	ctx, release := portforward.WithLifetime(ctx, lifetime)
 	defer release()
-	ctx, cancel := context.WithTimeout(ctx, relayHealthProbeTimeout)
+	ctx, cancel := context.WithTimeout(ctx, relayHealthProbeTimeout+relayProbeGrace)
 	defer cancel()
 	t := st.cfg.NewTransport(relayHealthProbeTimeout, 0)
 	// The OpenObserve transports scope vector(1) to the cluster; the answer

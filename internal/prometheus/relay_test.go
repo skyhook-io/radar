@@ -581,3 +581,34 @@ func TestRelayStatusCheckAsksOnlyWhenRequested(t *testing.T) {
 		t.Fatalf("a check right after another sent %d queries in total", n)
 	}
 }
+
+// The transports record a failure only while the caller still waits, so a
+// check must outlast the transport's own timeout: a backend that hangs then
+// reads as unavailable instead of the check giving up first.
+func TestRelayCheckOutlastsTheTransportTimeout(t *testing.T) {
+	c, _, _ := withRelayTestClient(t)
+	var timeout, left time.Duration
+	cfg := testRelayConfig(&fakeRelayTransport{}, nil)
+	cfg.NewTransport = func(d time.Duration, _ int64) prom.Transport {
+		timeout = d
+		return deadlineTransport(func(ctx context.Context) {
+			deadline, _ := ctx.Deadline()
+			left = time.Until(deadline)
+		})
+	}
+	if err := c.EnableRelay(cfg); err != nil {
+		t.Fatal(err)
+	}
+	c.CheckStatus(context.Background())
+	if timeout <= 0 || left < timeout+time.Second {
+		t.Fatalf("check waits %v, transport times out after %v", left, timeout)
+	}
+}
+
+type deadlineTransport func(context.Context)
+
+func (deadlineTransport) Address() string { return "deadline" }
+func (f deadlineTransport) Do(ctx context.Context, _, _ string, _ url.Values) ([]byte, error) {
+	f(ctx)
+	return []byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`), nil
+}
