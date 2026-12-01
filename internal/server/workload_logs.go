@@ -555,6 +555,9 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 
 	// Main loop: forward logs and handle pod discovery
 	for {
+		if follow.endIfRetired(w, flusher) {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			if follow.endIfRetired(w, flusher) {
@@ -600,6 +603,9 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 			}
 			if len(currentPods) == 0 {
 				metadata := s.describeWorkloadLogEmpty(ctx, kind, namespace, name)
+				if follow.endIfRetired(w, flusher) {
+					return
+				}
 				if !awaitingPods && !shouldWaitForPodsInLogStream(kind, metadata) {
 					sendSSEEvent(w, flusher, "end", workloadLogEndPayload(metadata))
 					return

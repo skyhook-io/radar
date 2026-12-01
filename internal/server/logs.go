@@ -307,8 +307,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				break
 			}
-			if ctx.Err() != nil {
-				follow.endIfRetired(w, flusher)
+			if follow.endIfRetired(w, flusher) || ctx.Err() != nil {
 				return
 			}
 			if !podlogs.IsContainerNotStarted(err) {
@@ -352,7 +351,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			return
 		default:
 			line, err := reader.ReadString('\n')
-			if err != nil && follow.endIfRetired(w, flusher) {
+			if follow.endIfRetired(w, flusher) {
 				return
 			}
 			// Checked before the EOF branch: the notice is the whole body with
@@ -377,6 +376,9 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				})
 			}
 			if err != nil {
+				if follow.endIfRetired(w, flusher) {
+					return
+				}
 				if err == io.EOF {
 					// Stream ended (pod terminated or container finished)
 					sendSSEEvent(w, flusher, "end", map[string]string{"reason": "stream ended"})
