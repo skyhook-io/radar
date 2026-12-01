@@ -279,7 +279,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 		Name: "get_changes",
 		Description: "Use when the symptom is 'this worked earlier' or 'something broke " +
 			"after a deploy/config change.' Returns recent meaningful changes ranked with " +
-			"spec/config changes first, including field-level diffs for Deployment env/probes " +
+			"spec/config changes first, including field-level diffs for Deployment env/probes, " +
+			"running-code changes (old → new commit per container) " +
 			"and structured ConfigMap data when available. " +
 			"Secret data updates appear when referenced by a workload template or current Pod spec at query time; kind=Secret lists all. " +
 			"consumed_by means referenced by; running_previous_value names Pods likely still on the earlier env value (absence means not established); *_withheld counts names you can't read. " +

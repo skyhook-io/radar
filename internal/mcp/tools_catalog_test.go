@@ -289,7 +289,8 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 75609
+		// +23 so get_changes names the running-code changes it returns.
+		maxCatalogBytes         = 75632
 		maxToolDescriptionBytes = 3200
 	)
 
