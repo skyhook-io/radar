@@ -797,6 +797,87 @@ func imageRefWithoutTagOrDigest(specImage string) string {
 	return beforeDigest
 }
 
+// CachedSource answers a spec image pinned by digest from what earlier reads
+// left in the cache, and never contacts a registry: an image named by tag, or
+// a digest no read has cached, answers false. Entries count only under the
+// credentials access allows, as Read would use them, and for any platform as
+// long as every cached platform names the same source.
+func (r *SourceReader) CachedSource(ctx context.Context, specImage string, access RegistryAccess, strictPolicy bool) (ImageSource, bool) {
+	ref, err := name.ParseReference(specImage)
+	if err != nil {
+		return ImageSource{}, false
+	}
+	digest, ok := ref.(name.Digest)
+	if !ok {
+		return ImageSource{}, false
+	}
+	creds := r.credentials(ctx, digest, access)
+	prefix := digest.Name() + "|"
+
+	var keys []string
+	r.mu.Lock()
+	for key := range r.cache {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		allowed := false
+		for _, c := range creds {
+			if platformPart, ok := strings.CutSuffix(rest, "|"+c.id()); ok {
+				allowed = strings.HasSuffix(platformPart, "|strict") == strictPolicy
+				break
+			}
+		}
+		if allowed {
+			keys = append(keys, key)
+		}
+	}
+	slices.Sort(keys)
+	var hits []sourceFetchResult
+	for _, key := range keys {
+		if res, hit := r.getCachedLocked(key); hit && !res.skipped && res.failureReason == "" {
+			hits = append(hits, res)
+		}
+	}
+	r.mu.Unlock()
+	if len(hits) == 0 {
+		return ImageSource{}, false
+	}
+
+	var row ImageSource
+	for i, res := range hits {
+		ev := imagesource.Resolve(imagesource.Inputs{
+			Labels:        res.labels,
+			ImageEnv:      res.imageEnv,
+			Tag:           imageTag(specImage),
+			ImageRef:      imageRefWithoutTagOrDigest(specImage),
+			ConfigCreated: res.configCreated,
+			Provenance:    res.provenance,
+		})
+		if i > 0 && (factValue(ev.Repository) != factValue(row.Source.Repository) || factValue(ev.Revision) != factValue(row.Source.Revision)) {
+			return ImageSource{}, false
+		}
+		if i == 0 {
+			provStatus := res.provenanceStatus
+			if provStatus == "" {
+				provStatus = ProvenanceNotChecked
+			}
+			row = ImageSource{Image: specImage, Digest: digest.Name(), Source: ev, Provenance: provStatus}
+		}
+	}
+	if row.Source.Repository == nil && row.Source.Revision == nil && row.Source.RevisionCandidate == nil {
+		row.Unknown = &SourceUnknown{Reason: SourceUnknownNoMetadata}
+	}
+	return row, true
+}
+
+func factValue(f *imagesource.Fact) string {
+	if f == nil {
+		return ""
+	}
+	return f.Value
+}
+
 // credentials orders lookup credentials the same way Java4Shell does:
 // anonymous first, then each allowed pull secret that has credentials for ref,
 // then Radar's own ambient credentials when authorized.

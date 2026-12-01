@@ -6,6 +6,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/images"
@@ -141,6 +142,36 @@ func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) k
 			sides[row.Digest] = side
 		}
 		return sides, nil
+	}
+}
+
+// newRunningCodeCachedSource answers a ReplicaSet template's image from the
+// source reader's cache, under the same credential policy as the resolver, and
+// never contacts a registry.
+func newRunningCodeCachedSource(authEnabled, inCluster, sharedListener bool) k8s.RunningCodeCachedSource {
+	strictPolicy := inCluster || authEnabled || sharedListener
+	return func(ctx context.Context, cache *k8s.ResourceCache, namespace string, spec *corev1.PodSpec, image string) (k8s.RunningCodeSide, bool) {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: namespace}}
+		if spec != nil {
+			pod.Spec.ImagePullSecrets = spec.ImagePullSecrets
+		}
+		access := backgroundRegistryAccess(authEnabled, inCluster, sharedListener, cache, pod)
+		row, ok := images.DefaultSourceReader(inCluster).CachedSource(ctx, image, access, strictPolicy)
+		if !ok {
+			return k8s.RunningCodeSide{}, false
+		}
+		side := k8s.RunningCodeSide{
+			Digest:            row.Digest,
+			Image:             image,
+			Repository:        row.Source.Repository,
+			Revision:          row.Source.Revision,
+			RevisionCandidate: row.Source.RevisionCandidate,
+			Provenance:        row.Provenance,
+		}
+		if row.Unknown != nil {
+			side.Unknown = row.Unknown.Reason
+		}
+		return side, true
 	}
 }
 

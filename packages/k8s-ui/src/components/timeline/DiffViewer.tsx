@@ -247,12 +247,16 @@ interface RunningCodeFact {
 
 interface RunningCodeSide {
   digest?: string
+  image?: string
   repository?: RunningCodeFact
   revision?: RunningCodeFact
   revisionCandidate?: RunningCodeFact
   unknown?: string
   // The field manager that last wrote the container's image, as recorded.
   setBy?: { manager: string; operation?: string; time?: string }
+  // Rebuilt from a Deployment's ReplicaSets after a restart; a side may then
+  // name only its image, with no digest.
+  reconstructed?: boolean
 }
 
 function normalizedRunningCodeRepo(side: RunningCodeSide): string {
@@ -275,7 +279,7 @@ function runningCodeRepo(side: RunningCodeSide, includeForge = false): string {
 }
 
 function runningCodeShortDigest(side: RunningCodeSide): string | undefined {
-  return side.digest?.split('@').pop()?.slice(0, 19)
+  return side.digest?.split('@').pop()?.slice(0, 19) || undefined
 }
 
 function runningCodeSides(value: unknown): RunningCodeSide[] {
@@ -335,7 +339,7 @@ function formatRunningCodeSide(side: RunningCodeSide, includeDigest = false, inc
     const base = `${repo ? `${repo} ` : ''}${unverified}`
     return includeDigest && digest ? `${base} (${digest})` : base
   }
-  const label = repo ? `${repo} ${digest ?? ''}`.trim() : digest ?? 'unknown image'
+  const label = repo ? `${repo} ${digest ?? side.image ?? ''}`.trim() : digest ?? side.image ?? 'unknown image'
   return side.unknown ? `${label} (commit unknown)` : label
 }
 

@@ -195,6 +195,25 @@ describe("DiffViewer", () => {
     expect(html).toContain("abcdef1 (unverified) (sha256:bbbbbbbbbbbb)");
   });
 
+  it("names the image of a side rebuilt from ReplicaSet history that has no digest", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: v41 → v42 (from ReplicaSet history)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [{ digest: "", image: "ghcr.io/acme/api:v41", unknown: "not_resolved" }],
+              newValue: { digest: "", image: "ghcr.io/acme/api:v42", unknown: "not_resolved", transition: "started", reconstructed: true },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain("ghcr.io/acme/api:v41 (commit unknown)");
+    expect(html).toContain("ghcr.io/acme/api:v42 (commit unknown)");
+  });
+
   it("shows digests when a tag was re-pushed to a different image", () => {
     const side = (hex: string) => ({ digest: "r@sha256:" + hex.repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" } });
     const html = renderToStaticMarkup(

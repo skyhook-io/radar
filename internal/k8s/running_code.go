@@ -82,6 +82,9 @@ type RunningCodeSide struct {
 	Transition        string             `json:"transition,omitempty"`
 	OmittedOld        int                `json:"omittedOld,omitempty"`
 	SetBy             *RunningCodeSetter `json:"setBy,omitempty"`
+	// Reconstructed marks a change rebuilt from a Deployment's ReplicaSets
+	// rather than observed as its Pods started.
+	Reconstructed bool `json:"reconstructed,omitempty"`
 }
 
 // RunningCodeSetter is the field manager that last wrote the container's image
@@ -276,6 +279,11 @@ type runningCodeTracker struct {
 	unresolved       []RunningCodeJob
 	unresolvedNotify chan struct{}
 
+	reconstructStarted  atomic.Bool
+	reconstructPassDone atomic.Bool
+	reconstructQueue    chan string
+	reconstructWG       sync.WaitGroup
+
 	ctx      context.Context
 	cancel   context.CancelFunc
 	stopped  atomic.Bool
@@ -335,6 +343,7 @@ func newRunningCodeTrackerWithOptions(cache *ResourceCache, isSynced func() bool
 		pendingRollbacks:      make(map[pendingRollbackKey]*pendingRollback),
 		queue:                 make(chan RunningCodeJob, runningCodeQueueSize),
 		unresolvedNotify:      make(chan struct{}, 1),
+		reconstructQueue:      make(chan string, runningCodeReconstructQueueSize),
 		ctx:                   ctx,
 		cancel:                cancel,
 		done:                  make(chan struct{}),
@@ -379,6 +388,9 @@ func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change Resour
 	case "Deployment", "StatefulSet", "DaemonSet":
 		if change.Operation == k8score.OpDelete && change.UID != "" {
 			t.observeRootDelete(change.UID)
+		}
+		if change.Kind == "Deployment" && change.Operation == k8score.OpAdd {
+			t.queueDeploymentReconstruction(change.Namespace, change.Name)
 		}
 	}
 }
@@ -1094,6 +1106,7 @@ func (t *runningCodeTracker) popUnresolved() (RunningCodeJob, bool) {
 
 func (t *runningCodeTracker) run() {
 	defer close(t.done)
+	defer t.reconstructWG.Wait()
 	ticker := time.NewTicker(t.rollbackCheckInterval)
 	defer ticker.Stop()
 	for {
@@ -1120,6 +1133,7 @@ func (t *runningCodeTracker) run() {
 		case <-ticker.C:
 			t.flushPendingReplicaSets()
 			t.flushPendingRollbacks()
+			t.maybeStartReconstruction()
 		}
 	}
 }
