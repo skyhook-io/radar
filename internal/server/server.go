@@ -4472,7 +4472,35 @@ func (s *Server) filterEventsByRBAC(r *http.Request, events []timeline.TimelineE
 			filtered = append(filtered, e)
 		}
 	}
-	return filtered
+	return s.dropUnreadableRunningCode(ctx, filtered)
+}
+
+// dropUnreadableRunningCode drops RunningCodeChanged rows from namespaces where
+// the ctx user can't get Pods. Those rows hold what Pods run (digests, and
+// commits Radar read with its own or the Pods' registry credentials), the
+// same facts /source gates on get pods; reading the workload isn't enough.
+// One check per namespace per call. Auth off → unchanged.
+func (s *Server) dropUnreadableRunningCode(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
+	user := auth.UserFromContext(ctx)
+	if user == nil {
+		return events
+	}
+	canGetPods := map[string]bool{}
+	out := events[:0]
+	for _, e := range events {
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			allowed, checked := canGetPods[e.Namespace]
+			if !checked {
+				allowed = e.Namespace != "" && s.canReadUser(ctx, user, "", "pods", e.Namespace, "get")
+				canGetPods[e.Namespace] = allowed
+			}
+			if !allowed {
+				continue
+			}
+		}
+		out = append(out, e)
+	}
+	return out
 }
 
 // changeAuthorizerForCtx returns a per-kind authorizer bound to the ctx user, for
@@ -4502,7 +4530,7 @@ func (s *Server) filterTimelineEventsByRBAC(ctx context.Context, events []timeli
 			out = append(out, e)
 		}
 	}
-	return out
+	return s.dropUnreadableRunningCode(ctx, out)
 }
 
 // handleApplyResource creates or updates a Kubernetes resource from YAML.

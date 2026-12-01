@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
+	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
 	"github.com/skyhook-io/radar/pkg/resourceid"
@@ -465,4 +466,74 @@ func TestDiagnoseRunningCode(t *testing.T) {
 			t.Fatalf("runningCode = %s, want omitted", mustJSON(t, got.RunningCode))
 		}
 	})
+}
+
+// MCP serves timeline rows and recent changes from the same store; a caller
+// who can read the workload but not get its Pods gets no running-code row.
+func TestRunningCodeRowsRequireGetPodsOverMCP(t *testing.T) {
+	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
+		{name: "app", image: "registry.invalid/acme/api:v1", imageID: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)},
+	})
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+	getPermCache().Invalidate()
+	t.Cleanup(getPermCache().Invalidate)
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	store := timeline.GetStore()
+	now := time.Now().Add(-time.Minute)
+	plainEvent := timeline.TimelineEvent{
+		ID: "plain", Timestamp: now.Add(-time.Second), Source: timeline.SourceInformer, ClusterContext: k8s.ActiveClusterContext(),
+		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: string(dep.UID), EventType: timeline.EventTypeUpdate,
+		Diff: &timeline.DiffInfo{Summary: "replicas plain-marker", Fields: []timeline.FieldChange{{Path: "spec.replicas", OldValue: 1, NewValue: 2}}},
+	}
+	codeEvent := timeline.TimelineEvent{
+		ID: "code", Timestamp: now, Source: timeline.SourceInformer, ClusterContext: k8s.ActiveClusterContext(),
+		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: string(dep.UID), EventType: timeline.EventTypeUpdate,
+		Reason: timeline.ReasonRunningCodeChanged,
+		Diff: &timeline.DiffInfo{
+			Summary: "app: running-code-marker",
+			Fields: []timeline.FieldChange{{
+				Path:     "running.app",
+				OldValue: []k8s.RunningCodeSide{{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)}},
+				NewValue: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64), Transition: "started"},
+			}},
+		},
+	}
+	for _, e := range []timeline.TimelineEvent{plainEvent, codeEvent} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+	for user, pods := range map[string]bool{"deploy-only": false, "pod-reader": true} {
+		ctx := withRestrictedUser(t, user, []string{"prod"})
+		perms := getPermCache().Get(user, nil)
+		for _, verb := range []string{"get", "list"} {
+			perms.SetCanI(verb, "apps", "deployments", "prod", true)
+			perms.SetCanI(verb, "", "pods", "prod", pods)
+		}
+		if got := recentChangeViewer(ctx).CanReadPods("prod"); got != pods {
+			t.Fatalf("%s: recent-change viewer CanReadPods = %v, want %v", user, got, pods)
+		}
+		changesRes, _, err := handleGetChanges(ctx, nil, getChangesInput{Namespace: "prod"})
+		if err != nil {
+			t.Fatalf("%s: handleGetChanges: %v", user, err)
+		}
+		changesBody := extractText(t, changesRes)
+		if strings.Contains(changesBody, "running-code-marker") != pods {
+			t.Fatalf("%s: get_changes running-code present=%v, want %v: %s", user, !pods, pods, changesBody)
+		}
+		if !strings.Contains(changesBody, "plain-marker") {
+			t.Fatalf("%s: get_changes missing workload change: %s", user, changesBody)
+		}
+		_, resBody := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api", Include: "changes"})
+		if strings.Contains(resBody, "running-code-marker") != pods {
+			t.Fatalf("%s: get_resource include=changes running-code present=%v, want %v: %s", user, !pods, pods, resBody)
+		}
+		if !strings.Contains(resBody, "plain-marker") {
+			t.Fatalf("%s: get_resource include=changes missing workload change: %s", user, resBody)
+		}
+	}
 }

@@ -130,7 +130,6 @@ func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) k
 			side := k8s.RunningCodeSide{
 				Digest:            row.Digest,
 				Image:             row.Image,
-				Platform:          row.Platform,
 				Repository:        row.Source.Repository,
 				Revision:          row.Source.Revision,
 				RevisionCandidate: row.Source.RevisionCandidate,

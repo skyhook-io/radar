@@ -95,6 +95,30 @@ func TestRecentClassifiesRunningCodeChangedAsRuntimeChange(t *testing.T) {
 	if first.Summary != "api: acme/api 3f2a1bc → 9e01d7a" || len(first.Fields) != 1 || first.Fields[0].Path != "running.api" {
 		t.Fatalf("unexpected running-code change payload: %+v", first)
 	}
+
+	// A viewer who can't get the namespace's Pods gets every change but this
+	// one: it holds what the Pods run.
+	asked := map[string]int{}
+	gated, err := Recent(context.Background(), Query{
+		Namespaces: []string{"shop"},
+		Kinds:      []string{"Deployment"},
+		Name:       "api",
+		Since:      time.Hour,
+		Limit:      10,
+		Viewer: Viewer{CanReadPods: func(namespace string) bool {
+			asked[namespace]++
+			return false
+		}},
+	})
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	if asked["shop"] != 1 {
+		t.Fatalf("pod checks = %v, want one for shop", asked)
+	}
+	if len(gated.Changes) != 1 || gated.Changes[0].Summary == first.Summary {
+		t.Fatalf("changes without get pods = %+v, want only the status change", gated.Changes)
+	}
 }
 
 func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) {

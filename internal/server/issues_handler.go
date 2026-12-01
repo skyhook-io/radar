@@ -56,8 +56,19 @@ func (s *Server) recentChangeViewer(ctx context.Context) meaningfulchanges.Viewe
 	if user == nil {
 		return meaningfulchanges.Viewer{}
 	}
+	canGetPods := map[string]bool{}
 	return meaningfulchanges.Viewer{
-		CanReadPods:     func(namespace string) bool { return s.canReadUser(ctx, user, "", "pods", namespace, "get") },
+		CanReadPods: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			allowed, checked := canGetPods[namespace]
+			if !checked {
+				allowed = s.canReadUser(ctx, user, "", "pods", namespace, "get")
+				canGetPods[namespace] = allowed
+			}
+			return allowed
+		},
 		CanReadConsumer: s.recentChangeReadFilter(ctx),
 	}
 }

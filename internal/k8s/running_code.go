@@ -73,7 +73,6 @@ type RunningCodeRoot struct {
 type RunningCodeSide struct {
 	Digest            string             `json:"digest"`
 	Image             string             `json:"image,omitempty"`
-	Platform          string             `json:"platform,omitempty"`
 	Repository        *imagesource.Fact  `json:"repository,omitempty"`
 	Revision          *imagesource.Fact  `json:"revision,omitempty"`
 	RevisionCandidate *imagesource.Fact  `json:"revisionCandidate,omitempty"`

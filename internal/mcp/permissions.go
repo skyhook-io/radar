@@ -89,8 +89,19 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 	if pkgauth.UserFromContext(ctx) == nil {
 		return meaningfulchanges.Viewer{}
 	}
+	canGetPods := map[string]bool{}
 	return meaningfulchanges.Viewer{
-		CanReadPods:     func(namespace string) bool { return canReadInNamespace(ctx, "", "pods", namespace, "get") },
+		CanReadPods: func(namespace string) bool {
+			if namespace == "" {
+				return false
+			}
+			allowed, checked := canGetPods[namespace]
+			if !checked {
+				allowed = canReadInNamespace(ctx, "", "pods", namespace, "get")
+				canGetPods[namespace] = allowed
+			}
+			return allowed
+		},
 		CanReadConsumer: recentChangeReadFilter(ctx),
 	}
 }

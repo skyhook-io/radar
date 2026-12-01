@@ -285,7 +285,8 @@ type Query struct {
 // Viewer gates the Pod and workload names a row carries beyond its own
 // object. Nil fields mean auth is off.
 type Viewer struct {
-	// CanReadPods gates Pod-derived names and stale-env evidence.
+	// CanReadPods gates Pod-derived names, stale-env evidence, and
+	// RunningCodeChanged rows.
 	CanReadPods func(namespace string) bool
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
@@ -293,7 +294,10 @@ type Viewer struct {
 }
 
 func (v Viewer) canReadPods(namespace string) bool {
-	return v.CanReadPods == nil || v.CanReadPods(namespace)
+	if v.CanReadPods == nil {
+		return true
+	}
+	return namespace != "" && v.CanReadPods(namespace)
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -930,9 +934,22 @@ func eventGroupMatchesTracked(kind, apiVersion string) bool {
 func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query) ([]issuesapi.RecentChange, bool) {
 	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	out := make([]issuesapi.RecentChange, 0, len(events))
+	// A running-code row holds what Pods run (digests, and commits read with
+	// registry credentials): it needs get pods, not only a read of the workload.
+	podReads := map[string]bool{}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
+		}
+		if e.Reason == timeline.ReasonRunningCodeChanged {
+			allowed, checked := podReads[e.Namespace]
+			if !checked {
+				allowed = q.Viewer.canReadPods(e.Namespace)
+				podReads[e.Namespace] = allowed
+			}
+			if !allowed {
+				continue
+			}
 		}
 		change := fromEvent(cache, e, q.FieldLimit)
 		if change.ChangeCategory == "" {

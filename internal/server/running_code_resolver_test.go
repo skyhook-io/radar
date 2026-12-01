@@ -167,8 +167,12 @@ func TestRunningCodeResolver_RegistryLabelsAndUnresolvable(t *testing.T) {
 		if !ok || s1.Revision == nil || s1.Revision.Value != rev1 || s1.Repository == nil || s1.Repository.Value != "https://github.com/acme/api" {
 			t.Fatalf("v1 side mismatch: %+v", s1)
 		}
-		if s1.Platform != "linux/amd64" || s1.Unknown != "" {
-			t.Fatalf("v1 unexpected platform/unknown: %+v", s1)
+		if s1.Unknown != "" {
+			t.Fatalf("v1 unexpected unknown: %+v", s1)
+		}
+		// A Node's platform needs list nodes; a stored row never carries it.
+		if raw, _ := json.Marshal(s1); strings.Contains(string(raw), "platform") {
+			t.Fatalf("v1 side stores a platform: %s", raw)
 		}
 		s2, ok := sides[digest2]
 		if !ok || s2.Revision == nil || s2.Revision.Value != rev2 || s2.Repository == nil || s2.Repository.Value != "https://github.com/acme/api" {
