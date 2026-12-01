@@ -237,9 +237,9 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 		return imagesource.Evidence{Revision: &imagesource.Fact{Value: v, Origin: imagesource.OriginProvenance}}
 	}
 	resp := &server.WorkloadSourceResponse{Images: []images.ImageSource{
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 3, Digest: "sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa")},
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa")},
-		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:2", Source: rev("2222222bbbb")},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 3, Digest: "sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:00:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:05:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:2", Source: rev("2222222bbbb"), NewestPodAt: "2026-11-30T09:00:00Z"},
 		{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 6, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownAuthRequired}},
 		{Container: "migrate", Kind: images.ContainerKindInit, Pods: 6, Source: rev("3333333cccc")},
 		{Container: "debug", Kind: images.ContainerKindEphemeral, Pods: 1, Source: rev("4444444dddd")},
@@ -247,7 +247,7 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 	got := projectMCPRunningCode(resp)
 	want := []mcpRunningCodeEntry{
 		{Name: "app", Commit: "1111111", From: imagesource.OriginProvenance, Pods: 4},
-		{Name: "app", Commit: "2222222", From: imagesource.OriginProvenance, Pods: 2},
+		{Name: "app", Commit: "2222222", From: imagesource.OriginProvenance, Pods: 2, Newest: true},
 		{Name: "mesh", State: "unknown", Reason: images.SourceUnknownAuthRequired},
 	}
 	if mustJSON(t, got.Containers) != mustJSON(t, want) {

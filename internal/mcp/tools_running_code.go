@@ -49,6 +49,9 @@ type mcpRunningCodeEntry struct {
 	// Pods is set only when one container runs more than one distinct answer,
 	// as mid-rollout.
 	Pods int `json:"pods,omitempty"`
+	// Newest marks, among those answers, the one whose Pods started most
+	// recently: the version a rollout is moving to (or back to).
+	Newest bool `json:"newest,omitempty"`
 }
 
 type mcpUnverifiedCommit struct {
@@ -127,8 +130,9 @@ func sameRunningCodeEntry(a, b mcpRunningCodeEntry) bool {
 // include=source.
 func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode {
 	type slot struct {
-		entry mcpRunningCodeEntry
-		pods  int
+		entry  mcpRunningCodeEntry
+		pods   int
+		newest string
 	}
 	var order []string
 	byName := map[string][]*slot{}
@@ -145,18 +149,31 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		for _, s := range slots {
 			if sameRunningCodeEntry(s.entry, e) {
 				s.pods += img.Pods
+				s.newest = max(s.newest, img.NewestPodAt)
 				merged = true
 				break
 			}
 		}
 		if !merged {
-			byName[e.Name] = append(slots, &slot{entry: e, pods: img.Pods})
+			byName[e.Name] = append(slots, &slot{entry: e, pods: img.Pods, newest: img.NewestPodAt})
 		}
 	}
 
 	out := &mcpRunningCode{Containers: []mcpRunningCodeEntry{}, More: runningCodeMore}
 	for _, name := range order {
 		slots := byName[name]
+		// Pod start times are UTC RFC3339, so they compare as strings. A tie
+		// or a missing time marks nothing.
+		newest := ""
+		ties := 0
+		for _, s := range slots {
+			switch {
+			case s.newest > newest:
+				newest, ties = s.newest, 1
+			case s.newest == newest:
+				ties++
+			}
+		}
 		for _, s := range slots {
 			if len(out.Containers) >= mcpRunningCodeMaxEntries {
 				out.Omitted++
@@ -165,6 +182,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 			e := s.entry
 			if len(slots) > 1 {
 				e.Pods = s.pods
+				e.Newest = newest != "" && ties == 1 && s.newest == newest
 			}
 			out.Containers = append(out.Containers, e)
 		}
