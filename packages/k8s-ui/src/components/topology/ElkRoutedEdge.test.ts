@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { routeFits, routePoints, roundedPath } from './ElkRoutedEdge'
-import { buildHierarchicalElkGraph, applyHierarchicalLayout, setLayoutEngine } from './layout'
+import { buildHierarchicalElkGraph, applyHierarchicalLayout, setLayoutEngine, leaveGroup, groupLanes, packLabels } from './layout'
 import { NODE_DIMENSIONS, DEFAULT_NODE_DIMENSIONS } from './K8sResourceNode'
 import type { TopologyNode, TopologyEdge, NodeKind } from '../../types'
 
@@ -145,4 +145,69 @@ describe('ELK routes in a laid-out topology', () => {
     const member = elkGraph.children[0].children?.[0]
     expect({ width: member?.width, height: member?.height }).toEqual(DEFAULT_NODE_DIMENSIONS)
   })
+
+  it('leaves a group between packed cards rather than through the card packed below', () => {
+    const source = { x: 0, y: 0, width: 200, height: 56 }
+    const besideRow = { x: 300, y: 0, width: 200, height: 56 }
+    const packedBelow = { x: 210, y: 80, width: 200, height: 56 }
+    const boxes = [source, besideRow, packedBelow]
+    const points = leaveGroup({ x: 200, y: 28 }, 520, 250, groupLanes(boxes, -12, 300, 12), 12)
+    expect(isOrthogonal(points)).toBe(true)
+    expect(points[points.length - 1]).toEqual({ x: 520, y: 250 })
+    for (const b of [besideRow, packedBelow]) {
+      for (let i = 1; i < points.length; i++) {
+        const p = points[i - 1]
+        const q = points[i]
+        const crossesX = Math.max(p.x, q.x) > b.x && Math.min(p.x, q.x) < b.x + b.width
+        const crossesY = Math.max(p.y, q.y) > b.y && Math.min(p.y, q.y) < b.y + b.height
+        expect(crossesX && crossesY, `segment ${i} crosses the card at ${b.x},${b.y}`).toBe(false)
+      }
+    }
+    // The lane between the two rows, not the bottom margin.
+    expect(points.some(p => p.y === 68)).toBe(true)
+  })
+
+  it('shows a repeated label once on a shared corridor and spreads the others along it', async () => {
+    const nodes: TopologyNode[] = [
+      ...['x', 'y', 'z'].map(n => node(`deployment/a/${n}`, 'Deployment', 'a')),
+      node('deployment/b/issuer', 'Deployment', 'b'),
+      node('deployment/b/other', 'Deployment', 'b'),
+    ]
+    const edges: TopologyEdge[] = [
+      ...['x', 'y', 'z'].map(n => ({ id: `${n}-issuer`, source: `deployment/a/${n}`, target: 'deployment/b/issuer', type: 'uses' as const, label: 'issuer' })),
+      { id: 'x-other', source: 'deployment/a/x', target: 'deployment/b/other', type: 'uses', label: 'calls' },
+    ]
+    const { elkGraph, groupMap } = buildHierarchicalElkGraph(nodes, edges, 'namespace', new Set())
+    const { edgeRoutes } = await applyHierarchicalLayout(
+      elkGraph, nodes, edges, groupMap, 'namespace', new Set(),
+      { onSetLevel: () => {}, onCardClick: () => {} },
+    )
+    const issuer = ['x', 'y', 'z'].map(n => edgeRoutes.get(`${n}-issuer`)!)
+    const other = edgeRoutes.get('x-other')!
+    // The three issuer labels go to one spot and read as one; the other edge's label has its own.
+    expect(issuer[0].label).toBeDefined()
+    expect(new Set(issuer.map(r => JSON.stringify(r.label))).size).toBe(1)
+    expect(other.label).toBeDefined()
+    expect(other.label).not.toEqual(issuer[0].label)
+  })
+
+  it('packs labels along a corridor with room for each label, longest segment first', () => {
+    const path = [{ x: 0, y: 0 }, { x: 120, y: 0 }, { x: 120, y: 400 }]
+    const widths = [60, 60, 60, 60]
+    const spots = packLabels(path, widths)
+    expect(spots).toHaveLength(4)
+    // The 400px vertical segment takes them first: one label height plus a gap apart.
+    expect(spots.every(p => p.x === 120)).toBe(true)
+    const ys = spots.map(p => p.y).sort((a, b) => a - b)
+    for (let i = 1; i < ys.length; i++) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(24)
+    // On a horizontal segment, centres are half of each label plus its gap apart.
+    const flat = packLabels([{ x: 0, y: 0 }, { x: 300, y: 0 }], [80, 100])
+    expect(Math.abs(flat[1].x - flat[0].x)).toBeCloseTo(98)
+    // A label too long for any segment does not keep smaller ones off a segment they fit on.
+    const mixed = packLabels([{ x: 0, y: 0 }, { x: 200, y: 0 }, { x: 200, y: 10 }, { x: 350, y: 10 }], [300, 60, 60])
+    expect(mixed[1].y).toBe(mixed[2].y)
+    expect(Math.abs(mixed[2].x - mixed[1].x)).toBeGreaterThanOrEqual(68)
+    expect(mixed[0].y).not.toBe(mixed[1].y)
+  })
 })
+
