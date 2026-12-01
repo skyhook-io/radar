@@ -3,7 +3,7 @@ import { act, useEffect } from 'react'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ToastProvider, workloadKey, type AppHistory, type AppRow, type AppWorkload, type SelectedResource } from '@skyhook-io/k8s-ui'
 import { ApplicationsView } from './ApplicationsView'
 
@@ -14,6 +14,7 @@ let timelineMode: 'local' | 'retained' = 'local'
 let sourceSupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
 const historyReads: Array<{ kind: string; name: string }> = []
 let workloadHistory: unknown = undefined
+let coverageByName: Record<string, unknown> = {}
 let timelineEvents: unknown[] = []
 
 vi.mock('../../api/client', () => ({
@@ -23,9 +24,12 @@ vi.mock('../../api/client', () => ({
   useHelmRelease: () => idle,
   useIssues: () => idle,
   useRadarFeature: () => ({ support: sourceSupport }),
-  useWorkloadHistory: (kind: string, _ns: string, name: string, _group?: string, enabled?: boolean) => {
-    if (enabled) historyReads.push({ kind, name })
-    return { data: enabled ? workloadHistory : undefined }
+  useWorkloadHistoryCoverages: (targets: Array<{ kind: string; name: string }>, enabled?: boolean) => {
+    if (enabled) for (const t of targets) historyReads.push({ kind: t.kind, name: t.name })
+    return targets.map((t) => {
+      const page = coverageByName[t.name] ?? workloadHistory
+      return { read: enabled && page !== undefined, coverage: (page as { historyCoverage?: unknown } | undefined)?.historyCoverage }
+    })
   },
   useTopology: () => idle,
 }))
@@ -81,6 +85,7 @@ beforeEach(() => {
   sourceSupport = 'supported'
   historyReads.length = 0
   workloadHistory = undefined
+  coverageByName = {}
   timelineEvents = []
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   container = document.createElement('div')
@@ -330,4 +335,57 @@ it('says the Deploys divider\'s earlier changes come from ReplicaSet history onl
   timelineEvents = [code('new', 1, false), code('rebuilt', 3, true)]
   await renderAt('/applications?app=shop%2Fweb&view=deploys')
   expect(divider()).toMatch(/· earlier ones come only from ReplicaSet history$/)
+})
+
+describe('when Deploys may say a delivery left the running code unchanged', () => {
+  const now = Date.now()
+  const hoursAgo = (h: number) => new Date(now - h * 3600_000).toISOString()
+  const dated = (h: number) => ({ historyCoverage: { incomplete: true, complete_since: hoursAgo(h), reasons: ['observation_started_late'] } })
+  const sync = (h: number, rev: string) => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: hoursAgo(h), status: 'Succeeded', id: rev })
+  const gitopsApp = (workloads: AppWorkload[]): AppRow => ({
+    ...app('shop/web', []), workloads,
+    sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'web' },
+  })
+  const notes = () => [...container.querySelectorAll('[data-code-note]')].map((n) => n.getAttribute('data-code-note'))
+  const withDeliveries = () => {
+    history = { ...idle, isSuccess: true, data: { appKey: 'shop/web', sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'web' }, anchors: [sync(2, 'a'), sync(10, 'b')] } as AppHistory }
+  }
+
+  it('claims it when every tracked workload\'s history is dated, from the latest start', async () => {
+    withDeliveries()
+    coverageByName = { web: dated(5), worker: dated(4) }
+    apps = [gitopsApp([deployment('web'), deployment('worker')])]
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(notes()).toEqual(['unchanged', 'not_recorded'])
+  })
+
+  it('claims nothing when the app has a workload whose code changes are not recorded', async () => {
+    withDeliveries()
+    coverageByName = { web: dated(5), worker: dated(5) }
+    const job: AppWorkload = { kind: 'Job', group: 'batch', namespace: 'shop', name: 'migrate', health: 'healthy', ready: 1, desired: 1, restarts: 0 }
+    apps = [gitopsApp([deployment('web'), deployment('worker'), job])]
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(notes()).not.toContain('unchanged')
+  })
+
+  it('claims nothing when one workload\'s history is not dated (complete, or an older Radar)', async () => {
+    withDeliveries()
+    coverageByName = { web: dated(5), worker: {} }
+    apps = [gitopsApp([deployment('web'), deployment('worker')])]
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(notes()).not.toContain('unchanged')
+    // The divider still dates the history it knows.
+    expect(notes()).toContain('not_recorded')
+  })
+
+  it('on a retained store, dates it from the loaded range', async () => {
+    withDeliveries()
+    timelineMode = 'retained'
+    apps = [gitopsApp([deployment('web'), deployment('worker')])]
+    history = { ...history, data: { ...history.data!, anchors: [sync(2, 'a'), sync(24 * 8, 'b')] } }
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(historyReads).toHaveLength(0)
+    // The 7-day range starts after the older delivery.
+    expect(notes()).toEqual(['unchanged', 'not_recorded'])
+  })
 })

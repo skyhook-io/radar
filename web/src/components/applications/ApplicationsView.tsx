@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import { useQuery } from "@tanstack/react-query";
 import {
   AlertBanner,
   ApplicationsList,
@@ -60,10 +61,11 @@ import {
   useIssues,
   useRadarFeature,
   useTopology,
-  useWorkloadHistory,
+  useWorkloadHistoryCoverages,
   type IssuesResponse,
 } from "../../api/client";
 import { formatBoundaryTime, workloadHistoryBoundary } from "@skyhook-io/k8s-ui/utils/workload-history-notes";
+import { getApiBase } from "../../api/config";
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
@@ -74,6 +76,7 @@ import { ArgoSyncDetails } from "./ArgoSyncDetails";
 import { WorkloadRevisionsButton } from "../workload/WorkloadRevisionsButton";
 import { useTimelineRetentionNote } from "../../context/TimelineCustomization";
 import { isOpenCostWorkloadKind } from "../cost/kinds";
+import { allWorkloadsCodeTracked, codeTrackedWorkload, localCodeRecordedFrom, retainedCodeRecordedFrom } from "./deploysCodeCoverage";
 
 type ApplicationRouteView = ApplicationView | "cost";
 
@@ -233,8 +236,6 @@ export function ApplicationsView({
 // AppDetailRoute wires the OSS data hooks the shared ApplicationDetail can't:
 // the resources-view topology over the app's namespaces and the per-workload
 // WorkloadView. Split out so useTopology runs unconditionally (Rules of Hooks).
-const CODE_HISTORY_KINDS = new Set(["Deployment", "StatefulSet", "DaemonSet"]);
-
 function AppDetailRoute({
   app,
   apps,
@@ -765,38 +766,58 @@ function AppDetailRoute({
     () => appCodeChangesFromEvents(historyTimelineQuery.data ?? [], app.workloads ?? []),
     [app.workloads, historyTimelineQuery.data],
   );
-  // When recording started is process-wide, so one workload's history
-  // coverage answers it for the whole app, but only for a kind Radar watches
-  // from startup and records code changes for (a Job's or Kueue workload's
-  // coverage can start later). A retained store keeps code rows across agent
-  // restarts, so the agent's start is no boundary there.
-  const boundaryWorkload = requestedDeploys && timelineSource.capabilities.mode !== "retained"
-    ? appWorkloads.find((w) => CODE_HISTORY_KINDS.has(w.kind) && (w.group ?? "apps") === "apps")
-    : undefined;
-  const boundaryHistory = useWorkloadHistory(
-    boundaryWorkload?.kind ?? "",
-    boundaryWorkload?.namespace ?? "",
-    boundaryWorkload?.name ?? "",
-    boundaryWorkload?.group,
-    Boolean(boundaryWorkload),
+  // Deploys can say a delivery left the running code unchanged only from a
+  // dated time after which the listed code rows are complete, and only when
+  // every workload of the app is one whose code changes Radar records.
+  const retainedTimeline = timelineSource.capabilities.mode === "retained";
+  const trackedWorkloads = useMemo(() => appWorkloads.filter(codeTrackedWorkload), [appWorkloads]);
+  const allTracked = allWorkloadsCodeTracked(appWorkloads);
+  // Local: each tracked workload's history coverage dates where its recorded
+  // history starts (recording start, or deleted history); a read per workload,
+  // up to the same limit the code comparison uses.
+  const coverageTargets = useMemo(
+    () => (requestedDeploys && !retainedTimeline && trackedWorkloads.length <= WORKLOAD_SOURCES_MAX ? trackedWorkloads : []),
+    [requestedDeploys, retainedTimeline, trackedWorkloads],
   );
+  const workloadCoverages = useWorkloadHistoryCoverages(coverageTargets, coverageTargets.length > 0);
+  // Retained: the oldest event the store holds, from the overview the
+  // Timeline's scrubber reads (same query, same cache).
+  const maxRangeDays = timelineSource.capabilities.maxRangeDays ?? DEFAULT_RETAINED_HISTORY_DAYS;
+  const fetchOverview = timelineSource.fetchOverview;
+  const storeOverview = useQuery({
+    queryKey: ["timeline-overview", getApiBase(), maxRangeDays],
+    queryFn: () => {
+      const to = Date.now();
+      return fetchOverview!({ from: to - maxRangeDays * 24 * 60 * 60 * 1000, to });
+    },
+    enabled: requestedDeploys && retainedTimeline && !!fetchOverview,
+    staleTime: 60_000,
+  });
   // Name the ReplicaSet rebuild only when rebuilt rows are actually listed.
   const rebuiltListed = codeChanges.some((c) => c.reconstructed);
+  // The divider marks the latest dated start among the workloads' histories.
   const deploysBoundary = useMemo(() => {
-    const coverage = boundaryHistory.data?.historyCoverage;
-    const boundary = workloadHistoryBoundary(coverage);
-    if (!boundary || !coverage?.reasons.includes("observation_started_late")) return boundary;
+    const dated = workloadCoverages
+      .map((c) => ({ coverage: c.coverage, boundary: workloadHistoryBoundary(c.coverage) }))
+      .filter((c) => c.boundary)
+      .sort((a, b) => b.boundary!.atMs - a.boundary!.atMs)[0];
+    if (!dated) return null;
+    const boundary = dated.boundary!;
+    if (!dated.coverage?.reasons.includes("observation_started_late")) return boundary;
     const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
     return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
-  }, [boundaryHistory.data?.historyCoverage, rebuiltListed]);
-  // Deploys says a delivery left the running code unchanged only when the code
-  // rows listed are all Radar holds: events fully loaded, and either a
-  // retained store with no recording gaps, or local history that is complete
-  // or has a dated start.
-  const codeHistoryKnown = !historyTimelineQuery.isError && !historyTimelineQuery.isLoading && !historyTimelineQuery.truncated &&
-    (timelineSource.capabilities.mode === "retained"
-      ? (historyTimelineQuery.coverage?.length ?? 0) === 0
-      : boundaryHistory.isSuccess && (!boundaryHistory.data?.historyCoverage?.incomplete || deploysBoundary != null));
+  }, [workloadCoverages, rebuiltListed]);
+  const eventsComplete = !historyTimelineQuery.isError && !historyTimelineQuery.isLoading && !historyTimelineQuery.truncated && !historyRuntimeLimited;
+  const codeRecordedFrom = useMemo(() => {
+    if (!allTracked || !eventsComplete) return null;
+    if (!retainedTimeline) return coverageTargets.length > 0 ? localCodeRecordedFrom(workloadCoverages) : null;
+    // Gaps the retained stream reports inside the range aren't dated here.
+    if ((historyTimelineQuery.coverage?.length ?? 0) > 0) return null;
+    const window = APPLICATION_HISTORY_WINDOW[historyRange];
+    const rangeStart = Date.now() - (window === "all" ? maxRangeDays * 24 * 60 * 60 * 1000 : window);
+    if (fetchOverview && !storeOverview.isSuccess) return null;
+    return retainedCodeRecordedFrom(rangeStart, storeOverview.data?.availableFromMs);
+  }, [allTracked, eventsComplete, retainedTimeline, coverageTargets.length, workloadCoverages, historyTimelineQuery.coverage, historyRange, maxRangeDays, fetchOverview, storeOverview.isSuccess, storeOverview.data?.availableFromMs]);
   const codeChangesNote = historyTimelineQuery.isError
     ? "Recorded code changes could not be loaded."
     : historyTimelineQuery.isLoading
@@ -808,7 +829,7 @@ function AppDetailRoute({
           : null,
       ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} codeHistoryKnown={codeHistoryKnown} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} codeRecordedFrom={codeRecordedFrom} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;

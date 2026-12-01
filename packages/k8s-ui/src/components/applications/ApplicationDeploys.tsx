@@ -34,10 +34,11 @@ export interface ApplicationDeploysProps {
   /** How far the recorded code changes reach, from the host's timeline. */
   codeChangesNote?: ReactNode;
   historyBoundary?: DeploysHistoryBoundary | null;
-  /** The listed code rows are every running-code change Radar holds since
-   *  `historyBoundary` (or for all time without one): only then can a delivery
-   *  with none say the running code didn't change. */
-  codeHistoryKnown?: boolean;
+  /** The time from which the listed code rows are every running-code change
+   *  of the app's workloads. Only a delivery after it can say the running
+   *  code didn't change; one before it says the code wasn't recorded. Omit
+   *  when the host can't date it: no delivery then says "unchanged". */
+  codeRecordedFrom?: number | null;
   /** The current time; tests pass a fixed one. */
   now?: number;
 }
@@ -209,7 +210,7 @@ type DeployItem =
   | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
   | { type: "code"; key: string; time: number; change: AppCodeChange };
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary, codeHistoryKnown = false, now = Date.now() }: ApplicationDeploysProps) {
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary, codeRecordedFrom, now = Date.now() }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
@@ -233,19 +234,25 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   const manager = managerOf(source);
   const codeTimes = items.filter((x) => x.type === "code").map((x) => x.time);
+  // A rebuilt change with an approximate time happened at its time or any time
+  // after it, so no delivery from then on can say nothing changed.
+  const approximateFrom = Math.min(...(codeChanges ?? []).filter((c) => c.approximateTime).map((c) => Date.parse(c.timestamp)).filter(Number.isFinite));
+  const recordedFrom = codeRecordedFrom != null && Number.isFinite(codeRecordedFrom) ? codeRecordedFrom : undefined;
   const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
     if (!manager || !group.record) return undefined;
     if (group.nested.length > 0) return "shipped";
     const t = group.record.time;
     if (!Number.isFinite(t)) return undefined;
-    if (historyBoundary && t < historyBoundary.atMs) return "not_recorded";
-    if (!codeHistoryKnown || now - t < SETTLE_MS) return undefined;
+    if ((historyBoundary && t < historyBoundary.atMs) || (recordedFrom !== undefined && t < recordedFrom)) return "not_recorded";
+    if (recordedFrom === undefined || now - t < SETTLE_MS) return undefined;
+    if (t >= approximateFrom) return undefined;
     // A change this delivery may have caused can stand alone (another change
     // came between them): then it isn't a delivery that changed nothing.
     if (codeTimes.some((ct) => Math.abs(ct - t) <= NEST_WINDOW_MS)) return undefined;
     return "unchanged";
   };
-  const rows = collapseRuns(groupBySync(items, manager), noteFor, historyBoundary?.atMs);
+  const recordingStart = Math.max(historyBoundary?.atMs ?? -Infinity, recordedFrom ?? -Infinity);
+  const rows = collapseRuns(groupBySync(items, manager), noteFor, Number.isFinite(recordingStart) ? recordingStart : undefined);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">

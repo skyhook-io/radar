@@ -38,7 +38,7 @@ import type {
   YamlDocumentIdentity,
   YamlSchemaLoadResult,
 } from '@skyhook-io/k8s-ui'
-import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
+import { focusManager, onlineManager, useInfiniteQuery, useIsFetching, useQueries, useQuery, useMutation, useQueryClient, skipToken, type QueryClient } from '@tanstack/react-query'
 import { showApiError, showApiSuccess, showApiNotice } from '../components/ui/Toast'
 import { useIsAuthEnabled, useNamespacedCapabilities } from '../contexts/CapabilitiesContext'
 import { applyTabPick, cleanPick, ownsTabPick, pruneTabPick, withActives, writeTabPick } from '../utils/namespacePick'
@@ -3785,6 +3785,28 @@ export function useWorkloadHistory(kind: string, namespace: string, name: string
     if (support === "supported" && error instanceof RadarFeatureUnsupportedError) void refetch();
   }, [support, error, refetch]);
   return query;
+}
+
+/** The history coverage of several workloads, sharing each one's history
+ *  query (and its cache) with useWorkloadHistory. `read` is false until that
+ *  workload's page has loaded. */
+export function useWorkloadHistoryCoverages(
+  targets: Array<{ kind: string; namespace: string; name: string; group?: string }>,
+  enabled = true,
+): Array<{ read: boolean; coverage?: WorkloadHistoryCoverage }> {
+  const { guard, gatedKey } = useRadarFeature("workloadHistory");
+  return useQueries({
+    queries: targets.map((t) => ({
+      queryKey: ["changes", "workload-history", t.kind, t.namespace, t.name, t.group ?? "", ...gatedKey],
+      queryFn: ({ signal }: { signal: AbortSignal }) =>
+        guard(() => fetchJSON<WorkloadHistoryPage>(workloadHistoryPath(t.kind, t.namespace, t.name, t.group), signal)),
+      staleTime: 5000,
+      retry: shouldRetryRadarQuery,
+      refetchInterval: CHANGES_REFRESH_INTERVAL_MS,
+      enabled,
+    })),
+    combine: (results) => results.map((r) => ({ read: r.isSuccess, coverage: r.data?.historyCoverage })),
+  });
 }
 
 export interface ServiceEndpointSlicesResult {

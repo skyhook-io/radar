@@ -461,7 +461,7 @@ describe('ApplicationDeploys code rows', () => {
       <ApplicationDeploys
         source={src}
         now={NOW}
-        codeHistoryKnown
+        codeRecordedFrom={boundary.atMs}
         historyBoundary={boundary}
         records={[
           sync('2026-11-23T17:58:00Z', 'a'), // too recent to say
@@ -480,14 +480,33 @@ describe('ApplicationDeploys code rows', () => {
     expect(text).not.toContain('no image change')
     act(() => root?.unmount()); host?.remove()
 
-    // Without knowing the code rows are complete, nothing is claimed.
+    // Without a date from which the code rows are complete, nothing is claimed.
     const unknown = mount(<ApplicationDeploys source={src} now={NOW} records={[sync('2026-11-23T14:00:00Z', 'c')]} codeChanges={[]} />)
     expect(notes(unknown)).toEqual([])
     act(() => root?.unmount()); host?.remove()
     // A code change near the delivery that didn't nest under it: no claim either.
-    const near = mount(<ApplicationDeploys source={src} now={NOW} codeHistoryKnown records={[sync('2026-11-23T14:00:00Z', 'c')]}
+    const near = mount(<ApplicationDeploys source={src} now={NOW} codeRecordedFrom={Date.parse('2026-11-23T00:00:00Z')} records={[sync('2026-11-23T14:00:00Z', 'c')]}
       codeChanges={[{ ...change, timestamp: '2026-11-23T14:10:00Z', setBy: { manager: 'kubectl-set', by: 'kubectl' } }]} />)
     expect(notes(near)).toEqual([])
+  })
+
+  it('says "code not recorded" before the recorded-from time even without a divider, and claims nothing after an approximate rebuilt change', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const NOW = Date.parse('2026-11-23T18:00:00Z')
+    const sync = (iso: string, rev: string) => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status: 'Succeeded' })
+    const notes = (el: HTMLElement) => [...el.querySelectorAll('[data-code-note]')].map((n) => n.getAttribute('data-code-note'))
+    // A retained store: only a range start bounds what was read.
+    const ranged = mount(<ApplicationDeploys source={src} now={NOW} codeRecordedFrom={Date.parse('2026-11-23T12:00:00Z')}
+      records={[sync('2026-11-23T14:00:00Z', 'a'), sync('2026-11-23T10:00:00Z', 'b')]} codeChanges={[]} />)
+    expect(notes(ranged)).toEqual(['unchanged', 'not_recorded'])
+    act(() => root?.unmount()); host?.remove()
+
+    // A rebuilt change known only to be after 13:00 could be the 14:00 or 16:00 delivery's.
+    const approx: AppCodeChange = { ...change, id: 'approx', timestamp: '2026-11-23T13:00:00Z', reconstructed: true, approximateTime: true }
+    const el = mount(<ApplicationDeploys source={src} now={NOW} codeRecordedFrom={Date.parse('2026-11-23T00:00:00Z')}
+      records={[sync('2026-11-23T16:00:00Z', 'c'), sync('2026-11-23T14:00:00Z', 'd'), sync('2026-11-23T11:00:00Z', 'e')]} codeChanges={[approx]} />)
+    expect(notes(el)).toEqual(['unchanged'])
+    expect(el.querySelector('[data-code-note]')?.closest('details')?.textContent).toContain('eeeeeee')
   })
 
   it('collapses consecutive deliveries of one revision that shipped no code into one expandable row', () => {
@@ -499,7 +518,7 @@ describe('ApplicationDeploys code rows', () => {
       <ApplicationDeploys
         source={src}
         now={NOW}
-        codeHistoryKnown
+        codeRecordedFrom={Date.parse('2026-11-23T00:00:00Z')}
         records={[
           sync('2026-11-23T17:00:00Z', rev), sync('2026-11-23T16:00:00Z', rev), sync('2026-11-23T15:00:00Z', rev), sync('2026-11-23T14:00:00Z', rev),
           sync('2026-11-23T13:00:00Z', 'f'.repeat(40)),
