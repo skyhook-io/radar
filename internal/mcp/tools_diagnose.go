@@ -561,7 +561,7 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 			resp.ApplicationEvidenceActions = applicationActions(ctx, deps, candidates)
 		}
 	}
-	if target, ok := runningCodeTarget(cache, obj, canonicalGroup, canonicalKind, input.Namespace, input.Name); ok {
+	if target, ok := runningCodeTarget(ctx, cache, obj, canonicalGroup, canonicalKind, input.Namespace, input.Name); ok {
 		resp.RunningCode, resp.ConfigRevision = readRunningCode(ctx, cache, target.ref.Kind, target.ref.Group, target.ref.Namespace, target.ref.Name, target.uid)
 		if resp.RunningCode != nil && target.owner {
 			resp.RunningCode.Workload = &target.ref
@@ -1334,9 +1334,10 @@ type runningCodeWorkload struct {
 // runningCodeTarget is the workload whose running code diagnose reports: the
 // diagnosed workload itself, or for a Pod the workload at the top of its
 // controller chain (a Deployment or Rollout above its ReplicaSet). The chain
-// is read from the cache; readRunningCode applies the caller's gates to
-// whatever workload it names.
-func runningCodeTarget(cache *k8s.ResourceCache, obj runtime.Object, group, kind, namespace, name string) (runningCodeWorkload, bool) {
+// is read from the cache, and only through a ReplicaSet the caller may get:
+// its controller reference is otherwise not theirs to learn. readRunningCode
+// applies the caller's gates to whatever workload it names.
+func runningCodeTarget(ctx context.Context, cache *k8s.ResourceCache, obj runtime.Object, group, kind, namespace, name string) (runningCodeWorkload, bool) {
 	m, err := meta.Accessor(obj)
 	if err != nil {
 		return runningCodeWorkload{}, false
@@ -1350,6 +1351,11 @@ func runningCodeTarget(cache *k8s.ResourceCache, obj runtime.Object, group, kind
 	}
 	ownerGroup := resourceid.GroupFromAPIVersion(ctrl.APIVersion)
 	target := runningCodeWorkload{ref: resourceid.NewRef(ownerGroup, ctrl.Kind, namespace, ctrl.Name), uid: ctrl.UID, owner: true}
+	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" {
+		if !canReadInNamespace(ctx, "apps", "replicasets", namespace, "get") {
+			return runningCodeWorkload{}, false
+		}
+	}
 	if ctrl.Kind == "ReplicaSet" && ownerGroup == "apps" && cache != nil && cache.ReplicaSets() != nil {
 		if rs, err := cache.ReplicaSets().ReplicaSets(namespace).Get(ctrl.Name); err == nil && rs.UID == ctrl.UID {
 			if top := metav1.GetControllerOfNoCopy(rs); top != nil {

@@ -437,6 +437,21 @@ func TestDiagnoseRunningCode(t *testing.T) {
 		}
 	})
 
+	t.Run("a caller who cannot get the Pod's ReplicaSet gets none", func(t *testing.T) {
+		getPermCache().Invalidate()
+		t.Cleanup(getPermCache().Invalidate)
+		ctx := withRestrictedUser(t, "no-replicasets", []string{"prod"})
+		perms := getPermCache().Get("no-replicasets", nil)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "apps", "deployments", "prod", true)
+		perms.SetCanI("get", "apps", "replicasets", "prod", false)
+		got := diagnose(t, ctx, "pod", pod.Name)
+		if got.RunningCode != nil || got.ConfigRevision != nil {
+			t.Fatalf("runningCode = %s, want omitted", mustJSON(t, got.RunningCode))
+		}
+	})
+
 	t.Run("a caller who cannot get the Deployment gets none", func(t *testing.T) {
 		getPermCache().Invalidate()
 		t.Cleanup(getPermCache().Invalidate)
