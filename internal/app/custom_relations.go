@@ -34,6 +34,11 @@ func LoadCustomRelations() {
 		return
 	}
 	customrelations.Default.LoadDir(dir)
+	files := 0
+	if local := customrelations.Default.Status().Local; local != nil {
+		files = len(local.Files)
+	}
+	log.Printf("[custom-relations] reading rule files from %s (%d now)", dir, files)
 }
 
 // WatchCustomRelations keeps the local rule files applied while Radar runs
