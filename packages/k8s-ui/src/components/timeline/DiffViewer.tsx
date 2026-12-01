@@ -2,6 +2,7 @@ import { memo } from 'react'
 import { clsx } from 'clsx'
 import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
+import { stripTrailingSlashes } from '../../utils/url-path'
 
 interface DiffViewerProps {
   diff: DiffInfo
@@ -167,6 +168,14 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   const isAdded = field.oldValue === null || field.oldValue === undefined
   const isRemoved = field.newValue === null || field.newValue === undefined
   const isModified = !isAdded && !isRemoved
+  // Two sides that would read the same (a rebuild, or a tag re-pushed to a new
+  // image) show their digests so the change stays visible.
+  const includeForge = isModified && runningCodeForgeCollision(field)
+  const includeDigest = isModified && (
+    runningCodeSameRepoAndCommit(field)
+    || (field.path.startsWith('running.')
+      && formatValue(field.oldValue, field.path, false, includeForge) === formatValue(field.newValue, field.path, false, includeForge))
+  )
 
   return (
     <div className="rounded bg-theme-surface/50 border border-theme-border px-3 py-2">
@@ -180,7 +189,7 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
             <Plus className="w-3.5 h-3.5 text-green-400 shrink-0" aria-hidden />
             <span className="sr-only">Added value: </span>
             <span className="min-w-0 break-words text-green-400 [overflow-wrap:anywhere]">
-              {formatValue(field.newValue)}
+              {formatValue(field.newValue, field.path)}
             </span>
           </>
         ) : isRemoved ? (
@@ -188,19 +197,19 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
             <Minus className="w-3.5 h-3.5 text-red-400 shrink-0" aria-hidden />
             <span className="sr-only">Removed value: </span>
             <span className="min-w-0 break-words text-red-400 line-through [overflow-wrap:anywhere]">
-              {formatValue(field.oldValue)}
+              {formatValue(field.oldValue, field.path)}
             </span>
           </>
         ) : isModified ? (
           <>
             <span className="sr-only">Old value: </span>
             <span className="min-w-0 break-words text-red-400 line-through [overflow-wrap:anywhere]">
-              {formatValue(field.oldValue)}
+              {formatValue(field.oldValue, field.path, includeDigest, includeForge)}
             </span>
             <ArrowRight className="w-3.5 h-3.5 text-theme-text-tertiary shrink-0" aria-hidden />
             <span className="sr-only">New value: </span>
             <span className="min-w-0 break-words text-green-400 [overflow-wrap:anywhere]">
-              {formatValue(field.newValue)}
+              {formatValue(field.newValue, field.path, includeDigest, includeForge)}
             </span>
           </>
         ) : null}
@@ -209,9 +218,12 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   )
 }
 
-function formatValue(value: unknown): string {
+function formatValue(value: unknown, path?: string, includeDigest = false, includeForge = false): string {
   if (value === null || value === undefined) {
     return 'null'
+  }
+  if (path?.startsWith('running.') && typeof value === 'object') {
+    return formatRunningCodeValue(value, includeDigest, includeForge)
   }
   if (typeof value === 'object') {
     try {
@@ -226,6 +238,114 @@ function formatValue(value: unknown): string {
     }
   }
   return String(value)
+}
+
+interface RunningCodeFact {
+  value?: string
+  suspect?: string
+}
+
+interface RunningCodeSide {
+  digest?: string
+  image?: string
+  repository?: RunningCodeFact
+  revision?: RunningCodeFact
+  revisionCandidate?: RunningCodeFact
+  unknown?: string
+  // The field manager that last wrote the container's image, as recorded.
+  setBy?: { manager: string; operation?: string; time?: string }
+  // Rebuilt from a Deployment's ReplicaSets after a restart; a side may then
+  // name only its image, with no digest.
+  reconstructed?: boolean
+}
+
+function normalizedRunningCodeRepo(side: RunningCodeSide): string {
+  const withoutScheme = (side.repository?.value ?? '').trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+  return stripTrailingSlashes(stripTrailingSlashes(withoutScheme).toLowerCase().replace(/\.git$/, ''))
+}
+
+// A suspect commit (one a base image may have set, or one missing its
+// repository) reads as unverified, and a suspect repository is not named.
+function verifiedCommit(side: RunningCodeSide): string | undefined {
+  return side.revision?.suspect ? undefined : side.revision?.value || undefined
+}
+
+function runningCodeRepo(side: RunningCodeSide, includeForge = false): string {
+  if (side.repository?.suspect) return ''
+  const withoutScheme = (side.repository?.value ?? '').trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
+  const stripped = stripTrailingSlashes(stripTrailingSlashes(withoutScheme).replace(/\.git$/i, ''))
+  if (includeForge) return stripped
+  return stripped.replace(/^(github\.com|gitlab\.com|bitbucket\.org)\//i, '')
+}
+
+function runningCodeShortDigest(side: RunningCodeSide): string | undefined {
+  return side.digest?.split('@').pop()?.slice(0, 19) || undefined
+}
+
+function runningCodeSides(value: unknown): RunningCodeSide[] {
+  if (!value || typeof value !== 'object') return []
+  return (Array.isArray(value) ? value : [value]) as RunningCodeSide[]
+}
+
+function runningCodeSameRepoAndCommit(field: FieldChange): boolean {
+  if (!field.path.startsWith('running.')) return false
+  const oldSides = runningCodeSides(field.oldValue)
+  const newSides = runningCodeSides(field.newValue)
+  if (oldSides.length === 0 || newSides.length !== 1) return false
+  const newSide = newSides[0]
+  const newRev = verifiedCommit(newSide)?.toLowerCase()
+  if (!newRev) return false
+  const newRepo = normalizedRunningCodeRepo(newSide)
+  return oldSides.some((oldSide) => {
+    const oldRev = verifiedCommit(oldSide)?.toLowerCase()
+    if (!oldRev) return false
+    const sameRev = oldRev === newRev || oldRev.startsWith(newRev) || newRev.startsWith(oldRev)
+    return sameRev && normalizedRunningCodeRepo(oldSide) === newRepo
+  })
+}
+
+function runningCodeForgeCollision(field: FieldChange): boolean {
+  if (!field.path.startsWith('running.')) return false
+  const oldSides = runningCodeSides(field.oldValue)
+  const newSides = runningCodeSides(field.newValue)
+  if (oldSides.length === 0 || newSides.length === 0) return false
+  return oldSides.some((oldSide) => {
+    const oldShort = runningCodeRepo(oldSide).toLowerCase()
+    const oldNorm = normalizedRunningCodeRepo(oldSide)
+    if (!oldShort || !oldNorm) return false
+    return newSides.some((newSide) => {
+      const newShort = runningCodeRepo(newSide).toLowerCase()
+      const newNorm = normalizedRunningCodeRepo(newSide)
+      return newShort === oldShort && newNorm !== '' && newNorm !== oldNorm
+    })
+  })
+}
+
+// A running-code side reads as "owner/repo abc1234", falling back to the
+// digest when the image named no commit. When old and new sides share the same
+// repo and commit (a rebuild), include the short digest so both sides differ.
+function formatRunningCodeSide(side: RunningCodeSide, includeDigest = false, includeForge = false): string {
+  const repo = runningCodeRepo(side, includeForge)
+  const commit = verifiedCommit(side)?.slice(0, 7)
+  const digest = runningCodeShortDigest(side)
+  if (commit) {
+    const base = repo ? `${repo} ${commit}` : commit
+    return includeDigest && digest ? `${base} (${digest})` : base
+  }
+  const suspectCommit = side.revision?.value?.slice(0, 7)
+  const candidate = side.revisionCandidate?.value?.slice(0, 7)
+  if (suspectCommit || candidate) {
+    const unverified = suspectCommit ? `${suspectCommit} (unverified)` : `tag ${candidate} (unverified)`
+    const base = `${repo ? `${repo} ` : ''}${unverified}`
+    return includeDigest && digest ? `${base} (${digest})` : base
+  }
+  const label = repo ? `${repo} ${digest ?? side.image ?? ''}`.trim() : digest ?? side.image ?? 'unknown image'
+  return side.unknown ? `${label} (commit unknown)` : label
+}
+
+function formatRunningCodeValue(value: object, includeDigest = false, includeForge = false): string {
+  const sides = (Array.isArray(value) ? value : [value]) as RunningCodeSide[]
+  return sides.map((side) => formatRunningCodeSide(side, includeDigest, includeForge)).join(', ')
 }
 
 // Inline diff badge for use in event cards

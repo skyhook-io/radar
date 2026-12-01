@@ -1,0 +1,314 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	"github.com/skyhook-io/radar/internal/images"
+	"github.com/skyhook-io/radar/internal/server"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
+
+type runningCodeTestContainer struct {
+	name, image, imageID string
+	env                  []corev1.EnvVar
+}
+
+func makeRunningCodeTestWorkload(ns, name, nodeName string, containers []runningCodeTestContainer) (*appsv1.Deployment, *appsv1.ReplicaSet, *corev1.Pod) {
+	dep, rs, pod := makeMCPTestDeploymentAndPod(ns, name, "unused", "", nodeName)
+	pod.Spec.Containers = nil
+	pod.Status.ContainerStatuses = nil
+	for _, c := range containers {
+		pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: c.name, Image: c.image, Env: c.env})
+		pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
+			Name:    c.name,
+			Image:   c.image,
+			ImageID: c.imageID,
+			State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+		})
+	}
+	return dep, rs, pod
+}
+
+type runningCodeTestResult struct {
+	RunningCode     *mcpRunningCode    `json:"runningCode"`
+	ConfigRevision  *mcpConfigRevision `json:"configRevision"`
+	Source          *mcpWorkloadSource `json:"source"`
+	ResourceContext json.RawMessage    `json:"resourceContext"`
+}
+
+func getRunningCode(t *testing.T, ctx context.Context, in getResourceInput) (runningCodeTestResult, string) {
+	t.Helper()
+	res, _, err := handleGetResource(ctx, nil, in)
+	if err != nil {
+		t.Fatalf("handleGetResource(%+v): %v", in, err)
+	}
+	body := extractText(t, res)
+	var got runningCodeTestResult
+	if err := json.Unmarshal([]byte(body), &got); err != nil {
+		// context=none on a bare resource returns the resource object itself.
+		return runningCodeTestResult{}, body
+	}
+	return got, body
+}
+
+func runningCodeEntryByName(t *testing.T, rc *mcpRunningCode, name string) mcpRunningCodeEntry {
+	t.Helper()
+	if rc == nil {
+		t.Fatal("runningCode missing")
+	}
+	for _, e := range rc.Containers {
+		if e.Name == name {
+			return e
+		}
+	}
+	t.Fatalf("runningCode has no %q entry: %+v", name, rc.Containers)
+	return mcpRunningCodeEntry{}
+}
+
+func TestGetResourceRunningCode_CacheOnlyStates(t *testing.T) {
+	var requests atomic.Int64
+	var counting atomic.Bool
+	host := newMCPSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if counting.Load() {
+				requests.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	appRef := pushMCPTestOCIImage(t, host, "acme/rc-app", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/koala-tests/radar-source-fixtures",
+		"org.opencontainers.image.revision": "8d2a797c0ffee8d2a797c0ffee8d2a797c0ffee0",
+	})
+	webRef := pushMCPTestOCIImage(t, host, "acme/rc-web", "sha-3bddd44abcdef", map[string]string{
+		"org.opencontainers.image.source": "https://github.com/acme/web",
+	})
+	libRef := pushMCPTestOCIImage(t, host, "acme/rc-lib", "v1", map[string]string{
+		"org.opencontainers.image.revision": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+	})
+	proxyRef := pushMCPTestOCIImage(t, host, "acme/rc-proxy", "v1", nil)
+	counting.Store(true)
+
+	dep, rs, pod := makeRunningCodeTestWorkload("prod", "shop", "node-1", []runningCodeTestContainer{
+		{name: "app", image: host + "/acme/rc-app:v1", imageID: appRef},
+		{name: "web", image: host + "/acme/rc-web:sha-3bddd44abcdef", imageID: webRef},
+		{name: "lib", image: host + "/acme/rc-lib:v1", imageID: libRef, env: []corev1.EnvVar{
+			{Name: "DD_GIT_REPOSITORY_URL", Value: "https://github.com/acme/lib"},
+		}},
+		{name: "proxy", image: host + "/acme/rc-proxy:v1", imageID: proxyRef},
+	})
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-1"},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
+	}
+	argoApp := makeMCPTestArgoApp("argocd", "shop-prod", "rc-argo-uid", "prod", "shop", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod, node}, []runtime.Object{argoApp})
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	in := getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "shop"}
+
+	// Cold cache: nothing read from the registry yet.
+	cold, coldBody := getRunningCode(t, ctx, in)
+	if n := requests.Load(); n != 0 {
+		t.Fatalf("default get_resource contacted the registry %d times", n)
+	}
+	t.Logf("cold runningCode: %s", mustJSON(t, cold.RunningCode))
+	if cold.RunningCode == nil || cold.RunningCode.More != "include=source" {
+		t.Fatalf("runningCode missing on default read: %s", coldBody)
+	}
+	if e := runningCodeEntryByName(t, cold.RunningCode, "app"); e.State != "not_read" || e.Commit != "" || e.Unverified != nil {
+		t.Fatalf("cold app = %+v, want not_read", e)
+	}
+	if e := runningCodeEntryByName(t, cold.RunningCode, "web"); e.Unverified == nil || e.Unverified.Value != "3bddd44" || e.Unverified.Reason != "tag_only" || e.State != "" {
+		t.Fatalf("cold web = %+v, want tag_only from the Pod's image tag", e)
+	}
+	if e := runningCodeEntryByName(t, cold.RunningCode, "proxy"); e.State != "not_read" {
+		t.Fatalf("cold proxy = %+v, want not_read", e)
+	}
+	if cold.ConfigRevision == nil || cold.ConfigRevision.Revision != "bbbbbbb" ||
+		cold.ConfigRevision.Manager != resourceid.NewRef("argoproj.io", "Application", "argocd", "shop-prod") {
+		t.Fatalf("configRevision = %+v, want Application argocd/shop-prod at bbbbbbb", cold.ConfigRevision)
+	}
+	if strings.Contains(mustJSON(t, cold.RunningCode), "bbbbbbb") {
+		t.Fatal("the GitOps config revision must not appear inside runningCode")
+	}
+
+	// include=source reads the registry and fills the cache; it returns the
+	// full source block instead of runningCode.
+	full, _ := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "shop", Include: "source"})
+	if full.Source == nil || full.RunningCode != nil || full.ConfigRevision != nil {
+		t.Fatalf("include=source = source:%v runningCode:%v configRevision:%v, want only source", full.Source != nil, full.RunningCode, full.ConfigRevision)
+	}
+	afterFull := requests.Load()
+	if afterFull == 0 {
+		t.Fatal("include=source should have read the registry")
+	}
+
+	warm, _ := getRunningCode(t, ctx, in)
+	if n := requests.Load(); n != afterFull {
+		t.Fatalf("default get_resource contacted the registry %d times after a warm cache", n-afterFull)
+	}
+	t.Logf("warm runningCode: %s", mustJSON(t, warm.RunningCode))
+	want := map[string]mcpRunningCodeEntry{
+		"app": {Name: "app", Repo: "github.com/koala-tests/radar-source-fixtures", Commit: "8d2a797", From: imagesource.OriginOCILabel},
+		"web": {Name: "web", Repo: "github.com/acme/web", Unverified: &mcpUnverifiedCommit{Value: "3bddd44", Reason: "tag_only"}},
+		// The repository comes from the Pod's env and the revision from an
+		// inheritable label, so the pairing is unverified.
+		"lib":   {Name: "lib", Repo: "github.com/acme/lib", Unverified: &mcpUnverifiedCommit{Value: "eeeeeee", Reason: imagesource.SuspectUnpaired}},
+		"proxy": {Name: "proxy", State: "unknown", Reason: images.SourceUnknownNoMetadata},
+	}
+	if len(warm.RunningCode.Containers) != len(want) {
+		t.Fatalf("warm containers = %+v", warm.RunningCode.Containers)
+	}
+	for name, w := range want {
+		got := runningCodeEntryByName(t, warm.RunningCode, name)
+		if mustJSON(t, got) != mustJSON(t, w) {
+			t.Errorf("warm %s = %s, want %s", name, mustJSON(t, got), mustJSON(t, w))
+		}
+	}
+
+	// context=none stays a bare read.
+	bare, bareBody := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "shop", Context: "none"})
+	if bare.RunningCode != nil || strings.Contains(bareBody, "runningCode") || strings.Contains(bareBody, "configRevision") {
+		t.Fatalf("context=none carried runningCode: %s", bareBody)
+	}
+	if n := requests.Load(); n != afterFull {
+		t.Fatalf("registry contacted by later default reads: %d", n-afterFull)
+	}
+}
+
+func TestGetResourceRunningCode_AbsentWhenNotApplicable(t *testing.T) {
+	dep, rs, pod := makeMCPTestDeploymentAndPod("team", "api", "registry.invalid/acme/api:v1", "registry.invalid/acme/api@sha256:"+strings.Repeat("a", 64), "")
+	cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "team", Name: "cfg", UID: "rc-cm-uid"}, Data: map[string]string{"k": "v"}}
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod, cm}, nil)
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	got, body := getRunningCode(t, ctx, getResourceInput{Kind: "ConfigMap", Namespace: "team", Name: "cfg"})
+	if got.ResourceContext == nil {
+		t.Fatalf("expected the default shape for a ConfigMap: %s", body)
+	}
+	if strings.Contains(body, "runningCode") || strings.Contains(body, "configRevision") {
+		t.Fatalf("non-workload carried runningCode: %s", body)
+	}
+
+	getPermCache().Invalidate()
+	t.Cleanup(getPermCache().Invalidate)
+	userCtx := withRestrictedUser(t, "rc-no-pods", []string{"team"})
+	userCtx = server.WithWorkloadSourcePolicy(userCtx, server.WorkloadSourcePolicy{AuthEnabled: true})
+	perms := getPermCache().Get("rc-no-pods", nil)
+	perms.SetCanI("get", "apps", "deployments", "team", true)
+	perms.SetCanI("list", "", "pods", "team", true)
+	perms.SetCanI("get", "", "pods", "team", false)
+	denied, deniedBody := getRunningCode(t, userCtx, getResourceInput{Kind: "Deployment", Namespace: "team", Name: "api"})
+	if denied.ResourceContext == nil {
+		t.Fatalf("gate denial must not fail or reshape get_resource: %s", deniedBody)
+	}
+	if strings.Contains(deniedBody, "runningCode") || strings.Contains(deniedBody, "sourceError") {
+		t.Fatalf("caller without get pods saw runningCode or an error: %s", deniedBody)
+	}
+	perms.SetCanI("get", "", "pods", "team", true)
+	allowed, allowedBody := getRunningCode(t, userCtx, getResourceInput{Kind: "Deployment", Namespace: "team", Name: "api"})
+	if allowed.RunningCode == nil {
+		t.Fatalf("the same caller with get pods should see runningCode: %s", allowedBody)
+	}
+
+	noUser := server.WithWorkloadSourcePolicy(t.Context(), server.WorkloadSourcePolicy{AuthEnabled: true})
+	result := map[string]any{}
+	attachRunningCode(noUser, nil, result, "Deployment", "apps", "team", "api", dep.UID)
+	if len(result) != 0 {
+		t.Fatalf("attachRunningCode without a cache = %+v, want nothing", result)
+	}
+}
+
+func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
+	rev := func(v string) imagesource.Evidence {
+		return imagesource.Evidence{Revision: &imagesource.Fact{Value: v, Origin: imagesource.OriginProvenance}}
+	}
+	resp := &server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 3, Digest: "sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:00:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa"), NewestPodAt: "2026-11-29T10:05:00Z"},
+		{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:2", Source: rev("2222222bbbb"), NewestPodAt: "2026-11-30T09:00:00Z"},
+		{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 6, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownAuthRequired}},
+		{Container: "migrate", Kind: images.ContainerKindInit, Pods: 6, Source: rev("3333333cccc")},
+		{Container: "debug", Kind: images.ContainerKindEphemeral, Pods: 1, Source: rev("4444444dddd")},
+	}}
+	got := projectMCPRunningCode(resp)
+	want := []mcpRunningCodeEntry{
+		{Name: "app", Commit: "1111111", From: imagesource.OriginProvenance, Pods: 4},
+		{Name: "app", Commit: "2222222", From: imagesource.OriginProvenance, Pods: 2, Newest: true},
+		{Name: "mesh", State: "unknown", Reason: images.SourceUnknownAuthRequired},
+	}
+	if mustJSON(t, got.Containers) != mustJSON(t, want) {
+		t.Fatalf("containers = %s, want %s", mustJSON(t, got.Containers), mustJSON(t, want))
+	}
+
+	tag := imagesource.Evidence{RevisionCandidate: &imagesource.Fact{Value: "3bddd44", Origin: imagesource.OriginImageTag}}
+	arches := projectMCPRunningCode(&server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "web", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:9", Platform: "linux/amd64", Source: tag},
+		{Container: "web", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:9", Platform: "linux/arm64", Source: tag},
+	}})
+	if len(arches.Containers) != 1 || arches.Containers[0].Pods != 0 {
+		t.Fatalf("one tag-only answer on two platforms = %s, want one entry without pods", mustJSON(t, arches.Containers))
+	}
+
+	repoOnly := imagesource.Evidence{Repository: &imagesource.Fact{Value: "https://github.com/acme/web", Origin: imagesource.OriginOCILabel}}
+	reasons := projectMCPRunningCode(&server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "a", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:a", Source: repoOnly},
+		{Container: "b", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:b", Source: repoOnly, Provenance: images.ProvenanceUnreadable},
+	}})
+	if reasons.Containers[0].Reason != "no_commit_recorded" || reasons.Containers[1].Reason != "provenance_unreadable" {
+		t.Fatalf("repo-only reasons = %s", mustJSON(t, reasons.Containers))
+	}
+
+	many := &server.WorkloadSourceResponse{}
+	for i := range 12 {
+		many.Images = append(many.Images, images.ImageSource{Container: string(rune('a' + i)), Kind: images.ContainerKindContainer, Pods: 1})
+	}
+	if capped := projectMCPRunningCode(many); len(capped.Containers) != mcpRunningCodeMaxEntries || capped.Omitted != 2 {
+		t.Fatalf("cap = %d entries, %d omitted", len(capped.Containers), capped.Omitted)
+	}
+}
+
+func TestProjectMCPConfigRevision(t *testing.T) {
+	mgr := resourceid.NewRef("argoproj.io", "Application", "argocd", "shop")
+	cases := []struct {
+		name string
+		dep  *gitops.Deployment
+		want *mcpConfigRevision
+	}{
+		{"no deployment", nil, nil},
+		{"nothing recorded", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{}}, nil},
+		{"sha shortened", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: strings.Repeat("c", 40)}}}, &mcpConfigRevision{Manager: mgr, Revision: "ccccccc"}},
+		{"chart version kept", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Chart: "api", Revision: "1.4.2"}}}, &mcpConfigRevision{Manager: mgr, Revision: "1.4.2"}},
+		{"multi-source agree", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1234"}, {Ref: "values"}, {Revision: "abcdef1234"}}}, &mcpConfigRevision{Manager: mgr, Revision: "abcdef1"}},
+		{"multi-source differ", &gitops.Deployment{Manager: mgr, Sources: []gitops.DeploymentSource{{Revision: "abcdef1234"}, {Revision: "1.4.2"}}}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := projectMCPConfigRevision(tc.dep); mustJSON(t, got) != mustJSON(t, tc.want) {
+				t.Fatalf("got %s, want %s", mustJSON(t, got), mustJSON(t, tc.want))
+			}
+		})
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}

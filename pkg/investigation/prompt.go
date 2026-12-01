@@ -160,16 +160,40 @@ const SystemPrompt = "You are a senior Kubernetes SRE investigating one resource
 // TaskPrompt opens an investigation of target framed by Radar's own signal.
 func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 	toolGuidance := ""
-	switch strings.ToLower(strings.TrimSpace(target.Kind)) {
+	kindLower := strings.ToLower(strings.TrimSpace(target.Kind))
+	switch kindLower {
 	case "pod", "pods", "deployment", "deployments", "statefulset", "statefulsets",
 		"daemonset", "daemonsets", "rollout", "rollouts":
 		toolGuidance = " Start with Radar's `diagnose` tool for this workload, then use targeted Radar tools only where you need to deepen or verify its evidence."
+	}
+	if isPod, isWorkload := workloadSourcePromptRole(target.Kind, target.Group); isPod {
+		toolGuidance += " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` on the Pod's verified owning workload (not the Pod) for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, or `dirty_checkout` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
+	} else if isWorkload {
+		toolGuidance += " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, or `dirty_checkout` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
 	}
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)
 	}
 	prompt := taskOpening(target.Label(), health) + toolGuidance + " " + answerFormatInstruction + verdictContract(opts.Citations) + storyGuidance
 	return withMetrics(prompt, opts.Metrics)
+}
+
+func workloadSourcePromptRole(kind, group string) (isPod, isSupportedWorkload bool) {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	g := strings.ToLower(strings.TrimSpace(group))
+	switch k {
+	case "pod", "pods":
+		return g == "", false
+	case "deployment", "deployments", "replicaset", "replicasets",
+		"statefulset", "statefulsets", "daemonset", "daemonsets":
+		return false, g == "" || g == "apps"
+	case "job", "jobs", "cronjob", "cronjobs":
+		return false, g == "" || g == "batch"
+	case "rollout", "rollouts", "workflow", "workflows":
+		return false, g == "" || g == "argoproj.io"
+	default:
+		return false, false
+	}
 }
 
 // FollowUpPrompt asks question in a resumed session. The contract is restated

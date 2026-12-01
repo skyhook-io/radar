@@ -341,6 +341,8 @@ func New(cfg Config) *Server {
 	s.cloudInstall = newCloudInstallManager(cfg.CloudConnect)
 	s.applicationEvidence = newApplicationEvidenceAPI()
 	s.cloudInstall.sharedListener = s.sharedListener
+	k8s.SetRunningCodeResolver(newRunningCodeResolver(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
+	k8s.SetRunningCodeCachedSource(newRunningCodeCachedSource(s.authConfig.Enabled(), k8s.IsInCluster(), s.sharedListener()))
 
 	// Turn on AI investigations if an agent CLI is installed. Later installs are
 	// picked up by refreshAIEngine when a client asks for the agent list.
@@ -1113,22 +1115,22 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 	// MCP server (Model Context Protocol for AI tools)
 	if s.mcpHandler != nil {
-		r.Mount("/mcp", s.refreshIntegrationProfiles(s.mcpHandler))
+		r.Mount("/mcp", s.wrapMCPHandler(s.mcpHandler))
 	} else {
 		r.Mount("/mcp", http.NotFoundHandler())
 	}
 	if s.mcpReadOnlyHandler != nil {
-		r.Mount("/mcp-readonly", s.refreshIntegrationProfiles(s.mcpReadOnlyHandler))
+		r.Mount("/mcp-readonly", s.wrapMCPHandler(s.mcpReadOnlyHandler))
 	} else {
 		r.Mount("/mcp-readonly", http.NotFoundHandler())
 	}
 	if s.mcpApplyHandler != nil {
-		r.Mount("/mcp-apply", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpApplyHandler)))
+		r.Mount("/mcp-apply", s.bindWriteHandler(s.wrapMCPHandler(s.mcpApplyHandler)))
 	} else {
 		r.Mount("/mcp-apply", http.NotFoundHandler())
 	}
 	if s.mcpInvestigationHandler != nil {
-		r.Mount("/mcp-investigation", s.bindWriteHandler(s.refreshIntegrationProfiles(s.mcpInvestigationHandler)))
+		r.Mount("/mcp-investigation", s.bindWriteHandler(s.wrapMCPHandler(s.mcpInvestigationHandler)))
 	} else {
 		r.Mount("/mcp-investigation", http.NotFoundHandler())
 	}

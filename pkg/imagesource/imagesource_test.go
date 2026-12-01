@@ -780,3 +780,58 @@ func TestAlternativeJSON(t *testing.T) {
 		t.Fatalf("json = %s, want %s", b, want)
 	}
 }
+
+func TestParseImageIDDigest(t *testing.T) {
+	hex64 := strings.Repeat("a", 64)
+	cases := []struct {
+		name       string
+		in         string
+		wantRepo   string
+		wantDigest string
+		wantOK     bool
+	}{
+		{
+			name:       "docker-pullable repo digest",
+			in:         "docker-pullable://ghcr.io/acme/api@sha256:" + hex64,
+			wantRepo:   "ghcr.io/acme/api",
+			wantDigest: "sha256:" + hex64,
+			wantOK:     true,
+		},
+		{
+			name:       "plain repo digest",
+			in:         "ghcr.io/acme/api@sha256:" + hex64,
+			wantRepo:   "ghcr.io/acme/api",
+			wantDigest: "sha256:" + hex64,
+			wantOK:     true,
+		},
+		{
+			name:   "bare local sha256 rejected",
+			in:     "sha256:" + hex64,
+			wantOK: false,
+		},
+		{
+			name:   "empty repo rejected",
+			in:     "@sha256:" + hex64,
+			wantOK: false,
+		},
+		{
+			name:   "short digest rejected",
+			in:     "docker-pullable://ghcr.io/acme/api@sha256:abcdef",
+			wantOK: false,
+		},
+		{
+			name:   "non-hex digest rejected",
+			in:     "docker-pullable://ghcr.io/acme/api@sha256:" + strings.Repeat("g", 64),
+			wantOK: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, digest, ok := ParseImageIDDigest(tc.in)
+			if ok != tc.wantOK || repo != tc.wantRepo || digest != tc.wantDigest {
+				t.Fatalf("ParseImageIDDigest(%q) = (%q, %q, %v), want (%q, %q, %v)", tc.in, repo, digest, ok, tc.wantRepo, tc.wantDigest, tc.wantOK)
+			}
+		})
+	}
+}

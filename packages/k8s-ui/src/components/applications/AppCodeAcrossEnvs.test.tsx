@@ -1,0 +1,273 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it } from 'vitest'
+import { AppEnvironmentsPanel, AppCodeFact } from './AppCodeAcrossEnvs'
+import { ApplicationDeploys } from './ApplicationDeploys'
+import { summarizeEnv, type AppCodeChange } from '../../utils/app-code'
+import type { WorkloadSourceResponse } from '../../types/workload-source'
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+const SHA_A = 'a'.repeat(40)
+const SHA_B = 'b'.repeat(40)
+const REPO = 'https://github.com/acme/api'
+
+function envInput(appKey: string, name: string, revision?: string) {
+  const source: WorkloadSourceResponse = {
+    workload: { group: 'apps', kind: 'Deployment', namespace: name, name: 'api' },
+    observedAt: '2026-11-29T00:00:00Z',
+    images: [{
+      container: 'app', kind: 'container', image: 'ghcr.io/acme/api:1', digest: `sha256:${revision ?? 'x'}`, pods: 1, provenance: 'read',
+      source: revision ? { revision: { value: revision, from: 'oci-label' }, repository: { value: REPO, from: 'oci-label' } } : {},
+    }],
+    deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: `api-${name}` }, tool: 'argocd', sources: [{ revision: 'c'.repeat(40) }] },
+  }
+  return { appKey, env: name, workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: name, name: 'api' }, status: 'ready' as const, source }] }
+}
+
+function env(appKey: string, name: string, revision?: string) {
+  return summarizeEnv(envInput(appKey, name, revision))
+}
+
+let root: Root | null = null
+let host: HTMLElement | null = null
+afterEach(() => {
+  act(() => root?.unmount())
+  host?.remove()
+  root = null
+  host = null
+})
+
+function mount(node: React.ReactNode) {
+  host = document.createElement('div')
+  document.body.appendChild(host)
+  root = createRoot(host)
+  act(() => root!.render(node))
+  return host
+}
+
+describe('AppEnvironmentsPanel', () => {
+  it('lists each environment with its code and state, and says which differs from the viewed one', () => {
+    const staging = summarizeEnv({ ...envInput('s', 'fixture-staging', SHA_A), health: 'healthy', ready: 1, desired: 1 })
+    const prod = summarizeEnv({ ...envInput('p', 'fixture-prod', SHA_B), health: 'degraded', ready: 1, desired: 2, rolloutNote: 'Rollout stalled' })
+    const el = mount(<AppEnvironmentsPanel envs={[staging, prod]} viewedKey="p" envTokens={new Set()} onSwitch={() => {}} />)
+    const text = el.textContent ?? ''
+    expect(text).toContain('Environments')
+    expect(text).toContain('fixture-staging runs different code from fixture-prod')
+    expect(text).toContain('1/2 ready')
+    expect(text).toContain('Argo CD synced ccccccc')
+    expect(text).toContain('Rollout stalled')
+    const compare = [...el.querySelectorAll('a')].find((a) => a.textContent?.startsWith('differs'))
+    expect(compare?.getAttribute('href')).toBe(`${REPO}/compare/${SHA_A}..${SHA_B}`)
+  })
+
+  it('says the code is the same only on verified commits', () => {
+    const html = renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), env('p', 'prod', SHA_A)]} viewedKey="s" envTokens={new Set()} />)
+    expect(html).toContain('Same code in every environment')
+    const unknown = renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging'), env('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+    expect(unknown).toContain('commit not known')
+    expect(unknown).not.toContain('Same code')
+  })
+
+  it('gives the reason a commit is not known, and why environments cannot be compared', () => {
+    const auth = (appKey: string, name: string) => {
+      const input = envInput(appKey, name)
+      input.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+      return summarizeEnv(input)
+    }
+    const html = renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), auth('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+    expect(html).toContain('commit not known · needs registry access')
+    const tag = envInput('p', 'prod')
+    tag.workloads[0].source.images[0].source = { revisionCandidate: { value: '3bddd44', from: 'image-tag' } }
+    expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), summarizeEnv(tag)]} viewedKey="s" envTokens={new Set()} />))
+      .toContain('only a tag, unverified')
+  })
+
+  it('does not summarise a partly known environment as one commit for every workload', () => {
+    const two = (appKey: string, name: string, workerKnown: boolean) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, workerKnown ? SHA_A : undefined)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      if (!workerKnown) w.workloads[0].source.images[0].unknown = { reason: 'no_source_metadata' }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    const el = mount(<AppEnvironmentsPanel envs={[two('s', 'staging', true), two('p', 'prod', false)]} viewedKey="s" envTokens={new Set()} />)
+    const text = el.textContent ?? ''
+    expect(text).toContain('2 workloads · aaaaaaa · worker › app commit not known')
+    expect(text).toContain("commit not known · image doesn't record its commit")
+    expect(text).toContain("can't compare")
+    const names = [...el.querySelectorAll('tbody tr td:first-child')].map((td) => td.textContent).filter((t) => t === 'api' || t === 'worker')
+    expect(names).toEqual(['api', 'worker'])
+  })
+
+  it('names a registry failure over a commit-shaped tag, and says when an environment cannot be read', () => {
+    const tag = envInput('p', 'prod')
+    tag.workloads[0].source.images[0].source = { revisionCandidate: { value: '3bddd44', from: 'image-tag' } }
+    tag.workloads[0].source.images[0].unknown = { reason: 'rate_limited' }
+    expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), summarizeEnv(tag)]} viewedKey="s" envTokens={new Set()} />))
+      .toContain('registry rate-limited')
+
+    const two = (appKey: string, name: string) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, SHA_A)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      return { ...a, workloads: [...a.workloads, ...w.workloads] }
+    }
+    const denied = two('p', 'prod')
+    const unreadable = summarizeEnv({ ...denied, workloads: denied.workloads.map((w) => ({ workload: w.workload, status: 'unreadable' as const, denied: true })) })
+    const html = renderToStaticMarkup(<AppEnvironmentsPanel envs={[summarizeEnv(two('s', 'staging')), unreadable]} viewedKey="s" envTokens={new Set()} />)
+    expect(html.match(/>can&#x27;t read</g)?.length).toBe(2)
+  })
+
+  it('names a workload with no counterpart when environments cannot be compared', () => {
+    const staging = envInput('s', 'staging', SHA_A)
+    const w = envInput('s', 'staging', SHA_A)
+    w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+    const el = mount(<AppEnvironmentsPanel envs={[summarizeEnv({ ...staging, workloads: [...staging.workloads, ...w.workloads] }), env('p', 'prod', SHA_A)]} viewedKey="s" envTokens={new Set()} />)
+    const cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain('worker (staging): no single match in prod')
+  })
+
+  it('prefers a registry failure over missing labels during a rollout, and skips a matching sidecar as the blocker', () => {
+    const rollout = envInput('p', 'prod')
+    const img = rollout.workloads[0].source.images[0]
+    rollout.workloads[0].source.images = [
+      { ...img, digest: 'sha256:old', platform: 'linux/amd64', unknown: { reason: 'no_source_metadata' } },
+      { ...img, digest: 'sha256:new', platform: 'linux/amd64', unknown: { reason: 'registry_auth_required' } },
+    ]
+    expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), summarizeEnv(rollout)]} viewedKey="s" envTokens={new Set()} />))
+      .toContain('needs registry access')
+
+    const withProxy = (appKey: string, name: string) => {
+      const e = envInput(appKey, name, 'abc1234')
+      e.workloads[0].source.images[0].source.repository = undefined
+      e.workloads[0].source.images.push({ container: 'proxy', kind: 'container', image: 'vendor/proxy:1', digest: 'sha256:proxy', platform: 'linux/amd64', pods: 1, provenance: 'read', source: {}, unknown: { reason: 'no_source_metadata' } })
+      return summarizeEnv(e)
+    }
+    const el = mount(<AppEnvironmentsPanel envs={[withProxy('s', 'staging'), withProxy('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+    const cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain("commits can't be matched")
+    expect(cant?.getAttribute('aria-label')).not.toContain('proxy')
+  })
+
+  it('says when the header commit covers only part of the environment', () => {
+    const a = envInput('p', 'prod', SHA_A)
+    const w = envInput('p', 'prod')
+    w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+    w.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+    const html = renderToStaticMarkup(<AppCodeFact env={summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })} />)
+    expect(html).toContain('aaaaaaa')
+    expect(html).toContain('worker › app not known')
+    const loading = summarizeEnv({ ...a, workloads: [...a.workloads, { workload: w.workloads[0].workload, status: 'loading' as const }] })
+    expect(renderToStaticMarkup(<AppCodeFact env={loading} />)).toBe('')
+  })
+
+  it('renders nothing for a single environment', () => {
+    expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A)]} viewedKey="s" envTokens={new Set()} />)).toBe('')
+  })
+
+  it('shows the Code fact only for a known, single commit', () => {
+    expect(renderToStaticMarkup(<AppCodeFact env={env('s', 'staging', SHA_A)} />)).toContain('aaaaaaa')
+    expect(renderToStaticMarkup(<AppCodeFact env={env('s', 'staging')} />)).toBe('')
+    const two = envInput('s', 'staging', SHA_A)
+    const w = envInput('s', 'staging', SHA_B)
+    w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+    const html = renderToStaticMarkup(<AppCodeFact env={summarizeEnv({ ...two, workloads: [...two.workloads, ...w.workloads] })} />)
+    expect(html).toContain('2 commits')
+    expect(html).toContain('worker › app bbbbbbb')
+  })
+})
+
+describe('ApplicationDeploys code rows', () => {
+  const change: AppCodeChange = {
+    id: 'c1',
+    timestamp: '2026-11-22T23:13:00Z',
+    workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' },
+    container: 'app',
+    from: [{ revision: SHA_A, repository: REPO, digest: 'r@sha256:1' }],
+    omittedFrom: 0,
+    to: { revision: SHA_B, repository: REPO, digest: 'r@sha256:2' },
+    rolledBack: false,
+  }
+
+  it('places code changes between deliveries by time and links the compare', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationDeploys
+        source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }}
+        records={[
+          { type: 'gitops', title: 'Argo CD sync', revision: 'd'.repeat(40), timestamp: '2026-11-23T22:37:00Z' },
+          { type: 'gitops', title: 'Argo CD sync', revision: 'e'.repeat(40), timestamp: '2026-11-22T23:12:00Z' },
+        ]}
+        codeChanges={[change]}
+        codeChangesNote="Code rows are recorded while Radar runs."
+      />,
+    )
+    const order = ['ddddddd', 'aaaaaaa', 'eeeeeee'].map((s) => html.indexOf(s))
+    expect(order.every((i) => i >= 0)).toBe(true)
+    expect(order[0] < order[1] && order[1] < order[2]).toBe(true)
+    expect(html).toContain(`${REPO}/compare/${SHA_A}..${SHA_B}`)
+    expect(html).toContain('Code rows are recorded while Radar runs.')
+  })
+
+  it('nests a change Argo CD set under the sync before it, and marks a kubectl change as not from Git', () => {
+    const argo: AppCodeChange = { ...change, id: 'c-argo', timestamp: '2026-11-23T22:38:00Z', setBy: { manager: 'argocd-controller', by: 'argocd' } }
+    const manual: AppCodeChange = { ...change, id: 'c-kubectl', timestamp: '2026-11-23T22:50:00Z', setBy: { manager: 'kubectl-set', by: 'kubectl' } }
+    const rebuilt: AppCodeChange = { ...change, id: 'c-rs', timestamp: '2026-11-20T10:00:00Z', reconstructed: true, from: [{ image: 'ghcr.io/acme/api:v41' }], to: { image: 'ghcr.io/acme/api:v42' } }
+    const el = mount(
+      <ApplicationDeploys
+        source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }}
+        records={[{ type: 'gitops', title: 'Argo CD sync', revision: 'd'.repeat(40), timestamp: '2026-11-23T22:37:00Z' }]}
+        codeChanges={[manual, argo, rebuilt]}
+      />,
+    )
+    const text = el.textContent ?? ''
+    expect(text).toContain('image set with kubectl, not from Git')
+    expect(text).toContain('image set by Argo CD')
+    expect(text).toContain('From ReplicaSet history')
+    expect(text).toContain('api:v42 (commit not known)')
+    const sync = [...el.querySelectorAll('div')].find((d) => d.children.length > 1 && d.textContent?.includes('ddddddd') && d.textContent?.includes('image set by Argo CD'))
+    expect(sync?.textContent).not.toContain('kubectl')
+    expect(text.indexOf('kubectl')).toBeLessThan(text.indexOf('ddddddd'))
+  })
+
+  it('does not nest a GitOps-set change across another change, after a long gap, or under a failed delivery', () => {
+    const at = (id: string, iso: string, by: 'argocd' | 'kubectl'): AppCodeChange => ({ ...change, id, timestamp: iso, setBy: { manager: by === 'argocd' ? 'argocd-controller' : 'kubectl-set', by } })
+    const sync = (iso: string, status = 'Succeeded') => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: 'd'.repeat(40), timestamp: iso, status })
+    const nestedUnder = (el: HTMLElement) => [...el.querySelectorAll('div.ml-8')].map((d) => d.textContent ?? '')
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    // A delivery stamped when it finished, after its Pods started, still owns its change.
+    let early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:10:00Z'), sync('2026-11-23T10:00:00Z')]} codeChanges={[at('c2', '2026-11-23T10:09:45Z', 'argocd')]} />)
+    const groups = [...early.querySelectorAll('section > div')].map((d) => d.textContent ?? '')
+    expect(groups.findIndex((t) => t.includes('image set by Argo CD'))).toBe(0)
+    act(() => root?.unmount()); host?.remove()
+    // A failed delivery in between blocks a match with an earlier one.
+    early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:05:00Z', 'Failed'), sync('2026-11-23T10:00:00Z')]} codeChanges={[at('c2', '2026-11-23T10:05:05Z', 'argocd')]} />)
+    expect(nestedUnder(early)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+    // One sync that changed two workloads nests both.
+    early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z')]} codeChanges={[{ ...at('w', '2026-11-23T10:00:15Z', 'argocd'), workload: { ...change.workload, name: 'worker' } }, at('a', '2026-11-23T10:00:10Z', 'argocd')]} multiWorkload />)
+    expect(nestedUnder(early)).toHaveLength(2)
+    act(() => root?.unmount()); host?.remove()
+    // 10:00 sync, 10:01 rollout, 10:10 kubectl, 10:12 self-heal: only the 10:01 change nests.
+    let el = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z')]} codeChanges={[at('heal', '2026-11-23T10:12:00Z', 'argocd'), at('manual', '2026-11-23T10:10:00Z', 'kubectl'), at('roll', '2026-11-23T10:01:00Z', 'argocd')]} />)
+    expect(nestedUnder(el)).toHaveLength(1)
+    act(() => root?.unmount()); host?.remove()
+    // Two hours later: stands alone.
+    el = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z')]} codeChanges={[at('late', '2026-11-23T12:00:00Z', 'argocd')]} />)
+    expect(nestedUnder(el)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+    el = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z', 'Failed')]} codeChanges={[at('roll', '2026-11-23T10:01:00Z', 'argocd')]} />)
+    expect(nestedUnder(el)).toHaveLength(0)
+  })
+
+  it('still shows code changes when delivery records fail to load', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]} unavailable codeChanges={[change]} />,
+    )
+    expect(html).toContain('Delivery records could not be refreshed')
+    expect(html).toContain('bbbbbbb')
+  })
+})

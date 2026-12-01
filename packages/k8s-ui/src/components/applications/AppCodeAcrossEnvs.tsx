@@ -1,0 +1,415 @@
+import { useMemo, type ReactNode } from "react";
+import { ExternalLink } from "lucide-react";
+import {
+  commitRepoLabel,
+  compareEnvironments,
+  envCommitLabel,
+  unknownReasonLabel,
+  workloadFullyKnown,
+  type AppCodeEnv,
+  type AppCodeEnvComparison,
+  type AppCodeWorkload,
+  type AppCommit,
+} from "../../utils/app-code";
+import { CHIP, CHIP_TONE, HEALTH_META, healthOf } from "../../utils/applications";
+import { formatRelativeAgeTime } from "../../utils/format";
+import { buildCommitBrowseUrl, shortCommitSha } from "../../utils/git-provider-urls";
+import { shortRevisionForCommit } from "../gitops/git-source-links";
+import { StatusDot, mapHealthToTone } from "../ui/status-tone";
+import { Tooltip } from "../ui/Tooltip";
+
+type ReasonLine = { where: string; reason: string };
+
+function reasonLines(workloads: AppCodeWorkload[], prefix = "", skip?: (w: AppCodeWorkload, container: string) => boolean): ReasonLine[] {
+  const multi = workloads.length > 1;
+  return workloads.flatMap((w): ReasonLine[] =>
+    w.status === "unreadable"
+      ? [{ where: `${prefix}${w.workload.name}`, reason: "couldn't be read" }]
+      : w.unknownReasons
+          .filter((r) => !skip?.(w, r.container))
+          .map((r) => ({
+            where: `${prefix}${multi || prefix ? `${w.workload.name} › ` : ""}${r.container}`,
+            reason: unknownReasonLabel(r.reason),
+          })),
+  );
+}
+
+// A container with no commit on either side that runs the same images in both
+// doesn't block the comparison, so it isn't named as the reason.
+function sameUnknownImages(a: AppCodeWorkload, b: AppCodeWorkload, container: string): boolean {
+  const ua = a.unknownContainers.find((c) => c.container === container);
+  const ub = b.unknownContainers.find((c) => c.container === container);
+  return !!ua && !!ub && ua.digests.length > 0 && ua.digests.join() === ub.digests.join();
+}
+
+function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string }) {
+  if (lines.length === 0) return <span>{fallback}</span>;
+  return (
+    <span className="block space-y-0.5">
+      {lines.map((l) => (
+        <span key={`${l.where}:${l.reason}`} className="block">
+          <span className="font-mono">{l.where}</span>: {l.reason}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** A muted cell value whose reason is on hover. */
+function Explained({ text, lines, fallback }: { text: string; lines: ReasonLine[]; fallback: string }) {
+  const spoken = lines.length > 0 ? lines.map((l) => `${l.where}: ${l.reason}`).join("; ") : fallback;
+  return (
+    <Tooltip content={<ReasonList lines={lines} fallback={fallback} />}>
+      <span tabIndex={0} aria-label={`${text}. ${spoken}`} className="cursor-help text-theme-text-tertiary underline decoration-dotted underline-offset-2">
+        {text}
+      </span>
+    </Tooltip>
+  );
+}
+
+function CommitLink({ commit }: { commit: AppCommit }) {
+  const href = buildCommitBrowseUrl(commit.repository, commit.revision);
+  const label = shortCommitSha(commit.revision);
+  if (!href) return <span className="font-mono">{label}</span>;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className="inline-flex items-center gap-0.5 font-mono text-accent-text hover:underline"
+    >
+      {label}
+      <ExternalLink aria-hidden className="h-3 w-3" />
+    </a>
+  );
+}
+
+function Commits({ commits, workloads }: { commits: AppCommit[]; workloads: AppCodeWorkload[] }) {
+  if (commits.length === 0) {
+    const lines = reasonLines(workloads);
+    const reasons = [...new Set(lines.map((l) => l.reason))];
+    const text = reasons.length === 1 ? `commit not known · ${reasons[0]}` : "commit not known";
+    return <Explained text={text} lines={lines} fallback="Radar couldn't read this image's commit." />;
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-1.5">
+      {commits.map((c) => (
+        <CommitLink key={`${c.repository ?? ""}@${c.revision}`} commit={c} />
+      ))}
+    </span>
+  );
+}
+
+function deployedBy(env: AppCodeEnv): string | null {
+  const d = env.deployment;
+  if (!d) return null;
+  const tool = d.tool === "argocd" ? "Argo CD" : d.tool === "fluxcd" ? "Flux" : d.tool;
+  const rev = d.sources.find((s) => s.revision)?.revision;
+  const parts = [`${tool} synced${rev ? ` ${shortRevisionForCommit(rev)}` : ""}`];
+  if (d.syncedAt) parts.push(formatRelativeAgeTime(d.syncedAt, ""));
+  return parts.filter(Boolean).join(" · ");
+}
+
+function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv): ReactNode {
+  if (!cmp) return null;
+  if (cmp.verdict === "same") return "same code";
+  if (cmp.verdict === "differs") {
+    return cmp.compareUrl ? (
+      <a href={cmp.compareUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
+        differs · compare
+        <ExternalLink aria-hidden className="h-3 w-3" />
+      </a>
+    ) : (
+      <span className="text-theme-text-primary">differs</span>
+    );
+  }
+  const sides = [viewed, cmp.env];
+  if (sides.some((e) => e.status === "loading")) return "reading…";
+  if (sides.some((e) => e.status === "unreadable" || e.commits.length === 0)) return null;
+  const blocking = cmp.workloads.filter((w) => w.verdict === "unknown");
+  const lines: ReasonLine[] = blocking.flatMap((w): ReasonLine[] => {
+    if (!w.viewed || !w.other) {
+      const side = (w.viewed ?? w.other)!;
+      return [{ where: `${w.name} (${side.workload.namespace})`, reason: `no single match in ${w.viewed ? cmp.env.env : viewed.env}` }];
+    }
+    const a = w.viewed;
+    const b = w.other;
+    const own = [
+      ...reasonLines([a], `${viewed.env} › `, (x, c) => sameUnknownImages(x, b, c)),
+      ...reasonLines([b], `${cmp.env.env} › `, (x, c) => sameUnknownImages(a, x, c)),
+    ];
+    return own.length > 0 ? own : [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
+  });
+  const fallback = !viewed.complete || !cmp.env.complete
+    ? "Not every workload could be read in both environments."
+    : "Some workloads have no counterpart, or their commits can't be told apart.";
+  return <Explained text="can't compare" lines={lines} fallback={fallback} />;
+}
+
+function WorkloadsSummary({ env }: { env: AppCodeEnv }) {
+  const total = env.workloads.length;
+  if (env.commits.length === 0) {
+    return <span className="text-theme-text-secondary">{total} workloads · <Commits commits={[]} workloads={env.workloads} /></span>;
+  }
+  const lines = reasonLines(env.workloads);
+  const partly = env.workloads.some((w) => !workloadFullyKnown(w));
+  const unknownText =
+    lines.length === 1 ? `${lines[0].where} commit not known` : lines.length > 1 ? `${lines.length} commits not known` : "some commits not known";
+  return (
+    <span className="text-theme-text-secondary">
+      {total} workloads · {envCommitLabel(env)}
+      {partly ? (
+        <>
+          {" · "}
+          <Explained text={unknownText} lines={lines} fallback="Some workloads couldn't be read." />
+        </>
+      ) : !env.complete ? (
+        <span className="text-theme-text-tertiary"> · not every workload read</span>
+      ) : null}
+    </span>
+  );
+}
+
+function EnvRow({
+  env,
+  viewed,
+  comparison,
+  multiWorkload,
+  onSwitch,
+}: {
+  env: AppCodeEnv;
+  viewed: AppCodeEnv;
+  comparison?: AppCodeEnvComparison;
+  multiWorkload: boolean;
+  onSwitch?: (appKey: string) => void;
+}) {
+  const isViewed = env.appKey === viewed.appKey;
+  const by = deployedBy(env);
+  const health = env.health ? healthOf(env.health) : undefined;
+  const state = [health ? HEALTH_META[health].label : null, env.desired ? `${env.ready ?? 0}/${env.desired} ready` : null]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <tr className="border-t border-theme-border align-baseline first:border-t-0">
+      <td className="py-2.5 pr-4">
+        <span className="flex items-center gap-1.5 whitespace-nowrap">
+          {health && <StatusDot tone={mapHealthToTone(health)} />}
+          <span className="font-medium text-theme-text-primary">{env.env}</span>
+          {isViewed && <span className={`${CHIP} ${CHIP_TONE.muted}`}>viewing</span>}
+        </span>
+      </td>
+      <td className="py-2.5 pr-4 text-xs">
+        {env.status === "unreadable" ? (
+          <span className="text-theme-text-tertiary">
+            {env.denied ? "You can't read this environment's Pods" : "Couldn't read right now"}
+          </span>
+        ) : env.status === "loading" ? (
+          <span className="text-theme-text-tertiary">Reading…</span>
+        ) : multiWorkload ? (
+          <WorkloadsSummary env={env} />
+        ) : (
+          <Commits commits={env.commits} workloads={env.workloads} />
+        )}
+        {env.rolloutNote && (
+          <span className="mt-1 block">
+            <span className={`${CHIP} ${CHIP_TONE.amber}`}>{env.rolloutNote}</span>
+          </span>
+        )}
+      </td>
+      <td className="whitespace-nowrap py-2.5 pr-4 text-xs text-theme-text-secondary">{state}</td>
+      <td className="py-2.5 pr-4 text-xs text-theme-text-secondary">{by}</td>
+      <td className="whitespace-nowrap py-2.5 text-right text-xs text-theme-text-tertiary">
+        {!isViewed && (
+          <span className="inline-flex items-baseline gap-3">
+            {verdictText(comparison, viewed)}
+            {onSwitch && (
+              <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
+                Open
+              </button>
+            )}
+          </span>
+        )}
+      </td>
+    </tr>
+  );
+}
+
+function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
+  const rowKey = (w: AppCodeWorkload) => `${w.workload.namespace}/${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
+  const rows = useMemo(() => {
+    const out = new Map<string, AppCodeWorkload>();
+    for (const w of viewed.workloads) out.set(rowKey(w), w);
+    for (const c of comparisons) for (const w of c.workloads) if (!w.viewed && w.other && !out.has(rowKey(w.other))) out.set(rowKey(w.other), w.other);
+    return [...out.entries()].sort(([, a], [, b]) => a.workload.name.localeCompare(b.workload.name) || a.workload.kind.localeCompare(b.workload.kind));
+  }, [viewed, comparisons]);
+  const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
+    cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
+  const cell = (env: AppCodeEnv, key: string): ReactNode => {
+    if (env.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
+    if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
+    const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
+    const w = env.appKey === viewed.appKey ? viewed.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
+    if (!w) return <span className="text-theme-text-tertiary">—</span>;
+    if (w.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
+    if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
+    return <Commits commits={w.containers.flatMap((c) => c.commits)} workloads={[w]} />;
+  };
+  const verdictFor = (key: string): ReactNode => {
+    const vs = comparisons.map((c) => pairFor(c, key));
+    const i = vs.findIndex((v) => v?.verdict === "differs");
+    if (i >= 0) {
+      const withUrl = vs.findIndex((v) => v?.verdict === "differs" && v.compareUrl);
+      const label = comparisons.length > 1 ? `${comparisons[withUrl >= 0 ? withUrl : i].env.env} differs` : "differs";
+      return withUrl >= 0 ? (
+        <a href={vs[withUrl]!.compareUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
+          {label} · compare
+          <ExternalLink aria-hidden className="h-3 w-3" />
+        </a>
+      ) : label;
+    }
+    if (vs.length > 0 && vs.every((v) => v?.verdict === "same")) return "same";
+    return null;
+  };
+  return (
+    <div className="mt-3 overflow-x-auto rounded-md border border-theme-border">
+      <table className="w-full text-left text-xs">
+        <thead>
+          <tr className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">
+            <th className="px-3 py-1.5 font-medium">Workload</th>
+            {envs.map((e) => (
+              <th key={e.appKey} className="px-3 py-1.5 font-medium">{e.env}</th>
+            ))}
+            <th className="px-3 py-1.5" />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(([key, w]) => (
+            <tr key={key} className="border-t border-theme-border">
+              <td className="px-3 py-1.5 font-medium text-theme-text-primary">{w.workload.name}</td>
+              {envs.map((e) => (
+                <td key={e.appKey} className="px-3 py-1.5">{cell(e, key)}</td>
+              ))}
+              <td className="px-3 py-1.5 text-theme-text-tertiary">{verdictFor(key)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/** What runs in each environment of the application, its state, and whether
+ *  its code matches the environment being viewed. Shown on the Overview tab. */
+export function AppEnvironmentsPanel({
+  envs,
+  viewedKey,
+  envTokens,
+  onSwitch,
+}: {
+  envs: AppCodeEnv[];
+  viewedKey: string;
+  envTokens: ReadonlySet<string>;
+  onSwitch?: (appKey: string) => void;
+}) {
+  const viewed = envs.find((e) => e.appKey === viewedKey);
+  const comparisons = useMemo(() => compareEnvironments(envs, viewedKey, envTokens), [envs, viewedKey, envTokens]);
+  if (!viewed || envs.length < 2) return null;
+  const multiWorkload = envs.some((e) => e.workloads.length > 1);
+  const repos = new Set(envs.flatMap((e) => e.commits.map(commitRepoLabel)).filter(Boolean));
+  const differing = comparisons.filter((c) => c.verdict === "differs");
+  const allSame = comparisons.length > 0 && comparisons.every((c) => c.verdict === "same");
+  const summary =
+    differing.length > 0
+      ? `${differing.map((c) => c.env.env).join(", ")} ${differing.length === 1 ? "runs" : "run"} different code from ${viewed.env}`
+      : allSame
+        ? "Same code in every environment"
+        : null;
+  return (
+    <section aria-label="Environments" className="rounded-lg border border-theme-border bg-theme-surface p-4 shadow-theme-sm">
+      <div className="mb-1 flex flex-wrap items-baseline gap-x-2">
+        <h2 className="text-sm font-semibold text-theme-text-primary">Environments</h2>
+        {repos.size === 1 && <span className="text-xs text-theme-text-tertiary">{[...repos][0]}</span>}
+        {summary && <span className="ml-auto text-xs text-theme-text-secondary">{summary}</span>}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-sm">
+          <thead className="sr-only">
+            <tr>
+              <th>Environment</th>
+              <th>Running code</th>
+              <th>Status</th>
+              <th>Deployed by</th>
+              <th>Compared with {viewed.env}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {envs.map((env) => (
+              <EnvRow
+                key={env.appKey}
+                env={env}
+                viewed={viewed}
+                comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
+                multiWorkload={multiWorkload}
+                onSwitch={onSwitch}
+              />
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} />}
+    </section>
+  );
+}
+
+/** The Code fact for an application seen in one environment: its commit when
+ *  every main container agrees on one. Null otherwise (the Version fact stays). */
+/** The verified commits the environment runs: one linked commit, or a count
+ *  with each workload's commit on hover. Nothing when no commit is verified. */
+export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
+  if (!env || env.status === "loading" || env.commits.length === 0) return null;
+  const missing = reasonLines(env.workloads);
+  const partial = env.status === "partial" ? (
+    <>
+      <span className="text-theme-text-tertiary">·</span>
+      <Explained
+        text={missing.length === 1 ? `${missing[0].where} not known` : missing.length > 1 ? `${missing.length} not known` : "partly known"}
+        lines={missing}
+        fallback="Not every workload could be read."
+      />
+    </>
+  ) : null;
+  if (env.commits.length === 1) {
+    const commit = env.commits[0];
+    const repo = commitRepoLabel(commit);
+    return (
+      <span className="inline-flex min-w-0 items-baseline gap-1.5">
+        <CommitLink commit={commit} />
+        {repo && <span className="truncate text-theme-text-tertiary">{repo}</span>}
+        {partial}
+      </span>
+    );
+  }
+  const lines = env.workloads.flatMap((w) =>
+    w.containers.flatMap((c) => c.commits.map((commit) => `${w.workload.name} › ${c.container} ${shortCommitSha(commit.revision)}`)),
+  );
+  const fact = (
+    <Tooltip content={<span className="block space-y-0.5">{lines.map((l) => <span key={l} className="block font-mono">{l}</span>)}</span>}>
+      <span tabIndex={0} aria-label={`${env.commits.length} commits: ${lines.join("; ")}`} className="cursor-help font-mono underline decoration-dotted underline-offset-2">
+        {env.commits.length} commits
+      </span>
+    </Tooltip>
+  );
+  return partial ? <span className="inline-flex min-w-0 items-baseline gap-1.5">{fact}{partial}</span> : fact;
+}
+
+/** A workload's verified commits, for a table cell; empty when none is verified. */
+export function WorkloadCommits({ workload }: { workload: AppCodeWorkload | undefined }) {
+  const commits: AppCommit[] = [];
+  for (const c of workload?.containers ?? []) {
+    for (const commit of c.commits) {
+      if (!commits.some((x) => x.revision === commit.revision && x.repository === commit.repository)) commits.push(commit);
+    }
+  }
+  if (commits.length === 0) return null;
+  return <Commits commits={commits} workloads={[workload!]} />;
+}

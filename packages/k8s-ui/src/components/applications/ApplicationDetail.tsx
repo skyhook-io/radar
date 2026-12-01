@@ -102,6 +102,9 @@ import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
 import { DeliveryRecord, historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
 import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
+import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
+import { versionListLabel } from "./AppChips";
+import { commitRepoLabel, envCommitLabel, type AppCodeEnv } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -213,6 +216,9 @@ export interface AppWorkloadRenderContext {
   /** Forward these tabs before distinct host tabs. Contains `deploys` when a
    *  single-workload app offers Deploys. */
   extraTabs?: WorkloadExtraTab[];
+  /** Show at the top of the workload's Overview tab: a single-workload app's
+   *  Environments panel, the same one a multi-workload app shows on its Overview. */
+  overviewLead?: ReactNode;
 }
 
 type BuiltInViewProps = {
@@ -307,6 +313,13 @@ type ApplicationDetailBaseProps = {
   identityInstances?: AppIdentityInstance[] | null;
   /** Called with the host's stable instance key when the user switches entries. */
   onSwitchInstance?: (appKey: string) => void;
+  /** Which code each environment instance runs, keyed by the instances'
+   *  `appKey` (summarizeEnv). With several environments, Overview (or a
+   *  single-workload app's workload Overview) shows each one's code and state,
+   *  and the switcher's tooltips name each commit; with one, the header's Code
+   *  fact replaces Version.
+   *  Omit when the host can't read workload source. */
+  environmentCode?: AppCodeEnv[] | null;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -445,6 +458,7 @@ export function ApplicationDetail({
   onNavigateToResource,
   onSelectWorkloadRun,
   identityInstances,
+  environmentCode,
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
@@ -507,6 +521,12 @@ export function ApplicationDetail({
     [app.versions],
   );
   const { ready, desired } = servingReadiness(workloads);
+  // The environment on screen: its verified commits fill the Code fact and the
+  // Workloads table's Code column. Version (tags) is shown beside it, not replaced.
+  const viewedCode = unavailable == null
+    ? environmentCode?.find((e) => e.appKey === (activeInstanceKey ?? app.key)) ??
+      (environmentCode?.length === 1 ? environmentCode[0] : undefined)
+    : undefined;
   const restartSignal = unavailable == null ? restartWarning(workloads) : null;
   const batchSignal = unavailable != null || workloadClass === "job" ? null : batchSignalForApp(app);
   // Resolve namespace the same way the list does (the workloads' shared
@@ -611,13 +631,29 @@ export function ApplicationDetail({
     ? workloads.find((w) => workloadKey(w) === rawSelected)
     : undefined;
   const singleWorkloadScope = workloads.length === 1 && !!selectedWorkload;
+  const envTokens = useMemo(
+    () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
+    [identityInstances],
+  );
+  const environmentsPanel =
+    unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
+      <AppEnvironmentsPanel
+        envs={environmentCode}
+        viewedKey={activeInstanceKey ?? app.key}
+        envTokens={envTokens}
+        onSwitch={onSwitchInstance}
+      />
+    ) : null;
   const workloadContext = useMemo<AppWorkloadRenderContext>(() => {
-    if (!singleWorkloadScope || !deploysOffered) return {};
-    return { extraTabs: [{
-      id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />,
-      after: "overview", availableWhenDeleted: true, render: renderInstanceDeploys,
-    }] };
-  }, [singleWorkloadScope, deploysOffered, renderInstanceDeploys]);
+    if (!singleWorkloadScope) return {};
+    return {
+      ...(deploysOffered ? { extraTabs: [{
+        id: "deploys", label: "Deploys", icon: <History className="h-4 w-4" />,
+        after: "overview", availableWhenDeleted: true, render: renderInstanceDeploys,
+      }] } : {}),
+      ...(environmentsPanel ? { overviewLead: environmentsPanel } : {}),
+    };
+  }, [singleWorkloadScope, deploysOffered, renderInstanceDeploys, environmentsPanel]);
   useEffect(() => {
     if (selectionLoading || unavailable != null) return;
     // The two controlled selections can live in one URL. Correct one at a time
@@ -878,6 +914,7 @@ export function ApplicationDetail({
               activeKey={activeInstanceKey ?? app.key}
               onSwitch={onSwitchInstance}
               showVersions={showEnvironmentVersions}
+              code={environmentCode ?? undefined}
             />
           </div>
         ) : env ? (
@@ -925,6 +962,11 @@ export function ApplicationDetail({
             <VersionInfo app={app} variant="fact" />
           </ContextFact>
         )}
+        {viewedCode && viewedCode.status !== "loading" && viewedCode.commits.length > 0 && (
+          <ContextFact label="Code">
+            <AppCodeFact env={viewedCode} />
+          </ContextFact>
+        )}
       </div>
 
       <div className="min-h-0 flex-1 overflow-hidden bg-theme-base">
@@ -933,6 +975,8 @@ export function ApplicationDetail({
         ) : (
           <WorkloadRevisionsContext.Provider value={renderWorkloadRevisions}>
             <ApplicationWorkspace
+              environmentsPanel={environmentsPanel}
+              viewedCode={viewedCode}
               app={app}
               activeView={activeView}
               activeExtraView={activeExtraView}
@@ -993,6 +1037,8 @@ export function ApplicationDetail({
 }
 
 function ApplicationWorkspace({
+  environmentsPanel,
+  viewedCode,
   app,
   activeView,
   activeExtraView,
@@ -1106,6 +1152,8 @@ function ApplicationWorkspace({
   onToggleReplicaSets: (ownerID: string) => void;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
+  environmentsPanel?: ReactNode;
+  viewedCode?: AppCodeEnv;
 }) {
   const showBuiltIn = !costSelected && notice == null;
   const activeDeploys = costSelected ? undefined : renderDeploys;
@@ -1143,6 +1191,8 @@ function ApplicationWorkspace({
       )}
       {showBuiltIn && activeView === "overview" && (
         <ApplicationOverview
+          environmentsPanel={environmentsPanel}
+          viewedCode={viewedCode}
           app={app}
           workloads={workloads}
           ready={ready}
@@ -1314,6 +1364,8 @@ type AppIssue = {
 };
 
 function ApplicationOverview({
+  environmentsPanel,
+  viewedCode,
   app,
   workloads,
   ready,
@@ -1342,6 +1394,8 @@ function ApplicationOverview({
   history?: AppHistory;
   onSelectHistory?: () => void;
   onOpenSource?: (source: AppSourceRef) => void;
+  environmentsPanel?: ReactNode;
+  viewedCode?: AppCodeEnv;
   renderOverviewIssues?: () => ReactNode;
   hasOverviewIssues?: boolean;
 }) {
@@ -1413,6 +1467,7 @@ function ApplicationOverview({
               onSelectWorkload={onSelectWorkload}
             />
           )}
+          {environmentsPanel}
           <ApplicationLatestHistory
             history={history}
             sourceRef={app.sourceRef}
@@ -1480,11 +1535,7 @@ function ApplicationOverview({
                   label="Version"
                   value={
                     app.appVersion ||
-                    (versions.length === 1
-                      ? versions[0]
-                      : versions.length > 1
-                        ? `${versions.length} versions`
-                        : "Unknown")
+                    (versions.length === 0 ? "Unknown" : versionListLabel(versions))
                   }
                 />
               </>
@@ -1507,6 +1558,7 @@ function ApplicationOverview({
           <ApplicationPanel title="Workloads">
             <WorkloadsMatrix
               workloads={workloads}
+              code={viewedCode}
               onSelectWorkload={onSelectWorkload}
             />
           </ApplicationPanel>
@@ -2251,11 +2303,14 @@ function ApplicationLatestChangeFact({
 
 function WorkloadsMatrix({
   workloads,
+  code,
   onSelectWorkload,
 }: {
   workloads: AppWorkload[];
+  code?: AppCodeEnv;
   onSelectWorkload: (workload: AppWorkload) => void;
 }) {
+  const showCode = !!code && code.commits.length > 0;
   const revisions = useContext(WorkloadRevisionsContext);
   if (workloads.length === 0) {
     return <EmptyState variant="inline" headline="No inspectable workloads." />;
@@ -2272,6 +2327,7 @@ function WorkloadsMatrix({
             <th className="w-[14%] px-2 py-2 font-semibold">Status</th>
             <th className="w-[18%] px-2 py-2 font-semibold">Runtime</th>
             <th className="w-[16%] px-2 py-2 font-semibold">Version</th>
+            {showCode && <th className="w-[14%] px-2 py-2 font-semibold">Code</th>}
           </tr>
         </thead>
         <tbody>
@@ -2319,6 +2375,11 @@ function WorkloadsMatrix({
                 <td className="truncate px-2 py-2 font-mono text-xs text-theme-text-secondary">
                   {w.version || w.appVersion || "-"}
                 </td>
+                {showCode && (
+                  <td className="truncate px-2 py-2 text-xs">
+                    <WorkloadCommits workload={code!.workloads.find((c) => c.workload.kind === w.kind && c.workload.namespace === w.namespace && c.workload.name === w.name)} />
+                  </td>
+                )}
               </tr>
             );
           })}
@@ -3651,13 +3712,21 @@ function restartWarning(
 
 // A switcher pill's tooltip: the instance, its version, and why it belongs to
 // this app when the host says.
-function InstanceTooltip({ instance }: { instance: AppIdentityInstance }) {
+function InstanceTooltip({ instance, code }: { instance: AppIdentityInstance; code?: AppCodeEnv }) {
+  const commit = envCommitLabel(code);
+  const repo = code?.commits.length === 1 ? commitRepoLabel(code.commits[0]) : "";
   return (
     <span className="block max-w-xs">
       <span className="block">
         {instance.name}
         {instance.version ? ` · ${instance.version}` : instance.configuredVersion ? ` · ${instance.configuredVersion} (configured)` : ""}
       </span>
+      {commit && commit !== "—" && (
+        <span className="block">
+          Code <span className="font-mono">{commit}</span>
+          {repo && ` · ${repo}`}
+        </span>
+      )}
       {instance.evidence && (
         <span className="mt-0.5 block text-theme-text-tertiary">{instance.evidence}</span>
       )}
@@ -3682,12 +3751,14 @@ function EnvSwitcher({
   activeKey,
   onSwitch,
   showVersions,
+  code,
 }: {
   instances: AppIdentityInstance[];
   identityKey?: string;
   activeKey: string;
   onSwitch?: (appKey: string) => void;
   showVersions: boolean;
+  code?: AppCodeEnv[];
 }) {
   const [open, setOpen] = useState(false);
   const { shouldRender, isOpen } = useAnimatedUnmount(
@@ -3716,6 +3787,7 @@ function EnvSwitcher({
   const lagChip = lag && (
     <span className={`${CHIP} ${CHIP_TONE.amber}`}>{lag}</span>
   );
+  const codeByKey = useMemo(() => new Map((code ?? []).map((c) => [c.appKey, c])), [code]);
   const evidenceChip = actualEnvironments.some((inst) => inst.evidence) && (
     <Tooltip content={<AppIdentityTooltip identityKey={identityKey} members={actualEnvironments.map(
       ({ name, env, confidence, evidence = "" }) => ({ name, env, confidence, evidence }),
@@ -3737,7 +3809,7 @@ function EnvSwitcher({
           return (
             <Tooltip
               key={inst.appKey}
-              content={<InstanceTooltip instance={inst} />}
+              content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
               delay={150}
             >
               <button
@@ -3813,7 +3885,7 @@ function EnvSwitcher({
             return (
               <Tooltip
                 key={inst.appKey}
-                content={<InstanceTooltip instance={inst} />}
+                content={<InstanceTooltip instance={inst} code={codeByKey.get(inst.appKey)} />}
                 delay={150}
                 position="right"
                 wrapperClassName="w-full"

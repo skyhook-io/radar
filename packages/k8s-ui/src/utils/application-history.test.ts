@@ -167,6 +167,69 @@ describe('buildApplicationHistoryItems', () => {
     expect(items).toHaveLength(0)
   })
 
+  it('keeps recorded running-code changes with a readable title', () => {
+    const items = buildApplicationHistoryItems(undefined, [
+      event({
+        id: 'code',
+        reason: 'RunningCodeChanged',
+        diff: {
+          summary: 'app: acme/api 8d2a797 → 3bddd44',
+          fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:1' }], newValue: { digest: 'r@sha256:2', transition: 'started' } }],
+        },
+      }),
+      event({
+        id: 'back',
+        reason: 'RunningCodeChanged',
+        timestamp: '2026-07-13T10:30:00.000Z',
+        diff: {
+          summary: 'app: rolled back to 8d2a797',
+          fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:2' }], newValue: { digest: 'r@sha256:1', transition: 'rolled_back' } }],
+        },
+      }),
+    ])
+    expect(items.map((i) => i.title)).toEqual(['Running code rolled back', 'Running code changed'])
+  })
+
+  it('keeps a code change recorded right after a sync, which folds the spec edit into the sync', () => {
+    const items = buildApplicationHistoryItems(history, [
+      event({ id: 'spec-near-sync', timestamp: '2026-07-13T10:00:40.000Z' }),
+      event({
+        id: 'code-near-sync',
+        reason: 'RunningCodeChanged',
+        timestamp: '2026-07-13T10:00:40.000Z',
+        diff: { summary: 'app: 8d2a797 → 3bddd44', fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:1' }], newValue: { digest: 'r@sha256:2' } }] },
+      }),
+    ])
+    const ids = items.map((i) => i.id)
+    expect(ids.some((id) => id.includes('code-near-sync'))).toBe(true)
+    expect(ids.some((id) => id.includes('spec-near-sync'))).toBe(false)
+  })
+
+  it('names the image edit a code change followed', () => {
+    const items = buildApplicationHistoryItems(undefined, [
+      event({ id: 'edit', timestamp: '2026-07-13T09:28:00.000Z' }),
+      event({
+        id: 'code', reason: 'RunningCodeChanged', timestamp: '2026-07-13T09:29:00.000Z',
+        diff: { summary: 'app: 8d2a797 → 3bddd44', fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:1' }], newValue: { digest: 'r@sha256:2' } }] },
+      }),
+    ])
+    const code = items.find((i) => i.id === 'event:code')
+    expect(code?.detail).toContain('after the image edit at')
+    expect(items.find((i) => i.id === 'event:edit')?.detail ?? '').not.toContain('after the image edit')
+  })
+
+  it('does not link a code change to an image edit folded into a sync', () => {
+    const items = buildApplicationHistoryItems(history, [
+      event({ id: 'edit', timestamp: '2026-07-13T10:00:30.000Z' }),
+      event({
+        id: 'code', reason: 'RunningCodeChanged', timestamp: '2026-07-13T10:01:00.000Z',
+        diff: { summary: 'app: 8d2a797 → 3bddd44', fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:1' }], newValue: { digest: 'r@sha256:2' } }] },
+      }),
+    ])
+    expect(items.find((i) => i.id === 'event:edit')).toBeUndefined()
+    expect(items.find((i) => i.id === 'event:code')?.detail ?? '').not.toContain('after the image edit')
+  })
+
   it('omits status-only updates while keeping spec and configuration changes', () => {
     const items = buildApplicationHistoryItems(undefined, [
       event({

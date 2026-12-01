@@ -63,6 +63,7 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
   - `syncedAt`: RFC 3339 timestamp from the deployed entry when known (for Argo CD: the chosen `status.history[]` entry's `deployedAt` or succeeded full `status.operationState.finishedAt`; for Flux: the matching succeeded history entry or deployed release `lastDeployed`).
   - `sourceCurrent`: omitted unless `false`, which indicates the manager's source has changed (or couldn't be confirmed) since the recorded deployment; `repoURL` and `path` are the current ones when readable.
 - **`deploymentUnknown`** (omitted when `deployment` is set): `{reason, tool?}`. When `reason` is `manager_unsupported` because the lead is a native Helm release, `tool` is set to `"helm"`.
+- **`templateContainers`**: names of the containers and init containers declared in the workload's own Pod template, read from the informer cache. An image row whose `container` is missing here was added to the Pods by something else, such as a service-mesh injector (`istio-proxy`). Omitted when the template can't be read: Workflows, Rollouts that reference another workload's template, or a workload absent from the cache.
 
 ### Image `unknown.reason` values
 
@@ -89,6 +90,33 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
 | `manager_unreadable` | A single manager lead was identified, but the caller lacks exact `get` access to the manager (or its namespace) or it is absent from the informer cache. |
 | `manager_unsupported` | The manager kind does not expose cache-only deployment source metadata (including native Helm releases, which also set `tool: "helm"` because Radar's informer cache strips Helm release Secret payloads). |
 | `manager_unavailable` | Radar's ownership read session is unavailable or the permission check on the manager was transiently undecided. |
+
+## MCP: `runningCode` in `get_resource`
+
+MCP `get_resource` with `include=source` returns a compact copy of this response. Without it, a workload read (default `context`, no `include=source`) also carries a short `runningCode` block so an agent sees what each container runs without asking:
+
+```json
+"runningCode": {
+  "containers": [
+    {"name": "app", "repo": "github.com/acme/api", "commit": "8d2a797", "from": "provenance"},
+    {"name": "worker", "repo": "github.com/acme/api", "unverified": {"value": "3bddd44", "reason": "tag_only"}},
+    {"name": "web", "state": "not_read"},
+    {"name": "proxy", "state": "unknown", "reason": "no_source_metadata"}
+  ],
+  "more": "include=source"
+}
+```
+
+- **Cache-only.** `runningCode` never contacts a registry. It uses registry results already cached by an earlier source read (the REST endpoint, the UI, or `include=source`), looked up under the same credentials an `include=source` read by this caller would use, plus what the Pod itself says (`DD_GIT_*` env, commit-like tags).
+- **One entry per regular or sidecar container.** Init and ephemeral containers appear only with `include=source`. A container running more than one distinct answer (mid-rollout) gets one entry each, with `pods`. At most 10 entries; `omitted` counts the rest.
+- **`commit`** (short SHA) and its origin `from` appear only for a revision with no `suspect` code. A suspect revision goes in `unverified: {value, reason}` with the suspect code (`may_be_inherited`, `unpaired`, `dirty_checkout`); a commit-like image tag with no revision gives `reason: "tag_only"`.
+- **`repo`** is the normalized repository without its scheme, present only when the repository fact is not suspect.
+- **Mid-rollout:** when a container runs more than one answer, each entry carries `pods`, and the one whose Pods started most recently has `newest: true` (the version the rollout is moving to). A tie or missing start times marks none.
+- **`state: "not_read"`**: nothing is cached for that image and the Pod names no commit; `include=source` reads the registry.
+- **`state: "unknown"`** with a `reason`: Radar read the image and found no commit. The reason is one from the table above, or `no_commit_recorded` (the image names a repository but no commit) or `provenance_unreadable` (it names a repository and its build provenance couldn't be read, so a commit may exist).
+- **Omitted silently** when any `include=source` gate refuses the caller, the read fails, the kind is not a supported workload, or `context=none` is set. `include=source` returns the full `source` block instead of `runningCode`.
+
+`configRevision: {manager, revision}` sits beside it when the workload's GitOps manager recorded a single deployed revision (the `deployment` block's `sources[].revision`, short when it is a SHA). It is the manager's last recorded deployment of its config source, read from the informer cache, and says nothing about the code the containers run.
 
 ## CI setup for best coverage
 
@@ -120,3 +148,38 @@ To give Radar accurate, tamper-evident commit attribution:
 - **Flux `HelmRelease` `spec.chartRef` omits `targetRevision`:** For Flux v2 `HelmRelease` objects using `spec.chartRef` (instead of `spec.chart.spec.version`), `targetRevision` is not populated; the deployed chart version and source URL are still reported.
 - **Image automation is not modelled:** Tools such as Argo CD Image Updater or Flux Image Update Automation that rewrite image tags outside or ahead of the recorded manifest revision are not modelled separately; the image row shows the commit of the image actually running, while `deployment` shows the manager's last deployed revision.
 - **Informer-cache-only deployment reads:** The deployment block makes no live Kubernetes API calls. Native Helm releases return `manager_unsupported` because Radar's informer cache strips Helm release Secret payloads to digests.
+
+## Applications: code by environment
+
+The application page reads this endpoint for every workload of every environment it groups (up to 24 workloads; beyond that it shows no comparison) and shows:
+
+- **Environments panel on Overview:** one row per environment with its health and readiness, the commit it runs, what deployed it, a stuck rollout, and whether its code matches the environment being viewed ("same code", or "differs" with a compare link between two full commits in one GitHub or GitLab repository). Multi-workload apps add a workload × environment grid. Single-workload apps, which open the workload page directly, show it at the top of the workload's Overview. Each environment is compared with the one being viewed; no environment order (dev → prod) is assumed.
+- **Environment pills:** unchanged, except that each pill's tooltip names its commit.
+- **One environment:** the header's Version fact becomes Code when every workload agrees on one commit; the image tag moves to its tooltip.
+
+What counts, so that "Same" is never claimed without proof:
+
+- Only images a Pod runs (a registry digest) with a verified revision count. Tag-derived candidates and revisions flagged `may_be_inherited` or `unpaired` never do.
+- Only containers in `templateContainers` count; without it, only `kind: "container"` rows. Init and ephemeral containers never count.
+- Workloads pair one-to-one across environments (same kind and name, else the name without its environment affix). An unpaired workload, an unreadable environment, a workload kind this endpoint doesn't cover, or a container whose commit is known on one side only rules out "Same"; a confident difference still reads "Differs".
+- Commits are equal as full SHAs, or as a 7+ character prefix within the same repository. A container with no commit on either side counts as the same only when both run the same image digests.
+
+The Deploys tab places the `RunningCodeChanged` rows described below between the app's GitOps deliveries by time, without claiming which delivery caused which change, and says that changes are recorded only while Radar runs.
+
+## History
+
+When a workload's running container image digest changes while Radar is running, Radar records an informer update row on the workload's timeline with `reason: "RunningCodeChanged"`.
+
+- **When rows are written:** Radar tracks the set of running registry image digests per regular container for `Deployment`, `StatefulSet`, and `DaemonSet` roots (following controller owner references with UID checks). Initial sync establishes the baseline without emitting rows. After sync completes, Radar writes one row when:
+  - a new digest starts its first running Pod for a container that previously ran another digest (including across a scale-to-zero or `Recreate` gap; if multiple old digests were still running, all of them are listed as old), or
+  - an aborted rollout returns the container's running cohort to a single earlier digest different from the last announced digest (`transition: "rolled_back"`).
+- **What each row contains:** One `FieldChange` per container at `running.<container>` with `oldValue` (array of sides, one per prior digest) and `newValue` (the new side, including `transition: "started" | "rolled_back"`). Each side records `digest`, `image`, `platform`, resolved `repository` / `revision` / `revisionCandidate` facts, `provenance`, and `unknown` when unresolved. `diff.summary` and `message` carry a standalone summary (for example `api: acme/api 3f2a1bc → 9e01d7a`). Source metadata is resolved asynchronously at transition time with a 10-second per-job budget; if resolution is unavailable, times out, or the queue is full, Radar still writes the row with digests and `unknown: "not_resolved"`.
+- **Background credential rule:** Resolution runs server-side without a requesting user, using a fixed process-wide policy set at startup:
+  - **Auth enabled:** Radar's ambient credentials plus the Pod's cached pull Secrets.
+  - **Auth disabled, in-cluster or shared listener:** the Pod's cached pull Secrets only (no ambient Radar credentials).
+  - **Auth disabled, local loopback (not in-cluster):** Radar's ambient credentials plus the Pod's cached pull Secrets.
+- **Access and visibility:** `RunningCodeChanged` rows live in the workload's normal timeline and appear in workload history (`/api/workloads/{kind}/{namespace}/{name}/history`) and MCP `get_changes`. Anyone authorized to read the workload's history can read these rows.
+- **Limits:**
+  - Only transitions observed while Radar is running are recorded; Radar does not reconstruct historical digests from before startup or during downtime.
+  - Rows follow the configured timeline store's retention and capacity limits.
+  - Scoped to `Deployment`, `StatefulSet`, and `DaemonSet` roots (Argo Rollouts, Workflows, Jobs, and CronJobs are not tracked yet).

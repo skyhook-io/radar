@@ -287,11 +287,13 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// multi-cluster store adds 83.
 		// manage_cronjob adds 120 for an optional Job name.
 		// list_vulnerabilities' Known exploited filter adds 121.
-		// Measured 75,805; retain 33 bytes headroom.
+		// get_resource's runningCode and configRevision contract adds 240.
+		// get_changes naming the running-code changes it returns adds 23.
+		// Measured 75,805 before the running-code additions; retain 33 bytes headroom.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 75838
+		maxCatalogBytes         = 76233
 		maxToolDescriptionBytes = 3200
 	)
 

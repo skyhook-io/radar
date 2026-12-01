@@ -28,6 +28,11 @@ import {
   deploymentInventoryFromGitOps,
   deploymentInventoryFromHelm,
   buildAppMembershipIndex,
+  appCodeChangesFromEvents,
+  rolloutSummaryForApps,
+  servingReadiness,
+  summarizeEnv,
+  type AppCodeEnv,
   buildApplicationHistoryItems,
   eventsForApplication,
   memberRef,
@@ -59,6 +64,7 @@ import {
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
+import { supportsWorkloadSource, useWorkloadSources, workloadSourceTargetKey } from "../../api/workloadSource";
 import { WorkloadView } from "../workload/WorkloadView";
 import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
@@ -335,8 +341,9 @@ function AppDetailRoute({
           )
         ? retainedHistoryRange
         : historyRangeOptions[0].value;
+  // Deploys reads the same events for the running-code changes it interleaves.
   const historyTimelineEnabled =
-    !selectedWorkloadKey && selectedView === "history";
+    (!selectedWorkloadKey && selectedView === "history") || requestedDeploys;
   const retentionNote = useTimelineRetentionNote();
   const historyTimelineQuery = timelineSource.useEvents({
     namespaces: appHistoryNamespaces,
@@ -620,6 +627,51 @@ function AppDetailRoute({
       }));
   }, [apps, app]);
 
+  // Which code each environment runs: every workload of every environment
+  // instance (or of this app alone), read through the per-workload source route.
+  const codeApps = useMemo<AppRow[]>(() => {
+    if (!identityInstances) return [app];
+    return identityInstances
+      .filter((inst) => !inst.aggregate)
+      .map((inst) => apps.find((a) => a.key === inst.appKey))
+      .filter((a): a is AppRow => !!a);
+  }, [app, apps, identityInstances]);
+  const sourceWorkloads = useCallback(
+    (a: AppRow) => a.workloads.filter((w) => supportsWorkloadSource(kindToPluralWithGroup(w.kind, w.group ?? ""), w.group)),
+    [],
+  );
+  const codeTargets = useMemo(
+    () => codeApps.flatMap((a) => sourceWorkloads(a).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name }))),
+    [codeApps, sourceWorkloads],
+  );
+  const sourceReads = useWorkloadSources(codeTargets);
+  const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
+    if (!sourceReads) return null;
+    return codeApps.map((a) => {
+      const supported = sourceWorkloads(a);
+      const rollout = rolloutSummaryForApps([a]);
+      const { ready, desired } = servingReadiness(a.workloads);
+      return summarizeEnv({
+        appKey: a.key,
+        env: a.identity?.env ?? a.name,
+        health: a.health,
+        ready,
+        desired,
+        complete: supported.length === a.workloads.length,
+        rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
+        workloads: supported.map((w) => {
+          const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
+          const read = sourceReads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
+          return { workload, ...read };
+        }),
+        stale: supported.some((w) => {
+          const read = sourceReads.get(workloadSourceTargetKey(w));
+          return read?.status === "ready" && read.stale === true;
+        }),
+      });
+    });
+  }, [codeApps, sourceReads, sourceWorkloads]);
+
   // Position-preserving env switch: carry the selected workload + tab into the
   // sibling when a matching workload exists there (exact kind+name, else the
   // env-affix-stripped stem); otherwise land on the instance overview and say
@@ -685,8 +737,25 @@ function AppDetailRoute({
     [apps],
   );
 
+  const codeChanges = useMemo(
+    () => appCodeChangesFromEvents(historyTimelineQuery.data ?? [], app.workloads ?? []),
+    [app.workloads, historyTimelineQuery.data],
+  );
+  const codeChangesNote = historyTimelineQuery.isError
+    ? "Recorded code changes could not be loaded."
+    : historyTimelineQuery.isLoading
+      ? ""
+      : [
+        codeChanges.length > 0
+          ? "Code rows are changes to the running code this Radar recorded while it was running; deliveries from before then may have changed code too."
+          : "No code changes recorded in this period while this Radar was running.",
+        historyTimelineQuery.truncated ? "Older events are not loaded, so earlier code changes may be missing." : null,
+        timelineSource.capabilities.mode === "retained" && (historyTimelineQuery.coverage?.length ?? 0) > 0
+          ? "Recording coverage is incomplete for part of this range."
+          : null,
+      ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;
@@ -705,6 +774,7 @@ function AppDetailRoute({
         topologyLoading={topologyLoading}
         deploymentInventory={deploymentInventory}
         identityInstances={identityInstances}
+        environmentCode={environmentCode}
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}

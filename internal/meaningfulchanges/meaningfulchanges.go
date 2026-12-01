@@ -710,6 +710,50 @@ var (
 // readCandidates is queryCandidates over q's window, read in two parts when
 // q.SplitAt falls inside it. Saturation of either part is reported.
 func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
+	events, saturated, err := readLiveCandidates(ctx, store, q, kinds, eventTypes, bound)
+	if err != nil {
+		return nil, false, err
+	}
+	rebuilt, err := rebuiltCodeChanges(ctx, store, q, kinds, eventTypes, bound)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(rebuilt) == 0 {
+		return events, saturated, nil
+	}
+	events = append(events, rebuilt...)
+	slices.SortStableFunc(events, func(a, b timeline.TimelineEvent) int { return b.Timestamp.Compare(a.Timestamp) })
+	return events, saturated, nil
+}
+
+// rebuiltCodeChanges reads the running-code changes Radar rebuilt from a
+// Deployment's ReplicaSets after it restarted. They are the only historical
+// rows the feed takes, read on their own so the many other historical rows
+// can't crowd the live candidates out of the limit. A rebuild writes at most a
+// few per Deployment, so they don't count toward saturation.
+func rebuiltCodeChanges(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, error) {
+	if len(kinds) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return canonicalKind(k) == "Deployment" }) {
+		return nil, nil
+	}
+	if len(eventTypes) > 0 && !slices.Contains(eventTypes, timeline.EventTypeUpdate) {
+		return nil, nil
+	}
+	conn := k8s.BoundOrCurrent(ctx)
+	return store.Query(ctx, timeline.QueryOptions{
+		Namespaces:     q.Namespaces,
+		Kinds:          []string{"Deployment"},
+		Names:          compactNames(q.Name),
+		Since:          q.start,
+		Until:          q.To,
+		Sources:        []timeline.EventSource{timeline.SourceHistorical},
+		Reasons:        []string{timeline.ReasonRunningCodeChanged},
+		ClusterContext: k8s.TimelineClusterContext(conn.ContextName()),
+		Limit:          bound,
+		IncludeManaged: true,
+	})
+}
+
+func readLiveCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
 	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
 		return queryCandidates(ctx, store, q, kinds, eventTypes, bound)
 	}
@@ -1255,6 +1299,9 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 		ChangeCategory: category,
 		RankReason:     reason,
 	}
+	if e.Source == timeline.SourceHistorical {
+		change.Source = "replicaset_history"
+	}
 	grant := bindingGrantReason(cache, e)
 	if grant != "" {
 		change.RankReason = grant
@@ -1310,6 +1357,9 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 }
 
 func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
+	if e.Source == timeline.SourceHistorical && e.Reason == timeline.ReasonRunningCodeChanged && e.Diff != nil && len(e.Diff.Fields) > 0 {
+		return issuesapi.ChangeCategoryRuntimeStatus, rebuiltCodeRankReason
+	}
 	if e.Source != timeline.SourceInformer {
 		return "", ""
 	}
@@ -1332,6 +1382,9 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 	}
 	if e.Diff == nil || len(e.Diff.Fields) == 0 {
 		return "", ""
+	}
+	if e.Reason == timeline.ReasonRunningCodeChanged {
+		return issuesapi.ChangeCategoryRuntimeStatus, runningCodeRankReason
 	}
 	if hasSpecConfigField(e) {
 		return issuesapi.ChangeCategorySpecConfig, "desired-state or configuration field changed"
@@ -1390,6 +1443,11 @@ func score(c issuesapi.RecentChange) int {
 	if c.ChangeCategory == issuesapi.ChangeCategoryLifecycle && isRBACBindingKind(c.Kind) && c.RankReason != lifecycleRankReason {
 		return 100
 	}
+	// Running-code transitions report an actual container digest change rather
+	// than routine status counter churn, so rank them above generic status rows.
+	if c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus && c.RankReason == runningCodeRankReason {
+		return 90
+	}
 	switch c.ChangeCategory {
 	case issuesapi.ChangeCategorySpecConfig:
 		return 100
@@ -1402,7 +1460,11 @@ func score(c issuesapi.RecentChange) int {
 	}
 }
 
-const generationOnlyRankReason = "generation changed; specific fields were not tracked"
+const (
+	generationOnlyRankReason = "generation changed; specific fields were not tracked"
+	runningCodeRankReason    = "running code changed"
+	rebuiltCodeRankReason    = "running code changed (rebuilt from ReplicaSet history after Radar restarted; the image tags are known, the commit often isn't)"
+)
 
 // secretRankReason states only what the row establishes: a data change when
 // keys changed, references when consumed_by names them, and stale env readers

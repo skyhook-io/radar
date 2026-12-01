@@ -141,8 +141,24 @@ type ResourceCache struct {
 	// secretWriteTimes preserves verified Secret data-owner write times that
 	// the shared informer transform intentionally strips before caching.
 	secretWriteTimes *secretDataManagerWriteIndex
+	// runningCode tracks per-workload running container image digests and
+	// records RunningCodeChanged timeline rows asynchronously.
+	runningCode *runningCodeTracker
 	// generation scopes external memos to this construction, including same-client rebuilds.
 	generation uint64
+}
+
+// Stop halts the cache's background trackers and underlying informers.
+func (c *ResourceCache) Stop() {
+	if c == nil {
+		return
+	}
+	if c.runningCode != nil {
+		c.runningCode.stop()
+	}
+	if c.ResourceCache != nil {
+		c.ResourceCache.Stop()
+	}
 }
 
 // Generation identifies the construction this cache came from. Every
@@ -509,14 +525,18 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			secretWriteTimes:            secretWriteTimes,
 			generation:                  clusterBuildSequence.Add(1),
 		}
-		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, wrapped.notifyObservedChanges))
+		runningCode := newRunningCodeTracker(wrapped, state, timeline.CaptureStore(), TimelineClusterContext(conn.ContextName()))
+		wrapped.runningCode = runningCode
+		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, runningCode.observeChange, wrapped.notifyObservedChanges))
 		// OnInformersStarted runs synchronously inside NewResourceCache, so
 		// wrapped.ResourceCache is visible-before-publication under the lifecycle lock.
 		var stopOnCancel func() bool
 		cfg.OnInformersStarted = func(syncing *k8score.ResourceCache) {
 			stopOnCancel = context.AfterFunc(ctx, syncing.Stop)
 			wrapped.ResourceCache = syncing
+			runningCode.setCoreCache(syncing)
 			if !state.publishSyncing(wrapped) {
+				runningCode.stop()
 				syncing.Stop()
 			}
 		}
@@ -533,6 +553,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			err = ctx.Err()
 		}
 		if err != nil {
+			runningCode.stop()
 			state.clearSyncing()
 			initErr = err
 			return
@@ -544,12 +565,14 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		// handlers reading the published wrapper.
 		if wrapped.ResourceCache == nil {
 			wrapped.ResourceCache = core
+			runningCode.setCoreCache(core)
 		}
 
 		if !state.promote(wrapped, core.IsSyncComplete()) {
 			initErr = fmt.Errorf("cluster changed during cache initialization")
 			return
 		}
+		runningCode.maybeDrainPendingOnSync()
 	})
 	return initErr
 }

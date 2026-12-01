@@ -119,6 +119,10 @@ export interface WorkloadSourceResponse {
   images: WorkloadImageSource[]
   deployment?: WorkloadDeploymentSource
   deploymentUnknown?: WorkloadDeploymentUnknown
+  /** Containers and init containers declared in the workload's own Pod
+   *  template. Image rows for other containers were added to the Pods by
+   *  something else (a service-mesh injector). Absent when unreadable. */
+  templateContainers?: string[]
 }
 
 export type WorkloadSourceState =

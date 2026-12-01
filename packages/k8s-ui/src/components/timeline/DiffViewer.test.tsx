@@ -110,4 +110,178 @@ describe("DiffViewer", () => {
     expect(html).toContain("Old value:");
     expect(html).not.toContain("keys changed");
   });
+
+  it("renders running-code sides as repository and short commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: acme/api 3f2a1bc → 9e01d7a",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                { digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64), repository: { value: "https://github.com/acme/api", from: "oci-label" }, revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" } },
+                { digest: "ghcr.io/acme/api@sha256:" + "c".repeat(64), unknown: "no_source_metadata" },
+              ],
+              newValue: { digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64), repository: { value: "https://github.com/acme/api", from: "provenance" }, revision: { value: "9e01d7a" + "0".repeat(33), from: "provenance" } },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("acme/api 3f2a1bc, sha256:cccccccccccc (commit unknown)");
+    expect(html).toContain("acme/api 9e01d7a");
+    expect(html).not.toContain("{&quot;digest");
+  });
+
+  it("shows a tag-only side as an unverified tag, not as an unknown commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: 8d2a797 → tag 3bddd44 (unverified)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: { digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64), revision: { value: "8d2a797" + "0".repeat(33), from: "provenance" } },
+              newValue: { digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" }, unknown: "rate_limited" },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("tag 3bddd44 (unverified)");
+    expect(html).not.toContain("(commit unknown)");
+  });
+
+  it("shows a suspect commit as unverified and drops a suspect repository", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "",
+          fields: [
+            {
+              path: "running.app",
+              oldValue: [{
+                digest: "r@sha256:" + "a".repeat(64),
+                repository: { value: "https://github.com/base/img", from: "oci-label", suspect: "may_be_inherited" },
+                revision: { value: "abcdef1" + "0".repeat(33), from: "oci-label", suspect: "may_be_inherited" },
+              }],
+              newValue: {
+                digest: "r@sha256:" + "b".repeat(64),
+                repository: { value: "https://github.com/acme/api", from: "provenance" },
+                revision: { value: "9e01d7a" + "0".repeat(33), from: "provenance" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain("abcdef1 (unverified)");
+    expect(html).not.toContain("base/img");
+    expect(html).toContain("acme/api 9e01d7a");
+  });
+
+  it("shows an unpaired commit as unverified on both sides, with digests", () => {
+    const side = (hex: string) => ({
+      digest: "r@sha256:" + hex.repeat(64),
+      revision: { value: "abcdef1" + "0".repeat(33), from: "oci-label", suspect: "unpaired" },
+    });
+    const html = renderToStaticMarkup(
+      <DiffViewer diff={{ summary: "", fields: [{ path: "running.app", oldValue: [side("a")], newValue: side("b") }] }} />,
+    );
+    expect(html).toContain("abcdef1 (unverified) (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("abcdef1 (unverified) (sha256:bbbbbbbbbbbb)");
+  });
+
+  it("names the image of a side rebuilt from ReplicaSet history that has no digest", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: v41 → v42 (from ReplicaSet history)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [{ digest: "", image: "ghcr.io/acme/api:v41", unknown: "not_resolved" }],
+              newValue: { digest: "", image: "ghcr.io/acme/api:v42", unknown: "not_resolved", transition: "started", reconstructed: true },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain("ghcr.io/acme/api:v41 (commit unknown)");
+    expect(html).toContain("ghcr.io/acme/api:v42 (commit unknown)");
+  });
+
+  it("shows digests when a tag was re-pushed to a different image", () => {
+    const side = (hex: string) => ({ digest: "r@sha256:" + hex.repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" } });
+    const html = renderToStaticMarkup(
+      <DiffViewer diff={{ summary: "", fields: [{ path: "running.app", oldValue: [side("a")], newValue: side("b") }] }} />,
+    );
+    expect(html).toContain("tag 3bddd44 (unverified) (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("tag 3bddd44 (unverified) (sha256:bbbbbbbbbbbb)");
+  });
+
+  it("includes short digests when old and new running-code sides share repo and commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: acme/api 3f2a1bc rebuilt (sha256:aaaaaaaaaaaa → sha256:bbbbbbbbbbbb)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                {
+                  digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64),
+                  repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                  revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+                },
+              ],
+              newValue: {
+                digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64),
+                repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("acme/api 3f2a1bc (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("acme/api 3f2a1bc (sha256:bbbbbbbbbbbb)");
+  });
+
+  it("does not conflate different forges with the same owner/repo and commit as a rebuild", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: [
+                {
+                  digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64),
+                  repository: { value: "https://github.com/acme/api", from: "oci-label" },
+                  revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+                },
+              ],
+              newValue: {
+                digest: "registry.gitlab.com/acme/api@sha256:" + "b".repeat(64),
+                repository: { value: "https://gitlab.com/acme/api", from: "oci-label" },
+                revision: { value: "3f2a1bc" + "0".repeat(33), from: "oci-label" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("github.com/acme/api 3f2a1bc");
+    expect(html).toContain("gitlab.com/acme/api 3f2a1bc");
+    expect(html).not.toContain("(sha256:aaaaaaaaaaaa)");
+    expect(html).not.toContain("(sha256:bbbbbbbbbbbb)");
+  });
 });

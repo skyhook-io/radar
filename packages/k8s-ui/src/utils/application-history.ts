@@ -1,6 +1,7 @@
 import type { ResourceRef, TimelineEvent } from '../types/core'
 import { getKindLabel } from './api-resources'
 import type { AppHistory, AppHistoryAnchor, AppSourceRef } from './applications'
+import { RUNNING_CODE_CHANGED_REASON } from './app-code'
 import { isProblematicEvent } from './resource-hierarchy'
 
 export type ApplicationHistoryCategory = 'deployment' | 'change' | 'problem'
@@ -125,6 +126,11 @@ function eventTitle(event: TimelineEvent, problem: boolean): string {
   }
   if (event.eventType === 'add') return `${kind} created`
   if (event.eventType === 'delete') return `${kind} deleted`
+  if (event.reason === RUNNING_CODE_CHANGED_REASON) {
+    return event.diff?.fields.some((f) => isRunningCodePath(f.path) && ([] as Array<{ transition?: string } | undefined>).concat(f.newValue as never)[0]?.transition === 'rolled_back')
+      ? 'Running code rolled back'
+      : 'Running code changed'
+  }
   if (event.reason && event.reason !== 'Update' && event.reason !== 'Updated') return event.reason
   return `${kind} updated`
 }
@@ -136,9 +142,15 @@ function eventDetail(event: TimelineEvent): string | undefined {
   return message || summary || undefined
 }
 
+// Recorded running-code rows carry running.<container> instead of a spec path.
+function isRunningCodePath(path: string): boolean {
+  return path.startsWith('running.')
+}
+
 function hasDesiredStateChange(event: TimelineEvent): boolean {
   return Boolean(event.diff?.fields.some(({ path }) => {
     if (path === 'spec' || path.startsWith('spec.')) return true
+    if (event.reason === RUNNING_CODE_CHANGED_REASON && isRunningCodePath(path)) return true
     if (!CONFIG_DATA_KINDS.has(event.kind)) return false
     return path === 'immutable' || (event.kind === 'Secret' && path === 'type') || CONFIG_DATA_PATH.test(path)
   }))
@@ -230,6 +242,34 @@ export function applicationDeliveryRecords(history: AppHistory | undefined): App
   )).sort((a, b) => Date.parse(b.timestamp!) - Date.parse(a.timestamp!))
 }
 
+const IMAGE_EDIT_PATH = /^spec\.template\.spec\.(?:initC|c)ontainers\b.*\bimage$/
+const IMAGE_EDIT_LOOKBACK_MS = 60 * 60 * 1000
+
+// An image edit and the Pods starting to run the new image are two rows on
+// purpose: a stuck rollout has the edit and no running change. The code row
+// names the edit it followed so the two read as one story.
+function linkCodeChangesToImageEdits(items: ApplicationHistoryItem[], events: TimelineEvent[]) {
+  // Only edits that are rows on screen; one folded into a sync isn't.
+  const shown = new Set(items.map((i) => i.id))
+  const edits = events
+    .filter((e) => shown.has(`event:${e.id}`) && e.eventType === 'update' && e.reason !== RUNNING_CODE_CHANGED_REASON && e.diff?.fields.some((f) => IMAGE_EDIT_PATH.test(f.path)))
+    .map((e) => ({ key: `${e.kind}/${e.namespace}/${e.name}`, at: new Date(e.timestamp).getTime() }))
+  if (edits.length === 0) return
+  const codeEvents = new Map(events.filter((e) => e.reason === RUNNING_CODE_CHANGED_REASON).map((e) => [`event:${e.id}`, e]))
+  for (const item of items) {
+    const event = codeEvents.get(item.id)
+    if (!event) continue
+    const at = new Date(item.timestamp).getTime()
+    const key = `${event.kind}/${event.namespace}/${event.name}`
+    const edit = edits
+      .filter((x) => x.key === key && x.at <= at && at - x.at <= IMAGE_EDIT_LOOKBACK_MS)
+      .sort((x, y) => y.at - x.at)[0]
+    if (!edit) continue
+    const when = new Date(edit.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    item.detail = item.detail ? `${item.detail} · after the image edit at ${when}` : `After the image edit at ${when}`
+  }
+}
+
 export function buildApplicationHistoryItems(
   history: AppHistory | undefined,
   events: TimelineEvent[],
@@ -249,6 +289,7 @@ export function buildApplicationHistoryItems(
     if (item.category !== 'problem') {
       const eventTime = new Date(item.timestamp).getTime()
       if (!hasConfigurationDataChange(event)
+        && event.reason !== RUNNING_CODE_CHANGED_REASON
         && hasAnchors
         && anchorTimes.some((anchorTime) => Math.abs(eventTime - anchorTime) <= SOURCE_BURST_WINDOW_MS)) continue
       runtimeItems.push(item)
@@ -266,6 +307,8 @@ export function buildApplicationHistoryItems(
       existing.id = item.id
     }
   }
+
+  linkCodeChangesToImageEdits(runtimeItems, events)
 
   return [...anchors, ...runtimeItems, ...warningItems.values()].sort((a, b) => {
     const byTime = new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
