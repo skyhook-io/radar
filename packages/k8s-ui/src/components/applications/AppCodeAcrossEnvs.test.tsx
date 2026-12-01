@@ -58,7 +58,7 @@ describe('AppEnvironmentsPanel', () => {
     expect(text).toContain('Environments')
     expect(text).toContain('fixture-staging runs different code from fixture-prod')
     expect(text).toContain('1/2 ready')
-    expect(text).toContain('Argo CD synced ccccccc')
+    expect(text).toContain('Argo CD synced config ccccccc')
     expect(text).toContain('Rollout stalled')
     const compare = [...el.querySelectorAll('a')].find((a) => a.textContent?.startsWith('differs'))
     expect(compare?.getAttribute('href')).toBe(`${REPO}/compare/${SHA_A}..${SHA_B}`)

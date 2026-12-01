@@ -163,7 +163,7 @@ function deployedBy(env: AppCodeEnv): string | null {
   if (!d) return null;
   const tool = d.tool === "argocd" ? "Argo CD" : d.tool === "fluxcd" ? "Flux" : d.tool;
   const rev = d.sources.find((s) => s.revision)?.revision;
-  const parts = [`${tool} synced${rev ? ` ${shortRevisionForCommit(rev)}` : ""}`];
+  const parts = [`${tool} synced config${rev ? ` ${shortRevisionForCommit(rev)}` : ""}`];
   if (d.syncedAt) parts.push(formatRelativeAgeTime(d.syncedAt, ""));
   return parts.filter(Boolean).join(" · ");
 }
