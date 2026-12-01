@@ -140,6 +140,12 @@ func reconstructedImageChanges(revs []replicaSetRevision) []reconstructedImageCh
 		if (older.rs.Spec.Replicas != nil && *older.rs.Spec.Replicas > 0) || older.rs.Status.Replicas > 0 {
 			continue
 		}
+		// Skip the latest revision when it has never had a ready or available
+		// replica (for example a typo image stuck pulling or a scaled-to-zero
+		// Deployment). Superseded earlier revisions are normally at zero.
+		if i == len(revs)-1 && newer.rs.Status.ReadyReplicas == 0 && newer.rs.Status.AvailableReplicas == 0 {
+			continue
+		}
 		oldImages := make(map[string]string, len(older.rs.Spec.Template.Spec.Containers))
 		for _, c := range older.rs.Spec.Template.Spec.Containers {
 			oldImages[c.Name] = c.Image

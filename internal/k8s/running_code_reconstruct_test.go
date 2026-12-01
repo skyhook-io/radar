@@ -52,7 +52,7 @@ func reconstructRS(name, uid string, revision int, created time.Time, replicas i
 			Replicas: &replicas,
 			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: containers}},
 		},
-		Status: appsv1.ReplicaSetStatus{Replicas: replicas},
+		Status: appsv1.ReplicaSetStatus{Replicas: replicas, ReadyReplicas: replicas, AvailableReplicas: replicas},
 	}
 }
 
@@ -330,6 +330,19 @@ func TestReconstructedImageChanges_SkipsWhatReplicaSetsCannotDate(t *testing.T) 
 				other.OwnerReferences[0].UID = "other-dep"
 				return []*appsv1.ReplicaSet{rs("a", 1, reconstructBase, 0, "x:1"), other}
 			}(),
+		},
+		{
+			name: "latest revision with zero ready and available replicas (typo image)",
+			rss: func() []*appsv1.ReplicaSet {
+				unready := rs("b", 2, reconstructBase.Add(time.Hour), 2, "x:typo")
+				unready.Status.ReadyReplicas = 0
+				unready.Status.AvailableReplicas = 0
+				return []*appsv1.ReplicaSet{rs("a", 1, reconstructBase, 0, "x:1"), unready}
+			}(),
+		},
+		{
+			name: "latest revision scaled to zero",
+			rss:  []*appsv1.ReplicaSet{rs("a", 1, reconstructBase, 0, "x:1"), rs("b", 2, reconstructBase.Add(time.Hour), 0, "x:2")},
 		},
 		{
 			name: "consecutive finished revisions",
