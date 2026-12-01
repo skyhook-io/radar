@@ -48,7 +48,8 @@ func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Serve
 	t.Cleanup(k8s.ResetTestDynamicState)
 	prevCfg := k8s.SetTestConfig(cfg)
 	t.Cleanup(func() { k8s.SetTestConfig(prevCfg) })
-	k8s.SetTestClient(typedClient)
+	prevClient := k8s.SetTestClient(typedClient)
+	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 
 	return New(Config{DevMode: true})
 }
