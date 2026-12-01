@@ -2,6 +2,7 @@ package resourceactions
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"time"
@@ -86,11 +87,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to hash target spec", err)
 		}
 
-		var (
-			priorRequestedAt string
-			rawBefore        any
-			displayBefore    any
-		)
+		var priorRequestedAt string
 		rawAnn, found, err := unstructured.NestedFieldNoCopy(live.Object, fluxReconcileAnnotationPath...)
 		if err != nil {
 			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable "+ptr+" annotation", err)
@@ -100,13 +97,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 			if !ok {
 				return nil, ErrActionNotApplicable(targetDesc+" has an unreadable "+ptr+" annotation", fmt.Errorf("expected string, got %T", rawAnn))
 			}
-			if prev != "" {
-				priorRequestedAt = prev
-				rawBefore = prev
-				if _, parseErr := time.Parse(time.RFC3339Nano, prev); parseErr == nil {
-					displayBefore = prev
-				}
-			}
+			priorRequestedAt = prev
 		}
 
 		target := pkgactions.ResolvedTarget{
@@ -119,7 +110,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 		digestChanges := []pkgactions.Change{{
 			Object:     objRef,
 			ChangeType: pkgactions.ChangeTypeUpdate,
-			Deltas:     []pkgactions.Delta{{Path: ptr, Before: rawBefore, After: nil}},
+			Deltas:     []pkgactions.Delta{{Path: ptr, Before: nil, After: nil}},
 		}}
 		inputs := map[string]any{
 			"operation": "reconcile",
@@ -132,7 +123,7 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 			Changes: []pkgactions.Change{{
 				Object:     objRef,
 				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     []pkgactions.Delta{{Path: ptr, Before: displayBefore, After: "<generated-at-execute>"}},
+				Deltas:     []pkgactions.Delta{{Path: ptr, Before: nil, After: "<generated-at-execute>"}},
 			}},
 			Preconditions: []Precondition{{
 				Object:          objRef,
@@ -155,7 +146,11 @@ func buildFluxReconcileAction(e *Engine, fk gitops.FluxKindEntry) (ActionDefinit
 		st := prepared.State.(preparedFluxReconcileState)
 		pre := pres[0]
 		requestedAt := nextFluxReconcileTimestamp(call.Now, st.priorRequestedAt)
-		body, err := gitops.BuildFluxReconcileMergePatch(pre.UID, pre.ResourceVersion, requestedAt)
+		patch := gitops.FluxReconcilePatch(requestedAt)
+		meta := patch["metadata"].(map[string]any)
+		meta["uid"] = pre.UID
+		meta["resourceVersion"] = pre.ResourceVersion
+		body, err := json.Marshal(patch)
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to build reconcile patch", err)
 		}

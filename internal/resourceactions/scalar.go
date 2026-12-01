@@ -101,7 +101,7 @@ func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, strin
 	return resolveServedGVR(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource)(resolver)
 }
 
-func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc, ignoredReason string) error {
+func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc, effect string) error {
 	val, found, err := unstructured.NestedFieldNoCopy(live.Object, "spec", "type")
 	if err != nil {
 		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", err)
@@ -114,7 +114,7 @@ func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc, ignore
 		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", fmt.Errorf("expected string, got %T", val))
 	}
 	if strings.EqualFold(strings.TrimSpace(repoType), "oci") {
-		return ErrActionNotApplicable(targetDesc+" uses spec.type=oci, where "+ignoredReason, nil)
+		return ErrActionNotApplicable(targetDesc+" uses spec.type=oci, where "+effect, nil)
 	}
 	return nil
 }

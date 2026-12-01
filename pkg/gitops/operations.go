@@ -1404,37 +1404,20 @@ func argoRollbackSyncOperation(app *unstructured.Unstructured, entry map[string]
 
 // --- FluxCD operations ---
 
-// FluxReconcileRequestedAtAnnotation is written by Flux reconciliation requests
-// so the owning controller triggers a reconcile loop.
+// FluxReconcileRequestedAtAnnotation is the annotation Flux controllers watch
+// to trigger an immediate reconciliation.
 const FluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
 
-// BuildFluxReconcileMergePatch builds the JSON merge patch that sets
-// metadata.annotations[reconcile.fluxcd.io/requestedAt]. When uid and
-// resourceVersion are both non-empty, both are included in metadata as
-// optimistic concurrency guards. Passing only one of uid or resourceVersion,
-// or an empty requestedAt, returns an error.
-func BuildFluxReconcileMergePatch(uid, resourceVersion, requestedAt string) ([]byte, error) {
-	if strings.TrimSpace(requestedAt) == "" {
-		return nil, errors.New("requestedAt must not be empty")
-	}
-	hasUID := strings.TrimSpace(uid) != ""
-	hasRV := strings.TrimSpace(resourceVersion) != ""
-	if hasUID != hasRV {
-		return nil, errors.New("uid and resourceVersion must both be set or both be empty")
-	}
-	if (uid != "" && !hasUID) || (resourceVersion != "" && !hasRV) {
-		return nil, errors.New("uid and resourceVersion must not be whitespace")
-	}
-	meta := map[string]any{
-		"annotations": map[string]string{
-			FluxReconcileRequestedAtAnnotation: requestedAt,
+// FluxReconcilePatch returns the merge-patch payload that sets
+// metadata.annotations[reconcile.fluxcd.io/requestedAt] to requestedAt.
+func FluxReconcilePatch(requestedAt string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				FluxReconcileRequestedAtAnnotation: requestedAt,
+			},
 		},
 	}
-	if hasUID {
-		meta["uid"] = uid
-		meta["resourceVersion"] = resourceVersion
-	}
-	return json.Marshal(map[string]any{"metadata": meta})
 }
 
 // ReconcileFlux triggers a reconciliation on a FluxCD resource.
@@ -1458,16 +1441,7 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	}
 
 	timestamp := time.Now().Format(time.RFC3339Nano)
-	patchBytes, err := BuildFluxReconcileMergePatch("", "", timestamp)
-	if err != nil {
-		return OperationResult{}, fmt.Errorf("failed to marshal patch: %w", err)
-	}
-
-	_, err = dynClient.Resource(entry.GVR).Namespace(namespace).Patch(
-		ctx, name, types.MergePatchType, patchBytes, metav1.PatchOptions{},
-	)
-	err = ClassifyPermissionError(err, "patch", entry.GVR, namespace, name)
-	if err != nil {
+	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, FluxReconcilePatch(timestamp)); err != nil {
 		if apierrors.IsNotFound(err) {
 			return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s not found: %w", entry.Kind, namespace, name, err)
 		}
@@ -1577,13 +1551,7 @@ func SyncFluxWithSource(ctx context.Context, dynClient dynamic.Interface, kind, 
 	}
 	source, _ := syncSourceFor(resource)
 
-	reconcilePatch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
-	}
+	reconcilePatch := FluxReconcilePatch(timestamp)
 	// An ExternalArtifact is written by the controller that generates it; it has
 	// no reconcile request to honor, so only the consumer is reconciled.
 	if source.Kind == "ExternalArtifact" {
@@ -1643,15 +1611,10 @@ type FluxSyncTarget struct {
 	Namespace, Name string
 }
 
-// SupportsFluxReconcile reports whether the canonical Flux kind honors
-// reconcile.fluxcd.io/requestedAt reconciliation requests.
+// SupportsFluxReconcile reports whether the canonical, case-sensitive Flux kind
+// honors FluxReconcileRequestedAtAnnotation reconciliation requests.
 func SupportsFluxReconcile(kind string) bool {
-	switch kind {
-	case "GitRepository", "OCIRepository", "HelmRepository", "HelmChart", "Bucket", "Kustomization", "HelmRelease":
-		return true
-	default:
-		return false
-	}
+	return fluxReconcileRequestKinds[kind]
 }
 
 // SupportsFluxSyncWithSource reports whether the canonical Flux kind can start a source-chain sync.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,127 @@ import (
 	"github.com/skyhook-io/radar/pkg/gitops"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
+
+type mountedFluxStub struct {
+	mu        sync.Mutex
+	objects   map[string]map[string]any
+	sarChecks []authv1.ResourceAttributes
+	onPatch   func(path string, patch map[string]any) (int, map[string]any)
+	server    *Server
+	calls     *[]recordedK8sCall
+}
+
+func newMountedFluxStub(t *testing.T, resources []k8s.APIResource, objects map[string]map[string]any) *mountedFluxStub {
+	t.Helper()
+	st := &mountedFluxStub{objects: objects}
+	st.server, st.calls = setupInProcessK8sStubWithResources(t, resources, func(w http.ResponseWriter, r *http.Request) {
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			var review authv1.SelfSubjectAccessReview
+			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			st.sarChecks = append(st.sarChecks, *review.Spec.ResourceAttributes)
+			review.APIVersion = authv1.SchemeGroupVersion.String()
+			review.Kind = "SelfSubjectAccessReview"
+			review.Status.Allowed = true
+			_ = json.NewEncoder(w).Encode(review)
+			return
+		}
+		obj, ok := st.objects[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(obj)
+		case http.MethodPatch:
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if st.onPatch != nil {
+				if status, resp := st.onPatch(r.URL.Path, patch); status != 0 {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(resp)
+					return
+				}
+			}
+			meta := obj["metadata"].(map[string]any)
+			if sp, ok := patch["spec"].(map[string]any); ok {
+				spec := obj["spec"].(map[string]any)
+				for k, v := range sp {
+					spec[k] = v
+				}
+				meta["generation"] = meta["generation"].(int64) + 1
+			}
+			if pMeta, ok := patch["metadata"].(map[string]any); ok {
+				if pAnn, ok := pMeta["annotations"].(map[string]any); ok {
+					ann, _ := meta["annotations"].(map[string]any)
+					if ann == nil {
+						ann = map[string]any{}
+						meta["annotations"] = ann
+					}
+					for k, v := range pAnn {
+						ann[k] = v
+					}
+				}
+			}
+			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
+			_ = json.NewEncoder(w).Encode(obj)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+	return st
+}
+
+func (st *mountedFluxStub) resetSAR() {
+	st.mu.Lock()
+	st.sarChecks = nil
+	st.mu.Unlock()
+}
+
+func (st *mountedFluxStub) takeSAR() []authv1.ResourceAttributes {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return append([]authv1.ResourceAttributes(nil), st.sarChecks...)
+}
+
+func (st *mountedFluxStub) countCallsContaining(substr string) int {
+	n := 0
+	for _, c := range *st.calls {
+		if strings.Contains(c.Path, substr) {
+			n++
+		}
+	}
+	return n
+}
+
+func assertD4ErrorResponse(t *testing.T, rec *httptest.ResponseRecorder, wantStatus int, wantCode pkgactions.ErrorCode, wantRetry pkgactions.RetryPolicy, wantDispatch pkgactions.DispatchState) pkgactions.ErrorResponse {
+	t.Helper()
+	if rec.Code != wantStatus {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, wantStatus, rec.Body.String())
+	}
+	e := decodeD4Error(t, rec)
+	if e.Code != wantCode || e.Retry != wantRetry || e.Dispatch != wantDispatch {
+		t.Fatalf("error = %+v, want (%s, %s, %s)", e, wantCode, wantRetry, wantDispatch)
+	}
+	return e
+}
+
+func assertFluxNamedSAR(t *testing.T, got []authv1.ResourceAttributes, fk gitops.FluxKindEntry, ns, name string) {
+	t.Helper()
+	if len(got) != 2 ||
+		got[0].Group != fk.GVR.Group || got[0].Version != fk.GVR.Version || got[0].Resource != fk.GVR.Resource ||
+		got[0].Namespace != ns || got[0].Name != name || got[0].Verb != "get" ||
+		got[1].Group != fk.GVR.Group || got[1].Version != fk.GVR.Version || got[1].Resource != fk.GVR.Resource ||
+		got[1].Namespace != ns || got[1].Name != name || got[1].Verb != "patch" {
+		t.Fatalf("unexpected SAR checks = %+v", got)
+	}
+}
 
 func fluxTestAPIResources(versions map[string]string) []k8s.APIResource {
 	verbs := []string{"get", "list", "watch", "patch"}
@@ -73,52 +195,8 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 		objects[path] = resourceActionFluxObject(apiVersion, fk.Kind, "flux-system", name, "uid-"+name, "10", spec)
 	}
 
-	var (
-		mu        sync.Mutex
-		sarChecks []authv1.ResourceAttributes
-	)
-	s, calls := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
-			var review authv1.SelfSubjectAccessReview
-			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sarChecks = append(sarChecks, *review.Spec.ResourceAttributes)
-			review.APIVersion = authv1.SchemeGroupVersion.String()
-			review.Kind = "SelfSubjectAccessReview"
-			review.Status.Allowed = true
-			_ = json.NewEncoder(w).Encode(review)
-			return
-		}
-		obj, ok := objects[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(obj)
-		case http.MethodPatch:
-			var patch map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&patch)
-			if sp, ok := patch["spec"].(map[string]any); ok {
-				spec := obj["spec"].(map[string]any)
-				for k, v := range sp {
-					spec[k] = v
-				}
-			}
-			meta := obj["metadata"].(map[string]any)
-			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
-			meta["generation"] = meta["generation"].(int64) + 1
-			_ = json.NewEncoder(w).Encode(obj)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	stub := newMountedFluxStub(t, fluxTestAPIResources(nil), objects)
+	s, calls := stub.server, stub.calls
 
 	for _, fk := range gitops.FluxKinds() {
 		name := strings.ToLower(fk.Kind) + "-demo"
@@ -130,24 +208,13 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 			representative := fk.Kind == "Kustomization"
 			if representative {
 				// 1. Named /access checks get + patch on served version, namespace, and exact name.
-				mu.Lock()
-				sarChecks = nil
-				mu.Unlock()
+				stub.resetSAR()
 				accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/access",
 					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
 				if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
 					t.Fatalf("access = (%d, %s), want 200 allowed", accRec.Code, accRec.Body.String())
 				}
-				mu.Lock()
-				gotChecks := append([]authv1.ResourceAttributes(nil), sarChecks...)
-				mu.Unlock()
-				if len(gotChecks) != 2 ||
-					gotChecks[0].Group != fk.GVR.Group || gotChecks[0].Version != fk.GVR.Version || gotChecks[0].Resource != fk.GVR.Resource ||
-					gotChecks[0].Namespace != "flux-system" || gotChecks[0].Name != name || gotChecks[0].Verb != "get" ||
-					gotChecks[1].Group != fk.GVR.Group || gotChecks[1].Version != fk.GVR.Version || gotChecks[1].Resource != fk.GVR.Resource ||
-					gotChecks[1].Namespace != "flux-system" || gotChecks[1].Name != name || gotChecks[1].Verb != "patch" {
-					t.Fatalf("unexpected SAR checks = %+v", gotChecks)
-				}
+				assertFluxNamedSAR(t, stub.takeSAR(), fk, "flux-system", name)
 			}
 
 			// 2. Preview + execute suspend (omitted spec.suspend normalizes to false -> true).
@@ -284,12 +351,7 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 					Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
 					FromPreview: &suspPrev.FromPreview,
 				}, nil)
-				if obsRec.Code != http.StatusUnprocessableEntity {
-					t.Fatalf("observe status = %d, want 422: %s", obsRec.Code, obsRec.Body.String())
-				}
-				if e := decodeD4Error(t, obsRec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-					t.Fatalf("observe error = %+v", e)
-				}
+				assertD4ErrorResponse(t, obsRec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 			}
 		})
 	}
@@ -317,51 +379,8 @@ func TestMountedD4FluxAlternateServedVersionAndUnavailableKind(t *testing.T) {
 		),
 	}
 
-	var (
-		mu          sync.Mutex
-		lastSARVer  string
-		bucketCalls int
-	)
-	s, calls := setupInProcessK8sStubWithResources(t, resources, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if strings.Contains(r.URL.Path, "/buckets/") {
-			bucketCalls++
-		}
-		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
-			var review authv1.SelfSubjectAccessReview
-			_ = json.NewDecoder(r.Body).Decode(&review)
-			if review.Spec.ResourceAttributes != nil {
-				lastSARVer = review.Spec.ResourceAttributes.Version
-			}
-			review.APIVersion = authv1.SchemeGroupVersion.String()
-			review.Kind = "SelfSubjectAccessReview"
-			review.Status.Allowed = true
-			_ = json.NewEncoder(w).Encode(review)
-			return
-		}
-		obj, ok := objects[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(obj)
-		case http.MethodPatch:
-			var patch map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&patch)
-			if sp, ok := patch["spec"].(map[string]any); ok {
-				obj["spec"].(map[string]any)["suspend"] = sp["suspend"]
-			}
-			meta := obj["metadata"].(map[string]any)
-			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
-			_ = json.NewEncoder(w).Encode(obj)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	stub := newMountedFluxStub(t, resources, objects)
+	s, calls := stub.server, stub.calls
 
 	// 1. Alternate served versions flow through /access, /preview, and /execute.
 	for _, tc := range []struct {
@@ -393,16 +412,14 @@ func TestMountedD4FluxAlternateServedVersionAndUnavailableKind(t *testing.T) {
 			wantPatchPath:  "/apis/notification.toolkit.fluxcd.io/v1beta2/namespaces/flux-system/alerts/pager",
 		},
 	} {
+		stub.resetSAR()
 		accRec := doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/access",
 			map[string]any{"target": map[string]string{"namespace": "flux-system", "name": tc.name}}, nil)
 		if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
 			t.Fatalf("%s access = (%d, %s)", tc.actionPath, accRec.Code, accRec.Body.String())
 		}
-		mu.Lock()
-		gotVer := lastSARVer
-		mu.Unlock()
-		if gotVer != tc.wantVer {
-			t.Fatalf("%s SAR version = %q, want %q", tc.actionPath, gotVer, tc.wantVer)
+		if checks := stub.takeSAR(); len(checks) == 0 || checks[len(checks)-1].Version != tc.wantVer {
+			t.Fatalf("%s SAR checks = %+v, want version %q", tc.actionPath, checks, tc.wantVer)
 		}
 
 		prevRec := doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/preview",
@@ -436,12 +453,7 @@ func TestMountedD4FluxAlternateServedVersionAndUnavailableKind(t *testing.T) {
 			ExecutionID: "exec-stale-" + tc.name,
 			FromPreview: &staleFP,
 		}, nil)
-		if staleRec.Code != http.StatusConflict {
-			t.Fatalf("%s stale apiVersion status = %d, want 409", tc.actionPath, staleRec.Code)
-		}
-		if e := decodeD4Error(t, staleRec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-			t.Fatalf("%s stale apiVersion error = %+v", tc.actionPath, e)
-		}
+		assertD4ErrorResponse(t, staleRec, http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
 	}
 
 	// 2. Unavailable Flux kind (Bucket omitted from discovery) returns 409 api_version_unavailable
@@ -454,12 +466,7 @@ func TestMountedD4FluxAlternateServedVersionAndUnavailableKind(t *testing.T) {
 
 	prevRec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/Bucket/suspend/preview",
 		`{"target":{"namespace":"flux-system","name":"assets"}}`, nil)
-	if prevRec.Code != http.StatusConflict {
-		t.Fatalf("unavailable Bucket preview = %d, want 409: %s", prevRec.Code, prevRec.Body.String())
-	}
-	if e := decodeD4Error(t, prevRec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("unavailable Bucket preview error = %+v", e)
-	}
+	assertD4ErrorResponse(t, prevRec, http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
 
 	rawPre, _ := json.Marshal(resourceactions.Precondition{
 		Object:          pkgactions.ObjectRef{APIVersion: "source.toolkit.fluxcd.io/v1", Kind: "Bucket", Namespace: "flux-system", Name: "assets", UID: "uid-bkt"},
@@ -477,16 +484,8 @@ func TestMountedD4FluxAlternateServedVersionAndUnavailableKind(t *testing.T) {
 			Preconditions: []json.RawMessage{rawPre},
 		},
 	}, nil)
-	if execRec.Code != http.StatusConflict {
-		t.Fatalf("unavailable Bucket execute = %d, want 409: %s", execRec.Code, execRec.Body.String())
-	}
-	if e := decodeD4Error(t, execRec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("unavailable Bucket execute error = %+v", e)
-	}
-	mu.Lock()
-	gotBucketCalls := bucketCalls
-	mu.Unlock()
-	if gotBucketCalls != 0 {
+	assertD4ErrorResponse(t, execRec, http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
+	if gotBucketCalls := stub.countCallsContaining("/buckets/"); gotBucketCalls != 0 {
 		t.Fatalf("unavailable Bucket issued %d API server calls, want 0", gotBucketCalls)
 	}
 }
@@ -515,34 +514,18 @@ func TestMountedD4FluxOCIHelmRepositoryRefusalBeforeNoop(t *testing.T) {
 		),
 	}
 
-	var mu sync.Mutex
-	s, calls := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		obj, ok := objects[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			return
-		}
-		if r.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(obj)
-			return
-		}
-		w.WriteHeader(http.StatusMethodNotAllowed)
-	})
+	stub := newMountedFluxStub(t, fluxTestAPIResources(nil), objects)
+	stub.onPatch = func(string, map[string]any) (int, map[string]any) {
+		return http.StatusMethodNotAllowed, nil
+	}
+	s, calls := stub.server, stub.calls
 
 	// All OCI HelmRepository states (including would-be no-op states!) refuse BOTH suspend and resume.
 	for _, name := range []string{"oci-false", "oci-true", "oci-omitted", "bad-type"} {
 		for _, verb := range []string{"suspend", "resume"} {
 			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/"+verb+"/preview",
 				map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
-			if rec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("HelmRepository %s %s preview = %d, want 422: %s", name, verb, rec.Code, rec.Body.String())
-			}
-			e := decodeD4Error(t, rec)
-			if e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-				t.Fatalf("HelmRepository %s %s error = %+v", name, verb, e)
-			}
+			e := assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 			if name != "bad-type" && !strings.Contains(e.Message, "spec.type=oci") {
 				t.Fatalf("HelmRepository %s %s message = %q, want mention of spec.type=oci", name, verb, e.Message)
 			}
@@ -559,9 +542,9 @@ func TestMountedD4FluxOCIHelmRepositoryRefusalBeforeNoop(t *testing.T) {
 	var prev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &prev)
 
-	mu.Lock()
+	stub.mu.Lock()
 	objects["/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/helmrepositories/switches-to-oci"]["spec"].(map[string]any)["type"] = "oci"
-	mu.Unlock()
+	stub.mu.Unlock()
 
 	beforeCalls := len(*calls)
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/suspend/execute", pkgactions.ExecuteRequest{
@@ -569,12 +552,7 @@ func TestMountedD4FluxOCIHelmRepositoryRefusalBeforeNoop(t *testing.T) {
 		ExecutionID: "exec-switched-oci",
 		FromPreview: &prev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("switched-to-oci execute = %d, want 422: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("switched-to-oci error = %+v", e)
-	}
+	assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 	for _, c := range (*calls)[beforeCalls:] {
 		if c.Method == http.MethodPatch {
 			t.Fatalf("OCI refusal unexpectedly dispatched PATCH: %+v", c)
@@ -638,12 +616,7 @@ func TestMountedD4FluxChangedFieldAndStoredResponse(t *testing.T) {
 		ExecutionID: "exec-flux-changed-field",
 		FromPreview: &suspPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("changed field status = %d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("changed field error = %+v", e)
-	}
+	assertD4ErrorResponse(t, rec, http.StatusConflict, pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
 	mu.Lock()
 	gotPatches := patchCount
 	mu.Unlock()
@@ -665,12 +638,7 @@ func TestMountedD4FluxChangedFieldAndStoredResponse(t *testing.T) {
 		ExecutionID: "exec-flux-stripped",
 		FromPreview: &suspPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("stripped suspend status = %d, want 503: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
-		t.Fatalf("stripped suspend error = %+v", e)
-	}
+	assertD4ErrorResponse(t, rec, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown)
 
 	// 2b. Resume PATCH returns 200 with omitted spec.suspend (CRD omitempty false) -> confirmed 200 applied.
 	mu.Lock()
@@ -718,12 +686,7 @@ func TestMountedD4FluxChangedFieldAndStoredResponse(t *testing.T) {
 		ExecutionID: "exec-flux-resume-reverted",
 		FromPreview: &resPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("reverted resume status = %d, want 503: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
-		t.Fatalf("reverted resume error = %+v", e)
-	}
+	assertD4ErrorResponse(t, rec, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown)
 
 	// 2d. PATCH returns 200 with mismatched UID -> 503 dispatch_unknown.
 	mu.Lock()
@@ -738,12 +701,7 @@ func TestMountedD4FluxChangedFieldAndStoredResponse(t *testing.T) {
 		ExecutionID: "exec-flux-wrong-uid",
 		FromPreview: &suspPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("wrong UID stored status = %d, want 503: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
-		t.Fatalf("wrong UID stored error = %+v", e)
-	}
+	assertD4ErrorResponse(t, rec, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown)
 }
 
 func TestLegacyFluxSuspendResumeRoutesKeepExactReadsAndUnconditionalPatch(t *testing.T) {
@@ -824,57 +782,8 @@ func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
 		objects[path] = resourceActionFluxObject(apiVersion, fk.Kind, "flux-system", name, "uid-"+name, "10", spec)
 	}
 
-	var (
-		mu        sync.Mutex
-		sarChecks []authv1.ResourceAttributes
-	)
-	s, calls := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
-			var review authv1.SelfSubjectAccessReview
-			if err := json.NewDecoder(r.Body).Decode(&review); err != nil || review.Spec.ResourceAttributes == nil {
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			sarChecks = append(sarChecks, *review.Spec.ResourceAttributes)
-			review.APIVersion = authv1.SchemeGroupVersion.String()
-			review.Kind = "SelfSubjectAccessReview"
-			review.Status.Allowed = true
-			_ = json.NewEncoder(w).Encode(review)
-			return
-		}
-		obj, ok := objects[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(obj)
-		case http.MethodPatch:
-			var patch map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&patch)
-			meta := obj["metadata"].(map[string]any)
-			if pMeta, ok := patch["metadata"].(map[string]any); ok {
-				if pAnn, ok := pMeta["annotations"].(map[string]any); ok {
-					ann, _ := meta["annotations"].(map[string]any)
-					if ann == nil {
-						ann = map[string]any{}
-						meta["annotations"] = ann
-					}
-					for k, v := range pAnn {
-						ann[k] = v
-					}
-				}
-			}
-			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
-			_ = json.NewEncoder(w).Encode(obj)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	stub := newMountedFluxStub(t, fluxTestAPIResources(nil), objects)
+	s, calls := stub.server, stub.calls
 
 	for _, fk := range gitops.FluxKinds() {
 		if !gitops.SupportsFluxReconcile(fk.Kind) {
@@ -888,24 +797,13 @@ func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
 		t.Run(fk.Kind, func(t *testing.T) {
 			representative := fk.Kind == "Kustomization"
 			if representative {
-				mu.Lock()
-				sarChecks = nil
-				mu.Unlock()
+				stub.resetSAR()
 				accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/access",
 					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
 				if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
 					t.Fatalf("access = (%d, %s), want 200 allowed", accRec.Code, accRec.Body.String())
 				}
-				mu.Lock()
-				gotChecks := append([]authv1.ResourceAttributes(nil), sarChecks...)
-				mu.Unlock()
-				if len(gotChecks) != 2 ||
-					gotChecks[0].Group != fk.GVR.Group || gotChecks[0].Version != fk.GVR.Version || gotChecks[0].Resource != fk.GVR.Resource ||
-					gotChecks[0].Namespace != "flux-system" || gotChecks[0].Name != name || gotChecks[0].Verb != "get" ||
-					gotChecks[1].Group != fk.GVR.Group || gotChecks[1].Version != fk.GVR.Version || gotChecks[1].Resource != fk.GVR.Resource ||
-					gotChecks[1].Namespace != "flux-system" || gotChecks[1].Name != name || gotChecks[1].Verb != "patch" {
-					t.Fatalf("unexpected SAR checks = %+v", gotChecks)
-				}
+				assertFluxNamedSAR(t, stub.takeSAR(), fk, "flux-system", name)
 			}
 
 			rec := doD4Request(t, s.router, http.MethodPost, basePath+"/preview",
@@ -917,14 +815,9 @@ func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
 			if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
 				t.Fatal(err)
 			}
-			if prev.Target.APIVersion != apiVersion || prev.FromPreview.APIVersion != apiVersion {
-				t.Fatalf("apiVersion = (%q, %q), want %q", prev.Target.APIVersion, prev.FromPreview.APIVersion, apiVersion)
-			}
-			if len(prev.Facts) != 0 {
-				t.Fatalf("Flux reconcile preview facts = %+v, want empty {}", prev.Facts)
-			}
-			if prev.Summary != "Request reconciliation for "+fk.Kind+" flux-system/"+name {
-				t.Fatalf("summary = %q", prev.Summary)
+			if prev.Target.APIVersion != apiVersion || prev.FromPreview.APIVersion != apiVersion || len(prev.Facts) != 0 ||
+				prev.Summary != "Request reconciliation for "+fk.Kind+" flux-system/"+name {
+				t.Fatalf("reconcile preview metadata = %+v", prev)
 			}
 			if len(prev.Changes) != 1 || len(prev.Changes[0].Deltas) != 1 ||
 				prev.Changes[0].Deltas[0].Path != "/metadata/annotations/reconcile.fluxcd.io~1requestedAt" ||
@@ -967,12 +860,7 @@ func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
 					Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
 					FromPreview: &prev.FromPreview,
 				}, nil)
-				if obsRec.Code != http.StatusUnprocessableEntity {
-					t.Fatalf("observe status = %d, want 422: %s", obsRec.Code, obsRec.Body.String())
-				}
-				if e := decodeD4Error(t, obsRec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-					t.Fatalf("observe error = %+v", e)
-				}
+				assertD4ErrorResponse(t, obsRec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 			}
 		})
 	}
@@ -981,12 +869,7 @@ func TestMountedD4FluxReconcileAll7KindsAndAlert404(t *testing.T) {
 	for _, stage := range []string{"preview", "execute"} {
 		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/notification.toolkit.fluxcd.io/Alert/reconcile/"+stage,
 			`{"target":{"namespace":"flux-system","name":"pager"}}`, nil)
-		if rec.Code != http.StatusNotFound {
-			t.Fatalf("Alert reconcile %s status = %d, want 404: %s", stage, rec.Code, rec.Body.String())
-		}
-		if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeActionNotFound || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-			t.Fatalf("Alert reconcile %s error = %+v", stage, e)
-		}
+		assertD4ErrorResponse(t, rec, http.StatusNotFound, pkgactions.ErrCodeActionNotFound, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 	}
 }
 
@@ -995,7 +878,6 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 		"OCIRepository": "v1beta2",
 		"Bucket":        "",
 	})
-
 	objects := map[string]map[string]any{
 		"/apis/source.toolkit.fluxcd.io/v1beta2/namespaces/flux-system/ocirepositories/app-oci": resourceActionFluxObject(
 			"source.toolkit.fluxcd.io/v1beta2", "OCIRepository", "flux-system", "app-oci", "uid-oci-1", "7", map[string]any{"url": "oci://example/app"},
@@ -1029,58 +911,10 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 		}(),
 	}
 
-	var (
-		mu          sync.Mutex
-		bucketCalls int
-		onPatch     func(path string, patch map[string]any) (int, map[string]any)
-	)
-	s, calls := setupInProcessK8sStubWithResources(t, resources, func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if strings.Contains(r.URL.Path, "/buckets/") {
-			bucketCalls++
-		}
-		obj, ok := objects[r.URL.Path]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
-			return
-		}
-		switch r.Method {
-		case http.MethodGet:
-			_ = json.NewEncoder(w).Encode(obj)
-		case http.MethodPatch:
-			var patch map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&patch)
-			if onPatch != nil {
-				status, resp := onPatch(r.URL.Path, patch)
-				if status != 0 {
-					w.WriteHeader(status)
-					_ = json.NewEncoder(w).Encode(resp)
-					return
-				}
-			}
-			meta := obj["metadata"].(map[string]any)
-			if pMeta, ok := patch["metadata"].(map[string]any); ok {
-				if pAnn, ok := pMeta["annotations"].(map[string]any); ok {
-					ann, _ := meta["annotations"].(map[string]any)
-					if ann == nil {
-						ann = map[string]any{}
-						meta["annotations"] = ann
-					}
-					for k, v := range pAnn {
-						ann[k] = v
-					}
-				}
-			}
-			meta["resourceVersion"] = meta["resourceVersion"].(string) + "1"
-			_ = json.NewEncoder(w).Encode(obj)
-		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
-		}
-	})
+	stub := newMountedFluxStub(t, resources, objects)
+	s, calls := stub.server, stub.calls
 
-	// 1. Alternate served version (OCIRepository v1beta2) and unavailable kind (Bucket omitted -> 409, zero API calls).
+	// 1. Discovery: alternate served version (OCIRepository v1beta2) and unavailable kind (Bucket -> 409, zero API calls).
 	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/OCIRepository/reconcile/preview",
 		`{"target":{"namespace":"flux-system","name":"app-oci"}}`, nil)
 	if rec.Code != http.StatusOK {
@@ -1102,14 +936,9 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/Bucket/reconcile/preview",
 		`{"target":{"namespace":"flux-system","name":"assets"}}`, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("unavailable Bucket preview = %d, want 409", rec.Code)
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeAPIVersionUnavailable || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("unavailable Bucket error = %+v", e)
-	}
-	if bucketCalls != 0 {
-		t.Fatalf("unavailable Bucket made %d API calls, want 0", bucketCalls)
+	assertD4ErrorResponse(t, rec, http.StatusConflict, pkgactions.ErrCodeAPIVersionUnavailable, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
+	if n := stub.countCallsContaining("/buckets/"); n != 0 {
+		t.Fatalf("unavailable Bucket made %d API calls, want 0", n)
 	}
 
 	// 2. Eligibility refusals: suspended, unreadable suspend, OCI HelmRepository, terminating, empty spec.
@@ -1124,12 +953,9 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 	} {
 		rec = doD4Request(t, s.router, http.MethodPost, tc.path,
 			map[string]any{"target": map[string]string{"namespace": "flux-system", "name": tc.name}}, nil)
-		if rec.Code != http.StatusUnprocessableEntity {
-			t.Fatalf("%s preview = %d, want 422: %s", tc.name, rec.Code, rec.Body.String())
-		}
-		e := decodeD4Error(t, rec)
-		if e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched || !strings.Contains(e.Message, tc.wantSubstr) {
-			t.Fatalf("%s error = %+v, want substring %q", tc.name, e, tc.wantSubstr)
+		e := assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
+		if !strings.Contains(e.Message, tc.wantSubstr) {
+			t.Fatalf("%s message = %q, want substring %q", tc.name, e.Message, tc.wantSubstr)
 		}
 	}
 
@@ -1141,25 +967,24 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 	}
 	var hrPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &hrPrev)
-	mu.Lock()
+	stub.mu.Lock()
 	objects["/apis/source.toolkit.fluxcd.io/v1/namespaces/flux-system/helmrepositories/switches-to-oci"]["spec"].(map[string]any)["type"] = "oci"
-	mu.Unlock()
+	stub.mu.Unlock()
 	beforeCalls := len(*calls)
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/source.toolkit.fluxcd.io/HelmRepository/reconcile/execute", pkgactions.ExecuteRequest{
 		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "switches-to-oci"},
 		ExecutionID: "exec-hr-switched-oci",
 		FromPreview: &hrPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
-		t.Fatalf("switched-to-oci execute = (%d, %s), want 422 action_not_applicable", rec.Code, rec.Body.String())
-	}
+	assertD4ErrorResponse(t, rec, http.StatusUnprocessableEntity, pkgactions.ErrCodeActionNotApplicable, pkgactions.RetryNone, pkgactions.DispatchNotDispatched)
 	for _, c := range (*calls)[beforeCalls:] {
 		if c.Method == http.MethodPatch {
 			t.Fatalf("switched-to-oci unexpectedly patched: %+v", c)
 		}
 	}
 
-	// 3. Prior annotation redaction + digest binding, spec drift vs status-only churn.
+	// 3. Representative Kustomization case: prior marker omitted from preview/digest,
+	// spec drift invalidates approval, and marker churn (incl. guarded 409 retry) succeeds.
 	ksPath := "/apis/kustomize.toolkit.fluxcd.io/v1/namespaces/flux-system/kustomizations/apps"
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview",
 		`{"target":{"namespace":"flux-system","name":"apps"}}`, nil)
@@ -1167,57 +992,72 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 		t.Fatalf("apps preview = %d: %s", rec.Code, rec.Body.String())
 	}
 	if strings.Contains(rec.Body.String(), "secret-opaque-token") {
-		t.Fatalf("preview leaked non-RFC3339 prior annotation: %s", rec.Body.String())
+		t.Fatalf("preview leaked prior annotation: %s", rec.Body.String())
 	}
 	var appsPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &appsPrev)
 	if appsPrev.Changes[0].Deltas[0].Before != nil {
-		t.Fatalf("arbitrary prior before = %v, want nil", appsPrev.Changes[0].Deltas[0].Before)
+		t.Fatalf("prior before = %v, want nil", appsPrev.Changes[0].Deltas[0].Before)
 	}
 
-	// Changing prior annotation invalidates digest -> 409 preview_mismatch.
-	mu.Lock()
-	objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "other-token"
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
-		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
-		ExecutionID: "exec-apps-prior-drift",
-		FromPreview: &appsPrev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
-		t.Fatalf("prior annotation drift = (%d, %s), want 409 preview_mismatch", rec.Code, rec.Body.String())
-	}
-
-	// Changing spec invalidates digest -> 409 preview_mismatch.
-	mu.Lock()
-	objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "secret-opaque-token"
+	// Spec drift invalidates digest -> 409 preview_mismatch, zero PATCHes.
+	stub.mu.Lock()
 	objects[ksPath]["spec"].(map[string]any)["path"] = "./v2"
-	mu.Unlock()
+	stub.mu.Unlock()
+	beforeCalls = len(*calls)
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
 		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
 		ExecutionID: "exec-apps-spec-drift",
 		FromPreview: &appsPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
-		t.Fatalf("spec drift = (%d, %s), want 409 preview_mismatch", rec.Code, rec.Body.String())
+	assertD4ErrorResponse(t, rec, http.StatusConflict, pkgactions.ErrCodePreviewMismatch, pkgactions.RetryReapprove, pkgactions.DispatchNotDispatched)
+	for _, c := range (*calls)[beforeCalls:] {
+		if c.Method == http.MethodPatch {
+			t.Fatalf("spec drift unexpectedly patched: %+v", c)
+		}
 	}
 
-	// Status + RV churn alone keeps digest valid and patches with the fresh RV.
-	mu.Lock()
+	// Marker + status + RV churn between preview and execute AND during a guarded 409 retry
+	// keeps digest valid and retries once with the fresh RV and UID guard.
+	conflictOnce := false
+	stub.mu.Lock()
 	objects[ksPath]["spec"].(map[string]any)["path"] = "./v1"
+	objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "receiver-webhook-1"
 	objects[ksPath]["status"] = map[string]any{"lastHandledReconcileAt": "2026-12-01T00:00:00Z"}
 	objects[ksPath]["metadata"].(map[string]any)["resourceVersion"] = "25"
-	mu.Unlock()
+	stub.onPatch = func(path string, _ map[string]any) (int, map[string]any) {
+		if path == ksPath && !conflictOnce {
+			conflictOnce = true
+			objects[ksPath]["metadata"].(map[string]any)["annotations"].(map[string]any)[gitops.FluxReconcileRequestedAtAnnotation] = "receiver-webhook-2"
+			objects[ksPath]["metadata"].(map[string]any)["resourceVersion"] = "26"
+			return http.StatusConflict, map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Conflict", "message": "object has been modified", "code": 409}
+		}
+		return 0, nil
+	}
+	stub.mu.Unlock()
+
+	beforeCalls = len(*calls)
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
 		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
-		ExecutionID: "exec-apps-status-churn",
+		ExecutionID: "exec-apps-marker-churn-retry",
 		FromPreview: &appsPrev.FromPreview,
 	}, nil)
-	if rec.Code != http.StatusOK || !strings.Contains((*calls)[len(*calls)-1].Body, `"resourceVersion":"25"`) {
-		t.Fatalf("status churn execute = (%d, %s), lastCall=%+v", rec.Code, rec.Body.String(), (*calls)[len(*calls)-1])
+	if rec.Code != http.StatusOK {
+		t.Fatalf("marker churn + guarded retry execute = (%d, %s)", rec.Code, rec.Body.String())
+	}
+	var churnPatches []recordedK8sCall
+	for _, c := range (*calls)[beforeCalls:] {
+		if c.Method == http.MethodPatch {
+			churnPatches = append(churnPatches, c)
+		}
+	}
+	if len(churnPatches) != 2 ||
+		!strings.Contains(churnPatches[0].Body, `"resourceVersion":"25"`) || !strings.Contains(churnPatches[0].Body, `"uid":"uid-apps"`) ||
+		!strings.Contains(churnPatches[1].Body, `"resourceVersion":"26"`) || !strings.Contains(churnPatches[1].Body, `"uid":"uid-apps"`) {
+		t.Fatalf("marker churn retry patches = %+v, want 2 guarded patches (RV 25 -> 26)", churnPatches)
 	}
 
-	// Re-preview now shows the valid RFC3339 prior timestamp.
+	// Re-preview after a valid RFC3339 marker is stored still omits prior marker from before.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/preview",
 		`{"target":{"namespace":"flux-system","name":"apps"}}`, nil)
 	if rec.Code != http.StatusOK {
@@ -1225,8 +1065,8 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 	}
 	var appsPrev2 pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &appsPrev2)
-	if beforeStr, ok := appsPrev2.Changes[0].Deltas[0].Before.(string); !ok || beforeStr == "" {
-		t.Fatalf("valid RFC3339 prior before = %#v, want timestamp string", appsPrev2.Changes[0].Deltas[0].Before)
+	if appsPrev2.Changes[0].Deltas[0].Before != nil {
+		t.Fatalf("valid RFC3339 prior before = %#v, want nil", appsPrev2.Changes[0].Deltas[0].Before)
 	}
 
 	// 4. Stored-response verification: stripped, newer/different (redacted!), or wrong UID -> 503 dispatch_unknown.
@@ -1249,35 +1089,24 @@ func TestMountedD4FluxReconcileSemantics(t *testing.T) {
 			noLeak: "other-actor",
 		},
 		{
-			name: "wrong uid",
-			respObj: func() map[string]any {
-				o := resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "different-uid", "33", map[string]any{"interval": "5m"})
-				return o
-			}(),
+			name:    "wrong uid",
+			respObj: resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "different-uid", "33", map[string]any{"interval": "5m"}),
 		},
 	} {
-		mu.Lock()
-		onPatch = func(_ string, patch map[string]any) (int, map[string]any) {
+		stub.mu.Lock()
+		stub.onPatch = func(_ string, patch map[string]any) (int, map[string]any) {
 			if tc.name == "wrong uid" {
-				// Copy the written annotation onto a different-UID object to isolate UID mismatch.
-				pAnn := patch["metadata"].(map[string]any)["annotations"]
-				tc.respObj["metadata"].(map[string]any)["annotations"] = pAnn
+				tc.respObj["metadata"].(map[string]any)["annotations"] = patch["metadata"].(map[string]any)["annotations"]
 			}
 			return http.StatusOK, tc.respObj
 		}
-		mu.Unlock()
+		stub.mu.Unlock()
 		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/reconcile/execute", pkgactions.ExecuteRequest{
 			Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
 			ExecutionID: "exec-stored-" + strings.ReplaceAll(tc.name, " ", "-"),
 			FromPreview: &appsPrev2.FromPreview,
 		}, nil)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s status = %d, want 503: %s", tc.name, rec.Code, rec.Body.String())
-		}
-		e := decodeD4Error(t, rec)
-		if e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown {
-			t.Fatalf("%s error = %+v", tc.name, e)
-		}
+		assertD4ErrorResponse(t, rec, http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone, pkgactions.DispatchUnknown)
 		if tc.noLeak != "" && strings.Contains(rec.Body.String(), tc.noLeak) {
 			t.Fatalf("%s leaked stored annotation in response: %s", tc.name, rec.Body.String())
 		}
@@ -1297,7 +1126,7 @@ func TestLegacyFluxReconcileRouteKeepsExactNamedWriteAndPayload(t *testing.T) {
 		switch r.Method {
 		case http.MethodGet:
 			getCount++
-			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "10", map[string]any{"suspend": true}))
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "10", map[string]any{"suspend": false}))
 		case http.MethodPatch:
 			body, _ := io.ReadAll(r.Body)
 			patchCalls = append(patchCalls, recordedK8sCall{
@@ -1306,7 +1135,7 @@ func TestLegacyFluxReconcileRouteKeepsExactNamedWriteAndPayload(t *testing.T) {
 				ContentType: r.Header.Get("Content-Type"),
 				Body:        string(body),
 			})
-			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "11", map[string]any{"suspend": true}))
+			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "uid-ks-legacy", "11", map[string]any{"suspend": false}))
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}

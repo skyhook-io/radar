@@ -36,6 +36,7 @@ func TestFluxReconcileSameClockBumpAndConflictRetryDeterminism(t *testing.T) {
 	var (
 		mu          sync.Mutex
 		rv          = "10"
+		liveMarker  = "2026-12-01T09:59:00Z"
 		statusPhase = "Progressing"
 		patchBodies []string
 	)
@@ -57,7 +58,7 @@ func TestFluxReconcileSameClockBumpAndConflictRetryDeterminism(t *testing.T) {
 					"uid":             "uid-ks-1",
 					"resourceVersion": rv,
 					"annotations": map[string]any{
-						gitops.FluxReconcileRequestedAtAnnotation: fixedNowStr,
+						gitops.FluxReconcileRequestedAtAnnotation: liveMarker,
 					},
 				},
 				"spec":   map[string]any{"interval": "5m", "path": "./apps", "prune": true},
@@ -67,8 +68,10 @@ func TestFluxReconcileSameClockBumpAndConflictRetryDeterminism(t *testing.T) {
 			raw, _ := io.ReadAll(r.Body)
 			patchBodies = append(patchBodies, string(raw))
 			if len(patchBodies) == 1 {
-				// Simulate status-only concurrent RV bump causing 409 Conflict.
+				// Simulate a concurrent Receiver or actor stamping fixedNowStr
+				// and bumping RV, causing a guarded 409 Conflict.
 				rv = "11"
+				liveMarker = fixedNowStr
 				statusPhase = "Reconciling"
 				writeJSONResponse(w, http.StatusConflict, nil, statusBody(409, metav1.StatusReasonConflict, "object has been modified", nil))
 				return
@@ -112,8 +115,8 @@ func TestFluxReconcileSameClockBumpAndConflictRetryDeterminism(t *testing.T) {
 	if prevErr != nil {
 		t.Fatalf("Preview failed: %+v", prevErr)
 	}
-	if prev.Changes[0].Deltas[0].Before != fixedNowStr {
-		t.Fatalf("preview before = %v, want %q", prev.Changes[0].Deltas[0].Before, fixedNowStr)
+	if prev.Changes[0].Deltas[0].Before != nil {
+		t.Fatalf("preview before = %v, want nil (prior marker is not a material before value)", prev.Changes[0].Deltas[0].Before)
 	}
 
 	resp, status, _, execErr := eng.Execute(context.Background(), def, call, pkgactions.ExecuteRequest{
@@ -127,10 +130,14 @@ func TestFluxReconcileSameClockBumpAndConflictRetryDeterminism(t *testing.T) {
 	if len(patchBodies) != 2 {
 		t.Fatalf("patch count = %d, want 2 (initial + single bounded 409 retry)", len(patchBodies))
 	}
-	for i, wantRV := range []string{"10", "11"} {
-		if !strings.Contains(patchBodies[i], `"resourceVersion":"`+wantRV+`"`) ||
-			!strings.Contains(patchBodies[i], `"`+gitops.FluxReconcileRequestedAtAnnotation+`":"`+bumpedStr+`"`) {
-			t.Fatalf("patch[%d] = %s, want RV=%s and bumped deterministic timestamp %s", i, patchBodies[i], wantRV, bumpedStr)
+	for i, want := range []struct{ rv, ts string }{
+		{rv: "10", ts: fixedNowStr},
+		{rv: "11", ts: bumpedStr},
+	} {
+		if !strings.Contains(patchBodies[i], `"resourceVersion":"`+want.rv+`"`) ||
+			!strings.Contains(patchBodies[i], `"uid":"uid-ks-1"`) ||
+			!strings.Contains(patchBodies[i], `"`+gitops.FluxReconcileRequestedAtAnnotation+`":"`+want.ts+`"`) {
+			t.Fatalf("patch[%d] = %s, want UID, RV=%s and timestamp %s", i, patchBodies[i], want.rv, want.ts)
 		}
 	}
 }
