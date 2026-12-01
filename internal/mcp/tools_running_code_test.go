@@ -254,6 +254,15 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 		t.Fatalf("containers = %s, want %s", mustJSON(t, got.Containers), mustJSON(t, want))
 	}
 
+	tag := imagesource.Evidence{RevisionCandidate: &imagesource.Fact{Value: "3bddd44", Origin: imagesource.OriginImageTag}}
+	arches := projectMCPRunningCode(&server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "web", Kind: images.ContainerKindContainer, Pods: 2, Digest: "sha256:9", Platform: "linux/amd64", Source: tag},
+		{Container: "web", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:9", Platform: "linux/arm64", Source: tag},
+	}})
+	if len(arches.Containers) != 1 || arches.Containers[0].Pods != 0 {
+		t.Fatalf("one tag-only answer on two platforms = %s, want one entry without pods", mustJSON(t, arches.Containers))
+	}
+
 	many := &server.WorkloadSourceResponse{}
 	for i := range 12 {
 		many.Images = append(many.Images, images.ImageSource{Container: string(rune('a' + i)), Kind: images.ContainerKindContainer, Pods: 1})

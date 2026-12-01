@@ -98,6 +98,17 @@ func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
 	return e
 }
 
+// sameRunningCodeEntry compares by value: Unverified is a pointer, so ==
+// would never merge the same unverified answer seen on two platforms.
+func sameRunningCodeEntry(a, b mcpRunningCodeEntry) bool {
+	ua, ub := a.Unverified, b.Unverified
+	a.Unverified, b.Unverified = nil, nil
+	if a != b || (ua == nil) != (ub == nil) {
+		return false
+	}
+	return ua == nil || *ua == *ub
+}
+
 // projectMCPRunningCode keeps the containers that run for the workload's
 // lifetime (regular and sidecar); init and ephemeral containers stay in
 // include=source.
@@ -119,7 +130,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		}
 		merged := false
 		for _, s := range slots {
-			if s.entry == e {
+			if sameRunningCodeEntry(s.entry, e) {
 				s.pods += img.Pods
 				merged = true
 				break
