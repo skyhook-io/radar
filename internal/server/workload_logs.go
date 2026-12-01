@@ -415,7 +415,11 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	follow := followUntilRetired(r)
+	follow, ok := followUntilRetired(r)
+	if !ok {
+		sendSSEError(w, flusher, logStreamConnectionChanging)
+		return
+	}
 	defer follow.stop()
 
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
@@ -587,6 +591,9 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 			generation++
 			// Re-discover pods
 			currentPods, awaitingPods, err := listPods()
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
 			if err != nil {
 				sendSSEError(w, flusher, err.Error())
 				return

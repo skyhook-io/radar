@@ -197,3 +197,45 @@ func TestPodLogStreamEndsWhenItsConnectionRetires(t *testing.T) {
 		t.Fatalf("notice must come before the end: %s", got)
 	}
 }
+
+// With no admitted connection to watch (a switch or credential recovery in
+// progress), a stream would follow whatever client it got with nothing to end
+// it, so it is refused.
+func TestPodLogStreamRefusedWithoutAnAdmittedConnection(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	client := logAPIServer(t, http.StatusOK, "", "2026-10-13T10:00:00Z must not stream")
+	prev := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(prev) })
+	k8s.RetireServingConnection()
+
+	router := chi.NewRouter()
+	router.Get("/api/pods/{namespace}/{name}/logs/stream", (&Server{}).handlePodLogsStream)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/pods/prod/web/logs/stream?container=app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, 4096)
+	n, _ := resp.Body.Read(buf)
+	got := string(buf[:n])
+	if strings.Contains(got, "must not stream") || !strings.Contains(got, "cluster connection is changing") {
+		t.Fatalf("stream ran without a connection to watch: %s", got)
+	}
+}
+
+// The retirement decides the stream's last answer even when an upstream end
+// arrives before the watcher has cancelled anything.
+func TestLogFollowReadsRetirementDirectly(t *testing.T) {
+	done := make(chan struct{})
+	f := &logFollow{done: done}
+	rec := httptest.NewRecorder()
+	if f.endIfRetired(rec, rec) {
+		t.Fatal("ended a stream whose connection still serves")
+	}
+	close(done)
+	if !f.endIfRetired(rec, rec) || !strings.Contains(rec.Body.String(), `"reason":"connection_closed"`) {
+		t.Fatalf("retirement not reported: %s", rec.Body.String())
+	}
+}

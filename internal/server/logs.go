@@ -234,7 +234,11 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	follow := followUntilRetired(r)
+	follow, ok := followUntilRetired(r)
+	if !ok {
+		sendSSEError(w, flusher, logStreamConnectionChanging)
+		return
+	}
 	defer follow.stop()
 	ctx := follow.ctx
 
@@ -274,6 +278,9 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	// be finishing.
 	pollInterval, keepaliveInterval := containerStartPollInterval, waitingKeepaliveInterval
 	for {
+		if follow.endIfRetired(w, flusher) {
+			return
+		}
 		pod := cachedPod(ctx, namespace, podName)
 		if podlogs.PodStopped(pod) && podlogs.ContainerNotStartedYet(pod, container) {
 			// The pod finished without starting this container, so waiting would
@@ -448,47 +455,49 @@ func sendSSEError(w http.ResponseWriter, flusher http.Flusher, message string) {
 	sendSSEEvent(w, flusher, "error", map[string]string{"error": message})
 }
 
-// logFollow ends a following log stream when the cluster connection serving at
-// its start closes. Following on would show the next cluster's pod of the same
-// name under that cluster's header; exec and port-forward end the same way.
+// logFollow ends a following log stream when the cluster connection its
+// request is bound to retires. Following on would show the next cluster's pod
+// of the same name under that cluster's header; exec and port-forward end the
+// same way.
 type logFollow struct {
-	ctx     context.Context
-	stop    context.CancelFunc
-	retired atomic.Bool
+	ctx  context.Context
+	stop context.CancelFunc
+	done <-chan struct{}
 }
 
-// followUntilRetired is called before the stream captures its client, so a
-// switch in between ends the stream at once rather than following the next
-// cluster.
-func followUntilRetired(r *http.Request) *logFollow {
-	ctx, cancel := context.WithCancel(r.Context())
-	f := &logFollow{ctx: ctx, stop: cancel}
-	// The connection the request is bound to supplies the stream's client and
-	// cache, so its retirement is the one that counts.
+// followUntilRetired is called before the stream captures its client. The
+// bound connection supplies the client and cache, so its retirement is the one
+// that counts; with no admitted connection to watch (a switch or credential
+// recovery in progress) the stream is refused rather than left unwatched.
+func followUntilRetired(r *http.Request) (*logFollow, bool) {
 	admission, ok := k8s.AdmissionFrom(k8s.CaptureConnection(r.Context()))
 	if !ok || admission.Done() == nil {
-		admission, ok = k8s.ServingAdmission()
+		return nil, false
 	}
-	if ok && admission.Done() != nil {
-		done := admission.Done()
-		go func() {
-			select {
-			case <-done:
-				f.retired.Store(true)
-				cancel()
-			case <-ctx.Done():
-			}
-		}()
-	}
-	return f
+	ctx, cancel := context.WithCancel(r.Context())
+	f := &logFollow{ctx: ctx, stop: cancel, done: admission.Done()}
+	go func() {
+		select {
+		case <-f.done:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+	return f, true
 }
 
-const logStreamConnectionClosedNotice = "This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). The lines above came from that connection. Start streaming again to follow the current cluster."
+const logStreamConnectionChanging = "The cluster connection is changing. Try again once it is connected."
+
+const logStreamConnectionClosedNotice = "This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). The lines above came from that connection. Press Stream to follow the current cluster."
 
 // endIfRetired tells the viewer why the stream stopped and ends it cleanly, so
-// the browser neither reports a failure nor reconnects.
+// the browser neither reports a failure nor reconnects. It reads the
+// retirement signal itself, so an upstream end racing the retirement is still
+// reported as the retirement.
 func (f *logFollow) endIfRetired(w http.ResponseWriter, flusher http.Flusher) bool {
-	if !f.retired.Load() {
+	select {
+	case <-f.done:
+	default:
 		return false
 	}
 	sendSSEEvent(w, flusher, "notice", map[string]string{"notice": logStreamConnectionClosedNotice, "notice_code": "connection_closed"})
