@@ -215,11 +215,13 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 								"type":      "string",
 								"minLength": 1,
 								"maxLength": maxSetImageContainerNameLen,
+								"pattern":   setImagePrintableASCIIPattern,
 							},
 							"image": map[string]any{
 								"type":      "string",
 								"minLength": 1,
 								"maxLength": maxSetImageRefLen,
+								"pattern":   setImagePrintableASCIIPattern,
 							},
 						},
 						"required":             []string{"type", "name", "image"},

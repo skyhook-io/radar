@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -567,5 +568,58 @@ func TestSetImagesPreservesLiveInitOrderUnderRealStrategicMergePatch(t *testing.
 	if badResp != nil || badErr == nil || badErr.Status != http.StatusServiceUnavailable ||
 		badErr.Code != pkgactions.ErrCodeDispatchUnknown || badErr.Dispatch != pkgactions.DispatchUnknown || badErr.Retry != pkgactions.RetryNone {
 		t.Fatalf("reordered response execute = (%+v, %+v), want 503 dispatch_unknown", badResp, badErr)
+	}
+}
+
+func TestSetImagesPausedRecreateDeploymentPreviewWarnings(t *testing.T) {
+	eng := NewDefaultEngine()
+	depDef, ok := eng.Lookup(pkgactions.ActionDeploymentSetImages)
+	if !ok {
+		t.Fatal("missing apps/Deployment/set-images")
+	}
+
+	dep := setImagesWorkload("Deployment", "shop", "checkout", "uid-deploy-pr-1", "10", map[string]any{
+		"replicas": int64(2),
+		"paused":   true,
+		"strategy": map[string]any{"type": "Recreate"},
+		"template": map[string]any{
+			"spec": map[string]any{
+				"containers": []any{
+					map[string]any{"name": "app", "image": "repo/app:v1"},
+				},
+			},
+		},
+	})
+
+	resp, err := eng.Preview(context.Background(), depDef, ActionCall{
+		Client: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), dep),
+		Caller: pkgactions.CallerIdentity{User: "alice", Groups: []string{"devs"}},
+	}, pkgactions.PreviewRequest{
+		Target:     pkgactions.TargetRef{Namespace: "shop", Name: "checkout"},
+		Parameters: json.RawMessage(`{"updates":[{"type":"container","name":"app","image":"repo/app:v2"}]}`),
+	})
+	if err != nil {
+		t.Fatalf("Preview failed: %+v", err)
+	}
+
+	if len(resp.Warnings) != 2 {
+		t.Fatalf("warnings = %+v, want 2 warnings (workload_paused and recreate_strategy)", resp.Warnings)
+	}
+	if resp.Warnings[0].Code != "workload_paused" || resp.Warnings[0].Severity != pkgactions.WarningSeverityWarn {
+		t.Fatalf("warnings[0] = %+v, want workload_paused warn", resp.Warnings[0])
+	}
+	if resp.Warnings[1].Code != "recreate_strategy" || resp.Warnings[1].Severity != pkgactions.WarningSeverityWarn {
+		t.Fatalf("warnings[1] = %+v, want recreate_strategy warn", resp.Warnings[1])
+	}
+	if !strings.Contains(resp.Warnings[1].Message, "Recreate") || !strings.Contains(resp.Warnings[1].Message, "when resumed") {
+		t.Fatalf("warnings[1].Message = %q, want Recreate strategy clarified to apply when resumed", resp.Warnings[1].Message)
+	}
+
+	detail, ok := resp.Detail.(setImagesPreviewDetail)
+	if !ok {
+		t.Fatalf("detail type = %T, want setImagesPreviewDetail", resp.Detail)
+	}
+	if detail.Behavior != (k8score.WorkloadUpdateBehavior{Type: "paused"}) {
+		t.Fatalf("detail.Behavior = %+v, want paused", detail.Behavior)
 	}
 }

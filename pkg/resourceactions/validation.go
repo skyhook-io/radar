@@ -14,15 +14,16 @@ import (
 )
 
 const (
-	minScaleReplicas            int64 = 0
-	maxScaleReplicas            int64 = 10000
-	minRollbackRevision         int64 = 1
-	maxRollbackRevision         int64 = (1 << 53) - 1
-	minSetImageUpdates                = 1
-	maxSetImageUpdates                = 16
-	maxSetImageContainerNameLen       = 63
-	maxSetImageRefLen                 = 512
-	maxExecutionIDLen                 = 128
+	minScaleReplicas              int64 = 0
+	maxScaleReplicas              int64 = 10000
+	minRollbackRevision           int64 = 1
+	maxRollbackRevision           int64 = (1 << 53) - 1
+	minSetImageUpdates                  = 1
+	maxSetImageUpdates                  = 16
+	maxSetImageContainerNameLen         = 63
+	maxSetImageRefLen                   = 512
+	setImagePrintableASCIIPattern       = "^[!-~]+$"
+	maxExecutionIDLen                   = 128
 )
 
 // ValidateTargetRef validates target scope and Kubernetes path-segment name rules.

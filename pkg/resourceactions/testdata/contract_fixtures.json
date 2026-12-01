@@ -32,11 +32,13 @@
                   "image": {
                     "maxLength": 512,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "name": {
                     "maxLength": 63,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "type": {
@@ -165,11 +167,13 @@
                   "image": {
                     "maxLength": 512,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "name": {
                     "maxLength": 63,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "type": {
@@ -250,11 +254,13 @@
                   "image": {
                     "maxLength": 512,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "name": {
                     "maxLength": 63,
                     "minLength": 1,
+                    "pattern": "^[!-~]+$",
                     "type": "string"
                   },
                   "type": {

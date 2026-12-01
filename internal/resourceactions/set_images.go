@@ -186,7 +186,7 @@ func buildSetImagesAction(e *Engine, id ActionID, resource string) (ActionDefini
 				ChangeType: pkgactions.ChangeTypeUpdate,
 				Deltas:     deltas,
 			}}
-			warnings = buildSetImagesWarnings(def.Key.Kind, inventory.Behavior)
+			warnings = buildSetImagesWarnings(def.Key.Kind, inventory.Behavior, isRecreateStrategy(inputs["strategy"]))
 		}
 
 		return &PreparedAction{
@@ -243,14 +243,31 @@ func buildSetImagesAction(e *Engine, id ActionID, resource string) (ActionDefini
 	return def, nil
 }
 
-func buildSetImagesWarnings(kind string, behavior k8score.WorkloadUpdateBehavior) []pkgactions.Warning {
+func isRecreateStrategy(strategy any) bool {
+	m, ok := strategy.(map[string]any)
+	if !ok {
+		return false
+	}
+	t, _ := m["type"].(string)
+	return t == "Recreate"
+}
+
+func buildSetImagesWarnings(kind string, behavior k8score.WorkloadUpdateBehavior, recreateStrategy bool) []pkgactions.Warning {
 	switch behavior.Type {
 	case "paused":
-		return []pkgactions.Warning{{
+		warnings := []pkgactions.Warning{{
 			Code:     "workload_paused",
 			Severity: pkgactions.WarningSeverityWarn,
 			Message:  kind + " is paused; updating images changes the pod template without starting a rollout until resumed",
 		}}
+		if recreateStrategy {
+			warnings = append(warnings, pkgactions.Warning{
+				Code:     "recreate_strategy",
+				Severity: pkgactions.WarningSeverityWarn,
+				Message:  kind + " uses the Recreate strategy; when resumed, existing pods will be terminated before new pods are created",
+			})
+		}
+		return warnings
 	case "recreate":
 		return []pkgactions.Warning{{
 			Code:     "recreate_strategy",

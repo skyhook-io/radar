@@ -3,6 +3,7 @@ package resourceactions
 import (
 	"encoding/json"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -381,9 +382,50 @@ func TestSetImagesParametersOrderingSchemaParityAndWireCap(t *testing.T) {
 			t.Fatalf("%s updates bounds = (%v, %v)", id, updatesSchema["minItems"], updatesSchema["maxItems"])
 		}
 		itemProps := updatesSchema["items"].(map[string]any)["properties"].(map[string]any)
-		if itemProps["name"].(map[string]any)["maxLength"] != maxSetImageContainerNameLen ||
-			itemProps["image"].(map[string]any)["maxLength"] != maxSetImageRefLen {
+		nameSchema := itemProps["name"].(map[string]any)
+		imageSchema := itemProps["image"].(map[string]any)
+		if nameSchema["maxLength"] != maxSetImageContainerNameLen ||
+			imageSchema["maxLength"] != maxSetImageRefLen {
 			t.Fatalf("%s item maxLength = %#v", id, itemProps)
+		}
+		if nameSchema["pattern"] != setImagePrintableASCIIPattern ||
+			imageSchema["pattern"] != setImagePrintableASCIIPattern {
+			t.Fatalf("%s item pattern = (%v, %v), want %q", id, nameSchema["pattern"], imageSchema["pattern"], setImagePrintableASCIIPattern)
+		}
+	}
+
+	re, err := regexp.Compile(setImagePrintableASCIIPattern)
+	if err != nil {
+		t.Fatalf("compile set-images schema pattern %q: %v", setImagePrintableASCIIPattern, err)
+	}
+	for b := 0; b <= 0x7f; b++ {
+		s := string([]byte{byte(b)})
+		wantValid := validatePrintableASCIIField("field", s, maxSetImageContainerNameLen) == nil
+		if re.MatchString(s) != wantValid {
+			t.Fatalf("pattern %q match(%q) = %v, decoder valid = %v", setImagePrintableASCIIPattern, s, re.MatchString(s), wantValid)
+		}
+	}
+	for _, s := range []string{"", "!", "~", "!app~", "a b", "app\n", "\napp", "é", "\u00a0"} {
+		wantValid := validatePrintableASCIIField("field", s, maxSetImageContainerNameLen) == nil
+		if re.MatchString(s) != wantValid {
+			t.Fatalf("pattern %q match(%q) = %v, decoder valid = %v", setImagePrintableASCIIPattern, s, re.MatchString(s), wantValid)
+		}
+	}
+	for _, valid := range []string{
+		`{"updates":[{"type":"container","name":"!","image":"~"}]}`,
+	} {
+		if err := ValidateParameters(ActionDeploymentSetImages, json.RawMessage(valid)); err != nil {
+			t.Fatalf("ValidateParameters(%s) failed: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		`{"updates":[{"type":"container","name":"app\u007f","image":"repo/app:v1"}]}`,
+		`{"updates":[{"type":"container","name":"appé","image":"repo/app:v1"}]}`,
+		`{"updates":[{"type":"container","name":"app","image":"repo/app:v1\u007f"}]}`,
+		`{"updates":[{"type":"container","name":"app","image":"repo/app:v1é"}]}`,
+	} {
+		if err := ValidateParameters(ActionDeploymentSetImages, json.RawMessage(invalid)); err == nil {
+			t.Fatalf("ValidateParameters(%s) unexpectedly succeeded", invalid)
 		}
 	}
 
