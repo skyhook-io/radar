@@ -1381,12 +1381,18 @@ events not fully visible**.
 ## Custom relationship rules
 
 Radar links resources through owner references, label selectors and the
-integrations it knows. A team's own CRDs often name other objects in a field
-Radar can't interpret, such as an `InternalApp` naming its Service in
-`.spec.serviceName`. A rules file says which field names what. Put rule files
-in `~/.radar/relations/` (any number of `.yaml`, `.yml` or `.json` files);
-Radar, CLI and Desktop alike, reads them at startup and applies a file within
-a few seconds of it being added, edited or removed:
+integrations it knows. Your own CRDs often name other objects in a field Radar
+can't interpret, such as an `InternalApp` naming its Service in
+`.spec.serviceName`. A relationship rule tells Radar which field names what.
+Radar then shows the link everywhere it shows relationships: Related Resources
+on both objects, the resources topology, the AI resource context and MCP tools.
+
+### Write a rule
+
+Put rule files in `~/.radar/relations/`: any number of `.yaml`, `.yml` or
+`.json` files. The CLI and Radar Desktop read the folder at startup and apply a
+file within a few seconds of it being added, edited or removed. No restart is
+needed.
 
 ```yaml
 version: 1
@@ -1414,57 +1420,24 @@ rules:
     - {group: platform.acme.io, kind: WorkerPool, scope: namespaced}
 ```
 
-A value can be a bare name (the source's namespace), a `namespace/name` string
-with `format: namespace/name`, an object with `name` and `namespace`, or, with
-`targets`, an object that also carries `kind` and `group` or `apiVersion`.
-`fields` renames the keys read from an object. A value naming another namespace
-is reported as an error unless the rule sets `crossNamespace: true`, which a
-cluster-scoped source naming a namespaced target always needs. A target kind
-that isn't built in is read as namespaced: for a cluster-scoped custom kind set
-`scope: cluster` on the target, or its names are looked up in the source's
-namespace and never match.
+`path` is a JSONPath made of fields, indexes and filters, such as
+`.spec.serviceName` or `.spec.backends[?(@.enabled==true)].name`. The value it
+finds can be:
 
-Every relationship surface reads the rules: Related Resources, the AI resource
-context and MCP tools, the neighborhood walk, and the resources topology, where
-a CRD object is drawn when it links to something already drawn (up to 50 per
-kind, and only when CRDs are shown). The traffic view does not draw them yet,
-and neither does the resources topology for a rule whose source is a built-in
-kind such as a Deployment; Related Resources, AI context and MCP still answer it.
-The AI resource context lists `uses` links as dependencies and dependents;
-`configures` links show in Related Resources and the topology, not in the AI
-resource context. The `protects` edge type isn't accepted: Radar reads
-it as network-policy coverage. Application grouping doesn't use these rules.
+- a bare name, looked up in the source's namespace;
+- a `namespace/name` string, when the rule sets `format: namespace/name`;
+- an object with `name` and an optional `namespace` (`fields` renames the keys
+  read from it);
+- with `targets`, an object that also carries `kind`, and `group` or
+  `apiVersion`, choosing among the listed kinds.
 
-Limits: one document up to 256 KiB, 100 rules, 20 rules that read every
-namespace (`crossNamespace`, or a cluster-scoped target), 100 targets per object.
-Radar watches every kind a rule names, so a rule over a very large CRD costs
-the memory of watching it, and each lookup a rule answers reads every object of
-its source kinds; neither is capped yet. In-cluster, Radar's ServiceAccount must be able to
-list each kind; add private API groups to the chart's `rbac.additionalCrdGroups`.
+A value naming another namespace is reported as an error unless the rule sets
+`crossNamespace: true`. A cluster-scoped source naming a namespaced target
+always needs it. Radar treats a target kind that isn't built in as namespaced;
+for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
+names are looked up in the source's namespace and never match.
 
-Rules come from two places, merged by name: the files in `~/.radar/relations/`,
-and the rules an owner saves for the organization in Radar Hub, which a
-connected Radar fetches at start, on reconnect, when Hub announces a change,
-and every 15 minutes. A local rule overrides a Hub rule with the same name;
-between two local files, the file first by name wins. Each file is checked on
-its own: a file Radar can't use is reported and keeps its last usable version
-in effect (none, if it never had one), and the other files still apply. A Hub
-document Radar can't use leaves the previous rules in effect.
-`GET /api/custom-relations/status` shows the folder and each file in it, the
-rules in effect and where each came from (`file:<name>` or `hub`), overridden
-rules, any rejected file or document with its problems, and for each
-kind the rules read whether Radar holds its objects: `ready`, `built_in` (a
-built-in kind Radar holds), `syncing`, `not_installed` (the cluster doesn't
-serve it), `not_watched` (usually Radar's ServiceAccount may not list it, or
-Radar doesn't collect that built-in kind, as with Secrets in a default
-in-cluster install) or `unknown` (Radar isn't connected yet). A rule over a
-kind that isn't `ready` or `built_in` links nothing yet. Without
-authentication the status also counts, for each rule, the objects of its source
-kinds, the targets they name, and how many of those Radar holds, with one
-example of a target it doesn't hold; a rule that links nothing usually reads
-the wrong field, or a field that holds something other than a name, such as a
-pattern. With authentication on, the status names rules and kinds, never
-objects, and leaves the counts out.
+`edge` decides the arrow's direction and where the link is listed:
 
 | `edge` | Drawn | Related Resources on the source | on the target |
 |---|---|---|---|
@@ -1473,6 +1446,91 @@ objects, and leaves the counts out.
 | `manages` | source → target | Manages | Managed by |
 | `exposes` | source → target | Backends | Routed from |
 | `routes-to` | source → target | Backends | Routed from |
+
+`protects` isn't accepted, because Radar reads it as network-policy coverage.
+
+### Where links appear
+
+- **Related Resources** on the source and on the target, in the sections the
+  table names.
+- **The resources topology.** A CRD object is drawn when it links to something
+  already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
+  view doesn't draw these links yet, and neither does the resources topology
+  for a rule whose source is a built-in kind such as a Deployment.
+- **The AI resource context and MCP tools.** `uses` links are listed as
+  dependencies and dependents; `configures` links aren't included.
+
+Application grouping doesn't use these rules.
+
+### Check that a rule works
+
+`GET /api/custom-relations/status` shows what Radar loaded and what each rule
+finds. With the CLI on its default port:
+
+```bash
+curl -s localhost:9280/api/custom-relations/status
+```
+
+It lists:
+
+- the folder and each file in it, any file Radar couldn't use with its problems,
+  and rules overridden by another file or by Radar Cloud;
+- the rules in effect and where each came from (`file:<name>` or `hub`);
+- for each kind the rules read, whether Radar holds its objects (below);
+- without authentication, a count per rule: the source objects, the targets
+  they name, how many of those Radar holds, and one example of a target it
+  doesn't hold. A rule that links nothing usually reads the wrong field, or a
+  field that holds something other than a name, such as a pattern. With
+  authentication on, the status names rules and kinds but no objects, and
+  leaves the counts out.
+
+| Kind state | Meaning |
+|---|---|
+| `ready` | Radar watches the kind and has listed its objects |
+| `built_in` | a built-in kind Radar already holds |
+| `syncing` | Radar is listing the kind's objects |
+| `not_installed` | the cluster doesn't serve the kind |
+| `not_watched` | Radar may not list it (usually the ServiceAccount's RBAC), or doesn't collect that built-in kind, as with Secrets in a default in-cluster install |
+| `unknown` | Radar isn't connected to a cluster yet |
+
+A rule over a kind that isn't `ready` or `built_in` links nothing yet.
+
+A file Radar can't use is reported and keeps its last usable version in effect
+(none, if it never had one); the other files still apply. When two files define
+a rule with the same name, the file first by name wins.
+
+### Rules from Radar Cloud
+
+An organization owner can save one rules document for the whole organization in
+Radar Cloud. Every connected Radar fetches it at start, on reconnect, when
+Radar Cloud announces a change, and every 15 minutes, and merges it with its
+local files by rule name; a local rule wins. A document Radar can't use leaves
+the previous rules in effect. This is how Radar installed in a cluster gets
+rules, since the chart has no setting for rule files.
+
+There is no settings page for it yet. Save the document with a personal access
+token:
+
+```bash
+jq -n --rawfile yaml rules.yaml '{yaml: $yaml}' |
+  curl -X PUT -H "Authorization: Bearer rhp_..." -H "Content-Type: application/json" \
+    --data-binary @- https://api.radarhq.io/api/orgs/<org_id>/custom-relations
+```
+
+An invalid document is refused with each problem named. `GET` on the same
+address returns the saved document, and `DELETE` removes it from every cluster.
+
+### Limits
+
+- One file or document up to 256 KiB, 100 rules, 100 targets per object.
+- At most 20 rules that read every namespace (`crossNamespace`, or a
+  cluster-scoped target).
+- Radar watches every kind a rule names, so a rule over a very large CRD costs
+  the memory of watching it, and each lookup a rule answers reads every object
+  of its source kinds. Neither is capped yet.
+- Installed in a cluster, Radar's ServiceAccount must be able to list each kind
+  a rule reads; add private API groups to the chart's
+  `rbac.additionalCrdGroups`.
 
 ## Radar Cloud
 
