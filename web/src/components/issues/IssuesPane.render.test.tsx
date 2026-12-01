@@ -13,7 +13,7 @@ const state = vi.hoisted(() => ({
   fleet: { data: undefined as IssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
   subject: { data: undefined as SubjectIssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
 }))
-vi.mock('../../api/client', () => ({ useApplications: state.applications, useIssues: () => state.fleet, useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }) }))
+vi.mock('../../api/client', () => ({ useApplications: state.applications, useIssues: () => state.fleet, useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }), useAuthMe: () => ({ isPending: false, data: undefined }), useRadarVersion: () => undefined }))
 // The Radar Cloud hints are off here; their gating has its own tests.
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => ({ setupState: 'ready', unavailableReason: '' }) }))

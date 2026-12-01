@@ -2166,6 +2166,13 @@ function versionCheckQueryOptions(apiBase: string) {
   };
 }
 
+/** The connected Radar's version, from the version check the app already runs; undefined until known. */
+export function useRadarVersion(): string | undefined {
+  const { data } = useQuery<VersionInfo>(versionCheckQueryOptions(getApiBase()))
+  const { radarVersion } = useRadarUpgradeHost()
+  return data?.currentVersion || radarVersion || undefined
+}
+
 export function useVersionCheck() {
   const capabilities = useCapabilities()
   const apiBase = getApiBase()

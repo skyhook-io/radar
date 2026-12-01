@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useApplications, useClusterInfo, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
 import {
@@ -9,6 +9,7 @@ import { useCapabilitiesContext } from "../../contexts/CapabilitiesContext";
 import { useConnection } from "../../context/ConnectionContext";
 import type { SelectedResource } from "../../types";
 import {
+  Badge,
   EmptyState,
   IssuesView,
   PaneLoader,
@@ -21,7 +22,9 @@ import {
   type IssueResourceRef,
   type IssueSeverity,
   type SummaryTone,
+  formatRelativeAgeTime,
 } from "@skyhook-io/k8s-ui";
+import { Tooltip } from "../ui/Tooltip";
 import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
@@ -35,6 +38,20 @@ import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
 import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
 import { useClearLinkedIssue } from "../../utils/page-links";
 import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
+import {
+  advanceVisit,
+  formatVisitTime,
+  lastLookAt,
+  noteListed,
+  sinceRowShowsCloudLine,
+  startedSince,
+  turnSinceRowOff,
+  updateVisit,
+  useSinceLastVisit,
+  useTrackVisit,
+  visibilityKey,
+} from "./sinceLastVisit";
+import { SinceLastVisitRow } from "./SinceLastVisitRow";
 
 // A capacity-relevant issue links to its Karpenter diagnosis. Karpenter is
 // always single-cluster (unlike Argo hub-and-spoke), so the issue and the
@@ -242,6 +259,48 @@ export function IssuesPane({
     ? subjectHidden ? undefined : related.data?.visibility
     : data?.visibility;
   const pageIssues = useMemo(() => data?.issues ?? [], [data]);
+
+  // Issues that started since this person last looked at this list. Counted
+  // from the list this page shows, so the namespace filter and the caller's
+  // RBAC already apply.
+  const since = useSinceLastVisit();
+  useTrackVisit(subject ? null : since.key);
+  // Each refresh the person is shown counts as a look at this list; one that
+  // lands in a hidden tab counts once the tab is back.
+  const namespaceKey = namespaces.join(",");
+  useEffect(() => {
+    if (!since.key || subject || !data || document.visibilityState !== "visible") return;
+    const complete =
+      !(data.total_matched != null && data.total_matched > data.issues.length) &&
+      !(data.unchecked_sources?.length);
+    const listed = { namespaces: namespaceKey ? namespaceKey.split(",") : [], complete, visibility: visibilityKey(data.visibility) };
+    const ids = data.issues.map((i) => i.id);
+    const now = Date.now();
+    updateVisit(since.key, (r) => noteListed(advanceVisit(r, now), ids, Math.min(dataUpdatedAt || now, now), listed));
+    // dataUpdatedAt too: an unchanged refresh keeps the same data object.
+    // since.now moves when the tab comes back into view.
+  }, [since.key, subject, data, dataUpdatedAt, namespaceKey, since.now]);
+  const anchor = subject ? undefined : since.record?.anchor;
+  const previouslyListed = since.record?.prev;
+  const previousCover = since.record?.prevCover;
+  const currentVisibility = visibilityKey(data?.visibility);
+  const newIds = useMemo(() => {
+    if (anchor === undefined) return new Set<string>();
+    const last = { listed: new Set(previouslyListed ?? []), cover: previousCover, visibility: currentVisibility };
+    return new Set(pageIssues.filter((i) => startedSince(i, last)).map((i) => i.id));
+  }, [anchor, previouslyListed, previousCover, currentVisibility, pageIssues]);
+  // The row's time holds for every issue it counts: the earliest of their last looks.
+  const lookedAt = (issue: Issue) => lastLookAt(issue, previousCover, currentVisibility);
+  const rowLookAt = Math.min(...pageIssues.filter((i) => newIds.has(i.id)).map((i) => lookedAt(i) ?? Infinity));
+  const lastVisit = Number.isFinite(rowLookAt) ? formatVisitTime(rowLookAt, since.now) : "";
+  const sinceRowVisible =
+    anchor !== undefined && newIds.size > 0 && !since.turnedOff && since.record?.closedAnchor !== anchor;
+  // At most one Radar Cloud line on this page: while this row shows its
+  // sentence, the shared-install AI line and the issue alert prompt wait.
+  const cloudLine = sinceRowShowsCloudLine({ rowVisible: sinceRowVisible, cloudEnabled: cloudHints });
+  const [onlyNew, setOnlyNew] = useState(false);
+  // The filter lives in the row: once the row is gone, so is the filter.
+  const filterNew = onlyNew && sinceRowVisible;
   const uncheckedLines = subject ? [] : uncheckedSourceLines(data?.unchecked_sources);
   // With a subject set, the tiles and the list both describe the subject.
   const scopeIssues = subjectState
@@ -249,9 +308,9 @@ export function IssuesPane({
     : pageIssues;
   const totals: Record<IssueSeverity, number> = { critical: 0, warning: 0 };
   for (const i of scopeIssues) totals[i.severity] = (totals[i.severity] ?? 0) + 1;
-  const shown = severityFilter.size
-    ? scopeIssues.filter((i) => severityFilter.has(i.severity))
-    : scopeIssues;
+  const shown = scopeIssues.filter(
+    (i) => (!severityFilter.size || severityFilter.has(i.severity)) && (!filterNew || newIds.has(i.id)),
+  );
   const clearSubject = () =>
     setSearchParams(
       (prev) => {
@@ -338,7 +397,28 @@ export function IssuesPane({
         }
       />
 
-      {sharedInstallAi && <SharedInstallAiLine />}
+      {sinceRowVisible && anchor !== undefined && (
+        <SinceLastVisitRow
+          count={newIds.size}
+          atLeast={data?.total_matched != null && data.total_matched > pageIssues.length}
+          lastVisit={lastVisit}
+          showingOnlyNew={filterNew}
+          onToggleOnlyNew={() => {
+            clearLinkedIssue();
+            setOnlyNew(!filterNew);
+          }}
+          cloud={cloudLine}
+          onClose={() => {
+            setOnlyNew(false);
+            if (since.key) updateVisit(since.key, (r) => ({ ...advanceVisit(r, Date.now()), closedAnchor: anchor }));
+          }}
+          onTurnOff={() => {
+            setOnlyNew(false);
+            turnSinceRowOff(since.user);
+          }}
+        />
+      )}
+      {sharedInstallAi && !cloudLine && <SharedInstallAiLine />}
 
       {!subject && linkedIssueId && data && !pageIssues.some((issue) => issue.id === linkedIssueId) && (
         <p className="text-sm text-theme-text-secondary">The linked issue is outside the current results.</p>
@@ -434,12 +514,12 @@ export function IssuesPane({
       {/* Filtered-empty is NOT the healthy empty state: when a severity filter
           hides every row but issues still exist, say "no matches" rather than
           letting IssuesView render its "nothing broken" terminal state. */}
-      {subject && scopeIssues.length === 0 ? null : severityFilter.size > 0 && scopeIssues.length > 0 && shown.length === 0 ? (
+      {subject && scopeIssues.length === 0 ? null : (severityFilter.size > 0 || filterNew) && scopeIssues.length > 0 && shown.length === 0 ? (
         <div className="flex flex-col items-center gap-2 py-12 text-center text-sm text-theme-text-secondary">
-          <p>No issues match the selected severity.</p>
+          <p>{filterNew ? "No issue that started since your last visit has the selected severity." : "No issues match the selected severity."}</p>
           <button
             type="button"
-            onClick={() => { clearLinkedIssue(); setSeverityFilter(new Set()); }}
+            onClick={() => { clearLinkedIssue(); setSeverityFilter(new Set()); setOnlyNew(false); }}
             className="text-xs text-skyhook-600 hover:text-skyhook-500 dark:text-skyhook-400"
           >
             Clear filter
@@ -476,7 +556,7 @@ export function IssuesPane({
           anyData={subject ? !!related.data : !!data}
           onResourceClick={onResourceClick}
           renderDetailSection={
-            cloudHints
+            cloudHints && !cloudLine
               ? ({ issue }) => <CloudAlertPrompt key={issue.id} issue={issue} context={clusterContext} />
               : undefined
           }
@@ -484,6 +564,17 @@ export function IssuesPane({
           expandedIssue={expansion.expandedIssue}
           timelineLinks={expansion.timelineLinks}
           rowChanges={rowNotes.rowChanges}
+          renderBadges={({ issue }) =>
+            newIds.has(issue.id) ? (
+              <Tooltip
+                content={`Started ${formatRelativeAgeTime(issue.first_seen)}, after you last checked (${formatVisitTime(lookedAt(issue) ?? 0, since.now)})`}
+                delay={200}
+                wrapperClassName="shrink-0 self-center"
+              >
+                <Badge tone="note" size="sm">New</Badge>
+              </Tooltip>
+            ) : null
+          }
           onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue }) => {
             const capacityHref = capacityHrefForIssue(issue, hasKarpenter);
