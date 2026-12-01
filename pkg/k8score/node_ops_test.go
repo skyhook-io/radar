@@ -12,6 +12,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
@@ -344,5 +345,40 @@ func TestDrainNodeConfirmsDepartedPodsAfterPDBExhaustsDeadline(t *testing.T) {
 	}
 	if len(res.PendingPods) != 0 {
 		t.Fatalf("web-1 left the node before the final check; it must not be pending, got %v", res.PendingPods)
+	}
+}
+
+func TestCordonAndUncordonNodeStrategicMergePatchOnly(t *testing.T) {
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-1"}})
+
+	if err := CordonNode(context.Background(), client, "worker-1"); err != nil {
+		t.Fatalf("CordonNode: %v", err)
+	}
+	if err := UncordonNode(context.Background(), client, "worker-1"); err != nil {
+		t.Fatalf("UncordonNode: %v", err)
+	}
+
+	actions := client.Actions()
+	if len(actions) != 2 {
+		t.Fatalf("expected exactly 2 PATCH actions (no GET), got %d: %v", len(actions), actions)
+	}
+	wantPayloads := []string{
+		`{"spec":{"unschedulable":true}}`,
+		`{"spec":{"unschedulable":null}}`,
+	}
+	for i, want := range wantPayloads {
+		pa, ok := actions[i].(k8stesting.PatchAction)
+		if !ok {
+			t.Fatalf("action[%d] = %T (%s), want PatchAction", i, actions[i], actions[i].GetVerb())
+		}
+		if pa.GetNamespace() != "" || pa.GetName() != "worker-1" || pa.GetResource().Resource != "nodes" {
+			t.Fatalf("action[%d] target = (%q, %q, %q), want cluster nodes/worker-1", i, pa.GetNamespace(), pa.GetResource().Resource, pa.GetName())
+		}
+		if pa.GetPatchType() != types.StrategicMergePatchType {
+			t.Fatalf("action[%d] patchType = %q, want %q", i, pa.GetPatchType(), types.StrategicMergePatchType)
+		}
+		if string(pa.GetPatch()) != want {
+			t.Fatalf("action[%d] patch = %s, want %s", i, pa.GetPatch(), want)
+		}
 	}
 }

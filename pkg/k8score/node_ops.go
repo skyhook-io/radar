@@ -75,8 +75,11 @@ type drainedPod struct {
 // CordonNode marks a node as unschedulable.
 // Uses strategic merge patch (idempotent, no read-modify-write race).
 func CordonNode(ctx context.Context, client kubernetes.Interface, nodeName string) error {
-	patch := []byte(`{"spec":{"unschedulable":true}}`)
-	_, err := client.CoreV1().Nodes().Patch(ctx, nodeName, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	patchType, patch, err := buildScalarFieldPatch(types.StrategicMergePatchType, nil, true, NodeUnschedulablePatchPath()...)
+	if err != nil {
+		return fmt.Errorf("cordon node: %w", err)
+	}
+	_, err = client.CoreV1().Nodes().Patch(ctx, nodeName, patchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		return fmt.Errorf("cordon node: %w", err)
 	}
@@ -86,8 +89,11 @@ func CordonNode(ctx context.Context, client kubernetes.Interface, nodeName strin
 // UncordonNode marks a node as schedulable.
 // Uses strategic merge patch (idempotent, no read-modify-write race).
 func UncordonNode(ctx context.Context, client kubernetes.Interface, nodeName string) error {
-	patch := []byte(`{"spec":{"unschedulable":null}}`)
-	_, err := client.CoreV1().Nodes().Patch(ctx, nodeName, types.StrategicMergePatchType, patch, metav1.PatchOptions{})
+	patchType, patch, err := buildScalarFieldPatch(types.StrategicMergePatchType, nil, nil, NodeUnschedulablePatchPath()...)
+	if err != nil {
+		return fmt.Errorf("uncordon node: %w", err)
+	}
+	_, err = client.CoreV1().Nodes().Patch(ctx, nodeName, patchType, patch, metav1.PatchOptions{})
 	if err != nil {
 		return fmt.Errorf("uncordon node: %w", err)
 	}

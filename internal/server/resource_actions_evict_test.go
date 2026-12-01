@@ -66,52 +66,57 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	wantObserve := map[pkgactions.ActionID]bool{
-		"apps/Deployment/scale":                             false,
-		"apps/StatefulSet/scale":                            false,
-		"argoproj.io/Rollout/scale":                         false,
-		"apps/Deployment/pause":                             false,
-		"apps/Deployment/resume":                            false,
-		"batch/CronJob/suspend":                             false,
-		"batch/CronJob/resume":                              false,
-		"apps/Deployment/restart":                           true,
-		"apps/StatefulSet/restart":                          true,
-		"apps/DaemonSet/restart":                            true,
-		"argoproj.io/Rollout/restart":                       false,
-		"apps/Deployment/rollback":                          false,
-		"batch/CronJob/trigger":                             true,
-		"core/Pod/evict":                                    false,
-		"helm.toolkit.fluxcd.io/HelmRelease/resume":         false,
-		"helm.toolkit.fluxcd.io/HelmRelease/suspend":        false,
-		"kustomize.toolkit.fluxcd.io/Kustomization/resume":  false,
-		"kustomize.toolkit.fluxcd.io/Kustomization/suspend": false,
-		"notification.toolkit.fluxcd.io/Alert/resume":       false,
-		"notification.toolkit.fluxcd.io/Alert/suspend":      false,
-		"source.toolkit.fluxcd.io/Bucket/resume":            false,
-		"source.toolkit.fluxcd.io/Bucket/suspend":           false,
-		"source.toolkit.fluxcd.io/GitRepository/resume":     false,
-		"source.toolkit.fluxcd.io/GitRepository/suspend":    false,
-		"source.toolkit.fluxcd.io/HelmChart/resume":         false,
-		"source.toolkit.fluxcd.io/HelmChart/suspend":        false,
-		"source.toolkit.fluxcd.io/HelmRepository/resume":    false,
-		"source.toolkit.fluxcd.io/HelmRepository/suspend":   false,
-		"source.toolkit.fluxcd.io/OCIRepository/resume":     false,
-		"source.toolkit.fluxcd.io/OCIRepository/suspend":    false,
+	wantActions := map[pkgactions.ActionID]struct {
+		observe bool
+		scope   pkgactions.TargetScope
+	}{
+		"apps/Deployment/scale":                             {observe: false, scope: pkgactions.ScopeNamespaced},
+		"apps/StatefulSet/scale":                            {observe: false, scope: pkgactions.ScopeNamespaced},
+		"argoproj.io/Rollout/scale":                         {observe: false, scope: pkgactions.ScopeNamespaced},
+		"apps/Deployment/pause":                             {observe: false, scope: pkgactions.ScopeNamespaced},
+		"apps/Deployment/resume":                            {observe: false, scope: pkgactions.ScopeNamespaced},
+		"batch/CronJob/suspend":                             {observe: false, scope: pkgactions.ScopeNamespaced},
+		"batch/CronJob/resume":                              {observe: false, scope: pkgactions.ScopeNamespaced},
+		"apps/Deployment/restart":                           {observe: true, scope: pkgactions.ScopeNamespaced},
+		"apps/StatefulSet/restart":                          {observe: true, scope: pkgactions.ScopeNamespaced},
+		"apps/DaemonSet/restart":                            {observe: true, scope: pkgactions.ScopeNamespaced},
+		"argoproj.io/Rollout/restart":                       {observe: false, scope: pkgactions.ScopeNamespaced},
+		"apps/Deployment/rollback":                          {observe: false, scope: pkgactions.ScopeNamespaced},
+		"batch/CronJob/trigger":                             {observe: true, scope: pkgactions.ScopeNamespaced},
+		"core/Pod/evict":                                    {observe: false, scope: pkgactions.ScopeNamespaced},
+		"helm.toolkit.fluxcd.io/HelmRelease/resume":         {observe: false, scope: pkgactions.ScopeNamespaced},
+		"helm.toolkit.fluxcd.io/HelmRelease/suspend":        {observe: false, scope: pkgactions.ScopeNamespaced},
+		"kustomize.toolkit.fluxcd.io/Kustomization/resume":  {observe: false, scope: pkgactions.ScopeNamespaced},
+		"kustomize.toolkit.fluxcd.io/Kustomization/suspend": {observe: false, scope: pkgactions.ScopeNamespaced},
+		"notification.toolkit.fluxcd.io/Alert/resume":       {observe: false, scope: pkgactions.ScopeNamespaced},
+		"notification.toolkit.fluxcd.io/Alert/suspend":      {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/Bucket/resume":            {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/Bucket/suspend":           {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/GitRepository/resume":     {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/GitRepository/suspend":    {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/HelmChart/resume":         {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/HelmChart/suspend":        {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/HelmRepository/resume":    {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/HelmRepository/suspend":   {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/OCIRepository/resume":     {observe: false, scope: pkgactions.ScopeNamespaced},
+		"source.toolkit.fluxcd.io/OCIRepository/suspend":    {observe: false, scope: pkgactions.ScopeNamespaced},
+		"core/Node/cordon":                                  {observe: false, scope: pkgactions.ScopeCluster},
+		"core/Node/uncordon":                                {observe: false, scope: pkgactions.ScopeCluster},
 	}
-	if len(cat.Actions) != len(wantObserve) {
-		t.Fatalf("catalog count = %d, want %d (%+v)", len(cat.Actions), len(wantObserve), cat.Actions)
+	if len(cat.Actions) != len(wantActions) {
+		t.Fatalf("catalog count = %d, want %d (%+v)", len(cat.Actions), len(wantActions), cat.Actions)
 	}
 	for _, entry := range cat.Actions {
-		wantObs, ok := wantObserve[entry.ID]
+		want, ok := wantActions[entry.ID]
 		if !ok {
 			t.Errorf("unexpected action in D4 catalog: %q", entry.ID)
 			continue
 		}
-		if entry.Observe != wantObs {
-			t.Errorf("%s observe = %v, want %v", entry.ID, entry.Observe, wantObs)
+		if entry.Observe != want.observe {
+			t.Errorf("%s observe = %v, want %v", entry.ID, entry.Observe, want.observe)
 		}
-		if entry.ActionVersion != 1 || entry.Scope != pkgactions.ScopeNamespaced {
-			t.Errorf("%s metadata = %+v", entry.ID, entry)
+		if entry.ActionVersion != 1 || entry.Scope != want.scope {
+			t.Errorf("%s metadata = %+v, want version=1 scope=%q", entry.ID, entry, want.scope)
 		}
 		if ap, ok := entry.ParametersSchema["additionalProperties"].(bool); !ok || ap {
 			t.Errorf("%s parametersSchema must be closed (additionalProperties:false): %+v", entry.ID, entry.ParametersSchema)
@@ -121,7 +126,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		t.Fatalf("catalog JSON must omit removed reviewable/effectClasses fields: %s", rec.Body.String())
 	}
 
-	// GET /api/capabilities also advertises resourceActions:true and contractVersion:1 with the same 30 IDs.
+	// GET /api/capabilities also advertises resourceActions:true and contractVersion:1 with the same action IDs.
 	capRec := doD4Request(t, s.router, http.MethodGet, "/api/capabilities", nil, nil)
 	if capRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/capabilities = %d: %s", capRec.Code, capRec.Body.String())
@@ -135,11 +140,11 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatal(err)
 	}
-	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != 1 || len(caps.ReviewedActions.Actions) != len(wantObserve) {
+	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != 1 || len(caps.ReviewedActions.Actions) != len(wantActions) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
-	wantIDs := make([]pkgactions.ActionID, 0, len(wantObserve))
-	for id := range wantObserve {
+	wantIDs := make([]pkgactions.ActionID, 0, len(wantActions))
+	for id := range wantActions {
 		wantIDs = append(wantIDs, id)
 	}
 	slices.Sort(wantIDs)

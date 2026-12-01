@@ -10,6 +10,7 @@ const (
 	FamilyWorkloadRollback Family = "workload-rollback"
 	FamilyCronJob          Family = "cronjob"
 	FamilyFluxCD           Family = "fluxcd"
+	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
 )
 
@@ -28,6 +29,8 @@ const (
 	ActionCronJobResume             ActionID = "batch/CronJob/resume"
 	ActionCronJobSuspend            ActionID = "batch/CronJob/suspend"
 	ActionCronJobTrigger            ActionID = "batch/CronJob/trigger"
+	ActionNodeCordon                ActionID = "core/Node/cordon"
+	ActionNodeUncordon              ActionID = "core/Node/uncordon"
 	ActionPodEvict                  ActionID = "core/Pod/evict"
 	ActionFluxHelmReleaseResume     ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
 	ActionFluxHelmReleaseSuspend    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
@@ -91,6 +94,8 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionNodeCordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
+	{id: ActionNodeUncordon, actionVersion: 1, family: FamilyNode, scope: ScopeCluster, schema: paramSchemaEmpty, observe: false},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},

@@ -745,8 +745,12 @@ func fetchDynamicTarget(ctx context.Context, def ActionDefinition, call ActionCa
 	if err != nil {
 		return schema.GroupVersionResource{}, "", nil, "", err
 	}
-	targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
-	live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
+	targetDesc := formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name)
+	var ri dynamic.ResourceInterface = call.Client.Resource(gvr)
+	if call.Target.Namespace != "" {
+		ri = call.Client.Resource(gvr).Namespace(call.Target.Namespace)
+	}
+	live, err := ri.Get(ctx, call.Target.Name, metav1.GetOptions{})
 	if err != nil {
 		return schema.GroupVersionResource{}, "", nil, "", ClassifyReadError(err, targetDesc)
 	}

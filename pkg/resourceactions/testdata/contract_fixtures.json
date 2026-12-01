@@ -209,6 +209,32 @@
         "observe": true
       },
       {
+        "id": "core/Node/cordon",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "cordon",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "core/Node/uncordon",
+        "actionVersion": 1,
+        "family": "node",
+        "verb": "uncordon",
+        "scope": "cluster",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "core/Pod/evict",
         "actionVersion": 1,
         "family": "pod-evict",

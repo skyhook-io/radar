@@ -82,6 +82,7 @@ func mountedActionsDiscovery() *fakediscovery.FakeDiscovery {
 	d.Resources = append(d.Resources, &metav1.APIResourceList{
 		GroupVersion: "v1",
 		APIResources: []metav1.APIResource{
+			{Name: "nodes", Kind: "Node", Namespaced: false, Verbs: metav1.Verbs{"get", "list", "patch"}},
 			{Name: "pods", Kind: "Pod", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}},
 			{Name: "pods/eviction", Kind: "Eviction", Namespaced: true, Verbs: metav1.Verbs{"create"}},
 		},
@@ -142,6 +143,17 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			"spec":     map[string]any{"replicas": replicas},
 		}
 	}
+	nodeObj := func(rv string, unschedulable bool) map[string]any {
+		spec := map[string]any{}
+		if unschedulable {
+			spec["unschedulable"] = true
+		}
+		return map[string]any{
+			"apiVersion": "v1", "kind": "Node",
+			"metadata": map[string]any{"name": "worker-1", "uid": "node-uid-1", "resourceVersion": rv, "generation": int64(1)},
+			"spec":     spec,
+		}
+	}
 
 	if r.URL.Path == "/redirected" {
 		s.redirectCount.Add(1)
@@ -161,6 +173,11 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		if s.onDeployGet != nil {
 			s.onDeployGet()
 		}
+	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes/worker-1":
+		s.mu.Lock()
+		s.lastReadUA = r.Header.Get("User-Agent")
+		s.mu.Unlock()
+		writeJSON(http.StatusOK, "", nodeObj("31", false))
 	case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/web-1":
 		s.mu.Lock()
 		s.lastReadUA = r.Header.Get("User-Agent")
@@ -177,6 +194,7 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	case r.Method == http.MethodGet && r.URL.Path == "/apis/policy/v1/namespaces/shop/poddisruptionbudgets":
 		writeJSON(http.StatusOK, "", policyv1.PodDisruptionBudgetList{TypeMeta: metav1.TypeMeta{APIVersion: "policy/v1", Kind: "PodDisruptionBudgetList"}})
 	case (r.Method == http.MethodPatch && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web") ||
+		(r.Method == http.MethodPatch && r.URL.Path == "/api/v1/nodes/worker-1") ||
 		(r.Method == http.MethodPost && r.URL.Path == "/api/v1/namespaces/shop/pods/web-1/eviction"):
 		_, _ = io.ReadAll(r.Body)
 		n := s.writeCount.Add(1)
@@ -217,8 +235,16 @@ func (s *mountedDispatchStub) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 				writeJSON(http.StatusServiceUnavailable, "0", failStatus(503, metav1.StatusReasonServiceUnavailable, nil))
 				return
 			}
+			if r.URL.Path == "/api/v1/nodes/worker-1" {
+				writeJSON(http.StatusOK, "", nodeObj("32", true))
+				return
+			}
 			writeJSON(http.StatusOK, "", depObj("12", 5))
 		default:
+			if r.URL.Path == "/api/v1/nodes/worker-1" {
+				writeJSON(http.StatusOK, "", nodeObj("32", true))
+				return
+			}
 			writeJSON(http.StatusOK, "", depObj("12", 5))
 		}
 	default:
@@ -261,6 +287,7 @@ func previewMountedAction(t *testing.T, handler http.Handler, actionPath string,
 func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T) {
 	scaleTarget := pkgactions.TargetRef{Namespace: "shop", Name: "web"}
 	scaleParams := json.RawMessage(`{"replicas":5}`)
+	nodeTarget := pkgactions.TargetRef{Name: "worker-1"}
 	podTarget := pkgactions.TargetRef{Namespace: "shop", Name: "web-1"}
 
 	t.Run("auth-disabled shared client enforces single write and leaves legacy writes unchanged", func(t *testing.T) {
@@ -272,6 +299,7 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 		}
 		srv := New(Config{DevMode: true})
 		scaleFP := previewMountedAction(t, srv.router, "apps/Deployment/scale", scaleTarget, scaleParams, connID, nil)
+		nodeFP := previewMountedAction(t, srv.router, "core/Node/cordon", nodeTarget, nil, connID, nil)
 		evictFP := previewMountedAction(t, srv.router, "core/Pod/evict", podTarget, nil, connID, nil)
 
 		for _, tc := range []struct {
@@ -288,6 +316,8 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "308_redirect", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "unexpected_409_moved_rv", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"apps/Deployment/scale", scaleTarget, scaleParams, scaleFP, "unexpected_403_plain_text", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
+			{"core/Node/cordon", nodeTarget, nil, nodeFP, "503_retry_after", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
+			{"core/Node/cordon", nodeTarget, nil, nodeFP, "308_redirect", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"core/Pod/evict", podTarget, nil, evictFP, "429_retry_after", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
 			{"core/Pod/evict", podTarget, nil, evictFP, "pdb_429_retry_after", http.StatusTooManyRequests, pkgactions.ErrCodeTemporarilyUnavailable, pkgactions.RetryLater},
 			{"core/Pod/evict", podTarget, nil, evictFP, "307_redirect", http.StatusServiceUnavailable, pkgactions.ErrCodeDispatchUnknown, pkgactions.RetryNone},
@@ -309,11 +339,16 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 			}
 		}
 
-		// Frozen legacy write on the same shared client still retries on 503 + Retry-After.
+		// Frozen legacy writes on the same shared client still retry on 503 + Retry-After.
 		stub.setMode("legacy_retry_then_ok")
 		legacyRec := doMountedHTTP(t, srv.router, "/api/workloads/deployments/shop/web/scale", map[string]any{"replicas": 5}, connID, nil)
 		if legacyRec.Code != http.StatusOK || stub.writeCount.Load() != 2 {
 			t.Fatalf("legacy scale status=%d writes=%d body=%s, want 200/2", legacyRec.Code, stub.writeCount.Load(), legacyRec.Body.String())
+		}
+		stub.setMode("legacy_retry_then_ok")
+		legacyNodeRec := doMountedHTTP(t, srv.router, "/api/nodes/worker-1/cordon", map[string]any{}, connID, nil)
+		if legacyNodeRec.Code != http.StatusOK || stub.writeCount.Load() != 2 {
+			t.Fatalf("legacy cordon status=%d writes=%d body=%s, want 200/2", legacyNodeRec.Code, stub.writeCount.Load(), legacyNodeRec.Body.String())
 		}
 	})
 
@@ -336,6 +371,12 @@ func TestMountedResourceActionsDispatchSafetyProductionClientPaths(t *testing.T)
 				name: "impersonation_dynamic", credMode: pkgauth.CredentialsImpersonate,
 				caller: &auth.User{Username: "alice", Groups: []string{"ops"}}, actionPath: "apps/Deployment/scale",
 				target: scaleTarget, params: scaleParams, modes: []string{"503_retry_after", "307_redirect"},
+				wantImpUser: "alice", wantImpGroup: "ops",
+			},
+			{
+				name: "impersonation_dynamic_node_cordon", credMode: pkgauth.CredentialsImpersonate,
+				caller: &auth.User{Username: "alice", Groups: []string{"ops"}}, actionPath: "core/Node/cordon",
+				target: nodeTarget, modes: []string{"503_retry_after", "307_redirect"},
 				wantImpUser: "alice", wantImpGroup: "ops",
 			},
 			{

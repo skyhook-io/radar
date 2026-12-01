@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
@@ -822,5 +823,494 @@ func TestLegacyHTTPPatchOnlyParityForScalarRoutes(t *testing.T) {
 	}
 	if len(patchPaths) != len(cases) {
 		t.Fatalf("patch count = %d, want %d (%v)", len(patchPaths), len(cases), patchPaths)
+	}
+}
+
+func TestMountedD4NodeCordonUncordonAndLegacyParity(t *testing.T) {
+	var (
+		mu              sync.Mutex
+		nodeUID         = "node-uid-1"
+		nodeRV          = "10"
+		unschedPresent  = false
+		unschedValue    = false
+		deleting        = false
+		omitFalseOnSave = true
+		stripNextPatch  = false
+		denyPatchSAR    = false
+		denyAllGets     = false
+		getCount        = 0
+		patchRVs        []string
+		onPatch         func(sentRV string) (int, map[string]any)
+		sarChecks       []map[string]any
+	)
+
+	makeNode := func() map[string]any {
+		meta := map[string]any{
+			"name":            "worker-1",
+			"uid":             nodeUID,
+			"resourceVersion": nodeRV,
+			"generation":      int64(1),
+		}
+		if deleting {
+			meta["deletionTimestamp"] = "2026-04-15T12:00:00Z"
+		}
+		spec := map[string]any{}
+		if unschedPresent {
+			spec["unschedulable"] = unschedValue
+		}
+		return map[string]any{
+			"apiVersion": "v1",
+			"kind":       "Node",
+			"metadata":   meta,
+			"spec":       spec,
+		}
+	}
+
+	s, calls := setupInProcessK8sStubWithResources(t, []k8s.APIResource{
+		{Group: "", Version: "v1", Kind: "Node", Name: "nodes", Namespaced: false, Verbs: []string{"get", "list", "watch", "patch"}},
+	}, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+
+		if r.Method == http.MethodPost && r.URL.Path == "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews" {
+			var sar map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&sar)
+			spec, _ := sar["spec"].(map[string]any)
+			ra, _ := spec["resourceAttributes"].(map[string]any)
+			sarChecks = append(sarChecks, ra)
+			allowed := true
+			if denyPatchSAR && ra["verb"] == "patch" {
+				allowed = false
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"apiVersion": "authorization.k8s.io/v1",
+				"kind":       "SelfSubjectAccessReview",
+				"status":     map[string]any{"allowed": allowed},
+			})
+			return
+		}
+
+		if r.URL.Path != "/api/v1/nodes/worker-1" {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "code": 404})
+			return
+		}
+
+		switch r.Method {
+		case http.MethodGet:
+			getCount++
+			if denyAllGets {
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "Forbidden", "code": 403})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(makeNode())
+		case http.MethodPatch:
+			body, _ := io.ReadAll(r.Body)
+			var patch map[string]any
+			_ = json.Unmarshal(body, &patch)
+			meta, _ := patch["metadata"].(map[string]any)
+			sentRV, _ := meta["resourceVersion"].(string)
+			patchRVs = append(patchRVs, sentRV)
+
+			if onPatch != nil {
+				status, resp := onPatch(sentRV)
+				if status != 0 {
+					w.WriteHeader(status)
+					_ = json.NewEncoder(w).Encode(resp)
+					return
+				}
+			}
+
+			if !stripNextPatch {
+				if sp, ok := patch["spec"].(map[string]any); ok {
+					if raw, has := sp["unschedulable"]; has {
+						switch v := raw.(type) {
+						case bool:
+							if !v && omitFalseOnSave {
+								unschedPresent = false
+								unschedValue = false
+							} else {
+								unschedPresent = true
+								unschedValue = v
+							}
+						case nil:
+							unschedPresent = false
+							unschedValue = false
+						}
+					}
+				}
+			}
+			nodeRV = nodeRV + "1"
+			_ = json.NewEncoder(w).Encode(makeNode())
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	})
+
+	// Also wire a typed client backed by the same in-process RoundTripper for legacy /api/nodes/{name}/{cordon,uncordon}.
+	typedClient, err := kubernetes.NewForConfig(k8s.GetConfig())
+	if err != nil {
+		t.Fatalf("kubernetes.NewForConfig: %v", err)
+	}
+	prevTyped := k8s.SetTestClient(typedClient)
+	t.Cleanup(func() { k8s.SetTestClient(prevTyped) })
+
+	// 1. Namespace target rejection across access/preview/execute and /observe refusal with zero K8s calls.
+	beforeCalls := len(*calls)
+	dummyFP := &pkgactions.FromPreview{
+		Digest:        "v1:sha256:" + strings.Repeat("a", 64),
+		ActionVersion: 1,
+		APIVersion:    "v1",
+		Preconditions: []json.RawMessage{json.RawMessage(`{"object":{"apiVersion":"v1","kind":"Node","name":"worker-1","uid":"node-uid-1"},"strategy":"resource_version","uid":"node-uid-1","resourceVersion":"10"}`)},
+	}
+	for _, verb := range []string{"cordon", "uncordon"} {
+		for _, tc := range []struct {
+			stage string
+			body  any
+		}{
+			{"access", `{"target":{"namespace":"default","name":"worker-1"}}`},
+			{"preview", `{"target":{"namespace":"default","name":"worker-1"}}`},
+			{"execute", pkgactions.ExecuteRequest{Target: pkgactions.TargetRef{Namespace: "default", Name: "worker-1"}, ExecutionID: "exec-ns-reject", FromPreview: dummyFP}},
+		} {
+			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/"+verb+"/"+tc.stage, tc.body, nil)
+			if rec.Code != http.StatusBadRequest || decodeD4Error(t, rec).Code != pkgactions.ErrCodeInvalidRequest {
+				t.Fatalf("%s/%s with namespace: status=%d body=%s", verb, tc.stage, rec.Code, rec.Body.String())
+			}
+		}
+		obsRec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/"+verb+"/observe",
+			pkgactions.ObserveRequest{ExecutionID: "exec-obs-node", Target: pkgactions.TargetRef{Name: "worker-1"}, FromPreview: dummyFP}, nil)
+		if obsRec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, obsRec).Code != pkgactions.ErrCodeActionNotApplicable {
+			t.Fatalf("%s/observe: status=%d body=%s", verb, obsRec.Code, obsRec.Body.String())
+		}
+	}
+	if len(*calls) != beforeCalls {
+		t.Fatalf("rejected cluster-scope / observe calls unexpectedly hit Kubernetes: %+v", (*calls)[beforeCalls:])
+	}
+
+	// 2. Named cluster-scoped SSAR (/access): get + patch on nodes/worker-1 with empty namespace.
+	for _, verb := range []string{"cordon", "uncordon"} {
+		mu.Lock()
+		sarChecks = nil
+		denyPatchSAR = false
+		mu.Unlock()
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/"+verb+"/access", `{"target":{"name":"worker-1"}}`, nil)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"allowed"}` {
+			t.Fatalf("%s/access allowed: status=%d body=%s", verb, rec.Code, rec.Body.String())
+		}
+		mu.Lock()
+		gotChecks := append([]map[string]any(nil), sarChecks...)
+		mu.Unlock()
+		if len(gotChecks) != 2 {
+			t.Fatalf("%s/access SAR count = %d, want 2 (%+v)", verb, len(gotChecks), gotChecks)
+		}
+		wantVerbs := []string{"get", "patch"}
+		for i, wantVerb := range wantVerbs {
+			ra := gotChecks[i]
+			ns, _ := ra["namespace"].(string)
+			grp, _ := ra["group"].(string)
+			if grp != "" || ra["version"] != "v1" || ra["resource"] != "nodes" || ns != "" || ra["name"] != "worker-1" || ra["verb"] != wantVerb {
+				t.Fatalf("%s/access SAR[%d] = %+v, want group=\"\" version=v1 resource=nodes namespace=\"\" name=worker-1 verb=%s", verb, i, ra, wantVerb)
+			}
+		}
+
+		mu.Lock()
+		denyPatchSAR = true
+		mu.Unlock()
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/"+verb+"/access", `{"target":{"name":"worker-1"}}`, nil)
+		if rec.Code != http.StatusOK || strings.TrimSpace(rec.Body.String()) != `{"access":"denied"}` {
+			t.Fatalf("%s/access denied: status=%d body=%s", verb, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. Successful cordon (omitted spec.unschedulable -> true) + noop when already cordoned.
+	rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cordon preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"namespace"`) {
+		t.Fatalf("cluster-scoped cordon preview must omit namespace: %s", rec.Body.String())
+	}
+	var cordonPrev pkgactions.PreviewResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &cordonPrev); err != nil {
+		t.Fatal(err)
+	}
+	if cordonPrev.Target.Namespace != "" || cordonPrev.Target.Name != "worker-1" || cordonPrev.Target.UID != "node-uid-1" || cordonPrev.Target.APIVersion != "v1" {
+		t.Fatalf("cordon preview target = %+v", cordonPrev.Target)
+	}
+	if !strings.Contains(cordonPrev.Summary, "Node worker-1") || !strings.Contains(strings.ToLower(cordonPrev.Summary), "unschedulable") || strings.Contains(cordonPrev.Summary, "/worker-1") {
+		t.Fatalf("cordon summary should explain scheduling change without slash: %q", cordonPrev.Summary)
+	}
+	if len(cordonPrev.Facts) != 0 {
+		t.Fatalf("cluster-scoped node cordon facts = %+v, want empty", cordonPrev.Facts)
+	}
+	if len(cordonPrev.Changes) != 1 || len(cordonPrev.Changes[0].Deltas) != 1 ||
+		cordonPrev.Changes[0].Deltas[0].Path != "/spec/unschedulable" ||
+		cordonPrev.Changes[0].Deltas[0].Before != false || cordonPrev.Changes[0].Deltas[0].After != true {
+		t.Fatalf("cordon preview changes = %+v", cordonPrev.Changes)
+	}
+	if pre := decodeTestPrecondition(t, cordonPrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion || pre.UID != "node-uid-1" || pre.ResourceVersion != "10" || pre.Object.Namespace != "" {
+		t.Fatalf("cordon precondition = %+v", pre)
+	}
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-cordon-1", FromPreview: &cordonPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("cordon execute = %d: %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `"namespace"`) {
+		t.Fatalf("cluster-scoped cordon execute must omit namespace: %s", rec.Body.String())
+	}
+	var cordonExec pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &cordonExec)
+	if cordonExec.Outcome != pkgactions.OutcomeApplied || len(cordonExec.Effects) != 1 || cordonExec.Effects[0].Object.Kind != "Node" || cordonExec.Effects[0].Object.Name != "worker-1" {
+		t.Fatalf("cordon execute resp = %+v", cordonExec)
+	}
+	lastCall := (*calls)[len(*calls)-1]
+	if lastCall.Method != http.MethodPatch || lastCall.Path != "/api/v1/nodes/worker-1" || lastCall.ContentType != "application/merge-patch+json" ||
+		!strings.Contains(lastCall.Body, `"uid":"node-uid-1"`) || !strings.Contains(lastCall.Body, `"resourceVersion":"10"`) || !strings.Contains(lastCall.Body, `"unschedulable":true`) {
+		t.Fatalf("cordon PATCH = %+v", lastCall)
+	}
+
+	// Already cordoned -> noop with zero PATCHes.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+	var cordonNoopPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &cordonNoopPrev)
+	if strings.Contains(cordonNoopPrev.Summary, "/worker-1") || !strings.Contains(cordonNoopPrev.Summary, "Node worker-1") {
+		t.Fatalf("cordon noop summary = %q", cordonNoopPrev.Summary)
+	}
+	beforeNoop := len(*calls)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-cordon-noop", FromPreview: &cordonNoopPrev.FromPreview,
+	}, nil)
+	var cordonNoopExec pkgactions.ExecuteResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &cordonNoopExec)
+	if rec.Code != http.StatusOK || cordonNoopExec.Outcome != pkgactions.OutcomeNoop {
+		t.Fatalf("cordon noop = (%d, %+v)", rec.Code, cordonNoopExec)
+	}
+	for _, c := range (*calls)[beforeNoop:] {
+		if c.Method == http.MethodPatch {
+			t.Fatalf("cordon noop unexpectedly dispatched PATCH: %+v", c)
+		}
+	}
+
+	// 4. Successful uncordon: reviewed API sends spec.unschedulable=false and accepts BOTH
+	// typed storage omitting the zero-value field and storage retaining explicit false.
+	for _, tc := range []struct {
+		name            string
+		omitFalseOnSave bool
+	}{
+		{"typed_storage_omits_false", true},
+		{"storage_retains_explicit_false", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			unschedPresent = true
+			unschedValue = true
+			omitFalseOnSave = tc.omitFalseOnSave
+			mu.Unlock()
+
+			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/uncordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("uncordon preview = %d: %s", rec.Code, rec.Body.String())
+			}
+			var uncPrev pkgactions.PreviewResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &uncPrev)
+			if !strings.Contains(uncPrev.Summary, "Node worker-1") || !strings.Contains(strings.ToLower(uncPrev.Summary), "schedulable") || strings.Contains(uncPrev.Summary, "/worker-1") {
+				t.Fatalf("uncordon summary should explain scheduling change without slash: %q", uncPrev.Summary)
+			}
+			if uncPrev.Changes[0].Deltas[0].Before != true || uncPrev.Changes[0].Deltas[0].After != false {
+				t.Fatalf("uncordon delta = %+v", uncPrev.Changes[0].Deltas[0])
+			}
+
+			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/uncordon/execute", pkgactions.ExecuteRequest{
+				Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-uncordon-" + tc.name, FromPreview: &uncPrev.FromPreview,
+			}, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("uncordon execute = %d: %s", rec.Code, rec.Body.String())
+			}
+			var uncExec pkgactions.ExecuteResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &uncExec)
+			if uncExec.Outcome != pkgactions.OutcomeApplied {
+				t.Fatalf("uncordon outcome = %q, want applied", uncExec.Outcome)
+			}
+			lastPatch := (*calls)[len(*calls)-1]
+			if lastPatch.Method != http.MethodPatch || lastPatch.ContentType != "application/merge-patch+json" || !strings.Contains(lastPatch.Body, `"unschedulable":false`) {
+				t.Fatalf("uncordon PATCH = %+v, want merge-patch with unschedulable:false", lastPatch)
+			}
+
+			// Resulting stored state (omitted or explicit false) is read as schedulable:
+			// uncordon becomes noop and cordon sees before:false -> after:true.
+			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/uncordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("post-uncordon preview = %d: %s", rec.Code, rec.Body.String())
+			}
+			var afterUncPrev pkgactions.PreviewResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &afterUncPrev); err != nil {
+				t.Fatalf("decode post-uncordon preview: %v", err)
+			}
+			if afterUncPrev.Changes == nil || len(afterUncPrev.Changes) != 0 {
+				t.Fatalf("post-uncordon changes = %#v, want empty array", afterUncPrev.Changes)
+			}
+			beforeNoopCalls := len(*calls)
+			rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/uncordon/execute", pkgactions.ExecuteRequest{
+				Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-uncordon-noop-" + tc.name, FromPreview: &afterUncPrev.FromPreview,
+			}, nil)
+			var afterUncExec pkgactions.ExecuteResponse
+			_ = json.Unmarshal(rec.Body.Bytes(), &afterUncExec)
+			if rec.Code != http.StatusOK || afterUncExec.Outcome != pkgactions.OutcomeNoop {
+				t.Fatalf("post-uncordon noop = (%d, %+v)", rec.Code, afterUncExec)
+			}
+			for _, c := range (*calls)[beforeNoopCalls:] {
+				if c.Method == http.MethodPatch {
+					t.Fatalf("post-uncordon noop dispatched PATCH: %+v", c)
+				}
+			}
+		})
+	}
+
+	// 5. Status churn: RV moves between preview and execute and conflicts once on status churn,
+	// keeping digest unchanged and succeeding on the single guarded retry with the fresh RV.
+	mu.Lock()
+	nodeRV = "20"
+	unschedPresent = false
+	unschedValue = false
+	omitFalseOnSave = true
+	mu.Unlock()
+
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+	var churnPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &churnPrev)
+
+	mu.Lock()
+	nodeRV = "21" // status churn after preview
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+	var churnPrev2 pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &churnPrev2)
+	if churnPrev2.FromPreview.Digest != churnPrev.FromPreview.Digest {
+		t.Fatalf("digest changed on status-only RV churn: %s != %s", churnPrev2.FromPreview.Digest, churnPrev.FromPreview.Digest)
+	}
+
+	mu.Lock()
+	patchRVs = nil
+	attempt := 0
+	onPatch = func(string) (int, map[string]any) {
+		attempt++
+		if attempt == 1 {
+			nodeRV = "22"
+			return http.StatusConflict, map[string]any{
+				"kind": "Status", "apiVersion": "v1", "status": "Failure",
+				"message": `Operation cannot be fulfilled on nodes "worker-1": the object has been modified`,
+				"reason":  "Conflict", "code": 409,
+			}
+		}
+		return 0, nil
+	}
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-node-churn-retry", FromPreview: &churnPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status churn retry status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	gotRVs := append([]string(nil), patchRVs...)
+	onPatch = nil
+	mu.Unlock()
+	if len(gotRVs) != 2 || gotRVs[0] != "21" || gotRVs[1] != "22" {
+		t.Fatalf("node churn patchRVs = %v, want [21 22]", gotRVs)
+	}
+
+	// 6. Digest mismatch (concurrent scheduling state change) and target replacement (UID change).
+	// churnPrev expected before:false -> after:true, while node is now cordoned (unschedulable:true).
+	mu.Lock()
+	patchRVs = nil
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-node-mismatch", FromPreview: &churnPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("digest mismatch status=%d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("digest mismatch err = %+v", e)
+	}
+	if len(patchRVs) != 0 {
+		t.Fatalf("digest mismatch dispatched %d PATCHes, want 0", len(patchRVs))
+	}
+
+	mu.Lock()
+	nodeUID = "node-uid-2"
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-node-replaced", FromPreview: &churnPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodeTargetReplaced {
+		t.Fatalf("replaced node: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "/worker-1") {
+		t.Fatalf("replaced node message has stray slash: %s", rec.Body.String())
+	}
+
+	// 7. Terminating node & unconfirmed (stripped) write error formatting.
+	mu.Lock()
+	nodeUID = "node-uid-1"
+	unschedPresent = false
+	unschedValue = false
+	deleting = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/preview", `{"target":{"name":"worker-1"}}`, nil)
+	if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable ||
+		!strings.Contains(rec.Body.String(), "Node worker-1 is terminating") {
+		t.Fatalf("terminating node: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	mu.Lock()
+	deleting = false
+	stripNextPatch = true
+	mu.Unlock()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/core/Node/cordon/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Name: "worker-1"}, ExecutionID: "exec-node-stripped", FromPreview: &churnPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stripped node write status=%d, want 503: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeDispatchUnknown || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchUnknown || strings.Contains(e.Message, "/worker-1") {
+		t.Fatalf("stripped node write err = %+v", e)
+	}
+
+	// 8. Legacy HTTP /api/nodes/{name}/{cordon,uncordon}: PATCH-only (zero GETs), strategic merge patch, true/null wire payloads.
+	mu.Lock()
+	stripNextPatch = false
+	denyAllGets = true
+	getCount = 0
+	mu.Unlock()
+	beforeLegacy := len(*calls)
+
+	for _, tc := range []struct {
+		path     string
+		wantMsg  string
+		wantBody string
+	}{
+		{"/api/nodes/worker-1/cordon", `"Node cordoned"`, `{"spec":{"unschedulable":true}}`},
+		{"/api/nodes/worker-1/uncordon", `"Node uncordoned"`, `{"spec":{"unschedulable":null}}`},
+	} {
+		rec := doD4Request(t, s.router, http.MethodPost, tc.path, ``, nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), tc.wantMsg) {
+			t.Fatalf("legacy POST %s = (%d, %s), want 200 with %s", tc.path, rec.Code, rec.Body.String(), tc.wantMsg)
+		}
+		gotCall := (*calls)[len(*calls)-1]
+		if gotCall.Method != http.MethodPatch || gotCall.Path != "/api/v1/nodes/worker-1" ||
+			gotCall.ContentType != "application/strategic-merge-patch+json" || gotCall.Body != tc.wantBody {
+			t.Fatalf("legacy POST %s sent %+v, want SMP %s", tc.path, gotCall, tc.wantBody)
+		}
+	}
+	mu.Lock()
+	legacyGets := getCount
+	mu.Unlock()
+	if legacyGets != 0 || len(*calls)-beforeLegacy != 2 {
+		t.Fatalf("legacy node routes issued gets=%d totalCalls=%d, want 0/2", legacyGets, len(*calls)-beforeLegacy)
 	}
 }
