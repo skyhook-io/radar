@@ -144,7 +144,7 @@ func NewDegradedMemoryStore(maxSize int, reason string) *pkgtimeline.MemoryStore
 
 var (
 	globalStoreInitMu sync.Mutex
-	globalStore       EventStore
+	globalStore       = newStoreBinding()
 	globalStoreOnce   sync.Once
 	globalStoreMu     sync.Mutex
 	globalConfig      StoreConfig
@@ -155,8 +155,17 @@ var (
 
 // InitStore initializes the global event store
 func InitStore(cfg StoreConfig) error {
+	return CaptureStore().InitStore(cfg)
+}
+
+func (b *StoreBinding) InitStore(cfg StoreConfig) error {
 	globalStoreInitMu.Lock()
 	defer globalStoreInitMu.Unlock()
+
+	// A retired binding never installs a store over its successor.
+	if b == nil || b != CaptureStore() {
+		return nil
+	}
 
 	globalStoreOnce.Do(func() {
 		globalConfig = cfg
@@ -323,40 +332,87 @@ func HistoryEvictedThrough() time.Time {
 	return time.Time{}
 }
 
-// GetStore returns the global event store instance.
-func GetStore() EventStore {
+// StoreBinding belongs to one timeline initialization. PostgreSQL can become
+// available after the informers start, so they capture the binding and resolve
+// its store for each change. ResetStore leaves old bindings with their store and metrics.
+type StoreBinding struct {
+	retired                         atomic.Bool
+	store                           EventStore
+	metrics                         *EventMetrics
+	deletedWhileUnavailable         map[string]struct{}
+	deletedWhileUnavailableOverflow bool
+}
+
+func newStoreBinding() *StoreBinding {
+	return &StoreBinding{metrics: newEventMetrics()}
+}
+
+func CaptureStore() *StoreBinding {
 	globalStoreMu.Lock()
 	defer globalStoreMu.Unlock()
 	return globalStore
 }
 
-// setGlobalStore assigns the global store under the same lock GetStore/ResetStore
-// use. The InitStore write and concurrent GetStore reads (informer callbacks on
-// other goroutines) would otherwise race on the bare global.
+func (b *StoreBinding) Retired() bool {
+	return b.retired.Load()
+}
+
+func (b *StoreBinding) Store() EventStore {
+	globalStoreMu.Lock()
+	defer globalStoreMu.Unlock()
+	return b.store
+}
+
+// GetStore returns the global event store instance.
+func GetStore() EventStore {
+	globalStoreMu.Lock()
+	defer globalStoreMu.Unlock()
+	return globalStore.store
+}
+
 func setGlobalStore(s EventStore) {
 	globalStoreMu.Lock()
-	globalStore = s
+	globalStore.store = s
 	globalStoreMu.Unlock()
 }
 
-// ResetStore stops and clears the event store.
-// This must be called before reinitializing when switching contexts.
+// SetStoreForTest lets a test wrap the current store to control when an operation runs.
+func SetStoreForTest(s EventStore) {
+	setGlobalStore(s)
+}
+
+// ResetStore stops and clears the event store and replaces its metrics.
 func ResetStore() {
+	CaptureStore().Close()
+}
+
+// Close retires b and closes its store, if b is still the installed binding;
+// closing a binding that a later one already replaced does nothing, so a late
+// close can't take down its successor's store. The init lock is held until the
+// store has closed, so a persistent store finishes writing before the same
+// database or file can be opened again.
+func (b *StoreBinding) Close() {
+	if b == nil {
+		return
+	}
 	globalStoreInitMu.Lock()
 	defer globalStoreInitMu.Unlock()
-
+	if b != CaptureStore() {
+		return
+	}
 	stopPostgresReconnect()
 
 	globalStoreMu.Lock()
-	store := globalStore
-	globalStore = nil
+	b.retired.Store(true)
+	store := b.store
+	globalStore = newStoreBinding()
 	observationStartNanos.Store(0)
 	globalStoreOnce = sync.Once{}
 	globalStoreErr = nil
 	globalStoreMu.Unlock()
 
-	// Closed outside the lock: Close waits for the store's background writer,
-	// and a write failing there calls back into GetStore.
+	// Closed outside globalStoreMu: Close waits for the store's background
+	// writer, and a write failing there calls back into GetStore.
 	if store != nil {
 		if err := store.Close(); err != nil {
 			log.Printf("Warning: error closing event store: %v", err)
@@ -365,12 +421,6 @@ func ResetStore() {
 	// Again once the store is cleared: a write failing against the old store
 	// between the two can start a watch on it.
 	stopPostgresOutageWatch()
-}
-
-// ReinitStore reinitializes the event store after a context switch.
-// Must call ResetStore first.
-func ReinitStore(cfg StoreConfig) error {
-	return InitStore(cfg)
 }
 
 // RecordEvent is a convenience function to record an event to the global store

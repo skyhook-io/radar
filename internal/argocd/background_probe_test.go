@@ -25,12 +25,12 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/kubernetes"
+
 	"k8s.io/client-go/kubernetes/fake"
+
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/internal/config"
-	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/pkg/argoapi"
 )
 
@@ -261,7 +261,7 @@ func TestPrewarm_FailureDoesNotThrottleTheFirstRead(t *testing.T) {
 	fwd := m.dropConnectionLocked()
 	m.mu.Unlock()
 	if fwd != nil {
-		fwd.stop()
+		fwd.Stop()
 	}
 	_, _ = m.ApplicationHealthCached(context.Background(), billing) // starts a connect that fails
 	waitForBackgroundProbe(t, m)
@@ -377,8 +377,11 @@ func TestSlowRecheckKeepsTheWorkingClient(t *testing.T) {
 // A background re-check that finds the server slow keeps the connection
 // and records no connect failure: if the connection is later lost for
 // another reason (a port-forward exiting), reads say "connecting" again
-// rather than repeat an old timeout. Takes probeEndpointTimeout (8s).
+// rather than repeat an old timeout.
 func TestSlowRecheck_LeavesNoFailureBehind(t *testing.T) {
+	previousTimeout := probeEndpointTimeout
+	probeEndpointTimeout = time.Second
+	t.Cleanup(func() { probeEndpointTimeout = previousTimeout })
 	if testing.Short() {
 		t.Skip("waits for the reachability probe's own timeout")
 	}
@@ -406,7 +409,7 @@ func TestSlowRecheck_LeavesNoFailureBehind(t *testing.T) {
 	fwd := m.dropConnectionLocked() // what a port-forward exit does
 	m.mu.Unlock()
 	if fwd != nil {
-		fwd.stop()
+		fwd.Stop()
 	}
 	a.slow.Store(false)
 	if _, err := m.ManagedResourcesCached(context.Background(), q); !errors.Is(err, ErrConnecting) {
@@ -425,7 +428,7 @@ func TestSlowRecheckThroughAPortForwardKeepsTheConnection(t *testing.T) {
 	m.SetConfig(srv.URL, "argo-secret", false, true)
 	mustConnect(t, m)
 	stopped := make(chan struct{})
-	fwd := &activeForward{localPort: 1, stopCh: make(chan struct{}), cancel: func() { close(stopped) }}
+	fwd := &testForward{localPort: 1, cancel: func() { close(stopped) }}
 	m.mu.Lock()
 	m.forward = fwd
 	// The forward belongs to a discovered connection: no URL configured,
@@ -493,22 +496,22 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 				Spec:       corev1.ServiceSpec{Ports: []corev1.ServicePort{{Name: "http", Port: 80}}},
 			}
 			k8sc := fake.NewSimpleClientset(svc)
-			m.k8sClient = func() kubernetes.Interface { return k8sc }
+			m.clusterClients = func() probeCluster { return probeCluster{k8sClient: k8sc} }
 			var stoppedMu sync.Mutex
 			stopped := map[int]bool{}
 			targets := []int{port(oldSrv), port(freshSrv)}
-			m.portForward = func(context.Context, probeSnapshot, string, string, int) (*activeForward, error) {
+			m.portForward = func(context.Context, probeSnapshot, string, string, int) (activeForward, error) {
 				if len(targets) == 0 {
 					return nil, errors.New("no more forwards")
 				}
 				p := targets[0]
 				targets = targets[1:]
-				fwd := &activeForward{localPort: p, stopCh: make(chan struct{}), cancel: func() {
+				fwd := &testForward{localPort: p, cancel: func() {
 					stoppedMu.Lock()
 					stopped[p] = true
 					stoppedMu.Unlock()
 				}}
-				fwd.exited.Store(tc.newExits && p == port(freshSrv))
+				fwd.exited = tc.newExits && p == port(freshSrv)
 				return fwd, nil
 			}
 			m.SetConfig("", "argo-secret", false, true)
@@ -516,7 +519,7 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 			m.mu.Lock()
 			oldClient, oldForward := m.client, m.forward
 			m.mu.Unlock()
-			if oldForward == nil || oldForward.localPort != port(oldSrv) {
+			if oldForward == nil || oldForward.Info().LocalPort != port(oldSrv) {
 				t.Fatalf("connected through %+v, want a forward to the first server", oldForward)
 			}
 
@@ -536,7 +539,7 @@ func TestSlowRecheckThroughAPortForward_ReplacesOnlyAVerifiedForward(t *testing.
 				if err != nil {
 					t.Fatalf("probe = %v, want the new forward to connect", err)
 				}
-				if forward == nil || forward.localPort != port(freshSrv) || client == oldClient {
+				if forward == nil || forward.Info().LocalPort != port(freshSrv) || client == oldClient {
 					t.Fatal("the verified new forward must replace the dead one")
 				}
 				if !stopped[port(oldSrv)] {
@@ -978,25 +981,23 @@ func TestIsTransportFailure(t *testing.T) {
 // A certificate Radar can't verify is a failed read, but asking again won't
 // fix it, so pages don't keep asking.
 func TestReadMayRecover_CertificateFailureNeedsTheUser(t *testing.T) {
+	m := newTestManager(config.Config{})
+	t.Cleanup(m.Reset)
 	wrap := func(err error) error {
 		return fmt.Errorf("argoapi: GET /x: %w", &url.Error{Op: "Get", URL: "http://a", Err: err})
 	}
-	if ReadMayRecover(wrap(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}})) {
+	if m.ReadMayRecover(wrap(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}})) {
 		t.Error("certificate failure: want no retry")
 	}
-	if !ReadMayRecover(wrap(context.DeadlineExceeded)) {
+	if !m.ReadMayRecover(wrap(context.DeadlineExceeded)) {
 		t.Error("timeout: want retry")
 	}
-	if !ReadMayRecover(fmt.Errorf("%w: /x returned 503", argoapi.ErrGatewayUnavailable)) {
+	if !m.ReadMayRecover(fmt.Errorf("%w: /x returned 503", argoapi.ErrGatewayUnavailable)) {
 		t.Error("gateway 503: want retry")
 	}
 	// While the shared connection is being retried, a page asks again even
 	// for an answer that isn't a transport failure, but never for a
 	// certificate failure.
-	previous := defaultManager
-	defaultManager = newTestManager(config.Config{})
-	t.Cleanup(func() { defaultManager.Reset(); defaultManager = previous })
-	m := defaultManager
 	m.SetConfig("http://127.0.0.1:1", "argo-secret", false, true)
 	m.mu.Lock()
 	m.startBackgroundProbeLocked(true)
@@ -1006,10 +1007,10 @@ func TestReadMayRecover_CertificateFailureNeedsTheUser(t *testing.T) {
 	if !m.Retrying() {
 		t.Fatal("setup: want the shared connection retrying")
 	}
-	if !ReadMayRecover(errors.New("argoapi: /x returned 500")) {
+	if !m.ReadMayRecover(errors.New("argoapi: /x returned 500")) {
 		t.Error("retrying: want the page to ask again")
 	}
-	if ReadMayRecover(wrap(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}})) {
+	if m.ReadMayRecover(wrap(&tls.CertificateVerificationError{Err: x509.UnknownAuthorityError{}})) {
 		t.Error("certificate failure while retrying: want no retry")
 	}
 }
@@ -1078,7 +1079,7 @@ func TestDiscover_NothingToConnectToIsNotRetried(t *testing.T) {
 	})
 	for name, client := range map[string]*fake.Clientset{"no Service": fake.NewSimpleClientset(), "list forbidden": forbidden} {
 		m := newTestManager(config.Config{})
-		_, _, err := m.discover(context.Background(), probeSnapshot{k8sClient: client})
+		_, _, err := m.discover(context.Background(), probeSnapshot{probeCluster: probeCluster{k8sClient: client}})
 		if !errors.Is(err, ErrUnreachable) {
 			t.Errorf("%s: discover = %v, want ErrUnreachable", name, err)
 		}
@@ -1133,7 +1134,7 @@ func TestRead_NotCachedAfterItsConnectionWasDropped(t *testing.T) {
 	fwd := m.dropConnectionLocked() // what a re-check that found it gone does
 	m.mu.Unlock()
 	if fwd != nil {
-		fwd.stop()
+		fwd.Stop()
 	}
 	a.slow.Store(false)
 	if err := <-done; err != nil {
@@ -1144,27 +1145,6 @@ func TestRead_NotCachedAfterItsConnectionWasDropped(t *testing.T) {
 	m.mu.Unlock()
 	if cached != 0 {
 		t.Fatalf("%d entries cached from a dropped connection, want 0", cached)
-	}
-}
-
-// A settings reload that fails (Kubernetes disconnected, a context switch
-// under way) must not hold back the next connect for the retry interval.
-func TestBackgroundProbe_FailedReloadDoesNotThrottle(t *testing.T) {
-	previous := defaultManager
-	defaultManager = newTestManager(config.Config{})
-	t.Cleanup(func() { defaultManager.Reset(); defaultManager = previous })
-	m := defaultManager
-	m.SetConfig("http://127.0.0.1:1", "argo-secret", false, true)
-	connections.RegisterRefresh(func(config.Integration) error { return errors.New("context switch in progress") })
-	t.Cleanup(func() { connections.RegisterRefresh(nil) })
-
-	m.Get()
-	waitForBackgroundProbe(t, m)
-	m.mu.Lock()
-	next := m.nextProbe
-	m.mu.Unlock()
-	if !next.IsZero() {
-		t.Fatalf("a failed reload armed the retry throttle until %s", next)
 	}
 }
 
@@ -1246,17 +1226,10 @@ func TestBackgroundProbe_RedactsTheTokenItProbedWith(t *testing.T) {
 	}))
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
-	previous := defaultManager
-	defaultManager = newTestManager(config.Config{})
-	t.Cleanup(func() { defaultManager.Reset(); defaultManager = previous })
-	m := defaultManager
-	m.SetConfig(srv.URL, "token-before-reload", false, true)
-	connections.RegisterRefresh(func(config.Integration) error {
-		m.SetConfig(srv.URL, "token-after-reload", false, true)
-		return nil
-	})
-	t.Cleanup(func() { connections.RegisterRefresh(nil) })
+	m := newTestManager(config.Config{})
+	t.Cleanup(m.Reset)
 
+	m.SetConfig(srv.URL, "token-after-reload", false, true)
 	m.Get() // starts the background probe
 	deadline := time.Now().Add(2 * time.Second)
 	for {

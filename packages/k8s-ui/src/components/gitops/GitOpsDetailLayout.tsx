@@ -1,13 +1,42 @@
-import { useEffect, type ComponentType, type ReactNode } from 'react'
+import { useEffect, useId, useState, type ComponentType, type ReactNode } from 'react'
 import { ArrowDownUp, Clock3, GitBranch, GitCommit, Loader2, Pause, Play, RefreshCw, Settings, Trash2, XCircle, Zap } from 'lucide-react'
 import { Collapse, CollapseChevron, useDisclosure } from '../ui/Collapse'
+import { gitOpsDenialMessage, uniqueGitOpsPermissions, type GitOpsPermission } from '../../utils/gitops-permissions'
 import { PaneLoader } from '../ui/PaneLoader'
+import { AlertBanner } from '../ui/drawer-components'
 
 import { HealthStatusBadge, SyncStatusBadge } from './GitOpsStatusBadge'
 import { GitOpsIssuesBand, GitOpsStatusStrip } from './insights'
 import { GitOpsHealthSourceNotice } from './GitOpsHealthSourceNotice'
 import { Tooltip } from '../ui/Tooltip'
+import { RadarUpgradeNote, radarUpgradeNoteText } from '../ui/RadarUpgradeNote'
 import type { GitOpsHealthStatus, GitOpsInsight, GitOpsIssue, GitOpsRemediation, SyncStatus } from '../../types'
+import type { RadarUpgradeRequirement } from '../../types/fetch-error'
+
+function argoAutoSyncControllerNote(controller: ArgoActionHandlers['autoSyncController'], enabling = false): string {
+  if (!controller) return ''
+  if (controller.kind === 'ApplicationSet') {
+    return enabling
+      ? ` ApplicationSet ${controller.name} may overwrite this setting. Enabling may apply pending changes immediately and bypass ApplicationSet rollout ordering. Review its template and rollout policy first.`
+      : ` ApplicationSet ${controller.name} may overwrite this setting or control when this Application syncs. Review its template and rollout policy before changing auto-sync.`
+  }
+  return ` Application ${controller.name} manages this one from Git and may overwrite this setting when it syncs. Review its source before changing auto-sync.`
+}
+
+function argoResumeDescription(suspended: boolean, settings: ArgoActionHandlers['resumeSettings']): string {
+  if (suspended) return 'Turn auto-sync back on with its current or saved settings.'
+  if (!settings) return 'Turn on automated sync, so Argo applies new commits from Git.'
+  return `Argo applies new commits${settings.selfHeal ? ' and reverts live edits (self-heal)' : ''}. Resources removed from Git are ${settings.prune ? 'deleted (prune on)' : 'kept (prune off)'}.`
+}
+
+const ARGO_ACTION_LABELS: Record<string, string> = {
+  sync: 'sync',
+  refresh: 'refresh',
+  terminate: 'terminate a sync',
+  suspend: 'change auto-sync',
+  resume: 'change auto-sync',
+  rollback: 'roll back',
+}
 
 // ---------------------------------------------------------------------------
 // Props
@@ -20,8 +49,9 @@ export interface GitOpsDetailIdentity {
   name: string
   // toolLabel: "ArgoCD" | "FluxCD" — passed through as a chip; kept as a
   // free string so future tools (Komodor, Argo Workflows, etc.) don't need
-  // an enum bump here.
-  toolLabel: string
+  // an enum bump here. Omitted for a root that is not a GitOps resource,
+  // which hides the tool/kind chip.
+  toolLabel?: string
   // kindLabel: human-facing kind (e.g. "Application"). Caller does the
   // lookup against its API resource catalog.
   kindLabel: string
@@ -75,11 +105,22 @@ export interface ArgoActionHandlers {
   terminating: boolean
   suspending: boolean
   resuming: boolean
-  // autoSyncEnabled: caller derives from spec.syncPolicy.automated.
+  // autoSyncEnabled: caller derives via isArgoAutoSyncEnabled.
   autoSyncEnabled: boolean
   // isRunning: caller derives from status.operationState.phase === 'Running'.
   isRunning: boolean
   operationInProgress?: boolean
+  // Set when the connected Radar is too old to turn this app's auto-sync back
+  // on (isArgoAutoSyncSwitchedOff): Enable auto-sync renders disabled, with
+  // the upgrade note under the actions.
+  resumeUpgrade?: RadarUpgradeRequirement | null
+  // What Enable auto-sync turns on when Radar didn't suspend the app
+  // (argoResumeSettings). Without it the tooltip makes no prune claim.
+  resumeSettings?: { prune: boolean; selfHeal: boolean } | null
+  resumeBlockedReason?: string
+  // The Argo CD object that can turn auto-sync back on after Disable
+  // (argoAutoSyncController); its tooltip names it.
+  autoSyncController?: { kind: 'ApplicationSet' | 'Application'; name: string } | null
 }
 
 export interface FluxActionHandlers {
@@ -117,11 +158,15 @@ export interface GitOpsDetailLayoutProps {
   terminatingActionTooltip: string
 
   // Spec/config row
-  detail: GitOpsDetailMetadata
+  // Omitted for a root that is not a GitOps resource, which hides the
+  // spec/config facts row.
+  detail?: GitOpsDetailMetadata
 
   // Insights — drives StatusStrip + IssuesBand
   insight: GitOpsInsight | null
   insightLoading: boolean
+  // Tree warnings are independent of the insights request's success.
+  warnings?: string[]
   // Issue interactions — caller wires onSelectIssue to jump to Changes tab
   // and highlight the affected resource.
   onSelectIssue?: (issue: GitOpsIssue) => void
@@ -154,6 +199,23 @@ export interface GitOpsDetailLayoutProps {
   isFlux: boolean
   isFluxWorkload: boolean  // Kustomization | HelmRelease — gates the
                             // "Sync with source" button
+  /**
+   * Buttons gate on these capability action keys: selective sync → `sync`,
+   * hard refresh → `refresh`, resource validation → `validate`, Flux source chain → `sync-with-source`.
+   * A non-empty string disables with that reason; absent or empty means not restricted.
+   */
+  actionDisabledReasons?: Record<string, string | undefined>
+  permissionCheckUnavailable?: boolean
+  /**
+   * Explanatory data for the restriction panel, keyed like actionDisabledReasons;
+   * buttons gate on actionDisabledReasons. Denied lists operations checked and denied;
+   * a denied read can hide later Flux source hops. Unsupported actions are not role restrictions.
+   */
+  actionPermissions?: Record<string, {
+    allowed?: boolean
+    unsupported?: boolean
+    denied?: GitOpsPermission[]
+  }>
   argo?: ArgoActionHandlers
   flux?: FluxActionHandlers
 
@@ -226,6 +288,7 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
     detail,
     insight,
     insightLoading,
+    warnings,
     onSelectIssue,
     onRemediate,
     remediationPending,
@@ -264,6 +327,28 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
   // nothing to open, so the header must not announce expanded.
   const helmValuesShown = !!helmValuesOpen && !!helmValuesContent
   const helmValuesDisclosure = useDisclosure(helmValuesShown)
+  const [permissionsOpen, setPermissionsOpen] = useState(false)
+  const permissionsDisclosure = useDisclosure(permissionsOpen)
+  const rolePermissions = Object.values(props.actionPermissions || {}).filter(permission => !permission.unsupported)
+  const allActionsRestricted = rolePermissions.length > 0 && rolePermissions.every(permission => permission.allowed === false)
+  const deniedPermissions = uniqueGitOpsPermissions(rolePermissions.filter(permission => permission.allowed === false).flatMap(permission => permission.denied ?? []))
+  const deniedArgoActions = [...new Set(Object.entries(ARGO_ACTION_LABELS)
+    .filter(([action]) => action !== 'terminate' || argo?.isRunning)
+    .filter(([action]) => props.actionPermissions?.[action]?.allowed === false && !props.actionPermissions[action].unsupported)
+    .map(([, label]) => label))]
+  const argoDenialReason = deniedArgoActions.length > 0
+    ? `Kubernetes denied permission to ${deniedArgoActions.length === 1 ? deniedArgoActions[0] : `${deniedArgoActions.slice(0, -1).join(', ')} or ${deniedArgoActions.at(-1)}`} for this Application.`
+    : undefined
+  // With permission details, one merged sentence covers every denied action;
+  // a host passing only reasons gets them listed as-is.
+  const denialReasons = deniedPermissions.length > 0
+    ? [isArgoApp && argoDenialReason ? argoDenialReason : gitOpsDenialMessage(deniedPermissions)]
+    : [...new Set(Object.entries(props.actionDisabledReasons || {})
+      .filter(([action]) => !props.actionPermissions?.[action]?.unsupported)
+      .map(([, reason]) => reason)
+      .filter((reason): reason is string => !!reason))]
+  const deniedGrants = [...new Set(deniedPermissions
+    .map(denial => `${denial.verb} ${denial.resource}${denial.group ? `.${denial.group}` : ''}${denial.name ? ` named ${denial.name}` : ''} in ${denial.namespace}`))]
 
   // Document title side effect — opt-in so hub-web can take ownership of
   // its own title format.
@@ -277,6 +362,9 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
 
   const effectiveSuspended = status?.suspended ?? false
   const argoOperationInProgress = argo?.operationInProgress ?? argo?.isRunning ?? false
+  const argoSyncDisabled = effectiveSuspended || terminating || argoOperationInProgress || !!props.actionDisabledReasons?.['sync']
+  const resumeUpgrade = isArgoApp && argo && !argo.autoSyncEnabled ? argo.resumeUpgrade ?? null : null
+  const resumeBlockedReason = isArgoApp && argo && !argo.autoSyncEnabled ? argo.resumeBlockedReason : undefined
   // graphFullscreen hides everything chrome-side; the body region expands.
   // Mirrors the OSS GitOpsDetailView shell behavior so the visual chrome
   // class set carries through.
@@ -334,9 +422,11 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
                     </span>
                   </Tooltip>
                 )}
-                <span className="inline-flex shrink-0 items-center rounded border border-theme-border bg-theme-hover/50 px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
-                  {identity.toolLabel} · {identity.kindLabel}
-                </span>
+                {identity.toolLabel && (
+                  <span className="inline-flex shrink-0 items-center rounded border border-theme-border bg-theme-hover/50 px-1.5 py-0.5 text-[11px] font-medium text-theme-text-secondary">
+                    {identity.toolLabel} · {identity.kindLabel}
+                  </span>
+                )}
                 {isFleetContext && destinationCluster && (
                   // Cross-cluster lineage chip — fleet-only. Renders the
                   // destination cluster alongside the tool/kind chip so
@@ -350,128 +440,175 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
                 )}
               </div>
               {/* Spec/config row */}
-              <div className="mt-2 flex flex-wrap gap-x-5 gap-y-0.5 text-[11px] text-theme-text-tertiary">
-                <AppFact label="Project" value={detail.project || '-'} />
-                {detail.repository && <AppFact label="Source" value={detail.repository} />}
-                {detail.path && <AppFact label="Path" value={detail.path} />}
-                {detail.chart && <AppFact label="Chart" value={detail.chart} />}
-                <AppFact label="Destination" value={detail.destination || '-'} />
-                {detail.autoSyncMode && <AppFact label="Sync mode" value={detail.autoSyncMode} />}
-              </div>
-            </div>
-            {/* Action buttons */}
-            <div className="flex flex-wrap items-center gap-2">
-              {isArgoApp && argo && (
-                <>
-                  <ActionButton
-                    label="Sync…"
-                    description="Apply manifests from Git to the cluster. Opens an options dialog (prune, dry-run, revision)."
-                    icon={ArrowDownUp}
-                    loading={argo.syncing}
-                    onClick={argo.onSyncRequested}
-                    disabled={effectiveSuspended || terminating || argoOperationInProgress}
-                    disabledReason={terminating
-                      ? terminatingActionTooltip
-                      : argoOperationInProgress
-                        ? 'Wait for the current Argo operation to finish.'
-                        : undefined}
-                    primary
-                  />
-                  <ActionButton
-                    label="Refresh"
-                    description="Re-check Git for new commits and recompute sync status. Doesn't apply anything."
-                    icon={RefreshCw}
-                    loading={argo.refreshing && argo.refreshingKind === 'normal'}
-                    onClick={() => argo.onRefresh('normal')}
-                  />
-                  <ActionButton
-                    label="Hard refresh"
-                    description="Like Refresh, but also bypasses Argo's manifest cache (re-renders Helm/Kustomize)."
-                    icon={Zap}
-                    loading={argo.refreshing && argo.refreshingKind === 'hard'}
-                    onClick={() => argo.onRefresh('hard')}
-                  />
-                  {argo.isRunning && (
-                    <ActionButton
-                      label="Terminate"
-                      description="Cancel the in-progress sync operation."
-                      icon={XCircle}
-                      loading={argo.terminating}
-                      onClick={argo.onTerminate}
-                      danger
-                    />
-                  )}
-                  {argo.autoSyncEnabled ? (
-                    <ActionButton
-                      label="Disable auto-sync"
-                      description="Stop Argo from automatically syncing Git changes. Manual Sync still works."
-                      icon={Pause}
-                      loading={argo.suspending}
-                      onClick={argo.onSuspend}
-                      disabled={terminating}
-                      disabledReason={terminating ? terminatingActionTooltip : undefined}
-                    />
-                  ) : (
-                    <ActionButton
-                      label="Enable auto-sync"
-                      description="Re-enable automatic syncing of Git changes to the cluster."
-                      icon={Play}
-                      loading={argo.resuming}
-                      onClick={argo.onResume}
-                      disabled={terminating}
-                      disabledReason={terminating ? terminatingActionTooltip : undefined}
-                    />
-                  )}
-                </>
+              {detail && (
+                <div className="mt-2 flex flex-wrap gap-x-5 gap-y-0.5 text-[11px] text-theme-text-tertiary">
+                  <AppFact label="Project" value={detail.project || '-'} />
+                  {detail.repository && <AppFact label="Source" value={detail.repository} />}
+                  {detail.path && <AppFact label="Path" value={detail.path} />}
+                  {detail.chart && <AppFact label="Chart" value={detail.chart} />}
+                  <AppFact label="Destination" value={detail.destination || '-'} />
+                  {detail.autoSyncMode && <AppFact label="Sync mode" value={detail.autoSyncMode === 'Manual' ? 'Auto-sync off' : detail.autoSyncMode} />}
+                </div>
               )}
-              {isFlux && flux && (
-                <>
-                  <ActionButton
-                    label="Reconcile"
-                    description="Tell Flux to reconcile this resource now: re-read its source, re-apply the manifests, update status. Skips waiting for the regular reconciliation interval."
-                    icon={RefreshCw}
-                    loading={flux.reconciling}
-                    onClick={flux.onReconcile}
-                    disabled={effectiveSuspended || terminating}
-                    disabledReason={terminating ? terminatingActionTooltip : undefined}
-                    primary
-                  />
-                  {isFluxWorkload && (
+            </div>
+            {/* Action buttons, with the reason some are disabled right beneath them */}
+            <div className="flex flex-col items-end gap-1">
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                {isArgoApp && argo && (
+                  <>
                     <ActionButton
-                      label="Sync with source"
-                      description="Reconcile the upstream source CR (GitRepository/HelmRepository) first — re-fetching from Git or Helm — then reconcile this resource against the refreshed source."
-                      icon={GitCommit}
-                      loading={flux.syncingWithSource}
-                      onClick={flux.onSyncWithSource}
-                      disabled={terminating}
-                      disabledReason={terminating ? terminatingActionTooltip : undefined}
+                      label="Sync…"
+                      description="Apply manifests from Git to the cluster. Opens an options dialog (prune, dry-run, revision)."
+                      icon={ArrowDownUp}
+                      loading={argo.syncing}
+                      onClick={argo.onSyncRequested}
+                      disabled={argoSyncDisabled}
+                      disabledReason={terminating
+                        ? terminatingActionTooltip
+                        : argoOperationInProgress
+                          ? 'Wait for the current Argo operation to finish.'
+                          : props.actionDisabledReasons?.['sync']}
+                      primary
                     />
-                  )}
-                  {effectiveSuspended ? (
                     <ActionButton
-                      label="Resume"
-                      description="Resume Flux reconciliation. Flux will start applying changes from the source again on its normal interval."
-                      icon={Play}
-                      loading={flux.resuming}
-                      onClick={flux.onResume}
-                      disabled={terminating}
-                      disabledReason={terminating ? terminatingActionTooltip : undefined}
+                      label="Refresh"
+                      description="Re-check Git for new commits and recompute sync status. Doesn't apply anything."
+                      icon={RefreshCw}
+                      loading={argo.refreshing && argo.refreshingKind === 'normal'}
+                      disabled={!!props.actionDisabledReasons?.['refresh']}
+                      disabledReason={props.actionDisabledReasons?.['refresh']}
+                      onClick={() => argo.onRefresh('normal')}
                     />
-                  ) : (
                     <ActionButton
-                      label="Suspend"
-                      description="Pause Flux reconciliation. The resource stays exactly as-is — new commits in the source won't be applied until you resume."
-                      icon={Pause}
-                      loading={flux.suspending}
-                      onClick={flux.onSuspend}
-                      disabled={terminating}
-                      disabledReason={terminating ? terminatingActionTooltip : undefined}
+                      label="Hard refresh"
+                      description="Like Refresh, but also bypasses Argo's manifest cache (re-renders Helm/Kustomize)."
+                      icon={Zap}
+                      loading={argo.refreshing && argo.refreshingKind === 'hard'}
+                      disabled={!!props.actionDisabledReasons?.['refresh']}
+                      disabledReason={props.actionDisabledReasons?.['refresh']}
+                      onClick={() => argo.onRefresh('hard')}
                     />
-                  )}
-                </>
+                    {argo.isRunning && (
+                      <ActionButton
+                        label="Terminate"
+                        description="Cancel the in-progress sync operation."
+                        icon={XCircle}
+                        loading={argo.terminating}
+                        disabled={!!props.actionDisabledReasons?.['terminate']}
+                        disabledReason={props.actionDisabledReasons?.['terminate']}
+                        onClick={argo.onTerminate}
+                        danger
+                      />
+                    )}
+                    {argo.autoSyncEnabled ? (
+                      <ActionButton
+                        label="Disable auto-sync"
+                        description={`Stop Argo from automatically syncing Git changes.${argoSyncDisabled ? '' : ' Manual Sync still works.'}${argoAutoSyncControllerNote(argo.autoSyncController)}`}
+                        icon={Pause}
+                        loading={argo.suspending}
+                        onClick={argo.onSuspend}
+                        disabled={terminating || !!props.actionDisabledReasons?.['suspend']}
+                        disabledReason={terminating ? terminatingActionTooltip : props.actionDisabledReasons?.['suspend']}
+                      />
+                    ) : (
+                      <ActionButton
+                        label="Enable auto-sync"
+                        description={argoResumeDescription(effectiveSuspended, argo.resumeSettings) + argoAutoSyncControllerNote(argo.autoSyncController, true)}
+                        icon={Play}
+                        loading={argo.resuming}
+                        onClick={() => !resumeBlockedReason && !resumeUpgrade && argo.onResume()}
+                        disabled={terminating || !!resumeUpgrade || !!resumeBlockedReason || !!props.actionDisabledReasons?.['resume']}
+                        // A newer Radar is needed before any role grant can help, so its reason comes first.
+                        disabledReason={terminating
+                          ? terminatingActionTooltip
+                          : resumeBlockedReason || (resumeUpgrade
+                            ? radarUpgradeNoteText(resumeUpgrade)
+                            : props.actionDisabledReasons?.['resume'])}
+                      />
+                    )}
+                  </>
+                )}
+                {isFlux && flux && (
+                  <>
+                    <ActionButton
+                      label="Reconcile"
+                      description="Tell Flux to reconcile this resource now: re-read its source, re-apply the manifests, update status. Skips waiting for the regular reconciliation interval."
+                      icon={RefreshCw}
+                      loading={flux.reconciling}
+                      onClick={flux.onReconcile}
+                      disabled={effectiveSuspended || terminating || !!props.actionDisabledReasons?.['reconcile']}
+                      disabledReason={terminating ? terminatingActionTooltip : props.actionDisabledReasons?.['reconcile']}
+                      primary
+                    />
+                    {isFluxWorkload && (
+                      <ActionButton
+                        label="Sync with source"
+                        description="Reconcile the upstream source CR (GitRepository/HelmRepository) first — re-fetching from Git or Helm — then reconcile this resource against the refreshed source."
+                        icon={GitCommit}
+                        loading={flux.syncingWithSource}
+                        onClick={flux.onSyncWithSource}
+                        disabled={terminating || !!props.actionDisabledReasons?.['sync-with-source']}
+                        disabledReason={terminating ? terminatingActionTooltip : props.actionDisabledReasons?.['sync-with-source']}
+                      />
+                    )}
+                    {effectiveSuspended ? (
+                      <ActionButton
+                        label="Resume"
+                        description="Resume Flux reconciliation. Flux will start applying changes from the source again on its normal interval."
+                        icon={Play}
+                        loading={flux.resuming}
+                        onClick={flux.onResume}
+                        disabled={terminating || !!props.actionDisabledReasons?.['resume']}
+                        disabledReason={terminating ? terminatingActionTooltip : props.actionDisabledReasons?.['resume']}
+                      />
+                    ) : (
+                      <ActionButton
+                        label="Suspend"
+                        description="Pause Flux reconciliation. The resource stays exactly as-is — new commits in the source won't be applied until you resume."
+                        icon={Pause}
+                        loading={flux.suspending}
+                        onClick={flux.onSuspend}
+                        disabled={terminating || !!props.actionDisabledReasons?.['suspend']}
+                        disabledReason={terminating ? terminatingActionTooltip : props.actionDisabledReasons?.['suspend']}
+                      />
+                    )}
+                  </>
+                )}
+              </div>
+              {resumeBlockedReason && <p className="max-w-md text-[11px] text-theme-text-tertiary">{resumeBlockedReason}</p>}
+              {resumeUpgrade && <RadarUpgradeNote requirement={resumeUpgrade} className="max-w-md" />}
+              {denialReasons.length > 0 && (
+                <div className="flex flex-col items-end text-[11px] text-theme-text-tertiary">
+                  <button type="button" {...permissionsDisclosure.buttonProps} onClick={() => setPermissionsOpen(value => !value)} className="inline-flex items-center gap-1 rounded px-1 hover:text-theme-text-secondary">
+                    {allActionsRestricted ? 'Read-only' : 'Some actions restricted'} · <span className="underline decoration-dotted underline-offset-2">Why?</span>
+                    <CollapseChevron open={permissionsOpen} />
+                  </button>
+                  <Collapse open={permissionsOpen} id={permissionsDisclosure.panelId}>
+                    <div className="mt-1 w-[min(36rem,calc(100vw-2rem))] space-y-2 rounded border border-theme-border bg-theme-surface p-3 text-left text-xs text-theme-text-secondary">
+                      {denialReasons.map(reason => <p key={reason}>{reason}</p>)}
+                      <p>An admin can grant the Kubernetes identity access with a RoleBinding{deniedGrants.length > 0 ? ' allowing:' : '.'}</p>
+                      {deniedGrants.length > 0 && <ul className="list-disc space-y-1 pl-4">
+                        {deniedGrants.slice(0, 4).map(grant => <li key={grant}>{grant.split(' ').map((word, index) => <span key={index}><span className="inline-block max-w-full [overflow-wrap:anywhere]">{word}</span>{' '}</span>)}</li>)}
+                        {deniedGrants.length > 4 && <li>And {deniedGrants.length - 4} more denied permission{deniedGrants.length === 5 ? '' : 's'}.</li>}
+                      </ul>}
+                      {deniedPermissions.some(denial => denial.name) && <p>Use <code>resourceNames</code> to limit access to the listed objects.</p>}
+                      <div className="flex flex-wrap gap-3">
+                        <a className="text-accent-text hover:underline" href="https://github.com/skyhook-io/radar/blob/main/docs/gitops.md#action-permissions" target="_blank" rel="noopener noreferrer">Action permissions</a>
+                      </div>
+                    </div>
+                  </Collapse>
+                </div>
+              )}
+              {props.permissionCheckUnavailable && (
+                <p className="text-[11px] text-theme-text-tertiary">Couldn't check your permissions. You can still try.</p>
               )}
             </div>
           </div>
+          {props.actionPermissions?.['sync-with-source']?.unsupported && props.actionDisabledReasons?.['sync-with-source'] && (
+            <p className="mt-2 text-xs text-theme-text-tertiary">
+              {props.actionDisabledReasons?.['sync-with-source']}
+            </p>
+          )}
         </div>
       )}
       {!fullscreen && (
@@ -518,9 +655,17 @@ export function GitOpsDetailLayout(props: GitOpsDetailLayoutProps) {
       {resourceLoading ? (
         <PaneLoader label="Loading GitOps resource…" className="flex-1" />
       ) : resourceError ? (
-        <div className="p-4 text-sm text-red-500">Failed to load resource: {resourceError.message}</div>
+        <div className="p-4 text-sm text-red-500">Failed to load GitOps view: {resourceError.message}</div>
       ) : (
         <div className={bodyShellClass}>
+          {((warnings?.length ?? 0) > 0 || (insight?.warnings?.length ?? 0) > 0) && (
+            <AlertBanner
+              variant="warning"
+              title="Limited resource view"
+              items={[...new Set([...(warnings ?? []), ...(insight?.warnings ?? [])])]}
+              className="shrink-0 rounded-none border-x-0 border-t-0"
+            />
+          )}
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-theme-border bg-theme-base px-4 py-2">
             <div className="flex items-center gap-1 rounded-md border border-theme-border bg-theme-surface p-1">
               <ViewButton active={activeTab === 'topology'} icon={GitBranch} label="Topology" onClick={() => onTabChange('topology')} />
@@ -631,18 +776,25 @@ function ActionButton({
     : danger
       ? 'border border-red-500/40 bg-red-500/10 text-red-500 hover:bg-red-500/20'
       : 'border border-theme-border bg-theme-surface text-theme-text-secondary hover:bg-theme-hover hover:text-theme-text-primary'
-  const tooltip = disabled && disabledReason ? disabledReason : (description || label)
+  const reasonId = useId()
+  const hasDisabledReason = !!(disabled && disabledReason)
+  const tooltip = hasDisabledReason ? disabledReason : description
   return (
-    <Tooltip content={tooltip}>
-      <button
-        type="button"
-        onClick={onClick}
-        disabled={loading || disabled}
-        className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${variantClass}`}
-      >
-        {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
-        {label}
-      </button>
-    </Tooltip>
+    <>
+      {hasDisabledReason && <span id={reasonId} className="sr-only">{disabledReason}</span>}
+      <Tooltip content={tooltip} disabled={!tooltip} preserveWords={hasDisabledReason}>
+        <button
+          type="button"
+          onClick={() => { if (!disabled && !loading) onClick() }}
+          disabled={loading || (disabled && !hasDisabledReason)}
+          aria-disabled={disabled || undefined}
+          aria-describedby={hasDisabledReason ? reasonId : undefined}
+          className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50 ${variantClass}`}
+        >
+          {loading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Icon className="h-3.5 w-3.5" />}
+          {label}
+        </button>
+      </Tooltip>
+    </>
   )
 }

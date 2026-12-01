@@ -32,7 +32,7 @@ import (
 //     specific Role/ClusterRole to inspect)
 
 type subjectPermissionsInput struct {
-	Kind              string  `json:"kind" jsonschema:"subject kind: ServiceAccount, User, or Group; access checks support ServiceAccount only. A serviceAccountName read off a pod spec can be passed directly as service_account instead of kind+name"`
+	Kind              string  `json:"kind" jsonschema:"subject kind: ServiceAccount, User, or Group; access checks support ServiceAccount only."`
 	Namespace         string  `json:"namespace,omitempty" jsonschema:"subject namespace (required for ServiceAccount, omit for User/Group)"`
 	Name              string  `json:"name" jsonschema:"subject name"`
 	Verb              string  `json:"verb,omitempty" jsonschema:"access check only: Kubernetes API verb; must be supplied together with resource"`
@@ -187,7 +187,7 @@ func handleGetSubjectPermissions(ctx context.Context, _ *mcp.CallToolRequest, in
 		return nil, nil, fmt.Errorf("requires list permission on clusterrolebindings (rbac.authorization.k8s.io) to compute reverse-lookup")
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}

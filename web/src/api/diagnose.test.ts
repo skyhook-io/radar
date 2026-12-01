@@ -4,6 +4,8 @@ import {
   createRun,
   DiagnoseError,
   fetchAgents,
+  investigationCapacity,
+  investigationRefusal,
   subscribeRun,
   type DiagnoseStreamEvent,
 } from "./diagnose";
@@ -315,6 +317,27 @@ describe("refused requests", () => {
     expect(e.action).toBe("upgrade");
   });
 
+  it("reads Radar's capacity refusal as recoverable, not a host refusal", async () => {
+    refuse(
+      409,
+      JSON.stringify({
+        error: "3 investigations are already running.",
+        code: "investigations_at_capacity",
+        limit: 3,
+        context: "kind-dev",
+      }),
+    );
+    const e = await startError();
+    expect(e.message).toBe("3 investigations are already running.");
+    expect(investigationCapacity(e)).toEqual({ limit: 3, context: "kind-dev" });
+    expect(investigationRefusal(e)).toBeNull();
+  });
+
+  it("does not read other conflicts as capacity", async () => {
+    refuse(409, JSON.stringify({ error: "Codex isn't installed." }));
+    expect(investigationCapacity(await startError())).toBeNull();
+  });
+
   it("applies the same reading to follow-up turns", async () => {
     refuse(
       402,
@@ -360,9 +383,17 @@ describe("refused requests", () => {
   });
 
   it.each([
-    ["an empty detail", JSON.stringify({ error: "Busy.", detail: "" }), "Busy."],
+    [
+      "an empty detail",
+      JSON.stringify({ error: "Busy.", detail: "" }),
+      "Busy.",
+    ],
     ["a non-JSON body", "upstream timeout", "request failed (502)"],
-    ["no message at all", JSON.stringify({ error: "  " }), "request failed (502)"],
+    [
+      "no message at all",
+      JSON.stringify({ error: "  " }),
+      "request failed (502)",
+    ],
   ])("falls back past %s", async (_name, body, message) => {
     refuse(502, body);
     expect((await startError()).message).toBe(message);
@@ -405,5 +436,39 @@ describe("fetchAgents agents normalisation", () => {
       consented: {},
     });
     expect(r.agents.map((a) => a.name)).toEqual(["claude"]);
+  });
+});
+
+describe("Diagnose writes name the tab's connection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("sends the connection ID when starting a run and adding a turn", async () => {
+    const { observeConnectionStatus, resetConnectionBindingForTest, CONNECTION_HEADER } = await import("./connectionBinding");
+    resetConnectionBindingForTest();
+    observeConnectionStatus({ connectionId: "conn-a" });
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ id: "run-1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await createRun({ kind: "Pod", group: "", namespace: "default", name: "web" });
+    await addTurn("run-1", { question: "why?" });
+    for (const [, init] of fetchMock.mock.calls as unknown as [string, RequestInit][]) {
+      expect((init.headers as Record<string, string>)[CONNECTION_HEADER]).toBe("conn-a");
+    }
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    resetConnectionBindingForTest();
+  });
+});
+
+describe("Diagnose names connection refusals in its own words", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["context_changed", 409, "The cluster changed since this view loaded"],
+    ["cluster_unavailable", 503, "Radar isn't connected to a cluster right now"],
+  ])("%s", async (code, status, text) => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "Nothing was changed: …", error_code: code }), { status })));
+    const err = await createRun({ kind: "Pod", group: "", namespace: "default", name: "web" }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(DiagnoseError);
+    expect((err as DiagnoseError).message).toContain(text);
+    expect((err as DiagnoseError).message).not.toContain("Nothing was changed");
   });
 });

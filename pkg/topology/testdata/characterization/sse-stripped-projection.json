@@ -186,6 +186,13 @@
           "labels": null,
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -203,6 +210,13 @@
           "labels": null,
           "namespace": "shop",
           "readyReplicas": 7,
+          "rollout": {
+            "active": true,
+            "detail": "0/7 updated · 7 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -223,6 +237,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -240,6 +261,13 @@
           "labels": null,
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -259,6 +287,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -279,6 +314,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -298,6 +340,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 1,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 updated · 1 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -318,6 +367,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 2,
+          "rollout": {
+            "active": true,
+            "detail": "0/2 updated · 2 available",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "strategy": "",
@@ -585,6 +641,21 @@
           "auditKey": "controlplane.cluster.x-k8s.io|KubeadmControlPlane|capi|prod-cp",
           "labels": null,
           "namespace": "capi"
+        }
+      },
+      {
+        "id": "kustomization/flux-system/infra",
+        "kind": "Kustomization",
+        "name": "infra",
+        "status": "healthy",
+        "data": {
+          "apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+          "auditKey": "kustomize.toolkit.fluxcd.io|Kustomization|flux-system|infra",
+          "labels": null,
+          "namespace": "flux-system",
+          "ready": "True",
+          "resourceCount": 0,
+          "sourceRef": "GitRepository/repo"
         }
       },
       {
@@ -1299,6 +1370,13 @@
           },
           "namespace": "shop",
           "readyReplicas": 0,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 target Pods updated · 0/1 ready",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "totalReplicas": 1
@@ -1315,6 +1393,13 @@
           "labels": null,
           "namespace": "team",
           "readyReplicas": 0,
+          "rollout": {
+            "active": true,
+            "detail": "0/1 target Pods updated · 0/1 ready",
+            "label": "Waiting for new revision",
+            "manual": false,
+            "phase": "waiting"
+          },
           "statusIssue": "",
           "statusSummary": "",
           "totalReplicas": 1
@@ -1477,6 +1562,13 @@
         "type": "manages"
       },
       {
+        "id": "gitrepository/flux-system/repo-to-kustomization/flux-system/infra-configures",
+        "source": "gitrepository/flux-system/repo",
+        "target": "kustomization/flux-system/infra",
+        "type": "configures",
+        "label": "source"
+      },
+      {
         "id": "gitrepository/flux-system/repo-to-kustomization/flux-system/platform-configures",
         "source": "gitrepository/flux-system/repo",
         "target": "kustomization/flux-system/platform",
@@ -1506,18 +1598,6 @@
         "id": "helmrelease/shop/redis-to-deployment/shop/redis",
         "source": "helmrelease/shop/redis",
         "target": "deployment/shop/redis",
-        "type": "manages"
-      },
-      {
-        "id": "helmrelease/shop/redis-to-deployment/shop/redis-legacy",
-        "source": "helmrelease/shop/redis",
-        "target": "deployment/shop/redis-legacy",
-        "type": "manages"
-      },
-      {
-        "id": "helmrelease/shop/redis-to-job/shop/redis-migrate",
-        "source": "helmrelease/shop/redis",
-        "target": "job/shop/redis-migrate",
         "type": "manages"
       },
       {
@@ -1591,6 +1671,13 @@
         "source": "knativeservice/shop/hello",
         "target": "knativeroute/shop/hello",
         "type": "manages"
+      },
+      {
+        "id": "kustomization/flux-system/platform-to-kustomization/flux-system/infra",
+        "source": "kustomization/flux-system/platform",
+        "target": "kustomization/flux-system/infra",
+        "type": "uses",
+        "label": "depends on"
       },
       {
         "id": "kustomization/flux-system/shop-to-deployment/shop/cart",
@@ -1885,15 +1972,8 @@
     },
     {
       "root": "apps|Deployment|shop|redis-legacy",
-      "relationships": {
-        "owner": {"kind": "HelmRelease", "namespace": "shop", "name": "redis", "group": "helm.toolkit.fluxcd.io"},
-        "managedBy": [
-          {"kind": "HelmRelease", "namespace": "shop", "name": "redis", "group": "helm.toolkit.fluxcd.io"}
-        ]
-      },
-      "managedBy": [
-        {"kind": "HelmRelease", "namespace": "shop", "name": "redis", "group": "helm.toolkit.fluxcd.io"}
-      ],
+      "relationships": null,
+      "managedBy": null,
       "deletePreview": {
         "root": {"kind": "Deployment", "namespace": "shop", "name": "redis-legacy", "group": "apps"},
         "rootResolved": true,
@@ -2245,7 +2325,6 @@
     {
       "root": "batch|Job|shop|redis-migrate",
       "relationships": {
-        "owner": {"kind": "HelmRelease", "namespace": "shop", "name": "redis", "group": "helm.toolkit.fluxcd.io"},
         "managedBy": [
           {"kind": "HelmRelease", "namespace": "shop", "name": "redis", "group": "helm.toolkit.fluxcd.io"}
         ]
@@ -2577,11 +2656,9 @@
           {"kind": "Service", "namespace": "shop", "name": "redis"},
           {"kind": "DaemonSet", "namespace": "shop", "name": "redis-exporter", "group": "apps"},
           {"kind": "Deployment", "namespace": "shop", "name": "redis", "group": "apps"},
-          {"kind": "Deployment", "namespace": "shop", "name": "redis-legacy", "group": "apps"},
           {"kind": "StatefulSet", "namespace": "shop", "name": "redis-replica", "group": "apps"},
           {"kind": "Rollout", "namespace": "shop", "name": "redis-proxy", "group": "argoproj.io"},
-          {"kind": "CronJob", "namespace": "shop", "name": "redis-backup", "group": "batch"},
-          {"kind": "Job", "namespace": "shop", "name": "redis-migrate", "group": "batch"}
+          {"kind": "CronJob", "namespace": "shop", "name": "redis-backup", "group": "batch"}
         ],
         "managedBy": [
           {"kind": "Kustomization", "namespace": "flux-system", "name": "shop", "group": "kustomize.toolkit.fluxcd.io"}
@@ -2597,11 +2674,9 @@
           {"kind": "Service", "namespace": "shop", "name": "redis"},
           {"kind": "DaemonSet", "namespace": "shop", "name": "redis-exporter", "group": "apps"},
           {"kind": "Deployment", "namespace": "shop", "name": "redis", "group": "apps"},
-          {"kind": "Deployment", "namespace": "shop", "name": "redis-legacy", "group": "apps"},
           {"kind": "StatefulSet", "namespace": "shop", "name": "redis-replica", "group": "apps"},
           {"kind": "Rollout", "namespace": "shop", "name": "redis-proxy", "group": "argoproj.io"},
-          {"kind": "CronJob", "namespace": "shop", "name": "redis-backup", "group": "batch"},
-          {"kind": "Job", "namespace": "shop", "name": "redis-migrate", "group": "batch"}
+          {"kind": "CronJob", "namespace": "shop", "name": "redis-backup", "group": "batch"}
         ]
       }
     },
@@ -2660,12 +2735,33 @@
       }
     },
     {
+      "root": "kustomize.toolkit.fluxcd.io|Kustomization|flux-system|infra",
+      "relationships": {
+        "configRefs": [
+          {"kind": "GitRepository", "namespace": "flux-system", "name": "repo", "group": "source.toolkit.fluxcd.io"}
+        ],
+        "dependencies": [
+          {"kind": "GitRepository", "namespace": "flux-system", "name": "repo", "group": "source.toolkit.fluxcd.io"}
+        ],
+        "dependents": [
+          {"kind": "Kustomization", "namespace": "flux-system", "name": "platform", "group": "kustomize.toolkit.fluxcd.io"}
+        ]
+      },
+      "managedBy": null,
+      "deletePreview": {
+        "root": {"kind": "Kustomization", "namespace": "flux-system", "name": "infra", "group": "kustomize.toolkit.fluxcd.io"},
+        "rootResolved": true,
+        "dependents": []
+      }
+    },
+    {
       "root": "kustomize.toolkit.fluxcd.io|Kustomization|flux-system|platform",
       "relationships": {
         "configRefs": [
           {"kind": "GitRepository", "namespace": "flux-system", "name": "repo", "group": "source.toolkit.fluxcd.io"}
         ],
         "dependencies": [
+          {"kind": "Kustomization", "namespace": "flux-system", "name": "infra", "group": "kustomize.toolkit.fluxcd.io"},
           {"kind": "GitRepository", "namespace": "flux-system", "name": "repo", "group": "source.toolkit.fluxcd.io"}
         ]
       },
@@ -2698,6 +2794,16 @@
           {"kind": "Deployment", "namespace": "shop", "name": "cart", "group": "apps"},
           {"kind": "ReplicaSet", "namespace": "shop", "name": "cart-5c6", "group": "apps"}
         ]
+      }
+    },
+    {
+      "root": "longhorn.io|Volume|longhorn-system|vol-lh-0",
+      "relationships": null,
+      "managedBy": null,
+      "deletePreview": {
+        "root": {"kind": "Volume", "namespace": "longhorn-system", "name": "vol-lh-0", "group": "longhorn.io"},
+        "rootResolved": false,
+        "dependents": []
       }
     },
     {
@@ -2832,13 +2938,35 @@
       }
     },
     {
+      "root": "source.extensions.fluxcd.io|ArtifactGenerator|flux-system|bundle",
+      "relationships": null,
+      "managedBy": null,
+      "deletePreview": {
+        "root": {"kind": "ArtifactGenerator", "namespace": "flux-system", "name": "bundle", "group": "source.extensions.fluxcd.io"},
+        "rootResolved": false,
+        "dependents": []
+      }
+    },
+    {
+      "root": "source.toolkit.fluxcd.io|ExternalArtifact|flux-system|bundle-app",
+      "relationships": null,
+      "managedBy": null,
+      "deletePreview": {
+        "root": {"kind": "ExternalArtifact", "namespace": "flux-system", "name": "bundle-app", "group": "source.toolkit.fluxcd.io"},
+        "rootResolved": false,
+        "dependents": []
+      }
+    },
+    {
       "root": "source.toolkit.fluxcd.io|GitRepository|flux-system|repo",
       "relationships": {
         "consumers": [
+          {"kind": "Kustomization", "namespace": "flux-system", "name": "infra", "group": "kustomize.toolkit.fluxcd.io"},
           {"kind": "Kustomization", "namespace": "flux-system", "name": "platform", "group": "kustomize.toolkit.fluxcd.io"},
           {"kind": "Kustomization", "namespace": "flux-system", "name": "shop", "group": "kustomize.toolkit.fluxcd.io"}
         ],
         "dependents": [
+          {"kind": "Kustomization", "namespace": "flux-system", "name": "infra", "group": "kustomize.toolkit.fluxcd.io"},
           {"kind": "Kustomization", "namespace": "flux-system", "name": "platform", "group": "kustomize.toolkit.fluxcd.io"},
           {"kind": "Kustomization", "namespace": "flux-system", "name": "shop", "group": "kustomize.toolkit.fluxcd.io"}
         ]
@@ -2949,11 +3077,14 @@
     {
       "root": "|PersistentVolumeClaim|team|data-db-0",
       "relationships": {
-        "children": [
-          {"kind": "PersistentVolume", "namespace": "", "name": "pv-db-0"}
+        "configRefs": [
+          {"kind": "StorageClass", "namespace": "", "name": "standard", "group": "storage.k8s.io"}
         ],
         "consumers": [
           {"kind": "Pod", "namespace": "team", "name": "db-0"}
+        ],
+        "storageRefs": [
+          {"kind": "PersistentVolume", "namespace": "", "name": "pv-db-0"}
         ]
       },
       "managedBy": null,
@@ -2976,6 +3107,16 @@
       "managedBy": null,
       "deletePreview": {
         "root": {"kind": "PersistentVolume", "namespace": "", "name": "pv-db-0"},
+        "rootResolved": false,
+        "dependents": []
+      }
+    },
+    {
+      "root": "|PersistentVolume||pv-lh-0",
+      "relationships": null,
+      "managedBy": null,
+      "deletePreview": {
+        "root": {"kind": "PersistentVolume", "namespace": "", "name": "pv-lh-0"},
         "rootResolved": false,
         "dependents": []
       }

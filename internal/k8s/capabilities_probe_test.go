@@ -3,7 +3,10 @@ package k8s
 import (
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -217,6 +220,19 @@ func TestMergeScopeCandidates_NonAuthoritativeIgnoresAccessible(t *testing.T) {
 	}
 }
 
+// The cap is operator-set (flag, env, Desktop config.json) and can be any
+// int; a huge one must not size an allocation.
+func TestMergeScopeCandidateLists_HugeCap(t *testing.T) {
+	prev := MaxScopeCandidates
+	MaxScopeCandidates = math.MaxInt
+	t.Cleanup(func() { MaxScopeCandidates = prev })
+
+	out, dropped := mergeScopeCandidateLists("ctx", []string{"a", "b"}, []string{"c"}, true)
+	if !reflect.DeepEqual(out, []string{"ctx", "a", "b", "c"}) || dropped != 0 {
+		t.Fatalf("out = %v, dropped = %d", out, dropped)
+	}
+}
+
 func TestScopeCandidateSetIncomplete(t *testing.T) {
 	tests := []struct {
 		name          string
@@ -331,8 +347,7 @@ func TestProbeResourceAccess_FallbackCollectsMultipleNamespaces(t *testing.T) {
 
 func TestCheckResourcePermissionsCacheHitCopiesScopeNamespaces(t *testing.T) {
 	const nsA, nsB = "team-a", "team-b"
-	resourcePermsMu.Lock()
-	cachedPermResult = &PermissionCheckResult{
+	t.Cleanup(SetTestPermissionResult(&PermissionCheckResult{
 		Perms:                    &ResourcePermissions{Pods: true},
 		NamespaceScoped:          true,
 		Namespace:                nsA,
@@ -344,10 +359,7 @@ func TestCheckResourcePermissionsCacheHitCopiesScopeNamespaces(t *testing.T) {
 		ScopeNamespaces: map[string][]string{
 			k8score.Pods: {nsA, nsB},
 		},
-	}
-	resourcePermsExpiry = time.Now().Add(time.Minute)
-	resourcePermsMu.Unlock()
-	t.Cleanup(InvalidateResourcePermissionsCache)
+	}))
 
 	direct := GetCachedPermissionResult()
 	if direct == nil || !direct.ScopeCandidatesTruncated || !reflect.DeepEqual(direct.ScopeCandidates, []string{nsA, nsB}) {
@@ -648,14 +660,13 @@ func TestCheckResourcePermissionsDiscardsSupersededProbe(t *testing.T) {
 
 	setProbeClients := func(dyn dynamic.Interface) {
 		clientMu.Lock()
-		k8sClient = typed
-		dynamicClient = dyn
+		installedConn.Store(installedConnectionLocked(nil, &sharedKubernetesClients{clientset: typed, dynamic: dyn}))
 		clientMu.Unlock()
 	}
 
 	setProbeClients(previousDyn)
+	previous := Current()
 	SetFallbackNamespace(previousNs)
-	InvalidateResourcePermissionsCache()
 
 	type probeReturn struct {
 		result  *PermissionCheckResult
@@ -673,10 +684,9 @@ func TestCheckResourcePermissionsDiscardsSupersededProbe(t *testing.T) {
 	}
 
 	// What a context switch or namespace rescope does: new client, new scope,
-	// cache invalidated, fresh probe published.
+	// fresh probe published.
 	setProbeClients(currentDyn)
 	SetFallbackNamespace(currentNs)
-	InvalidateResourcePermissionsCache()
 
 	current, currentIsCurrent := CheckResourcePermissions(context.Background())
 	if !currentIsCurrent {
@@ -697,6 +707,9 @@ func TestCheckResourcePermissionsDiscardsSupersededProbe(t *testing.T) {
 		stale, staleIsCurrent = r.result, r.current
 	case <-time.After(10 * time.Second):
 		t.Fatal("superseded probe did not return after release")
+	}
+	if got := previous.permissions().cachedPermResult; got != stale {
+		t.Fatal("the previous connection did not retain its own completed probe")
 	}
 	if staleIsCurrent {
 		t.Fatal("superseded probe reported its result as current")
@@ -722,7 +735,7 @@ func TestCheckResourcePermissionsDiscardsSupersededProbe(t *testing.T) {
 
 // TestNamespaceRescopeRetiresInFlightProbe covers a scope change retiring a
 // probe that is already in flight against the previous scope. A rescope keeps
-// the same clients, so the cache generation is the only guard that applies.
+// the same clients, so the scope setter must retire the old permission state.
 //
 // It drives the two scope setters, which is where the retirement lives, so no
 // caller can change the scope without it. A context switch clears the scope
@@ -764,14 +777,11 @@ func testRescopeRetiresInFlightProbe(t *testing.T, previousNs string, rescope fu
 	})
 
 	clientMu.Lock()
-	k8sClient = typed
-	dynamicClient = dyn
-	activeClientGeneration = 5
+	installedConn.Store(installedConnectionLocked(nil, &sharedKubernetesClients{clientset: typed, dynamic: dyn, generation: 5}))
 	clientMu.Unlock()
 	ForceNamespaceScope = true
 	SetNamespaceScopeOverride(previousNs)
 	SetFallbackNamespace(previousNs)
-	InvalidateResourcePermissionsCache()
 
 	done := make(chan struct{})
 	go func() {
@@ -793,9 +803,7 @@ func testRescopeRetiresInFlightProbe(t *testing.T, previousNs string, rescope fu
 		t.Fatal("probe did not return after release")
 	}
 
-	resourcePermsMu.RLock()
-	published := cachedPermResult
-	resourcePermsMu.RUnlock()
+	published := GetCachedPermissionResult()
 	if published != nil {
 		t.Fatalf("a probe that read scope %q published %q after the rescope",
 			previousNs, published.Namespace)
@@ -809,11 +817,6 @@ func testRescopeRetiresInFlightProbe(t *testing.T, previousNs string, rescope fu
 //
 // The switch is expected to fail - the target cluster does not resolve. What is
 // asserted is the state it leaves behind.
-//
-// The end state is pinned as a property, not a line: the switch path retires
-// the cache three times (after teardown, in ClearNamespaceScopeOverride, and
-// in the invalidation block after it), so removing any single call still
-// passes that assertion. Only removing all of them fails it.
 func TestContextSwitchLeavesNoPreviousClusterPermissions(t *testing.T) {
 	ResetTestState()
 	t.Cleanup(ResetTestState)
@@ -856,20 +859,14 @@ func TestContextSwitchLeavesNoPreviousClusterPermissions(t *testing.T) {
 		t.Fatal("seeding the permission cache did not take")
 	}
 
-	// Teardown starts with the registered reset hooks, while the previous
-	// cluster's resource cache is still live. Readers treat a nil permission
-	// result as cluster-wide access, so the cache must still hold the previous
-	// cluster's answer at that point.
 	var cachedAtTeardown atomic.Bool
-	contextSwitchMu.Lock()
-	previousCostReset := costResetFunc
-	costResetFunc = func() { cachedAtTeardown.Store(GetCachedPermissionResult() != nil) }
-	contextSwitchMu.Unlock()
-	t.Cleanup(func() {
-		contextSwitchMu.Lock()
-		costResetFunc = previousCostReset
-		contextSwitchMu.Unlock()
-	})
+	if !AdmitTestIntegrations(func(context.Context, *Connection) (io.Closer, func()) {
+		return testIntegrationClose(func() {
+			cachedAtTeardown.Store(GetCachedPermissionResult() != nil)
+		}), nil
+	}) {
+		t.Fatal("could not admit the connection to be retired")
+	}
 
 	_ = PerformContextSwitch("target")
 
@@ -880,3 +877,36 @@ func TestContextSwitchLeavesNoPreviousClusterPermissions(t *testing.T) {
 		t.Fatalf("the previous cluster's permissions survived a context switch: namespace=%q", cached.Namespace)
 	}
 }
+
+// Callers that skip work on the probe's word (the Helm storage read) need to
+// tell a confirmed denial from no answer: only a 403 confirms one. A timeout is
+// treated as allowed so informers retry, and a 401 or an untried namespace is
+// no answer at all.
+func TestProbeResourceAccessRecordsOnlyConfirmedDenials(t *testing.T) {
+	timeout := apierrors.NewServerTimeout(schema.GroupResource{Resource: "secrets"}, "list", 1)
+	dyn := fakeDyn(t, func(gvr schema.GroupVersionResource, ns string) bool {
+		return gvr.Resource != "secrets" || ns == "granted"
+	}).(*dynamicfake.FakeDynamicClient)
+	dyn.PrependReactor("list", "secrets", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		switch action.GetNamespace() {
+		case "slow":
+			return true, nil, timeout
+		case "rejected":
+			return true, nil, apierrors.NewUnauthorized("rejected")
+		}
+		return false, nil, nil
+	})
+	result, _ := probeResourceAccess(context.Background(), dyn, []string{"granted", "denied", "slow", "rejected"}, false)
+	if got := result.DeniedNamespaces["secrets"]; !slices.Equal(got, []string{"denied"}) {
+		t.Fatalf("denied namespaces = %v, want only the one that returned 403", got)
+	}
+
+	t.Cleanup(SetTestPermissionResult(result))
+	if cached := GetCachedPermissionResult(); !slices.Equal(cached.DeniedNamespaces["secrets"], []string{"denied"}) {
+		t.Fatalf("the cached copy lost the confirmed denials: %+v", cached.DeniedNamespaces)
+	}
+}
+
+type testIntegrationClose func()
+
+func (f testIntegrationClose) Close() error { f(); return nil }

@@ -630,6 +630,7 @@ func (s *PostgresStore) ClearResourceSeen(clusterContext, group, kind, namespace
 	}
 	select {
 	case <-done:
+	case <-s.quit:
 	case <-ctx.Done():
 		log.Printf("[timeline] timed out waiting for a seen-resource clear to persist")
 	}
@@ -1205,6 +1206,13 @@ func (s *PostgresStore) buildQuery(opts QueryOptions, excludeManaged bool) (stri
 			vals[i] = string(et)
 		}
 		addInFilter("event_type", vals)
+	}
+	if len(opts.Reasons) > 0 {
+		vals := make([]any, len(opts.Reasons))
+		for i, reason := range opts.Reasons {
+			vals[i] = reason
+		}
+		addInFilter("COALESCE(reason, '')", vals)
 	}
 	if opts.ExcludeDeleted {
 		addFilter(" AND event_type != $%d", string(EventTypeDelete))

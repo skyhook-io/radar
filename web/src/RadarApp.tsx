@@ -34,7 +34,7 @@ import {
 } from "./components/ui/Toast";
 import { setApiBase, setBasename } from "./api/config";
 import { shouldRetryRadarQuery } from "./api/radarFeatures";
-import { isShownInline } from "./api/httpErrors";
+import { GitOpsActionError, isShownInline } from "./api/httpErrors";
 import { NavCustomizationProvider } from "./context/NavCustomization";
 import { FilterLocationBridge } from "./filter/FilterLocationBridge";
 import type { NavCustomization } from "./context/NavCustomization";
@@ -51,6 +51,7 @@ import { DiagnoseCustomizationProvider } from "./context/DiagnoseCustomization";
 import type {
   RenderDiagnoseAction,
   RenderInvestigationRunActions,
+  RenderInvestigationFindingsFooter,
   RenderInvestigationRefusalAction,
   DiagnoseConsentCopy,
 } from "./context/DiagnoseCustomization";
@@ -135,6 +136,8 @@ export interface RadarAppProps {
   renderDiagnoseAction?: RenderDiagnoseAction;
   /** Host-owned controls for the focused investigation; absent in standalone Radar. */
   renderInvestigationRunActions?: RenderInvestigationRunActions;
+  /** Host content at the end of the current investigation's Findings pane. */
+  renderInvestigationFindingsFooter?: RenderInvestigationFindingsFooter;
   /** Host action beside a refused investigation start or follow-up, e.g. Radar
    *  Cloud's "Upgrade" when the organization has used its investigations.
    *  Absent in standalone Radar, whose backend sends no refusal details. */
@@ -203,7 +206,13 @@ export function makeDefaultQueryClient(): QueryClient {
     mutationCache: new MutationCache({
       onError: (error, _variables, _context, mutation) => {
         const message = mutation.options.meta?.errorMessage;
-        if (message && !isShownInline(error)) showApiError(message, (error as Error).message);
+        if (message && !isShownInline(error)) {
+          if (error instanceof GitOpsActionError) {
+            showApiError(message, error.notificationDetail, error.rawDetail);
+          } else {
+            showApiError(message, (error as Error).message);
+          }
+        }
       },
       onSuccess: (_data, _variables, _context, mutation) => {
         const message = mutation.options.meta?.successMessage;
@@ -237,6 +246,7 @@ export function RadarApp({
   documentTitleSuffix,
   renderDiagnoseAction,
   renderInvestigationRunActions,
+  renderInvestigationFindingsFooter,
   renderInvestigationRefusalAction,
   diagnoseConsent,
   initialPath,
@@ -279,6 +289,7 @@ export function RadarApp({
                       value={renderDiagnoseAction ?? defaultDiagnoseAction}
                       consentCopy={diagnoseConsent}
                       renderRunActions={renderInvestigationRunActions}
+                      renderFindingsFooter={renderInvestigationFindingsFooter}
                       renderRefusalAction={renderInvestigationRefusalAction}
                     >
                       <DiagnoseProvider

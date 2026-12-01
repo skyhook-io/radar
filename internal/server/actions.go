@@ -66,6 +66,7 @@ func (s *Server) requireConnectedForAction(w http.ResponseWriter) bool {
 	if k8s.IsConnected() {
 		return true
 	}
+	markClusterNotConnected(w)
 	writeActionUnavailable(w, "Not connected to cluster")
 	return false
 }
@@ -142,6 +143,11 @@ func (s *Server) grantPermission(r *http.Request, g Grant) string {
 // grantDecision asks for g as the caller. Subresource answers are memoized on
 // the same per-user cache as canRead, keyed resource/subresource.
 func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
+	// --disable-exec is a definite no for every feature that runs commands in
+	// Pods through this grant (database sessions and inspection, for example).
+	if k8s.ForceDisableExec && g.Group == "" && g.Resource == "pods" && g.Subresource == "exec" {
+		return false, true
+	}
 	if auth.UserFromContext(r.Context()) == nil {
 		return localCanI(r.Context(), g)
 	}
@@ -151,7 +157,7 @@ func (s *Server) grantDecision(r *http.Request, g Grant) (bool, bool) {
 	key := g.Resource + "/" + g.Subresource
 	var perms *auth.UserPermissions
 	if user := auth.UserFromContext(r.Context()); user != nil && s.permCache != nil {
-		perms = s.permCache.Get(user.Username, user.Groups)
+		perms = k8s.PermissionCacheFor(r.Context(), s.permCache).Get(user.Username, user.Groups)
 	}
 	if perms != nil {
 		if v, ok := perms.CanI(g.Verb, g.Group, key, g.Namespace); ok {
@@ -185,14 +191,12 @@ func localCanI(ctx context.Context, g Grant) (bool, bool) {
 	if g.Subresource != "" {
 		resource += "/" + g.Subresource
 	}
-	var contextName string
-	var client *kubernetes.Clientset
-	if !k8s.CaptureClusterReads(func() {
-		contextName, client = k8s.GetContextName(), k8s.GetClient()
-	}) || client == nil {
+	conn := k8s.BoundOrCurrent(ctx)
+	client := conn.Client()
+	if client == nil {
 		return false, false
 	}
-	key := strings.Join([]string{contextName, g.Verb, g.Group, resource, g.Namespace}, "\x00")
+	key := strings.Join([]string{conn.ContextName(), g.Verb, g.Group, resource, g.Namespace}, "\x00")
 	now := time.Now()
 	localCanIMu.Lock()
 	if e, ok := localCanIMemo[key]; ok && e.client == client && now.Before(e.expires) {

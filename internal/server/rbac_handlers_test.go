@@ -232,7 +232,7 @@ func assertForbiddenWhenDeniedRBACList(t *testing.T, path, deniedResource string
 	// Wire up a fresh permCache for these tests; the seam still exercises
 	// the production gate (canRead consults permCache when both are set).
 	if testServerSrv.permCache == nil {
-		testServerSrv.permCache = pkgauth.NewPermissionCache()
+		testServerSrv.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	}
 
 	const username = "denied-user"
@@ -245,7 +245,7 @@ func assertForbiddenWhenDeniedRBACList(t *testing.T, path, deniedResource string
 		allowed := resource != deniedResource
 		perms.SetCanI("list", "rbac.authorization.k8s.io", resource, "", allowed)
 	}
-	testServerSrv.permCache.Set(username, nil, perms)
+	testServerSrv.seedUserPerms(username, nil, perms)
 	// Entry is keyed by the unique "denied-user" name and TTL'd by the
 	// cache; no cleanup needed — other tests don't use this username.
 

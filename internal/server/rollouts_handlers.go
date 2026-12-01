@@ -11,7 +11,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -35,16 +34,6 @@ type RolloutCapabilities struct {
 	Terminating bool `json:"terminating"`
 }
 
-type rolloutOperation func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error)
-
-var rolloutOperations = map[string]rolloutOperation{
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
-}
-
 // Rollback is served by /workloads/rollouts/... instead — same operation shape as
 // a Deployment rollback, and it reuses the shared revision-history UI.
 func (s *Server) handleRolloutOperation(w http.ResponseWriter, r *http.Request) {
@@ -56,7 +45,7 @@ func (s *Server) handleRolloutOperation(w http.ResponseWriter, r *http.Request) 
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	op, ok := rolloutOperations[action]
+	op, ok := rollouts.LookupOperation(action)
 	if !ok {
 		s.writeError(w, http.StatusBadRequest, fmt.Sprintf("unknown rollout action %q: must be abort, retry, promote, promote-full, or skip-step", action))
 		return
@@ -70,7 +59,7 @@ func (s *Server) handleRolloutOperation(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	result, err := op(r.Context(), client, namespace, name)
+	result, err := op.Run(r.Context(), client, namespace, name)
 	if err != nil {
 		s.writeRolloutError(w, err, action, namespace, name)
 		return

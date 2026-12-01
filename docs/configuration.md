@@ -1,8 +1,114 @@
 # Configuration
 
-This document covers Radar's cluster connection behavior. For commands and flags, see the [CLI reference](https://radarhq.io/docs/configuration/cli).
+This document covers Radar's command-line flags and cluster connection behavior. The [CLI reference](https://radarhq.io/docs/configuration/cli) on the docs site covers subcommands.
+
+## CLI flags
+
+Common startup flags for `radar` and `kubectl radar`. `radar --help` lists every flag for the
+installed version. Several flags also take a persistent default from `~/.radar/config.json`; see
+[Persistent Configuration](#persistent-configuration).
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--kubeconfig` | `~/.kube/config` | Path to primary kubeconfig file |
+| `--kubeconfig-dir` | | Comma-separated directories containing additional kubeconfig files |
+| `--namespace` | (context namespace) | Initial namespace filter (supports multi-select in the UI; also used as RBAC fallback for namespace-scoped users). Unset, Radar uses your saved pick, then the kubeconfig context's namespace, then all namespaces ([Namespace Picker](#namespace-picker)) |
+| `--namespaces` | (context namespace) | Initial namespace filters as a comma-separated list, e.g. `--namespaces ns1,ns2,ns3`. Use this when your identity can list resources in specific namespaces but cannot list namespaces cluster-wide. |
+| `--namespace-scope` | `false` | Pin namespaced informer caches to a **single** namespace for large clusters (scoping to multiple namespaces is not supported yet). Requires `--namespace`, a kubeconfig context namespace, or a saved local single-namespace pick. Local mode can rebuild the cache when switching namespaces; auth/cloud mode locks the shared cache to the startup namespace. |
+| `--port` | `9280` | Server port |
+| `--listen-address` | `127.0.0.1` | HTTP listen IP address (IPv4 or IPv6), or `localhost`. Bind a specific local IP or use `0.0.0.0` for all interfaces. Non-loopback access needs authentication and network controls. |
+| `--base-path` | | Serve Radar under a URL prefix such as `/radar`. Use when an ingress forwards a subpath without stripping it — everything, including `/api/health`, moves under the prefix. Not supported with `--cloud-url`. |
+| `--allowed-hosts` | | Comma-separated hostnames, besides `localhost`, IP addresses and Kubernetes Service names, that an unauthenticated non-loopback listener answers, e.g. `radar.internal`. Other hostnames are refused so DNS rebinding cannot reach Radar. Exact names, or `*.example.com` for names under a domain (not the domain itself); `*` turns the check off. Env: `RADAR_ALLOWED_HOSTS`. See [HTTP Listener](#http-listener) |
+| `--trusted-origins` | | Comma-separated origins, besides the address Radar is opened at, that may use Radar's API, including changes and terminals, e.g. `http://radar.internal`. Set this when a proxy in front of Radar rewrites the `Host` header and changes fail with "Radar refused this request". Exact origins, no wildcards. Does not apply to `/mcp` (see `RADAR_MCP_TRUSTED_ORIGINS`). Env: `RADAR_TRUSTED_ORIGINS` |
+| `--no-browser` | `false` | Don't auto-open browser |
+| `--browser` | | Browser to use when opening the UI, e.g. `firefox`, `google-chrome`, or `Google Chrome` on macOS |
+| `--timeline-storage` | `memory` | Timeline storage backend: `memory`, `sqlite`, or `postgres` |
+| `--timeline-db` | `~/.radar/timeline.db` | Path to SQLite database (when using sqlite storage) |
+| `--timeline-max-size` | `1Gi` | Maximum SQLite DB + WAL size before pruning oldest events (e.g. `800Mi`, `8Gi`; `0` disables) |
+| `--history-limit` | `10000` | Maximum events to retain in timeline (memory only) |
+| `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
+| `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
+| `--disable-local-terminal` | `false` | Disable the host local terminal |
+| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost and Argo CD discovery). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
+| `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
+| `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
+| `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
+| `--first-paint-backstop` | `5m` | Hard upper bound on the initial critical-cache sync wait before Radar falls through to a partial-data render. Env: `RADAR_FIRST_PAINT_BACKSTOP`. |
+| `--namespace-list-timeout` | `5s` | Timeout for the cluster-wide namespace LIST used to decide if the user is RBAC-namespace-restricted. A timeout on a slow control plane is misreported in the UI as "Limited list — RBAC". Env: `RADAR_NAMESPACE_LIST_TIMEOUT`. |
+| `--max-scope-candidates` | `20` | Cap on the namespace-fallback probe fanout (used by accounts that can list namespaces cluster-wide but not list a specific kind cluster-wide). Raise above `20` for clusters with more than 20 namespaces. Env: `RADAR_MAX_SCOPE_CANDIDATES`. |
+| `--prometheus-url` | (auto-discover) | Manual PromQL-compatible query URL, including Prometheus, VictoriaMetrics, Thanos, or Mimir (skips auto-discovery). In local CLI/Desktop mode, applies only to the launch's initial context and never inherits saved headers. |
+| `--prometheus-single-cluster` | `false` | Declare the backend dedicated to this cluster for rightsizing and other supported metrics views, replacing automatic identity matching. [Scope and lifetime](workload-metrics.md#optional-operator-override). |
+| `--prometheus-cluster-label` | (automatic matching) | Optional cluster labels for rightsizing and other supported metrics views on a shared backend, also used for the Caretta/Beyla/Istio traffic map on a metrics store you configured, e.g. `cluster=production` (repeatable, ANDed). Alternative to `--prometheus-single-cluster`; leave both unset for automatic matching. Not persisted. |
+| `--prometheus-header` | | HTTP header sent with every Prometheus request, format `Key=Value` (repeatable). Required for auth-protected backends. In local CLI/Desktop mode, requires `--prometheus-url` in the same launch and applies only to the launch's initial context. |
+| `--prometheus-header-from-env` | | HTTP header sent with every Prometheus request, sourced from an environment variable, format `Key=ENV_VAR` (repeatable). In local CLI/Desktop mode, requires `--prometheus-url` in the same launch and applies only to the launch's initial context. |
+| `--beyla-job-selector` | (empty) | Beyla Live Traffic matcher fragment (empty matches Beyla/Alloy jobs there). Workload charts use it only with an explicit scope override and accept one `job` equality or regex matcher. Automatic workload matching discovers custom jobs without it. [Details](workload-metrics.md#request-sources). |
+| `--opencost-currency` | (auto-detect, then USD) | Override the ISO 4217 currency label for OpenCost values. Radar labels values but does not convert them. |
+| `--auth-mode` | `none` | Authentication mode: `none`, `proxy`, or `oidc` ([details](authentication.md)) |
+| `--no-mcp` | `false` | Disable all MCP endpoints |
+| `--mcp-read-only` | `false` | Expose only read-only MCP tools; disable `/mcp` (env: `RADAR_MCP_READ_ONLY`) |
+| `--mcp-oauth` | `false` | Let remote MCP clients sign in through Radar's OIDC login with OAuth (Helm: `mcp.oauth.enabled`). Requires standalone `--auth-mode=oidc` (not Radar Cloud), MCP enabled and a single replica ([authentication](authentication.md), [MCP](mcp.md)) |
+| `--mcp-catalog-stdio` | `false` | Start only the MCP catalog over stdio for registry introspection |
+| `--version` | | Show version and exit |
+
+### Tuning for slow or high-latency clusters
+
+In the local cluster picker, Radar checks the target before closing sessions on a connected cluster. You can cancel during that check. Once the switch starts replacing caches, dismissing the progress display or refreshing the tab lets the switch continue. The picker reports its progress. Selecting a cluster during a local reconnect stops that retry. If the retry already closed its connection, cancelling the new selection leaves the picker available.
+
+When you switch clusters in the local picker or retry a kubeconfig connection, Radar first waits for the core resource cache to be ready. If Kubernetes API discovery is still running, Radar waits up to another five minutes by default (set by `--first-paint-backstop`). Once that wait expires, the cluster shows as connected and you can browse built-in resources such as Pods and Deployments. Radar continues discovering custom resources in the background and loads them if you are still on that connection.
+
+The defaults (5 s connectivity check, or 11 s with exec credentials, 5 m
+first-paint backstop, 5 s namespace LIST, and 20 scope candidates) are tuned for healthy clusters reached
+over fast, low-latency connections. They are too tight for clusters reached
+over SSH tunnels, geographically distant control planes, or accounts subject
+to API-server throttling, where they surface as one of three symptoms:
+
+- Timeouts while checking target connectivity
+- "Limited list — RBAC doesn't allow listing all namespaces" even though the
+  account has cluster-wide list permission (the LIST timed out, not RBAC)
+- Kinds silently marked denied because the namespace they live in fell past
+  the 20-entry candidate cap
+
+Widen the four flags via CLI or via the matching environment variables
+(`RADAR_CONTEXT_SWITCH_TIMEOUT`, `RADAR_FIRST_PAINT_BACKSTOP`,
+`RADAR_NAMESPACE_LIST_TIMEOUT`, `RADAR_MAX_SCOPE_CANDIDATES`) — env vars
+keep secrets out of `ps` and let in-cluster deployments source the values
+from a ConfigMap:
+
+```bash
+# CLI
+kubectl radar \
+  --context-switch-timeout=120s \
+  --first-paint-backstop=10m \
+  --namespace-list-timeout=30s \
+  --max-scope-candidates=200
+
+# Environment (e.g. in a Deployment manifest)
+RADAR_CONTEXT_SWITCH_TIMEOUT=120s \
+RADAR_FIRST_PAINT_BACKSTOP=10m \
+RADAR_NAMESPACE_LIST_TIMEOUT=30s \
+RADAR_MAX_SCOPE_CANDIDATES=200 \
+  kubectl radar
+```
+
+Defaults are preserved when neither the flag nor the env var is set, so
+existing deployments are unaffected.
 
 ## MCP exposure
+
+`--mcp-exec-tools` (CLI and Desktop), or `"mcpExecTools": true` in
+`~/.radar/config.json`, opts in to `exec_pod`. It defaults to false and is
+ignored with `--disable-exec`, `--mcp-read-only`, or disabled MCP. The CLI
+flag overrides the config key, including `--mcp-exec-tools=false`. Helm
+operators use `mcp.execTools: true`. See [exec_pod](mcp.md#exec_pod).
+
+`--mcp-http-tools`, `"mcpHttpTools": true`, or Helm `mcp.httpTools: true` opts in
+to [curl_service](mcp.md#curl_service), independently of `exec_pod`. It defaults
+to false, needs in-cluster Radar with writable MCP, and is not affected by
+`--disable-exec`. Each call needs `get services/proxy` on the target Service, as the caller or, without auth, as Radar's ServiceAccount. The
+CLI flag overrides the config key, including `--mcp-http-tools=false`.
+Catalog-only modes omit the tool unless `--fake-in-cluster` is set.
+`/api/capabilities.mcpHttpTools` and `/api/config.effective.mcpHttpTools` report
+the effective state (older Radar versions omit them: treat absent as off), and startup logs explain a suppressed opt-in.
 
 MCP is enabled with read and write tools by default. `--no-mcp` disables all
 MCP endpoints. `--mcp-read-only` keeps `/mcp-readonly` and the internal
@@ -18,6 +124,38 @@ only its own setting. Contradictory flags, or contradictory settings within the
 config file, are errors. See [MCP configuration](mcp.md#enabling--disabling) for
 examples, boolean parsing and alternate entrypoints.
 
+## Pod file uploads
+
+The pod file browser can upload a file into the directory it shows. Uploads
+run over `pods/exec`, so they follow the exec permission rather than a switch of
+their own: anyone who can exec into a pod could already write files through the
+terminal. `--disable-exec` turns uploads off along with the terminal.
+
+- **Who can write.** The exec runs as the requesting user, so in auth-enabled
+  mode the user's own RBAC decides. Inside the container the file is written as
+  the container's OS user.
+- **How it writes.** The body streams to a temp file in the same directory, and
+  is renamed into place only after every byte arrived. A cancelled, cut-off or
+  failed upload leaves the destination untouched and removes the temp file. A
+  replaced file keeps its owner and permissions, without setuid, setgid or
+  sticky; when the container's user cannot keep the owner, the upload is
+  refused instead.
+- **What it needs.** The container needs `/bin/sh` and `/proc` plus `mktemp`,
+  `cat`, `wc`, `ln`, `mv`, `chmod`, `ls` and `rm`. Replacing a file owned by
+  another user also needs `chown`. Distroless and scratch images are refused
+  with an explanation, and a missing command is named. For an image that can't
+  take uploads, `kubectl cp` still works if the image has `tar`.
+- **What it refuses.** Symlinks, directories and special files as destinations;
+  a directory reached through a symlink (the error names its real location);
+  replacing an existing file without the user confirming it; files mounted on
+  their own (a `subPath` ConfigMap or Secret); and files over 100 MiB (413). At
+  most four uploads run at once per Radar process, and an upload whose data
+  stops arriving for two minutes is ended (408). A proxy in front of Radar may
+  have a smaller request size limit of its own; raise it to allow uploads.
+
+Changes apply to the running container only and are lost when it is recreated,
+unless they land on a volume that outlives it.
+
 ## HTTP Listener
 
 Radar listens on `127.0.0.1:9280` by default, so an unauthenticated local
@@ -30,7 +168,7 @@ The reserved `*.localhost` family is accepted; arbitrary local DNS and
 To put a non-loopback hostname or reverse proxy in front of Radar, enable Radar
 authentication; do not switch to `0.0.0.0` merely to bypass this check.
 
-To reach Radar through a VM, WSL, dev container, jump host, or another machine,
+To reach Radar through a VM, dev container, jump host, or another machine,
 opt into a shared listener explicitly:
 
 ```bash
@@ -54,10 +192,35 @@ This flag affects Radar's HTTP server; port-forward address options remain
 
 A non-loopback listener can be reached by non-browser clients; CORS is not an
 authentication boundary. Enable Radar authentication and restrict network
-access whenever binding a non-loopback address. The loopback `Host` protection above does not
-apply to a shared listener, and Origin checks alone do not stop DNS rebinding
-there. Treat an unauthenticated shared listener as accessible to any browser
-that can reach the network and do not expose it outside a fully trusted network.
+access whenever binding a non-loopback address. Treat an unauthenticated shared
+listener as accessible to anything that can reach the network and do not expose
+it outside a fully trusted network.
+
+Without authentication, a shared listener still checks the request `Host`, so a
+web page cannot reach Radar by rebinding its own hostname to Radar's address
+(Origin checks alone do not stop that). It answers:
+
+- `localhost`, `*.localhost` and IP addresses, such as `http://192.168.1.5:9280`
+  or a published Docker port at `http://localhost:9280`;
+- single-label names (`http://radar:9280`) and Kubernetes Service names ending
+  in `.svc` or `.svc.cluster.local`. The two-label `<service>.<namespace>` form
+  can't be told apart from a public domain, so list it (the Helm chart adds its
+  own);
+- the hosts of `--trusted-origins`;
+- hostnames listed in `--allowed-hosts` (env `RADAR_ALLOWED_HOSTS`), e.g.
+  `--allowed-hosts=radar.internal,radar.example.com`. Names have no scheme or
+  port; `*.example.com` covers every name under `example.com` but not
+  `example.com` itself. A custom cluster domain (`radar.radar.svc.example`)
+  must be listed.
+
+Any other hostname gets `403` naming the host to add. `--allowed-hosts='*'` turns
+the check off and logs a warning. The list does not apply to a loopback-only
+listener, which keeps the stricter rule above, or with authentication enabled.
+
+The check sees the `Host` Radar receives. A proxy without authentication in
+front of Radar must pass the browser's original `Host` through, or itself accept
+only the hostnames you serve Radar at: a catch-all proxy that rewrites every
+request to `Host: radar` or an IP address hides a rebound hostname from Radar.
 The host local terminal is unavailable on a shared listener even if a client
 sends a loopback `Host` value.
 
@@ -65,6 +228,36 @@ The Docker image and Helm chart set `0.0.0.0` explicitly because their HTTP
 listener must be reachable through a published container port or Kubernetes
 Service. Desktop Radar and temporary `radar diagnose` servers remain
 loopback-only.
+
+## Profiling
+
+Radar keeps `/debug/pprof/*` available by default on loopback-only listeners
+and when Radar authentication is enabled, so memory, goroutine, and CPU profiles
+can be collected from a troubled process without restarting it. Authenticated
+installations require sign-in to access these process-wide diagnostics and
+refuse `/debug/pprof/cmdline`, because command-line arguments can contain
+credentials shared users must not see.
+
+Profiling defaults off on unauthenticated shared listeners, including the
+default Docker and non-authenticated Helm deployments. This applies in `--dev`
+mode too. Both CLI and Desktop accept `RADAR_PPROF=true` / `false` (or `1` / `0`)
+to override the default for troubleshooting. An unset or empty environment value
+preserves the automatic default. The automatic policy covers normal use; the
+environment override keeps occasional profiling adjustments out of the CLI flag
+surface.
+
+Cloud mode continues to omit these routes even with an explicit opt-in.
+Profiling exposes process information, including command-line arguments and
+goroutine stacks, and active collection has overhead. Heap profiles describe
+allocation sites and sizes; they are not raw dumps of cached resource contents.
+The diagnostics overlay and generated bug reports use `/api/diagnostics`,
+which remains available independently of profiling.
+
+`/metrics` and `/debug/pprof/*` refuse browser requests whose `Sec-Fetch-Site`
+header is `cross-site` or `same-site`, including a page on another localhost
+port. Open the diagnostic URL directly or use a command-line client. Requests
+without that header remain allowed by this guard; browsers generally omit it
+over plain HTTP to non-localhost addresses. This guard is not authentication.
 
 ## Desktop Window Behavior
 
@@ -87,6 +280,60 @@ On Linux and Windows, closing the window always quits. Neither gives Radar
 anything to reopen from — no Dock, and Wails v2 ships no tray icon — so hiding
 there would leave a running process with no way to reach it.
 
+## Linux desktop rendering
+
+On some NVIDIA systems, the desktop app may flash black when switching views or show black icons. To fix it, quit the app and launch it with this setting:
+
+```bash
+WEBKIT_DMABUF_RENDERER_FORCE_SHM=0 radar-desktop
+```
+
+For an AppImage:
+
+```bash
+WEBKIT_DMABUF_RENDERER_FORCE_SHM=0 ./radar-desktop_*_linux_amd64.AppImage
+```
+
+This setting applies only to that launch. If the window opens black or the app closes, launch normally to return to the default.
+
+For the separate [upstream NVIDIA crash](https://bugs.webkit.org/show_bug.cgi?id=327542), run `kubectl radar` and open the printed URL in your browser.
+
+## Java4Shell CLI
+
+`radar check java4shell` runs the same declared-Java-version check as **Checks → Vulnerabilities**. It connects directly to Kubernetes using `KUBECONFIG` or the standard Kubernetes configuration and uses the selected context's namespace by default. Pass `--kubeconfig`, `--context`, and `--namespace` to select a different target. `--all-namespaces` (`-A`) requires cluster-wide permission to list Pods.
+
+```bash
+radar check java4shell -n payments
+kubectl radar check java4shell --context staging -n payments -o json --fail-on-match
+```
+
+**PATCH FIRST** appears in red when an image declares an affected Java version and its node reports AVX-512 VBMI. Each entry names the workload and container and gives the declared version and upstream advisory fix. Confirm the installed JVM and deploy the fixed build for its vendor. **Check node CPU** lists remaining matches whose node capability is unknown. Matches on nodes that appear to lack VBMI are lower priority. When a more urgent entry exists, the default report summarizes these lower-priority matches. Use `--details` to see each one. A workload with mixed placements appears once per container image, under its highest priority, with the CPU counts for its replicas. Coverage distinguishes missing Java declarations from failed checks.
+
+Table-mode scans automatically save the full JSON report to a private file in the system temporary directory. The table prints the path and a command to reopen the report offline. To keep it in a location you choose, pass `--save-report` with a new filename.
+
+```bash
+radar check java4shell -A --save-report java4shell.json
+radar check java4shell --from-report java4shell.json --details
+```
+
+Use `--details` to print all finding and assessment-gap rows, including image references and node evidence. The default report previews up to 20 entries per visible priority and ten gap rows. Use `-o json` to send the full report to stdout. In JSON mode a file is written only if you pass `--save-report`. Progress goes to stderr. Color is enabled for terminal output and honors `NO_COLOR`.
+
+Radar caps anonymous Docker Hub lookups at 24 uncached image groups per scan to conserve the shared quota. To check a full cluster without that per-run cap, run `docker login` on the machine running Radar, then add `--docker-hub-auth`. Radar uses that login for Docker Hub first, drawing on the account’s pull quota, and still limits the rate of requests. Docker Hub can reject requests for either its six-hour pull quota or a separate traffic limit. Signing in can increase the pull quota. Slowing down helps with bursts. The report names the registry when it receives an HTTP 429. [Docker Hub pull limits](https://docs.docker.com/docker-hub/usage/pulls/) · [Docker Hub troubleshooting](https://docs.docker.com/docker-hub/troubleshoot/) · [Amazon ECR Public quotas](https://docs.aws.amazon.com/AmazonECR/latest/public/public-service-quotas.html)
+
+The command uses the caller's Kubernetes access and registry credentials, including readable pull secrets referenced by the Pods and [opt-in Amazon ECR access](authentication.md#java4shell-registry-access). CPU placement remains unknown where Node facts are unavailable. If a Pod reports a multi-platform image index digest, Radar needs the Node's platform to assess its Java version.
+
+For a private Amazon ECR image, the auth hint includes the registry hostname that Radar tried. Choose a local AWS profile with pull access to that repository. If the profile uses AWS IAM Identity Center, run `aws sso login --profile your-profile` first. Replace the example registry host below with the one shown in your report.
+
+```bash
+AWS_PROFILE=your-profile \
+  RADAR_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
+  radar check java4shell -A
+```
+
+Use a comma-separated list for multiple registry hosts. The AWS profile supplies the registry identity. Kubernetes admin access covers Kubernetes reads. For registries that use Docker credentials, run `docker login REGISTRY` on the machine running the CLI, then rerun the check.
+
+The command exits with `0` after a completed check and `1` if the check cannot run. With `--fail-on-match`, it exits with `2` after writing a result with at least one affected version declaration. This policy uses the declared Java version, including where CPU capability is unknown. Check the unassessed counts when deciding whether a result covers the containers your CI policy expects. For images where Radar finds no version declaration, `java_home_declared` counts containers whose image sets `JAVA_HOME`, and `no_java_declaration` counts the rest.
+
 ## AI Investigations Agent CLI
 
 Built-in AI investigations run an agent CLI installed on the machine Radar runs
@@ -102,6 +349,21 @@ then in these install directories:
 Radar picks up a newly installed CLI automatically, or when you click **Check
 again** in AI investigations. The startup output has an `AI investigations`
 line that says which agent Radar will use, or why investigations are off.
+
+Before the first investigation, while it asks for your consent, Radar runs the
+agent's own sign-in status command for Claude Code (`claude auth status`) and
+Codex (`codex login status`). If the agent says it isn't signed in, the consent
+card shows the command that signs it in and a **Check again** button; you can
+still continue, since a status command can miss credentials it doesn't know
+about. Radar waits at most 2 seconds for the answer and remembers it for a
+minute; with no clear answer, the card shows nothing. If you approve before the
+answer arrives, Radar waits for it first. With **Your agent setup**, Radar
+doesn't check Codex when `CODEX_API_KEY` or `OPENAI_API_KEY` is set or its
+`config.toml` names a `model_provider`, because `codex login status` doesn't
+see those; Radar safeguards use neither, so there only the Codex login counts.
+Cursor and OpenCode aren't checked:
+`cursor-agent status` contacts Cursor's servers, and OpenCode signs in per
+model provider.
 
 If the CLI is somewhere else, for example an npm global install under nvm, start
 Radar from a terminal where the CLI works, or set `RADAR_AI_CLI_BIN` to its full
@@ -159,6 +421,8 @@ below describe that installation-scoped behavior.
   "namespaces": [],
   "port": 9280,
   "noBrowser": false,
+  "noVersionCheck": false,
+  "disableAutoPortForward": false,
   "browser": "",
   "timelineStorage": "memory",
   "timelineDbPath": "~/.radar/timeline.db",
@@ -185,8 +449,11 @@ All fields are optional — omitted fields use built-in defaults.
 | `restoreLastDesktopContext` | Desktop app only: reopen on the cluster last used (default: enabled). `false` always opens on the kubeconfig's `current-context` — see [Startup Context](#startup-context) |
 | `namespace` | Initial namespace filter |
 | `namespaces` | Initial namespace filters as a list (same as `--namespaces ns1,ns2,ns3`) |
+| `maxScopeCandidates` | Desktop app only: the Desktop equivalent of `--max-scope-candidates` (default 20). How many namespaces Radar checks its access in, the kubeconfig context namespace included; raise it when `namespaces` lists more. Takes effect on the next start. The CLI reads `--max-scope-candidates` and `RADAR_MAX_SCOPE_CANDIDATES` only |
 | `port` | Server port (default 9280) |
 | `noBrowser` | Don't auto-open browser |
+| `noVersionCheck` | Disable automatic version checks; Desktop's manual Check for Updates remains available |
+| `disableAutoPortForward` | Never open a port-forward on Radar's own initiative (same as `--disable-auto-port-forward`) |
 | `browser` | Browser for automatic launch (same as `--browser`; on macOS, app names like `Google Chrome` are supported) |
 | `timelineStorage` | `memory`, `sqlite`, or `postgres` |
 | `timelineDbPath` | Path to SQLite database (sqlite only) |
@@ -203,6 +470,8 @@ All fields are optional — omitted fields use built-in defaults.
 | `argoCdToken` | Argo CD API token (get-only account recommended). Stored in plain text — the file is written `0600`; the token is redacted from `GET /api/config`. |
 | `argoCdInsecureTls` | Skip TLS verification for argocd-server (self-signed default installs). Scoped to the Argo CD client only. |
 | `prometheusHeadersFromEnv` | Header values read from environment variables at startup — e.g. `{"Authorization": "PROMETHEUS_TOKEN"}`. Equivalent CLI: `--prometheus-header-from-env Key=ENV_VAR` (repeatable). Use this with Kubernetes Secret-backed env vars in Helm deployments. Same rule as `prometheusHeaders`: requires `prometheusUrl`. |
+| `mcpExecTools` | Opt in to `exec_pod` (`--mcp-exec-tools`, default false) |
+| `mcpHttpTools` | Opt in to in-cluster `curl_service` (`--mcp-http-tools`, default false) |
 | `mcp` | Enable/disable MCP server for AI tools (default: enabled) |
 | `debugImage` | Image for ephemeral debug containers and node debug pods (same as `--debug-image`). Empty = `busybox:latest`; point at a mirror for air-gapped / private-registry clusters. |
 
@@ -338,6 +607,10 @@ In shared OSS installations (in-cluster or authentication-enabled), context swit
 
 Switching contexts in the UI never rewrites your kubeconfig — `kubectl` keeps pointing wherever it pointed before.
 
+While you're connected, Radar first checks that the new cluster answers and accepts your credentials. If it doesn't, Radar shows why and how to fix it, and your current cluster stays connected: **Back to** returns to it at once. If a switch fails after Radar has already left the previous cluster, the same button switches back to it.
+
+In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
+
 ### Expired credentials
 
 If an active context's credentials expire or are rejected, Radar disconnects cluster-backed work and retries automatically. After you re-authenticate, exec-based credentials are re-probed and static credentials are reloaded from kubeconfig on disk, so Radar can reconnect without a restart. Retries start after 30 seconds and back off to 5 minutes; a credential plugin that stops responding is retried less frequently.
@@ -362,6 +635,8 @@ In **Settings → Metrics / Argo CD / Cost**, configure the selected context and
 choose **Save changes**. **Discard** resets the form without changing saved settings.
 Switching A → B → A restores A's settings. A context with no saved settings uses
 discovery. Local CLI and Desktop share `~/.radar/clusters.json`.
+
+Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
 
 Local Prometheus discovery can fall back to port-forwarding. If access is denied,
 the error names the missing permission when available, such as `list pods` or
@@ -462,8 +737,7 @@ file-edited, not editable in Settings. Radar rejects unknown fields and
 validates accepted cluster targets, URLs, HTTP headers and integration-specific
 rules when it reads the file; an invalid connection pauses only that integration.
 
-CLI and Desktop reread bounded file contents on the next integration operation,
-including background consumers, not only when Settings opens. A content hash
+CLI and Desktop reread bounded file contents at HTTP and MCP operation entry. Background work uses the settings captured by its integration member. A content hash
 avoids reparsing unchanged data. Concurrent saves use a file lock and revision
 checks. Draft revisions cover the selected context and integration, including
 redacted credentials: saving Argo CD or another cluster does not invalidate an
@@ -505,6 +779,10 @@ configuration guidance instead of local-file information. Discovery-only credent
 reentry. An unavailable kubeconfig is distinguished from a context confirmed
 removed from a readable file.
 
+If you save a Kubecost URL while disconnected and Radar cannot resolve the
+cluster ID, Settings reports that it saved the URL without checking it. Cost
+checks the saved connection once Kubernetes is available.
+
 CAPI profiles use management-source/namespace/name identity, not temporary
 kubeconfig paths. Changes to the Kubernetes server, CA trust, TLS settings, proxy
 or user reference pause each affected integration, because a saved endpoint may
@@ -516,6 +794,46 @@ including a saved token or key with no URL. Anonymous discovery without a saved
 mapping needs no confirmation. Token rotation alone does not prompt. Replacing
 a cluster behind identical endpoint, trust and user reference is not detectable
 by this fingerprint.
+
+#### GKE system metric connections
+
+With GKE system metrics enabled, local Radar can read Cloud Monitoring using
+Google's hosted Prometheus API. This path requires neither an in-cluster
+frontend nor managed Prometheus collection. For a local session, replace
+`SCOPING_PROJECT_ID` with the project whose metrics scope includes the cluster.
+Your Google identity needs permission to read time series in that scope.
+
+```sh
+RADAR_GKE_AUTH="Bearer $(gcloud auth print-access-token)" kubectl radar \
+  --prometheus-url='https://monitoring.googleapis.com/v1/projects/SCOPING_PROJECT_ID/location/global/prometheus' \
+  --prometheus-header-from-env=Authorization=RADAR_GKE_AUTH
+```
+
+Radar reads the header at launch. Rerun the command for a fresh token after it
+expires. The explicitly configured URL also serves Radar's raw PromQL queries,
+which can read the token's full metrics scope. [Google's Prometheus HTTP API](https://docs.cloud.google.com/stackdriver/docs/managed-prometheus/query-api-ui#prometheus_http_api)
+
+On GKE, Radar first reads the usual Prometheus-compatible backend. When a
+supported chart has no conventional measurements, Radar can obtain that chart
+from a Google Managed Service for Prometheus query frontend alongside the
+regular backend. A chart with usable conventional data returns immediately.
+With only the Google frontend, Radar serves the supported native charts. Autodiscovery trusts only the
+`frontend` or `gmp-frontend` Service in the operator-managed `gmp-public`,
+`gmp-system` or `gke-gmp-system` namespace. Keep Pod and Service writes in those
+namespaces limited to platform operators. For a frontend in a custom namespace,
+configure its URL explicitly. Locally, automatic detection uses the Kubernetes
+Service proxy (GET on `services/proxy` in the frontend's namespace).
+In-cluster it uses the Service address. Discovery verifies the Service's
+selected Pods and queries for native node data from the connected cluster.
+GKE managed collection and the query frontend are installed independently.
+
+Radar obtains the GKE project, control-plane location and cluster name from
+the connected API server's OpenID issuer. If the issuer cannot identify the
+cluster, those three exact values can be supplied as `project_id`, `location` and
+`cluster_name` in the existing metrics cluster-label setting. Conflicting values
+withhold native charts. A manually configured endpoint keeps priority and can
+supply conventional and native series together. With an explicit URL, Radar
+checks only that endpoint for both sources and sends configured headers only to it. [GKE chart coverage](workload-metrics.md#google-kubernetes-engine-system-metrics)
 
 #### Startup overrides and older settings
 
@@ -599,15 +917,206 @@ In-cluster Radar has no context switcher. Configure the integration for that
 installation, using Secret-backed environment variables for credentials where
 supported; local config persistence is not a replacement for deployment configuration.
 
+#### Automatic port-forwarding
+
+Running locally, Radar reaches the services it discovers in a cluster (Prometheus,
+Hubble Relay, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
+it can't reach them directly. Each port-forward is a `pods/portforward` request, which
+some clusters audit or alert on.
+
+To stop this, start Radar with `--disable-auto-port-forward`, or set
+`"disableAutoPortForward": true` in the config file. It applies to every context for
+the whole run. Prometheus, Hubble and Argo CD discovery still try a direct
+connection to the Service. Caretta and Kubecost discovery have no direct path from
+your machine. An integration Radar can't reach shows as unavailable and says why.
+For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
+for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
+direct route to the `hubble-relay` Service.
+
+Port-forwards you start from the UI, and evidence collection you trigger from the UI
+or an AI agent, still open port-forwards.
+
+A placeholder `--prometheus-url` does not do the same job: it applies only to the
+launch context, so switching to another context goes back to discovery.
+
+### OpenObserve (local)
+
+Local Radar can read a cluster's metrics from an OpenObserve organization that
+many clusters write to. You save the connection once and turn it on cluster by
+cluster. A cluster you haven't turned on never uses OpenObserve, even when
+OpenObserve has its data.
+
+**In Settings.** Open Settings → Metrics and choose **OpenObserve** instead of
+**Prometheus-compatible**. The first time, enter the OpenObserve address, the
+organization ID (empty means `default`), a user or service account
+email and its token, then click **Save changes**. Advanced holds an extra CA
+certificate file and a cluster label override. Radar saves only when the login
+works and it finds this cluster in OpenObserve:
+
+- Found by cluster ID: saved.
+- Found only by cluster name: the button asks you to confirm that name, and
+  saves once you do.
+- Not found: nothing is saved. Radar says why, lists the cluster names
+  OpenObserve has, and shows how to add the ID label (below).
+
+For the next cluster, switch to it and choose OpenObserve again: Radar offers
+the saved connection filled in, so **Use for this cluster** tests and saves it
+for that cluster. Changes to the connection apply to every cluster that uses it. Leaving the token empty
+while the address, organization and user stay the same keeps the saved token.
+**Use Prometheus for this cluster**, under Prometheus-compatible, turns
+OpenObserve off for the current cluster only; **Remove OpenObserve connection** removes the connection
+and every cluster's match. Saving and removing work only while Radar listens
+on this machine alone, not on a shared `--listen-address`.
+
+**From the command line.** The same connection, saved with the CLI:
+
+```bash
+radar openobserve connect --url https://openobserve.example.com --org default \
+  --user radar@example.com --token-env OPENOBSERVE_TOKEN [--context NAME] [--yes]
+radar openobserve status        # the connection (never the token) and this context's match
+radar openobserve disconnect    # removes the connection and every match
+```
+
+`connect` saves the connection, tests it, and turns OpenObserve on for one
+context (the current one unless `--context` is given). Run it again with
+`--context` for other contexts; the saved connection is reused. Other flags:
+`--token` (stored in plain text), `--ca-cert FILE` (an extra CA bundle to
+trust), `--cluster-label NAME` (a cluster label Radar doesn't already know).
+`--token-env` reads the token from an environment variable, and wins over a
+saved token when the variable is set and not empty; Settings shows such a token
+as coming from that variable and keeps it.
+
+Both save an `openobserve` entry in `~/.radar/config.json`, readable only by
+you. A token typed in Settings or passed with `--token` is stored there in
+plain text. Each cluster that uses OpenObserve has an entry in `matches`, keyed
+by its kube-system namespace UID:
+
+```json
+"openobserve": {
+  "baseUrl": "https://openobserve.example.com", "org": "default", "user": "radar@example.com",
+  "tokenEnv": "OPENOBSERVE_TOKEN", "caCertFile": "/path/ca.pem", "clusterLabel": "",
+  "matches": { "<kube-system namespace UID>": { "label": "cluster", "value": "prod-eu", "by": "name", "confirmedAt": "2026-11-23T10:00:00Z", "context": "prod-eu" } }
+}
+```
+
+Changing the address or organization removes the saved matches, since they
+describe another organization's data.
+
+**Matching.** Radar finds each cluster by its kube-system namespace UID. It
+looks for that UID in a `radar_cluster_uid` label (Prometheus remote write) or
+in the OpenObserve collector's `k8s_cluster_uid`. When neither is there,
+Radar looks up a sample of the cluster's running Pods, suggests the cluster
+name they are stored under and asks you to confirm it (in the CLI, `--yes`
+accepts it). Only a confirmed name is ever used, and never the shared default
+name `cluster1` or a name another cluster's Pods also use. Nor is a name
+starting with `_o2_`: OpenObserve treats its dashboard placeholder (`_o2_all_`
+by default, changed with `ZO_DASHBOARD_PLACEHOLDER`) as "any value" and drops
+the filter, so don't name a cluster after it. A collector sending such a name
+is matched by its cluster ID alone. A name match carries
+a standing warning: if another cluster writes under the same name, Radar can't
+tell them apart. An ID match is looked up again each time Radar activates the
+cluster.
+
+Add the ID label so the match can't break:
+
+- Prometheus remote write, in `prometheus.yml`'s `global` section:
+  `external_labels: { radar_cluster_uid: "<kube-system UID>" }`
+  (kube-prometheus-stack: `prometheus.prometheusSpec.externalLabels`).
+  `kubectl get namespace kube-system -o jsonpath='{.metadata.uid}'` prints the UID.
+- OpenObserve collector: its agent already sends the UID. Give each cluster a
+  unique cluster name instead of `cluster1` (the `k8s.cluster.name` resource
+  attribute); until then Radar refuses the metrics that carry only the name
+  (kube-state metrics such as restarts and HPA, and scraped disk metrics).
+  The name must be this cluster's alone over the last 7 days, and those
+  metrics are read over the last 7 days only: a 14-day chart shows them from
+  7 days ago, and a query reaching earlier (an offset or an @ time) is
+  refused. No other collector may send the name, and no other
+  cluster may write metrics under it in any cluster label (Radar checks
+  `kube_pod_info` and `up`, and that every node with Pods under the name is one
+  this cluster's collector reports). A cluster rebuilt under the same name gets
+  those metrics once the old data is more than 7 days old.
+
+**What changes.** For a matched context the normal metrics views, rightsizing
+and the AI's `query_prometheus` read OpenObserve. Every query gets this
+cluster's filter added, including free-form PromQL (a filter on the cluster
+label in the query is kept alongside it, so it can only narrow the answer:
+`radar_cluster_uid!="<this cluster>"` returns nothing), and series of other
+clusters are dropped from answers. A query that would write a cluster label
+(`label_replace`, `label_join`, `count_values`) is refused as the caller's
+error, and so is `scalar()`: its bare number carries no cluster label to
+check, so query the vector instead (`sum(x)`, not `scalar(sum(x))`). A series
+or label lookup with no time range reads the last hour,
+because OpenObserve refuses one without it. Metric metadata and the list of
+metric names aren't available: OpenObserve answers both for the whole
+organization, and no filter narrows them to one cluster. The AI's
+`discover_metrics` says so when asked for metric names; label values for a
+named metric still work. A chart OpenObserve holds no data for says
+"OpenObserve has no data for this chart", and Settings → Metrics lists those
+metric families as "No data in OpenObserve for: …", under "OpenObserve · shared
+connection · matched by cluster ID" (or "matched by confirmed name").
+
+**The `cluster` label.** OpenObserve removes the `cluster` label on remote write
+by default: it is its HA deduplication label (`ZO_PROMETHEUS_HA_CLUSTER`). Use
+`radar_cluster_uid`, or name your cluster label something else, such as
+`cluster_name`.
+
+**CPU throttling from the OpenObserve collector.** The collector's gateway
+scrapes cAdvisor but, by default, keeps only the disk read and write metrics,
+so the CPU throttling chart says "OpenObserve has no data for this chart". To see it, add
+`container_cpu_cfs_(periods_total|throttled_periods_total)` to the `keep`
+regex of the `cadvisor` job in the collector's Helm values
+(`gateway.receivers.prometheus.config.scrape_configs`). Helm replaces lists
+rather than merging them, so copy the whole `scrape_configs` list from
+`helm show values openobserve/openobserve-collector`, change that regex, and
+upgrade with `--reuse-values -f <file>`. Node and volume charts don't read the
+collector's node and volume metrics yet.
+
+**Precedence for each cluster:** OpenObserve, when the cluster is turned on for
+it, wins even over a Prometheus URL set by hand for the context; the hand-set
+URL stays saved and is used again once you switch the cluster back to
+Prometheus. Then a Prometheus URL set by hand (saved in Settings, or
+`--prometheus-url` on its launch context), then auto-detected Prometheus. A
+cluster that isn't turned on keeps using its own Prometheus. When OpenObserve
+can't be reached for a cluster that uses it, metrics show "OpenObserve
+unavailable" rather than another backend's data. Radar checks the match on
+startup and on each context switch and remembers the result for five minutes.
+A change made in Settings applies at once; one made with the CLI applies the
+next time Radar switches to the context or restarts.
+
+**Version.** Radar reads OpenObserve's version from its config endpoint
+(`/api/<org>/config`, or `/config` before v1.1). OpenObserve before v1.2
+ignores a filter on a label a metric doesn't have, so Radar warns and only
+shows metrics whose data carries the cluster label; others show as having no
+data. OpenObserve before v1.1 also answers label lookups (the values of a label,
+such as Pod names) from every cluster's series, so Radar refuses them there.
+When the version can't be read, Radar keeps both checks on (the label check
+always, the metric check unless a test query shows the store filters). Upgrade
+to v1.2 or later.
+
+**Service account.** OpenObserve's open-source edition has no read-only role
+(RBAC is an Enterprise feature), so a service account can also write. Use a
+dedicated one for Radar; Radar only reads.
+
+**Local only.** Radar running in a cluster has no OpenObserve choice in
+Settings, ignores the entry and logs
+`Ignoring the OpenObserve entry in ~/.radar/config.json: OpenObserve connections are local only`.
+For Radar Cloud, connect OpenObserve in Radar Hub instead.
+
 ## Workload metrics overrides by run mode
 
 Workload metrics and PVC usage normally use automatic identity matching.
 `--prometheus-single-cluster` and repeatable `--prometheus-cluster-label` replace
 it for workload request/resource charts, history, Pod comparison and PVC usage.
-They do not scope rightsizing, node/HPA or the workload network/filesystem charts.
+They also scope rightsizing, the overview, namespace, Node and HPA charts, diagnose
+vitals and OpenCost costs from the metrics store; see
+[other views in a shared store](workload-metrics.md#other-views-in-a-shared-metrics-store).
 Leave both unset for automatic matching. Configured labels must exist on each
 affected metric source, including kubelet volume stats. See
 [scope and remedies](workload-metrics.md#pvc-usage-scope).
+
+The same `--prometheus-cluster-label` labels also scope the Caretta, Beyla and
+Istio traffic map when it reads a metrics store you configured. See
+[Traffic map in a shared metrics store](#traffic-map-in-a-shared-metrics-store).
 
 | Run mode | How to configure an explicit override |
 |---|---|
@@ -620,6 +1129,25 @@ Changing the Kubernetes connection, logical metrics backend or headers clears
 an active override and resumes automatic matching. A new local port-forward to
 the same discovered Service is not a different backend. Only reapply an override
 after verifying the new connection's scope. See [operator override details](workload-metrics.md#optional-operator-override).
+
+### Traffic map in a shared metrics store
+
+When the traffic map reads Caretta, Beyla or Istio traffic from a metrics store
+you configured (`--prometheus-url`, Helm `traffic.prometheusUrl`, or a URL saved
+in Settings), it tries to keep to this cluster's traffic. It uses the
+`--prometheus-cluster-label` labels when they're set, otherwise the cluster
+label kube-state-metrics carries for this cluster's Pods. Stores Radar finds on
+its own, including Caretta's own store, are read as they are.
+
+When the traffic doesn't match this cluster's labels, may include other
+clusters' traffic, or Radar couldn't check, the map says so and links here. A map
+without a note isn't proof, though: traffic under one cluster name Radar can't
+confirm, or with no cluster label at all, is shown as is. In a shared store,
+label each cluster's traffic where it's scraped or sent to the store (for example
+with a relabel rule or an external label), and set this cluster's label and value
+the same way as for workload metrics
+([by run mode](#workload-metrics-overrides-by-run-mode)). The traffic metrics
+must carry every label you set; traffic without them isn't shown.
 
 ## Startup Context
 
@@ -692,13 +1220,19 @@ external terminal. Radar will not substitute a shell for the previous context.
 
 The header has a namespace picker on the right. Pick a single namespace to focus the view, or **All namespaces** to see everything you have access to. Cluster-scoped resources (Nodes, Namespaces, PVs, StorageClasses) appear regardless of the pick if your RBAC permits them — they have no namespace to filter on. Namespace-restricted users without their own cluster-scoped RBAC won't see cluster-scoped sections at all.
 
-The pick is a per-user view filter — it doesn't change anything for other users sharing the same Radar instance. Locally, your pick is remembered per kubeconfig context across restarts. In shared (auth-enabled) deployments the pick lives for the session.
+The pick belongs to the browser tab. Picking in one tab doesn't change your other tabs, or what anyone else sees, and a tab keeps its pick when you reload it, including **All namespaces**. A new tab starts from the last pick made on this Radar for the kubeconfig context, in any tab. Locally that last pick is remembered across restarts. In shared (auth-enabled) deployments it lives until Radar restarts or reconnects to the cluster, and it is shared by everyone Radar maps to the same Kubernetes user, so with a shared identity a new tab can start on someone else's last pick.
+
+The pick stays applied as you move between views. When it leaves a resource list empty, the list says how many of that kind are in other namespaces you can read, with a **Show all namespaces** button. A count Radar couldn't read in full, or one limited by your access, reads "At least N". Under `--namespace-scope` Radar holds no other namespace, so the list says nothing more.
 
 The pick narrows Radar's own views only, and only because the UI sends it with each request. An API read that names no namespace (`?namespace=` / `?namespaces=`) never inherits a remembered pick: it returns everything you're allowed to see, within the `--namespace-scope` pin when one is set. So the same user reading through another client — AI tools over MCP, Radar Cloud's fleet-wide views and background pollers, or `curl` — is never quietly narrowed to a namespace picked while browsing. A few UI surfaces deliberately cover all your namespaces regardless of the pick: the namespace list in the ⌘K palette, the **My permissions** dialog, and the standalone Cost view (which disables the picker). Home's Cost Insights card follows the pick.
 
-Until you make a pick, local sessions default to the namespace set on the kubeconfig context (kubectl parity — the same namespace `kubectl` would use, including one set via `kubectl config set-context` or `kubens`). An explicit `--namespace` / `--namespaces` flag outranks the kubeconfig value, and contexts without either default to **All namespaces**. Once you pick namespaces or explicitly choose **All namespaces**, that choice sticks for the context and the kubeconfig value is no longer consulted.
+Until you make a pick, local sessions default to the namespace set on the kubeconfig context (kubectl parity — the same namespace `kubectl` would use, including one set via `kubectl config set-context` or `kubens`). An explicit `--namespace` / `--namespaces` flag outranks the kubeconfig value, and contexts without either default to **All namespaces**. Once you pick namespaces or explicitly choose **All namespaces**, that choice is what new tabs start from for the context and the kubeconfig value is no longer consulted.
 
-When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace, which rebuilds the cache in place. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
+The picker's list comes from a live namespace LIST. When that LIST fails for a reason other than RBAC (a timeout right after switching clusters, while caches are still loading, is the usual one), Radar answers from its namespace cache once that has synced, and otherwise with only the context and `--namespace` namespaces. Either way the response carries `listFailed`: the UI asks again until a LIST succeeds (after 3s, backing off to 30s), and doesn't drop a tab's pick by a list that may lag a namespace created moments ago.
+
+The picker shows your own filter. Radar itself can collect some kinds in only some namespaces, for example when its credentials can list Pods only in `team-a`. When it does, a **Partial** button appears beside the picker, unless you picked only namespaces where Radar collects every kind. Click or tap it (or focus it and press Enter or Space) to open a panel that lists which built-in kinds Radar collects in which namespaces, the same limit lists, counts and search report for the kinds they show; Esc, a click elsewhere or moving focus away closes it. A group of more than three kinds shows a count that expands into the full list. On a phone there is no room beside the picker, so the same list is at the bottom of the namespace dropdown instead. Only namespaces you can see are named. When Radar can't list every namespace it collects in (its namespace LIST is denied, or the namespaces it checked at startup were capped), the panel adds that it may collect in more than it lists. It covers the built-in kinds Radar watches through its dynamic cache too, such as DRA ResourceClaims; custom resources aren't covered yet. Under `--namespace-scope` the picker already says Radar watches one namespace, so it adds nothing.
+
+When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter, so it is one setting for every tab and every user. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace by opening a fresh connection on the same clients. If opening fails, Radar goes disconnected and Retry opens the previous namespace pin. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
 
 **Single namespace only.** `--namespace-scope` pins the cache to exactly one namespace; scoping to several namespaces at once is not supported yet. Passing more than one (e.g. `--namespace=a,b`) fails at startup with a clear error rather than silently caching nothing. When scoped, the namespace picker becomes single-select, and a switch re-points the whole cache to the new namespace rather than adding to it.
 
@@ -716,9 +1250,9 @@ Radar Desktop doesn't take command-line flags, so set the same list in `~/.radar
 { "namespaces": ["ns1", "ns2", "ns3"] }
 ```
 
-Radar probes each listed namespace for access and watches every namespace where access is granted — resource views then cover all of them, not just the first. The list is also each user's initial picker selection: locally via the launch URL, and in shared (auth-enabled) deployments as a per-session default the UI picks up when it loads. Like any pick, it narrows only the UI's views, not API reads that name no namespace. Clearing the picker back to **All namespaces** sticks for the rest of the session. The picker can switch between those namespaces or keep several selected at once.
+Radar probes each listed namespace for access and watches every namespace where access is granted — resource views then cover all of them, not just the first. The list is also each user's initial picker selection: locally via the launch URL, and in shared (auth-enabled) deployments as the default a user's first tab starts from. Like any pick, it narrows only the UI's views, not API reads that name no namespace. Clearing the picker back to **All namespaces** is then what new tabs start from. The picker can switch between those namespaces or keep several selected at once.
 
-This covers built-in resource types and custom resources alike: CRDs (GitOps, Gateway API, etc.) are probed per-kind across the same list and watched in every granted namespace. The list is capped by `--max-scope-candidates` (default 20) — startup fails with a clear error rather than silently probing a subset.
+This covers built-in resource types and custom resources alike: CRDs (GitOps, Gateway API, etc.) are probed per-kind across the same list and watched in every granted namespace. A custom resource kind refused everywhere Radar checked stays refused for a minute before Radar checks again, so access granted to it while Radar runs can take that long to appear. The list is capped by `--max-scope-candidates` (default 20), counting the kubeconfig context namespace when it isn't in the list. Rather than silently probing a subset, the CLI exits with an error, and Radar Desktop opens with the error in its window and doesn't connect; raise the cap with `maxScopeCandidates` in `~/.radar/config.json` and reopen Desktop.
 
 ## Audit evidence under partial access
 
@@ -743,6 +1277,48 @@ behavior. Cache readiness records initial synchronization, not continuous watch
 freshness; the existing scan memo can lag evidence changes by up to five seconds.
 The per-resource audit endpoint remains a findings array and has no completeness
 metadata. Use the scan response or AI resource context when that distinction matters.
+
+### Resource budget checks
+
+Missing CPU/memory request and limit checks recognize both container resources
+and shared Pod budgets in `spec.resources` (or the workload's Pod template).
+Regular containers and restartable init sidecars are checked; one-shot init
+containers are excluded from these efficiency checks.
+
+For standalone Pods with no owner references, Radar reads the stored, admitted
+specification. Owned Pods are not checked directly by these efficiency checks.
+For workload
+templates, it considers request-from-limit defaulting, namespace LimitRanges,
+and possible shared-budget admission behavior. When those possibilities disagree,
+Radar leaves the affected evaluation unknown rather than reporting a certain
+pass or failure. Scan-level `missingInputs` includes `pod-resource-defaulting`
+when this uncertainty prevents an evaluation. These are configuration checks,
+not measurements of actual consumption. If LimitRanges cannot be listed,
+workload-template efficiency checks are skipped and `missingInputs` includes
+`limitranges`.
+
+### Per-resource check suppression
+
+Add `radarhq.io/ignore-checks` with comma-separated check IDs to the resource
+named in a finding, for example `singleReplica,hostNetwork`. For workload
+Pod-spec findings, put the annotation on the Deployment or other owning workload,
+not only on its generated Pods. Unknown check IDs have no effect. The annotation
+travels with the manifest and suppresses the matching findings for every Radar
+reading it; it does not disable those checks for other resources.
+
+The same annotation on a Namespace skips the listed checks for every resource
+in that namespace, while they stay on everywhere else:
+
+```bash
+kubectl annotate namespace batch-jobs radarhq.io/ignore-checks=cpuLimitMissing
+```
+
+It adds to any annotation on the resource itself and does not affect
+cluster-scoped resources such as PersistentVolumes. Radar applies it only when
+it can list Namespaces cluster-wide; otherwise those findings stay visible.
+With authentication on, a user who cannot read Namespace objects can still
+infer from the hidden-findings count that their namespace carries the
+annotation and which check IDs it lists.
 
 ### Storage review checks
 
@@ -833,6 +1409,22 @@ ignore. With no configured source, they use the normal `KUBECONFIG` / default
 kubeconfig loading rules. Directory-only configuration must add a primary
 kubeconfig before these commands can run.
 
+To inspect an in-cluster Radar Cloud installation without changing it:
+
+```bash
+radar cloud status
+radar cloud status --context my-cluster
+radar cloud status --context my-cluster --namespace radar --release radar
+```
+
+The command reports installation ownership, chart and image, agent readiness,
+and Cloud configuration without printing the connection token. Passing both
+`--namespace` and `--release` selects an exact installation. Live tunnel status
+is reported by Radar Cloud using the token in the referenced Kubernetes Secret.
+If the Secret or Hub is unavailable, local installation diagnostics still run.
+Interactive terminals use restrained status colors; set `NO_COLOR` (or pipe the
+output) for plain text. URLs, tokens, and suggested commands remain unstyled.
+
 ### What Radar sends
 
 Until you connect a cluster to Cloud, Radar makes three kinds of outbound
@@ -841,7 +1433,8 @@ request, all to Skyhook, none containing your resources, logs or events:
 - **Update check** — to `releases.skyhook.io`, with the Radar version, OS/arch,
   install method, whether it is running locally or in-cluster, and the
   installation timestamp when Radar can determine it. Radar caches the release
-  result for one hour. Development builds are excluded.
+  result for one hour. Development builds skip the browser relay and use
+  release-only lookups when fetching release metadata.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
@@ -849,6 +1442,25 @@ request, all to Skyhook, none containing your resources, logs or events:
   opened the dialog, which one (a fixed name such as `timeline-history`). No
   identifiers are sent. `RADAR_CLOUD_FUNNEL=off` stops this request from ever
   happening.
+
+Disable automatic version checks with `--no-version-check`,
+`RADAR_DISABLE_VERSION_CHECK=1` (or `true`), or `"noVersionCheck": true` in
+`~/.radar/config.json`. The config setting works for both CLI and Desktop,
+including Desktop launched from Finder or the Dock. These controls stop both
+automatic release lookups and the in-cluster browser relay. Desktop's Help >
+Check for Updates remains available and makes one fresh lookup when clicked,
+including when automatic checks are disabled. It reports an available update,
+an up-to-date installation or a lookup failure, and leaves the automatic-check
+setting unchanged. `DO_NOT_TRACK` does not
+change version checks; [usage stats](usage-stats.md) are controlled separately.
+
+For Helm deployments, use the chart's existing environment-variable support:
+
+```yaml
+env:
+  - name: RADAR_DISABLE_VERSION_CHECK
+    value: "1"
+```
 
 A standalone Radar sends your cluster's data nowhere: it talks to your
 Kubernetes API directly and keeps everything it reads on your machine.

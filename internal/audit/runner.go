@@ -1,9 +1,11 @@
 package audit
 
 import (
+	"context"
 	"log"
 	"slices"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -18,6 +20,7 @@ import (
 
 // RunOptions provides optional data sources for checks that need them.
 type RunOptions struct {
+	Connection     *k8s.Connection `json:"-"`
 	Scope          *ReadScope
 	ClusterVersion string   // e.g. "1.30"
 	ServedAPIs     []string // e.g. ["apps/v1", "batch/v1beta1"]
@@ -31,9 +34,16 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	}
 
 	var scope *ReadScope
+	var conn *k8s.Connection
 	if opts != nil {
 		scope = opts.Scope
+		conn = opts.Connection
 	}
+	if conn == nil {
+		conn = k8s.BoundOrCurrent(context.Background())
+	}
+	dynamic := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	namespaces = scope.subjectNamespaces(namespaces)
 	if scope != nil && scope.Namespaces != nil && len(namespaces) == 0 {
 		return &bp.ScanResults{Summary: bp.ScanSummary{Categories: map[string]bp.CategorySummary{}}}
@@ -42,6 +52,9 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	// Read consumers after storage coverage checks, so a snapshot taken before
 	// initial informer sync cannot be treated as evidence of absence.
 	input := CollectTypedInput(cache, namespaces)
+	if input.ServiceAccountsNamespace == "" {
+		input.ServiceAccountsNamespace = serviceAccountScopeNamespace(conn.CachedPermissionResult())
+	}
 	input.PersistentVolumeClaims = storage.PersistentVolumeClaims
 	input.PersistentVolumes = storage.PersistentVolumes
 	input.StorageClasses = storage.StorageClasses
@@ -59,11 +72,17 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 		}
 		input.Secrets = visible
 	}
-	input.GitOpsToolsPresent, input.ArgoAppNames = gitOpsRoots()
+	input.GitOpsToolsPresent, input.ArgoAppNames = gitOpsRoots(discovery, dynamic)
+	input.Namespaces = CollectNamespaces(cache)
 
 	if opts != nil {
-		input.ClusterVersion = opts.ClusterVersion
+		if opts.ClusterVersion != "" {
+			input.ClusterVersion = opts.ClusterVersion
+		}
 		input.ServedAPIs = opts.ServedAPIs
+	}
+	if input.ClusterVersion == "" {
+		input.ClusterVersion = k8s.ServerVersionFor(conn)
 	}
 
 	// Crossplane Managed Resources / Composites / Claims live in the dynamic
@@ -71,10 +90,10 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	// is best-effort: if Crossplane isn't installed, discovery is unavailable,
 	// or the dynamic cache hasn't synced, we leave the fields nil and the
 	// crossplaneStuck check no-ops.
-	mrs, xrs := listCrossplaneDynamic(namespaces, scope)
+	mrs, xrs := listCrossplaneDynamic(dynamic, namespaces, scope)
 	input.ManagedResources = mrs
 	input.CompositeResources = xrs
-	input.ConfigReferenceEvidence = collectConfigEvidence(cache, input, namespaces, scope)
+	input.ConfigReferenceEvidence = collectConfigEvidence(cache, discovery, dynamic, input, namespaces, scope)
 
 	// Traefik routers + their reference targets for the dangling-reference checks.
 	// Routes are scoped to the audited namespaces (they're the subjects we report
@@ -83,7 +102,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	// being fabricated as "missing". `authoritative` marks which target GVRs are
 	// served by a synced cluster-wide informer — only those let the check assert
 	// absence (see checkTraefikDanglingRefs).
-	input.IngressRoutes, input.Middlewares, input.TraefikServices, input.MiddlewareSubjects, input.TraefikAuthoritativeKinds = listTraefikDynamic(namespaces)
+	input.IngressRoutes, input.Middlewares, input.TraefikServices, input.MiddlewareSubjects, input.TraefikAuthoritativeKinds = listTraefikDynamic(dynamic, namespaces)
 	// Core Services for Traefik ref resolution. Only populate (→ only assert a
 	// missing-Service finding) when the Services informer is cluster-wide, so
 	// absence is authoritative for every namespace — same coverage gate the
@@ -95,14 +114,28 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 
 	// CloudNativePG clusters + their backup schedules for the declarative-backup
 	// posture check. Nil inventory (CNPG absent / RBAC denied) → check no-ops.
-	input.CNPGClusters, input.CNPGScheduledBackups, input.CNPGScheduledBackupsAuthoritative = listCNPGDynamic(namespaces)
+	input.CNPGClusters, input.CNPGScheduledBackups, input.CNPGScheduledBackupsAuthoritative = listCNPGDynamic(dynamic, namespaces)
 	input.PDPlacement = collectPDPlacement(cache, namespaces, scope)
 
 	results := bp.RunChecks(input)
+	if cache.CustomResourcesPendingWith(dynamic) {
+		results.MissingInputs = append(results.MissingInputs, "custom resources")
+	}
 	if !hasCompleteSecretInput(cache, namespaces, scope) && !slices.Contains(results.MissingInputs, "secrets") {
 		results.MissingInputs = append(results.MissingInputs, "secrets")
 	}
 	return results
+}
+
+// CollectNamespaces returns the Namespace objects that carry namespace-wide
+// check opt-outs, or nil when the informer isn't synced cluster-wide. A
+// partial list could only show more findings, never hide more, but nil keeps
+// NamespaceIgnoreChecks from claiming an opt-out Radar can't fully read.
+func CollectNamespaces(cache *k8s.ResourceCache) []*corev1.Namespace {
+	if cache == nil || !typedConfigCoverage(cache, k8score.Namespaces, "") {
+		return nil
+	}
+	return ListNamespaced(cache.Namespaces(), nil)
 }
 
 func hasCompleteSecretInput(cache *k8s.ResourceCache, namespaces []string, scope *ReadScope) bool {
@@ -135,7 +168,7 @@ func CollectTypedInput(cache *k8s.ResourceCache, namespaces []string) *bp.CheckI
 	input.ConfigMaps = ListNamespaced(cache.ConfigMaps(), namespaces)
 	input.Secrets = ListNamespaced(cache.Secrets(), namespaces)
 	input.ServiceAccounts = ListNamespaced(cache.ServiceAccounts(), namespaces)
-	input.ServiceAccountsNamespace = serviceAccountScopeNamespace()
+	input.ServiceAccountsNamespace = serviceAccountScopeNamespace(cache.PermissionResult())
 	input.LimitRanges = ListNamespaced(cache.LimitRanges(), namespaces)
 	return input
 }
@@ -167,8 +200,7 @@ func collectWorkloadInput(cache *k8s.ResourceCache, namespaces []string) *bp.Che
 // already observing — MRs/XRs in groups nobody has navigated to yet won't
 // surface until they're watched for some other reason. Acceptable trade-
 // off for an audit pass.
-func listCrossplaneDynamic(namespaces []string, scope *ReadScope) (mrs, xrs []*unstructured.Unstructured) {
-	cache := k8s.GetDynamicResourceCache()
+func listCrossplaneDynamic(cache *k8s.DynamicResourceCache, namespaces []string, scope *ReadScope) (mrs, xrs []*unstructured.Unstructured) {
 	if cache == nil {
 		return nil, nil
 	}
@@ -184,7 +216,7 @@ func listCrossplaneDynamic(namespaces []string, scope *ReadScope) (mrs, xrs []*u
 		if gvr.Group == "pkg.crossplane.io" || gvr.Group == "apiextensions.crossplane.io" {
 			continue
 		}
-		items, err := cache.ListWatched(gvr)
+		items, err := cache.ListWatchedReadOnly(gvr)
 		if err != nil {
 			if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
 				log.Printf("[audit] Crossplane scan: skipping %s/%s: %v", gvr.GroupResource(), gvr.Version, err)
@@ -224,8 +256,7 @@ const cnpgGroup = "postgresql.cnpg.io"
 // ScheduledBackup informer backs the list. Under a namespace-scoped fallback the
 // cache knows a subset of namespaces, so "no schedule targets this cluster"
 // could just mean "not listed" — the check must not run at all there.
-func listCNPGDynamic(namespaces []string) (clusters, scheduledBackups []*unstructured.Unstructured, scheduledAuthoritative bool) {
-	cache := k8s.GetDynamicResourceCache()
+func listCNPGDynamic(cache *k8s.DynamicResourceCache, namespaces []string) (clusters, scheduledBackups []*unstructured.Unstructured, scheduledAuthoritative bool) {
 	if cache == nil {
 		return nil, nil, false
 	}
@@ -248,7 +279,7 @@ func listCNPGDynamic(namespaces []string) (clusters, scheduledBackups []*unstruc
 	}
 
 	list := func(gvr schema.GroupVersionResource) []*unstructured.Unstructured {
-		items, err := cache.ListWatched(gvr)
+		items, err := cache.ListWatchedReadOnly(gvr)
 		if err != nil {
 			if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
 				log.Printf("[audit] CNPG scan: skipping %s: %v", gvr.GroupResource(), err)
@@ -307,8 +338,7 @@ var traefikKindForResource = func() map[string]string {
 // per-GVR gate fixes the false-positive (partial coverage), the per-kind
 // granularity (Middleware vs MiddlewareTCP, each its own GVR), and the
 // one-stuck-informer-suppresses-all problems together — each GVR is independent.
-func listTraefikDynamic(namespaces []string) (routes, middlewares, traefikServices, middlewareSubjects []*unstructured.Unstructured, authoritative map[string]bool) {
-	cache := k8s.GetDynamicResourceCache()
+func listTraefikDynamic(cache *k8s.DynamicResourceCache, namespaces []string) (routes, middlewares, traefikServices, middlewareSubjects []*unstructured.Unstructured, authoritative map[string]bool) {
 	if cache == nil {
 		return nil, nil, nil, nil, nil
 	}
@@ -334,7 +364,7 @@ func listTraefikDynamic(namespaces []string) (routes, middlewares, traefikServic
 		if kind == "" {
 			continue // not a kind the checks read
 		}
-		items, err := cache.ListWatched(gvr)
+		items, err := cache.ListWatchedReadOnly(gvr)
 		if err != nil {
 			if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
 				log.Printf("[audit] Traefik scan: skipping %s/%s: %v", gvr.GroupResource(), gvr.Version, err)
@@ -502,13 +532,8 @@ func extractNamespace(obj any) (string, bool) {
 // only app.kubernetes.io/instance — by shape indistinguishable from a generic
 // Helm/kustomize label. The coverage check treats that label as GitOps-managed
 // only when its value names a real Application.
-func gitOpsRoots() (present bool, argoAppNames map[string]struct{}) {
-	discovery := k8s.GetResourceDiscovery()
-	if discovery == nil {
-		return false, nil
-	}
-	dc := k8s.GetDynamicResourceCache()
-	if dc == nil {
+func gitOpsRoots(discovery *k8s.ResourceDiscovery, dc *k8s.DynamicResourceCache) (present bool, argoAppNames map[string]struct{}) {
+	if discovery == nil || dc == nil {
 		return false, nil
 	}
 	list := func(kind, group string) []*unstructured.Unstructured {
@@ -516,7 +541,7 @@ func gitOpsRoots() (present bool, argoAppNames map[string]struct{}) {
 		if !ok {
 			return nil
 		}
-		items, err := dc.ListWatched(gvr)
+		items, err := dc.ListWatchedReadOnly(gvr)
 		if err != nil {
 			return nil
 		}
@@ -550,8 +575,7 @@ func localArgoAppNames(apps []*unstructured.Unstructured) map[string]struct{} {
 // is scoped to when the startup probe fell back from cluster-wide, or ""
 // for cluster-wide coverage. Checks use it to avoid evaluating SA-dependent
 // subjects outside the inventory's reach.
-func serviceAccountScopeNamespace() string {
-	perm := k8s.GetCachedPermissionResult()
+func serviceAccountScopeNamespace(perm *k8s.PermissionCheckResult) string {
 	if perm == nil {
 		return ""
 	}

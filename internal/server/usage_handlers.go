@@ -1,22 +1,26 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
+	"github.com/skyhook-io/radar/internal/ai"
 	"github.com/skyhook-io/radar/internal/cloud"
+	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/opencost"
-	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/packages"
@@ -53,6 +57,107 @@ func (s *Server) startUsageData() {
 		InstalledAt: version.LocalInstalledAt,
 	}
 	usagedata.Start(ctx, opts)
+	connectionFailuresOnce.Do(func() {
+		t := &connectionFailureTracker{record: recordConnectionFailure}
+		k8s.OnConnectionChange(t.observe)
+		// The first connection attempt can fail before the server starts.
+		t.observe(k8s.GetConnectionStatus())
+	})
+}
+
+var connectionFailuresOnce sync.Once
+
+// connectionFailureTracker counts a failed connection once per episode: the
+// retries that follow, automatic or not, are the same failure, while a
+// switch to another context that fails too is a new one. The context name
+// is only compared here; it is never stored or sent.
+type connectionFailureTracker struct {
+	mu      sync.Mutex
+	settled k8s.ConnectionState
+	context string
+	record  func(errorType string)
+}
+
+func (t *connectionFailureTracker) observe(st k8s.ConnectionStatus) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	switch st.State {
+	case k8s.StateConnected:
+	case k8s.StateDisconnected:
+		if t.settled != k8s.StateDisconnected || t.context != st.Context {
+			t.record(st.ErrorType)
+		}
+	default:
+		return
+	}
+	t.settled, t.context = st.State, st.Context
+}
+
+// countRefusedSwitch counts a context switch refused because its target didn't
+// answer. The refusal leaves the connection status alone, so the tracker above
+// never sees it.
+func countRefusedSwitch(err error) {
+	var probeErr *k8s.ContextProbeError
+	if errors.As(err, &probeErr) {
+		recordConnectionFailure(probeErr.Classification())
+	}
+}
+
+const connectionRetryRoute = "/api/connection/retry"
+
+// requestOriginHeader marks a request the UI made on its own; see
+// usagedata.APIRequest.Automatic.
+const requestOriginHeader = "X-Radar-Request-Origin"
+
+// usageResponseWriter sits under chi's status-recording wrapper so a handler
+// can mark its response through markClusterNotConnected. It forwards the
+// optional interfaces chi probes for, so streaming, exec and HTTP/2 push keep
+// working.
+type usageResponseWriter struct {
+	http.ResponseWriter
+	notConnected bool
+}
+
+func (u *usageResponseWriter) Unwrap() http.ResponseWriter { return u.ResponseWriter }
+
+func (u *usageResponseWriter) markClusterNotConnected() { u.notConnected = true }
+
+func (u *usageResponseWriter) Flush() {
+	if f, ok := u.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (u *usageResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	if h, ok := u.ResponseWriter.(http.Hijacker); ok {
+		return h.Hijack()
+	}
+	return nil, nil, http.ErrNotSupported
+}
+
+func (u *usageResponseWriter) Push(target string, opts *http.PushOptions) error {
+	if p, ok := u.ResponseWriter.(http.Pusher); ok {
+		return p.Push(target, opts)
+	}
+	return http.ErrNotSupported
+}
+
+// markClusterNotConnected tells the usage middleware that w answered "no
+// cluster connected yet", which the report doesn't count as a failed request.
+// It finds the middleware's writer through the wrappers in between; without
+// one (usage data off) it does nothing.
+func markClusterNotConnected(w http.ResponseWriter) {
+	for w != nil {
+		if m, ok := w.(interface{ markClusterNotConnected() }); ok {
+			m.markClusterNotConnected()
+			return
+		}
+		u, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return
+		}
+		w = u.Unwrap()
+	}
 }
 
 // usageShared reports whether several people use this Radar: in-cluster,
@@ -68,12 +173,13 @@ func (s *Server) usageShared() bool {
 // kube-system namespace UID (stable per cluster, meaningless outside it); the
 // collector hashes it before storing and never sends it.
 func clusterSample() (string, usagedata.ClusterShape, bool) {
-	cache := k8s.GetResourceCache()
+	ctx, cancel := context.WithTimeout(k8s.CaptureConnection(context.Background()), 10*time.Second)
+	defer cancel()
+	conn := k8s.ConnectionFrom(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return "", usagedata.ClusterShape{}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	info, err := k8s.GetClusterInfo(ctx)
 	if err != nil {
 		return "", usagedata.ClusterShape{}, false
@@ -85,7 +191,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		}
 	}
 	if key == "" {
-		if cfg := k8s.GetConfig(); cfg != nil {
+		if cfg := conn.Config(); cfg != nil {
 			key = cfg.Host
 		}
 	}
@@ -96,7 +202,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		KubernetesVersion: usagedata.MinorVersion(info.KubernetesVersion),
 		Platform:          platformName(info.Platform),
 		Nodes:             usagedata.Bucket(info.NodeCount),
-		Integrations:      servedIntegrations(),
+		Integrations:      servedIntegrations(conn.Discovery()),
 	}, true
 }
 
@@ -118,42 +224,95 @@ func (s *Server) usageSetup() usagedata.Setup {
 	if s.effectiveConfig != nil && s.effectiveConfig.TimelineStorage != "" {
 		timeline = s.effectiveConfig.TimelineStorage
 	}
-	prom := "none"
-	if url, _ := prometheuspkg.CurrentConfig(); url != "" {
-		prom = "connected"
-	}
+	set := connectionruntime.Capture(context.Background())
 	return usagedata.Setup{
 		AuthMode:        authMode,
 		TimelineStorage: timeline,
 		MCPEnabled:      s.mcpEnabled(),
-		Prometheus:      prom,
-		CostSource:      string(opencost.ConfigSnapshot().Source),
+		Prometheus:      set.Metrics.ConnectionSource(),
+		CostSource:      string(set.Cost.ConfigSnapshot().Source),
+		AIConfigured:    s.aiConfigured(),
+		TrafficSource:   usagedata.TrafficSource(set.Traffic.SourceSnapshot()),
 	}
 }
+
+// aiConfigured reports whether someone set up Radar's AI investigations: an
+// agent Radar can drive is installed and its disclosure was accepted, in the
+// consent card or the CLI. Investigations can't run without that acceptance.
+// An installed Claude Code or Codex alone doesn't count; people install them
+// for other work.
+func (s *Server) aiConfigured() bool {
+	diagnoser, runs := s.aiEngine()
+	if diagnoser == nil || runs == nil {
+		return false
+	}
+	return anyAgentSetUp(diagnoser.AgentInfos(context.Background(), false), config.AIConsentGiven)
+}
+
+// anyAgentSetUp reports whether any drivable agent has an accepted disclosure.
+func anyAgentSetUp(agents []ai.AgentInfo, consentGiven func(surface string) bool) bool {
+	for _, agent := range agents {
+		if !agent.Present || !agent.Supported {
+			continue
+		}
+		for _, surface := range agent.ConsentSurfaces {
+			if consentGiven(surface) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Replaced in tests, which can't turn the process-wide collector on.
+var (
+	usageRecording          = usagedata.Recording
+	recordUsageRequest      = usagedata.RecordRequest
+	recordConnectionFailure = usagedata.RecordConnectionFailure
+	clusterConnected        = k8s.IsConnected
+)
 
 // usageMiddleware counts API requests by their route pattern once the
 // router has matched them. It does nothing unless usage data is on.
 func (s *Server) usageMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !usagedata.Recording() {
+		if !usageRecording() {
 			next.ServeHTTP(w, r)
 			return
 		}
-		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		uw := &usageResponseWriter{ResponseWriter: w}
+		ww := middleware.NewWrapResponseWriter(uw, r.ProtoMajor)
 		next.ServeHTTP(ww, r)
-		if rc := chi.RouteContext(r.Context()); rc != nil {
-			if pattern := rc.RoutePattern(); pattern != "" {
-				usagedata.RecordAPI(r.Method, strings.TrimPrefix(pattern, s.basePath), ww.Status())
-			}
+		rc := chi.RouteContext(r.Context())
+		if rc == nil {
+			return
 		}
+		pattern := rc.RoutePattern()
+		if pattern == "" {
+			return
+		}
+		route := strings.TrimPrefix(pattern, s.basePath)
+		recordUsageRequest(usagedata.APIRequest{
+			Method:    r.Method,
+			Pattern:   route,
+			Status:    ww.Status(),
+			Automatic: r.Header.Get(requestOriginHeader) == "auto",
+			// Handlers mark their own "not connected yet" answers, but many
+			// routes answer 503 on a missing client without marking it. While
+			// the cluster isn't connected, every 503 is that, except a retry's:
+			// it tried to connect and failed.
+			NotConnected: uw.notConnected ||
+				(ww.Status() == http.StatusServiceUnavailable && !clusterConnected() && route != connectionRetryRoute),
+			Kind:  rc.URLParam("kind"),
+			Group: r.URL.Query().Get("group"),
+		})
 	})
 }
 
 // servedIntegrations names the known integrations whose API groups the
 // cluster serves. Only groups in the curated map are reported; an unknown
 // group can be a customer's own API and its name must never leave.
-func servedIntegrations() []string {
-	d := k8s.GetResourceDiscovery()
+func servedIntegrations(d *k8s.ResourceDiscovery) []string {
 	if d == nil {
 		return nil
 	}

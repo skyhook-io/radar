@@ -1,13 +1,17 @@
 import { dedupeResourceRefs } from '../../utils/resource-refs'
+import { orderById } from '../shared/order-by-id'
+import { pluralize } from '../../utils/pluralize'
+import { isKubeRayClusterIdentity } from '../resources/resource-utils-ray'
 import { PodRow, PodListFrame, PodListToggle, workloadPodDetail } from './PodList'
 export { workloadPodDetail, podStatusLabel, podStatusClass, podDotClass } from './PodList'
-import { useState, useMemo, useEffect, useRef, useCallback, type ComponentType, type ReactNode } from 'react'
+import { useState, useMemo, useEffect, useRef, useCallback, type ComponentType, type ReactElement, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import { useRefreshAnimation } from '../../hooks/useRefreshAnimation'
 import { useProgressiveRefresh } from '../../hooks/useProgressiveRefresh'
 import { startViewTransitionSafe } from '../../utils/view-transition'
 import { FetchResult } from '../ui/FetchResult'
 import { PaneLoader } from '../ui/PaneLoader'
+import { EmptyState } from '../ui/EmptyState'
 import { useRegisterShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { clsx } from 'clsx'
 import {
@@ -35,15 +39,20 @@ import {
   Network,
   Stethoscope,
   Coins,
+  Pause,
 } from 'lucide-react'
-import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo } from '../../types'
+import { isPausedDeployment } from '../../utils/bulk-workload-actions'
+import { WorkflowShutdownBadge } from '../shared/WorkflowStopDialog'
+import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails } from '../../types'
 import type { GitOpsStatus } from '../../types/gitops'
+import type { ReadGap } from '../../types/read-coverage'
+import { workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
 import { isFetchError } from '../../types/fetch-error'
 import type { NavigateToResource } from '../../utils/navigation'
 import { refToSelectedResource, pluralToKind, knownKindForPluralWithGroup, kindToPlural, kindToPluralWithGroup, apiVersionToGroup } from '../../utils/navigation'
-import { neighborhoodFor, seedNodeIds, topologyNodeResourceKind } from '../../utils/topology-neighborhood'
+import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceKind } from '../../utils/topology-neighborhood'
 import { TopologyGraph } from '../topology/TopologyGraph'
-import { gitOpsOwnerFromRelationships, type GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
 import { gitOpsRouteForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
@@ -57,11 +66,13 @@ import {
 import { ResourceRendererDispatch, getResourceStatus, diagnoseHealthHint, type DiagnoseHealthHint, type RendererOverrides } from '../shared/ResourceRendererDispatch'
 import type { ScalerDiagnosis } from '../resources/renderers/WorkloadRenderer'
 import { DetailShell, type DetailShellTab } from '../shared/DetailShell'
-import { HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
+import { gitOpsOwnerKindLabel, HelmManagedByChip, ManagedByChip, type HelmOwnerRef } from '../shared/ManagedByChip'
 import { AlertBanner, getKindColorOutline, displayKindName, OperationalIssuesShownContext, ResourceRefBadge } from '../ui/drawer-components'
 import { Badge, type BadgeSeverity } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
 import { midTruncate } from '../../utils/format'
+import { isManagedResource, isComposite, getCrossplanePauseState } from '../resources/resource-utils-crossplane'
+import { CrossplanePauseChip } from '../resources/renderers/CrossplanePauseContext'
 import { hpaStateLabel } from '../resources/resource-utils-hpa'
 import {
   cronToHuman,
@@ -73,25 +84,59 @@ import {
   getIngressHosts,
   getServiceExternalIP,
   getWorkloadDisplayStatus,
+  isKueueQueuedJob,
 } from '../resources/resource-utils'
 import { ServicePortCards, type ServicePortRenderProps } from '../resources/renderers/ServiceRenderer'
-import { rolloutMayAdvanceAutomatically, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
+import { isRolloutActivityVisible, rolloutMayAdvanceAutomatically, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 import { WorkloadRolloutNotice } from './WorkloadRolloutNotice'
-import { isCoreBatchJob } from '../../utils/api-resources'
+import { canonicalResourceGroup, isCoreBatchJob } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
 
-export type WorkloadTabType = 'overview' | 'spec' | 'topology' | 'timeline' | 'logs' | 'metrics' | 'reachability' | 'cost' | 'yaml'
-type TabType = WorkloadTabType
+const WORKLOAD_TABS = ['overview', 'spec', 'topology', 'timeline', 'logs', 'metrics', 'reachability', 'cost', 'yaml'] as const
+/** Built-in workload tab IDs. Hosts with extra tabs use WorkloadDetailTab for selection. */
+export type WorkloadTabType = typeof WORKLOAD_TABS[number]
+/** A built-in tab or a host-supplied tab ID. */
+export type WorkloadDetailTab = WorkloadTabType | (string & {})
+type TabType = WorkloadDetailTab
 
-/** A host-provided tab. `after` places it behind a built-in tab; `replaces` hides that built-in tab. */
+function isBuiltInTab(tab: TabType): tab is WorkloadTabType {
+  return WORKLOAD_TABS.some((id) => id === tab)
+}
+
+// Hosts offering only built-in tabs can retain their narrower callback.
+type BuiltInWorkloadTabSelection = {
+  extraTabs?: undefined
+  /** Next tab on user selection or link repair. Replace repairs the current history entry. */
+  onTabChange?: (tab: WorkloadTabType, options?: { replace?: boolean }) => void
+}
+
+type HostWorkloadTabSelection = {
+  /** Additional expanded-view tabs, including tabs from ApplicationDetail.
+   * Built-in IDs are reserved. The first registration for each host ID wins. */
+  extraTabs?: WorkloadExtraTab[]
+  /** Next tab on user selection or link repair. Replace repairs the current history entry. */
+  onTabChange?: (tab: WorkloadDetailTab, options?: { replace?: boolean }) => void
+}
+
+type WorkloadTabSelection = BuiltInWorkloadTabSelection | HostWorkloadTabSelection
+
+/** A host-provided tab in the expanded workload view. */
 export interface WorkloadExtraTab {
+  /** Nonempty ID outside the built-in tab IDs. The first registration for an ID wins. */
   id: string
   label: string
   icon?: ReactNode
+  /** Place after this built-in tab before applying tabOrder. Tabs after the same anchor
+   * appear in reverse registration order. Append if the anchor is absent. */
   after?: WorkloadTabType
+  /** Hide this built-in tab and take its place when after is omitted.
+   * Links and Overview shortcuts to the built-in tab open this tab. */
   replaces?: WorkloadTabType
   /** Trailing adornment after the label, e.g. a status mark. */
   badge?: ReactNode
+  /** Keep this tab available when the workload read returns 404 (deleted or never existed). */
+  availableWhenDeleted?: boolean
+  /** Render the content when this tab is selected. */
   render: () => ReactNode
 }
 
@@ -114,7 +159,7 @@ export interface ServingResourceDetail {
 // MAIN WORKLOAD VIEW — presentation only, data injected via props
 // ============================================================================
 
-interface WorkloadViewProps {
+type WorkloadViewBaseProps = {
   kind: string
   namespace: string
   name: string
@@ -123,8 +168,8 @@ interface WorkloadViewProps {
   onCollapseToDrawer?: () => void
   /** false = collapsed drawer mode, true (default) = full expanded mode */
   expanded?: boolean
-  /** false on the outgoing layer during an expand/collapse crossfade — suspend
-   *  keyboard shortcuts so the invisible layer doesn't capture them (default true) */
+  /** false on the outgoing layer during an expand/collapse crossfade: suspend
+   *  keyboard shortcuts and let hosted renderers pause their reads (default true). */
   active?: boolean
   /** Close the drawer (collapsed mode) */
   onClose?: () => void
@@ -164,6 +209,13 @@ interface WorkloadViewProps {
   statusNote?: ReactNode
   /** Leave out the kind badge, for a host whose title prefix already names the kind. */
   hideKindBadge?: boolean
+  /**
+   * With inlineBadges: keep the title on one line, cutting a long name (whole
+   * on hover) rather than wrapping the badges and actions below it. The badges
+   * give way first, wrapping among themselves down to their widest one, then
+   * the name is cut.
+   */
+  truncateName?: boolean
   /** Suppress the standalone back arrow — for embeddings where "back" has no
    *  meaningful target (a single-workload app has no app graph to return to). */
   hideBackButton?: boolean
@@ -186,6 +238,8 @@ interface WorkloadViewProps {
   relationships?: Relationships
   /** TLS certificate info for secrets */
   certificateInfo?: any
+  /** Decoded request and certificate for CertificateSigningRequest detail responses */
+  certificateSigningRequest?: CertificateSigningRequestDetails
   /** HPA diagnosis for HorizontalPodAutoscaler detail responses */
   hpaDiagnosis?: HPADiagnosis
   /** Compact diagnosis for autoscalers controlling this workload */
@@ -206,6 +260,8 @@ interface WorkloadViewProps {
   renderServicePortPanel?: (props: ServicePortRenderProps) => ReactNode
   /** Whether the resource is loading */
   isLoading?: boolean
+  /** Whether the resource read is in flight, including a refresh of cached data. */
+  isFetching?: boolean
   /** Fetch error for the resource (preserves status + message so the
    *  drawer body can distinguish 403/404/503 from "no data"). */
   resourceError?: unknown
@@ -216,6 +272,8 @@ interface WorkloadViewProps {
   /** Timeline events the history lanes are built from: this workload's own
    *  history, or events for its namespace from a host that has no scoped query. */
   allEvents?: TimelineEvent[]
+  /** Reveals one event, loading older pages if needed. Use a new object for each navigation request. */
+  timelineFocusEvent?: { id: string }
   /** Older history exists beyond allEvents. */
   historyTruncated?: boolean
   /** Loads the next older page of history; omit when the host can't page. */
@@ -226,8 +284,12 @@ interface WorkloadViewProps {
   /** allEvents holds only this workload's own history (what it runs and the
    *  resources attached to it), not its whole namespace. */
   historyScoped?: boolean
-  /** Some related resources' history isn't included: there were more than the host follows. */
+  /** Scope bounds or expired ownership records may leave related history out. */
   historyIncomplete?: boolean
+  /** Radar may not hold every change since the workload existed. */
+  historyCoverage?: WorkloadHistoryCoverage | null
+  /** Related kinds the history can't include for this viewer. */
+  historyGaps?: ReadGap[] | null
   historyError?: Error | null
   onRetryHistory?: () => void
   /** Persisted lifecycle events reconstructed for resources related to this workload. */
@@ -264,11 +326,8 @@ interface WorkloadViewProps {
   /** Load cluster schemas for YAML validation and completion. */
   yamlSchemaLoader?: EditableYamlViewProps['schemaLoader']
 
-  // ── Tab state (optional URL sync) ────────────────────────────────────────
-  /** Controlled active tab. If not provided, managed internally. */
-  activeTab?: TabType
-  /** Called when tab changes (for URL sync etc.) */
-  onTabChange?: (tab: TabType, opts?: { replace?: boolean }) => void
+  /** Requested tab ID. Omit for internal selection. Pending host tabs keep this ID while their content is unavailable. */
+  activeTab?: WorkloadDetailTab
 
   // ── GitOps navigation ─────────────────────────────────────────────────────
   /**
@@ -335,9 +394,13 @@ interface WorkloadViewProps {
     resource: any
     context: 'drawer' | 'expanded'
     onNavigate?: NavigateToResource
+    /** The resource's operational issues, for a summary that shows them itself. */
+    leadContent?: ReactNode
   }) => ReactNode
-  /** Extra tabs for the expanded view (e.g. a domain's own sections). */
-  extraTabs?: WorkloadExtraTab[]
+  /** By default, repair hidden built-in tab links and preserve unknown host IDs.
+   * Pass false while registering replacements to preserve hidden built-in IDs too.
+   * Pass true when registration is complete to also repair unknown host IDs. */
+  extraTabsComplete?: boolean
   /** Expanded view: a line under the title, above the tabs, shown on every tab. */
   subheader?: ReactNode
   /** Expanded view: tab ids in display order; tabs not listed follow in their usual order. */
@@ -353,7 +416,15 @@ interface WorkloadViewProps {
     namespace: string
     name: string
     resource: any
+    /** Place resource notices within the replacement layout's content area. */
+    leadContent?: ReactNode
   }) => ReactNode
+  /** Called instead of navigating when a Topology-tab click lands on a member
+   *  Job of the JobSet this view shows, so the host can open the member in
+   *  place. `memberKey` is the member list's run key, `jobs/<namespace>/<name>`
+   *  (see `jobSetMemberRunKey`), not a node ID or UID. Omit to navigate as for
+   *  any node. */
+  onSelectTopologyMember?: (memberKey: string) => void
   /** Render the metrics tab content */
   renderMetricsTab?: (props: { kind: string; namespace: string; name: string }) => ReactNode
   /** Render the Diagnose tab content - a path-shaped trace for network
@@ -385,6 +456,8 @@ interface WorkloadViewProps {
    *  belongs inline when there are no tabs (drawer) but would duplicate the
    *  Diagnose tab when it is. */
   renderOverviewExtra?: (props: { kind: string; namespace: string; name: string; group?: string; context: 'drawer' | 'expanded' }) => ReactNode
+  /** Contextual inspection actions for the expanded workload Timeline. */
+  timelineActions?: ReactNode
   /** Render lightweight overview intro content before the default renderer. */
   renderOverviewIntro?: (props: { kind: string; namespace: string; name: string }) => ReactNode
   /** Render content at the TOP of the overview tab, above the renderer (e.g. live
@@ -398,6 +471,8 @@ interface WorkloadViewProps {
    *  live issues for this resource). Avoids showing the same failure twice.
    *  Also gates the `renderOverviewLead` wrapper (see above). */
   hasOperationalIssues?: boolean
+  /** Also show the lead for neutral context without suppressing renderer problems. */
+  hasOverviewLead?: boolean
   /** True while the live-issues fetch is still pending. Renderers suppress their
    *  banners during this window too — a banner whose failure the pipeline covers
    *  would otherwise flash on first paint before the issues arrive and hide it. */
@@ -420,6 +495,12 @@ interface WorkloadViewProps {
   resolvedEnvFrom?: ResolvedEnvFrom
 }
 
+type WorkloadViewProps = WorkloadViewBaseProps & WorkloadTabSelection
+
+// Give inline callbacks a contextual type for each tab registration shape.
+export function WorkloadView(props: WorkloadViewBaseProps & BuiltInWorkloadTabSelection): ReactElement
+export function WorkloadView(props: WorkloadViewBaseProps & HostWorkloadTabSelection & { extraTabs: WorkloadExtraTab[] | undefined }): ReactElement
+export function WorkloadView(props: WorkloadViewProps): ReactElement
 export function WorkloadView({
   kind: kindProp,
   namespace,
@@ -442,6 +523,7 @@ export function WorkloadView({
   renderStatusBadge,
   statusNote,
   hideKindBadge = false,
+  truncateName = false,
   hideBackButton,
   scopeControls,
   compactHeader,
@@ -451,6 +533,7 @@ export function WorkloadView({
   resource,
   relationships,
   certificateInfo,
+  certificateSigningRequest,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -461,16 +544,20 @@ export function WorkloadView({
   renderServicePortAction,
   renderServicePortPanel,
   isLoading: resourceLoading = false,
+  isFetching: resourceFetching = false,
   resourceError,
   refetch: refetchProp,
   // Timeline
   allEvents,
+  timelineFocusEvent,
   historyTruncated = false,
   onLoadOlderHistory,
   loadingOlderHistory = false,
   olderHistoryError = null,
   historyScoped = false,
   historyIncomplete = false,
+  historyCoverage,
+  historyGaps,
   historyError = null,
   onRetryHistory,
   relatedTimelineEvents = [],
@@ -500,8 +587,10 @@ export function WorkloadView({
   renderDiagnoseTab,
   reachableVia,
   renderExpandedOverview,
+  onSelectTopologyMember,
   renderSummary,
   extraTabs,
+  extraTabsComplete,
   tabOrder,
   specTab,
   subheader,
@@ -515,9 +604,11 @@ export function WorkloadView({
   onDuplicate,
   onDownload,
   renderOverviewExtra,
+  timelineActions,
   renderOverviewIntro,
   renderOverviewLead,
   hasOperationalIssues,
+  hasOverviewLead,
   operationalIssuesPending,
   // Actions bar
   actionsBarProps,
@@ -532,7 +623,7 @@ export function WorkloadView({
   gitOpsOwnerPending = false,
   gitOpsOwnerSource,
   gitOpsOwnerStatus,
-  helmOwner,
+  helmOwner: resolvedHelmOwner,
   helmOwnerSource,
   onOpenHelmRelease,
   onNavigateGitOpsPath,
@@ -546,10 +637,15 @@ export function WorkloadView({
   // Tab state — controlled or uncontrolled
   const [internalTab, setInternalTab] = useState<TabType>('overview')
   const activeTab = controlledTab ?? internalTab
+  const hasExtraTabs = extraTabs !== undefined
+  const notifyTabChange = useCallback((tab: TabType, options?: { replace?: boolean }) => {
+    if (hasExtraTabs) onTabChange?.(tab, options)
+    else if (isBuiltInTab(tab)) onTabChange?.(tab, options)
+  }, [hasExtraTabs, onTabChange])
   const handleSetTab = useCallback((tab: TabType) => {
     setInternalTab(tab)
-    onTabChange?.(tab)
-  }, [onTabChange])
+    notifyTabChange(tab)
+  }, [notifyTabChange])
 
   // Collapsed mode state (YAML toggle for drawer mode)
   const [showYaml, setShowYaml] = useState(initialTab === 'yaml')
@@ -569,6 +665,32 @@ export function WorkloadView({
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
   const [initialContainer, setInitialContainer] = useState<string | null>(null)
+  // Hosts reuse this view across resources, and a resource can be recreated
+  // under the same name: a Pod picked for one must not reach the next, not
+  // even for one render. The first read can fill in a missing group or UID.
+  const selectionGroup = canonicalResourceGroup(apiKind, group)
+  const selectionIdentity = `${apiKind}\u0000${namespace}\u0000${name}`
+  // A host can briefly pass the previous object after navigation.
+  const resourceGroup = apiVersionToGroup(resource?.apiVersion)
+  const resourceMatchesSelection = resource?.metadata?.name === name &&
+    (resource.metadata.namespace ?? '') === (namespace ?? '') &&
+    (selectionGroup === undefined || selectionGroup === resourceGroup) &&
+    typeof resource.kind === 'string' &&
+    kindToPluralWithGroup(resource.kind, resourceGroup) === kindToPluralWithGroup(apiKind, selectionGroup ?? resourceGroup)
+  const selectionUID = resourceMatchesSelection ? resource.metadata.uid as string | undefined : undefined
+  const resolvedGroup = selectionGroup ?? (resourceMatchesSelection && resource.apiVersion ? resourceGroup : undefined)
+  const [selectionScope, setSelectionScope] = useState({ identity: selectionIdentity, group: resolvedGroup, uid: selectionUID, generation: 0 })
+  const scopeChanged = selectionScope.identity !== selectionIdentity ||
+    (resolvedGroup !== undefined && selectionScope.group !== undefined && resolvedGroup !== selectionScope.group) ||
+    (selectionUID !== undefined && selectionScope.uid !== undefined && selectionUID !== selectionScope.uid)
+  if (scopeChanged) {
+    setSelectionScope({ identity: selectionIdentity, group: resolvedGroup, uid: selectionUID, generation: selectionScope.generation + 1 })
+    setSelectedPod(null)
+    setInitialContainer(null)
+  } else if ((resolvedGroup !== undefined && selectionScope.group === undefined) ||
+    (selectionUID !== undefined && selectionScope.uid === undefined)) {
+    setSelectionScope({ ...selectionScope, group: resolvedGroup ?? selectionScope.group, uid: selectionUID ?? selectionScope.uid })
+  }
   const [copied, setCopied] = useState<string | null>(null)
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [recentImageSave, setRecentImageSave] = useState(false)
@@ -657,6 +779,13 @@ export function WorkloadView({
   const yamlObject = yamlObjectId ? yamlObjects.find((o) => o.id === yamlObjectId) : undefined
   const handleTopologyNodeClick = useCallback(
     (node: TopologyNode) => {
+      const memberKey = onSelectTopologyMember && topology && neighborhoodFocusId
+        ? jobSetMemberRunKey(topology, neighborhoodFocusId, node)
+        : undefined
+      if (memberKey) {
+        onSelectTopologyMember?.(memberKey)
+        return
+      }
       const resourceKind = topologyNodeResourceKind(node)
       if (!onNavigateToResource || !resourceKind || !node.name) return
       const group = apiVersionToGroup(node.data?.apiVersion as string | undefined)
@@ -667,7 +796,7 @@ export function WorkloadView({
         group,
       })
     },
-    [onNavigateToResource],
+    [onNavigateToResource, onSelectTopologyMember, topology, neighborhoodFocusId],
   )
 
   // Flatten events from hierarchy
@@ -717,7 +846,24 @@ export function WorkloadView({
   // Metadata
   const metadata = useMemo(() => extractMetadata(kind, resource), [kind, resource])
   const relationshipGitOpsOwner = useMemo(() => gitOpsOwnerFromRelationships(relationships), [relationships])
-  const gitopsOwner = resolvedGitOpsOwner ?? relationshipGitOpsOwner
+  const manager = relationships?.ownership?.manager
+  const gitopsOwner = manager ? relationshipGitOpsOwner : resolvedGitOpsOwner ?? relationshipGitOpsOwner
+  const helmOwner = manager
+    ? manager.lead?.kind === 'HelmRelease' && !manager.lead.group ? { namespace: manager.lead.namespace, name: manager.lead.name } : null
+    : resolvedHelmOwner
+  const showGitOpsChip = manager ? !helmOwner && Boolean(managerChipPresentation(manager)) : Boolean(gitopsOwner)
+  const listing = useMemo(
+    () => managerListing(gitopsOwner, relationships?.managers, gitOpsOwnerVerified, !relationships?.ownership?.managers),
+    [gitopsOwner, relationships?.managers, relationships?.ownership?.managers, gitOpsOwnerVerified],
+  )
+  // When the chip's manager is the only one whose status lists the resource,
+  // the chip says it all: Related Resources would repeat it.
+  const rendererRelationships = useMemo(
+    () => (relationships && (manager ? managerChipCoversGroup(relationships) : listing?.state === 'confirmed') ? { ...relationships, managers: undefined } : relationships),
+    [relationships, manager, listing],
+  )
+  // When they disagree, Related Resources says which manager the label names.
+  const trackedBy = !manager && listing?.state === 'conflict' && gitopsOwner ? `${gitOpsOwnerKindLabel(gitopsOwner)} ${gitopsOwner.namespace ? `${gitopsOwner.namespace}/` : ''}${gitopsOwner.name}` : undefined
   // When the resource itself is a portal GitOps CR (Application, Kustomization,
   // HelmRelease, etc.), surface a link to its dedicated GitOps detail page —
   // the drawer's renderer is thorough but the tab has the tree + insights +
@@ -815,9 +961,24 @@ export function WorkloadView({
     ? getWorkloadDisplayStatus(resource, apiKind, workloadPods)
     : null
   const rolloutActivity = rolloutDisplay?.activity ?? null
+  const crossplaneResource = isManagedResource(resource) || isComposite(resource) || getCrossplanePauseState(resource) === 'acknowledged'
+  const resourceNotFound = isFetchError(resourceError) && resourceError.status === 404
   // A 404 with a cached copy: the object was deleted while this view was
   // open. Everything below that copy describes the past.
-  const resourceGone = Boolean(resource) && isFetchError(resourceError) && resourceError.status === 404
+  const resourceGone = Boolean(resource) && resourceNotFound
+  // A held rollout already reads "Rollout paused" in the status chip. With nothing
+  // pending the chip shows plain health, so this badge is the only paused signal.
+  const statusSaysRolloutPaused = rolloutActivity?.phase === 'paused' && isRolloutActivityVisible(rolloutActivity)
+  const deploymentPausedBadge = !resourceGone && !statusSaysRolloutPaused && isPausedDeployment(resource) && (
+    <Tooltip content="Pod template changes wait until the rollout is resumed">
+      <Badge severity="warning" className="gap-1 whitespace-nowrap">
+        <Pause className="w-3 h-3 shrink-0" aria-hidden />
+        Paused
+      </Badge>
+    </Tooltip>
+  )
+  // spec.shutdown is intent; the phase stays Running until Argo acts, so say so.
+  const workflowShutdownBadge = !resourceGone && <WorkflowShutdownBadge data={resource} />
   const status = resourceGone
     ? { text: 'Deleted', color: 'status-unknown' }
     : rolloutDisplay?.status ?? getResourceStatus(apiKind, resource)
@@ -833,7 +994,16 @@ export function WorkloadView({
   const renderDiagnoseTabForState = resourceGone ? undefined : renderDiagnoseTab
   // A host's summary, tabs and subheader can hold actions on the live object.
   const renderSummaryForState = resourceGone ? undefined : renderSummary
-  const extraTabsForState = resourceGone ? undefined : extraTabs
+  const offeredExtraTabs = useMemo(() => {
+    if (!extraTabs) return undefined
+    const seen = new Set<string>(WORKLOAD_TABS)
+    return extraTabs.filter(({ id }) => {
+      if (!id || seen.has(id)) return false
+      seen.add(id)
+      return true
+    })
+  }, [extraTabs])
+  const availableExtraTabs = expanded ? offeredExtraTabs?.filter(tab => !resourceNotFound || tab.availableWhenDeleted) : undefined
   // A remount closes any dialog the bar had open: once its actions are gone,
   // a confirm button left on screen would do nothing.
   const actionsBarKey = resourceGone ? 'gone' : 'live'
@@ -868,7 +1038,7 @@ export function WorkloadView({
   // prominent "Diagnose" on a problem, a quiet icon when fine. Rendered via the host
   // slot (DiagnoseCustomization); standalone Radar injects it, Hub overrides it.
   const renderDiagnose = actionsBarProps?.renderDiagnose as
-    | ((ctx: { kind: string; group?: string; namespace: string; name: string; health?: DiagnoseHealthHint }) => ReactNode)
+    | ((ctx: { kind: string; group?: string; namespace: string; name: string; health?: DiagnoseHealthHint; createdAt?: string }) => ReactNode)
     | undefined
   const headerActions = resource && !resourceGone && renderHeaderActions?.({ resource, context: expanded ? 'expanded' : 'drawer', onNavigate: onNavigateToResource })
   const diagnoseAction = resourceGone ? null : renderDiagnose?.({
@@ -877,19 +1047,23 @@ export function WorkloadView({
     namespace,
     name,
     health: diagnoseHealthHint(apiKind, resource),
+    createdAt: resource?.metadata?.creationTimestamp,
   })
 
   const showMetricsTab = isMetricsAvailable ? isMetricsAvailable(kind, resource) : false
   const showCostTab = isCostAvailable ? isCostAvailable(kind, resource) : false
   const normalizedKind = kindToPlural(kind).toLowerCase()
-  const logsWithoutPods = supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
+  const logsWithoutPods = actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
   const logsTabVisible = Boolean(renderLogsTab) && (allPods.length > 0 || logsWithoutPods)
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)
   const costTabVisible = Boolean(showCostTab && renderCostTab)
   const podEvidenceLoading = resourceLoading || workloadPodsLoading || eventsLoading
   const logsFallbackReady = !renderLogsTab || (!logsTabVisible && !podEvidenceLoading)
   const requestedTab: TabType = activeTab
-  const summaryContext = { kind, apiKind, namespace, name, group, resource, onNavigate: onNavigateToResource }
+  const summaryContext = {
+    kind, apiKind, namespace, name, group, resource, onNavigate: onNavigateToResource,
+    leadContent: renderSummaryForState && (hasOverviewLead ?? hasOperationalIssues) && renderOverviewLeadForState ? renderOverviewLeadForState({ kind, namespace, name }) : undefined,
+  }
   const expandedSummary = expanded && resource ? renderSummaryForState?.({ ...summaryContext, context: 'expanded' }) ?? null : null
   const drawerSummary = !expanded && resource ? renderSummaryForState?.({ ...summaryContext, context: 'drawer' }) ?? null : null
   const tabs: DetailShellTab<TabType>[] = [
@@ -902,7 +1076,7 @@ export function WorkloadView({
       icon: <Activity className="w-4 h-4" />,
       badge: resourceEvents.length > 0 ? <span className="ml-1 badge-sm bg-theme-elevated">{resourceEvents.length}</span> : undefined,
     },
-    { id: 'logs', label: 'Logs', icon: <Terminal className="w-4 h-4" />, hidden: !logsTabVisible },
+    { id: 'logs', label: 'Logs', icon: <Terminal className="w-4 h-4" />, hidden: !logsTabVisible, phoneCompactHeader: true },
     { id: 'metrics', label: 'Metrics', icon: <BarChart3 className="w-4 h-4" />, hidden: !metricsTabVisible },
     {
       id: 'reachability',
@@ -913,24 +1087,44 @@ export function WorkloadView({
     { id: 'cost', label: 'Cost', icon: <Coins className="w-4 h-4" />, hidden: !costTabVisible },
     { id: 'yaml', label: 'YAML', icon: <FileText className="w-4 h-4" /> },
   ]
-  const allTabs = orderTabs(mergeExtraTabs(tabs, expanded ? extraTabsForState : undefined), expanded ? tabOrder : undefined)
-  const requestedTabAvailable = allTabs.some((tab) => tab.id === requestedTab && !tab.hidden)
-  const effectiveTab: TabType = requestedTabAvailable ? requestedTab : 'overview'
-  const activeExtraTab = expanded ? extraTabsForState?.find((x) => x.id === effectiveTab) : undefined
+  const allTabs = orderById(mergeExtraTabs(tabs, availableExtraTabs), expanded ? tabOrder : undefined)
+  const tabIsVisible = (id: TabType) => allTabs.some((tab) => tab.id === id && !tab.hidden)
+  const tabTarget = (id: WorkloadTabType) => tabIsVisible(id) ? id : availableExtraTabs?.find((tab) => tab.replaces === id)?.id
+  const requestedTabAvailable = tabIsVisible(requestedTab)
+  const requestedHostTabKnown = offeredExtraTabs?.some(({ id }) => id === requestedTab)
+  const replacementTab = availableExtraTabs?.find((tab) => tab.replaces === requestedTab)?.id
+  const fallbackTab = replacementTab ?? tabTarget('overview') ?? 'overview'
+  const effectiveTab: TabType = requestedTabAvailable ? requestedTab : fallbackTab
+  const activeExtraTab = availableExtraTabs?.find((tab) => tab.id === effectiveTab)
+  const timelineTarget = tabTarget('timeline')
+  const logsTarget = tabTarget('logs')
+  const topologyTarget = tabTarget('topology')
+  const hiddenBuiltInTab = (
+    (requestedTab === 'spec' && !!resource && !resourceLoading && !expandedSummary) ||
+    (requestedTab === 'topology' && topologyTabHidden) ||
+    (requestedTab === 'metrics' && (!renderMetricsTab || (!!resource && !resourceLoading && !showMetricsTab))) ||
+    (requestedTab === 'cost' && (!renderCostTab || (!!resource && !resourceLoading && !showCostTab))) ||
+    (requestedTab === 'logs' && logsFallbackReady)
+  )
+  const unavailableTabConfirmed = isBuiltInTab(requestedTab)
+    ? extraTabsComplete !== false && hiddenBuiltInTab
+    : extraTabsComplete === true && expanded && !resourceLoading && !requestedHostTabKnown
   const shouldCommitFallback =
-    requestedTab !== 'overview' &&
+    active &&
+    requestedTab !== fallbackTab &&
     !requestedTabAvailable &&
-    (
-      (requestedTab === 'spec' && !!resource && !resourceLoading && !expandedSummary) ||
-      (requestedTab === 'topology' && topologyTabHidden) ||
-      (requestedTab === 'metrics' && (!renderMetricsTab || (!!resource && !resourceLoading && !showMetricsTab))) ||
-      (requestedTab === 'cost' && (!renderCostTab || (!!resource && !resourceLoading && !showCostTab))) ||
-      (requestedTab === 'logs' && logsFallbackReady)
-    )
+    !((resourceLoading || resourceFetching) && activeExtraTab && !activeExtraTab.availableWhenDeleted) &&
+    (replacementTab !== undefined || unavailableTabConfirmed)
   useEffect(() => {
-    if (shouldCommitFallback && activeTab !== 'overview') onTabChange?.('overview', { replace: true })
-  }, [activeTab, onTabChange, shouldCommitFallback])
-  const expandedOverview = expanded ? renderExpandedOverview?.({ kind, apiKind, namespace, name, resource }) : null
+    if (!shouldCommitFallback) return
+    notifyTabChange(fallbackTab, { replace: true })
+  }, [notifyTabChange, shouldCommitFallback, fallbackTab, requestedTab])
+  const expandedOverview = expanded ? renderExpandedOverview?.({
+    kind, apiKind, namespace, name, resource,
+    leadContent: (hasOverviewLead ?? hasOperationalIssues) && renderOverviewLeadForState
+      ? renderOverviewLeadForState({ kind, namespace, name })
+      : undefined,
+  }) : null
   const overviewIntro = renderOverviewIntro?.({ kind, namespace, name })
 
   // ── Collapsed (drawer) mode ──────────────────────────────────────────────
@@ -950,6 +1144,9 @@ export function WorkloadView({
                   {status.text}
                 </span>
               )}
+              {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+              {deploymentPausedBadge}
+              {workflowShutdownBadge}
             </div>
             <div className="flex shrink-0 flex-nowrap items-center justify-end gap-1.5">
               {diagnoseAction}
@@ -1010,10 +1207,10 @@ export function WorkloadView({
               </Tooltip>
             </div>
             <p className="text-sm text-theme-text-tertiary">{namespace}</p>
-            {(gitopsOwner || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
+            {(showGitOpsChip || helmOwner || (gitOpsResourcePath && onNavigateGitOpsPath) || onOpenLiveTraffic) && (
               <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                {gitopsOwner && <ManagedByChip owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} onOpen={onOpenGitOpsResource} />}
-                {helmOwner && <HelmManagedByChip owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
+                {showGitOpsChip && <ManagedByChip manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} />}
+                {helmOwner && <HelmManagedByChip manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} />}
                 {gitOpsResourcePath && onNavigateGitOpsPath && (
                   <OpenInGitOpsChip onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
                 )}
@@ -1090,17 +1287,20 @@ export function WorkloadView({
                 drawerSummary
               ) : (
               <>
-              {renderOverviewLeadForState && hasOperationalIssues && (
+              {renderOverviewLeadForState && (hasOverviewLead ?? hasOperationalIssues) && (
                 <div className="px-4 pt-4">
                   {renderOverviewLeadForState({ kind, namespace, name })}
                 </div>
               )}
               {overviewIntro && <div className="px-4 pt-4">{overviewIntro}</div>}
               <ResourceRendererDispatch
+                active={active}
                 resource={selectedResource}
                 data={resource}
-                relationships={relationships}
+                relationships={rendererRelationships}
+                trackedBy={trackedBy}
                 certificateInfo={certificateInfo}
+                certificateSigningRequest={certificateSigningRequest}
                 hpaDiagnosis={hpaDiagnosis}
                 scalerDiagnostics={scalerDiagnostics}
                 workloadPods={workloadPods}
@@ -1129,11 +1329,42 @@ export function WorkloadView({
   }
 
   // ── Expanded (full) mode ─────────────────────────────────────────────────
+    const nameAndCopy = (
+      <>
+        {truncateName ? (
+          <Tooltip content={name} wrapperClassName="min-w-0">
+            <h1 className="min-w-0 text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
+          </Tooltip>
+        ) : (
+          <h1 className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
+        )}
+        <Tooltip content="Copy name" delay={150}>
+          <button
+            onClick={() => copyToClipboard(name, 'name')}
+            className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded shrink-0"
+            aria-label="Copy name"
+          >
+            {copied === 'name' ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
+          </button>
+        </Tooltip>
+      </>
+    )
   return (
     <OperationalIssuesShownContext.Provider value={!!hasOperationalIssues || !!operationalIssuesPending}>
     <DetailShell
       breadcrumb={breadcrumb}
-      wrapHeader={inlineBadges}
+      compactIdentity={
+        // The namespace stays: Restart and the other actions sit right below.
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          {titlePrefix}
+          <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
+          {namespace && namespace !== '_' && (
+            <span className="whitespace-nowrap text-sm text-theme-text-secondary">Namespace: <span className="text-theme-text-primary">{namespace}</span></span>
+          )}
+          {namespace && namespace !== '_' && namespaceNote}
+        </div>
+      }
+      wrapHeader={inlineBadges && !truncateName}
       subheader={resourceGone ? undefined : subheader}
       nav={
         breadcrumb || hideBackButton ? undefined : (
@@ -1149,20 +1380,6 @@ export function WorkloadView({
         )
       }
       identity={(() => {
-        const nameAndCopy = (
-          <>
-            <h1 className="text-lg font-semibold text-theme-text-primary truncate">{name}</h1>
-            <Tooltip content="Copy name" delay={150}>
-              <button
-                onClick={() => copyToClipboard(name, 'name')}
-                className="p-1 text-theme-text-secondary hover:text-theme-text-primary hover:bg-theme-elevated rounded shrink-0"
-                aria-label="Copy name"
-              >
-                {copied === 'name' ? <Check className="w-3.5 h-3.5 text-green-400" /> : <Copy className="w-3.5 h-3.5" />}
-              </button>
-            </Tooltip>
-          </>
-        )
         const kindAndStatus = (
           <>
             {!hideKindBadge && (
@@ -1175,6 +1392,9 @@ export function WorkloadView({
                 {status.text}
               </span>
             )}
+            {!resourceGone && crossplaneResource && <CrossplanePauseChip state={getCrossplanePauseState(resource)} />}
+            {deploymentPausedBadge}
+            {workflowShutdownBadge}
             {!resourceGone && statusNote}
           </>
         )
@@ -1196,11 +1416,11 @@ export function WorkloadView({
               </span>
             </Tooltip>
           ),
-          gitopsOwner && (
-            <ManagedByChip key="gitops" owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} onOpen={onOpenGitOpsResource} variant="block" />
+          showGitOpsChip && (
+            <ManagedByChip key="gitops" manager={manager} owner={gitopsOwner} status={gitOpsOwnerStatus} verified={gitOpsOwnerVerified} pending={gitOpsOwnerPending} source={gitOpsOwnerSource} listing={listing} onOpen={onOpenGitOpsResource} variant="block" />
           ),
           helmOwner && (
-            <HelmManagedByChip key="helm" owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
+            <HelmManagedByChip key="helm" manager={manager} owner={helmOwner} source={helmOwnerSource} onOpen={onOpenHelmRelease} variant="block" />
           ),
           gitOpsResourcePath && onNavigateGitOpsPath && (
             <OpenInGitOpsChip key="open-gitops" onClick={() => onNavigateGitOpsPath(gitOpsResourcePath)} />
@@ -1215,10 +1435,10 @@ export function WorkloadView({
           // the line holds nothing else; the badges wrap below before that.
           return (
             <>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">
+              <div className={clsx('flex items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary', !truncateName && 'flex-wrap')}>
                 {titlePrefix}
                 <div className="flex min-w-0 max-w-full items-center gap-2">{nameAndCopy}</div>
-                {coreBadges}
+                {truncateName ? <span className="flex shrink-[100] flex-wrap items-center gap-x-3 gap-y-1">{coreBadges}</span> : coreBadges}
               </div>
               {extraChips.length > 0 && (
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-theme-text-secondary">{extraChips}</div>
@@ -1288,37 +1508,44 @@ export function WorkloadView({
       onTabChange={handleSetTab}
       scopeControls={scopeControls}
       tabStripEnd={<ResourceActionsBar key={actionsBarKey} resource={selectedResource} data={resource} hideLogs {...actionsBarPropsForState} />}
+      wrapTabStripEnd
       overlay={saveSuccess ? <SaveSuccessAnimation /> : null}
       compactHeader={compactHeader}
     >
       <div className="flex h-full min-h-0 flex-col">
         {deletedNotice && <div className="shrink-0 px-4 pt-4">{deletedNotice}</div>}
-        {!resourceGone && effectiveTab !== 'overview' && rolloutActivity && (rolloutActivity.phase !== 'idle' || recentImageSave) && (
+        {resourceMatchesSelection && !resourceGone && effectiveTab !== 'overview' && rolloutActivity && (rolloutActivity.phase !== 'idle' || recentImageSave) && (
           <div className="shrink-0 px-4 pt-4">
             <WorkloadRolloutNotice activity={rolloutActivity} recentImageSave={recentImageSave} />
           </div>
         )}
         <div className="min-h-0 flex-1">
-        {activeExtraTab && <div className="h-full min-h-0 overflow-y-auto">{activeExtraTab.render()}</div>}
+        {/* Keyed by tab: another host tab opens at its top, not at the scroll offset the last one was left at. */}
+        {activeExtraTab && (
+          <div
+            key={JSON.stringify([selectionScope.generation, activeExtraTab.id])}
+            className="h-full min-h-0 overflow-y-auto"
+          >
+            {activeExtraTab.render()}
+          </div>
+        )}
         {effectiveTab === 'overview' && expandedSummary ? (
           <div className="h-full min-h-0 overflow-y-auto">{expandedSummary}</div>
         ) : effectiveTab === 'overview' && expandedOverview ? (
           <div className="h-full min-h-0">
-            {hasOperationalIssues && renderOverviewLeadForState && (
-              <div className="px-4 pt-4">
-                {renderOverviewLeadForState({ kind, namespace, name })}
-              </div>
-            )}
             {expandedOverview}
           </div>
         ) : effectiveTab === 'spec' && specTab?.render && !resourceGone ? (
           <div className="h-full min-h-0 overflow-y-auto">{specTab.render()}</div>
         ) : (effectiveTab === 'overview' || effectiveTab === 'spec') && (
             <InfoTab
+              active={active}
               resource={resource}
               selectedResource={selectedResource}
-              relationships={relationships}
+              relationships={rendererRelationships}
+              trackedBy={trackedBy}
               certificateInfo={certificateInfo}
+              certificateSigningRequest={certificateSigningRequest}
               hpaDiagnosis={hpaDiagnosis}
               scalerDiagnostics={scalerDiagnostics}
               workloadPods={workloadPods}
@@ -1334,10 +1561,10 @@ export function WorkloadView({
               copied={copied}
               onSaveSecretValue={canUpdateSecrets && !resourceGone ? handleSaveSecretValue : undefined}
               isSavingSecret={isUpdatingResource}
-              onOpenLogs={handleOpenLogs}
-              onSwitchToTimeline={() => handleSetTab('timeline')}
-              onSwitchToLogs={logsTabVisible ? () => handleSetTab('logs') : undefined}
-              onSwitchToTopology={!topologyTabHidden ? () => handleSetTab('topology') : undefined}
+              onOpenLogs={tabIsVisible('logs') ? handleOpenLogs : undefined}
+              onSwitchToTimeline={timelineTarget ? () => handleSetTab(timelineTarget) : undefined}
+              onSwitchToLogs={logsTarget ? () => handleSetTab(logsTarget) : undefined}
+              onSwitchToTopology={topologyTarget ? () => handleSetTab(topologyTarget) : undefined}
               rendererOverrides={rendererOverridesForState}
               resolvedEnvFrom={resolvedEnvFrom}
               events={overviewEvents}
@@ -1351,7 +1578,7 @@ export function WorkloadView({
                 // A host's spec lead replaces the operational issues there: its Overview already leads with them.
                 effectiveTab === 'spec' && specTab?.lead
                   ? specTab.lead
-                  : hasOperationalIssues && renderOverviewLeadForState
+                  : (hasOverviewLead ?? hasOperationalIssues) && renderOverviewLeadForState
                     ? renderOverviewLeadForState({ kind, namespace, name })
                     : undefined
               }
@@ -1377,22 +1604,33 @@ export function WorkloadView({
           </div>
         )}
         {effectiveTab === 'timeline' && (
-          <EventsTab
-            events={resourceEvents}
-            isLoading={eventsLoading}
-            truncated={historyTruncated}
-            onLoadOlder={onLoadOlderHistory}
-            loadingOlder={loadingOlderHistory}
-            olderError={olderHistoryError}
-            scoped={historyScoped}
-            incomplete={historyIncomplete}
-            error={historyError}
-            onRetry={onRetryHistory}
-            selectedEventId={selectedEventId}
-            onSelectEvent={setSelectedEventId}
-            topology={topology}
-            onResourceClick={onNavigateToResource}
-          />
+          <div className="flex h-full min-h-0 flex-col">
+            {!resourceGone && timelineActions}
+            <div className="min-h-0 flex-1">
+              <EventsTab
+                focusEvent={timelineFocusEvent}
+                events={resourceEvents}
+                isLoading={eventsLoading}
+                truncated={historyTruncated}
+                onLoadOlder={onLoadOlderHistory}
+                loadingOlder={loadingOlderHistory}
+                olderError={olderHistoryError}
+                scoped={historyScoped}
+                scopeText={isRuntimeWorkloadOverviewKind(apiKind, group) && ['apps', 'batch'].includes(apiVersionToGroup(resource?.apiVersion))
+                  ? `This ${displayKindName(apiKind, resource?.kind)}, its recorded children and attached resources.`
+                  : `Changes to this ${displayKindName(apiKind, resource?.kind)}.`}
+                incomplete={historyIncomplete}
+                historyCoverage={historyCoverage}
+                historyGaps={historyGaps}
+                error={historyError}
+                onRetry={onRetryHistory}
+                selectedEventId={selectedEventId}
+                onSelectEvent={setSelectedEventId}
+                topology={topology}
+                onResourceClick={onNavigateToResource}
+              />
+            </div>
+          </div>
         )}
         {effectiveTab === 'logs' && renderLogsTab && (
           renderLogsTab({
@@ -1424,10 +1662,12 @@ export function WorkloadView({
           </div>
         )}
         {effectiveTab === 'yaml' && (
-          <div className="flex h-full min-h-0">
+          // Phones put the objects in a scrolling row above the YAML, which
+          // gets the full width.
+          <div className="flex h-full min-h-0 phone:flex-col">
             {renderRelatedYaml && yamlObjects.length > 1 && (
-              <div className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-theme-border bg-theme-base px-2 py-2">
-                <div className="px-1.5 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">Objects</div>
+              <div className="flex w-56 shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-theme-border bg-theme-base px-2 py-2 phone:w-full phone:flex-row phone:gap-1 phone:overflow-x-auto phone:overflow-y-hidden phone:border-b phone:border-r-0">
+                <div className="px-1.5 pb-1 pt-0.5 text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary phone:hidden">Objects</div>
                 {yamlObjects.map((o) => {
                   const active = o.primary ? yamlObjectId === null : yamlObjectId === o.id
                   return (
@@ -1436,7 +1676,7 @@ export function WorkloadView({
                       type="button"
                       onClick={() => setYamlObjectId(o.primary ? null : o.id)}
                       className={clsx(
-                        'flex w-full flex-col rounded-md px-1.5 py-1.5 text-left transition-colors',
+                        'flex w-full flex-col rounded-md px-1.5 py-1.5 text-left transition-colors phone:w-auto phone:max-w-[11rem] phone:shrink-0',
                         active ? 'selection selection-ring' : 'hover:bg-theme-hover',
                       )}
                     >
@@ -1683,6 +1923,7 @@ function OwnershipHeading({
 // ============================================================================
 
 function EventsTab({
+  focusEvent,
   events,
   isLoading,
   truncated,
@@ -1690,7 +1931,10 @@ function EventsTab({
   loadingOlder,
   olderError,
   scoped,
+  scopeText,
   incomplete,
+  historyCoverage,
+  historyGaps,
   error,
   onRetry,
   selectedEventId,
@@ -1698,6 +1942,7 @@ function EventsTab({
   topology,
   onResourceClick,
 }: {
+  focusEvent?: { id: string }
   events: TimelineEvent[]
   isLoading: boolean
   truncated?: boolean
@@ -1705,7 +1950,10 @@ function EventsTab({
   loadingOlder?: boolean
   olderError?: Error | null
   scoped?: boolean
+  scopeText: string
   incomplete?: boolean
+  historyCoverage?: WorkloadHistoryCoverage | null
+  historyGaps?: ReadGap[] | null
   error?: Error | null
   onRetry?: () => void
   selectedEventId: string | null
@@ -1793,6 +2041,22 @@ function EventsTab({
     onSelectEvent(id)
   }, [onSelectEvent])
 
+  const focusedRequest = useRef<typeof focusEvent>(undefined)
+  const requestedPage = useRef<{ focus: typeof focusEvent; events: TimelineEvent[] } | undefined>(undefined)
+  const focusFound = Boolean(focusEvent && cleanEvents.some((event) => event.id === focusEvent.id))
+  useEffect(() => {
+    if (!focusEvent || focusedRequest.current === focusEvent || isLoading) return
+    if (focusFound) {
+      handleSelect(focusEvent.id)
+      focusedRequest.current = focusEvent
+    } else if (truncated && onLoadOlder && !loadingOlder && !olderError && !error) {
+      // Strict Mode can replay this effect before the loading prop updates.
+      if (requestedPage.current?.focus === focusEvent && requestedPage.current.events === events) return
+      requestedPage.current = { focus: focusEvent, events }
+      onLoadOlder()
+    }
+  }, [focusEvent, focusFound, events, isLoading, truncated, onLoadOlder, loadingOlder, olderError, error, handleSelect])
+
   if (isLoading) {
     return (
       <div className="flex items-center justify-center h-full text-theme-text-tertiary">
@@ -1820,8 +2084,42 @@ function EventsTab({
     )
   }
 
+  const notes = workloadHistoryNotes(historyCoverage, historyGaps)
+  const historySince = historyCoverage?.complete_since
+  const historyDetails = (
+    <ul className="space-y-1">
+      {incomplete && <li>Some past runs or related resources may be missing.</li>}
+      {notes.map((note, index) => <li key={note} title={index === 0 && historySince ? new Date(historySince).toLocaleString() : undefined}>{note}</li>)}
+      {truncated && (
+        <li>
+          Older history exists.{' '}
+          {olderError && <span className="text-[var(--color-error)]" title={olderError.message}>Couldn't load older events. </span>}
+          {onLoadOlder && (
+            <button
+              type="button"
+              onClick={onLoadOlder}
+              disabled={loadingOlder}
+              className="underline decoration-theme-border underline-offset-2 hover:text-theme-text-primary disabled:opacity-60"
+            >
+              {loadingOlder ? 'Loading…' : olderError ? 'Try again' : 'Load older'}
+            </button>
+          )}
+        </li>
+      )}
+    </ul>
+  )
+
   return (
     <div className="h-full flex flex-col overflow-hidden">
+      {focusEvent && !focusFound && (
+        <div className="shrink-0 border-b border-theme-border px-4 py-2 text-xs text-theme-text-secondary" role="status">
+          {olderError || error
+            ? "Couldn't find the reported error because some history couldn't be loaded."
+            : truncated && onLoadOlder
+              ? 'Finding the reported error in older history…'
+              : 'The reported error is not available in the retained timeline history.'}
+        </div>
+      )}
       {error && (
         <div className="shrink-0 flex flex-wrap items-center gap-x-2 border-b border-theme-border bg-theme-base px-4 py-1.5 text-xs" role="alert">
           <span className="text-[var(--color-error)]" title={error.message}>
@@ -1838,83 +2136,93 @@ function EventsTab({
           )}
         </div>
       )}
-      {(scoped || truncated || incomplete) && (
-        <div className="shrink-0 flex flex-wrap items-center gap-x-2 gap-y-0.5 border-b border-theme-border bg-theme-base px-4 py-1.5 text-xs text-theme-text-secondary" role="note">
-          {scoped && (
-            <span className="text-theme-text-tertiary">
-              This workload, what it runs, and the Services, Ingresses, config and scalers attached to it.
-            </span>
-          )}
-          {incomplete && <span>This workload has more past runs and related resources than Radar follows, so some are left out.</span>}
-          {truncated && <span>Showing the most recent events. Older history exists.</span>}
-          {truncated && olderError && (
-            <span className="text-[var(--color-error)]" title={olderError.message}>Couldn't load older events.</span>
-          )}
-          {truncated && onLoadOlder && (
-            <button
-              type="button"
-              onClick={onLoadOlder}
-              disabled={loadingOlder}
-              className="underline decoration-theme-border underline-offset-2 hover:text-theme-text-primary disabled:opacity-60"
-            >
-              {loadingOlder ? 'Loading…' : olderError ? 'Try again' : 'Load older'}
-            </button>
-          )}
+      {scoped && (
+        <div className="shrink-0 border-b border-theme-border bg-theme-surface px-4 py-3 text-sm leading-relaxed text-theme-text-secondary" role="note">
+          {scopeText}
         </div>
       )}
-      {/* Swimlane — the shared TimelineSwimlanes widget (kind chips, top axis with
-          ticks + Now line, event clustering), flat + compact for a single subject.
-          Its drawer is suppressed (compact); the list below is the detail surface. */}
-      <div className="shrink-0 border-b border-theme-border">
-        <TimelineSwimlanes
-          events={cleanEvents}
-          grouping="flat"
-          compact
-          topology={topology}
-          onResourceClick={onResourceClick}
-          viewWindow={viewWindow ?? undefined}
-          bounds={bounds ?? undefined}
-          nowMs={now}
-          isLive={userWindow == null}
-          onViewWindowChange={(w) => {
-            const now = Date.now()
-            const MIN = 15 * 60_000
-            let { fromMs, toMs } = w
-            // Floor zoom-in at ~15 min: a tiny empty sub-window strands the user
-            // (the "move the strip above" hint has no strip here).
-            if (toMs - fromMs < MIN) {
-              const c = (fromMs + toMs) / 2
-              fromMs = c - MIN / 2
-              toMs = c + MIN / 2
+      {cleanEvents.length === 0 ? (
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          <EmptyState
+            icon={Activity}
+            className="max-w-2xl"
+            headline="No recorded activity"
+            body={
+              <div className="space-y-4 text-sm leading-relaxed">
+                <p>{events.length > 0
+                  ? 'The recorded events have no usable timestamps to display.'
+                  : 'No changes were found in the history Radar holds for this resource.'}</p>
+                {(truncated || incomplete || notes.length > 0) && (
+                  <div className="space-y-1 border-t border-theme-border pt-3 text-left text-xs leading-relaxed text-theme-text-tertiary" role="note">
+                    {historyDetails}
+                  </div>
+                )}
+              </div>
             }
-            // Never pan/zoom past now: shift the window back so its right edge is
-            // at most the present (there's nothing in the future to show).
-            if (toMs > now) {
-              const width = toMs - fromMs
-              toMs = now
-              fromMs = now - width
-            }
-            setUserWindow({ fromMs, toMs })
-          }}
-          selectedEventId={selectedEventId}
-          onSelectedEventChange={handleSelect}
-        />
-      </div>
+          />
+        </div>
+      ) : (
+        <>
+          {(truncated || incomplete || notes.length > 0) && (
+            <div className="shrink-0 space-y-2 border-b border-theme-border bg-theme-base px-4 py-3 text-sm leading-relaxed text-theme-text-secondary" role="note">
+              {historyDetails}
+            </div>
+          )}
+          {/* Swimlane — the shared TimelineSwimlanes widget (kind chips, top axis with
+              ticks + Now line, event clustering), flat + compact for a single subject.
+              Its drawer is suppressed (compact); the list below is the detail surface. */}
+          <div className="shrink-0 border-b border-theme-border">
+            <TimelineSwimlanes
+              events={cleanEvents}
+              grouping="flat"
+              compact
+              topology={topology}
+              onResourceClick={onResourceClick}
+              viewWindow={viewWindow ?? undefined}
+              bounds={bounds ?? undefined}
+              nowMs={now}
+              isLive={userWindow == null}
+              onViewWindowChange={(w) => {
+                const now = Date.now()
+                const MIN = 15 * 60_000
+                let { fromMs, toMs } = w
+                // Floor zoom-in at ~15 min: a tiny empty sub-window strands the user
+                // (the "move the strip above" hint has no strip here).
+                if (toMs - fromMs < MIN) {
+                  const c = (fromMs + toMs) / 2
+                  fromMs = c - MIN / 2
+                  toMs = c + MIN / 2
+                }
+                // Never pan/zoom past now: shift the window back so its right edge is
+                // at most the present (there's nothing in the future to show).
+                if (toMs > now) {
+                  const width = toMs - fromMs
+                  toMs = now
+                  fromMs = now - width
+                }
+                setUserWindow({ fromMs, toMs })
+              }}
+              selectedEventId={selectedEventId}
+              onSelectedEventChange={handleSelect}
+            />
+          </div>
 
-      {/* Event list — the shared TimelineList: same event icons/colors as the
-          swimlane, kind badge + resource link, namespace, message, and inline diff,
-          all shown directly. compact drops its toolbar (the swimlane above owns the
-          window). */}
-      <div className="min-h-0 flex-1">
-        <TimelineList
-          compact
-          events={cleanEvents}
-          isLoading={false}
-          onResourceClick={onResourceClick}
-          selectedEventId={selectedEventId}
-          onSelectEvent={handleSelect}
-        />
-      </div>
+          {/* Event list — the shared TimelineList: same event icons/colors as the
+              swimlane, kind badge + resource link, namespace, message, and inline diff,
+              all shown directly. compact drops its toolbar (the swimlane above owns the
+              window). */}
+          <div className="min-h-0 flex-1">
+            <TimelineList
+              compact
+              events={cleanEvents}
+              isLoading={false}
+              onResourceClick={onResourceClick}
+              selectedEventId={selectedEventId}
+              onSelectEvent={handleSelect}
+            />
+          </div>
+        </>
+      )}
     </div>
   )
 }
@@ -1924,10 +2232,13 @@ function EventsTab({
 // ============================================================================
 
 function InfoTab({
+  active,
   resource,
   selectedResource,
   relationships,
+  trackedBy,
   certificateInfo,
+  certificateSigningRequest,
   hpaDiagnosis,
   scalerDiagnostics,
   workloadPods,
@@ -1960,10 +2271,13 @@ function InfoTab({
   onEvaluateCapacity,
   recentImageSave,
 }: {
+  active: boolean
   resource: any
   selectedResource: SelectedResource
   relationships?: Relationships
+  trackedBy?: string
   certificateInfo?: any
+  certificateSigningRequest?: CertificateSigningRequestDetails
   hpaDiagnosis?: HPADiagnosis
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -2014,10 +2328,13 @@ function InfoTab({
           </div>
         )}
         <ResourceRendererDispatch
+          active={active}
           resource={selectedResource}
           data={resource}
           relationships={relationships}
+          trackedBy={trackedBy}
           certificateInfo={certificateInfo}
+          certificateSigningRequest={certificateSigningRequest}
           hpaDiagnosis={hpaDiagnosis}
           scalerDiagnostics={scalerDiagnostics}
           onCopy={onCopy}
@@ -2100,6 +2417,7 @@ const LOGS_TAB_WITHOUT_PODS_KINDS = new Set([
   'clusterworkflowtemplates',
   'scaledjobs',
   'jobsets',
+  'rayclusters',
   'clusters',
 ])
 const RUNTIME_WORKLOAD_OVERVIEW_KINDS = new Set(['deployments', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs'])
@@ -2117,6 +2435,8 @@ export function supportsLogsWithoutPods(
   if (normalizedKind === 'jobsets') {
     return group === 'jobset.x-k8s.io' && apiVersion === 'jobset.x-k8s.io/v1alpha2'
   }
+  // A KubeRay RayCluster's tab reads the Pods it owns now, not recorded ones.
+  if (normalizedKind === 'rayclusters') return isKubeRayClusterIdentity(group, apiVersion)
   // A CloudNativePG Cluster's instance Pods are its children, not related
   // Pods, and its logs are resolved server-side from the Cluster itself.
   if (normalizedKind === 'clusters') {
@@ -2247,7 +2567,7 @@ function WorkloadOverviewTab({
 
           <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
             <div className="space-y-4">
-              <div className="grid items-start gap-4 2xl:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
+              <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-[minmax(0,1fr)_minmax(320px,420px)]">
                 <div className="space-y-4">
                   {showServingPath && (
                     <ServingConfigurationCard
@@ -2340,7 +2660,7 @@ function WorkloadOverviewTab({
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <div className="space-y-4">
             <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} />
-            <div className="grid items-start gap-4 2xl:grid-cols-2">
+            <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
               {overviewShape === 'cronjob' ? (
                 <CronJobRunsCard
                   resource={resource}
@@ -2380,7 +2700,7 @@ function WorkloadOverviewTab({
               />
             ) : null}
             {extraContent && (
-              <div className="grid items-start gap-4 2xl:grid-cols-2">
+              <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
                 {extraContent}
               </div>
             )}
@@ -2889,7 +3209,7 @@ function getScalingSummary(
   }
 
   return {
-    label: spec.replicas !== undefined ? `${spec.replicas} replicas` : 'Manual',
+    label: spec.replicas !== undefined ? pluralize(spec.replicas, 'replica') : 'Manual',
     detail: 'replicas from workload spec',
     stats: [
       { label: 'Desired', value: spec.replicas ?? '-' },
@@ -2957,13 +3277,13 @@ function getPodTemplateSpec(resource: any, apiKind: string) {
     : spec.template?.spec
 }
 
-function jobPhase(job: any): 'Complete' | 'Failed' | 'Suspended' | 'Running' | 'Pending' {
+export function jobPhase(job: any): 'Complete' | 'Failed' | 'Held by Kueue' | 'Suspended' | 'Running' | 'Pending' {
   const status = job?.status || {}
   const spec = job?.spec || {}
   const conditions = Array.isArray(status.conditions) ? status.conditions : []
   if (conditions.some((condition: any) => condition.type === 'Failed' && condition.status === 'True')) return 'Failed'
   if (conditions.some((condition: any) => condition.type === 'Complete' && condition.status === 'True')) return 'Complete'
-  if (spec.suspend) return 'Suspended'
+  if (spec.suspend) return isKueueQueuedJob(job) ? 'Held by Kueue' : 'Suspended'
   if ((status.active ?? 0) > 0) return 'Running'
   return 'Pending'
 }
@@ -3856,11 +4176,10 @@ function ConfigurationInputsCard({
   ])
   if (!serviceAccountName && configRefs.length === 0 && policyRefs.length === 0) return null
   const navigateRef = onNavigate ? (ref: ResourceRef) => onNavigate(refToSelectedResource(ref)) : undefined
-  const serviceAccountRef: ResourceRef = {
-    kind: 'ServiceAccount',
-    namespace,
-    name: serviceAccountName || 'default',
-  }
+  // The relationships' own ref carries whether the viewer may open it.
+  const serviceAccountRef: ResourceRef = relationships?.serviceAccount?.name === (serviceAccountName || 'default')
+    ? relationships.serviceAccount
+    : { kind: 'ServiceAccount', namespace, name: serviceAccountName || 'default' }
 
   return (
     <OverviewCard
@@ -4098,21 +4417,13 @@ function mergeAndRankEvents(events: TimelineEvent[], updates: TimelineEvent[]): 
     })
 }
 
-function orderTabs(tabs: DetailShellTab<TabType>[], order: string[] | undefined): DetailShellTab<TabType>[] {
-  if (!order || order.length === 0) return tabs
-  const rank = (id: string) => {
-    const i = order.indexOf(id)
-    return i < 0 ? order.length : i
-  }
-  return tabs.map((t, i) => ({ t, i })).sort((a, b) => rank(a.t.id) - rank(b.t.id) || a.i - b.i).map((x) => x.t)
-}
 
 function mergeExtraTabs(tabs: DetailShellTab<TabType>[], extra: WorkloadExtraTab[] | undefined): DetailShellTab<TabType>[] {
   if (!extra || extra.length === 0) return tabs
-  const replaced = new Set(extra.map((x) => x.replaces).filter(Boolean))
+  const replaced = new Set<TabType | undefined>(extra.map((x) => x.replaces))
   const out = tabs.map((t) => (replaced.has(t.id) ? { ...t, hidden: true } : t))
   for (const x of extra) {
-    const tab: DetailShellTab<TabType> = { id: x.id as TabType, label: x.label, icon: x.icon, badge: x.badge }
+    const tab: DetailShellTab<TabType> = { id: x.id, label: x.label, icon: x.icon, badge: x.badge }
     const anchor = x.after ?? x.replaces
     const idx = anchor ? out.findIndex((t) => t.id === anchor) : -1
     if (idx >= 0) out.splice(idx + 1, 0, tab)

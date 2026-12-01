@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -64,13 +65,9 @@ var logTiming = LogTiming
 // InitialSyncComplete reports whether the current cache has finished its
 // initial sync, after which an add is an object Radar had not seen before.
 func InitialSyncComplete() bool {
-	return initialSyncComplete.Load()
+	conn := Current()
+	return conn != nil && conn.cacheState().initialSyncComplete.Load()
 }
-
-// initialSyncComplete is set to true after the initial cache sync completes.
-// During initial sync, "add" events are skipped since they represent existing
-// resources, not new creations. Only adds after sync are recorded.
-var initialSyncComplete atomic.Bool
 
 // deferredResources lists informer keys that are NOT required for the initial
 // dashboard render. These sync in the background after the critical informers
@@ -125,9 +122,15 @@ type ResourceChange = k8score.ResourceChange
 // informer logic and adds Radar-specific extensions (dynamic cache, resource
 // status, pod workload lookup, timeline integration).
 type ResourceCache struct {
+	observers resourceObservers
+	// owner is the connection that built this cache; detectors read its
+	// discovery and dynamic cache so one scan never mixes two clusters.
+	owner *Connection
 	*k8score.ResourceCache
-	permissionResult *PermissionCheckResult
-	secretsEnabled   bool // Whether secrets informer is running (requires RBAC)
+	lastClusterInfo     atomic.Pointer[clusterInfoObservation]
+	apiDiscoveryPending atomic.Bool
+	permissionResult    *PermissionCheckResult
+	secretsEnabled      bool // Whether secrets informer is running (requires RBAC)
 	// argoDrift tracks how long each manual-sync ArgoCD Application has been
 	// continuously OutOfSync. Lives here so its lifecycle is the cache's:
 	// recreated per cluster, dropped on a kubeconfig context switch.
@@ -138,7 +141,7 @@ type ResourceCache struct {
 	// secretWriteTimes preserves verified Secret data-owner write times that
 	// the shared informer transform intentionally strips before caching.
 	secretWriteTimes *secretDataManagerWriteIndex
-	// generation is the cacheGeneration this cache was built under.
+	// generation scopes external memos to this construction, including same-client rebuilds.
 	generation uint64
 }
 
@@ -350,44 +353,97 @@ func (index *secretDataManagerWriteIndex) load(namespace, name string) (secretDa
 	return write, ok
 }
 
-var (
-	// resourceCache is the promoted singleton. Reads are lock-free (handlers
-	// on hot paths call GetResourceCache constantly, and progressive startup
-	// admits them while promotion is still in flight); writes stay under
-	// cacheMu so promotion, retirement of the mid-sync handle, and the
-	// completion flag move as one lifecycle step.
-	resourceCache atomic.Pointer[ResourceCache]
-	cacheOnce     = new(sync.Once)
-	cacheMu       sync.Mutex
-	// syncingCache is the mid-Phase-1 handle published by OnInformersStarted:
-	// structurally complete but not synced — every read through it MUST gate on
-	// KindReadinessFor. Cleared on promotion (resourceCache assigned), on init
-	// failure, and on reset. Guarded by cacheMu.
-	syncingCache *ResourceCache
-	// cacheGeneration invalidates in-flight cache constructions: a context
-	// switch bumps it (via ResetResourceCache), and any publish/promote/clear
-	// from an older generation becomes a no-op — without this, an old
-	// cluster's construction finishing late could republish that cluster's
-	// cache over the new one. Guarded by cacheMu.
-	cacheGeneration uint64
-)
+type cacheLifecycle struct {
+	mu     sync.RWMutex
+	once   sync.Once
+	closed bool
+}
 
-// tombstones retains recently-seen resource enrichment (owner/labels/createdAt)
-// for a short window after objects leave the informer cache, so delete-time and
-// late K8s events (the "Killing" class, processed after the involved object is
-// already gone from cache) carry owner/labels/createdAt as fact instead of
-// shipping anonymous. Fed from informer add/update/delete callbacks (an
-// already-seen relist add returns before recording, so it skips the feed);
-// consulted after the live cache during event enrichment. Bounded + TTL'd so
-// it cannot grow without limit; misses are silent (null enrichment).
-var tombstones = timeline.NewTombstoneCache(15*time.Minute, 4000)
+// whileOpen runs an informer callback only while its cache is open, so a
+// callback that fires after a switch closed the cache records nothing. A
+// callback already running when the cache closes finishes; close doesn't wait
+// for it, so slow timeline storage can't hold up a switch. Observers can call
+// back into the cache, so fn runs outside mu.
+func (s *cacheLifecycle) whileOpen(fn func()) {
+	s.mu.RLock()
+	closed := s.closed
+	s.mu.RUnlock()
+	if !closed {
+		fn()
+	}
+}
+
+func (s *cacheLifecycle) computeDiff(kind string, oldObj, newObj any) *DiffInfo {
+	var diff *DiffInfo
+	s.whileOpen(func() { diff = ComputeDiff(kind, oldObj, newObj) })
+	return diff
+}
+
+func (s *cacheLifecycle) closeCallbacks() {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+}
+
+type connectionCache struct {
+	// Hot-path reads of the promoted handle are lock-free. The lock keeps
+	// promotion, retirement of the syncing handle and completion one step.
+	cacheLifecycle
+	promoted            atomic.Pointer[ResourceCache]
+	syncing             *ResourceCache
+	initialSyncComplete atomic.Bool
+
+	// Late events can arrive after the subject has left the live informer.
+	tombstones *timeline.TombstoneCache
+	recreates  recreateStash
+}
+
+// connection is the connection that built c, or the installed one for a cache
+// built without one.
+func (c *ResourceCache) connection() *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return Current()
+}
+
+// connectionFor is the connection that built c, else ctx's, so a read on one
+// cluster's cache never takes its dynamic cache or discovery from another.
+func (c *ResourceCache) connectionFor(ctx context.Context) *Connection {
+	if c != nil && c.owner != nil {
+		return c.owner
+	}
+	return BoundOrCurrent(ctx)
+}
+
+func newConnectionCache() *connectionCache {
+	return &connectionCache{tombstones: timeline.NewTombstoneCache(15*time.Minute, 4000)}
+}
+
+func (c *Connection) cacheState() *connectionCache {
+	if state := c.cache.Load(); state != nil {
+		return state
+	}
+	c.cache.CompareAndSwap(nil, newConnectionCache())
+	return c.cache.Load()
+}
 
 // InitResourceCache initializes the resource cache with timeline-wired callbacks.
 func InitResourceCache(ctx context.Context) error {
+	return Current().initResourceCache(ctx)
+}
+
+func (conn *Connection) initResourceCache(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if conn == nil {
+		return fmt.Errorf("cannot create resource cache: k8s client not initialized")
+	}
+	state := conn.cacheState()
 	var initErr error
-	once, gen := claimCacheInit()
-	once.Do(func() {
-		client := GetClient()
+	state.once.Do(func() {
+		client, informerClient := conn.Client(), conn.InformerClient()
 		if client == nil {
 			initErr = fmt.Errorf("cannot create resource cache: k8s client not initialized")
 			return
@@ -398,13 +454,7 @@ func InitResourceCache(ctx context.Context) error {
 		// per-kind namespace scoping (some kinds may be cluster-wide while
 		// others are namespace-scoped to the same fallback namespace).
 		rbacStart := time.Now()
-		rbacCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		// A superseded result is still wired from rather than discarded: this
-		// runs under contextOpMu, so the operation that superseded the probe is
-		// already tearing this cache down, and the ctx.Err() check below drops
-		// out of the boot path that does not hold that lock.
-		probe, probeErr := bootstrapResourcePermissions(rbacCtx, freshResourcePermissions)
-		cancel()
+		probe, probeErr := probeCachePermissions(ctx, conn.freshResourcePermissions)
 		logTiming("    Resource access probes: %v", time.Since(rbacStart))
 
 		if probeErr != nil {
@@ -417,9 +467,9 @@ func InitResourceCache(ctx context.Context) error {
 			return
 		}
 		// Only the result the informers are built from becomes the
-		// process-wide one; a retry the probe budget cut short is never
+		// connection's cached result; a retry the probe budget cut short is never
 		// published.
-		publishResourcePermissions(probe)
+		probe.publish()
 		permResult := probe.result
 
 		// scopes drives which informers are created and at what scope.
@@ -430,19 +480,11 @@ func InitResourceCache(ctx context.Context) error {
 			scopes = map[string]k8score.ResourceScope{}
 		}
 
-		// Captured ONCE at wiring time and closed over by the callbacks below.
-		// Informer shutdown on context switch is asynchronous (up to 5s, then
-		// abandoned), so a late callback reading ActiveClusterContext() at
-		// delivery time would stamp the OLD cluster's event with the NEW
-		// cluster's name — permanently, under SQLite storage. Closing over the
-		// wiring-time value keeps late events truthfully attributed to the
-		// cluster they came from.
-		recordClusterContext := ActiveClusterContext()
 		secretWriteTimes := newSecretDataManagerWriteIndex()
 		cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 
 		cfg := k8score.CacheConfig{
-			Client:                  client,
+			Client:                  informerClient,
 			ResourceScopes:          scopes,
 			ResourceScopeNamespaces: permResult.ScopeNamespaces,
 			DeferredTypes:           deferredResources,
@@ -451,72 +493,47 @@ func InitResourceCache(ctx context.Context) error {
 			PatienceWindow:          firstPaintPatience,
 			MinimalSet:              minimalFirstPaintSet,
 			SyncTimeout:             FirstPaintBackstop,
-			SyncProgress:            emitSyncProgress,
 			DeferredSyncTimeout:     3 * time.Minute,
 			ListPageSize:            ListPageSize,
 
-			OnReceived: func(kind string) {
-				timeline.IncrementReceived(kind)
-			},
-
-			OnTransform: func(obj any) {
-				secretWriteTimes.capture(obj)
-			},
-
-			OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange),
-
-			OnChange: func(change k8score.ResourceChange, obj, oldObj any) {
-				if DebugEvents && change.Operation == "add" &&
-					(change.Kind == "Pod" || change.Kind == "Deployment" || change.Kind == "Service") {
-					log.Printf("[DEBUG] enqueueChange: %s add %s/%s", change.Kind, change.Namespace, change.Name)
-				}
-
-				// Record to timeline store
-				recordToTimelineStore(recordClusterContext, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
-			},
-
-			OnEventChange: func(obj any, op string) {
-				// Event deletes are not recorded to timeline — events represent
-				// things that happened and should remain in history.
-				if op == "delete" {
-					return
-				}
-				recordK8sEventToTimeline(recordClusterContext, obj)
-			},
-
-			OnDrop: func(kind, ns, name, reason, op string) {
-				timeline.RecordDrop(kind, ns, name, reason, op, recordClusterContext)
-				if DebugEvents {
-					log.Printf("[DEBUG] Change dropped: %s/%s/%s reason=%s op=%s", kind, ns, name, reason, op)
-				}
-			},
-
-			ComputeDiff: func(kind string, oldObj, newObj any) *k8score.DiffInfo {
-				return ComputeDiff(kind, oldObj, newObj)
-			},
-
+			OnTransform:     secretWriteTimes.capture,
 			IsNoisyResource: isNoisyResource,
 		}
 
 		wrapped := &ResourceCache{
+			owner:                       conn,
 			permissionResult:            clonePermissionCheckResult(permResult),
 			secretsEnabled:              scopes["secrets"].Enabled,
 			argoDrift:                   newArgoDriftTracker(),
 			cronJobScheduleObservations: cronJobScheduleObservations,
 			secretWriteTimes:            secretWriteTimes,
-			generation:                  gen,
+			generation:                  clusterBuildSequence.Add(1),
 		}
+		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, wrapped.notifyObservedChanges))
 		// OnInformersStarted runs synchronously inside NewResourceCache, so
-		// wrapped.ResourceCache is visible-before-publication under cacheMu.
+		// wrapped.ResourceCache is visible-before-publication under the lifecycle lock.
+		var stopOnCancel func() bool
 		cfg.OnInformersStarted = func(syncing *k8score.ResourceCache) {
+			stopOnCancel = context.AfterFunc(ctx, syncing.Stop)
 			wrapped.ResourceCache = syncing
-			publishSyncingCache(wrapped, gen)
+			if !state.publishSyncing(wrapped) {
+				syncing.Stop()
+			}
 		}
 		cfg.DebugSyncDelays = parseDebugSyncDelays(os.Getenv("RADAR_DEBUG_SYNC_DELAY"))
 
 		core, err := k8score.NewResourceCache(cfg)
+		if stopOnCancel != nil {
+			stopOnCancel()
+		}
+		if ctx.Err() != nil {
+			if core != nil {
+				core.Stop()
+			}
+			err = ctx.Err()
+		}
 		if err != nil {
-			clearSyncingCacheForGen(gen)
+			state.clearSyncing()
 			initErr = err
 			return
 		}
@@ -529,8 +546,7 @@ func InitResourceCache(ctx context.Context) error {
 			wrapped.ResourceCache = core
 		}
 
-		if !promoteCache(wrapped, gen, core.IsSyncComplete()) {
-			core.Stop()
+		if !state.promote(wrapped, core.IsSyncComplete()) {
 			initErr = fmt.Errorf("cluster changed during cache initialization")
 			return
 		}
@@ -538,54 +554,85 @@ func InitResourceCache(ctx context.Context) error {
 	return initErr
 }
 
-// claimCacheInit snapshots the init Once and the generation it belongs to in
-// one critical section. Sampling the generation inside Do instead would let a
-// context switch landing between the Once load and the snapshot hand an old
-// cluster's construction the NEW generation — it would then pass every guard
-// and could win promotion over the new cluster's cache.
-func claimCacheInit() (*sync.Once, uint64) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	return cacheOnce, cacheGeneration
-}
-
-// publishSyncingCache installs wrapped as the mid-sync handle unless the
-// cache generation moved (a context switch invalidated this construction).
-func publishSyncingCache(wrapped *ResourceCache, gen uint64) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if cacheGeneration == gen {
-		syncingCache = wrapped
+func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observe func(ResourceChange, any, any)) {
+	state := conn.cacheState()
+	cluster := TimelineClusterContext(conn.ContextName())
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
+	cfg.ComputeDiff = state.computeDiff
+	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
+		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
+	}
+	cfg.OnReceived = func(kind string) {
+		state.whileOpen(func() { binding.IncrementReceived(kind) })
+	}
+	cfg.OnObservedChange = func(change ResourceChange, obj, oldObj any) {
+		state.whileOpen(func() { observe(change, obj, oldObj) })
+	}
+	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
+		state.whileOpen(func() {
+			if DebugEvents && change.Operation == "add" &&
+				(change.Kind == "Pod" || change.Kind == "Deployment" || change.Kind == "Service") {
+				log.Printf("[DEBUG] enqueueChange: %s add %s/%s", change.Kind, change.Namespace, change.Name)
+			}
+			state.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+		})
+	}
+	cfg.OnEventChange = func(obj any, op string) {
+		// Deleting the Kubernetes Event does not erase the occurrence from history.
+		if op != "delete" {
+			state.whileOpen(func() { state.recordK8sEventToTimeline(binding, cluster, obj) })
+		}
+	}
+	cfg.OnDrop = func(kind, ns, name, reason, op string) {
+		state.whileOpen(func() {
+			binding.RecordDrop(kind, ns, name, reason, op, cluster)
+			if DebugEvents {
+				log.Printf("[DEBUG] Change dropped: %s/%s/%s reason=%s op=%s", kind, ns, name, reason, op)
+			}
+		})
 	}
 }
 
-// clearSyncingCacheForGen retires the mid-sync handle after a failed
-// construction — but only for its own generation, so a stale failure can't
-// clear a newer construction's handle.
-func clearSyncingCacheForGen(gen uint64) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if cacheGeneration == gen {
-		syncingCache = nil
-	}
-}
-
-// promoteCache installs wrapped as the ready singleton, retires the mid-sync
-// handle, and records the sync-completion flag — all inside the same
-// generation-checked critical section, so a context reset can never interleave
-// between promotion and the completion write and leave a stale flag behind.
-// Returns false when the generation moved — the caller owns stopping the
-// now-orphaned core.
-func promoteCache(wrapped *ResourceCache, gen uint64, syncComplete bool) bool {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	if cacheGeneration != gen {
+func (s *connectionCache) publishSyncing(cache *ResourceCache) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
 		return false
 	}
-	resourceCache.Store(wrapped)
-	syncingCache = nil
-	initialSyncComplete.Store(syncComplete)
+	s.syncing = cache
 	return true
+}
+
+func (s *connectionCache) clearSyncing() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.syncing = nil
+}
+
+func (s *connectionCache) promote(cache *ResourceCache, complete bool) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		cache.Stop()
+		return false
+	}
+	s.promoted.Store(cache)
+	s.syncing = nil
+	s.initialSyncComplete.Store(complete)
+	return true
+}
+
+func (c *Connection) cacheIsCurrent() bool {
+	if c == nil {
+		return false
+	}
+	state := c.cacheState()
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return !state.closed && c == Current()
 }
 
 // parseDebugSyncDelays parses RADAR_DEBUG_SYNC_DELAY — a development seam for
@@ -620,9 +667,32 @@ func parseDebugSyncDelays(raw string) map[string]time.Duration {
 	return delays
 }
 
-// GetResourceCache returns the singleton cache instance.
+// GetResourceCache returns the installed connection's promoted cache.
 func GetResourceCache() *ResourceCache {
-	return resourceCache.Load()
+	return Current().ResourceCache()
+}
+
+// ResourceCache returns the connection's promoted typed cache, or nil.
+func (c *Connection) ResourceCache() *ResourceCache {
+	if c == nil {
+		return nil
+	}
+	return c.cacheState().promoted.Load()
+}
+
+// CustomResourcesPending reports the typed-only window after the API discovery wait expires.
+func (c *ResourceCache) CustomResourcesPending() bool {
+	return c.customResourcesPending(GetDynamicResourceCache())
+}
+
+// CustomResourcesPendingWith reports the typed-only window using the caller's
+// captured dynamic cache rather than the installed connection's.
+func (c *ResourceCache) CustomResourcesPendingWith(dynamicCache *DynamicResourceCache) bool {
+	return c.customResourcesPending(dynamicCache)
+}
+
+func (c *ResourceCache) customResourcesPending(dynamicCache *DynamicResourceCache) bool {
+	return c != nil && c.apiDiscoveryPending.Load() && dynamicCache == nil
 }
 
 // KindReadiness re-exports the k8score readiness vocabulary for handler use.
@@ -639,9 +709,8 @@ const (
 // OnInformersStarted, or nil when no construction is in flight. Reads through
 // it MUST gate on KindReadinessFor — its listers are incomplete by definition.
 func GetSyncingResourceCache() *ResourceCache {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	return syncingCache
+	_, syncing := SnapshotCaches()
+	return syncing
 }
 
 // SnapshotCaches returns the promoted singleton and the mid-sync handle as
@@ -649,9 +718,19 @@ func GetSyncingResourceCache() *ResourceCache {
 // run concurrently with promotion and reset, so loading the two pointers
 // separately could observe promotion half-applied (both set, or neither).
 func SnapshotCaches() (promoted, syncing *ResourceCache) {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
-	return resourceCache.Load(), syncingCache
+	return Current().SnapshotCaches()
+}
+
+// SnapshotCaches returns this connection's promoted cache and mid-sync handle
+// as one consistent read under its lifecycle lock.
+func (conn *Connection) SnapshotCaches() (promoted, syncing *ResourceCache) {
+	if conn == nil {
+		return nil, nil
+	}
+	state := conn.cacheState()
+	state.mu.RLock()
+	defer state.mu.RUnlock()
+	return state.promoted.Load(), state.syncing
 }
 
 // ReadableCacheForKind picks the cache a typed-kind read should serve from:
@@ -661,7 +740,12 @@ func SnapshotCaches() (promoted, syncing *ResourceCache) {
 // handle yet (probing, or disconnected) — callers respond "not ready".
 // key is an informer key (lowercase plural, e.g. "pods").
 func ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
-	promoted, syncing := SnapshotCaches()
+	return Current().ReadableCacheForKind(key)
+}
+
+// ReadableCacheForKind is ReadableCacheForKind on this connection's caches.
+func (conn *Connection) ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
+	promoted, syncing := conn.SnapshotCaches()
 	if promoted != nil {
 		return promoted, promoted.KindReadinessFor(key)
 	}
@@ -671,58 +755,53 @@ func ReadableCacheForKind(key string) (*ResourceCache, KindReadiness) {
 	return nil, KindUnavailable
 }
 
-// ResetResourceCache stops and clears the resource cache so it can be
-// reinitialized for a new cluster after context switch.
+// ResetResourceCache closes the installed connection's cache. A construction
+// still inside NewResourceCache stops its own core when publication is refused.
 func ResetResourceCache() {
-	cacheMu.Lock()
-	defer cacheMu.Unlock()
+	Current().closeResourceCache()
+}
 
-	// Invalidate any in-flight construction: its publishes become no-ops and
-	// its core is stopped on return (see the generation check in
-	// InitResourceCache).
-	cacheGeneration++
-	if syncingCache != nil {
-		syncingCache.Stop()
-		syncingCache = nil
+func (conn *Connection) closeResourceCache() {
+	if conn == nil {
+		return
 	}
-	// Detach before stopping: readers are lock-free, so publishing nil first
-	// shrinks the window where a request can pick up a cache whose informers
-	// are already shutting down. (A handle loaded just before this point can
-	// still serve its one request — listers stay readable after Stop.)
-	if promoted := resourceCache.Swap(nil); promoted != nil {
+	s := conn.cacheState()
+	s.closeCallbacks()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.syncing != nil {
+		s.syncing.Stop()
+		s.syncing = nil
+	}
+	// Detach before stopping so a new reader won't pick up a retiring cache.
+	if promoted := s.promoted.Swap(nil); promoted != nil {
 		promoted.Stop()
 	}
-	cacheOnce = new(sync.Once)
-	initialSyncComplete.Store(false)
-	resetRecreateStash()
-	// Tombstone keys are UID-first, falling back to an apiVersion|kind|ns|name
-	// composite (no cluster context) when a source lacks a UID; a leftover
-	// UID-less entry could mis-enrich a same-named resource on the next cluster.
-	// Drop them all in place (not a var reassignment) so concurrent informer
-	// readers of the stable pointer don't race with the reset.
-	tombstones.Clear()
+	s.initialSyncComplete.Store(false)
+	s.recreates.clear()
+	s.tombstones.Clear()
 }
 
 // recordK8sEventToTimeline records a K8s Event to the timeline store.
 // clusterContext is the wiring-time capture (see InitResourceCache), not the
 // live active context — a late callback must stamp the cluster it came from.
-func recordK8sEventToTimeline(clusterContext string, obj any) {
+func (state *connectionCache) recordK8sEventToTimeline(binding *timeline.StoreBinding, clusterContext string, obj any) {
 	event, ok := obj.(*corev1.Event)
 	if !ok {
 		return
 	}
 
-	store := timeline.GetStore()
+	store := binding.Store()
 	if store == nil {
-		timeline.RecordDrop("K8sEvent:"+event.InvolvedObject.Kind, event.InvolvedObject.Namespace, event.InvolvedObject.Name, timeline.DropReasonStoreDown, "add", clusterContext)
+		binding.RecordDrop("K8sEvent:"+event.InvolvedObject.Kind, event.InvolvedObject.Namespace, event.InvolvedObject.Name, timeline.DropReasonStoreDown, "add", clusterContext)
 		return
 	}
 
 	if DebugEvents {
-		timeline.IncrementReceived("K8sEvent:" + event.InvolvedObject.Kind)
+		binding.IncrementReceived("K8sEvent:" + event.InvolvedObject.Kind)
 	}
 
-	owner, labels, createdAt, ownerEvidence := enrichInvolvedObject(event)
+	owner, labels, createdAt, ownerEvidence := state.enrichInvolvedObject(event)
 
 	timelineEvent := timeline.NewK8sEventTimelineEvent(event, owner)
 	timelineEvent.OwnerEvidence = ownerEvidence
@@ -731,11 +810,13 @@ func recordK8sEventToTimeline(clusterContext string, obj any) {
 	timelineEvent.ClusterContext = clusterContext
 
 	ctx := context.Background()
-	if err := timeline.RecordEvent(ctx, timelineEvent); err != nil {
-		log.Printf("Warning: failed to record K8s event to timeline store: %v", err)
-		timeline.RecordDrop("K8sEvent:"+event.InvolvedObject.Kind, event.InvolvedObject.Namespace, event.InvolvedObject.Name, timeline.DropReasonStoreFailed, "add", clusterContext)
+	if err := store.Append(ctx, timelineEvent); err != nil {
+		if !binding.Retired() {
+			log.Printf("Warning: failed to record K8s event to timeline store: %v", err)
+		}
+		binding.RecordDrop("K8sEvent:"+event.InvolvedObject.Kind, event.InvolvedObject.Namespace, event.InvolvedObject.Name, timeline.DropReasonStoreFailed, "add", clusterContext)
 	} else if DebugEvents {
-		timeline.IncrementRecorded("K8sEvent:" + event.InvolvedObject.Kind)
+		binding.IncrementRecorded("K8sEvent:" + event.InvolvedObject.Kind)
 	}
 }
 
@@ -746,15 +827,15 @@ func recordK8sEventToTimeline(clusterContext string, obj any) {
 // has already left the cache. The evidence says which happened: the subject
 // was found, missed, or can't be identified at all because the event carries
 // no UID for it.
-func enrichInvolvedObject(event *corev1.Event) (owner *timeline.OwnerInfo, labels map[string]string, createdAt *time.Time, evidence timeline.OwnerEvidence) {
+func (state *connectionCache) enrichInvolvedObject(event *corev1.Event) (owner *timeline.OwnerInfo, labels map[string]string, createdAt *time.Time, evidence timeline.OwnerEvidence) {
 	subject := timeline.K8sEventSubject(event)
 	if subject.UID == "" {
 		return nil, nil, nil, timeline.OwnerUnidentified
 	}
-	if o, l, c, ok := liveInvolvedObject(subject); ok {
+	if o, l, c, ok := liveInvolvedObject(state.promoted.Load(), subject); ok {
 		return o, l, c, timeline.OwnerEnriched
 	}
-	if entry, ok := tombstones.Get(subject.UID, event.InvolvedObject.APIVersion, subject.Kind, subject.Namespace, subject.Name); ok {
+	if entry, ok := state.tombstones.Get(subject.UID, event.InvolvedObject.APIVersion, subject.Kind, subject.Namespace, subject.Name); ok {
 		return entry.Owner, entry.Labels, entry.CreatedAt, timeline.OwnerEnriched
 	}
 	return nil, nil, nil, timeline.OwnerMissed
@@ -768,8 +849,7 @@ func enrichInvolvedObject(event *corev1.Event) (owner *timeline.OwnerInfo, label
 // names that exact object: the built-in group and the object's UID. Otherwise a
 // same-named object of another group, or a replacement incarnation, would lend
 // its owner to an event about something else.
-func liveInvolvedObject(subject resourceid.Reference) (owner *timeline.OwnerInfo, labels map[string]string, createdAt *time.Time, ok bool) {
-	cache := GetResourceCache()
+func liveInvolvedObject(cache *ResourceCache, subject resourceid.Reference) (owner *timeline.OwnerInfo, labels map[string]string, createdAt *time.Time, ok bool) {
 	if cache == nil || subject.UID == "" || !subject.HasGroup() {
 		return nil, nil, nil, false
 	}
@@ -907,6 +987,16 @@ func deletionAccountsForGenerationBump(oldObj, newObj any) bool {
 }
 
 func generationBumpSignalsSpecChange(kind string, oldObj, newObj any) bool {
+	if oldU, newU, ok := unstructuredPair(oldObj, newObj); ok && !desiredStateStripped(newU) {
+		oldDesired, newDesired := genericDesiredState(oldU), genericDesiredState(newU)
+		if registration, audited := diffFunctions[kind]; audited && resourceid.GroupFromAPIVersion(newU.GetAPIVersion()) == registration.group {
+			for _, root := range registration.requestRoots {
+				delete(oldDesired, root)
+				delete(newDesired, root)
+			}
+		}
+		return !reflect.DeepEqual(oldDesired, newDesired)
+	}
 	// The delete event that follows records the removal.
 	if deletionAccountsForGenerationBump(oldObj, newObj) {
 		return false
@@ -928,8 +1018,8 @@ func generationBumpSignalsSpecChange(kind string, oldObj, newObj any) bool {
 // isSyncAdd reports whether an add is an object that already existed rather
 // than one just created: everything listed before the initial sync completes,
 // and adds for objects older than 30s (a relist after a watch gap).
-func isSyncAdd(obj any) bool {
-	if !initialSyncComplete.Load() {
+func (state *connectionCache) isSyncAdd(obj any) bool {
+	if !state.initialSyncComplete.Load() {
 		return true
 	}
 	if meta, ok := obj.(metav1.Object); ok {
@@ -942,6 +1032,17 @@ func isSyncAdd(obj any) bool {
 // the update carries nothing the timeline records (a heartbeat, a
 // managedFields-only write, a reconcile counter). The no-store path asks the same
 // question, so an outage counts only the changes it actually lost.
+func toTimelineDiff(d *DiffInfo) *timeline.DiffInfo {
+	if d == nil {
+		return nil
+	}
+	out := &timeline.DiffInfo{Fields: make([]timeline.FieldChange, len(d.Fields)), Summary: d.Summary}
+	for i, f := range d.Fields {
+		out.Fields[i] = timeline.FieldChange{Path: f.Path, OldValue: f.OldValue, NewValue: f.NewValue}
+	}
+	return out
+}
+
 func timelineUpdateDiff(kind string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool) (*timeline.DiffInfo, bool) {
 	var diff *timeline.DiffInfo
 	// Reuse the cache layer's already-computed diff on the hot path; only
@@ -951,17 +1052,7 @@ func timelineUpdateDiff(kind string, oldObj, newObj any, precomputedDiff *DiffIn
 		localDiff = ComputeDiff(kind, oldObj, newObj)
 	}
 	if localDiff != nil {
-		diff = &timeline.DiffInfo{
-			Fields:  make([]timeline.FieldChange, len(localDiff.Fields)),
-			Summary: localDiff.Summary,
-		}
-		for i, f := range localDiff.Fields {
-			diff.Fields[i] = timeline.FieldChange{
-				Path:     f.Path,
-				OldValue: f.OldValue,
-				NewValue: f.NewValue,
-			}
-		}
+		diff = toTimelineDiff(localDiff)
 	} else if KindHasDiffer(kind) || isUnstructuredUpdate(oldObj, newObj) {
 		// Diff handling found nothing observable — usually a heartbeat,
 		// managedFields-only update, or reconcile counter.
@@ -991,7 +1082,7 @@ func timelineUpdateDiff(kind string, oldObj, newObj any, precomputedDiff *DiffIn
 // diffPrecomputed=true so we don't recompute the identical diff on the hottest
 // per-update path; callers without one (tests, non-cache paths) pass nil +
 // false and the diff is computed here.
-func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool) {
+func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBinding, clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool) {
 	obj := newObj
 	if obj == nil {
 		obj = oldObj
@@ -1023,14 +1114,14 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 		serviceAccountTokenUpdate = secretType == string(corev1.SecretTypeServiceAccountToken)
 	}
 
-	store := timeline.GetStore()
+	store := binding.Store()
 	if store == nil {
 		if serviceAccountTokenUpdate {
-			timeline.RecordDrop(kind, namespace, name, timeline.DropReasonNoisyFilter, op, clusterContext)
+			binding.RecordDrop(kind, namespace, name, timeline.DropReasonNoisyFilter, op, clusterContext)
 			return
 		}
 		if op == "delete" {
-			timeline.NoteDeletedWhileUnavailable(clusterContext, apiGroup, kind, namespace, name)
+			binding.NoteDeletedWhileUnavailable(clusterContext, apiGroup, kind, namespace, name)
 		}
 		// No store means a configured backend could not be opened. Count the
 		// change the same way a failed write is counted, so a timeline that is
@@ -1038,22 +1129,22 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 		// watches. Objects listed at startup and updates with nothing to record
 		// (heartbeats) would not have been recorded either, so they are not
 		// counted as lost.
-		if op == "add" && isSyncAdd(obj) {
+		if op == "add" && state.isSyncAdd(obj) {
 			return
 		}
 		if op == "update" && oldObj != nil && newObj != nil {
 			if _, recordable := timelineUpdateDiff(kind, oldObj, newObj, precomputedDiff, diffPrecomputed); !recordable {
-				timeline.RecordDrop(kind, namespace, name, timeline.DropReasonNoDiff, op, clusterContext)
+				binding.RecordDrop(kind, namespace, name, timeline.DropReasonNoDiff, op, clusterContext)
 				return
 			}
 		}
-		timeline.RecordDrop(kind, namespace, name, timeline.DropReasonStoreDown, op, clusterContext)
+		binding.RecordDrop(kind, namespace, name, timeline.DropReasonStoreDown, op, clusterContext)
 		return
 	}
 
 	if op == "add" {
 		if store.IsResourceSeen(clusterContext, apiGroup, kind, namespace, name) {
-			timeline.RecordDrop(kind, namespace, name, timeline.DropReasonAlreadySeen, op, clusterContext)
+			binding.RecordDrop(kind, namespace, name, timeline.DropReasonAlreadySeen, op, clusterContext)
 			if DebugEvents {
 				log.Printf("[DEBUG] Already seen, skipping: %s/%s/%s", kind, namespace, name)
 			}
@@ -1071,7 +1162,7 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	}
 
 	if op == "delete" {
-		stashDeletedForRecreate(apiGroup, kind, namespace, name, uid, obj)
+		state.recreates.stashDeletedForRecreate(apiGroup, kind, namespace, name, uid, obj)
 	}
 
 	// One extraction of owner/labels/createdAt, reused for both the event and
@@ -1093,10 +1184,10 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	// empty entry, and storing it would clobber the enrichment a prior good
 	// entry was preserving.
 	if name != "" && extracted {
-		tombstones.Put(uid, apiVersion, kind, namespace, name, entry)
+		state.tombstones.Put(uid, apiVersion, kind, namespace, name, entry)
 	}
 	if serviceAccountTokenUpdate {
-		timeline.RecordDrop(kind, namespace, name, timeline.DropReasonNoisyFilter, op, clusterContext)
+		binding.RecordDrop(kind, namespace, name, timeline.DropReasonNoisyFilter, op, clusterContext)
 		return
 	}
 
@@ -1104,12 +1195,15 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	if op == "update" && oldObj != nil && newObj != nil {
 		var recordable bool
 		if diff, recordable = timelineUpdateDiff(kind, oldObj, newObj, precomputedDiff, diffPrecomputed); !recordable {
-			timeline.RecordDrop(kind, namespace, name, timeline.DropReasonNoDiff, op, clusterContext)
+			binding.RecordDrop(kind, namespace, name, timeline.DropReasonNoDiff, op, clusterContext)
 			if DebugEvents {
 				log.Printf("[DEBUG] No-diff update, skipping: %s/%s/%s", kind, namespace, name)
 			}
 			return
 		}
+	}
+	if op == "add" || op == "delete" {
+		diff = toTimelineDiff(rbacBindingLifecycleDiff(kind, op, obj))
 	}
 
 	// Recreate-join: an add that replaces a just-deleted object of the same
@@ -1125,21 +1219,12 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	// (namespace re-apply) would otherwise emit a status-only "recreated
 	// with changes" entry that reads as a config change.
 	recreated := false
-	if op == "add" && newObj != nil && initialSyncComplete.Load() {
+	if op == "add" && newObj != nil && state.initialSyncComplete.Load() {
 		if meta, ok := newObj.(metav1.Object); ok && time.Since(meta.GetCreationTimestamp().Time) <= 30*time.Second {
-			if stashed, ok := takeRecreateMatch(apiGroup, kind, namespace, name, uid); ok {
+			if stashed, ok := state.recreates.takeRecreateMatch(apiGroup, kind, namespace, name, uid); ok {
 				if localDiff := ComputeDiff(kind, stripStatusForRecreateDiff(stashed), stripStatusForRecreateDiff(newObj)); localDiff != nil && len(localDiff.Fields) > 0 {
-					diff = &timeline.DiffInfo{
-						Fields:  make([]timeline.FieldChange, len(localDiff.Fields)),
-						Summary: "recreated with changes: " + localDiff.Summary,
-					}
-					for i, f := range localDiff.Fields {
-						diff.Fields[i] = timeline.FieldChange{
-							Path:     f.Path,
-							OldValue: f.OldValue,
-							NewValue: f.NewValue,
-						}
-					}
+					diff = toTimelineDiff(withRecreatedBindingSnapshot(kind, newObj, localDiff))
+					diff.Summary = "recreated with changes: " + localDiff.Summary
 					recreated = true
 				}
 			}
@@ -1175,15 +1260,17 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	}
 
 	if op == "add" {
-		if isSyncAdd(obj) {
+		if state.isSyncAdd(obj) {
 			if DebugEvents {
 				log.Printf("[DEBUG] Skipping sync add event: %s/%s/%s (extracted %d historical events)", kind, namespace, name, len(events))
 			}
 			if len(events) > 0 {
 				ctx := context.Background()
-				if err := timeline.RecordEvents(ctx, events); err != nil {
-					log.Printf("Warning: failed to record historical events: %v", err)
-					timeline.RecordDrop(kind, namespace, name, timeline.DropReasonStoreFailed, op, clusterContext)
+				if err := store.AppendBatch(ctx, events); err != nil {
+					if !binding.Retired() {
+						log.Printf("Warning: failed to record historical events: %v", err)
+					}
+					binding.RecordDrop(kind, namespace, name, timeline.DropReasonStoreFailed, op, clusterContext)
 					return
 				}
 			}
@@ -1195,13 +1282,15 @@ func recordToTimelineStore(clusterContext, kind, namespace, name, uid, op string
 	events = append(events, event)
 
 	ctx := context.Background()
-	if err := timeline.RecordEvents(ctx, events); err != nil {
-		log.Printf("Warning: failed to record to timeline store: %v", err)
-		timeline.RecordDrop(kind, namespace, name, timeline.DropReasonStoreFailed, op, clusterContext)
+	if err := store.AppendBatch(ctx, events); err != nil {
+		if !binding.Retired() {
+			log.Printf("Warning: failed to record to timeline store: %v", err)
+		}
+		binding.RecordDrop(kind, namespace, name, timeline.DropReasonStoreFailed, op, clusterContext)
 		return
 	}
 
-	timeline.IncrementRecorded(kind)
+	binding.IncrementRecorded(kind)
 
 	if op == "add" {
 		store.MarkResourceSeen(clusterContext, apiGroup, kind, namespace, name)
@@ -1369,6 +1458,20 @@ func extractTimelineHistoricalEvents(clusterContext, kind, apiVersion, namespace
 			}
 		}
 
+	case "Workload", "ProvisioningRequest":
+		if u, ok := obj.(*unstructured.Unstructured); ok && resourceid.GroupFromAPIVersion(apiVersion) == diffFunctions[kind].group {
+			if ct := u.GetCreationTimestamp(); !ct.IsZero() {
+				events = append(events, timeline.NewHistoricalEvent(clusterContext, kind, apiVersion, namespace, name,
+					ct.Time, "created", "", timeline.HealthUnknown, owner, labels))
+			}
+			for _, t := range kueueHistoricalEvents(u) {
+				event := timeline.NewHistoricalEvent(clusterContext, kind, apiVersion, namespace, name,
+					t.at, t.reason, "", timeline.HealthUnknown, owner, labels)
+				// A recreated resource can carry the same dated status snapshot.
+				event.ID += "-" + string(u.GetUID())
+				events = append(events, event)
+			}
+		}
 	}
 
 	if len(events) == 0 {
@@ -1507,7 +1610,7 @@ func (c *ResourceCache) getTypedAsUnstructured(ctx context.Context, gvr schema.G
 }
 
 func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVersionResource, namespace, name string) (*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1516,7 +1619,7 @@ func (c *ResourceCache) typedDirectGet(ctx context.Context, gvr schema.GroupVers
 }
 
 func (c *ResourceCache) typedDirectList(ctx context.Context, gvr schema.GroupVersionResource, namespace string) ([]*unstructured.Unstructured, bool, error) {
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := c.connectionFor(ctx).DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, fmt.Errorf("dynamic resource cache not initialized")
 	}
@@ -1562,18 +1665,30 @@ func (c *ResourceCache) listTypedAsUnstructured(ctx context.Context, gvr schema.
 
 // ListDynamicWithGroup returns resources, using the group to disambiguate
 func (c *ResourceCache) ListDynamicWithGroup(ctx context.Context, kind string, namespace string, group string) ([]*unstructured.Unstructured, error) {
+	return c.listDynamicWithGroup(ctx, kind, namespace, group, false)
+}
+
+// ListDynamicReadOnlyWithGroup preserves ListDynamicWithGroup's routing and
+// watch activation, but borrows dynamic informer objects. Callers must not
+// mutate them or retain them beyond their synchronous computation.
+func (c *ResourceCache) ListDynamicReadOnlyWithGroup(ctx context.Context, kind, namespace, group string) ([]*unstructured.Unstructured, error) {
+	return c.listDynamicWithGroup(ctx, kind, namespace, group, true)
+}
+
+func (c *ResourceCache) listDynamicWithGroup(ctx context.Context, kind, namespace, group string, readOnly bool) ([]*unstructured.Unstructured, error) {
 	if gvr, ok := typedRouteGVR(kind, group); ok {
 		if out, handled, err := c.listTypedAsUnstructured(ctx, gvr, kind, namespace); handled {
 			return out, err
 		}
 	}
 
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := c.connectionFor(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, err
 	}
 
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
@@ -1582,6 +1697,9 @@ func (c *ResourceCache) ListDynamicWithGroup(ctx context.Context, kind string, n
 		return dynamicCache.ListDirect(ctx, gvr, namespace)
 	}
 
+	if readOnly {
+		return dynamicCache.ListReadOnlyContext(ctx, gvr, namespace)
+	}
 	return dynamicCache.List(gvr, namespace)
 }
 
@@ -1589,19 +1707,19 @@ func (c *ResourceCache) ListDynamicWithGroup(ctx context.Context, kind string, n
 // dynamic kind straight from the API server, never through an informer. It
 // resolves the GVR the same way ListDynamicWithGroup does.
 func (c *ResourceCache) ListDirectSelectedWithGroup(ctx context.Context, kind, namespace, group, labelSelector string, limit int64) ([]*unstructured.Unstructured, bool, error) {
-	gvr, err := resolveDynamicGVR(kind, group)
+	conn := c.connectionFor(ctx)
+	gvr, err := resolveDynamicGVR(conn.Discovery(), kind, group)
 	if err != nil {
 		return nil, false, err
 	}
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, false, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
 	return dynamicCache.ListDirectSelected(ctx, gvr, namespace, labelSelector, limit)
 }
 
-func resolveDynamicGVR(kind, group string) (schema.GroupVersionResource, error) {
-	discovery := GetResourceDiscovery()
+func resolveDynamicGVR(discovery *ResourceDiscovery, kind, group string) (schema.GroupVersionResource, error) {
 	if discovery == nil {
 		return schema.GroupVersionResource{}, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)
 	}
@@ -1665,21 +1783,33 @@ func (c *ResourceCache) GetDynamic(ctx context.Context, kind string, namespace s
 
 // GetDynamicWithGroup returns a single resource, using the group to disambiguate
 func (c *ResourceCache) GetDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string) (*unstructured.Unstructured, error) {
-	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, false)
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, false, false)
+}
+
+// GetDynamicWithGroupVerified confirms cache misses with a direct API read.
+// Only an API NotFound establishes absence; an unavailable cache or API does not.
+func (c *ResourceCache) GetDynamicWithGroupVerified(ctx context.Context, kind, namespace, name, group string) (*unstructured.Unstructured, error) {
+	obj, err := c.GetDynamicWithGroup(ctx, kind, namespace, name, group)
+	if !apierrors.IsNotFound(err) && !errors.Is(err, k8score.ErrResourceNotFound) {
+		return obj, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, false, true)
 }
 
 // GetDynamicWithGroupPreserveLastApplied returns a single resource while
 // preserving kubectl last-applied for internal drift computation. Do not use
 // for API/UI/MCP responses.
 func (c *ResourceCache) GetDynamicWithGroupPreserveLastApplied(ctx context.Context, kind string, namespace string, name string, group string) (*unstructured.Unstructured, error) {
-	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, true)
+	return c.getDynamicWithGroup(ctx, kind, namespace, name, group, true, false)
 }
 
-func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string, preserveLastApplied bool) (*unstructured.Unstructured, error) {
+func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, namespace string, name string, group string, preserveLastApplied, forceDirect bool) (*unstructured.Unstructured, error) {
 	// preserveLastApplied must never take the typed route: the typed cache
 	// strips kubectl last-applied at ingestion, so serving drift reads from it
 	// would silently return "no drift" for every built-in kind.
-	if !preserveLastApplied {
+	if !preserveLastApplied && !forceDirect {
 		if gvr, ok := typedRouteGVR(kind, group); ok {
 			if u, handled, err := c.getTypedAsUnstructured(ctx, gvr, kind, namespace, name); handled {
 				return u, err
@@ -1687,7 +1817,8 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 		}
 	}
 
-	discovery := GetResourceDiscovery()
+	conn := c.connectionFor(ctx)
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, fmt.Errorf("%w: resource discovery", ErrDynamicNotReady)
 	}
@@ -1712,7 +1843,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 		return nil, fmt.Errorf("%w: %s", ErrUnknownDynamicKind, kind)
 	}
 
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, fmt.Errorf("%w: dynamic cache", ErrDynamicNotReady)
 	}
@@ -1732,7 +1863,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 	var err error
 	if preserveLastApplied {
 		u, err = dynamicCache.GetDirectPreserveLastApplied(ctx, gvr, namespace, name)
-	} else if ShouldBypassDynamicInformer(gvr) {
+	} else if forceDirect || ShouldBypassDynamicInformer(gvr) {
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
 	} else if gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions" {
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
@@ -2336,7 +2467,10 @@ func (rc *ResourceCache) ReadableCount(resource string, namespaces []string) (in
 }
 
 // PermissionResult returns the probes that selected this cache's informer
-// scope. A later global refresh must not re-label rows from this cache.
+// scope. A later global refresh must not re-label rows from this cache. Its
+// errors, including 401s, describe this cache for its whole life; they clear
+// only when the cache is rebuilt and probes again, as on a reconnect or a
+// --namespace-scope change.
 func (rc *ResourceCache) PermissionResult() *PermissionCheckResult {
 	if rc == nil {
 		return nil
@@ -2382,12 +2516,37 @@ func bootstrapResourcePermissions(ctx context.Context, probe func(context.Contex
 	return first, nil
 }
 
+// Credential plugins can block past request cancellation. Only the caller
+// publishes a probe or builds informers, so a late worker cannot install them.
+func probeCachePermissions(ctx context.Context, probe func(context.Context, bool) permissionProbe) (permissionProbe, error) {
+	if err := ctx.Err(); err != nil {
+		return permissionProbe{}, err
+	}
+	rbacCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	type result struct {
+		probe permissionProbe
+		err   error
+	}
+	done := make(chan result, 1)
+	go func() {
+		chosen, err := bootstrapResourcePermissions(rbacCtx, probe)
+		done <- result{chosen, err}
+	}()
+	select {
+	case r := <-done:
+		return r.probe, r.err
+	case <-ctx.Done():
+		return permissionProbe{}, ctx.Err()
+	}
+}
+
 // freshResourcePermissions is the startup probe. It publishes nothing: startup
 // publishes the result it picks. A retry bypasses the cached result, which may
-// hold the very rejection being retried, without bumping the generation, so
+// hold the very rejection being retried, without replacing it, so
 // the first result can still be published if the retry is discarded.
-func freshResourcePermissions(ctx context.Context, retry bool) permissionProbe {
-	return probeResourcePermissions(ctx, retry)
+func (c *Connection) freshResourcePermissions(ctx context.Context, retry bool) permissionProbe {
+	return c.probeResourcePermissions(ctx, retry, c.InformerDynamicClient())
 }
 
 // credentialsRejectedEverywhere reports a probe in which no kind
@@ -2415,4 +2574,21 @@ func permissionUnauthorized(result *PermissionCheckResult) error {
 		}
 	}
 	return nil
+}
+
+// KnownMissingNamespaces returns the namespaces among names that Radar knows
+// don't exist: its Namespace informer has synced and holds none by that name.
+// Without a synced informer none is known to be missing. Only a caller who can
+// see every namespace may be told the answer.
+func (c *ResourceCache) KnownMissingNamespaces(names []string) []string {
+	if c == nil || c.Namespaces() == nil || !c.IsKindReady("namespaces") {
+		return nil
+	}
+	var missing []string
+	for _, ns := range names {
+		if _, err := c.Namespaces().Get(ns); apierrors.IsNotFound(err) {
+			missing = append(missing, ns)
+		}
+	}
+	return missing
 }

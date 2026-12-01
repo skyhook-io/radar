@@ -11,12 +11,14 @@ import (
 	"os/exec"
 	"strings"
 
+	"github.com/skyhook-io/radar/internal/desktopenv"
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
 
 // codexAgent drives the Codex CLI (`codex exec`). Codex has no per-MCP-tool
 // allowlist and its shell can't be disabled, so containment differs from Claude:
-//   - cluster access is gated by the read-only MCP MOUNT (radar-side), not flags;
+//   - cluster access is gated by the MCP MOUNT (radar-side), not flags: the
+//     read-only mount on investigation turns, /mcp-apply on confirmed apply turns;
 //   - --sandbox read-only blocks the model's shell from network + filesystem
 //     writes (verified: no loopback, no kubectl), though it can still READ local
 //     files into context — disclosed to the user;
@@ -52,6 +54,15 @@ func (a *codexAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func()
 	// the agent also gets the user's own MCP servers (possibly write/network/cloud
 	// capable) + local file reads: a deliberate trusted mode, not a contained one.
 	base := []string{"--json", "--skip-git-repo-check", "-c", mcpCfg}
+	if s.apply {
+		// codex exec never prompts, so it refuses every MCP tool marked destructive
+		// (all of Radar's write tools) unless that tool is approved here. Approve the
+		// same write tools Claude is allowed, by name: older Codex reads only per-tool
+		// approval, and a write tool kept out of WriteTools stays unapproved.
+		for _, t := range investigation.WriteTools {
+			base = append(base, "-c", fmt.Sprintf("mcp_servers.radar.tools.%s.approval_mode=%q", t, "approve"))
+		}
+	}
 	// Emit reasoning summaries so the UI can show the model's thinking between tool
 	// calls (off by default — without this the stream is only tool calls + the final
 	// message). The Codex parser maps these `reasoning` items to thinking events.
@@ -81,17 +92,23 @@ func (a *codexAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func()
 	}
 	base = append(base, "-c", fmt.Sprintf("model_reasoning_effort=%q", effort))
 
+	// The prompt goes over stdin ("-"), not as an argument. It is unbounded (the
+	// saved story and every claim on an explanation turn), and one argument is
+	// capped at 128 KiB on Linux and a whole command line at 32K characters on
+	// Windows. An npm install on Windows is also a .cmd shim, and cmd.exe would
+	// re-parse an argument: it stops at the first newline and acts on & and %.
 	var args []string
 	if s.sessionID != "" {
 		// resume lacks --sandbox; set sandbox via -c (cwd via cmd.Dir below).
 		args = append([]string{"exec", "resume"}, base...)
-		args = append(args, "-c", `sandbox_mode="read-only"`, s.sessionID, prompt)
+		args = append(args, "-c", `sandbox_mode="read-only"`, s.sessionID, "-")
 	} else {
 		args = append([]string{"exec"}, base...)
-		args = append(args, "--sandbox", "read-only", prompt)
+		args = append(args, "--sandbox", "read-only", "-")
 	}
 
 	cmd := exec.CommandContext(ctx, a.bin, args...)
+	cmd.Stdin = strings.NewReader(prompt)
 
 	cleanup := func() {}
 	if s.profile == ExecutionProfileSafeguarded {
@@ -103,11 +120,19 @@ func (a *codexAgent) command(ctx context.Context, s turnSpec) (*exec.Cmd, func()
 		cleanup = func() { _ = os.RemoveAll(dir) }
 		cmd.Dir = dir
 		cmd.Env = codexEnv()
+	} else if dir := launchDir(); dir != "" {
+		// Inside an AppImage Radar's own cwd is the read-only image.
+		cmd.Dir = dir
 	}
-	// Full-local: inherit radar's cwd + full env so the user's auth/config/MCPs work.
+	// Full-local: inherit radar's launch directory + full env so the user's auth/config/MCPs work.
 
 	return cmd, cleanup, nil
 }
+
+// launchDir is the working directory for agent processes inside the AppImage
+// (the folder Radar was launched from), else "". A variable so tests can
+// stand in for an AppImage launch.
+var launchDir = desktopenv.ChildDir
 
 // codexEnv is the minimal environment Codex needs (auth via HOME/CODEX_HOME, PATH
 // to exec, locale). Cloud-provider secrets are deliberately omitted — the shell

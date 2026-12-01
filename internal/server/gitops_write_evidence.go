@@ -20,6 +20,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/topology"
 )
 
@@ -55,9 +56,7 @@ type writeEvidenceRef struct {
 type gitOpsWriteEvidenceRequest struct {
 	writeEvidenceRef
 	Paths []string `json:"paths"`
-	// Owner is the GitOps owner the client resolved (it may be inherited from
-	// a parent workload). When absent, the object's own tracking metadata is
-	// used.
+	// Owner is a hint used only when the server cannot answer management.
 	Owner *writeEvidenceRef `json:"owner,omitempty"`
 }
 
@@ -126,12 +125,18 @@ type controllerOwnerEvidence struct {
 }
 
 type gitOpsWriteEvidenceResponse struct {
-	UID             string                   `json:"uid"`
-	ResourceVersion string                   `json:"resourceVersion"`
-	Owner           *topology.ResourceRef    `json:"owner"`
-	Policy          *gitOpsWritePolicy       `json:"policy"`
-	PolicyError     string                   `json:"policyError,omitempty"`
-	ControllerOwner *controllerOwnerEvidence `json:"controllerOwner,omitempty"`
+	Manager *topology.ManagerAnswer `json:"manager,omitempty"`
+	// ManagerUnavailable is the reason code when Radar couldn't answer what
+	// manages the live object (it changed under the cache, or the cache isn't
+	// ready). The caller's owner hint is then not used either: an exemption
+	// read from it could belong to the object as it was.
+	ManagerUnavailable string                   `json:"managerUnavailable,omitempty"`
+	UID                string                   `json:"uid"`
+	ResourceVersion    string                   `json:"resourceVersion"`
+	Owner              *topology.ResourceRef    `json:"owner"`
+	Policy             *gitOpsWritePolicy       `json:"policy"`
+	PolicyError        string                   `json:"policyError,omitempty"`
+	ControllerOwner    *controllerOwnerEvidence `json:"controllerOwner,omitempty"`
 	// OwnerTracksTarget: the Argo CD Application's status lists this object
 	// among its resources, which confirms an owner the client matched by name.
 	OwnerTracksTarget bool                 `json:"ownerTracksTarget,omitempty"`
@@ -161,7 +166,8 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource discovery not available")
 		return
@@ -192,14 +198,25 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 	}
 
 	req.writeEvidenceRef = canonicalWriteEvidenceRef(req.writeEvidenceRef, target)
-	owner := resolveWriteEvidenceOwner(req, target)
-	if owner != nil && owner.Namespace == "" && owner.Group == "argoproj.io" && strings.EqualFold(owner.Kind, "Application") {
+	var manager *topology.ManagerAnswer
+	var unavailable string
+	if fetched, ok := k8s.OwnershipObservation(target); ok {
+		manager, unavailable = k8s.AnswerLiveManager(conn, fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+	}
+	var owner *topology.ResourceRef
+	switch {
+	case manager != nil:
+		owner = manager.Lead
+	case unavailable == "":
+		owner = resolveWriteEvidenceOwner(conn.ServedGVR, req, target)
+	}
+	if manager == nil && owner != nil && owner.Namespace == "" && owner.Group == "argoproj.io" && strings.EqualFold(owner.Kind, "Application") {
 		owner.Namespace = findTrackingArgoApplication(r.Context(), dyn, owner.Name, req.writeEvidenceRef)
 	}
 	var ownerObj *unstructured.Unstructured
 	var ownerErr error
 	if owner != nil {
-		ownerGVR, gitOpsOwner := gitOpsOwnerGVR(owner)
+		ownerGVR, gitOpsOwner := gitOpsOwnerGVR(conn.ServedGVR, owner)
 		switch {
 		case !gitOpsOwner:
 			// Native Helm: no controller policy to read.
@@ -210,7 +227,9 @@ func (s *Server) handleGitOpsWriteEvidence(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	s.writeJSON(w, buildGitOpsWriteEvidence(target, req.writeEvidenceRef, req.Paths, owner, ownerObj, ownerErr))
+	resp := buildGitOpsWriteEvidence(target, req.writeEvidenceRef, req.Paths, owner, ownerObj, ownerErr)
+	resp.Manager, resp.ManagerUnavailable = manager, unavailable
+	s.writeJSON(w, resp)
 }
 
 // canonicalWriteEvidenceRef takes the kind and group from the object itself:
@@ -231,7 +250,7 @@ func canonicalWriteEvidenceRef(ref writeEvidenceRef, target *unstructured.Unstru
 // Application the caller can't read is never named. Returns "" unless exactly
 // one readable Application lists the object.
 func findTrackingArgoApplication(ctx context.Context, dyn dynamic.Interface, name string, ref writeEvidenceRef) string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || name == "" {
 		return ""
 	}
@@ -260,7 +279,7 @@ func pickTrackingArgoApplication(ctx context.Context, dyn dynamic.Interface, can
 	return found
 }
 
-func resolveWriteEvidenceOwner(req gitOpsWriteEvidenceRequest, target *unstructured.Unstructured) *topology.ResourceRef {
+func resolveWriteEvidenceOwner(served gitops.FluxGVRResolver, req gitOpsWriteEvidenceRequest, target *unstructured.Unstructured) *topology.ResourceRef {
 	if req.Owner != nil && req.Owner.Name != "" {
 		return &topology.ResourceRef{Kind: req.Owner.Kind, Group: req.Owner.Group, Namespace: req.Owner.Namespace, Name: req.Owner.Name}
 	}
@@ -269,7 +288,7 @@ func resolveWriteEvidenceOwner(req gitOpsWriteEvidenceRequest, target *unstructu
 		return nil
 	}
 	ref := refs[0]
-	if _, gitOps := gitOpsOwnerGVR(&ref); !gitOps && !isNativeHelmOwner(&ref) {
+	if _, gitOps := gitOpsOwnerGVR(served, &ref); !gitOps && !isNativeHelmOwner(&ref) {
 		return nil
 	}
 	return &ref
@@ -279,7 +298,7 @@ func isNativeHelmOwner(ref *topology.ResourceRef) bool {
 	return ref != nil && ref.Kind == "HelmRelease" && ref.Group == ""
 }
 
-func gitOpsOwnerGVR(ref *topology.ResourceRef) (schema.GroupVersionResource, bool) {
+func gitOpsOwnerGVR(served gitops.FluxGVRResolver, ref *topology.ResourceRef) (schema.GroupVersionResource, bool) {
 	if ref == nil {
 		return schema.GroupVersionResource{}, false
 	}
@@ -289,7 +308,7 @@ func gitOpsOwnerGVR(ref *topology.ResourceRef) (schema.GroupVersionResource, boo
 	if ref.Group == "kustomize.toolkit.fluxcd.io" || ref.Group == "helm.toolkit.fluxcd.io" {
 		entry, err := gitops.ResolveFluxKind(ref.Kind)
 		if err == nil && entry.GVR.Group == ref.Group {
-			return entry.Served(k8s.ServedGVR).GVR, true
+			return entry.Served(served).GVR, true
 		}
 	}
 	return schema.GroupVersionResource{}, false
@@ -508,23 +527,27 @@ func describeOwnerReadError(err error) string {
 	}
 }
 
-func evidenceBool(b bool) *bool { return &b }
-
 func readGitOpsWritePolicy(owner *topology.ResourceRef, ownerObj, target *unstructured.Unstructured) *gitOpsWritePolicy {
-	annotations := target.GetAnnotations()
-	switch ownerTool(owner) {
-	case "argocd":
-		p := &gitOpsWritePolicy{Tool: "argocd"}
-		automated, hasAutomated, _ := unstructured.NestedMap(ownerObj.Object, "spec", "syncPolicy", "automated")
-		auto := hasAutomated && automated != nil
-		if enabled, ok := automated["enabled"].(bool); ok && !enabled {
-			auto = false
+	kind := owner.Kind
+	if owner.Group == "kustomize.toolkit.fluxcd.io" || owner.Group == "helm.toolkit.fluxcd.io" {
+		if entry, err := gitops.ResolveFluxKind(owner.Kind); err == nil && entry.GVR.Group == owner.Group {
+			kind = entry.Kind
 		}
-		selfHeal, _ := automated["selfHeal"].(bool)
-		prune, _ := automated["prune"].(bool)
-		p.Auto = evidenceBool(auto)
-		p.SelfHeal = evidenceBool(auto && selfHeal)
-		p.Prune = evidenceBool(auto && prune)
+	}
+	sp, ok := gitops.ControllerSyncPolicy(owner.Group, kind, ownerObj)
+	if !ok {
+		return nil
+	}
+	annotations := target.GetAnnotations()
+	p := &gitOpsWritePolicy{
+		Tool:      ownerTool(owner),
+		Auto:      sp.Auto,
+		SelfHeal:  sp.SelfHeal,
+		Prune:     sp.Prune,
+		Suspended: sp.Suspended,
+	}
+	switch p.Tool {
+	case "argocd":
 		options, _, _ := unstructured.NestedStringSlice(ownerObj.Object, "spec", "syncPolicy", "syncOptions")
 		// Argo reads RespectIgnoreDifferences from the sync operation, which
 		// carries the Application's options; a resource's sync-options
@@ -549,24 +572,18 @@ func readGitOpsWritePolicy(owner *topology.ResourceRef, ownerObj, target *unstru
 		}
 		return p
 	case "fluxcd":
-		suspended, _, _ := unstructured.NestedBool(ownerObj.Object, "spec", "suspend")
-		interval, _, _ := unstructured.NestedString(ownerObj.Object, "spec", "interval")
-		p := &gitOpsWritePolicy{Tool: "fluxcd", Auto: evidenceBool(!suspended), Suspended: evidenceBool(suspended), Interval: interval}
+		p.Interval, _, _ = unstructured.NestedString(ownerObj.Object, "spec", "interval")
 		if owner.Group == "helm.toolkit.fluxcd.io" {
 			mode, _, _ := unstructured.NestedString(ownerObj.Object, "spec", "driftDetection", "mode")
 			if mode == "" {
 				mode = "disabled"
 			}
 			p.DriftDetection = mode
-			p.SelfHeal = evidenceBool(!suspended && mode == "enabled")
 			if strings.EqualFold(annotations["helm.toolkit.fluxcd.io/driftDetection"], "disabled") {
 				p.ObjectReconcile = "ignore"
 			}
 			return p
 		}
-		prune, _, _ := unstructured.NestedBool(ownerObj.Object, "spec", "prune")
-		p.SelfHeal = evidenceBool(!suspended)
-		p.Prune = evidenceBool(prune)
 		switch {
 		case strings.EqualFold(annotations["kustomize.toolkit.fluxcd.io/reconcile"], "disabled"),
 			strings.EqualFold(annotations["kustomize.toolkit.fluxcd.io/ssa"], "Ignore"):

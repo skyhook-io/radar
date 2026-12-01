@@ -54,14 +54,39 @@ func TestStandaloneClientReadsReleaseStorageOnItsOwnCluster(t *testing.T) {
 	if _, err := c.BatchCheckUpgrades(ctx, "shop"); err != nil {
 		t.Fatalf("BatchCheckUpgrades: %v", err)
 	}
-	if _, err := c.ListReleasesAcrossNamespaces(ctx, []string{"shop"}, "", nil); err != nil {
+	if _, err := c.ListReleasesAcrossNamespaces(ctx, []string{"shop"}, nil, nil); err != nil {
 		t.Fatalf("ListReleasesAcrossNamespaces: %v", err)
 	}
-	if _, err := c.ListReleases(ctx, "shop"); err != nil {
+	if _, err := c.ListReleases(ctx, "shop", nil); err != nil {
 		t.Fatalf("ListReleases: %v", err)
 	}
 	if radarLists.Load() != 0 || ownLists.Load() != 3 {
 		t.Fatalf("release storage lists: Radar's cluster %d, the client's own %d; want 0 and 3", radarLists.Load(), ownLists.Load())
+	}
+}
+
+func TestCloudInstallClientKeepsExplicitConfig(t *testing.T) {
+	cloud, cloudLists := countingHelmStorage(t)
+	other, otherLists := countingHelmStorage(t)
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.SetTestConfig(&rest.Config{Host: other.URL})
+	ctx := k8s.CaptureConnection(t.Context())
+	ResetTestClient()
+	t.Cleanup(ResetTestClient)
+	if err := InitializeWithRESTConfig(&rest.Config{Host: cloud.URL}); err != nil {
+		t.Fatal(err)
+	}
+	client := GetClient(ctx)
+	if _, err := client.ListReleases(ctx, "shop", nil); err != nil {
+		t.Fatal(err)
+	}
+	action, err := client.actionConfigForWrite(ctx, "shop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := action.RESTClientGetter.ToRESTConfig()
+	if err != nil || config.Host != cloud.URL || cloudLists.Load() != 1 || otherLists.Load() != 0 {
+		t.Fatalf("action config %v, err %v, release lists on explicit target %d, other %d", config, err, cloudLists.Load(), otherLists.Load())
 	}
 }
 
@@ -71,7 +96,7 @@ func TestReleaseStorageReadWithoutAClusterClientFails(t *testing.T) {
 	previous := k8s.SetTestClient(nil)
 	t.Cleanup(func() { k8s.SetTestClient(previous) })
 	c := &Client{}
-	if _, err := c.ListReleasesAcrossNamespaces(context.Background(), []string{"shop"}, "", nil); err == nil {
+	if _, err := c.ListReleasesAcrossNamespaces(context.Background(), []string{"shop"}, nil, nil); err == nil {
 		t.Fatal("want an error with no cluster client")
 	}
 }

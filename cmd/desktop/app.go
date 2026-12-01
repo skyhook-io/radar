@@ -17,6 +17,8 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/internal/timeline"
+	versionpkg "github.com/skyhook-io/radar/internal/version"
+	"github.com/wailsapp/wails/v2/pkg/menu"
 	wailsRuntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -31,8 +33,20 @@ type DesktopApp struct {
 	setWindowTitle func(title string)
 
 	// onWindowReady runs once, the first time the webview's DOM is ready.
-	onWindowReady func()
-	windowReady   sync.Once
+	onWindowReady  func()
+	windowReady    sync.Once
+	updateCheckMu  sync.Mutex
+	cancel         context.CancelFunc
+	checkForUpdate func(context.Context) *versionpkg.UpdateInfo
+	execJS         func(string)
+
+	// Windows title bar (titlebar.go).
+	menu            *menu.Menu
+	titleBarMenus   []titleBarMenu
+	titleBarActions map[string]*menu.MenuItem
+	titleMu         sync.Mutex
+	titleRev        uint64
+	currentTitle    string
 }
 
 func NewDesktopApp(srv *server.Server, timelineStoreCfg timeline.StoreConfig) *DesktopApp {
@@ -46,6 +60,8 @@ func NewDesktopApp(srv *server.Server, timelineStoreCfg timeline.StoreConfig) *D
 		}
 		wailsRuntime.WindowSetTitle(a.ctx, title)
 	}
+	a.checkForUpdate = versionpkg.CheckForUpdateManual
+	a.execJS = func(script string) { wailsRuntime.WindowExecJS(a.ctx, script) }
 	return a
 }
 
@@ -62,21 +78,30 @@ func formatWindowTitle(contextName string) string {
 }
 
 func (a *DesktopApp) updateWindowTitle(contextName string) {
-	a.setWindowTitle(formatWindowTitle(contextName))
+	title := formatWindowTitle(contextName)
+	a.titleMu.Lock()
+	a.currentTitle = title
+	a.titleMu.Unlock()
+	a.setWindowTitle(title)
+	a.pushTitleBar()
 }
 
 // startup is called when the Wails app starts.
 func (a *DesktopApp) startup(ctx context.Context) {
-	a.ctx = ctx
+	a.ctx, a.cancel = context.WithCancel(ctx)
 	startNativeMouseMonitor(ctx)
 	a.srv.SetSaveFileFunc(a.saveFile)
 	a.srv.SetSaveFileStreamFunc(a.saveFileStream)
+	a.installTitleBar()
 
 	// The OS titlebar must track the active kubeconfig context for the same
 	// reason the in-page selector does: a fleet UI showing the wrong cluster
-	// name invites destructive actions on the wrong cluster.
-	k8s.OnContextSwitch(func(newContext string) {
-		a.updateWindowTitle(newContext)
+	// name invites destructive actions on the wrong cluster. A failed switch
+	// leaves the target selected, so the title names it while disconnected too.
+	k8s.OnConnectionChange(func(status k8s.ConnectionStatus) {
+		if status.Context != "" {
+			a.updateWindowTitle(status.Context)
+		}
 	})
 }
 
@@ -157,11 +182,14 @@ func claimDownloadFile(defaultFilename string) (*os.File, error) {
 }
 
 func downloadsDir() (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
+	dir := userDownloadsDir()
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, "Downloads")
 	}
-	dir := filepath.Join(home, "Downloads")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return "", fmt.Errorf("cannot access Downloads folder: %w", err)
 	}
@@ -238,6 +266,9 @@ func (a *DesktopApp) beforeClose(ctx context.Context) bool {
 
 // shutdown is called when the application is shutting down.
 func (a *DesktopApp) shutdown(ctx context.Context) {
+	if a.cancel != nil {
+		a.cancel()
+	}
 	stopNativeMouseMonitor()
 	log.Println("Desktop app shutting down...")
 	app.Shutdown(a.srv)

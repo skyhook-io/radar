@@ -3,7 +3,12 @@ import { createPortal } from 'react-dom'
 import { ChevronDown, Globe, Search } from 'lucide-react'
 import { Badge } from '../ui/Badge'
 import { Tooltip } from '../ui/Tooltip'
+import { useKeepInViewport } from '../../hooks/useKeepInViewport'
+import { usePhoneLayout } from '../../hooks/usePhoneLayout'
 import { MultiSelectPicker } from '../ui/MultiSelectPicker'
+import { collectionAffectsPick, type NamespaceCollection } from '../../utils/namespace-collection'
+import { NamespaceCollectionChip } from './NamespaceCollectionChip'
+import { NamespaceCollectionDetails, COLLECTION_NOTE } from './NamespaceCollectionDetails'
 
 /**
  * Backend-reported namespace scope. Mirrors Radar's `/cluster/namespace-scope`
@@ -27,6 +32,8 @@ export interface NamespaceScopeView {
   canClearNamespace?: boolean
   /** false when accessibleNamespaces is a best-effort short list (no list perm). */
   authoritative?: boolean
+  /** Where Radar collects the kinds it keeps in only some namespaces; absent when none, or from an older Radar. */
+  collection?: NamespaceCollection
 }
 
 export interface NamespacePickerHandle {
@@ -82,7 +89,8 @@ export interface NamespacePickerProps {
  *
  * Selection model: the dropdown keeps a draft Set<string>; toggling rows
  * mutates the draft locally; closing the dropdown applies the draft in a single
- * onApply. "Clear all" applies immediately and closes.
+ * onApply. "Clear all" applies immediately and closes, as does a row's "Only"
+ * button, which switches to that namespace alone.
  */
 export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePickerProps>(function NamespacePicker(
   { scope, onApply, loading = false, pending = false, disabled = false, disabledTooltip, className = '', variant = 'chip', label, limitedListHelp },
@@ -95,6 +103,10 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
 
   const triggerRef = useRef<HTMLButtonElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  useKeepInViewport(dropdownRef, isOpen)
+  // No room beside the picker in a phone's header, so the dropdown carries the note.
+  const phone = usePhoneLayout()
+  const [restoreFocus, setRestoreFocus] = useState(false)
 
   const scopeActives = useMemo(() => scope?.actives ?? [], [scope?.actives])
   const activesKey = useMemo(() => [...scopeActives].sort().join(','), [scopeActives])
@@ -149,12 +161,34 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
     applySelection(draft)
   }, [applySelection, draft])
 
-  useImperativeHandle(ref, () => ({
-    open: () => {
-      if (disabled || loading || pending) return
-      setIsOpen(true)
-    },
-  }), [disabled, loading, pending])
+  const openPicker = useCallback(() => {
+    if (isOpen || disabled || loading || pending) return
+    setDraft(new Set(scopeActives))
+    setIsOpen(true)
+  }, [isOpen, disabled, loading, pending, scopeActives])
+
+  useImperativeHandle(ref, () => ({ open: openPicker }), [openPicker])
+
+  // Disabling the trigger while a switch is pending drops its focus, so this stays armed through that cycle.
+  useEffect(() => {
+    if (!restoreFocus || isOpen || disabled || loading || pending) return
+    const active = document.activeElement
+    if (!active || active === document.body) triggerRef.current?.focus()
+  }, [restoreFocus, isOpen, disabled, loading, pending])
+
+  useEffect(() => {
+    if (!restoreFocus) return
+    const onFocusIn = (e: FocusEvent) => {
+      if (e.target !== triggerRef.current) setRestoreFocus(false)
+    }
+    const onPointerDown = () => setRestoreFocus(false)
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('pointerdown', onPointerDown)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('pointerdown', onPointerDown)
+    }
+  }, [restoreFocus])
 
   useEffect(() => {
     if (!isOpen) return
@@ -198,6 +232,15 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
     setDraft(next)
   }
 
+  const selectOnly = (ns: string) => {
+    const next = new Set([ns])
+    setRestoreFocus(true)
+    setDraft(next)
+    setIsOpen(false)
+    setSearch('')
+    applySelection(next)
+  }
+
   const clearAll = () => {
     if (scope.cacheScoped) return
     setDraft(new Set())
@@ -212,11 +255,14 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
   const isClusterWide = activeCount === 0
   const cacheScopeLocked = scope.cacheScoped && !scope.namespaceRescope
   const needsNamespaces = scope.authoritative === false && limitedListHelp != null
+  const collection =
+    scope.collection?.groups.length && collectionAffectsPick(scope.collection, scopeActives) ? scope.collection : undefined
+  const dropdownNote = phone ? collection : undefined
   const emptyStateLabel = needsNamespaces ? 'No namespaces yet.' : 'No namespaces available.'
   const isDisabled = disabled || loading || pending || cacheScopeLocked
   const canClearAll = scope.canClearNamespace || activeCount === 0
   const tooltipContent = disabled && disabledTooltip
-    ? disabledTooltip
+    ? dropdownNote ? `${disabledTooltip} ${COLLECTION_NOTE}` : disabledTooltip
     : scope.cacheScoped
       ? scope.namespaceRescope
         ? `Radar is watching only ${scope.cacheScopeNamespace || triggerLabel} to stay fast on large clusters. Pick another namespace to re-point it (takes a moment; closes open terminals).`
@@ -255,7 +301,7 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
       >
         <button
           ref={triggerRef}
-          onClick={() => !isDisabled && (isOpen ? closeAndApply() : setIsOpen(true))}
+          onClick={() => !isDisabled && (isOpen ? closeAndApply() : openPicker())}
           disabled={isDisabled}
           className={
             variant === 'segment'
@@ -275,11 +321,21 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
         </button>
       </Tooltip>
 
+      {collection && !phone && <NamespaceCollectionChip collection={collection} variant={variant} />}
+
       {isOpen &&
         createPortal(
           <div
             ref={dropdownRef}
-            style={{ position: 'fixed', top: pos.top, left: pos.left, minWidth: pos.width, zIndex: 100 }}
+            style={{
+              position: 'fixed',
+              top: pos.top,
+              left: pos.left,
+              minWidth: pos.width,
+              zIndex: 100,
+              // The note can push the dropdown past a short screen, and a fixed element can't be scrolled to.
+              ...(dropdownNote ? { maxHeight: `calc(100dvh - ${pos.top}px - 8px)`, overflowY: 'auto' } : {}),
+            }}
             className="bg-theme-surface border border-theme-border rounded-md shadow-theme-lg overflow-hidden"
           >
             {scope.cacheScoped ? (
@@ -350,6 +406,7 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
                 onSelectionChange={setDraft}
                 onClearAll={clearAll}
                 onDone={closeAndApply}
+                onSelectOnly={selectOnly}
                 search={search}
                 onSearchChange={setSearch}
                 searchPlaceholder="Filter namespaces"
@@ -359,6 +416,12 @@ export const NamespacePicker = forwardRef<NamespacePickerHandle, NamespacePicker
                 clearAllAriaLabel="Clear namespace selection"
                 renderItemMeta={renderNamespaceMeta}
               />
+            )}
+
+            {dropdownNote && (
+              <div className="border-t border-theme-border px-3 py-2.5 text-xs">
+                <NamespaceCollectionDetails collection={dropdownNote} />
+              </div>
             )}
 
             {needsNamespaces && (

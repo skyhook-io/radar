@@ -1,10 +1,11 @@
 import { useState, type ReactNode, type JSX } from 'react'
-import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield } from 'lucide-react'
+import { Server, HardDrive, Terminal as TerminalIcon, FileText, Activity, CirclePlay, FolderOpen, List, Eye, EyeOff, Shield, Info } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
 import type { PolicyResourceResponse } from '../../../types/policy'
-import { Section, PropertyList, Property, ConditionsSection, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown } from '../../ui/drawer-components'
-import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames } from '../resource-utils'
+import { Section, PropertyList, Property, ConditionsSection, CopyHandler, AlertBanner, ResourceLink, useOperationalIssuesShown, PodAggregateResources } from '../../ui/drawer-components'
+import { SUBSTRATE_GROUP, SUBSTRATE_WORKER_POOL_LABEL } from '../resource-utils-agent-runtimes'
+import { formatResources, formatDuration, getPodProblems, getPodPhaseDisplay, healthColors, SEVERITY_DOT_COLOR, getDefaultContainerName, getExecContainerNames, getRunningEphemeralContainers, formatAge, getInitContainerNames, getLogContainerNames } from '../resource-utils'
 import { getResourceStatusColor, SEVERITY_BORDER } from '../../../utils/badge-colors'
 import {
   rbacVerbBadgeClass,
@@ -15,6 +16,8 @@ import { resolvedEnvFromKey } from '../../../utils/env-from'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
 import { RBACErrorSection, isRBACUnavailable } from './RBACErrorSection'
 import { NamespaceLimitRangeLink } from './LimitRangeRenderer'
+import { SecondaryNetworksSection } from './SecondaryNetworksSection'
+import type { NetworkAttachmentLookups } from '../../../utils/multus'
 import type {
   PodEnvironmentResponse,
   PodEnvironmentRevealResponse,
@@ -29,6 +32,7 @@ import { MetricsChart } from '../../ui/MetricsChart'
 import { Badge } from '../../ui/Badge'
 import { MetricsUnavailableNotice } from './MetricsUnavailableNotice'
 import { ContainerEnvironmentSection } from './ContainerEnvironmentSection'
+import { SecretsStoreMountsSection, type SecretsStoreMountsSectionProps } from './SecretsStoreRenderers'
 import { formatRelativeAgeTime } from '../../../utils/format'
 
 function parseValidDate(dateStr: string): Date | null {
@@ -80,13 +84,16 @@ interface PodRendererProps {
   canViewLogs?: boolean
   canPortForward?: boolean
   // Dock actions
-  onOpenTerminal?: (params: { namespace: string; podName: string; containerName: string; containers: string[] }) => void
-  onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string }) => void
+  onOpenTerminal?: (params: { namespace: string; podName: string; podUID?: string; containerName: string; containers: string[] }) => void
+  onOpenEphemeralTerminal?: (name: string, image: string) => void
+  onOpenLogsPanel?: (params: { namespace: string; podName: string; containers: string[]; containerName?: string; initContainers?: string[] }) => void
   // Port forward render prop
   renderPortAction?: (props: { namespace: string; podName: string; port: number; protocol: string; disabled?: boolean }) => ReactNode
   // Metrics data injection
   metrics?: { containers?: any[]; timestamp?: string }
   metricsHistory?: { metricsAPIReachable?: boolean; containers?: any[]; collectionError?: string; metricsUnavailableReason?: string; metricsUnavailableDiagnosis?: string }
+  metricsHistoryLoading?: boolean
+  metricsHistoryError?: Error | null
   metricsUnavailable?: boolean
   hideMetricsServer?: boolean
   // Filesystem browser render props
@@ -116,6 +123,14 @@ interface PodRendererProps {
   /** Names of the LimitRanges in this Pod's namespace. Absent while the lookup
    *  is pending or unreadable, which leaves the contextual link unrendered. */
   namespaceLimitRangeNames?: string[] | null
+  /** Lookup results for the NetworkAttachmentDefinitions this Pod names, by
+   *  `networkAttachmentKey`. Absent when the host didn't wire the lookup, which
+   *  leaves the names unlinked. */
+  networkAttachmentLookups?: NetworkAttachmentLookups
+  /** Host-read Secrets Store CSI facts for this Pod's namespace. Undefined
+   *  omits the section; the section also renders nothing for a Pod with no
+   *  Secrets Store CSI volumes. */
+  secretsStore?: Omit<SecretsStoreMountsSectionProps, 'pod' | 'onNavigate'>
 }
 
 // ── Env vars section — extracted to use hooks (useState for reveal) ──────────
@@ -282,10 +297,13 @@ export function PodRenderer({
   canViewLogs,
   canPortForward,
   onOpenTerminal,
+  onOpenEphemeralTerminal,
   onOpenLogsPanel,
   renderPortAction,
   metrics,
   metricsHistory,
+  metricsHistoryLoading,
+  metricsHistoryError,
   metricsUnavailable,
   hideMetricsServer,
   renderImageBrowser,
@@ -302,10 +320,13 @@ export function PodRenderer({
   policyLoading,
   policyError,
   namespaceLimitRangeNames,
+  networkAttachmentLookups,
+  secretsStore,
 }: PodRendererProps) {
   const containerStatuses = data.status?.containerStatuses || []
   const containers = data.spec?.containers || []
   const initContainers = data.spec?.initContainers || []
+  const runningDebugContainers = getRunningEphemeralContainers(data)
   const podResources = data.spec?.resources
   const initContainerStatuses = data.status?.initContainerStatuses || []
   const hasEnvironmentDeclarations = [...initContainers, ...containers].some(
@@ -320,6 +341,7 @@ export function PodRenderer({
   const namespace = data.metadata?.namespace
   const podName = data.metadata?.name
   const isRunning = data.status?.phase === 'Running'
+  const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
 
   // Check for problems. Suppressed when the detail already shows the dedicated
   // Operational Issues section (the Issues pipeline covers the same pod failures,
@@ -329,9 +351,10 @@ export function PodRenderer({
   const hasProblems = podProblems.length > 0 && !operationalIssuesShown
   const notRunning = data.status?.phase === 'Pending' && ![...containerStatuses, ...initContainerStatuses].some((s: any) => s.state?.running)
   const noUsageYet = notRunning && metricsHistory?.metricsAPIReachable === true && !metricsHistory.collectionError && !metricsHistory.containers?.length && !metrics?.containers?.length
-  const showMetricsUnavailable = !!metricsUnavailable && !metricsHistory?.collectionError && !noUsageYet
+  const showMetricsUnavailable = !isTerminal && !!metricsUnavailable && !metricsHistory?.collectionError && !noUsageYet
   const hasMetricsHistory = !!metricsHistory?.containers?.length
-  const currentMetrics = metricsUnavailable ? undefined : metrics
+  const showTerminalUsage = isTerminal && (metricsHistory !== undefined || metricsHistoryLoading || !!metricsHistoryError || !!metrics || metricsUnavailable)
+  const currentMetrics = isTerminal || metricsUnavailable ? undefined : metrics
 
   // Image filesystem modal state
   const [selectedImage, setSelectedImage] = useState<string | null>(null)
@@ -354,6 +377,7 @@ export function PodRenderer({
     const container = containerName || getDefaultContainerName(data)
     if (namespace && podName && container) {
       onOpenTerminal?.({
+        podUID: data?.metadata?.uid,
         namespace,
         podName,
         containerName: container,
@@ -361,11 +385,6 @@ export function PodRenderer({
       })
     }
   }
-
-  const allContainerNames = [
-    ...initContainers.map((c: { name: string }) => c.name),
-    ...containers.map((c: { name: string }) => c.name),
-  ]
 
   const handleOpenLogs = (containerName?: string) => {
     if (onOpenLogsOverride && podName && containerName) {
@@ -376,8 +395,9 @@ export function PodRenderer({
       onOpenLogsPanel?.({
         namespace,
         podName,
-        containers: allContainerNames,
+        containers: getLogContainerNames(data),
         containerName,
+        initContainers: getInitContainerNames(data),
       })
     }
   }
@@ -403,6 +423,8 @@ export function PodRenderer({
     )
   }
 
+  const substrateWorkerPool = data.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL]
+
   return (
     <>
       {/* Problems alert - shown at top when there are issues */}
@@ -420,6 +442,19 @@ export function PodRenderer({
             ))}
           </ul>
         </AlertBanner>
+      )}
+
+      {substrateWorkerPool && (
+        <AlertBanner
+          variant="info"
+          icon={Info}
+          title="Agent Substrate worker"
+          message={<>
+            A worker in WorkerPool{' '}
+            <ResourceLink name={substrateWorkerPool} kind="workerpools" group={SUBSTRATE_GROUP} namespace={data.metadata?.namespace || ''} onNavigate={onNavigate} />.
+            {' '}Substrate places actors on this Pod in turn, so its logs, metrics and restarts are shared by every actor it has hosted.
+          </>}
+        />
       )}
 
       {onEvaluateCapacity && (
@@ -505,6 +540,8 @@ export function PodRenderer({
           } />
         </PropertyList>
       </Section>
+
+      <SecondaryNetworksSection pod={data} attachmentLookups={networkAttachmentLookups} onNavigate={onNavigate} />
 
       {/* Init Containers - shown only when present */}
       {initContainers.length > 0 && (
@@ -658,22 +695,26 @@ export function PodRenderer({
         <PolicySection data={policyData} loading={policyLoading} error={policyError} />
       )}
 
+      {onOpenEphemeralTerminal && canExec && data.apiVersion === 'v1' && data.kind === 'Pod' && data.metadata?.uid && !data.metadata.deletionTimestamp && data.status?.phase === 'Running' && runningDebugContainers.length > 0 && (
+        <Section title="Running debug containers" icon={TerminalIcon} defaultExpanded>
+          <div className="space-y-2">{runningDebugContainers.map(container => (
+            <div key={container.name} className="card-inner flex items-center gap-2 p-3">
+              <div className="min-w-0 flex-1">
+                <div className="break-all font-mono text-sm text-theme-text-primary">{container.name}</div>
+                <div className="break-all text-xs text-theme-text-secondary">{container.image}{container.startedAt && <> · started {formatAge(container.startedAt)} ago</>}{container.targetContainerName && <> · Target: {container.targetContainerName}</>}</div>
+              </div>
+              <button type="button" className="btn-secondary flex shrink-0 items-center gap-1.5 px-2 py-1 text-xs"
+                aria-label={`Open terminal in ${container.name}`} onClick={() => onOpenEphemeralTerminal(container.name, container.image)}>
+                <TerminalIcon className="h-3.5 w-3.5" />Open terminal
+              </button>
+            </div>
+          ))}</div>
+        </Section>
+      )}
+
       <Section title="Containers" icon={HardDrive} defaultExpanded>
         <div className="space-y-3">
-          {/* Pod-level budget (spec.resources) is shared by all containers, so it
-              stays its own row rather than being merged into the container rows. */}
-          {(podResources?.requests || podResources?.limits) && (
-            <div className="rounded-[10px] border border-dashed border-theme-border p-3">
-              <div className="flex items-baseline justify-between gap-2 mb-2">
-                <span className="text-sm font-medium text-theme-text-primary">Pod (aggregate)</span>
-                <span className="text-xs text-theme-text-tertiary">Shared by all containers</span>
-              </div>
-              <div className="text-xs text-theme-text-secondary space-y-1">
-                {podResources.requests && <div>Requests: {formatResources(podResources.requests)}</div>}
-                {podResources.limits && <div>Limits: {formatResources(podResources.limits)}</div>}
-              </div>
-            </div>
-          )}
+          <PodAggregateResources resources={podResources} />
           {containers.map((container: any) => {
             const status = containerStatuses.find((s: any) => s.name === container.name)
             const state = status?.state
@@ -773,8 +814,13 @@ export function PodRenderer({
                         {lastTermination.exitCode !== undefined && lastTermination.exitCode !== 0 && (
                           <span className="text-theme-text-tertiary">(code {lastTermination.exitCode})</span>
                         )}
-                        {lastTermination.reason === 'OOMKilled' && container.resources?.limits?.memory && (
-                          <span className="text-theme-text-tertiary">— limit: {container.resources.limits.memory}</span>
+                        {lastTermination.reason === 'OOMKilled' && (container.resources?.limits?.memory || podResources?.limits?.memory) && (
+                          <span className="text-theme-text-tertiary">
+                            — {[
+                              container.resources?.limits?.memory && `limit: ${container.resources.limits.memory}`,
+                              podResources?.limits?.memory && `pod limit: ${podResources.limits.memory}`,
+                            ].filter(Boolean).join(', ')}
+                          </span>
                         )}
                       </div>
                       {lastTermination.finishedAt && (() => {
@@ -871,16 +917,35 @@ export function PodRenderer({
         />
       )}
 
+      {secretsStore && (
+        <SecretsStoreMountsSection pod={data} {...secretsStore} onNavigate={onNavigate} />
+      )}
+
       {/* Resource Usage (from metrics-server) — hidden when Prometheus has CPU/memory data */}
-      {!hideMetricsServer && !!(currentMetrics?.containers?.length || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable || noUsageYet) && (
+      {!hideMetricsServer && !!(showTerminalUsage || currentMetrics?.containers?.length || hasMetricsHistory || metricsHistory?.collectionError || showMetricsUnavailable || noUsageYet) && (
         <Section title="Resource Usage" icon={Activity} defaultExpanded>
+          {isTerminal && (
+            <div className="mb-3 text-sm text-theme-text-tertiary">
+              Live resource usage has ended for this Pod.{metricsHistory && !hasMetricsHistory && !metricsHistoryLoading && !metricsHistoryError && ' No recorded usage is available.'}
+            </div>
+          )}
+          {isTerminal && metricsHistoryLoading && (
+            <p className="mb-3 text-sm text-theme-text-tertiary">Loading recorded usage...</p>
+          )}
+          {isTerminal && metricsHistoryError && (
+            <AlertBanner
+              variant="warning"
+              title={metricsHistory ? 'Recorded usage could not be refreshed' : 'Recorded usage could not be loaded'}
+              message={metricsHistoryError.message}
+            />
+          )}
           {noUsageYet && <MetricsUnavailableNotice noUsageYet />}
           {showMetricsUnavailable && (
             <MetricsUnavailableNotice rawError={metricsHistory?.metricsUnavailableReason} diagnosis={metricsHistory?.metricsUnavailableDiagnosis} />
           )}
           {metricsHistory?.collectionError && (
             <div className="mb-3 rounded-lg border border-yellow-500/30 bg-yellow-500/5 px-3 py-2 text-xs text-yellow-400">
-              <span className="font-medium">Metrics collection error:</span>{' '}
+              <span className="font-medium">{isTerminal ? 'Current cluster metrics collection error:' : 'Metrics collection error:'}</span>{' '}
               <span className="break-all">{metricsHistory.collectionError}</span>
             </div>
           )}
@@ -970,14 +1035,16 @@ export function PodRenderer({
         </Section>
       )}
 
-      {/* Conditions. A completed pod's Ready/ContainersReady flip to False with
-          reason "PodCompleted" — that's expected for a finished pod, not a failure,
-          so tone it neutral (gray) instead of red. Gated on the PodCompleted reason
-          so a genuinely not-ready pod (any other reason) still reads red. */}
+      {/* Sandbox teardown and lost serving readiness are expected after success;
+          custom conditions retain their own meaning. */}
       <ConditionsSection
         conditions={data.status?.conditions}
         getConditionTone={(cond) =>
-          cond?.status === 'False' && cond?.reason === 'PodCompleted' ? 'unknown' : undefined
+          data.status?.phase === 'Succeeded'
+            && cond?.status === 'False'
+            && ['Ready', 'ContainersReady', 'PodReadyToStartContainers'].includes(cond?.type)
+            ? 'unknown'
+            : undefined
         }
       />
 

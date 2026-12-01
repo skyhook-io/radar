@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -11,7 +12,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/tools/remotecommand"
 )
 
 func TestRunPodExecHeartbeat(t *testing.T) {
@@ -152,42 +155,6 @@ func TestDefaultExecCommand(t *testing.T) {
 // TestWindowsDefaultShellScript is a tripwire — if you edit the script,
 // manually verify against both Nano Server (no PowerShell) and Server Core
 // (PowerShell present) before merging.
-// TestDefaultExecContainer pins the container-selection precedence: a valid
-// kubectl.kubernetes.io/default-container annotation wins, otherwise the first
-// container. This is what keeps mesh-injected pods (sidecar at containers[0])
-// from execing into a shell-less proxy.
-func TestDefaultExecContainer(t *testing.T) {
-	podWith := func(annotation string, containers ...string) *corev1.Pod {
-		pod := &corev1.Pod{}
-		if annotation != "" {
-			pod.Annotations = map[string]string{defaultContainerAnnotation: annotation}
-		}
-		for _, name := range containers {
-			pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
-		}
-		return pod
-	}
-
-	tests := []struct {
-		name string
-		pod  *corev1.Pod
-		want string
-	}{
-		{"annotation honored over first container", podWith("app", "istio-proxy", "app"), "app"},
-		{"no annotation falls back to first", podWith("", "istio-proxy", "app"), "istio-proxy"},
-		{"annotation naming missing container ignored", podWith("ghost", "istio-proxy", "app"), "istio-proxy"},
-		{"single container", podWith("", "app"), "app"},
-		{"no containers", podWith(""), ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := defaultExecContainer(tt.pod); got != tt.want {
-				t.Errorf("defaultExecContainer() = %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestWindowsDefaultShellScript(t *testing.T) {
 	const expected = `where powershell >nul 2>&1 && powershell || cmd`
 	if windowsDefaultShellScript != expected {
@@ -357,8 +324,18 @@ func TestIsShellNotFoundError(t *testing.T) {
 			want:   true,
 		},
 		{
-			name:   "no such file or directory",
+			name:   "unqualified missing file is retryable",
 			errMsg: `no such file or directory`,
+			want:   false,
+		},
+		{
+			name:   "missing working directory is retryable",
+			errMsg: `OCI runtime exec failed: unable to start container process: chdir to cwd ("/app") failed: no such file or directory while starting /bin/sh`,
+			want:   false,
+		},
+		{
+			name:   "runtime reports the selected executable missing",
+			errMsg: `exec: "sh": stat sh: no such file or directory`,
 			want:   true,
 		},
 		{
@@ -367,14 +344,19 @@ func TestIsShellNotFoundError(t *testing.T) {
 			want:   true,
 		},
 		{
-			name:   "case-insensitive OCI runtime",
-			errMsg: `oci runtime exec failed`,
-			want:   true,
+			name:   "runtime failure alone does not identify a missing executable",
+			errMsg: `OCI runtime exec failed: permission denied`,
+			want:   false,
 		},
 		{
 			name:   "non-127 exit codes are not classified as shell-missing",
 			errMsg: `command terminated with exit code 1`,
 			want:   false,
+		},
+		{
+			name:   "startup exit 127 can follow a runtime missing-file diagnostic",
+			errMsg: `no such file or directory: command terminated with exit code 127`,
+			want:   true,
 		},
 		{
 			name:   "unrelated transport error",
@@ -404,7 +386,7 @@ func TestIsShellNotFoundError(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isShellNotFoundError(tc.errMsg); got != tc.want {
+			if got := isShellNotFoundError(tc.errMsg, "sh"); got != tc.want {
 				t.Errorf("isShellNotFoundError(%q) = %v, want %v", tc.errMsg, got, tc.want)
 			}
 		})
@@ -469,4 +451,153 @@ func TestLooksLikeShellNotFound(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDefaultExecContainer(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		containers       []string
+		annotation, want string
+	}{
+		{name: "mesh and app", containers: []string{"istio-proxy", "app"}, want: "app"},
+		{name: "proxy only", containers: []string{"istio-proxy", "linkerd-proxy"}, want: "istio-proxy"},
+		{name: "explicit annotation", containers: []string{"first", "second"}, annotation: "second", want: "second"},
+		{name: "missing annotation", containers: []string{"first"}, annotation: "missing", want: "first"},
+		{name: "no containers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := &corev1.Pod{}
+			pod.Annotations = map[string]string{k8score.DefaultContainerAnnotation: tc.annotation}
+			for _, name := range tc.containers {
+				pod.Spec.Containers = append(pod.Spec.Containers, corev1.Container{Name: name})
+			}
+			if got := defaultExecContainer(pod); got != tc.want {
+				t.Fatalf("container=%q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPodTerminalStream(t *testing.T) {
+	run := func(t *testing.T, stream func(context.Context, remotecommand.StreamOptions) error) (*websocket.Conn, context.CancelFunc, <-chan struct{}) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer close(done)
+			conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			streamPodTerminal(ctx, conn, "reviewed-pod", "sh", stream)
+		}))
+		conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { cancel(); conn.Close(); srv.Close() })
+		return conn, cancel, done
+	}
+	wait := func(t *testing.T, done <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("terminal workers did not exit")
+		}
+	}
+	t.Run("slow Kubernetes stdin preserves burst through client close", func(t *testing.T) {
+		release := make(chan struct{})
+		got := make(chan string, 1)
+		conn, _, done := run(t, func(ctx context.Context, opts remotecommand.StreamOptions) error {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			b, err := io.ReadAll(opts.Stdin)
+			got <- string(b)
+			return err
+		})
+		want := strings.Repeat("abc界", 250) + "\n"
+		for _, r := range want {
+			if err := conn.WriteJSON(TerminalMessage{Type: "input", Data: string(r)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		close(release)
+		wait(t, done)
+		if input := <-got; input != want {
+			t.Fatalf("received %d bytes, want %d in order", len(input), len(want))
+		}
+	})
+	t.Run("cancel unsticks unread stdin", func(t *testing.T) {
+		started := make(chan struct{})
+		conn, cancel, done := run(t, func(ctx context.Context, _ remotecommand.StreamOptions) error {
+			close(started)
+			<-ctx.Done()
+			return ctx.Err()
+		})
+		wait(t, started)
+		if err := conn.WriteJSON(TerminalMessage{Type: "input", Data: "one queued frame"}); err != nil {
+			t.Fatal(err)
+		}
+		cancel()
+		wait(t, done)
+	})
+	t.Run("peer never acknowledges the server close", func(t *testing.T) {
+		_, _, done := run(t, func(context.Context, remotecommand.StreamOptions) error { return nil })
+		select {
+		case <-done:
+		case <-time.After(terminalCloseTimeout + time.Second):
+			t.Fatal("terminal stayed open past the close deadline")
+		}
+	})
+	t.Run("missing shell before any terminal output", func(t *testing.T) {
+		conn, _, done := run(t, func(context.Context, remotecommand.StreamOptions) error {
+			return errors.New("command terminated with exit code 127")
+		})
+		var msg map[string]string
+		if err := conn.ReadJSON(&msg); err != nil || msg["errorType"] != "shell_not_found" || msg["executable"] != "sh" {
+			t.Fatalf("startup error: %v %v", msg, err)
+		}
+		conn.Close()
+		wait(t, done)
+	})
+	t.Run("final output and structured error precede close", func(t *testing.T) {
+		conn, _, done := run(t, func(_ context.Context, opts remotecommand.StreamOptions) error {
+			if _, err := io.WriteString(opts.Stdout, "last output"); err != nil {
+				return err
+			}
+			return errors.New("command terminated with exit code 127")
+		})
+		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		conn.SetCloseHandler(func(int, string) error { return nil })
+		if err := conn.WriteJSON(TerminalMessage{Type: "input", Data: "buffered at stream exit"}); err != nil {
+			t.Fatal(err)
+		}
+		var msg map[string]string
+		if err := conn.ReadJSON(&msg); err != nil || msg["data"] != "last output" {
+			t.Fatalf("last output: %v, %v", msg, err)
+		}
+		if err := conn.ReadJSON(&msg); err != nil || msg["errorType"] != "exec_error" || msg["executable"] != "sh" || msg["podUID"] != "reviewed-pod" {
+			t.Fatalf("last error: %v, %v", msg, err)
+		}
+		if _, _, err := conn.ReadMessage(); !websocket.IsCloseError(err, websocket.CloseNormalClosure) {
+			t.Fatalf("websocket close: %v", err)
+		}
+		select {
+		case <-done:
+			t.Fatal("server closed the transport before the peer acknowledged the final frame")
+		case <-time.After(20 * time.Millisecond):
+		}
+		if err := conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		wait(t, done)
+	})
 }

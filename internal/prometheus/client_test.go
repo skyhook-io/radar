@@ -247,3 +247,20 @@ func TestEnsureConnectedDoesNotClearCachedConnectionOnCanceledProbe(t *testing.T
 		t.Fatalf("baseURL = %q, want cached connection preserved %q", gotBase, srv.URL)
 	}
 }
+
+func TestConnectionSource(t *testing.T) {
+	for _, tc := range []struct {
+		client *Client
+		want   string
+	}{
+		{nil, "none"},
+		{&Client{}, "none"},
+		{&Client{baseURL: "http://prometheus.monitoring:9090"}, "discovered"},
+		{&Client{manualURL: "https://prometheus.example.com"}, "manual"},
+		{&Client{manualURL: "https://prometheus.example.com", baseURL: "https://prometheus.example.com"}, "manual"},
+	} {
+		if got := tc.client.ConnectionSource(); got != tc.want {
+			t.Errorf("ConnectionSource() = %q, want %q", got, tc.want)
+		}
+	}
+}

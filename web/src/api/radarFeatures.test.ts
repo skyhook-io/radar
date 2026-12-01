@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
 import { getRadarUpgradeRequirement } from '@skyhook-io/k8s-ui'
-import { ApiError } from './client'
+import { ApiError, shouldRetryReplacedMember } from './client'
 import {
   RADAR_FEATURES,
   RadarFeatureUnsupportedError,
   guardRadarFeature,
   isRadarFeatureUnsupported,
+  radarControlBlocked,
+  radarControlBlockedReason,
   radarFeatureSupport,
   radarSpecSupport,
   type RadarFeatureSpec,
@@ -13,6 +15,18 @@ import {
 } from './radarFeatures'
 
 describe('radarFeatureSupport', () => {
+  it('requires explicit Event content support even when the older search endpoint is available', () => {
+    expect(radarFeatureSupport('searchEventContent', { features: { searchCoverage: true } }, 'v99.0.0')).toBe('unsupported')
+    expect(radarFeatureSupport('searchEventContent', { features: { searchEventContent: true } }, 'v1.0.0')).toBe('supported')
+    expect(radarFeatureSupport('searchEventContent', undefined, 'dev')).toBe('unknown')
+  })
+  it('requires affirmative capability support for restart preconditions', () => {
+    const feature = 'workloadRestartPreconditions'
+    expect(radarFeatureSupport(feature, { features: { workloadRestartPreconditions: true } }, undefined)).toBe('supported')
+    expect(radarFeatureSupport(feature, { features: {} }, 'v99.0.0')).toBe('unsupported')
+    expect(radarFeatureSupport(feature, undefined, 'v99.0.0')).toBe('unknown')
+  })
+
   it('trusts the advertised flag over the version', () => {
     expect(radarFeatureSupport('policyResource', { features: { policyResource: true } }, 'v1.7.2')).toBe('supported')
     expect(radarFeatureSupport('policyResource', { features: { policyResource: true } }, undefined)).toBe('supported')
@@ -65,6 +79,28 @@ describe('workload history, whose flag shipped with its endpoint', () => {
   })
 })
 
+// A behavior change on endpoints every Radar serves: only the flag tells.
+describe('Argo CD rollback and auto-sync, gated on argoRollbackSync', () => {
+  it.each(['argoRollback', 'argoAutoSyncEnable'] as const)('%s trusts the flag and reads its absence as too old', (feature) => {
+    expect(radarFeatureSupport(feature, { features: { argoRollbackSync: true } }, 'v1.16.3')).toBe('supported')
+    expect(radarFeatureSupport(feature, { features: { workloadHistory: true } }, 'v1.16.3')).toBe('unsupported')
+    expect(radarFeatureSupport(feature, {}, 'dev')).toBe('unsupported')
+    expect(radarFeatureSupport(feature, undefined, 'v1.16.3')).toBe('unknown')
+  })
+})
+
+describe('radarControlBlocked', () => {
+  // A control can't be probed like a request: its outcome on an older Radar
+  // is wrong, not a 404. So it fails closed when /api/capabilities failed,
+  // and stays usable only while the answer is still loading.
+  it('blocks a known-old Radar, and an unknown one whose capabilities failed', () => {
+    expect(radarControlBlocked('unsupported', false)).toBe(true)
+    expect(radarControlBlocked('unknown', true)).toBe(true)
+    expect(radarControlBlocked('unknown', false)).toBe(false)
+    expect(radarControlBlocked('supported', true)).toBe(false)
+  })
+})
+
 describe('radarSpecSupport for a feature whose flag shipped with its endpoint', () => {
   const driftAlerts: RadarFeatureSpec = { label: 'Drift alerts', flag: 'resourceIssues', flagShippedWithEndpoint: true }
 
@@ -81,6 +117,16 @@ describe('radarSpecSupport for a feature whose flag shipped with its endpoint', 
 
 describe('guardRadarFeature', () => {
   const versions = { currentVersion: 'v1.7.2', latestVersion: 'v1.15.0' }
+
+  it.each(['workloadRestartPreconditions', 'argoRollback', 'argoAutoSyncEnable', 'datadogRightsizing', 'replicaSetLogs', 'substrateHealthMetrics'] as const)(
+    'sends a request for %s only after support is confirmed', async feature => {
+      const request = vi.fn(async () => 'ok')
+      await expect(guardRadarFeature(feature, 'unknown', versions, request)).rejects.toThrow(/not been confirmed/)
+      expect(request).not.toHaveBeenCalled()
+      await expect(guardRadarFeature(feature, 'supported', versions, request)).resolves.toBe('ok')
+      expect(request).toHaveBeenCalledTimes(1)
+    },
+  )
 
   it('never asks a Radar known to be too old', async () => {
     const request = vi.fn(() => Promise.resolve('data'))
@@ -138,5 +184,40 @@ describe('shouldRetryRadarQuery', () => {
       expect(shouldRetryRadarQuery(0, error)).toBe(true)
       expect(shouldRetryRadarQuery(1, error)).toBe(false)
     }
+  })
+})
+
+describe('shouldRetryReplacedMember', () => {
+  it('retries only HTTP 409 and 503, once each', () => {
+    for (const status of [409, 503]) {
+      expect(shouldRetryReplacedMember(0, new ApiError('x', status))).toBe(true)
+      expect(shouldRetryReplacedMember(1, new ApiError('x', status))).toBe(false)
+    }
+    for (const error of [new ApiError('x', 404), new ApiError('x', 500), new TypeError('Failed to fetch')]) {
+      expect(shouldRetryReplacedMember(0, error)).toBe(false)
+    }
+  })
+})
+
+describe('affirmative mutation support', () => {
+  it.each(['argoRollback', 'argoAutoSyncEnable', 'workloadRestartPreconditions'] as const)('%s distinguishes checking, failed and known answers', feature => {
+    expect(radarControlBlockedReason(feature, 'unknown', false)).toBe("Checking this cluster's Radar…")
+    expect(radarControlBlockedReason(feature, 'unknown', true)).toBe("Couldn't check this cluster's Radar support. Refresh to try again.")
+    expect(radarControlBlockedReason(feature, 'supported', false)).toBeUndefined()
+    expect(radarControlBlockedReason(feature, 'supported', true)).toBe("Couldn't check this cluster's Radar support. Refresh to try again.")
+    expect(radarControlBlockedReason(feature, 'unsupported', false)).toBeUndefined()
+  })
+  it('preserves permissive loading for other features', () => {
+    expect(radarControlBlockedReason('workloadHistory', 'unknown', false)).toBeUndefined()
+    expect(radarControlBlocked('unknown', false)).toBe(false)
+  })
+})
+
+describe('RayCluster runtime Pods, whose flag came after its route', () => {
+  it('trusts the flag, and otherwise the first release that served the route', () => {
+    expect(radarFeatureSupport('rayClusterPods', { features: { rayClusterPods: true } }, 'v1.14.0')).toBe('supported')
+    expect(radarFeatureSupport('rayClusterPods', { features: { resourceIssues: true } }, 'v1.15.0')).toBe('supported')
+    expect(radarFeatureSupport('rayClusterPods', { features: { resourceIssues: true } }, 'v1.14.1')).toBe('unsupported')
+    expect(radarFeatureSupport('rayClusterPods', { features: {} }, 'dev')).toBe('unknown')
   })
 })

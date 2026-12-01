@@ -1,6 +1,7 @@
 import { WorkloadRenderer as BaseWorkloadRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { useNavigate } from 'react-router-dom'
 import { useScaleWorkload, fetchJSON } from '../../../api/client'
+import { useResourceActionAdapter } from '../../../api/resourceActions'
 import { useRBACSubject } from '../../../api/rbac'
 import { usePolicyResource } from '../../../api/policy'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
@@ -8,6 +9,7 @@ import { useQueries, useQueryClient } from '@tanstack/react-query'
 import { kindToPlural, kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/navigation'
 import type { Relationships, ResourceRef, ResourceWithRelationships, WorkloadPodInfo } from '../../../types'
 import type { ScalerDiagnosis } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
+import { WorkloadVulnerabilitiesSection } from '../../vulnerabilities/WorkloadVulnerabilitiesSection'
 
 // Map plural lowercase kind to singular PascalCase for ownerReferences matching
 function getOwnerKind(kind: string): string {
@@ -20,6 +22,10 @@ function getOwnerKind(kind: string): string {
   }
   return kindMap[kind] || kind
 }
+
+// The workloads the vulnerability rollup names: a ReplicaSet's Pods are
+// named by their Deployment, so a ReplicaSet drawer has no section.
+const VULNERABILITY_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet'])
 
 interface WorkloadRendererProps {
   kind: string
@@ -34,6 +40,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const scaleMutation = useScaleWorkload()
+  const resourceActionAdapter = useResourceActionAdapter()
 
   const metadata = data.metadata || {}
   const viewPodsUrl = `/resources/pods?ownerKind=${encodeURIComponent(getOwnerKind(kind))}&ownerName=${encodeURIComponent(metadata.name || '')}&namespace=${encodeURIComponent(metadata.namespace || '')}`
@@ -99,6 +106,9 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
       policyLoading={policyLoading}
       policyError={policyError as Error | null}
       namespaceLimitRangeNames={limitRangesReady ? podLimitRangeNames(limitRanges) : undefined}
+      vulnerabilitySection={VULNERABILITY_KINDS.has(getOwnerKind(kind)) && metadata.name ? (
+        <WorkloadVulnerabilitiesSection kind={getOwnerKind(kind)} namespace={namespace} name={metadata.name} />
+      ) : undefined}
       scaleBlockedBy={scaleBlockedBy}
       workloadPods={workloadPods}
       scalerDiagnostics={scalerDiagnostics}
@@ -111,6 +121,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
         })
       }}
       isScalePending={scaleMutation.isPending}
+      resourceActionAdapter={resourceActionAdapter}
       onRequestRefresh={() => {
         queryClient.invalidateQueries({ queryKey: ['resource', kind, metadata.namespace, metadata.name] })
       }}

@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/pkg/jobset"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -42,7 +43,7 @@ type jobSetPod struct {
 func jobSetOwnedPods(root *unstructured.Unstructured, jobs []*batchv1.Job, pods []*corev1.Pod) []jobSetPod {
 	owned := make(map[types.UID]*batchv1.Job)
 	for _, job := range jobs {
-		if job != nil && jobSetControls(root, job) && job.UID != "" {
+		if job != nil && jobset.Controls(root, job) && job.UID != "" {
 			owned[job.UID] = job
 		}
 	}
@@ -67,7 +68,7 @@ func loadJobSetPods(ctx context.Context, namespace, name string) (*unstructured.
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		return nil, nil, nil, &workloadError{http.StatusServiceUnavailable, "Pod cache unavailable"}
 	}
@@ -130,9 +131,11 @@ func (s *Server) handleJobSetResources(w http.ResponseWriter, r *http.Request) {
 		s.writeWorkloadError(w, err)
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	metrics := map[string]k8score.PodMetrics{}
 	unavailable := ""
-	gvr, discovered := k8s.ResolveMetricsGVR("pods")
+	gvr, discovered := conn.ResolveMetricsGVR("pods")
 	client := s.getDynamicClientForRequest(r)
 	if !discovered {
 		unavailable = "The Kubernetes resource metrics API is unavailable."

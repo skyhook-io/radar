@@ -56,7 +56,23 @@ export interface GitOpsInsightSummary {
   source?: string
   targetRevision?: string
   lastRevision?: string
+  // Revision(s) deployed by the latest successful marked rollback, set only while
+  // effective auto-sync is off. Absence does not mean no rollback happened.
+  rollbackRevision?: string
   lastReconcile?: string
+  lastApplied?: string
+  lastApplyAttempt?: string
+  lastDeployed?: string
+  // Flux revision chain. pending is absent when either side is unknown or the
+  // source is unreadable; absence never means "up to date".
+  sourceRevision?: string
+  sourceFetchedAt?: string
+  appliedRevision?: string
+  pending?: boolean
+  // Only sent while the latest reconcile succeeded; the next-run estimate
+  // is hidden otherwise.
+  interval?: string
+  objects?: number
   partialReason?: string
   // Human-readable sync mode for the chip in the status strip.
   // Argo: "Manual" | "Auto" | "Auto · prune" | "Auto · self-heal" | "Auto · prune · self-heal"
@@ -84,8 +100,8 @@ export interface GitOpsInsightSummary {
   // controller's verdicts are not in the Application object and any
   // per-resource health shown is Radar's own read.
   resourceHealthMode?: GitOpsHealthMode
-  // The Application deploys to another cluster; Radar derives nothing about
-  // its resources from here.
+  // The current destination or recorded Argo comparison is elsewhere;
+  // Radar derives nothing from same-named local resources.
   remoteDestination?: boolean
   // Per-resource health came from Argo CD's API server: the verdicts shown
   // are Argo's even though the Application object doesn't carry them.
@@ -124,6 +140,14 @@ export interface GitOpsIssue {
   rawMessage?: string
   refs?: GitOpsInsightRef[]
   action?: string
+  /** Optional presentation split; action always retains the complete guidance. */
+  actionPrimary?: string
+  actionSecondaryTitle?: string
+  actionSecondary?: string[]
+  // Set when syncing would prune every managed
+  // resource or take resources over from another Application. Shown as a
+  // warning ahead of a failed operation's cause; resource rows defer sync advice to it.
+  hazard?: string
   // Plain-English root cause when the message matched a recognized error
   // pattern. Empty for unrecognized messages — UI falls back to the raw message.
   cause?: string
@@ -170,6 +194,7 @@ export interface GitOpsChange {
   hookPhase?: string
   hasDesired: boolean
   hasLive: boolean
+  missing?: boolean
   // Structured per-field diff between the desired state (parsed from
   // kubectl.kubernetes.io/last-applied-configuration) and the live spec.
   // Undefined when the diff couldn't be computed (no annotation, SSA-applied
@@ -233,6 +258,17 @@ export interface GitOpsHistoryItem {
   rawMessage?: string
   source?: string
   initiatedBy?: string
+  // Whether an Argo CD history entry has an ID and recorded source(s), independently
+  // of auto-sync, lifecycle, in-flight operations and RBAC. Absent where not
+  // applicable (current-operation and Flux rows), or not supplied by Radar.
+  rollbackable?: boolean
+  // Compatibility warning: the current Application or history entry uses plural sources.
+  rollbackMultiSourceWarning?: boolean
+  // Flux Activity: deployedAt is the last time, firstAt the first.
+  firstAt?: string
+  runs?: number
+  duration?: string
+  kind?: 'revision' | 'event' | 'condition'
 }
 
 export interface GitOpsCapabilities {

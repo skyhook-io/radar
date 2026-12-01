@@ -15,12 +15,14 @@ import (
 	"k8s.io/apiserver/pkg/registry/rest"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 // printerColumn is one vendor-declared column from a CRD's
 // spec.versions[].additionalPrinterColumns.
 type printerColumn struct {
 	Name        string `json:"name"`
+	JSONPath    string `json:"jsonPath"`
 	Type        string `json:"type"`
 	Format      string `json:"format,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -36,7 +38,8 @@ type printerColumn struct {
 // top-level type. Outcomes that answer 4xx/5xx are unchanged — they return
 // {"error": ...} as every other handler does.
 type resourceTableResponse struct {
-	Items any `json:"items"`
+	Items    any                  `json:"items"`
+	Coverage resourceapi.Coverage `json:"coverage"`
 	// The resource these columns describe — the lowercased plural from the
 	// request path, not a Kubernetes Kind. The client changes its selection
 	// before the new list resolves, so without this it could pair the previous
@@ -69,15 +72,11 @@ func buildResourceTable(ctx context.Context, listCache *k8s.ResourceCache, kind,
 	if group == "" {
 		return nil, nil
 	}
-	// The rows were read from listCache; the columns are resolved from whatever
-	// the globals point at now. A context switch in between would pair one
-	// cluster's objects with another cluster's column definitions, which the
-	// kind/group identity cannot detect — both clusters call it the same kind.
-	// Same identity check finalizePostContextSwitch's consumers use elsewhere.
-	if listCache != nil && listCache != k8s.GetResourceCache() {
+	conn := k8s.BoundOrCurrent(ctx)
+	if listCache != nil && listCache != conn.ResourceCache() {
 		return nil, nil
 	}
-	discovery := k8s.GetResourceDiscovery()
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return nil, nil
 	}
@@ -86,14 +85,11 @@ func buildResourceTable(ctx context.Context, listCache *k8s.ResourceCache, kind,
 		return nil, nil
 	}
 
-	crd := crdForResource(ctx, gvr)
+	crd := crdForResource(ctx, conn, gvr)
 	if crd == nil {
 		return nil, nil
 	}
-	// Re-checked after the lookup, not only before it: the entry check leaves
-	// discovery and the CRD read inside the window, so a switch starting right
-	// after it would still pair cluster B's definitions with cluster A's rows.
-	if listCache != nil && listCache != k8s.GetResourceCache() {
+	if listCache != nil && listCache != conn.ResourceCache() {
 		return nil, nil
 	}
 
@@ -121,14 +117,14 @@ var crdGVR = schema.GroupVersionResource{Group: "apiextensions.k8s.io", Version:
 // from reading the custom resources themselves. The converse is deliberate
 // too — a caller who can list the CRs sees the column definitions even
 // without that grant, since those describe objects they can already read.
-func crdForResource(ctx context.Context, gvr schema.GroupVersionResource) *unstructured.Unstructured {
+func crdForResource(ctx context.Context, conn *k8s.Connection, gvr schema.GroupVersionResource) *unstructured.Unstructured {
 	name := gvr.Resource + "." + gvr.Group
-	if dyn := k8s.GetDynamicResourceCache(); dyn != nil {
+	if dyn := conn.DynamicResourceCache(); dyn != nil {
 		if crd, err := dyn.Get(crdGVR, "", name); err == nil && crd != nil {
 			return crd
 		}
 	}
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -190,7 +186,7 @@ func tableFromCRD(ctx context.Context, crd *unstructured.Unstructured, version s
 			continue
 		}
 		columns = append(columns, printerColumn{
-			Name: def.Name, Type: def.Type, Format: def.Format,
+			Name: def.Name, JSONPath: defs[i-1].JSONPath, Type: def.Type, Format: def.Format,
 			Description: vendorDescription(defs, i), Priority: def.Priority,
 		})
 		keptIdx = append(keptIdx, i)
@@ -330,33 +326,16 @@ func coerceUnstructured(result any) []*unstructured.Unstructured {
 	}
 }
 
-// writeEmptyResourceTable answers a request that resolved to nothing for a
-// reason that must not leak schema — today, an RBAC denial. Same envelope, no
-// table, so the shape still doesn't vary with the caller's permissions.
-func (s *Server) writeEmptyResourceTable(w http.ResponseWriter, tableMode bool, kind, group string) {
-	if !tableMode {
-		s.writeJSON(w, []any{})
-		return
+// writeResourceList keeps coverage beside its rows in every successful list.
+func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listCache *k8s.ResourceCache, tableMode bool, kind, group string, result any, coverage resourceapi.Coverage) {
+	resp := resourceTableResponse{Items: normalizeNilSlice(result), Coverage: coverage, Kind: kind, Group: group}
+	if tableMode {
+		resp.Columns, resp.Cells = buildResourceTable(r.Context(), listCache, kind, group, coerceUnstructured(result))
+		// Resolving the columns can outlast the connection the rows came from.
+		if listCache != readCache(k8s.BoundOrCurrent(r.Context())) {
+			s.writeCollectionFailure(w, kind, errReadHandlesChanged)
+			return
+		}
 	}
-	s.writeJSON(w, resourceTableResponse{Items: []any{}, Kind: kind, Group: group})
-}
-
-// writeResourceList writes a list response in whichever representation the
-// caller asked for. In table mode the envelope is written for every outcome —
-// including the ones that produce no columns — so the response shape never
-// depends on the caller's permissions or on whether the kind is a CRD.
-func (s *Server) writeResourceList(w http.ResponseWriter, r *http.Request, listCache *k8s.ResourceCache, tableMode bool, kind, group string, result any) {
-	if !tableMode {
-		s.writeJSON(w, result)
-		return
-	}
-	// Items sits a level down from writeJSON's own nil-slice check, so it has to
-	// be normalized here or an empty list serializes as `null` in table mode
-	// while the bare-array path returns `[]` for the same request.
-	resp := resourceTableResponse{Items: normalizeNilSlice(result), Kind: kind, Group: group}
-	// Resolved even for an empty list: the columns belong to the CRD, not to
-	// the rows, so an eligible kind keeps its headers when it holds nothing —
-	// and the set doesn't flip as the last object comes and goes.
-	resp.Columns, resp.Cells = buildResourceTable(r.Context(), listCache, kind, group, coerceUnstructured(result))
 	s.writeJSON(w, resp)
 }

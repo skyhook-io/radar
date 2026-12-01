@@ -2,6 +2,7 @@
 // on the user's own machine/subscription against Radar's MCP; this just starts
 // the investigation and consumes its SSE event stream.
 import { getApiBase, getAuthHeaders, getCredentialsMode } from "./config";
+import { connectionHeaderValue, connectionHeaders } from "./connectionBinding";
 
 export interface AgentInfo {
   name: string;
@@ -19,6 +20,11 @@ export interface AgentInfo {
   apply?: boolean;
   /** The backend re-checks the resource after an Apply. Absent means it does not. */
   verification?: boolean;
+  /** The backend opens a run from a question, with or without a resource.
+   *  Also enables resource-pinned questions. */
+  questions?: boolean;
+  /** The backend accepts an opening question about one selected resource. */
+  targetQuestions?: boolean;
 }
 
 export interface AgentsResponse {
@@ -244,9 +250,23 @@ export interface RunSummary {
   effort?: string;
   managedBy?: string; // GitOps/Helm owner of the target ("Argo CD"/"Flux"/"Helm"), for the Apply warning
   health?: ResourceHealthSignal;
+  /** The engineer's opening question, when the run started with one. A run
+   *  with a question and an empty name has no resource. */
+  question?: string;
+  /** Where the question said to start looking; empty means the whole cluster. */
+  namespaces?: string[];
+  /** How far before the question the problem started: 15m, 1h, 6h or 24h. */
+  lookBack?: string;
+  /** When the question was first asked, when that was before this run
+   *  started (a re-run or a narrowed run). */
+  askedAt?: string;
   status: "running" | "stopping" | "done" | "error" | "stopped" | "stale";
   sessionId?: string;
   preview?: string;
+  /** When the turn behind preview finished. Set only when preview is an
+   *  assessment Findings shows; absent before any, or when the server
+   *  doesn't record it. */
+  assessedAt?: string;
   createdAt: string;
   updatedAt: string;
   visibility?: "private" | "organization";
@@ -280,20 +300,62 @@ export async function fetchAgents(
 }
 
 /**
+ * What an agent CLI's own status command says about its sign-in. "unknown"
+ * covers agents Radar doesn't check, timeouts and unrecognized answers; only
+ * "signed-out" is acted on.
+ */
+export interface AgentSigninStatus {
+  agent: string;
+  state: "signed-in" | "signed-out" | "unknown";
+  /** The command that signs the agent in; set only when signed out. */
+  signinCmd?: string;
+}
+
+// fetchAgentSignin asks the server to run the agent's status command for runs
+// with this profile (cached briefly server-side). refresh discards that cache:
+// the user's "check again".
+export async function fetchAgentSignin(
+  agent: string,
+  profile: ExecutionProfile,
+  refresh: boolean,
+  signal?: AbortSignal,
+): Promise<AgentSigninStatus> {
+  const params = new URLSearchParams({ agent, profile });
+  if (refresh) params.set("refresh", "1");
+  const res = await fetch(`${getApiBase()}/agents/signin?${params}`, {
+    credentials: getCredentialsMode(),
+    headers: getAuthHeaders(),
+    signal,
+  });
+  if (!res.ok) throw new Error(`agent sign-in: ${res.status}`);
+  return res.json();
+}
+
+/**
  * Why a host refused an investigation, and what would unblock it. Hosts that
  * meter investigations send these beside the sentence to show, so an embedding
- * app can offer the matching action. Radar's own backend never sends them.
+ * app can offer the matching action. Radar's own backend sends only
+ * INVESTIGATIONS_AT_CAPACITY, with limit.
  */
 export interface DiagnoseRefusal {
   /** Machine-readable code, e.g. "ai_quota_exhausted". */
   code?: string;
   reason?: string;
   action?: string;
+  limit?: number;
+  context?: string;
 }
 
 // The sentence to show is `detail` when a host sends one, else `error`. A
 // host's machine-readable code is `code`, or `error` when that is not the
 // sentence itself.
+const connectionRefusals: Record<string, string> = {
+  context_changed:
+    "The cluster changed since this view loaded. Check which cluster you're on and ask again.",
+  cluster_unavailable:
+    "Radar isn't connected to a cluster right now. Ask again once it reconnects.",
+};
+
 async function diagnoseError(res: Response): Promise<DiagnoseError> {
   let body: Record<string, unknown> | null = null;
   try {
@@ -306,11 +368,19 @@ async function diagnoseError(res: Response): Promise<DiagnoseError> {
     typeof v === "string" && v.trim() !== "" ? v : undefined;
   const detail = str(body?.detail);
   const error = str(body?.error);
-  const message = detail ?? error ?? `request failed (${res.status})`;
+  // The connection check refuses before Diagnose runs; its general wording is
+  // about writes ("Nothing was changed"), which reads oddly for an investigation.
+  const refusal = connectionRefusals[str(body?.error_code) ?? ""];
+  const message = refusal ?? detail ?? error ?? `request failed (${res.status})`;
   return new DiagnoseError(res.status, message, {
     code: str(body?.code) ?? (detail && error !== detail ? error : undefined),
     reason: str(body?.reason),
     action: str(body?.action),
+    limit:
+      typeof body?.limit === "number" && body.limit > 0
+        ? body.limit
+        : undefined,
+    context: str(body?.context),
   });
 }
 
@@ -320,13 +390,44 @@ export class DiagnoseError extends Error {
   code?: string;
   reason?: string;
   action?: string;
+  /** With INVESTIGATIONS_AT_CAPACITY: how many investigations run at once,
+   * and the cluster the start was refused in. */
+  limit?: number;
+  context?: string;
   constructor(status: number, message: string, refusal?: DiagnoseRefusal) {
     super(message);
     this.status = status;
     this.code = refusal?.code;
     this.reason = refusal?.reason;
     this.action = refusal?.action;
+    this.limit = refusal?.limit;
+    this.context = refusal?.context;
   }
+}
+
+/** Code Radar sends when every investigation slot is taken. */
+export const INVESTIGATIONS_AT_CAPACITY = "investigations_at_capacity";
+
+export interface InvestigationCapacity {
+  /** How many investigations run at once. */
+  limit: number;
+  /** The cluster the start was refused in. */
+  context?: string;
+}
+
+/** Set when error is Radar refusing a start because every investigation slot
+ * is taken; otherwise null. */
+export function investigationCapacity(
+  error: unknown,
+): InvestigationCapacity | null {
+  if (
+    !(error instanceof DiagnoseError) ||
+    error.code !== INVESTIGATIONS_AT_CAPACITY ||
+    !error.limit
+  ) {
+    return null;
+  }
+  return { limit: error.limit, context: error.context };
 }
 
 /** A host's refusal of an investigation request, with what would unblock it. */
@@ -339,12 +440,14 @@ export interface InvestigationRefusal {
   action?: string;
 }
 
-/** The refusal a DiagnoseError carries, or null when the host sent none
- * (Radar's own backend never does). */
+/** The refusal a DiagnoseError carries, or null when the host sent none.
+ * Radar's own capacity code is not a host refusal: the UI recovers from it
+ * itself (see investigationCapacity). */
 export function investigationRefusal(
   error: unknown,
 ): InvestigationRefusal | null {
   if (!(error instanceof DiagnoseError)) return null;
+  if (error.code === INVESTIGATIONS_AT_CAPACITY) return null;
   if (!error.code && !error.reason && !error.action) return null;
   return {
     status: error.status,
@@ -374,6 +477,10 @@ export async function createRun(
     // otherwise hand back for this target. Inert for Radar's own backend, which
     // only ever continues an in-flight run — and that one is never bypassed.
     fresh?: boolean;
+    question?: string;
+    namespaces?: string[];
+    lookBack?: string;
+    askedAt?: string;
   },
   opts?: {
     agent?: string;
@@ -385,7 +492,7 @@ export async function createRun(
   const res = await fetch(RUNS(), {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify({ ...target, ...opts }),
   });
   if (!res.ok) throw await diagnoseError(res);
@@ -463,7 +570,7 @@ export async function addTurn(
   const res = await fetch(`${RUNS()}/${id}/turns`, {
     method: "POST",
     credentials: getCredentialsMode(),
-    headers: { "Content-Type": "application/json", ...getAuthHeaders() },
+    headers: { "Content-Type": "application/json", ...getAuthHeaders(), ...connectionHeaders(connectionHeaderValue()) },
     body: JSON.stringify(body),
   });
   if (!res.ok) throw await diagnoseError(res);

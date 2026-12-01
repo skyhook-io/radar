@@ -1,0 +1,53 @@
+{
+  "_type": "https://in-toto.io/Statement/v1",
+  "predicateType": "https://slsa.dev/provenance/v1",
+  "subject": [
+    {
+      "name": "pkg:docker/ghcr.io/skyhook-io/radar@1.22.1?platform=linux%2Famd64",
+      "digest": {
+        "sha256": "6a0c6c3e4896d75e65b9668e2cc20e231cec6cb8634d42db3af076ae1c84c1bd"
+      }
+    },
+    {
+      "name": "pkg:docker/ghcr.io/skyhook-io/radar@latest?platform=linux%2Famd64",
+      "digest": {
+        "sha256": "6a0c6c3e4896d75e65b9668e2cc20e231cec6cb8634d42db3af076ae1c84c1bd"
+      }
+    }
+  ],
+  "predicate": {
+    "buildDefinition": {
+      "buildType": "https://github.com/moby/buildkit/blob/master/docs/attestations/slsa-definitions.md",
+      "resolvedDependencies": [
+        {
+          "uri": "pkg:docker/gcr.io/distroless/static-debian12@nonroot?platform=linux%2Famd64",
+          "digest": {
+            "sha256": "afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab"
+          }
+        }
+      ],
+      "internalParameters": {
+        "builderPlatform": "linux/amd64",
+        "ignoredPayload": {
+          "note": "synthetic unrelated metadata retained in the fixture only to prove narrow struct decoding ignores it",
+          "padding": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        }
+      }
+    },
+    "runDetails": {
+      "metadata": {
+        "invocationId": "mqiw94klabxo82dntv1kiu2gd",
+        "startedOn": "2026-11-28T19:57:02.045183059Z",
+        "finishedOn": "2026-11-28T19:57:11.054806681Z",
+        "buildkit_metadata": {
+          "vcs": {
+            "localdir:context": ".",
+            "localdir:dockerfile": ".",
+            "revision": "fcfc5a7ea5eb4e0aea98f0f8f8724af43e2baf71",
+            "source": "https://github.com/skyhook-io/radar"
+          }
+        }
+      }
+    }
+  }
+}

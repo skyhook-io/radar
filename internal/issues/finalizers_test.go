@@ -48,7 +48,7 @@ func TestFinalizerOwnerObservation(t *testing.T) {
 	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(pods...), scopes); err != nil {
 		t.Fatal(err)
 	}
-	p := NewCacheProvider()
+	p := NewCacheProviderFor(k8s.Current())
 	cases := []struct {
 		name, finalizer, group, want string
 		access                       func(string, string, string) bool
@@ -90,7 +90,7 @@ func TestFinalizerOwnerObservation(t *testing.T) {
 	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), scopes); err != nil {
 		t.Fatal(err)
 	}
-	p = NewCacheProvider()
+	p = NewCacheProviderFor(k8s.Current())
 	if got := p.FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com"}, nil).Text; !strings.Contains(got, "no recognized controller found") || !strings.Contains(got, "across the watched cluster") {
 		t.Fatal(got)
 	}
@@ -100,7 +100,7 @@ func TestFinalizerOwnerObservation(t *testing.T) {
 	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{"pods": {Enabled: true, Namespace: "visible"}}); err != nil {
 		t.Fatal(err)
 	}
-	p = NewCacheProvider()
+	p = NewCacheProviderFor(k8s.Current())
 	if got := p.FinalizerOwnerStatus("finalizers.helm.toolkit.fluxcd.io", Ref{Group: "helm.toolkit.fluxcd.io"}, nil).Text; !strings.Contains(got, "helm-controller state unknown") {
 		t.Fatal(got)
 	}
@@ -142,7 +142,7 @@ func TestIssuesDynamicTerminationAuthorization(t *testing.T) {
 			t.Fatal("not synced")
 		}
 	}
-	p := NewCacheProvider()
+	p := NewCacheProviderFor(k8s.Current())
 	scoped := Compose(p, Filters{Namespaces: []string{"visible"}, Grouped: true, CanReadRelated: func(r Ref) bool { return r.Namespace == "visible" }, CanReadEvidence: func(read EvidenceRead) bool { return read.Namespace == "visible" }})
 	if len(scoped) != 1 || scoped[0].Name != "public" || scoped[0].Category != issuesapi.CategoryTerminationStuck || scoped[0].Severity != SeverityWarning {
 		t.Fatalf("scoped=%+v", scoped)
@@ -297,7 +297,7 @@ func TestFinalizerOwnerPartialReadiness(t *testing.T) {
 			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(deployment, leader, second), map[string]k8score.ResourceScope{"pods": {Enabled: true}, "deployments": {Enabled: true}}); err != nil {
 				t.Fatal(err)
 			}
-			p := NewCacheProvider()
+			p := NewCacheProviderFor(k8s.Current())
 			observation := p.FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "VMAgent"}, nil)
 			if !observation.Running || observation.Healthy || !strings.Contains(observation.Text, tc.want) {
 				t.Fatalf("partial ready controller observation: %+v", observation)
@@ -325,7 +325,7 @@ func TestFinalizerCandidateNeverEstablishesOwnership(t *testing.T) {
 	if err := k8s.InitScopedTestResourceCache(fake.NewClientset(stopped, partial, leader, crashing), scopes); err != nil {
 		t.Fatal(err)
 	}
-	p := NewCacheProvider()
+	p := NewCacheProviderFor(k8s.Current())
 	for _, tc := range []struct {
 		finalizer, group, kind, candidate, state string
 	}{
@@ -395,7 +395,7 @@ func TestVictoriaMetricsReloaderDoesNotEstablishControllerHealth(t *testing.T) {
 			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(objects...), scopes); err != nil {
 				t.Fatal(err)
 			}
-			provider := NewCacheProvider()
+			provider := NewCacheProviderFor(k8s.Current())
 			finalizer := "apps.victoriametrics.com/finalizer"
 			observation := provider.FinalizerOwnerStatus(finalizer, Ref{Group: "operator.victoriametrics.com", Kind: "VMAgent"}, nil)
 			problem := enrichTerminatingProblem(k8s.Detection{Kind: "VMAgent", Group: "operator.victoriametrics.com", Severity: "critical", TerminatingFinalizers: []string{finalizer}, TerminatingRemovals: map[string]issuesapi.FinalizerRemoval{finalizer: {Finalizer: finalizer}}}, provider, nil, map[string]finalizerObservation{})
@@ -514,7 +514,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(tc.objects...), caches); err != nil {
 				t.Fatal(err)
 			}
-			observation := NewCacheProvider().FinalizerOwnerStatus(tc.finalizer, Ref{Group: tc.group, Kind: "Subject"}, tc.access)
+			observation := NewCacheProviderFor(k8s.Current()).FinalizerOwnerStatus(tc.finalizer, Ref{Group: tc.group, Kind: "Subject"}, tc.access)
 			if !strings.Contains(observation.Text, tc.want) || observation.NotFound != tc.wantNotFound || observation.ScaledDown != tc.wantScaledDown || observation.Down != tc.wantDown || observation.ReleasesInfrastructure != tc.wantInfrastructure || observation.Controller == "" || observation.Running {
 				t.Fatalf("observation=%+v", observation)
 			}
@@ -524,7 +524,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(fluxStrayReady), scopes); err != nil {
 			t.Fatal(err)
 		}
-		observation := NewCacheProvider().FinalizerOwnerStatus("finalizers.kustomize.toolkit.fluxcd.io", Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Subject"}, nil)
+		observation := NewCacheProviderFor(k8s.Current()).FinalizerOwnerStatus("finalizers.kustomize.toolkit.fluxcd.io", Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Subject"}, nil)
 		if !observation.Running || observation.NotFound || observation.Down || !strings.Contains(observation.Text, "kustomize-controller is healthy (1 pod ready) across the watched cluster") {
 			t.Fatalf("observation=%+v", observation)
 		}
@@ -533,7 +533,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(vmOperator, vmReadyPod, vmOtherCrashing, vmOtherCrashingPod), scopes); err != nil {
 			t.Fatal(err)
 		}
-		p := NewCacheProvider()
+		p := NewCacheProviderFor(k8s.Current())
 		observation := p.FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "Subject"}, nil)
 		if !observation.Running || observation.Healthy || observation.NotFound {
 			t.Fatalf("observation=%+v", observation)
@@ -549,7 +549,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(kustomize, kustomizeCrashing, fluxStrayReady), scopes); err != nil {
 			t.Fatal(err)
 		}
-		p := NewCacheProvider()
+		p := NewCacheProviderFor(k8s.Current())
 		observation := p.FinalizerOwnerStatus("finalizers.kustomize.toolkit.fluxcd.io", Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Subject"}, nil)
 		if !observation.Running || observation.Healthy || observation.NotFound || observation.Down {
 			t.Fatalf("observation=%+v", observation)
@@ -565,7 +565,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(kustomize, kustomizeReady, fluxStrayCrashing), scopes); err != nil {
 			t.Fatal(err)
 		}
-		p := NewCacheProvider()
+		p := NewCacheProviderFor(k8s.Current())
 		observation := p.FinalizerOwnerStatus("finalizers.kustomize.toolkit.fluxcd.io", Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Subject"}, nil)
 		if !observation.Running || observation.Healthy || observation.NotFound || observation.Down || !strings.Contains(observation.Text, "kustomize-controller is CrashLoopBackOff (1/1 pods) across the watched cluster") {
 			t.Fatalf("observation=%+v", observation)
@@ -579,7 +579,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(vmRenamed, vmRenamedPod), scopes); err != nil {
 			t.Fatal(err)
 		}
-		p := NewCacheProvider()
+		p := NewCacheProviderFor(k8s.Current())
 		observation := p.FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "VMAgent"}, nil)
 		if !observation.Running || !observation.Healthy || observation.NotFound || !strings.Contains(observation.Text, "vmop is healthy (1 pod ready) in namespace monitoring") {
 			t.Fatalf("observation=%+v", observation)
@@ -589,7 +589,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(vmRenamedPod), scopes); err != nil {
 			t.Fatal(err)
 		}
-		observation := NewCacheProvider().FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "VMAgent"}, nil)
+		observation := NewCacheProviderFor(k8s.Current()).FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "VMAgent"}, nil)
 		if !observation.Running || !observation.Healthy || observation.NotFound || !strings.Contains(observation.Text, "victoria-metrics-operator is healthy (1 pod ready) across the watched cluster") {
 			t.Fatalf("observation=%+v", observation)
 		}
@@ -598,7 +598,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(), map[string]k8score.ResourceScope{"deployments": {Enabled: true}}); err != nil {
 			t.Fatal(err)
 		}
-		p := NewCacheProvider()
+		p := NewCacheProviderFor(k8s.Current())
 		observation := p.FinalizerOwnerStatus("finalizers.kustomize.toolkit.fluxcd.io", Ref{Group: "kustomize.toolkit.fluxcd.io", Kind: "Kustomization"}, nil)
 		if observation.Controller != "kustomize-controller" || observation.NotFound || observation.Down || observation.Running || !strings.Contains(observation.Text, "kustomize-controller state unknown (Pod cache is not ready)") {
 			t.Fatalf("observation=%+v", observation)
@@ -613,7 +613,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(vmOperator, vmReadyPod, vmUnlabeledScaledDown), scopes); err != nil {
 			t.Fatal(err)
 		}
-		observation := NewCacheProvider().FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "Subject"}, nil)
+		observation := NewCacheProviderFor(k8s.Current()).FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "Subject"}, nil)
 		if !observation.Running || !observation.Healthy || observation.NotFound {
 			t.Fatalf("observation=%+v", observation)
 		}
@@ -622,7 +622,7 @@ func TestFinalizerOwnerRemovalEvidence(t *testing.T) {
 		if err := k8s.InitScopedTestResourceCache(fake.NewClientset(vmUnlabeledScaledDown, vmStrayReady), scopes); err != nil {
 			t.Fatal(err)
 		}
-		observation := NewCacheProvider().FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "Subject"}, nil)
+		observation := NewCacheProviderFor(k8s.Current()).FinalizerOwnerStatus("apps.victoriametrics.com/finalizer", Ref{Group: "operator.victoriametrics.com", Kind: "Subject"}, nil)
 		if !observation.Running || observation.NotFound || observation.Down || !strings.Contains(observation.Text, "victoria-metrics-operator is healthy (1 pod ready) across the watched cluster") {
 			t.Fatalf("observation=%+v", observation)
 		}
@@ -686,12 +686,14 @@ func TestStuckDeletionCleanupNeedsNoRecognizedController(t *testing.T) {
 			if err := dc.EnsureWatching(s.gvr); err != nil {
 				t.Fatal(err)
 			}
+		}
+		for _, s := range subjects {
 			if !dc.WaitForSync(s.gvr, 2*time.Second) {
 				t.Fatalf("%s did not sync", s.gvr)
 			}
 		}
 		out := map[string]Issue{}
-		for _, issue := range Compose(NewCacheProvider(), Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
+		for _, issue := range Compose(NewCacheProviderFor(k8s.Current()), Filters{CanReadEvidence: func(EvidenceRead) bool { return true }}) {
 			if issue.Category == issuesapi.CategoryTerminationStuck {
 				if _, dup := out[issue.Kind]; dup {
 					t.Fatalf("duplicate %s row", issue.Kind)
@@ -862,7 +864,7 @@ func TestTerminationCompositionHonorsControllerEvidence(t *testing.T) {
 			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(tc.objects...), scopes); err != nil {
 				t.Fatal(err)
 			}
-			out := Compose(NewCacheProvider(), Filters{
+			out := Compose(NewCacheProviderFor(k8s.Current()), Filters{
 				Namespaces:      []string{"team"},
 				CanReadEvidence: func(read EvidenceRead) bool { return tc.all || read.Namespace == "team" },
 			})
@@ -953,7 +955,7 @@ func TestFluxHelmIgnoresUnrelatedHelmController(t *testing.T) {
 			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(deployment, pod), scopes); err != nil {
 				t.Fatal(err)
 			}
-			provider := NewCacheProvider()
+			provider := NewCacheProviderFor(k8s.Current())
 			observation := provider.FinalizerOwnerStatus("finalizers.helm.toolkit.fluxcd.io", Ref{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease"}, nil)
 			if observation.NotFound || observation.Running || observation.Down || !strings.Contains(observation.Text, "unconfirmed image identity") {
 				t.Fatalf("unrelated Helm controller must not establish Flux health: %+v", observation)
@@ -980,11 +982,54 @@ func TestUnconfirmedHelmImagesNeverOfferCleanup(t *testing.T) {
 				}
 				key := "finalizers.helm.toolkit.fluxcd.io"
 				problem := k8s.Detection{Group: "helm.toolkit.fluxcd.io", Kind: "HelmRelease", Severity: "critical", TerminatingFinalizers: []string{key}, TerminatingRemovals: map[string]issuesapi.FinalizerRemoval{key: {Finalizer: key, PatchResource: []byte(`{}`)}}}
-				problem = enrichTerminatingProblem(problem, NewCacheProvider(), nil, map[string]finalizerObservation{})
+				problem = enrichTerminatingProblem(problem, NewCacheProviderFor(k8s.Current()), nil, map[string]finalizerObservation{})
 				if problem.Severity != "high" || problem.ConditionalCleanup != nil || !strings.Contains(problem.Cause, "unconfirmed image identity") || !strings.Contains(problem.Action, "can't confirm") {
 					t.Fatalf("a matching name with an unknown image must block absence and cleanup: %+v", problem)
 				}
 			})
 		}
+	}
+}
+
+// Agent Substrate's controller holds sandboxconfig.ate.dev/workerpool-protection
+// on a SandboxConfig while a WorkerPool uses it.
+func TestSubstrateSandboxConfigFinalizerOwner(t *testing.T) {
+	const key = "sandboxconfig.ate.dev/workerpool-protection"
+	for _, tc := range []struct {
+		name   string
+		status corev1.ContainerStatus
+		want   string
+	}{
+		{"healthy", corev1.ContainerStatus{Ready: true}, "ate-controller is healthy (1 pod ready)"},
+		{"crashing", corev1.ContainerStatus{State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}}, "ate-controller is CrashLoopBackOff"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(k8s.ResetResourceCache)
+			identity := map[string]string{"app": "ate-controller"}
+			deployment := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "ate-controller", Namespace: "ate-system"}, Spec: appsv1.DeploymentSpec{Selector: &metav1.LabelSelector{MatchLabels: identity}}}
+			pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "ate-controller-0", Namespace: "ate-system", Labels: identity}, Status: corev1.PodStatus{Phase: corev1.PodRunning, ContainerStatuses: []corev1.ContainerStatus{tc.status}}}
+			scopes := map[string]k8score.ResourceScope{"pods": {Enabled: true}, "deployments": {Enabled: true}, "statefulsets": {Enabled: true}, "daemonsets": {Enabled: true}}
+			if err := k8s.InitScopedTestResourceCache(fake.NewClientset(deployment, pod), scopes); err != nil {
+				t.Fatal(err)
+			}
+			p := NewCacheProviderFor(k8s.Current())
+			if got := p.FinalizerOwnerStatus(key, Ref{Group: "ate.dev", Kind: "SandboxConfig"}, nil).Text; !strings.Contains(got, tc.want) {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			// The same key on another project's object names no owner.
+			if got := p.FinalizerOwnerStatus(key, Ref{Group: "example.com", Kind: "SandboxConfig"}, nil).Text; strings.Contains(got, "ate-controller") {
+				t.Fatalf("another group must not resolve to ate-controller: %q", got)
+			}
+			// Unreadable controller Pods: the state is unknown, never healthy or missing.
+			observation := p.FinalizerOwnerStatus(key, Ref{Group: "ate.dev", Kind: "SandboxConfig"}, func(_, resource, _ string) bool { return resource != "pods" })
+			if observation.Running || observation.NotFound || !strings.Contains(observation.Text, "ate-controller state unknown") {
+				t.Fatalf("hidden controller Pods must read as unknown: %+v", observation)
+			}
+			// Cleanup is never offered: the controller's release depends on every WorkerPool's status.
+			problem := k8s.Detection{Group: "ate.dev", Kind: "SandboxConfig", Severity: "critical", TerminatingFinalizers: []string{key}, TerminatingRemovals: map[string]issuesapi.FinalizerRemoval{key: {Finalizer: key, PatchResource: []byte(`{}`)}}}
+			if problem = enrichTerminatingProblem(problem, p, nil, map[string]finalizerObservation{}); problem.ConditionalCleanup != nil {
+				t.Fatalf("cleanup must not be offered: %+v", problem.ConditionalCleanup)
+			}
+		})
 	}
 }

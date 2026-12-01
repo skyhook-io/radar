@@ -3,25 +3,28 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 func TestResolveRightsizingScanScopeUnrestrictedRequiresClusterListPerKind(t *testing.T) {
 	s := newTestServer(t)
-	s.permCache = pkgauth.NewPermissionCache()
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "apps", "deployments", "", true)
 	perms.SetCanI("list", "apps", "statefulsets", "", false)
 	perms.SetCanI("list", "apps", "daemonsets", "", true)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	scope := s.resolveRightsizingScanScope(reqAs("alice"), nil)
 	if namespaces, ok := scope.NamespacesByKind["Deployment"]; !ok || namespaces != nil {
@@ -53,7 +56,7 @@ func TestResolveRightsizingScanScopeSelectedNamespacesWithoutAuth(t *testing.T) 
 
 func TestResolveRightsizingScanScopeFiltersEachKindAcrossNamespaces(t *testing.T) {
 	s := newTestServer(t)
-	s.permCache = pkgauth.NewPermissionCache()
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha", "beta"}}
 	perms.SetCanI("list", "apps", "deployments", "alpha", true)
 	perms.SetCanI("list", "apps", "deployments", "beta", false)
@@ -61,7 +64,7 @@ func TestResolveRightsizingScanScopeFiltersEachKindAcrossNamespaces(t *testing.T
 	perms.SetCanI("list", "apps", "statefulsets", "beta", true)
 	perms.SetCanI("list", "apps", "daemonsets", "alpha", false)
 	perms.SetCanI("list", "apps", "daemonsets", "beta", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 
 	scope := s.resolveRightsizingScanScope(reqAs("alice"), []string{"beta", "alpha"})
 	if got := scope.NamespacesByKind["Deployment"]; !slices.Equal(got, []string{"alpha"}) {
@@ -91,8 +94,8 @@ func TestResolveRightsizingScanScopeNoNamespaceAccessExcludesAllKinds(t *testing
 
 func TestHandleRightsizingScanExplicitDeniedNamespaceReturnsForbidden(t *testing.T) {
 	s := newTestServer(t)
-	s.permCache = pkgauth.NewPermissionCache()
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	req := httptest.NewRequest(http.MethodPost, "/api/prometheus/rightsizing/scan?namespace=beta", nil)
 	req = req.WithContext(pkgauth.ContextWithUser(req.Context(), &pkgauth.User{Username: "alice"}))
 	rec := httptest.NewRecorder()
@@ -101,6 +104,40 @@ func TestHandleRightsizingScanExplicitDeniedNamespaceReturnsForbidden(t *testing
 	if rec.Code != http.StatusForbidden {
 		t.Fatalf("status = %d, want 403; body=%s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestRightsizingScanKeepsUnavailableSettingsResult(t *testing.T) {
+	reason := errors.New("saved metrics configuration is invalid")
+	s := serverWithTestIntegrations(t, connectionruntime.Settings{MetricsError: reason})
+	request := func(method string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "/api/prometheus/rightsizing/scan", nil)
+		w := httptest.NewRecorder()
+		s.handleRightsizingScan(w, r)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s status = %d, body = %s", method, w.Code, w.Body)
+		}
+		return w
+	}
+	if w := request(http.MethodGet); w.Body.String() != "null\n" {
+		t.Fatalf("initial snapshot = %s", w.Body)
+	}
+	request(http.MethodPost)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		w := request(http.MethodGet)
+		var result prometheuspkg.RightsizingScanResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.ScanStatus == "finished" {
+			if result.State != prometheuspkg.RightsizingScanUnavailable || result.Reason != reason.Error() {
+				t.Fatalf("unavailable result = %+v", result)
+			}
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("scan did not retain the settings failure")
 }
 
 func TestHasExplicitNamespaceFilter(t *testing.T) {
@@ -122,15 +159,14 @@ func TestHasExplicitNamespaceFilter(t *testing.T) {
 
 func TestScanIDUsesOriginalScopeAndRechecksPermissions(t *testing.T) {
 	s := newTestServer(t)
-	manager := prometheuspkg.RightsizingScans()
-	manager.Invalidate()
-	t.Cleanup(manager.Invalidate)
-	s.permCache = pkgauth.NewPermissionCache()
+	manager := installTestMetrics(t, "").RightsizingScans()
+	t.Cleanup(manager.Close)
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}}
 	for _, resource := range []string{"deployments", "statefulsets", "daemonsets"} {
 		perms.SetCanI("list", "apps", resource, "alpha", true)
 	}
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 	request := func(method, path, user, id string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, nil)
 		ctx := pkgauth.ContextWithUser(req.Context(), &pkgauth.User{Username: user})

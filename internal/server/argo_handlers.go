@@ -134,21 +134,25 @@ func (s *Server) handleArgoRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var opts gitops.ArgoRollbackOptions
+	// ID is a pointer only to tell "missing" from 0, which is a real history
+	// id (Argo numbers history from 0).
+	var req struct {
+		ID     *int64 `json:"id"`
+		Prune  *bool  `json:"prune,omitempty"`
+		DryRun *bool  `json:"dryRun,omitempty"`
+	}
 	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			s.writeError(w, http.StatusBadRequest, fmt.Sprintf("invalid rollback request: %v", err))
 			return
 		}
 	}
-	// Match the core function's contract (RollbackArgoApp rejects <= 0).
-	// Reject negatives at the HTTP boundary so they 400 instead of falling
-	// through to a generic 500 from the operation layer.
-	if opts.ID <= 0 {
-		s.writeError(w, http.StatusBadRequest, "rollback request requires positive id")
+	if req.ID == nil || *req.ID < 0 {
+		s.writeError(w, http.StatusBadRequest, "rollback request requires a non-negative history id")
 		return
 	}
 
+	opts := gitops.ArgoRollbackOptions{ID: *req.ID, Prune: req.Prune, DryRun: req.DryRun}
 	result, err := gitops.RollbackArgoApp(r.Context(), client, namespace, name, opts)
 	if err != nil {
 		s.writeGitOpsError(w, err, "argo", "rollback", namespace, name)
@@ -245,8 +249,13 @@ func toGitOpsResponse(r gitops.OperationResult) GitOpsOperationResponse {
 // remain visible to operators scraping server logs.
 func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, action, namespace, name string) {
 	msg := err.Error()
+	var admission *gitops.AdmissionDenied
 	var status int
 	switch {
+	case errors.As(err, &admission):
+		// Admission denials keep one status whatever the policy chose: a
+		// ValidatingAdmissionPolicy's default reason is Invalid (422).
+		status = http.StatusForbidden
 	case errors.Is(err, context.DeadlineExceeded):
 		status = http.StatusGatewayTimeout
 	case apierrors.IsNotFound(err):
@@ -263,15 +272,44 @@ func (s *Server) writeGitOpsError(w http.ResponseWriter, err error, module, acti
 		// — both signal "request is well-formed but the resource isn't
 		// in a state where this verb can run".
 		status = http.StatusConflict
+	case errors.Is(err, gitops.ErrAutoSyncEnabled):
+		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrResourceSuspended):
 		status = http.StatusConflict
 	case errors.Is(err, gitops.ErrNoOperationInProgress):
 		status = http.StatusBadRequest
-	case errors.Is(err, gitops.ErrInvalidResourceSelection):
+	case errors.Is(err, gitops.ErrInvalidResourceSelection), errors.Is(err, gitops.ErrSyncWithSourceUnsupported):
+		status = http.StatusBadRequest
+	case errors.Is(err, gitops.ErrInvalidRevision):
+		status = http.StatusBadRequest
+	case errors.Is(err, gitops.ErrHistoryEntryNotRollbackable):
 		status = http.StatusBadRequest
 	default:
 		status = http.StatusInternalServerError
 	}
-	log.Printf("[%s] %s %s/%s -> %d: %v", module, action, sanitizeForLog(namespace), sanitizeForLog(name), status, err)
-	s.writeError(w, status, msg)
+	if status == http.StatusInternalServerError {
+		log.Printf("[%s] Failed to %s %s/%s: %v", module, action, sanitizeForLog(namespace), sanitizeForLog(name), err)
+	} else {
+		log.Printf("[%s] %s %s/%s -> %d: %v", module, action, sanitizeForLog(namespace), sanitizeForLog(name), status, err)
+	}
+	fields := map[string]string{}
+	var denied *gitops.PermissionDenied
+	switch {
+	case errors.As(err, &denied):
+		fields = map[string]string{
+			"error_code": "rbac_denied", "summary": denied.Summary(), "verb": denied.Verb,
+			"group": denied.Group, "resource": denied.Resource, "namespace": denied.Namespace, "name": denied.Name, "kind": denied.Kind,
+		}
+	case admission != nil:
+		fields = map[string]string{"error_code": "admission_denied", "summary": admission.Summary()}
+	}
+	var partial *gitops.PartialSyncError
+	if errors.As(err, &partial) {
+		fields["note"] = partial.Note()
+	}
+	if len(fields) == 0 {
+		s.writeError(w, status, msg)
+		return
+	}
+	s.writeErrorFields(w, status, msg, fields)
 }

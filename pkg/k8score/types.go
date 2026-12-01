@@ -12,6 +12,7 @@ import (
 	"log"
 	"time"
 
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
@@ -145,7 +146,7 @@ type CacheConfig struct {
 
 	// OnReceived is called for every non-Event resource change before any
 	// filtering (noisy checks, suppress-initial-adds). Used for metrics
-	// tracking (e.g., timeline.IncrementReceived). May be nil.
+	// tracking. May be nil.
 	OnReceived func(kind string)
 
 	// OnTransform is called immediately before DropManagedFields strips an
@@ -257,6 +258,10 @@ type CacheConfig struct {
 	// set in production paths.
 	DebugSyncDelays map[string]time.Duration
 
+	// Clock dates each informer's InformerWatchedSince boundary. time.Now
+	// when nil.
+	Clock func() time.Time
+
 	// ListPageSize, when > 0, makes high-cardinality informers fetch their
 	// initial LIST in pages of this size via a consistent (resourceVersion="")
 	// read instead of one unpaginated response. This mitigates response-read
@@ -320,14 +325,38 @@ type DynamicResourceObservation struct {
 	Namespaces []string                `json:"namespaces,omitempty"`
 	Truncated  bool                    `json:"truncated,omitempty"`  // Incomplete namespace probing, beyond intentional scope limits.
 	ObservedAt *time.Time              `json:"observedAt,omitempty"` // Age of a retained probe decision, not resource freshness.
+	// The two fields below are for Radar's own readers and are not serialized.
+	// UnansweredNamespaces are namespaces where Radar's access check (a
+	// one-item list it makes before watching a kind there) got no answer:
+	// it timed out, or the client-side rate limiter held it back. They are
+	// neither watched nor known to be outside Radar's access.
+	UnansweredNamespaces []string `json:"-"`
+	// ProbeRetrying is true while the cache re-checks unanswered access
+	// checks (UnansweredNamespaces, or the whole kind when that is empty)
+	// within their retry budget. Once it is false, any UnansweredNamespaces
+	// left never got an answer; the slower re-checks after the budget
+	// (ProbeRecoveryIntervals) don't make it true again.
+	ProbeRetrying bool `json:"-"`
 }
 
 // DynamicCacheConfig holds configuration for creating a DynamicResourceCache.
 // All application-specific behavior is injected via callbacks — the cache
 // itself has no imports of any internal/ package.
 type DynamicCacheConfig struct {
+	// RequiredWatchKinds are collection dependencies that must be retried even
+	// without readers after StartWatchReconciler. They bypass the small-CRD
+	// object-count deferral.
+	RequiredWatchKinds []schema.GroupKind
+
 	// DynamicClient is the dynamic Kubernetes client used to create informers.
 	DynamicClient dynamic.Interface
+
+	// DirectClient serves the reads that bypass the informers (ListDirect,
+	// ListDirectSelected, ListDirectBounded, GetDirect, CountDirectProbe).
+	// Giving it a client with its own rate limiter keeps request-triggered
+	// reads from queuing behind informer LIST/WATCH traffic. Nil means
+	// DynamicClient.
+	DirectClient dynamic.Interface
 
 	// Discovery is used for GVR→Kind resolution and watch-verb checks.
 	// May be nil; when nil the cache falls back to heuristic kind names.
@@ -378,10 +407,25 @@ type DynamicCacheConfig struct {
 	// cluster-wide and falls back to per-namespace informers.
 	NamespaceFallbacksTruncated bool
 
+	// ProbeRetryBackoff spaces the cache's re-checks of access checks that got
+	// no answer. Empty means four attempts, sharing a 30 s budget with the
+	// cache's first round of checks for the kind.
+	ProbeRetryBackoff []time.Duration
+
+	// ProbeRecoveryIntervals space the slower re-checks of access checks still
+	// unanswered once ProbeRetryBackoff's budget runs out; the last interval
+	// repeats until they answer. Empty means 1 min, 2 min, then every 5 min.
+	ProbeRecoveryIntervals []time.Duration
+
 	// SyncStallAfter is how long an informer may stay unsynced before its
 	// observation reports sync_stalled instead of initial_sync. Zero means 30
 	// seconds.
 	SyncStallAfter time.Duration
+
+	// ObjectReadSyncWait is how long a read of one object waits for an
+	// informer that hasn't finished its first list before answering from what
+	// has loaded. Zero means 2 seconds.
+	ObjectReadSyncWait time.Duration
 
 	// DebugEvents enables verbose debug logging.
 	DebugEvents bool

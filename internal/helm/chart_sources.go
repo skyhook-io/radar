@@ -1,10 +1,12 @@
 package helm
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
 	"fmt"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"log"
 	"net"
 	"net/url"
@@ -15,7 +17,6 @@ import (
 	"strings"
 
 	"helm.sh/helm/v3/pkg/action"
-	"helm.sh/helm/v3/pkg/getter"
 	"helm.sh/helm/v3/pkg/release"
 	"helm.sh/helm/v3/pkg/repo"
 	orasregistry "oras.land/oras-go/v2/registry"
@@ -346,7 +347,7 @@ func (c *Client) ensureClassicRepository(rawURL, preferredName string) (string, 
 		return "", fmt.Errorf("stage repository index: %w", err)
 	}
 	defer os.RemoveAll(stageDir)
-	chartRepo, err := repo.NewChartRepository(entry, getter.All(c.settings))
+	chartRepo, err := repo.NewChartRepository(entry, c.repositoryGetters(entry))
 	if err != nil {
 		return "", fmt.Errorf("failed to create chart repository: %w", err)
 	}
@@ -560,8 +561,8 @@ func (c *Client) SourceStatus(namespace, name string) (*ChartSourceStatus, error
 	return c.sourceStatusWith(cfg, name)
 }
 
-func (c *Client) SourceStatusAsUser(namespace, name, username string, groups []string) (*ChartSourceStatus, error) {
-	cfg, err := c.getActionConfigForUser(namespace, username, groups)
+func (c *Client) SourceStatusAsUser(namespace, name string, user *pkgauth.User) (*ChartSourceStatus, error) {
+	cfg, err := c.getActionConfigForUser(namespace, user)
 	if err != nil {
 		return nil, err
 	}
@@ -599,6 +600,9 @@ func (c *Client) setSourceWith(actionConfig *action.Configuration, name string, 
 	} else {
 		loaded, _, err := c.loadSourceChart(actionConfig, selected, rel.Chart.Metadata.Name, rel.Chart.Metadata.Version)
 		if err != nil {
+			if errors.Is(err, errChartDigest) {
+				return fmt.Errorf("%w: could not verify the selected installed chart version: %w", errInvalidChartSource, err)
+			}
 			return fmt.Errorf("%w: could not verify the selected installed chart version: %v", errInvalidChartSource, err)
 		}
 		if chartSourceBinding(loaded) != chartSourceBinding(rel.Chart) {
@@ -653,16 +657,8 @@ func releaseChanging(status release.Status) bool {
 	return status.IsPending() || status == release.StatusUninstalling
 }
 
-func (c *Client) SetSource(namespace, name string, selected ChartSourceCandidate) error {
-	cfg, err := c.getActionConfig(namespace)
-	if err != nil {
-		return err
-	}
-	return c.setSourceWith(cfg, name, selected)
-}
-
-func (c *Client) SetSourceAsUser(namespace, name string, selected ChartSourceCandidate, username string, groups []string) error {
-	cfg, err := c.getActionConfigForUser(namespace, username, groups)
+func (c *Client) setSourceForWrite(ctx context.Context, namespace, name string, selected ChartSourceCandidate) error {
+	cfg, err := c.actionConfigForWrite(ctx, namespace)
 	if err != nil {
 		return err
 	}

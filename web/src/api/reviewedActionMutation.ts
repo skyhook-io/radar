@@ -3,64 +3,99 @@ import { useMutation, useQueryClient, type MutationFunction, type QueryClient, t
 import { actionOutcomeLocked } from './actions'
 import { ApiError } from './client'
 
-interface Outcome {
+export interface ReviewedActionOutcome {
   pending: boolean
   error: Error | null
 }
-const EMPTY: Outcome = { pending: false, error: null }
-const stores = new WeakMap<QueryClient, { entries: Map<string, Outcome>; listeners: Set<() => void> }>()
+
+const EMPTY: ReviewedActionOutcome = { pending: false, error: null }
+
+export interface ReviewedActionOutcomeStore {
+  get: (key: string) => ReviewedActionOutcome
+  set: (key: string, value: ReviewedActionOutcome) => void
+  subscribe: (listener: () => void) => () => void
+  getVersion: () => number
+}
+
+const stores = new WeakMap<QueryClient, ReviewedActionOutcomeStore>()
+
+/**
+ * QueryClient-scoped outcome memory shared across reviewed-action flows so
+ * closing/remounting a dialog or connection-recovery cache purges cannot unlock
+ * a second write while a request is in flight or after an uncertain outcome.
+ */
+export function getReviewedActionOutcomeStore(client: QueryClient): ReviewedActionOutcomeStore {
+  let store = stores.get(client)
+  if (!store) {
+    const entries = new Map<string, ReviewedActionOutcome>()
+    const listeners = new Set<() => void>()
+    let version = 0
+    store = {
+      get: (key) => entries.get(key) ?? EMPTY,
+      set: (key, value) => {
+        if (value.pending || value.error) entries.set(key, value)
+        else entries.delete(key)
+        version += 1
+        for (const listener of listeners) listener()
+      },
+      subscribe: (listener) => {
+        listeners.add(listener)
+        return () => { listeners.delete(listener) }
+      },
+      getVersion: () => version,
+    }
+    stores.set(client, store)
+  }
+  return store
+}
+
+export const DEFAULT_OUTCOME_RECOVERY_INSTRUCTION =
+  'Inspect the current state in Kubernetes first, then reload this page and review the action again.'
 
 /** Result memory belongs to the host, so dismissing a dialog cannot unlock a second write. */
 export function useReviewedActionMutation<Data, Variables extends { request: { reviewedContext: string } }>(
   target: string,
   reviewedContext: string | undefined,
   options: Omit<UseMutationOptions<Data, Error, Variables>, 'mutationFn' | 'mutationKey'> & { mutationFn: MutationFunction<Data, Variables> },
+  recoveryInstruction = DEFAULT_OUTCOME_RECOVERY_INSTRUCTION,
 ) {
   const client = useQueryClient()
-  let store = stores.get(client)
-  if (!store) {
-    store = { entries: new Map(), listeners: new Set() }
-    stores.set(client, store)
-  }
-  const outcomes = store
+  const outcomes = getReviewedActionOutcomeStore(client)
   const keyFor = (context: string | undefined) => JSON.stringify([target, context])
   const key = keyFor(reviewedContext)
-  const subscribe = useCallback((listener: () => void) => {
-    outcomes.listeners.add(listener)
-    return () => { outcomes.listeners.delete(listener) }
-  }, [outcomes])
-  const snapshot = useCallback(() => outcomes.entries.get(key) ?? EMPTY, [outcomes, key])
+  const snapshot = useCallback(() => outcomes.get(key), [outcomes, key])
   // Connection recovery purges query/mutation caches. It must not forget a
   // request still in flight or a result that may already have changed the target.
-  const retained = useSyncExternalStore(subscribe, snapshot, () => EMPTY)
-  const publish = (key: string, value: Outcome) => {
-    if (value.pending || value.error) outcomes.entries.set(key, value)
-    else outcomes.entries.delete(key)
-    for (const listener of outcomes.listeners) listener()
-  }
+  const retained = useSyncExternalStore(outcomes.subscribe, snapshot, () => EMPTY)
   const mutation = useMutation<Data, Error, Variables>({
     ...options,
     mutationKey: ['reviewed-action', target, reviewedContext],
     mutationFn: async (variables, context) => {
       const boundKey = keyFor(variables.request.reviewedContext)
-      const previous = outcomes.entries.get(boundKey)
-      if (previous?.error) throw previous.error
-      if (previous?.pending) throw new ApiError('A write to this target is still in progress. Wait for its result.', 409, { code: 'blocked' })
-      publish(boundKey, { pending: true, error: null })
+      const previous = outcomes.get(boundKey)
+      if (previous.error) throw previous.error
+      if (previous.pending) throw new ApiError('A write to this target is still in progress. Wait for its result.', 409, { code: 'blocked' })
+      outcomes.set(boundKey, { pending: true, error: null })
       let retainedError: Error | null = null
       try {
         return await options.mutationFn(variables, context)
       } catch (error) {
         if (actionOutcomeLocked(error)) {
           const failure = error as Error
-          const message = `${failure.message} Inspect the current state, then reload this page and review the action again.`
+          const message = [failure.message, recoveryInstruction].filter(Boolean).join(' ')
           retainedError = failure instanceof ApiError ? new ApiError(message, failure.status, failure.data) : new Error(message)
         }
         throw error
       } finally {
-        publish(boundKey, { pending: false, error: retainedError })
+        outcomes.set(boundKey, { pending: false, error: retainedError })
       }
     },
   })
-  return { ...mutation, isPending: mutation.isPending || retained.pending, outcomeError: retained.error }
+  const acknowledgeOutcome = () => {
+    if (outcomes.get(key).error) {
+      outcomes.set(key, EMPTY)
+      mutation.reset()
+    }
+  }
+  return { ...mutation, isPending: mutation.isPending || retained.pending, outcomeError: retained.error, acknowledgeOutcome }
 }

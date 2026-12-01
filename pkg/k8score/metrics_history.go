@@ -9,8 +9,11 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/sync/errgroup"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 )
@@ -121,6 +124,11 @@ type MetricsHistoryStore struct {
 	dynClient  dynamic.Interface
 	resolveGVR MetricsGVRResolver
 
+	// Namespaces, when it returns a non-empty list, limits pod metrics
+	// collection to those namespaces, one LIST each. An install whose RBAC is
+	// granted per namespace cannot list pod metrics cluster-wide.
+	Namespaces func() []string
+
 	podMetrics  map[string]*podMetricsBuffer
 	nodeMetrics map[string]*nodeMetricsBuffer
 
@@ -129,6 +137,7 @@ type MetricsHistoryStore struct {
 	lastCollectionAttempt        time.Time
 	totalCollections             int64
 	consecutivePodErrors         int
+	partialPodErrors             int // collections where some, not all, namespaces failed
 	consecutiveNodeErrors        int
 	lastPodError                 string
 	lastNodeError                string
@@ -137,9 +146,11 @@ type MetricsHistoryStore struct {
 	// It allows callers to record errors in an external error log.
 	OnError func(subsystem, level, format string, args ...any)
 
-	stopCh    chan struct{}
+	// publishMu orders Stop with local writes and OnError callbacks. Discovery and LIST run outside it.
+	publishMu sync.Mutex
+	stopCtx   context.Context
+	cancel    context.CancelFunc
 	startOnce sync.Once
-	stopOnce  sync.Once
 	wg        sync.WaitGroup
 }
 
@@ -205,6 +216,9 @@ func MetricsAPIUnavailable(err error) bool {
 	if errors.Is(err, ErrMetricsAPINotDiscovered) {
 		return true
 	}
+	if nf, ok := err.(namespacesFailedError); ok {
+		return nf.metricsUnavailable()
+	}
 	if apierrors.IsNotFound(err) {
 		return true
 	}
@@ -241,12 +255,14 @@ func NewMetricsHistoryStore(client dynamic.Interface) *MetricsHistoryStore {
 
 // NewMetricsHistoryStoreWithResolver creates a store that follows discovered metrics API versions.
 func NewMetricsHistoryStoreWithResolver(client dynamic.Interface, resolveGVR MetricsGVRResolver) *MetricsHistoryStore {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &MetricsHistoryStore{
 		dynClient:   client,
 		resolveGVR:  resolveGVR,
 		podMetrics:  make(map[string]*podMetricsBuffer),
 		nodeMetrics: make(map[string]*nodeMetricsBuffer),
-		stopCh:      make(chan struct{}),
+		stopCtx:     ctx,
+		cancel:      cancel,
 	}
 }
 
@@ -259,21 +275,22 @@ func (s *MetricsHistoryStore) Start() {
 	})
 }
 
-// Stop halts background polling and waits for the goroutine to exit.
+// Stop cancels polling. An in-flight discovery refresh can finish after Stop returns.
 func (s *MetricsHistoryStore) Stop() {
-	s.stopOnce.Do(func() { close(s.stopCh) })
-	s.wg.Wait()
-	log.Println("Metrics history collection stopped")
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	s.cancel()
 }
 
 func (s *MetricsHistoryStore) pollLoop() {
 	defer s.wg.Done()
+	defer log.Println("Metrics history collection stopped")
 	s.collectMetrics()
 	ticker := time.NewTicker(MetricsPollInterval)
 	defer ticker.Stop()
 	for {
 		select {
-		case <-s.stopCh:
+		case <-s.stopCtx.Done():
 			return
 		case <-ticker.C:
 			s.collectMetrics()
@@ -282,15 +299,26 @@ func (s *MetricsHistoryStore) pollLoop() {
 }
 
 func (s *MetricsHistoryStore) collectMetrics() {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	s.publishMu.Lock()
+	if s.stopCtx.Err() != nil {
+		s.publishMu.Unlock()
+		return
+	}
 	now := time.Now()
 	s.mu.Lock()
 	s.lastCollectionAttempt = now
 	s.totalCollections++
 	s.mu.Unlock()
-	s.collectPodMetrics(ctx, now)
-	s.collectNodeMetrics(ctx, now)
+	s.publishMu.Unlock()
+	podCtx, cancelPods := context.WithTimeout(s.stopCtx, 10*time.Second)
+	s.collectPodMetrics(podCtx, now)
+	cancelPods()
+	if s.stopCtx.Err() != nil {
+		return
+	}
+	nodeCtx, cancelNodes := context.WithTimeout(s.stopCtx, 10*time.Second)
+	defer cancelNodes()
+	s.collectNodeMetrics(nodeCtx, now)
 }
 
 func (s *MetricsHistoryStore) metricsGVR(resource string) (schema.GroupVersionResource, bool) {
@@ -320,6 +348,21 @@ func (s *MetricsHistoryStore) recordPodCollectionError(err error) {
 	}
 }
 
+func (s *MetricsHistoryStore) recordPartialPodCollectionError(err error) {
+	s.mu.Lock()
+	s.partialPodErrors++
+	count := s.partialPodErrors
+	s.mu.Unlock()
+	if count == 1 || count%20 == 0 {
+		log.Printf("[metrics] Pod metrics collection failed in some namespaces (count=%d): %v", count, err)
+		// Diagnostics are readable by every signed-in user, so they get no
+		// namespace names; the server log above has the detail.
+		if s.OnError != nil {
+			s.OnError("metrics", metricsCollectionErrorLevel(err), "pod metrics collection failed in some namespaces (count=%d); see the Radar log", count)
+		}
+	}
+}
+
 func (s *MetricsHistoryStore) recordNodeCollectionError(err error) {
 	errMsg := err.Error()
 	s.mu.Lock()
@@ -337,33 +380,22 @@ func (s *MetricsHistoryStore) recordNodeCollectionError(err error) {
 }
 
 func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Time) {
-	if s.dynClient == nil {
-		var shouldReport bool
-		var count int
-		s.mu.Lock()
-		s.consecutivePodErrors++
-		s.lastPodError = "dynamic client not initialized"
-		shouldReport = s.consecutivePodErrors == 1 || s.consecutivePodErrors%20 == 0
-		count = s.consecutivePodErrors
-		s.mu.Unlock()
-		if shouldReport {
-			log.Printf("[metrics] Pod metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			if s.OnError != nil {
-				s.OnError("metrics", "error", "pod metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			}
-		}
+	items, listed, err := s.listPodMetrics(ctx)
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	if s.stopCtx.Err() != nil {
 		return
 	}
-	podMetricsGVR, ok := s.metricsGVR("pods")
-	if !ok {
-		s.recordPodCollectionError(ErrMetricsAPINotDiscovered)
-		return
-	}
-
-	result, err := s.dynClient.Resource(podMetricsGVR).List(ctx, metav1.ListOptions{})
-	if err != nil {
+	if !listed {
 		s.recordPodCollectionError(err)
 		return
+	}
+	if err != nil {
+		// Some namespaces failed. The ones that answered are still recorded,
+		// and the failure goes to the Radar log only: the collection error is
+		// shown with any pod's history, and must not name another namespace
+		// to someone who can read only theirs.
+		s.recordPartialPodCollectionError(err)
 	}
 
 	s.mu.Lock()
@@ -376,7 +408,7 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 	s.lastPodError = ""
 	s.lastSuccessfulPodCollection = now
 
-	for _, item := range result.Items {
+	for _, item := range items {
 		namespace := item.GetNamespace()
 		name := item.GetName()
 		key := namespace + "/" + name
@@ -434,31 +466,111 @@ func (s *MetricsHistoryStore) collectPodMetrics(ctx context.Context, now time.Ti
 	}
 }
 
-func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.Time) {
-	if s.dynClient == nil {
-		var shouldReport bool
-		var count int
-		s.mu.Lock()
-		s.consecutiveNodeErrors++
-		s.lastNodeError = "dynamic client not initialized"
-		shouldReport = s.consecutiveNodeErrors == 1 || s.consecutiveNodeErrors%20 == 0
-		count = s.consecutiveNodeErrors
-		s.mu.Unlock()
-		if shouldReport {
-			log.Printf("[metrics] Node metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			if s.OnError != nil {
-				s.OnError("metrics", "error", "node metrics collection failed (count=%d): %s", count, "dynamic client not initialized")
-			}
+// listPodMetrics lists pod metrics cluster-wide, or per namespace when
+// Namespaces is set. listed reports whether any LIST succeeded; err joins the
+// failures.
+func (s *MetricsHistoryStore) listPodMetrics(ctx context.Context) (items []unstructured.Unstructured, listed bool, err error) {
+	gvr, err := s.resolvePollGVR("pods")
+	if err != nil {
+		return nil, false, err
+	}
+	var namespaces []string
+	if s.Namespaces != nil {
+		namespaces = s.Namespaces()
+	}
+	if len(namespaces) == 0 {
+		result, err := s.dynClient.Resource(gvr).List(ctx, metav1.ListOptions{})
+		if err != nil {
+			return nil, false, err
 		}
-		return
+		return result.Items, true, nil
 	}
-	nodeMetricsGVR, ok := s.metricsGVR("nodes")
-	if !ok {
-		s.recordNodeCollectionError(ErrMetricsAPINotDiscovered)
-		return
+	results := make([]*unstructured.UnstructuredList, len(namespaces))
+	errs := make([]error, len(namespaces))
+	var lists errgroup.Group
+	lists.SetLimit(8)
+	for i, namespace := range namespaces {
+		lists.Go(func() error {
+			results[i], errs[i] = s.dynClient.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
+			if errs[i] != nil {
+				errs[i] = fmt.Errorf("namespace %s: %w", namespace, errs[i])
+			}
+			return nil
+		})
 	}
+	_ = lists.Wait()
+	for _, result := range results {
+		if result != nil {
+			listed = true
+			items = append(items, result.Items...)
+		}
+	}
+	err = errors.Join(errs...)
+	if !listed && err != nil && s.stopCtx.Err() == nil {
+		// The collection error is shown with any pod's history, so it must
+		// not name namespaces the reader may not see. The detail goes to the
+		// Radar log; the cause is kept for classification.
+		log.Printf("[metrics] Pod metrics could not be listed in any namespace: %v", err)
+		return nil, false, namespacesFailedError{cause: firstError(errs)}
+	}
+	return items, listed, err
+}
 
-	result, err := s.dynClient.Resource(nodeMetricsGVR).List(ctx, metav1.ListOptions{})
+// namespacesFailedError reports that pod metrics failed in every listed
+// namespace without naming them.
+type namespacesFailedError struct{ cause error }
+
+func (e namespacesFailedError) Error() string {
+	// Callers classify the stored text, so a metrics API that is down keeps
+	// words they recognise as unavailable.
+	if e.metricsUnavailable() {
+		return "pod metrics API not available in any namespace; see the Radar log"
+	}
+	return "pod metrics could not be listed in any namespace; see the Radar log"
+}
+
+// metricsUnavailable classifies the cause as a pod metrics error, the way it
+// was classified when the joined per-namespace errors were the message.
+func (e namespacesFailedError) metricsUnavailable() bool {
+	return e.cause != nil && MetricsAPIUnavailable(fmt.Errorf("pod metrics: %w", e.cause))
+}
+
+func (e namespacesFailedError) Unwrap() error { return e.cause }
+
+func firstError(errs []error) error {
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *MetricsHistoryStore) resolvePollGVR(resource string) (schema.GroupVersionResource, error) {
+	if s.dynClient == nil {
+		return schema.GroupVersionResource{}, errors.New("dynamic client not initialized")
+	}
+	gvr, ok := s.metricsGVR(resource)
+	if err := s.stopCtx.Err(); err != nil {
+		return schema.GroupVersionResource{}, err
+	}
+	if !ok {
+		return schema.GroupVersionResource{}, ErrMetricsAPINotDiscovered
+	}
+	return gvr, nil
+}
+
+func (s *MetricsHistoryStore) collectNodeMetrics(ctx context.Context, now time.Time) {
+	gvr, err := s.resolvePollGVR("nodes")
+	var result *unstructured.UnstructuredList
+	if err == nil {
+		result, err = s.dynClient.Resource(gvr).List(ctx, metav1.ListOptions{})
+	}
+	s.publishMu.Lock()
+	defer s.publishMu.Unlock()
+	if s.stopCtx.Err() != nil {
+		return
+	}
 	if err != nil {
 		s.recordNodeCollectionError(err)
 		return
@@ -673,60 +785,22 @@ func (s *MetricsHistoryStore) CollectionHealth() MetricsCollectionHealth {
 	return health
 }
 
-// parseCPU converts a Kubernetes CPU string to nanocores.
+// parseCPU converts a Kubernetes CPU quantity to nanocores, rounding up.
+// Unparseable input reads as 0.
 func parseCPU(s string) int64 {
-	if s == "" {
+	q, err := resource.ParseQuantity(s)
+	if err != nil {
 		return 0
 	}
-	if len(s) > 1 && s[len(s)-1] == 'n' {
-		var n int64
-		if _, err := fmt.Sscanf(s[:len(s)-1], "%d", &n); err == nil {
-			return n
-		}
-		return 0
-	}
-	if len(s) > 1 && s[len(s)-1] == 'u' {
-		var n int64
-		if _, err := fmt.Sscanf(s[:len(s)-1], "%d", &n); err == nil {
-			return n * 1000
-		}
-		return 0
-	}
-	if len(s) > 1 && s[len(s)-1] == 'm' {
-		var n int64
-		if _, err := fmt.Sscanf(s[:len(s)-1], "%d", &n); err == nil {
-			return n * 1000000
-		}
-		return 0
-	}
-	var n float64
-	if _, err := fmt.Sscanf(s, "%f", &n); err == nil {
-		return int64(n * 1000000000)
-	}
-	return 0
+	return q.ScaledValue(resource.Nano)
 }
 
-// parseMemory converts a Kubernetes memory string to bytes.
+// parseMemory converts a Kubernetes memory quantity to bytes, rounding up.
+// Unparseable input reads as 0.
 func parseMemory(s string) int64 {
-	if s == "" {
+	q, err := resource.ParseQuantity(s)
+	if err != nil {
 		return 0
 	}
-	suffixes := map[string]int64{
-		"Ki": 1024, "Mi": 1024 * 1024, "Gi": 1024 * 1024 * 1024, "Ti": 1024 * 1024 * 1024 * 1024,
-		"K": 1000, "M": 1000 * 1000, "G": 1000 * 1000 * 1000, "T": 1000 * 1000 * 1000 * 1000,
-	}
-	for suffix, multiplier := range suffixes {
-		if len(s) > len(suffix) && s[len(s)-len(suffix):] == suffix {
-			var n int64
-			if _, err := fmt.Sscanf(s[:len(s)-len(suffix)], "%d", &n); err == nil {
-				return n * multiplier
-			}
-			return 0
-		}
-	}
-	var n int64
-	if _, err := fmt.Sscanf(s, "%d", &n); err == nil {
-		return n
-	}
-	return 0
+	return q.Value()
 }

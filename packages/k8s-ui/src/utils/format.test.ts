@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { formatCompactAge, formatCPUString, formatMemoryString, formatRelativeAgeTime, parseMemoryToBytes, parseQuantityToNumber } from './format'
+import { formatCompactAge, formatCPUString, splitCamelCase, formatMemoryString, formatRelativeAgeTime, parseCPUToNanocores, parseMemoryToBytes, parseQuantity, parseQuantityToNumber } from './format'
 
 describe('formatCPUString', () => {
   it('renders exact zero as zero, not a fabricated near-zero', () => {
@@ -49,6 +49,13 @@ describe('parseMemoryToBytes', () => {
     expect(parseMemoryToBytes('500e6')).toBe(5e8)
     expect(parseMemoryToBytes('1E3')).toBe(1000)
     expect(formatMemoryString('1e9')).toBe('954 MiB')
+  })
+
+  it('reads sub-unit suffixes as fractions of a byte', () => {
+    expect(parseMemoryToBytes('1181116006400m')).toBeCloseTo(1181116006.4)
+    expect(parseMemoryToBytes('1000000u')).toBeCloseTo(1)
+    expect(parseMemoryToBytes('1000000000n')).toBeCloseTo(1)
+    expect(formatMemoryString('18360985190400m')).toBe('17.1 GiB')
   })
 })
 
@@ -160,5 +167,89 @@ describe('relative ages', () => {
     expect(formatRelativeAgeTime(undefined)).toBe('-')
     expect(formatRelativeAgeTime('', '')).toBe('')
     expect(formatRelativeAgeTime('not a time')).toBe('not a time')
+  })
+})
+
+describe('parseCPUToNanocores', () => {
+  it.each([
+    ['', 0],
+    ['2', 2_000_000_000],
+    ['1.5', 1_500_000_000],
+    ['.5', 500_000_000],
+    ['1.', 1_000_000_000],
+    ['250m', 250_000_000],
+    ['98753000n', 98_753_000],
+    // metrics-server's shortest exact form for the same reading
+    ['98753u', 98_753_000],
+    ['2k', 2_000_000_000_000],
+    ['garbage', 0],
+  ])('%s -> %d', (input, want) => {
+    expect(parseCPUToNanocores(input)).toBe(want)
+  })
+})
+
+describe('parseQuantity', () => {
+  it.each([
+    ['+1Gi', 1024 ** 3],
+    ['.5Ki', 512],
+    ['-.5', -0.5],
+    ['1.e3', 1000],
+    ['0', 0],
+  ])('%s -> %d', (input, want) => {
+    expect(parseQuantity(input)).toBe(want)
+    expect(parseMemoryToBytes(input)).toBe(want)
+  })
+
+  it.each(['', 'abcMi', '.', '1.2.3', '5Xi', null, undefined])('cannot read %s', (input) => {
+    expect(parseQuantity(input)).toBeNull()
+    expect(parseQuantityToNumber(input)).toBe(0)
+  })
+})
+
+describe('splitCamelCase', () => {
+  it.each([
+    ['AToB', 'A To B'],
+    ['HTTPToHTTPS', 'HTTP To HTTPS'],
+    ['TLSInUse', 'TLS In Use'],
+    ['PLEGOnDemandRelist', 'PLEG On Demand Relist'],
+    ['noVBMIByInstanceType', 'no VBMI By Instance Type'],
+    ['CPUToRAM', 'CPU To RAM'],
+    ['VPCId', 'VPC Id'],
+    ['podIPs', 'pod IPs'],
+    ['APIs', 'APIs'],
+    ['APIsReady', 'APIs Ready'],
+    ['PVCsReady', 'PVCs Ready'],
+    ['IPv6', 'IPv6'],
+    ['IPv6Address', 'IPv6 Address'],
+    ['assignedIPv4', 'assigned IPv4'],
+    ['ETCD', 'ETCD'],
+    ['ETCDBackup', 'ETCD Backup'],
+    ['PIDPressure', 'PID Pressure'],
+    ['CSIDriver', 'CSI Driver'],
+    ['myASN', 'my ASN'],
+    ['OAuthClient', 'O Auth Client'],
+    ['K8sCluster', 'K8s Cluster'],
+    ['x509Cert', 'x509 Cert'],
+    ['v1beta1', 'v1beta1'],
+    ['préFix', 'pré Fix'],
+    ['A', 'A'],
+    ['XAxis', 'X Axis'],
+    ['ID', 'ID'],
+    ['URLs', 'URLs'],
+    ['TLSIsEnabled', 'TLSIs Enabled'],
+    ['hostIP', 'host IP'],
+    ['hostIPs', 'host IPs'],
+    ['podIP', 'pod IP'],
+    ['containerID', 'container ID'],
+    ['imageID', 'image ID'],
+    ['podCIDRs', 'pod CIDRs'],
+    ['DNSReady', 'DNS Ready'],
+    ['HTTPRoute', 'HTTP Route'],
+    ['observedGeneration', 'observed Generation'],
+    ['DiskPressure', 'Disk Pressure'],
+    ['PersistentVolumeClaim', 'Persistent Volume Claim'],
+    ['ipv4Address', 'ipv4 Address'],
+  ])('%s → %s', (input, out) => {
+    expect(splitCamelCase(input)).toBe(out)
   })
 })

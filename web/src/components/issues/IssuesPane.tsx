@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
-import { useClusterInfo, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useApplications, useClusterInfo, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
 import {
   useAPIResources,
   karpenterCapacityAvailable,
@@ -22,6 +22,7 @@ import {
   type IssueSeverity,
   type SummaryTone,
 } from "@skyhook-io/k8s-ui";
+import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
 import { IssueDiagnoseButton } from "../diagnose/LocalDiagnoseAction";
@@ -29,8 +30,11 @@ import { CloudAlertPrompt } from "../cloudHints/CloudAlertPrompt";
 import { SharedInstallAiLine } from "../cloudHints/SharedInstallAiLine";
 import { useDiagnose } from "../diagnose/DiagnoseContext";
 import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
-import { uncheckedSourceLines } from "./uncheckedSources";
+import { recordUsageEvent } from "../../api/usage-data";
+import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
 import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
+import { useClearLinkedIssue } from "../../utils/page-links";
+import { useIssueExpansion, useIssueRowNotes } from "./useIssueExpansion";
 
 // A capacity-relevant issue links to its Karpenter diagnosis. Karpenter is
 // always single-cluster (unlike Argo hub-and-spoke), so the issue and the
@@ -118,7 +122,7 @@ export type IssueSubjectState =
   | { state: "hidden" }
   | { state: "checking" }
   | { state: "unconfirmed"; why: string }
-  | { state: "found"; issues: Issue[]; withheld: number }
+  | { state: "found"; issues: Issue[]; withheld: number; uncheckedWhy?: string }
   | { state: "none" };
 
 /**
@@ -141,7 +145,8 @@ export function issueSubjectState(
   }
   const data = related.data;
   if (related.isLoading || !data) return { state: "checking" };
-  if (data.issues.length > 0) return { state: "found", issues: data.issues, withheld: data.withheld?.issues ?? 0 };
+  const uncheckedWhy = uncheckedSubjectWhy(data.unchecked_sources);
+  if (data.issues.length > 0) return { state: "found", issues: data.issues, withheld: data.withheld?.issues ?? 0, ...(uncheckedWhy ? { uncheckedWhy } : {}) };
   if (data.coverage === "unknownKind") return { state: "unconfirmed", why: "this cluster has no such kind" };
   if (data.coverage === "notWatched") return { state: "unconfirmed", why: `Radar isn't watching ${subject.kind}` };
   if (data.coverage === "syncing") return { state: "unconfirmed", why: `Radar is still loading ${subject.kind}` };
@@ -149,6 +154,7 @@ export function issueSubjectState(
   if (withheld > 0) {
     return { state: "unconfirmed", why: `your permissions withhold ${withheld} ${withheld === 1 ? "issue" : "issues"} about it` };
   }
+  if (uncheckedWhy) return { state: "unconfirmed", why: uncheckedWhy };
   const visibility = data.visibility;
   if (visibility?.state === "degraded" || visibility?.state === "limited") {
     return {
@@ -185,9 +191,16 @@ export function IssuesPane({
   showNamespace,
 }: IssuesPaneProps) {
   const [searchParams, setSearchParams] = useSearchParams();
+  const clearLinkedIssue = useClearLinkedIssue();
+  const linkedIssueId = searchParams.get("issue") || undefined;
   const subject = useMemo(() => issueSubjectFromParams(searchParams), [searchParams]);
   const { data, isLoading, isFetching, error, dataUpdatedAt, refetch } =
     useIssues(namespaces, !subject);
+  const canGroup = !subject && (data?.issues.length ?? 0) > 1;
+  const { data: inventory } = useApplications(namespaces, { enabled: canGroup });
+  const appForIssue = useMemo(() => canGroup && inventory
+    ? buildIssueAppIndex(inventory.applications, { complete: namespaces.length === 0 && inventory.access?.restricted === false })
+    : undefined, [canGroup, inventory, namespaces.length]);
   const { connection } = useConnection();
   const navigate = useNavigate();
   const cloudHints = useCloudHintsEnabled();
@@ -206,9 +219,22 @@ export function IssuesPane({
     new Set(),
   );
 
+  // A new link reveals its target even if the last view filtered its severity.
+  // Removing the link after a click keeps the user's new choice intact.
+  const [previousLink, setPreviousLink] = useState(linkedIssueId);
+  if (previousLink !== linkedIssueId) {
+    setPreviousLink(linkedIssueId);
+    if (linkedIssueId && severityFilter.size) setSeverityFilter(new Set());
+  }
+
   const subjectHidden =
     !!subject?.namespace && namespaces.length > 0 && !namespaces.includes(subject.namespace);
   const related = useSubjectIssues(subject, !subjectHidden);
+  const expansion = useIssueExpansion(() => {
+    if (subject) void related.refetch();
+    else void refetch();
+  });
+  const rowNotes = useIssueRowNotes();
   const subjectState = subject
     ? issueSubjectState(subject, namespaces, related)
     : null;
@@ -230,6 +256,7 @@ export function IssuesPane({
     setSearchParams(
       (prev) => {
         const next = new URLSearchParams(prev);
+        next.delete("issue");
         next.delete("kind");
         next.delete("apiGroup");
         next.delete("resource");
@@ -238,21 +265,25 @@ export function IssuesPane({
       { replace: true },
     );
 
-  const toggleSeverity = (s: IssueSeverity) =>
+  const toggleSeverity = (s: IssueSeverity) => {
+    clearLinkedIssue();
     setSeverityFilter((prev) => {
       const next = new Set(prev);
       if (next.has(s)) next.delete(s);
       else next.add(s);
       return next;
     });
+  };
 
-  const onResourceClick = (ref: IssueResourceRef) =>
+  const onResourceClick = (ref: IssueResourceRef) => {
+    recordUsageEvent({ type: "ui", name: "issue_action:open" });
     onNavigateToResource({
       kind: ref.kind,
       namespace: ref.namespace ?? "",
       name: ref.name,
       group: ref.group ?? "",
     });
+  };
 
   if (!subject && isLoading) {
     return <PaneLoader label="Loading issues…" className="flex-1" />;
@@ -271,7 +302,7 @@ export function IssuesPane({
       <PageHeader
         icon={AlertTriangle}
         title="Issues"
-        description="Live cluster problems — crashes, scheduling failures, bad references — grouped by the resource they affect."
+        description="Live cluster problems, with critical issues first."
         actions={
           <>
             {subjectHidden ? null : <FreshnessControl
@@ -308,6 +339,10 @@ export function IssuesPane({
       />
 
       {sharedInstallAi && <SharedInstallAiLine />}
+
+      {!subject && linkedIssueId && data && !pageIssues.some((issue) => issue.id === linkedIssueId) && (
+        <p className="text-sm text-theme-text-secondary">The linked issue is outside the current results.</p>
+      )}
 
       {!subject && error && (
         <div className="flex items-start gap-2 rounded-lg border border-theme-border bg-theme-elevated px-3 py-2 text-xs text-theme-text-secondary">
@@ -365,7 +400,7 @@ export function IssuesPane({
               {showNamespace && (
                 <button
                   type="button"
-                  onClick={() => showNamespace.show(subject.namespace)}
+                  onClick={() => { clearLinkedIssue(); showNamespace.show(subject.namespace); }}
                   className="text-accent-text hover:underline"
                 >
                   {showNamespace.mode === "add" ? "Add" : "Switch to"}{" "}
@@ -386,6 +421,8 @@ export function IssuesPane({
               {subjectState.state === "unconfirmed" && ` — can't confirm: ${subjectState.why}`}
               {subjectState.state === "found" && subjectState.withheld > 0 &&
                 ` — your permissions withhold ${subjectState.withheld} more`}
+              {subjectState.state === "found" && subjectState.uncheckedWhy &&
+                ` — some checks are unconfirmed: ${subjectState.uncheckedWhy}`}
             </span>
           )}
           <button type="button" onClick={clearSubject} className="text-accent-text hover:underline">
@@ -402,7 +439,7 @@ export function IssuesPane({
           <p>No issues match the selected severity.</p>
           <button
             type="button"
-            onClick={() => setSeverityFilter(new Set())}
+            onClick={() => { clearLinkedIssue(); setSeverityFilter(new Set()); }}
             className="text-xs text-skyhook-600 hover:text-skyhook-500 dark:text-skyhook-400"
           >
             Clear filter
@@ -428,6 +465,14 @@ export function IssuesPane({
            list then means "nothing broken" rather than "not connected". */
         <IssuesView
           issues={shown}
+          appForIssue={appForIssue}
+          renderAppLink={(key, label) => {
+            const params = new URLSearchParams({ app: key });
+            if (namespaces.length) params.set("namespaces", namespaces.join(","));
+            return <Link to={{ pathname: "/applications", search: params.toString() }}>{label}</Link>;
+          }}
+          linkedIssueId={linkedIssueId}
+          onManualIssueToggle={clearLinkedIssue}
           anyData={subject ? !!related.data : !!data}
           onResourceClick={onResourceClick}
           renderDetailSection={
@@ -435,6 +480,11 @@ export function IssuesPane({
               ? ({ issue }) => <CloudAlertPrompt key={issue.id} issue={issue} context={clusterContext} />
               : undefined
           }
+          onOpenIssueChange={expansion.onOpenIssueChange}
+          expandedIssue={expansion.expandedIssue}
+          timelineLinks={expansion.timelineLinks}
+          rowChanges={rowNotes.rowChanges}
+          onVisibleIssuesChange={rowNotes.onVisibleIssuesChange}
           renderActions={({ issue }) => {
             const capacityHref = capacityHrefForIssue(issue, hasKarpenter);
             return (
@@ -442,7 +492,10 @@ export function IssuesPane({
                 {capacityHref && (
                   <button
                     type="button"
-                    onClick={() => navigate(capacityHref)}
+                    onClick={() => {
+                      recordUsageEvent({ type: "ui", name: "issue_action:capacity" });
+                      navigate(capacityHref);
+                    }}
                     className="rounded-md border border-theme-border px-2 py-1 text-xs font-medium text-accent-text transition-colors hover:bg-theme-hover"
                   >
                     View in Capacity →

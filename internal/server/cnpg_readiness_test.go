@@ -50,7 +50,7 @@ func TestCNPGReadAdapterRequiresTypedInitialSync(t *testing.T) {
 		MinimalSet:          map[string]bool{"pods": true, "services": true},
 		PatienceWindow:      20 * time.Millisecond,
 		SyncTimeout:         200 * time.Millisecond,
-		DeferredSyncTimeout: 3 * time.Second,
+		DeferredSyncTimeout: time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +75,7 @@ func TestCNPGReadAdapterRequiresTypedInitialSync(t *testing.T) {
 		permissions.SetCanI("list", kind.group, kind.resource, "", false)
 		permissions.SetCanI("list", kind.group, kind.resource, "pg", false)
 	}
-	deniedServer.permCache.Set("denied", nil, permissions)
+	deniedServer.seedUserPerms("denied", nil, permissions)
 	deniedRequest := requestWithUser(http.MethodGet, "/", &auth.User{Username: "denied"})
 	deniedReader := deniedServer.cnpgReader(deniedRequest).Reader
 	for _, stage := range []struct {

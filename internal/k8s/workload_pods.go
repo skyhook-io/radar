@@ -44,72 +44,122 @@ import (
 // and start a watch; that wait is bounded by ctx and dynamicRootReadBudget,
 // past which the answer is ErrWorkloadCacheWarming.
 func WorkloadPods(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, error) {
+	pods, _, err := WorkloadPodsWithUID(ctx, cache, kind, namespace, name)
+	return pods, err
+}
+
+// WorkloadPodsWithUID is WorkloadPods plus the observed UID of the root
+// workload object so callers that join Pod membership with other cache views
+// can detect a same-name recreation during the read.
+func WorkloadPodsWithUID(ctx context.Context, cache *ResourceCache, kind, namespace, name string) ([]*corev1.Pod, types.UID, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
-		return nil, fmt.Errorf("unsupported workload kind: %s", kind)
+		return nil, "", fmt.Errorf("unsupported workload kind: %s", kind)
 	}
 	kind = canonical
 	if cache == nil || cache.ResourceCache == nil || cache.Pods() == nil {
-		return nil, fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
+		return nil, "", fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
 	}
 	// Membership is answered from the pod lister, so a namespace it does not
 	// cover is refused before the root is read; a dynamic root outside a
 	// forced namespace scope would otherwise surface as a cache failure.
 	if err := requireCovers(cache, "pods", namespace); err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var obj runtime.Object
 	var err error
 	gvr, typed := lookupTypedBuiltinGVR(kind)
 	if typed {
 		if _, known := cache.InformerSynced(gvr.Resource); !known {
-			return nil, fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
+			return nil, "", fmt.Errorf("%w: list %s", ErrWorkloadAccessDenied, gvr.Resource)
 		}
 		if err := requireCovers(cache, gvr.Resource, namespace); err != nil {
-			return nil, err
+			return nil, "", err
 		}
 		obj, err = FetchResource(cache, kind, namespace, name)
 	} else {
-		discovery, dynamicCache := GetResourceDiscovery(), GetDynamicResourceCache()
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
 		if discovery == nil || dynamicCache == nil {
-			return nil, fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrWorkloadCacheWarming, kind)
 		}
 		var found bool
 		gvr, found = discovery.GetGVRWithGroup(kind, "argoproj.io")
 		if !found {
-			return nil, fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
+			return nil, "", fmt.Errorf("%w: read %s", ErrUnknownDynamicKind, kind)
 		}
 		obj, err = readDynamicRoot(ctx, dynamicCache, gvr, namespace, name)
 		if errors.Is(err, ErrWorkloadCacheWarming) {
-			return nil, err
+			return nil, "", err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return nil, ctxErr
+			return nil, "", ctxErr
 		}
 		if apierrors.IsForbidden(err) || apierrors.IsUnauthorized(err) {
-			return nil, fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
+			return nil, "", fmt.Errorf("%w: read %s in %s: %v", ErrWorkloadAccessDenied, kind, namespace, err)
 		}
 		if err != nil && !errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, err
+			return nil, "", err
 		}
 		if !dynamicCache.IsNamespaceSynced(gvr, namespace) {
-			return nil, fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
+			return nil, "", fmt.Errorf("%w: %s", ErrWorkloadCacheWarming, kind)
 		}
 		if errors.Is(err, k8score.ErrResourceNotFound) {
-			return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+			return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 		}
 	}
 	if apierrors.IsNotFound(err) {
-		return nil, fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
+		return nil, "", fmt.Errorf("%w: %s %s/%s", ErrWorkloadNotFound, kind, namespace, name)
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	objectMeta, err := meta.Accessor(obj)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, objectMeta.GetUID())
+	uid := objectMeta.GetUID()
+	pods, err := WorkloadPodsForUID(cache, kind, namespace, name, gvr.Group, uid)
+	if err != nil {
+		return nil, "", err
+	}
+	return pods, uid, nil
+}
+
+// WorkloadObjectUID reads the current cached UID of a supported workload without
+// making live API calls, returning ok=false when the workload is absent or its
+// informer is unavailable.
+func WorkloadObjectUID(cache *ResourceCache, kind, namespace, name string) (types.UID, bool) {
+	canonical := CanonicalWorkloadKind(kind)
+	if canonical == "" || cache == nil || cache.ResourceCache == nil {
+		return "", false
+	}
+	gvr, typed := lookupTypedBuiltinGVR(canonical)
+	var obj runtime.Object
+	var err error
+	if typed {
+		obj, err = FetchResource(cache, canonical, namespace, name)
+	} else {
+		conn := cache.connection()
+		discovery, dynamicCache := conn.Discovery(), conn.DynamicResourceCache()
+		if discovery == nil || dynamicCache == nil {
+			return "", false
+		}
+		var found bool
+		gvr, found = discovery.GetGVRWithGroup(canonical, "argoproj.io")
+		if !found || !dynamicCache.HasCoveringInformer(gvr, namespace) {
+			return "", false
+		}
+		obj, err = dynamicCache.GetWatched(gvr, namespace, name)
+	}
+	if err != nil || obj == nil {
+		return "", false
+	}
+	objectMeta, err := meta.Accessor(obj)
+	if err != nil {
+		return "", false
+	}
+	return objectMeta.GetUID(), true
 }
 
 // dynamicRootReadBudget bounds how long a membership read waits for a Rollout
@@ -156,7 +206,22 @@ func readDynamicRoot(ctx context.Context, cache *DynamicResourceCache, gvr schem
 // by API group, kind, name and UID. It reads only already-watched cache listers.
 // A missing root UID cannot establish current membership and returns no Pods.
 func WorkloadPodsForUID(cache *ResourceCache, kind, namespace, name, group string, uid types.UID) ([]*corev1.Pod, error) {
-	return workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: group, uid: uid})
+	pods, _, err := workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: group, uid: uid}, nil, 0)
+	return pods, err
+}
+
+type WorkloadPodOptions struct {
+	OwnerGroup    string
+	OwnerUID      types.UID
+	Selector      labels.Selector
+	MaxCandidates int
+}
+
+// WorkloadPodsWithOptions is WorkloadPodsForUID narrowed to Pods matching
+// Selector. When more than MaxCandidates Pods match, it returns no Pods and
+// reports truncation instead of a partial membership.
+func WorkloadPodsWithOptions(cache *ResourceCache, kind, namespace, name string, options WorkloadPodOptions) ([]*corev1.Pod, bool, error) {
+	return workloadPods(cache, kind, namespace, name, workloadOwnerIdentity{group: options.OwnerGroup, uid: options.OwnerUID}, options.Selector, options.MaxCandidates)
 }
 
 type workloadOwnerIdentity struct {
@@ -164,27 +229,33 @@ type workloadOwnerIdentity struct {
 	uid   types.UID
 }
 
-func workloadPods(cache *ResourceCache, kind, namespace, name string, identity workloadOwnerIdentity) ([]*corev1.Pod, error) {
+func workloadPods(cache *ResourceCache, kind, namespace, name string, identity workloadOwnerIdentity, selector labels.Selector, maxCandidates int) ([]*corev1.Pod, bool, error) {
 	canonical := CanonicalWorkloadKind(kind)
 	if canonical == "" {
-		return nil, fmt.Errorf("unsupported workload kind: %s", kind)
+		return nil, false, fmt.Errorf("unsupported workload kind: %s", kind)
 	}
 	kind = canonical
 	if cache == nil || cache.ResourceCache == nil || cache.Pods() == nil {
-		return nil, fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
+		return nil, false, fmt.Errorf("%w: list pods", ErrWorkloadAccessDenied)
 	}
 	// Every kind reaches its pods through this lister, including the ones
 	// that need no ownership hop, so it is gated before the hop is chosen.
 	if err := requireCovers(cache, "pods", namespace); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	ownedBy, err := workloadOwnershipTest(cache, kind, namespace, name, identity)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	pods, err := cache.Pods().Pods(namespace).List(labels.Everything())
+	if selector == nil {
+		selector = labels.Everything()
+	}
+	pods, err := cache.Pods().Pods(namespace).List(selector)
 	if err != nil {
-		return nil, fmt.Errorf("list pods in %s: %w", namespace, err)
+		return nil, false, fmt.Errorf("list pods in %s: %w", namespace, err)
+	}
+	if maxCandidates > 0 && len(pods) > maxCandidates {
+		return nil, true, nil
 	}
 	var owned []*corev1.Pod
 	for _, pod := range pods {
@@ -193,7 +264,7 @@ func workloadPods(cache *ResourceCache, kind, namespace, name string, identity w
 		}
 	}
 	sort.Slice(owned, func(i, j int) bool { return owned[i].Name < owned[j].Name })
-	return owned, nil
+	return owned, false, nil
 }
 
 // WorkloadPodNames is WorkloadPods reduced to sorted names.
@@ -241,7 +312,7 @@ func CanonicalWorkloadKind(kind string) string {
 // than a silently empty set.
 func workloadOwnershipTest(cache *ResourceCache, kind, namespace, name string, identity workloadOwnerIdentity) (func(*corev1.Pod) bool, error) {
 	matchesRoot := func(owner *metav1.OwnerReference) bool {
-		return controllerMatchesIdentity(owner, kind, name, identity.group, identity.uid)
+		return ControllerMatchesIdentity(owner, kind, name, identity.group, identity.uid)
 	}
 	direct := func(pod *corev1.Pod) bool { return matchesRoot(metav1.GetControllerOf(pod)) }
 	switch kind {
@@ -262,7 +333,7 @@ func workloadOwnershipTest(cache *ResourceCache, kind, namespace, name string, i
 			if err != nil {
 				return false
 			}
-			if !controllerMatchesIdentity(owner, "ReplicaSet", rs.Name, "apps", rs.UID) {
+			if !ControllerMatchesIdentity(owner, "ReplicaSet", rs.Name, "apps", rs.UID) {
 				return false
 			}
 			return matchesRoot(metav1.GetControllerOf(rs))
@@ -284,7 +355,7 @@ func workloadOwnershipTest(cache *ResourceCache, kind, namespace, name string, i
 			if err != nil {
 				return false
 			}
-			if !controllerMatchesIdentity(owner, "Job", job.Name, "batch", job.UID) {
+			if !ControllerMatchesIdentity(owner, "Job", job.Name, "batch", job.UID) {
 				return false
 			}
 			return matchesRoot(metav1.GetControllerOf(job))
@@ -343,7 +414,7 @@ func DirectlyOwnedPods(cache *ResourceCache, namespace, name, group, kind string
 			continue
 		}
 		owner := metav1.GetControllerOf(pod)
-		if controllerMatchesIdentity(owner, kind, name, group, uid) {
+		if ControllerMatchesIdentity(owner, kind, name, group, uid) {
 			result = append(result, pod)
 		}
 	}
@@ -361,8 +432,8 @@ func EventDescribesIncarnation(eventUID, uid, staticUID types.UID) bool {
 	return eventUID == "" || uid == "" || eventUID == uid || (staticUID != "" && eventUID == staticUID)
 }
 
-// controllerMatchesIdentity is shared by direct and multi-hop ownership checks.
-func controllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group string, uid types.UID) bool {
+// ControllerMatchesIdentity checks a controller reference against an observed Kubernetes incarnation.
+func ControllerMatchesIdentity(owner *metav1.OwnerReference, kind, name, group string, uid types.UID) bool {
 	if owner == nil || uid == "" || owner.UID != uid || owner.Kind != kind || owner.Name != name {
 		return false
 	}

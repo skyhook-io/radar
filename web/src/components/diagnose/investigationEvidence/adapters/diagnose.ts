@@ -9,6 +9,8 @@ import {
   type DiagnosisResourceRef,
   type DiagnosisStartupBlocker,
   diagnosisSeverityTone,
+  dnsSignalReportsFailure,
+  coreDNSRulesSummary,
 } from "../../diagnoseEvidenceTypes";
 import { metricsWindowLabel } from "./prometheus";
 import {
@@ -251,6 +253,15 @@ export function adaptDiagnose(
       : "producer-related";
   };
   addNarrowHint(builder, source, value);
+  const resourceOnly = nonEmptyString(value.coverage);
+  if (resourceOnly) {
+    builder.limit(
+      source,
+      "Diagnosis coverage",
+      value.coverage as string,
+      "unknown",
+    );
+  }
 
   const relatedRaw = value.relatedIssues;
   const related = Array.isArray(relatedRaw)
@@ -330,6 +341,9 @@ export function adaptDiagnose(
     source.confirmedSuccess &&
     related.length === 0 &&
     relatedValid &&
+    (context?.relatedFindings === undefined ||
+      (Array.isArray(context.relatedFindings) &&
+        context.relatedFindings.length === 0)) &&
     isDiagnosableWorkloadKind(resource.kind)
   ) {
     const scope = scopeFromArgs(source);
@@ -357,6 +371,42 @@ export function adaptDiagnose(
     related.some((item) => item.severity === "critical"),
     bundleRelevance,
   );
+
+  if (
+    apiVersionToGroup(resource.apiVersion) === "kafka.strimzi.io" &&
+    (resource.kind === "KafkaConnector" || resource.kind === "KafkaConnect")
+  ) {
+    const snapshot = record(value.operatorSnapshot);
+    if (
+      !snapshot ||
+      !["observed", "failing", "recovered", "unknown"].includes(
+        String(snapshot.state),
+      ) ||
+      typeof snapshot.generationCurrent !== "boolean"
+    ) {
+      invalidPayload(builder, source, "Operator snapshot");
+    } else if (snapshot.state === "unknown") {
+      builder.limit(
+        source,
+        "Operator snapshot",
+        `Operator status is unverifiable: ${nonEmptyString(snapshot.reason) ? snapshot.reason : "unknown"}. Missing findings do not establish application health.`,
+        "unknown",
+      );
+    } else if (
+      resource.kind === "KafkaConnector" &&
+      source.confirmedSuccess &&
+      snapshot.state === "recovered" &&
+      snapshot.generationCurrent === true
+    ) {
+      builder.connectorRecoveryBySource.set(source.id, {
+        group: "kafka.strimzi.io",
+        kind: "KafkaConnector",
+        namespace: resource.metadata.namespace,
+        name: resource.metadata.name,
+      });
+    }
+    return;
+  }
 
   if (Array.isArray(blockersRaw)) {
     for (const { blocker, pods, foldedInto } of blockerGroups) {
@@ -643,7 +693,7 @@ export function adaptDiagnose(
         `events:diagnose:${scopeFromArgs(source)}`,
         typeof value.eventsTotalGroups !== "number" ||
           value.eventsTotalGroups <= events.length,
-        true,
+        !resourceOnly,
         relatedRelevance,
       );
     } else {
@@ -660,7 +710,7 @@ export function adaptDiagnose(
       [],
       `events:diagnose:${scopeFromArgs(source)}`,
       true,
-      true,
+      !resourceOnly,
       relatedRelevance,
     );
   } else if (eventsRaw !== undefined) {
@@ -762,6 +812,11 @@ export function adaptDiagnose(
       name: resource.metadata.name,
     },
     bundleRelevance,
+    Array.isArray(value.podNames) &&
+      value.podNames.every(nonEmptyString) &&
+      value.podNamesTruncated !== true
+      ? (value.podNames as string[])
+      : undefined,
   );
   if (value.recentChangesSaturated === true) {
     builder.limit(
@@ -783,17 +838,13 @@ export function adaptDiagnose(
   const dns = record(value.dnsContext);
   if (dns) {
     const signals = stringArray(dns.signals) ?? [];
-    const findings = Array.isArray(dns.coreDNSFindings)
-      ? dns.coreDNSFindings
-      : [];
+    const findings = [dns.coreDNSRules, dns.coreDNSFindings].flatMap((list) =>
+      Array.isArray(list) ? list : [],
+    );
     if (signals.length > 0 || findings.length > 0) {
-      const adverse =
-        findings.length > 0 ||
-        signals.some((signal) =>
-          /\b(error|failed|failures?|timeouts?|nxdomain|servfail)\b/i.test(
-            signal,
-          ),
-        );
+      // Stored CoreDNS rules are configuration. Only a reported failure
+      // makes this card adverse.
+      const adverse = signals.some(dnsSignalReportsFailure);
       builder.observe(`dns:${scopeFromArgs(source)}`, "dns", source, {
         tier: evidenceTierForRelevance(
           adverse ? "supporting" : "context",
@@ -802,9 +853,7 @@ export function adaptDiagnose(
         relevance: relatedRelevance,
         tone: adverse ? "warning" : "info",
         title: adverse ? "DNS failure signals" : "DNS configuration",
-        summary:
-          signals[0] ||
-          `${findings.length} CoreDNS finding${findings.length === 1 ? "" : "s"}`,
+        summary: signals[0] || coreDNSRulesSummary(findings.length),
         data: { type: "dns", dns: dns as unknown as DiagnosisDNSContext },
       });
     }
@@ -837,6 +886,8 @@ function addDiagnoseMetrics(
   raw: unknown,
   subject: DiagnosisResourceRef,
   relevance: InvestigationEvidenceRelevance,
+  // The bundle's pod list comes from the same pod set its charts sum.
+  podNames: string[] | undefined,
 ): void {
   if (raw === undefined) return;
   const value = record(raw);
@@ -887,12 +938,18 @@ function addDiagnoseMetrics(
       !nonEmptyString(entry.unit) ||
       !Array.isArray(rawSeries) ||
       !series ||
-      series.length !== rawSeries.length
+      series.length !== rawSeries.length ||
+      (entry.incomplete !== undefined && typeof entry.incomplete !== "boolean") ||
+      (entry.incompleteNote !== undefined &&
+        typeof entry.incompleteNote !== "string")
     ) {
       invalidPayload(builder, source, "Workload metrics");
       continue;
     }
     const label = DIAGNOSE_METRICS_LABELS[entry.category];
+    // The store answered this category only in part: what it returned may
+    // understate the workload, so the card and the limitations say so.
+    const incomplete = entry.incomplete === true;
     const data: InvestigationMetricsEvidence = {
       type: "metrics",
       origin: "diagnose",
@@ -907,6 +964,7 @@ function addDiagnoseMetrics(
       truncated: false,
       subject,
       pods: value.pods,
+      ...(podNames ? { podNames } : {}),
       partial,
     };
     builder.observe(
@@ -922,12 +980,21 @@ function addDiagnoseMetrics(
           series.length === 0 ? "No samples in the window" : podsLabel,
           windowLabel,
           partial ? "partial pod set" : undefined,
+          incomplete ? "store answered in part" : undefined,
         ]
           .filter((part): part is string => Boolean(part))
           .join(" · "),
         data,
       },
     );
+    if (incomplete) {
+      builder.limit(
+        source,
+        "Workload metrics",
+        `${label}: ${nonEmptyString(entry.incompleteNote) ? entry.incompleteNote : "the metrics store answered only in part"}`,
+        "truncated",
+      );
+    }
   }
   if (nonEmptyString(value.error)) {
     builder.limit(source, "Workload metrics", value.error, "error");

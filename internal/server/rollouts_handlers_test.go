@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"sort"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
@@ -19,6 +18,7 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/auth"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -64,27 +64,62 @@ func TestWriteRolloutErrorStatusMapping(t *testing.T) {
 	}
 }
 
-// {action} is a route wildcard, so this map is the allowlist — a verb added here
-// without a matching capability flag is reachable but ungated.
+func seedRolloutDynamicCache(t *testing.T, objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	t.Helper()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{rollouts.GVR: "RolloutList"},
+		objs...,
+	)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{
+		{Group: "argoproj.io", Version: "v1alpha1", Kind: "Rollout", Name: "rollouts", Namespaced: true, IsCRD: true, Verbs: []string{"get", "list", "watch", "patch"}},
+	}); err != nil {
+		t.Fatalf("seed rollout: %v", err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	return dyn
+}
+
+// {action} is a route wildcard, so lookup gates reachability — verify
+// excluded/case-mismatched verbs are rejected without touching Kubernetes
+// and a valid verb dispatches through handleRolloutOperation.
 func TestRolloutOperationsAllowlist(t *testing.T) {
-	want := []string{"abort", "promote", "promote-full", "retry", "skip-step"}
+	previousStatus := k8s.GetConnectionStatus()
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(previousStatus) })
 
-	got := make([]string, 0, len(rolloutOperations))
-	for action, op := range rolloutOperations {
-		if op == nil {
-			t.Errorf("action %q has a nil operation", action)
-		}
-		got = append(got, action)
-	}
-	sort.Strings(got)
+	dyn := seedRolloutDynamicCache(t, &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1",
+		"kind":       "Rollout",
+		"metadata":   map[string]any{"name": "web", "namespace": "prod"},
+	}})
 
-	if len(got) != len(want) {
-		t.Fatalf("actions = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("actions = %v, want %v", got, want)
+	s := &Server{}
+	router := chi.NewRouter()
+	router.Post("/api/rollouts/{namespace}/{name}/{action}", s.handleRolloutOperation)
+
+	for _, excluded := range []string{"rollback", "ABORT"} {
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/rollouts/prod/web/"+excluded, nil))
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("POST /api/rollouts/prod/web/%s status = %d, want 400 (body %s)", excluded, w.Code, w.Body.String())
 		}
+	}
+	if len(dyn.Actions()) != 0 {
+		t.Fatalf("excluded actions reached Kubernetes: %v", dyn.Actions())
+	}
+
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/rollouts/prod/web/abort", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST /api/rollouts/prod/web/abort status = %d, want 200 (body %s)", w.Code, w.Body.String())
+	}
+	var res rollouts.OperationResult
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if res.Operation != "abort" {
+		t.Errorf("operation = %q, want abort", res.Operation)
 	}
 }
 
@@ -92,11 +127,11 @@ func TestRolloutOperationsAllowlist(t *testing.T) {
 // is consulted.
 func TestRollbackableWorkloadKindsIncludesRollouts(t *testing.T) {
 	for _, kind := range []string{"deployments", "statefulsets", "daemonsets", "rollouts"} {
-		if !rollbackableWorkloadKinds[kind] {
+		if !k8score.SupportsWorkloadRollback(kind) {
 			t.Errorf("rollbackableWorkloadKinds[%q] = false, want true", kind)
 		}
 	}
-	if rollbackableWorkloadKinds["replicasets"] {
+	if k8score.SupportsWorkloadRollback("replicasets") {
 		t.Error("replicasets should not be rollbackable")
 	}
 }
@@ -247,16 +282,65 @@ func TestCanReadWorkloadRefSourceFollowsTheDeniedRead(t *testing.T) {
 		{"allowed read keeps it", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := &Server{permCache: auth.NewPermissionCache()}
+			srv := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 			perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
 			perms.SetCanI("get", "apps", "deployments", "prod", tc.allowed)
-			srv.permCache.Set("alice", nil, perms)
+			srv.seedUserPerms("alice", nil, perms)
 
 			req := httptest.NewRequest(http.MethodGet, "/", nil)
 			req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "alice"}))
 
 			if got := srv.canReadWorkloadRefSource(req, workloadRef, "prod"); got != tc.allowed {
 				t.Errorf("canReadWorkloadRefSource() = %v, want %v", got, tc.allowed)
+			}
+		})
+	}
+}
+
+// The UI keys its "use Resume rollout" message off the code, so a paused refusal
+// must carry it and other refusals must not.
+func TestWriteWorkloadRollbackErrorCode(t *testing.T) {
+	s := &Server{}
+	tests := []struct {
+		name     string
+		err      error
+		wantCode string
+	}{
+		{"paused", fmt.Errorf("Deployment ns/web: %w", k8score.ErrWorkloadPaused), errCodeWorkloadPaused},
+		{"already at the revision", fmt.Errorf("revision 2 of Deployment ns/web: %w", rollouts.ErrTemplateUnchanged), ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			s.writeWorkloadRollbackError(rec, http.StatusConflict, tc.err)
+			var body map[string]string
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode body: %v", err)
+			}
+			if rec.Code != http.StatusConflict || body["error_code"] != tc.wantCode || body["error"] != tc.err.Error() {
+				t.Fatalf("got %d %v, want 409 with error_code %q and the error text", rec.Code, body, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestWorkloadRollbackErrorStatus(t *testing.T) {
+	conflict := apierrors.NewConflict(schema.GroupResource{Group: "apps", Resource: "deployments"}, "web", errors.New("the object has been modified"))
+	tests := []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"workload changed mid-rollback", fmt.Errorf("Deployment ns/web changed while rolling back: %w", conflict), http.StatusConflict},
+		{"already at the revision", fmt.Errorf("revision 2 of Deployment ns/web: %w", rollouts.ErrTemplateUnchanged), http.StatusConflict},
+		{"paused", fmt.Errorf("Deployment ns/web: %w", k8score.ErrWorkloadPaused), http.StatusConflict},
+		{"missing revision", errors.New("revision 9 not found"), http.StatusNotFound},
+		{"unexpected", errors.New("boom"), http.StatusInternalServerError},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := workloadRollbackErrorStatus(tc.err); got != tc.want {
+				t.Errorf("status = %d, want %d", got, tc.want)
 			}
 		})
 	}

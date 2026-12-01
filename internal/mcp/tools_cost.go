@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,14 +12,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/capacity"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/opencost"
-	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
-	"github.com/skyhook-io/radar/pkg/prom"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 )
@@ -37,7 +38,8 @@ const (
 	// The denominator is allocation — max(requested, observed) — not the
 	// request, so the ratio caps at 100 and a low value is not by itself a
 	// defect. Neither fact is derivable from the numbers in the response.
-	costEfficiencyExplainer = "efficiencyPercent compares observed use against cost allocation, which is the greater of requested and observed usage — not against the request. It therefore caps at 100, and a low value is not by itself a defect or recoverable money (bursty workloads, P95-sized requests and HPA headroom all read low). Use get_rightsizing to judge whether a request should change; it applies OOM and HPA gating a ratio cannot."
+	costUsageWithheldGuidance = "efficiencyPercent and unusedRequestHourlyCost are null: the usage metrics could not be kept to this cluster in a metrics store several clusters share (usageClusterScope.note says why). The costs themselves are this cluster's; the waste figures are unmeasured, not zero."
+	costEfficiencyExplainer   = "efficiencyPercent compares observed use against cost allocation, which is the greater of requested and observed usage — not against the request. It therefore caps at 100, and a low value is not by itself a defect or recoverable money (bursty workloads, P95-sized requests and HPA headroom all read low). Use get_rightsizing to judge whether a request should change; it applies OOM and HPA gating a ratio cannot."
 	// Enumerating what the workload total leaves out would go stale: the
 	// namespace row's basis is the cost source's own total, which carries
 	// storage, network, shared and external cost on Kubecost.
@@ -93,7 +95,7 @@ type costTotals struct {
 	NodeMonthlyProjection      *nullableCost `json:"nodeMonthlyProjection,omitempty"`
 	UnallocatedCost            *nullableCost `json:"unallocatedHourlyCost,omitempty"`
 	UnusedRequestCost          *float64      `json:"unusedRequestHourlyCost,omitempty"`
-	StorageCost                float64       `json:"storageHourlyCost,omitempty"`
+	StorageCost                *nullableCost `json:"storageHourlyCost,omitempty"`
 	NetworkCost                float64       `json:"networkHourlyCost,omitempty"`
 	ClusterEfficiency          *nullableCost `json:"efficiencyPercent,omitempty"`
 }
@@ -112,12 +114,12 @@ func (c nullableCost) MarshalJSON() ([]byte, error) {
 }
 
 type namespaceCostRow struct {
-	Name        string  `json:"name"`
-	HourlyCost  float64 `json:"hourlyCost"`
-	CPUCost     float64 `json:"cpuHourlyCost"`
-	MemoryCost  float64 `json:"memoryHourlyCost"`
-	StorageCost float64 `json:"storageHourlyCost,omitempty"`
-	NetworkCost float64 `json:"networkHourlyCost,omitempty"`
+	Name        string        `json:"name"`
+	HourlyCost  float64       `json:"hourlyCost"`
+	CPUCost     float64       `json:"cpuHourlyCost"`
+	MemoryCost  float64       `json:"memoryHourlyCost"`
+	StorageCost *nullableCost `json:"storageHourlyCost,omitempty"`
+	NetworkCost float64       `json:"networkHourlyCost,omitempty"`
 	// Pointer: nil drops it when usage is unavailable, while a measured 0 stays.
 	UnusedRequestCost *float64 `json:"unusedRequestHourlyCost,omitempty"`
 	// Pointer, not omitempty: 0% is a measurement on a row using nothing.
@@ -223,8 +225,14 @@ type costResponse struct {
 	NodeCount      int `json:"nodeCount,omitempty"`
 	// NodesNotInCluster counts nodes the cost source still reports that the
 	// cluster no longer has, which is why their rows carry no pool.
-	NodesNotInCluster int      `json:"nodesNotInCluster,omitempty"`
-	Guidance          []string `json:"guidance,omitempty"`
+	NodesNotInCluster int `json:"nodesNotInCluster,omitempty"`
+	// ClusterScope says how metrics-store costs were kept to this cluster in
+	// a store several clusters share, or why they were withheld.
+	ClusterScope *pkgopencost.ClusterScope `json:"clusterScope,omitempty"`
+	// UsageClusterScope says why efficiency and unused-request cost are null
+	// when only the usage metrics could not be kept to this cluster.
+	UsageClusterScope *pkgopencost.ClusterScope `json:"usageClusterScope,omitempty"`
+	Guidance          []string                  `json:"guidance,omitempty"`
 }
 
 func handleGetCost(ctx context.Context, _ *mcp.CallToolRequest, input getCostInput) (*mcp.CallToolResult, any, error) {
@@ -276,9 +284,14 @@ func handleGetCost(ctx context.Context, _ *mcp.CallToolRequest, input getCostInp
 		return nil, nil, errors.New("kind and name go together — pass both to target one workload, or neither to rank the namespace's top spenders")
 	}
 
-	resp, err := costView(ctx, input, view, limit)
+	ctx = k8s.CaptureConnection(ctx)
+	set := connectionruntime.Capture(ctx)
+	resp, err := costView(ctx, set, input, view, limit)
 	if err != nil {
 		return nil, nil, err
+	}
+	if set.Cost.Closed() && resp.Reason != pkgopencost.ReasonAccessDenied {
+		return nil, nil, errors.New(opencost.ConnectionClosedMessage)
 	}
 	return toJSONResult(costResponseForDeadline(ctx, resp, view, input))
 }
@@ -299,46 +312,46 @@ func costResponseForDeadline(ctx context.Context, resp costResponse, view string
 		View: view, Namespace: input.Namespace, Range: input.Range,
 		Available: false, Reason: reasonCostDeadlineExceeded,
 		Remediation: costRemediation(reasonCostDeadlineExceeded),
-		Currency:    opencost.ResolveCurrency(),
+		Currency:    cmp.Or(resp.Currency, pkgopencost.DefaultCurrency),
 	}
 }
 
-func costView(ctx context.Context, input getCostInput, view string, limit int) (costResponse, error) {
+func costView(ctx context.Context, set connectionruntime.Set, input getCostInput, view string, limit int) (costResponse, error) {
 	switch view {
 	case "summary":
-		return costSummaryView(ctx, input, limit)
+		return costSummaryView(ctx, set, input, limit)
 	case "workloads":
-		return costWorkloadsView(ctx, input, limit)
+		return costWorkloadsView(ctx, set, input, limit)
 	case "nodes":
 		if strings.TrimSpace(input.Namespace) != "" {
 			return costResponse{}, fmt.Errorf("view=nodes is cluster-wide and takes no namespace — use view=summary with a namespace, or view=workloads, for namespace-scoped spend")
 		}
-		return costNodesView(ctx, input.Name, limit)
+		return costNodesView(ctx, set, input.Name, limit)
 	case "trend":
 		if !pkgopencost.SupportedTrendRange(input.Range) {
 			return costResponse{}, fmt.Errorf("unsupported range %q — use 6h, 24h (default), or 7d; anything else would silently return 24h", input.Range)
 		}
-		return costTrendView(ctx, input)
+		return costTrendView(ctx, set, input)
 	default:
 		return costResponse{}, fmt.Errorf("unknown view %q — use summary (cluster totals + per-namespace), workloads (one namespace, requires namespace), nodes, or trend", input.View)
 	}
 }
 
-func costSummaryView(ctx context.Context, input getCostInput, limit int) (costResponse, error) {
+func costSummaryView(ctx context.Context, set connectionruntime.Set, input getCostInput, limit int) (costResponse, error) {
 	base := costResponse{View: "summary", Namespace: input.Namespace}
 
 	requested := requestedNamespaces(input.Namespace)
 	allowed := scopedNamespacesForUser(ctx, requested)
 	if allowed != nil && len(allowed) == 0 {
-		return base.unavailable(deniedScopeReason(requested), opencost.ResolveCurrency(), ""), nil
+		return base.unavailable(deniedScopeReason(ctx, requested), set.Currency.Resolve(), ""), nil
 	}
 
 	// Selected() first on the success path: currency detection consults the
 	// selected source. The denial paths above resolve it directly — an
 	// explicit --opencost-currency override short-circuits detection, and the
 	// undetectable cases return the default without caching it.
-	connection, err := opencost.Selected(ctx)
-	currency := opencost.ResolveCurrency()
+	connection, err := set.Cost.Selected(ctx)
+	currency := set.Currency.Resolve()
 	if err != nil {
 		return base.unavailable(opencost.ConnectionFailureReason(err), currency, ""), nil
 	}
@@ -353,11 +366,11 @@ func costSummaryView(ctx context.Context, input getCostInput, limit int) (costRe
 			return base.unavailable(opencost.ConnectionFailureReason(err), currency, "kubecost"), nil
 		}
 	} else {
-		client, reason := promCostClient(ctx)
+		promCost, reason := promCostClient(ctx, set)
 		if reason != "" {
 			return base.unavailable(reason, currency, "prometheus"), nil
 		}
-		summary = pkgopencost.ComputeCostSummaryFromProm(ctx, client, pkgopencost.SummaryOptions{Currency: currency, SkipNodeCost: allowed != nil})
+		summary = promCost.Summary(ctx, pkgopencost.SummaryOptions{Currency: currency, SkipNodeCost: allowed != nil})
 		summary.Source = "prometheus"
 	}
 
@@ -376,13 +389,15 @@ func costSummaryView(ctx context.Context, input getCostInput, limit int) (costRe
 	resp.Window = summary.Window
 	resp.DataThrough = summary.DataThrough
 	resp.NamespaceScope = summary.NamespaceScope
+	resp.ClusterScope = summary.ClusterScope
+	resp.UsageClusterScope = summary.UsageClusterScope
 	if !summary.Available {
 		// FilterCostSummary reports a filtered-to-empty result as no_metrics,
 		// which otherwise renders as "install a cost source" for a source that
 		// is healthy and simply has no rows in the caller's namespaces.
 		if scopedEmptyResult(summary.Reason, summary.NamespaceScope) {
 			resp.Remediation = costScopeEmptyRemediation
-			resp.Guidance = costGuidance(summary.NamespaceScope, strings.TrimSpace(input.Namespace))
+			resp.Guidance = costGuidance(ctx, summary.NamespaceScope, strings.TrimSpace(input.Namespace))
 		} else {
 			resp.Remediation = costRemediation(summary.Reason)
 		}
@@ -398,7 +413,7 @@ func costSummaryView(ctx context.Context, input getCostInput, limit int) (costRe
 	}
 	resp.Totals.UnallocatedCost = &nullableCost{value: summary.TotalUnallocatedCost}
 	resp.Totals.UnusedRequestCost = measuredUnusedRequestCost(summary)
-	resp.Totals.StorageCost = roundHourly(summary.TotalStorageCost)
+	resp.Totals.StorageCost = storageCostField(summary.TotalStorageCost)
 	resp.Totals.NetworkCost = roundHourly(summary.TotalNetworkCost)
 	// Cluster efficiency is derived only from rows that HAVE usage evidence, so
 	// when none of them do the 0 it lands on is an absence, not a measurement.
@@ -413,19 +428,31 @@ func costSummaryView(ctx context.Context, input getCostInput, limit int) (costRe
 			HourlyCost:        roundHourly(row.HourlyCost),
 			CPUCost:           roundHourly(row.CPUCost),
 			MemoryCost:        roundHourly(row.MemoryCost),
-			StorageCost:       roundHourly(row.StorageCost),
+			StorageCost:       storageCostField(row.StorageCost),
 			NetworkCost:       roundHourly(row.NetworkCost),
 			UnusedRequestCost: measuredValue(row.IdleCost, row.UsageUnavailable),
 			Efficiency:        measuredValue(row.Efficiency, row.UsageUnavailable),
 			UsageUnavailable:  row.UsageUnavailable,
 		})
 	}
-	resp.Guidance = append(costGuidance(summary.NamespaceScope, strings.TrimSpace(input.Namespace)), costEfficiencyExplainer)
-	if partial := partialUsageGuidance(summary.Namespaces); partial != "" {
+	resp.Guidance = append(costGuidance(ctx, summary.NamespaceScope, strings.TrimSpace(input.Namespace)), costEfficiencyExplainer)
+	if partial := partialUsageGuidance(summary.Namespaces); partial != "" && !summary.EfficiencyUnavailable {
 		resp.Guidance = append(resp.Guidance, strings.TrimSpace(partial))
+	}
+	if summary.EfficiencyUnavailable {
+		resp.Guidance = append(resp.Guidance, costUsageWithheldGuidance)
 	}
 	resp.Guidance = append(resp.Guidance, costSplitGuidance(summary, len(summary.NamespaceScope) > 0)...)
 	return resp, nil
+}
+
+// storageCostField omits a measured zero, as before storage could be unknown,
+// and says null when the source could not price a volume.
+func storageCostField(cost *float64) *nullableCost {
+	if cost != nil && roundHourly(*cost) == 0 {
+		return nil
+	}
+	return &nullableCost{value: cost}
 }
 
 // measuredUnusedRequestCost is nil when no row has usage evidence, like
@@ -444,6 +471,9 @@ func costSplitGuidance(summary *pkgopencost.CostSummary, scoped bool) []string {
 		parts = append(parts, "On this source namespace rows and allocatedHourlyCost count CPU, memory and storage allocation only; GPU and network cost are not in them.")
 	}
 	parts = append(parts, costWasteExplainer)
+	if summary.TotalStorageCost == nil {
+		parts = append(parts, "storageHourlyCost is null where volume cost could not be calculated, usually because Prometheus lacks kube_persistentvolume_capacity_bytes from kube-state-metrics. Hourly totals on those rows leave storage out; this is not the same as no storage.")
+	}
 	if summary.TotalUnallocatedCost == nil {
 		if scoped {
 			parts = append(parts, "unallocatedHourlyCost is null: unrequested node capacity belongs to the cluster, not to a namespace.")
@@ -484,7 +514,7 @@ func allUsageUnavailable(rows []pkgopencost.NamespaceCost) bool {
 	return true
 }
 
-func costWorkloadsView(ctx context.Context, input getCostInput, limit int) (costResponse, error) {
+func costWorkloadsView(ctx context.Context, set connectionruntime.Set, input getCostInput, limit int) (costResponse, error) {
 	namespace := strings.TrimSpace(input.Namespace)
 	if namespace == "" {
 		return costResponse{}, fmt.Errorf("view=workloads needs a namespace — use view=summary first to find the expensive namespaces, then pass one here")
@@ -493,11 +523,11 @@ func costWorkloadsView(ctx context.Context, input getCostInput, limit int) (cost
 	base := costResponse{View: "workloads", Namespace: namespace}
 
 	if allowed := scopedNamespacesForUser(ctx, []string{namespace}); allowed != nil && len(allowed) == 0 {
-		return base.unavailable(deniedScopeReason([]string{namespace}), opencost.ResolveCurrency(), ""), nil
+		return base.unavailable(deniedScopeReason(ctx, []string{namespace}), set.Currency.Resolve(), ""), nil
 	}
 
-	connection, err := opencost.Selected(ctx)
-	currency := opencost.ResolveCurrency()
+	connection, err := set.Cost.Selected(ctx)
+	currency := set.Currency.Resolve()
 	if err != nil {
 		return base.unavailable(opencost.ConnectionFailureReason(err), currency, ""), nil
 	}
@@ -505,18 +535,18 @@ func costWorkloadsView(ctx context.Context, input getCostInput, limit int) (cost
 	var workloads *pkgopencost.WorkloadCostResponse
 	if connection.Source == opencost.SourceKubecost {
 		workloads, err = pkgopencost.ComputeKubecostWorkloads(ctx, connection.Client, namespace, pkgopencost.KubecostCurrentOptions{
-			Currency: currency, ClusterID: connection.ClusterID, Owners: opencost.BuildPodOwnerLookup(namespace),
+			Currency: currency, ClusterID: connection.ClusterID, Owners: set.Cost.BuildPodOwnerLookup(namespace),
 		})
 		if err != nil {
 			log.Printf("[mcp] Kubecost workloads failed for namespace %q: %s", k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(err.Error()))
 			return base.unavailable(opencost.ConnectionFailureReason(err), currency, "kubecost"), nil
 		}
 	} else {
-		client, reason := promCostClient(ctx)
+		promCost, reason := promCostClient(ctx, set)
 		if reason != "" {
 			return base.unavailable(reason, currency, "prometheus"), nil
 		}
-		workloads = pkgopencost.ComputeWorkloadsFromProm(ctx, client, namespace, opencost.BuildPodOwnerLookup(namespace))
+		workloads = promCost.Workloads(ctx, namespace, set.Cost.BuildPodOwnerLookup(namespace))
 		workloads.Currency = currency
 		workloads.Source = "prometheus"
 	}
@@ -527,6 +557,8 @@ func costWorkloadsView(ctx context.Context, input getCostInput, limit int) (cost
 	resp.Source = workloads.Source
 	resp.Currency = workloads.Currency
 	resp.DataThrough = workloads.DataThrough
+	resp.ClusterScope = workloads.ClusterScope
+	resp.UsageClusterScope = workloads.UsageClusterScope
 	// Unavailable paths carry no window; the agent still needs to state what
 	// window the call was for.
 	resp.Window = workloads.Window
@@ -595,6 +627,9 @@ func costWorkloadsView(ctx context.Context, input getCostInput, limit int) (cost
 		totalsExplainer = costSelectedWorkloadTotalExplainer + " " + costWorkloadTotalExplainer
 	}
 	resp.Guidance = []string{costRateExplainer, totalsExplainer, costEfficiencyExplainer}
+	if workloads.EfficiencyUnavailable {
+		resp.Guidance = append(resp.Guidance, costUsageWithheldGuidance)
+	}
 	return resp, nil
 }
 
@@ -627,15 +662,16 @@ func scopedEmptyResult(reason string, scope []string) bool {
 	return reason == pkgopencost.ReasonNoMetrics && len(scope) > 0
 }
 
-func costNodesView(ctx context.Context, name string, limit int) (costResponse, error) {
+func costNodesView(ctx context.Context, set connectionruntime.Set, name string, limit int) (costResponse, error) {
+	conn := k8s.BoundOrCurrent(ctx)
 	base := costResponse{View: "nodes"}
 
 	if !canReadClusterScopedKind(ctx, "Node", "", "list") {
-		return base.unavailable(pkgopencost.ReasonAccessDenied, opencost.ResolveCurrency(), ""), nil
+		return base.unavailable(pkgopencost.ReasonAccessDenied, set.Currency.Resolve(), ""), nil
 	}
 
-	connection, err := opencost.Selected(ctx)
-	currency := opencost.ResolveCurrency()
+	connection, err := set.Cost.Selected(ctx)
+	currency := set.Currency.Resolve()
 	if err != nil {
 		return base.unavailable(opencost.ConnectionFailureReason(err), currency, ""), nil
 	}
@@ -650,11 +686,11 @@ func costNodesView(ctx context.Context, name string, limit int) (costResponse, e
 			return base.unavailable(opencost.ConnectionFailureReason(err), currency, "kubecost"), nil
 		}
 	} else {
-		client, reason := promCostClient(ctx)
+		promCost, reason := promCostClient(ctx, set)
 		if reason != "" {
 			return base.unavailable(reason, currency, "prometheus"), nil
 		}
-		nodes = pkgopencost.ComputeNodeCosts(ctx, client)
+		nodes = promCost.Nodes(ctx)
 		nodes.Currency = currency
 		nodes.Source = "prometheus"
 	}
@@ -665,6 +701,7 @@ func costNodesView(ctx context.Context, name string, limit int) (costResponse, e
 	resp.Source = nodes.Source
 	resp.Currency = nodes.Currency
 	resp.DataThrough = nodes.DataThrough
+	resp.ClusterScope = nodes.ClusterScope
 	resp.Window = nodes.Window
 	if !nodes.Available {
 		resp.Remediation = costRemediation(nodes.Reason)
@@ -702,7 +739,9 @@ func costNodesView(ctx context.Context, name string, limit int) (costResponse, e
 			HourlyCost:   roundHourly(row.HourlyCost),
 		})
 	}
-	resp.NodesNotInCluster = labelNodeRows(resp.Nodes, selected, cachedNode)
+	resp.NodesNotInCluster = labelNodeRows(resp.Nodes, selected, func(name string) (*corev1.Node, bool) {
+		return cachedNode(conn.ResourceCache(), name)
+	})
 	resp.Guidance = nodeCostGuidance(resp.NodesNotInCluster)
 	if name != "" {
 		resp.Guidance = append(resp.Guidance, "Totals cover only the selected node; omit name to get the whole fleet.")
@@ -726,8 +765,7 @@ type nodeLookup func(name string) (node *corev1.Node, known bool)
 
 // cachedNode reads a node from the informer cache. known is false when the
 // cache cannot answer, which must not be counted as a node that is gone.
-func cachedNode(name string) (*corev1.Node, bool) {
-	cache := k8s.GetResourceCache()
+func cachedNode(cache *k8s.ResourceCache, name string) (*corev1.Node, bool) {
 	if cache == nil {
 		return nil, false
 	}
@@ -764,17 +802,17 @@ func labelNodeRows(returned []nodeCostRow, all []pkgopencost.NodeCost, lookup no
 	return missing
 }
 
-func costTrendView(ctx context.Context, input getCostInput) (costResponse, error) {
+func costTrendView(ctx context.Context, set connectionruntime.Set, input getCostInput) (costResponse, error) {
 	base := costResponse{View: "trend", Namespace: input.Namespace, Range: input.Range}
 
 	requested := requestedNamespaces(input.Namespace)
 	allowed := scopedNamespacesForUser(ctx, requested)
 	if allowed != nil && len(allowed) == 0 {
-		return base.unavailable(deniedScopeReason(requested), opencost.ResolveCurrency(), ""), nil
+		return base.unavailable(deniedScopeReason(ctx, requested), set.Currency.Resolve(), ""), nil
 	}
 
-	connection, err := opencost.Selected(ctx)
-	currency := opencost.ResolveCurrency()
+	connection, err := set.Cost.Selected(ctx)
+	currency := set.Currency.Resolve()
 	if err != nil {
 		return base.unavailable(opencost.ConnectionFailureReason(err), currency, ""), nil
 	}
@@ -789,11 +827,11 @@ func costTrendView(ctx context.Context, input getCostInput) (costResponse, error
 			return base.unavailable(opencost.ConnectionFailureReason(err), currency, "kubecost"), nil
 		}
 	} else {
-		client, reason := promCostClient(ctx)
+		promCost, reason := promCostClient(ctx, set)
 		if reason != "" {
 			return base.unavailable(reason, currency, "prometheus"), nil
 		}
-		trend = pkgopencost.ComputeCostTrendFromProm(ctx, client, pkgopencost.TrendPromOptions{
+		trend = promCost.Trend(ctx, pkgopencost.TrendPromOptions{
 			Range: input.Range, Namespaces: allowed,
 		})
 		trend.Currency = currency
@@ -806,6 +844,7 @@ func costTrendView(ctx context.Context, input getCostInput) (costResponse, error
 	resp.Source = trend.Source
 	resp.Currency = trend.Currency
 	resp.DataThrough = trend.DataThrough
+	resp.ClusterScope = trend.ClusterScope
 	// Keep the echoed request: the backends return an empty Range on their
 	// failure paths, and dropping it leaves an agent that asked for 7d unable
 	// to tell which range failed.
@@ -813,7 +852,7 @@ func costTrendView(ctx context.Context, input getCostInput) (costResponse, error
 		resp.Range = trend.Range
 	}
 	resp.NamespaceScope = allowed
-	resp.Guidance = costTrendGuidance(allowed, strings.TrimSpace(input.Namespace))
+	resp.Guidance = costTrendGuidance(ctx, allowed, strings.TrimSpace(input.Namespace))
 	if !trend.Available {
 		if scopedEmptyResult(trend.Reason, allowed) {
 			resp.Remediation = costScopeEmptyRemediation
@@ -966,20 +1005,20 @@ func changePercent(points int, start, end float64) *float64 {
 //
 // PromForMCP, not Prom: the shared Prom() client carries a 10s socket backstop
 // sized for REST callers, which a 7d trend query on a large cluster outruns.
-func promCostClient(ctx context.Context) (*prom.Client, string) {
-	client, connectionErr := prometheuspkg.ClientForOperation()
+func promCostClient(ctx context.Context, set connectionruntime.Set) (opencost.PromCost, string) {
+	client, connectionErr := set.MetricsClient()
 	if connectionErr != nil {
-		return nil, opencost.ConnectionFailureReason(connectionErr)
+		return opencost.PromCost{}, opencost.ConnectionFailureReason(connectionErr)
 	}
 	if _, _, err := client.EnsureConnected(ctx); err != nil {
 		log.Printf("[mcp] Prometheus EnsureConnected failed for cost query: %v", err)
-		return nil, opencost.ConnectionFailureReason(err)
+		return opencost.PromCost{}, opencost.ConnectionFailureReason(err)
 	}
-	promClient := client.PromForMCP()
-	if promClient == nil {
-		return nil, pkgopencost.ReasonNoPrometheus
+	promCost := opencost.NewMCPPromCost(client)
+	if promCost.Store == nil {
+		return opencost.PromCost{}, pkgopencost.ReasonNoPrometheus
 	}
-	return promClient, ""
+	return promCost, ""
 }
 
 func requestedNamespaces(namespace string) []string {
@@ -1030,7 +1069,7 @@ func truncateRows[T any](rows []T, limit int) ([]T, bool) {
 
 func costRemediation(reason string) string {
 	switch reason {
-	case ReasonOutsideNamespaceScope:
+	case ReasonOutsideNamespacePin:
 		// The pinned namespace is not named: this caller was denied, and may have
 		// no access to it either.
 		return "radar is pinned to a single namespace with --namespace-scope, so it cannot report on the requested scope. This is a startup flag, not a permissions problem — restart radar without --namespace-scope for cluster-wide cost."
@@ -1065,6 +1104,14 @@ func costRemediation(reason string) string {
 		return "The cost source has not retained enough history for this range. Try a shorter range, or wait for it to accumulate."
 	case pkgopencost.ReasonNotFound:
 		return "The requested resource no longer exists."
+	case pkgopencost.ReasonMetricsPortForwardDisabled:
+		return "Automatic port-forwarding is turned off, and Radar can't reach Prometheus directly, so OpenCost metrics are unavailable. Set a metrics URL for this cluster in Radar's Settings → Metrics."
+	case pkgopencost.ReasonKubecostPortForwardDisabled:
+		return "Automatic port-forwarding is turned off, so Radar can't reach the Kubecost Aggregator it found in this cluster. Set the Kubecost URL for this cluster in Radar's Settings → Cost."
+	case pkgopencost.ReasonClusterScope:
+		return "The metrics store holds several clusters and Radar could not keep these costs to this one, so it withholds them rather than report another cluster's spend; this is not zero cost. clusterScope.note says why. Fix: set --prometheus-cluster-label (Helm traffic.prometheusClusterLabels) to a label every OpenCost and kube-state-metrics series carries."
+	case pkgopencost.ReasonPartialData:
+		return "The metrics store answered a cost query only partially (a backend may be down), so Radar withholds totals that could be missing series. Retry shortly; if it persists, check the metrics store's health."
 	case pkgopencost.ReasonQueryError, pkgopencost.ReasonSourceUnavailable:
 		return "The selected cost source's connection or query failed. For OpenCost metrics, check Radar's Metrics connection status; for Kubecost, check its URL, network path and backend health."
 	default:
@@ -1076,16 +1123,16 @@ func costRemediation(reason string) string {
 // — reporting an explicit namespace filter as a permission limit would have an
 // agent tell the user their access is restricted when they simply asked for one
 // namespace.
-func costGuidance(scope []string, requestedNamespace string) []string {
-	return withScopeGuidance(costRateExplainer, scope, requestedNamespace)
+func costGuidance(ctx context.Context, scope []string, requestedNamespace string) []string {
+	return withScopeGuidance(ctx, costRateExplainer, scope, requestedNamespace)
 }
 
 // costTrendGuidance leaves out the monthly projection: trend carries no totals.
-func costTrendGuidance(scope []string, requestedNamespace string) []string {
-	return withScopeGuidance(costHourlyExplainer, scope, requestedNamespace)
+func costTrendGuidance(ctx context.Context, scope []string, requestedNamespace string) []string {
+	return withScopeGuidance(ctx, costHourlyExplainer, scope, requestedNamespace)
 }
 
-func withScopeGuidance(rate string, scope []string, requestedNamespace string) []string {
+func withScopeGuidance(ctx context.Context, rate string, scope []string, requestedNamespace string) []string {
 	if len(scope) == 0 {
 		return []string{rate}
 	}
@@ -1094,7 +1141,7 @@ func withScopeGuidance(rate string, scope []string, requestedNamespace string) [
 	}
 	// The pin is checked before RBAC: both narrow the scope identically, and
 	// only the pin is knowable from configuration rather than from the answer.
-	if pinned, ok := NamespacePinned(); ok {
+	if pinned, ok := NamespacePinned(ctx); ok {
 		return []string{rate, fmt.Sprintf(costPinnedViewFmt, pinned)}
 	}
 	return []string{rate, fmt.Sprintf(costPartialViewFmt, len(scope))}

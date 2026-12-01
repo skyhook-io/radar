@@ -780,6 +780,12 @@ export function investigationPaneCenteredScrollTop({
   return Math.max(0, Math.min(centered, contentHeight - viewportHeight));
 }
 
+/** A hosted private run opened through a proposal assignment. The reviewer
+ * may decide that proposal, but cannot operate the investigator's session. */
+export function isPrivateRunReviewer(run: RunSummary): boolean {
+  return run.visibility === "private" && run.ownedByMe === false;
+}
+
 export function canStopInvestigation(
   run: RunSummary,
   busy: boolean,
@@ -791,12 +797,42 @@ export function canStopInvestigation(
   const transcriptTerminal =
     latestTurnStatus === "done" || latestTurnStatus === "error";
   return (
+    !isPrivateRunReviewer(run) &&
     run.trigger !== "background" &&
     run.status !== "stale" &&
     run.status !== "stopping" &&
     !gone &&
     !transcriptTerminal &&
     (busy || run.status === "running")
+  );
+}
+
+// The hand-off resumes the agent's own session, so it waits until no turn is
+// writing to that session. A finished transcript outranks a run summary that
+// still says running, as for Stop; stopping does not, because Stop writes its
+// terminal frame before the agent process has exited.
+export function canContinueInOwnAgent(input: {
+  run: RunSummary;
+  busy: boolean;
+  requestPending: boolean;
+  gone: boolean;
+  streamReady: boolean;
+  verificationPending: boolean;
+  latestTurnStatus?: Turn["status"];
+}): boolean {
+  const { run, latestTurnStatus } = input;
+  const transcriptTerminal =
+    latestTurnStatus === "done" || latestTurnStatus === "error";
+  return (
+    !isPrivateRunReviewer(run) &&
+    input.streamReady &&
+    !input.busy &&
+    !input.requestPending &&
+    !input.verificationPending &&
+    !input.gone &&
+    run.status !== "stopping" &&
+    latestTurnStatus !== "running" &&
+    (transcriptTerminal || run.status !== "running")
   );
 }
 
@@ -813,6 +849,7 @@ export function canContinueInvestigation(
     transcriptTerminal;
   return (
     !gone &&
+    !isPrivateRunReviewer(run) &&
     run.status !== "stale" &&
     run.status !== "stopping" &&
     (run.canContinue !== false || summaryIsLaggingTerminalTranscript)

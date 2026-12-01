@@ -57,7 +57,7 @@ func discoverConfigDependencies(disc *k8s.ResourceDiscovery) configDependencies 
 	return deps
 }
 
-func configReferencesComplete(cache *k8s.ResourceCache, kind, ns string, scope *ReadScope, deps configDependencies) bool {
+func configReferencesComplete(cache *k8s.ResourceCache, dynamic *k8s.DynamicResourceCache, kind, ns string, scope *ReadScope, deps configDependencies) bool {
 	if !deps.complete[kind] {
 		return false
 	}
@@ -72,7 +72,6 @@ func configReferencesComplete(cache *k8s.ResourceCache, kind, ns string, scope *
 			return false
 		}
 	}
-	dynamic := k8s.GetDynamicResourceCache()
 	for _, res := range deps.resources {
 		gvr := schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 		dependency := configRefDependencies[gvr.GroupResource()]
@@ -101,7 +100,7 @@ func configReferencesComplete(cache *k8s.ResourceCache, kind, ns string, scope *
 	return true
 }
 
-func collectConfigEvidence(cache *k8s.ResourceCache, input *bp.CheckInput, namespaces []string, scope *ReadScope) *bp.ConfigReferenceEvidence {
+func collectConfigEvidence(cache *k8s.ResourceCache, discovery *k8s.ResourceDiscovery, dynamic *k8s.DynamicResourceCache, input *bp.CheckInput, namespaces []string, scope *ReadScope) *bp.ConfigReferenceEvidence {
 	result := &bp.ConfigReferenceEvidence{CompleteNamespaces: map[string][]string{}, ReflectionsComplete: map[string]bool{}}
 	metadata := func(input *bp.CheckInput) []configrefs.Object {
 		var objects []configrefs.Object
@@ -125,7 +124,7 @@ func collectConfigEvidence(cache *k8s.ResourceCache, input *bp.CheckInput, names
 			evidenceNamespaces = scope.Namespaces
 		}
 	}
-	deps := discoverConfigDependencies(k8s.GetResourceDiscovery())
+	deps := discoverConfigDependencies(discovery)
 	var deployments []*appsv1.Deployment
 	if typedConfigCoverage(cache, "deployments", "") && (scope == nil || scope.Namespaces == nil) {
 		deployments = ListNamespaced(cache.Deployments(), nil)
@@ -134,14 +133,14 @@ func collectConfigEvidence(cache *k8s.ResourceCache, input *bp.CheckInput, names
 		deployments = nil
 	}
 	// No ClusterIssuers means their controller's credential namespace is irrelevant.
-	if dynamic := k8s.GetDynamicResourceCache(); deps.clusterIssuerNamespaces == nil && dynamic != nil {
+	if deps.clusterIssuerNamespaces == nil && dynamic != nil {
 		for _, res := range deps.resources {
 			if res.Group != "cert-manager.io" || res.Name != "clusterissuers" {
 				continue
 			}
 			gvr := schema.GroupVersionResource{Group: res.Group, Version: res.Version, Resource: res.Name}
 			if scope.allows(gvr, "") && dynamic.IsClusterWideSynced(gvr) {
-				if issuers, err := dynamic.ListWatched(gvr); err == nil && len(issuers) == 0 {
+				if issuers, err := dynamic.ListWatchedReadOnly(gvr); err == nil && len(issuers) == 0 {
 					deps.clusterIssuerNamespaces = []string{}
 				}
 			}
@@ -155,12 +154,12 @@ func collectConfigEvidence(cache *k8s.ResourceCache, input *bp.CheckInput, names
 				continue
 			}
 			seen[object.Namespace] = true
-			if typedConfigCoverage(cache, resource, object.Namespace) && configReferencesComplete(cache, kind, object.Namespace, scope, deps) {
+			if typedConfigCoverage(cache, resource, object.Namespace) && configReferencesComplete(cache, dynamic, kind, object.Namespace, scope, deps) {
 				result.CompleteNamespaces[kind] = append(result.CompleteNamespaces[kind], object.Namespace)
 			}
 		}
 		if reflectors {
-			result.ReflectionsComplete[kind] = typedConfigCoverage(cache, resource, "") && configReferencesComplete(cache, kind, "", scope, deps) && (kind != "Secret" || hasCompleteSecretInput(cache, nil, scope))
+			result.ReflectionsComplete[kind] = typedConfigCoverage(cache, resource, "") && configReferencesComplete(cache, dynamic, kind, "", scope, deps) && (kind != "Secret" || hasCompleteSecretInput(cache, nil, scope))
 		}
 	}
 	// Read after the readiness checks: an earlier subject snapshot can predate
@@ -174,7 +173,7 @@ func collectConfigEvidence(cache *k8s.ResourceCache, input *bp.CheckInput, names
 		result.Objects = metadata(evidence)
 	}
 	result.Refs = bp.CollectConfigObjectRefs(evidence)
-	result.Refs = append(result.Refs, listDynamicConfigObjectRefs(evidenceNamespaces, dynamicConfigRefOptions{Scope: scope, ServiceAccounts: evidence.ServiceAccounts, Deployments: deployments})...)
+	result.Refs = append(result.Refs, listDynamicConfigObjectRefs(dynamic, evidenceNamespaces, dynamicConfigRefOptions{Scope: scope, ServiceAccounts: evidence.ServiceAccounts, Deployments: deployments})...)
 	result.Refs = slices.DeleteFunc(result.Refs, func(ref bp.ConfigObjectRef) bool {
 		return !scope.allows(schema.GroupVersionResource{Resource: strings.ToLower(ref.Kind) + "s"}, ref.Namespace)
 	})

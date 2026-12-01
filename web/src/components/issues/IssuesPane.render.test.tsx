@@ -1,14 +1,19 @@
+// @vitest-environment jsdom
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderToString } from 'react-dom/server'
-import { MemoryRouter } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, RouterProvider } from 'react-router-dom'
+import type { IssueAppInventoryRow } from '@skyhook-io/k8s-ui/components/issues'
 import type { IssuesResponse, SubjectIssuesResponse } from '../../api/client'
 import { IssuesPane } from './IssuesPane'
 
 const state = vi.hoisted(() => ({
+  applications: vi.fn<() => { data?: { applications: IssueAppInventoryRow[] } }>(() => ({})),
   fleet: { data: undefined as IssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
   subject: { data: undefined as SubjectIssuesResponse | undefined, isLoading: false, error: null as Error | null, dataUpdatedAt: 0, refetch: vi.fn() },
 }))
-vi.mock('../../api/client', () => ({ useIssues: () => state.fleet, useSubjectIssues: () => state.subject, useClusterInfo: () => ({ data: undefined }) }))
+vi.mock('../../api/client', () => ({ useApplications: state.applications, useIssues: () => state.fleet, useSubjectIssues: () => state.subject, useIssueCorrelation: () => ({ data: undefined, error: null, isFetching: false, dataUpdatedAt: 0, refetch: vi.fn() }), useIssueRowChanges: () => undefined, useClusterInfo: () => ({ data: undefined }) }))
 // The Radar Cloud hints are off here; their gating has its own tests.
 vi.mock('../cloudHints/cloudHints', () => ({ useCloudHintsEnabled: () => false }))
 vi.mock('../diagnose/DiagnoseContext', () => ({ useDiagnose: () => ({ setupState: 'ready', unavailableReason: '' }) }))
@@ -16,6 +21,8 @@ vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: undef
 vi.mock('../../contexts/CapabilitiesContext', () => ({ useCapabilitiesContext: () => ({}) }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected' } }) }))
 vi.mock('../diagnose/LocalDiagnoseAction', () => ({ IssueDiagnoseButton: () => null }))
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 const subjectUrl = '/issues?kind=Pod&resource=db%2Fpg-1'
 const issue = {
@@ -28,11 +35,80 @@ function render(url = subjectUrl, namespaces: string[] = []) {
 }
 
 beforeEach(() => {
+  state.applications.mockClear()
   state.fleet = { data: undefined, isLoading: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() }
   state.subject = { data: { issues: [issue], coverage: 'ok' }, isLoading: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() }
 })
 
 describe('Issues page query ownership', () => {
+  it('only requests scoped application inventory for lists that can group', () => {
+    state.fleet.data = { issues: [issue] }
+    render('/issues', ['db'])
+    expect(state.applications).toHaveBeenLastCalledWith(['db'], { enabled: false })
+    state.fleet.data.issues.push({ ...issue, id: 'other' })
+    render('/issues', ['db'])
+    expect(state.applications).toHaveBeenLastCalledWith(['db'], { enabled: true })
+    render(subjectUrl, ['db'])
+    expect(state.applications).toHaveBeenLastCalledWith(['db'], { enabled: false })
+  })
+
+  it('links the panel to its exact application within the selected namespaces', () => {
+    const key = 'helm/db/checkout+api'
+    const workload = { kind: 'Deployment', name: 'checkout-api', namespace: 'db', group: 'apps' }
+    state.applications.mockReturnValueOnce({ data: { applications: [{ key, name: 'checkout', workloads: [workload] }] } })
+    const first = { ...issue, ...workload, grouping_scope: 'workload' }
+    state.fleet.data = { issues: [first, { ...first, id: 'other' }] }
+
+    const container = document.createElement('div')
+    container.innerHTML = render('/issues?issue=other', ['db', 'test'])
+    const link = container.querySelector<HTMLAnchorElement>('h2 a')!
+    expect(link.textContent).toBe('Open checkout application')
+    const url = new URL(link.href)
+    expect(url.pathname).toBe('/applications')
+    expect(Object.fromEntries(url.searchParams)).toEqual({ app: key, namespaces: 'db,test' })
+  })
+
+  it('replaces a link when triaging and reveals the next linked issue through an active filter', async () => {
+    state.fleet.data = { issues: [issue, { ...issue, id: 'replicas', severity: 'warning', reason: 'Unavailable' }] }
+    const router = createMemoryRouter([
+      { path: '/', element: <div>Home</div> },
+      { path: '/issues', element: <IssuesPane namespaces={['db']} onNavigateToResource={() => {}} /> },
+    ], { initialEntries: ['/', '/issues?namespaces=db&issue=pod-failed'], initialIndex: 1 })
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const row = (id: string) => container.querySelector(`[data-app-issue-row=":${id}"]`)
+    const toggle = (id: string) => row(id)!.querySelector<HTMLElement>('[role=button][aria-expanded]')!
+    try {
+      await act(async () => { root.render(<RouterProvider router={router} />) })
+      expect(toggle('pod-failed').getAttribute('aria-expanded')).toBe('true')
+      await act(async () => { toggle('replicas').click() })
+      expect(router.state.location.search).toBe('?namespaces=db')
+      expect(toggle('replicas').getAttribute('aria-expanded')).toBe('true')
+      await act(async () => { await router.navigate(-1) })
+      expect(router.state.location.pathname).toBe('/')
+
+      await act(async () => { await router.navigate('/issues?namespaces=db&issue=replicas') })
+      const critical = [...container.querySelectorAll('button')].find(button => button.textContent === '1Critical')!
+      await act(async () => { critical.click() })
+      expect(row('replicas')).toBeNull()
+      expect(router.state.location.search).toBe('?namespaces=db')
+      await act(async () => { await router.navigate('/issues?namespaces=db&issue=replicas') })
+      expect(toggle('replicas').getAttribute('aria-expanded')).toBe('true')
+      expect(row('pod-failed')).toBeTruthy()
+    } finally {
+      await act(async () => { root.unmount() })
+      router.dispose()
+    }
+  })
+
+  it('explains a missing issue link while keeping the current issues visible', () => {
+    state.fleet.data = { issues: [issue] }
+    const html = render('/issues?issue=absent')
+    expect(html).toContain('The linked issue is outside the current results.')
+    expect(html).toContain(issue.message)
+    expect(render('/issues?issue=pod-failed')).not.toContain('outside the current results')
+  })
+
   it.each(['loading', 'failed'] as const)('renders subject results while the fleet query is %s', (fleetState) => {
     state.fleet.isLoading = fleetState === 'loading'
     state.fleet.error = fleetState === 'failed' ? new Error('Fleet unavailable') : null
@@ -87,7 +163,7 @@ describe('Issues page when Radar could not read Helm releases', () => {
     const html = text(render('/issues'))
     expect(html).toContain('No issues found')
     expect(html).toContain(line)
-    expect(html).not.toContain('Nothing broken right now')
+    expect(html).not.toContain('No issues detected')
     expect(html.split(line).length - 1).toBe(1)
   })
 
@@ -106,7 +182,7 @@ describe('Issues page when Radar could not read Helm releases', () => {
     expect(html).toContain(line)
     expect(html).toContain('Check again')
     expect(html).not.toContain('Failed to load issues')
-    expect(html).not.toContain('Nothing broken right now')
+    expect(html).not.toContain('No issues detected')
     if (hasRows) expect(html).toContain('The selected Pod keeps crashing')
   })
 
@@ -115,7 +191,7 @@ describe('Issues page when Radar could not read Helm releases', () => {
     state.fleet.error = new Error('Refresh unavailable')
     const html = text(render('/issues'))
     expect(html).toContain('No issues in the last successful result')
-    expect(html).not.toContain('Nothing broken right now')
+    expect(html).not.toContain('No issues detected')
     expect(html).not.toContain('Failed to load issues')
   })
 
@@ -125,13 +201,13 @@ describe('Issues page when Radar could not read Helm releases', () => {
     expect(html).toContain('No issues found')
     expect(html).toContain("Some issue checks couldn't run, so issues may be missing.")
     expect(html).not.toContain('some-new-source')
-    expect(html).not.toContain('Nothing broken right now')
+    expect(html).not.toContain('No issues detected')
   })
 
   it('keeps the all-clear for a Radar that read Helm or predates the field', () => {
     state.fleet.data = { issues: [], total: 0, total_matched: 0 }
     const html = text(render('/issues'))
-    expect(html).toContain('Nothing broken right now')
+    expect(html).toContain('No issues detected')
     expect(html).not.toContain('couldn')
   })
 })

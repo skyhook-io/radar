@@ -1,4 +1,5 @@
 import type { APIResource } from '../types'
+import { splitCamelCase } from './format'
 
 // Group resources by category for sidebar display
 export interface ResourceCategory {
@@ -9,10 +10,10 @@ export interface ResourceCategory {
 // Known core resource categories
 const WORKLOAD_KINDS = ['Pod', 'Deployment', 'Rollout', 'DaemonSet', 'StatefulSet', 'ReplicaSet', 'Job', 'CronJob']
 const NETWORKING_KINDS = ['Service', 'Ingress', 'IngressClass', 'NetworkPolicy', 'Endpoints', 'EndpointSlice']
-const CONFIG_KINDS = ['ConfigMap', 'Secret', 'HorizontalPodAutoscaler', 'PodDisruptionBudget', 'LimitRange', 'ResourceQuota', 'PriorityClass', 'RuntimeClass', 'Lease', 'MutatingWebhookConfiguration', 'ValidatingWebhookConfiguration']
+const CONFIG_KINDS = ['ConfigMap', 'Secret', 'HorizontalPodAutoscaler', 'PodDisruptionBudget', 'LimitRange', 'ResourceQuota', 'PriorityClass', 'RuntimeClass', 'Lease', 'MutatingWebhookConfiguration', 'ValidatingWebhookConfiguration', 'ValidatingAdmissionPolicy', 'ValidatingAdmissionPolicyBinding', 'MutatingAdmissionPolicy', 'MutatingAdmissionPolicyBinding']
 const STORAGE_KINDS = ['PersistentVolumeClaim', 'PersistentVolume', 'StorageClass', 'VolumeAttachment']
 const ACCESS_CONTROL_KINDS = ['ServiceAccount', 'Role', 'ClusterRole', 'RoleBinding', 'ClusterRoleBinding']
-const CLUSTER_KINDS = ['Node', 'Namespace', 'Event']
+const CLUSTER_KINDS = ['Node', 'Namespace', 'Event', 'CustomResourceDefinition']
 const CORE_CATEGORY_NAMES = new Set(['Workloads', 'Networking', 'Configuration', 'Storage', 'Access Control', 'Cluster'])
 // Core resources that must always be present (fallback if API discovery misses them)
 export const CORE_RESOURCES: APIResource[] = [
@@ -46,6 +47,8 @@ export const CORE_RESOURCES: APIResource[] = [
   { group: 'networking.k8s.io', version: 'v1', kind: 'IngressClass', name: 'ingressclasses', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
   { group: 'admissionregistration.k8s.io', version: 'v1', kind: 'MutatingWebhookConfiguration', name: 'mutatingwebhookconfigurations', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
   { group: 'admissionregistration.k8s.io', version: 'v1', kind: 'ValidatingWebhookConfiguration', name: 'validatingwebhookconfigurations', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
+  { group: 'admissionregistration.k8s.io', version: 'v1', kind: 'ValidatingAdmissionPolicy', name: 'validatingadmissionpolicies', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
+  { group: 'admissionregistration.k8s.io', version: 'v1', kind: 'ValidatingAdmissionPolicyBinding', name: 'validatingadmissionpolicybindings', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
   { group: 'scheduling.k8s.io', version: 'v1', kind: 'PriorityClass', name: 'priorityclasses', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
   { group: 'node.k8s.io', version: 'v1', kind: 'RuntimeClass', name: 'runtimeclasses', namespaced: false, isCrd: false, verbs: ['list', 'get', 'watch'] },
   { group: 'coordination.k8s.io', version: 'v1', kind: 'Lease', name: 'leases', namespaced: true, isCrd: false, verbs: ['list', 'get', 'watch'] },
@@ -55,6 +58,8 @@ export const CORE_RESOURCES: APIResource[] = [
 
 // These identities are built-in but must not become always-present sidebar rows.
 const ADDITIONAL_BUILTIN_IDENTITIES: Record<string, string> = {
+  mutatingadmissionpolicy: 'admissionregistration.k8s.io', mutatingadmissionpolicies: 'admissionregistration.k8s.io',
+  mutatingadmissionpolicybinding: 'admissionregistration.k8s.io', mutatingadmissionpolicybindings: 'admissionregistration.k8s.io',
   endpoints: '',
   controllerrevision: 'apps', controllerrevisions: 'apps',
   resourceclaim: 'resource.k8s.io', resourceclaims: 'resource.k8s.io',
@@ -98,6 +103,11 @@ export function findAPIResourceForRoute(
     ?? resources?.find(matchesRoute)
 }
 
+export function supportsWorkloadLogAction(plural: string, group?: string, replicaSetLogs = false): boolean {
+  return ['deployments', 'statefulsets', 'daemonsets', 'workflows', 'cronjobs', 'cronworkflows', 'workflowtemplates', 'clusterworkflowtemplates', 'scaledjobs'].includes(plural) ||
+    isCoreBatchJob(plural, group) || (replicaSetLogs && plural === 'replicasets' && group === 'apps')
+}
+
 export function isCoreBatchJob(kind: string, group?: string): boolean {
   const normalizedKind = kind.toLowerCase()
   return (normalizedKind === 'job' || normalizedKind === 'jobs') && (!group || group === 'batch')
@@ -137,7 +147,6 @@ export function categorizeResources(resources: APIResource[]): ResourceCategory[
   const storage = coreResources.filter(r => STORAGE_KINDS.includes(r.kind))
   const accessControl = coreResources.filter(r => ACCESS_CONTROL_KINDS.includes(r.kind))
   const cluster = coreResources.filter(r => CLUSTER_KINDS.includes(r.kind))
-  const otherKubernetesAPIs = coreResources.filter(r => r.featured)
 
   const crds = uniqueResources.filter(r => r.isCrd)
   const crdGroups = new Map<string, APIResource[]>()
@@ -153,7 +162,8 @@ export function categorizeResources(resources: APIResource[]): ResourceCategory[
   addToCategory('Storage', storage)
   addToCategory('Access Control', accessControl)
   addToCategory('Cluster', cluster)
-  addToCategory('Other Kubernetes APIs', otherKubernetesAPIs)
+  const categorized = new Set([...categoryMap.values()].flat())
+  addToCategory('Other Kubernetes APIs', coreResources.filter(r => r.featured && !categorized.has(r)))
 
   for (const [group, groupResources] of crdGroups) {
     addToCategory(formatGroupName(group), groupResources)
@@ -190,6 +200,8 @@ export function formatGroupName(group: string): string {
     'helm.crossplane.io': 'Crossplane',
     'kubernetes.crossplane.io': 'Crossplane',
     'source.toolkit.fluxcd.io': 'Flux',
+    'source.extensions.fluxcd.io': 'Flux',
+    'fluxcd.controlplane.io': 'Flux Operator',
     'helm.toolkit.fluxcd.io': 'Flux',
     'kustomize.toolkit.fluxcd.io': 'Flux',
     'notification.toolkit.fluxcd.io': 'Flux',
@@ -216,6 +228,10 @@ export function formatGroupName(group: string): string {
     'logstash.k8s.elastic.co': 'Elastic',
     'jaegertracing.io': 'Jaeger',
     'opentelemetry.io': 'OpenTelemetry',
+    'flagger.app': 'Flagger',
+    'helm.cattle.io': 'k3s Helm',
+    'upgrade.cattle.io': 'System Upgrade',
+    'secrets-store.csi.x-k8s.io': 'Secrets Store CSI',
     'projectcalico.org': 'Calico',
     'crd.projectcalico.org': 'Calico',
     'projectcontour.io': 'Contour',
@@ -227,12 +243,14 @@ export function formatGroupName(group: string): string {
     'kyverno.io': 'Kyverno',
     'policies.kyverno.io': 'Kyverno',
     'k8s.nginx.org': 'NGINX',
+    'k8s.cni.cncf.io': 'Multus',
     'networking.gke.io': 'GKE Networking',
     'warden.gke.io': 'GKE Warden',
     'cloud.google.com': 'Google Cloud',
     'sparkoperator.k8s.io': 'Spark',
     'kubeflow.org': 'Kubeflow',
     'snapshot.storage.k8s.io': 'Snapshots',
+    'metallb.io': 'MetalLB',
     'karpenter.sh': 'Karpenter',
     'karpenter.k8s.aws': 'Karpenter',
     'karpenter.azure.com': 'Karpenter',
@@ -262,6 +280,10 @@ export function formatGroupName(group: string): string {
     'scheduling.run.ai': 'KAI Scheduler',
     'kai.scheduler': 'KAI Scheduler',
     'kaito.sh': 'KAITO',
+    'ate.dev': 'Agent Substrate',
+    'agents.x-k8s.io': 'Agent Sandbox',
+    'extensions.agents.x-k8s.io': 'Agent Sandbox',
+    'api.kagent.dev': 'kagent',
     'batch.volcano.sh': 'Volcano',
     'scheduling.volcano.sh': 'Volcano',
     'flow.volcano.sh': 'Volcano',
@@ -339,9 +361,14 @@ function sortResources(resources: APIResource[]): APIResource[] {
 }
 
 export function getKindLabel(kind: string): string {
-  return kind.replace(/([A-Z])/g, ' $1').trim()
+  return splitCamelCase(kind)
 }
 
 export function getKindPlural(resource: APIResource): string {
   return resource.name
+}
+
+export function resourceSearchAliases(resource: Pick<APIResource, 'group' | 'kind'> & Partial<Pick<APIResource, 'shortNames'>>): string[] {
+  const aliases = (resource.shortNames ?? []).map(name => name.toLowerCase())
+  return resource.group === 'apiextensions.k8s.io' && resource.kind === 'CustomResourceDefinition' ? ['crd', 'crds', ...aliases] : aliases
 }

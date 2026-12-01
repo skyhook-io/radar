@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import type { TimeSeries } from "@skyhook-io/k8s-ui/components/charts";
-import { ApiError, fetchJSON, useClusterInfo, type PrometheusTimeRange } from "./client";
+import { fetchJSON, shouldRetryReplacedMember, useClusterInfo, type PrometheusTimeRange } from "./client";
 import { getApiBase } from "./config";
 
 export type WorkloadMetricState =
@@ -8,6 +8,7 @@ export type WorkloadMetricState =
 export type WorkloadRequestSource = "beyla" | "istio";
 
 export interface WorkloadMetricPanel {
+  source?: "gke";
   state: WorkloadMetricState;
   reason?: string;
   unit: string;
@@ -15,6 +16,7 @@ export interface WorkloadMetricPanel {
 }
 
 export interface WorkloadMetrics {
+  resourceSource?: "gke";
 	 history: Partial<Record<"cpu" | "memory" | "throttling" | "requests", { mode: "workload-history" | "current-pods" | "unavailable"; reason?: string }>>;
 	 comparison: Partial<Record<"cpu" | "memory" | "throttling", WorkloadMetricPanel>>;
   scopeNotice?: string;
@@ -63,6 +65,6 @@ export function useWorkloadMetrics(
     enabled,
     staleTime: 30_000,
     refetchInterval: (query) => query.state.data?.state === "detecting" || Object.values(query.state.data?.comparison ?? {}).some((panel) => panel.state === "detecting") ? 3_000 : 30_000,
-    retry: (failureCount, error) => failureCount < 1 && error instanceof ApiError && error.status === 409,
+    retry: shouldRetryReplacedMember,
   });
 }

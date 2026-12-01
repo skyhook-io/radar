@@ -125,21 +125,35 @@ func (c *Client) requestRediscovery(verifyAddr, reason string) {
 // rediscoveryLoop drains the queue and exits when it is empty. Only one runs
 // per Client at a time.
 func (c *Client) rediscoveryLoop(wake chan struct{}) {
+	var done <-chan struct{}
+	if c.lifetime != nil {
+		done = c.lifetime.Done()
+	}
+	r := &c.rediscovery
 	delay := rediscoveryDebounce
 	followUp := 0
 	signal := "" // the reason that started the current follow-up budget
+worker:
 	for {
+		timer := time.NewTimer(delay)
 		select {
-		case <-time.After(delay):
+		case <-done:
+			timer.Stop()
+			break worker
+		case <-timer.C:
 		case <-wake:
+			timer.Stop()
 			// A new signal: it gets its own debounce and a fresh budget
 			// rather than the remainder of an older signal's follow-up wait.
 			followUp = 0
-			time.Sleep(rediscoveryDebounce)
+			if !waitRediscoveryDelay(done, rediscoveryDebounce) {
+				break worker
+			}
 		}
-		c.waitForDiscoveryIdle()
+		if !c.waitForDiscoveryIdle(done) {
+			break
+		}
 
-		r := &c.rediscovery
 		r.mu.Lock()
 		if !r.pending {
 			r.running = false
@@ -174,13 +188,28 @@ func (c *Client) rediscoveryLoop(wake chan struct{}) {
 		}
 		r.mu.Unlock()
 	}
+	r.mu.Lock()
+	r.running = false
+	r.pending = false
+	r.mu.Unlock()
+}
+
+func waitRediscoveryDelay(done <-chan struct{}, delay time.Duration) bool {
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return false
+	case <-timer.C:
+		return true
+	}
 }
 
 // waitForDiscoveryIdle waits until no discovery run is in flight and any
 // recent failure has aged past failedDiscoveryCacheTTL, rechecking after each
 // wait because another caller may start a run or record a failure meanwhile.
 // Every run ends within discoveryTimeout, so the wait is bounded.
-func (c *Client) waitForDiscoveryIdle() {
+func (c *Client) waitForDiscoveryIdle(lifetimeDone <-chan struct{}) bool {
 	for {
 		c.mu.RLock()
 		done := c.flightDone
@@ -188,20 +217,26 @@ func (c *Client) waitForDiscoveryIdle() {
 		failed := c.lastDiscoverErr != nil
 		retired := c.retired
 		c.mu.RUnlock()
-		if retired {
-			return
+		if retired || c.Closed() {
+			return false
 		}
 		if done != nil {
-			<-done
+			select {
+			case <-lifetimeDone:
+				return false
+			case <-done:
+			}
 			continue
 		}
 		if failed && !failedAt.IsZero() {
 			if wait := time.Until(failedAt.Add(failedDiscoveryCacheTTL)); wait > 0 {
-				time.Sleep(wait)
+				if !waitRediscoveryDelay(lifetimeDone, wait) {
+					return false
+				}
 				continue
 			}
 		}
-		return
+		return true
 	}
 }
 
@@ -214,9 +249,10 @@ func (c *Client) runRediscovery(verifyAddr, reason string, gen uint64) bool {
 	base := c.baseURL
 	manual := c.manualURL != ""
 	gated := c.headersRequireURLLocked()
+	relay := c.relay != nil
 	c.mu.RUnlock()
 	switch {
-	case retired, gated:
+	case retired, gated, relay:
 		return false
 	case currentGen != gen:
 		// The configuration changed after the signal (Reset, a new URL or
@@ -240,6 +276,7 @@ func (c *Client) runRediscovery(verifyAddr, reason string, gen uint64) bool {
 	case err == nil,
 		errors.Is(err, ErrPrometheusNotFound),
 		errors.Is(err, errDiscoverySuperseded),
+		errors.Is(err, portforward.ErrClosed),
 		errors.Is(err, prom.ErrHeadersRequireURL),
 		errors.Is(err, context.Canceled):
 		// Connected, or nothing to retry: no candidate exists (a new Service
@@ -263,58 +300,41 @@ func (c *Client) noteQueryFailure(addr string, err error) {
 // onForwardLost handles a port-forward that ended on its own. When it served
 // the connection, the connection is gone with it: drop it so no caller probes
 // a dead local port, and rediscover in the background.
-func (c *Client) onForwardLost(owner, address string) {
-	// The callback runs after the forward registry unlocked; if a replacement
-	// forward was published on the same local port meanwhile, the address is
-	// live again and the loss describes the old tunnel only.
-	if portforward.IsActiveAddress(address) {
-		return
-	}
+func (c *Client) onForwardLost(lost *portforward.Handle) {
 	c.mu.Lock()
-	if c.retired || c.baseURL != address {
+	if c.retired || c.Closed() || lost == nil || c.forward != lost {
 		c.mu.Unlock()
 		return
 	}
+	address := c.baseURL
+	c.forward = nil
 	c.baseURL = ""
 	c.basePath = ""
 	c.prom = nil
 	c.mu.Unlock()
-	log.Printf("[prometheus] port-forward %s (owner=%s) serving the connection was lost, rediscovering in background", address, owner)
+	log.Printf("[prometheus] port-forward %s serving the connection was lost, rediscovering in background", address)
 	c.requestRediscovery(address, "port-forward "+address+" lost")
 }
 
-// RegisterRediscoverySignals subscribes the process-wide client to the cluster
-// signals above. Call once at startup; the subscriptions follow whichever
-// client and resource cache are current when a signal fires.
-func RegisterRediscoverySignals() {
-	k8s.OnResourceObserved(observeResourceChange)
-	portforward.SetOnForwardLost(func(owner portforward.Owner, address string) {
-		if c := GetClient(); c != nil {
-			c.onForwardLost(owner, address)
-		}
-	})
-}
-
-// observeResourceChange receives the resource cache's change stream and turns
+// observeCacheChange receives the resource cache's change stream and turns
 // Prometheus-relevant changes into background rediscovery signals. It runs on
 // informer goroutines, so it returns early for everything but Services and
 // Pods and does no I/O.
-func observeResourceChange(source kubernetes.Interface, change k8s.ResourceChange, obj, oldObj any) {
+func (c *Client) observeCacheChange(source kubernetes.Interface, change k8s.ResourceChange, obj, oldObj any) {
 	if change.Kind != "Service" && change.Kind != "Pod" {
 		return
 	}
-	if change.Operation != "add" && change.Operation != "update" {
+	if change.Operation != "add" && change.Operation != "update" && !(change.Kind == "Service" && change.Operation == "delete") {
 		return
 	}
-	if change.Operation == "add" && !k8s.InitialSyncComplete() {
-		// The initial listing: Prewarm's discovery covers what already exists.
-		// Adds after it are objects Radar had not seen, whatever their age —
-		// a relist after a watch outage included.
-		return
-	}
-	c := GetClient()
-	if c == nil {
-		return
+	if change.Operation == "add" {
+		kind := k8score.Services
+		if change.Kind == "Pod" {
+			kind = k8score.Pods
+		}
+		if !c.cache.IsKindReady(kind) {
+			return
+		}
 	}
 	c.observeResourceChange(source, change.Operation, obj, oldObj)
 }
@@ -325,7 +345,11 @@ func (c *Client) observeResourceChange(source kubernetes.Interface, op string, o
 	var pod *corev1.Pod
 	switch o := obj.(type) {
 	case *corev1.Service:
-		if !serviceBecameCandidate(op, o, oldObj) {
+		nativeChange := c.invalidateGKEService(source, op, o, oldObj)
+		if op == "delete" && !nativeChange {
+			return
+		}
+		if !nativeChange && !serviceBecameCandidate(op, o, oldObj) {
 			return
 		}
 		svc = o
@@ -340,7 +364,7 @@ func (c *Client) observeResourceChange(source kubernetes.Interface, op string, o
 
 	c.mu.RLock()
 	sameCluster := c.k8sClient != nil && c.k8sClient == source
-	skip := c.retired || c.manualURL != ""
+	skip := c.retired || c.manualURL != "" || c.relay != nil
 	base := c.baseURL
 	var connected *prom.ServiceInfo
 	if base != "" && c.discoveryService != nil {
@@ -359,10 +383,22 @@ func (c *Client) observeResourceChange(source kubernetes.Interface, op string, o
 		}
 		return
 	}
+	lister := c.cachedServiceLister()
+	if lister != nil {
+		for _, name := range gkeFrontendNames {
+			if !prom.IsGMPFrontendLocation(pod.Namespace, name) {
+				continue
+			}
+			frontend, err := lister.Services(pod.Namespace).Get(name)
+			if err == nil && gkeFrontendCandidate(frontend) && labels.SelectorFromSet(frontend.Spec.Selector).Matches(labels.Set(pod.Labels)) {
+				c.invalidateGKECandidate(source, frontend)
+			}
+		}
+	}
 	if base != "" && connected == nil {
 		return
 	}
-	backing := candidateServiceSelecting(c.cachedServiceLister(), pod, connected)
+	backing := candidateServiceSelecting(lister, pod, connected)
 	if backing == nil {
 		return
 	}
@@ -386,14 +422,14 @@ func pastTense(op string) string {
 // candidate whose ports or selector changed. Metadata churn on an existing
 // candidate is not — it would rerun a failing discovery on every write.
 func serviceBecameCandidate(op string, svc *corev1.Service, oldObj any) bool {
-	if !prom.IsCandidateService(svc) {
+	if !prom.IsCandidateService(svc) && !gkeFrontendCandidate(svc) {
 		return false
 	}
 	if op == "add" {
 		return true
 	}
 	old, ok := oldObj.(*corev1.Service)
-	if !ok || !prom.IsCandidateService(old) {
+	if !ok || !(prom.IsCandidateService(old) || gkeFrontendCandidate(old)) {
 		return true
 	}
 	return !portsEqual(old.Spec.Ports, svc.Spec.Ports) || !labels.Equals(old.Spec.Selector, svc.Spec.Selector)
@@ -456,7 +492,7 @@ func candidateServiceSelecting(lister listerscorev1.ServiceLister, pod *corev1.P
 		if len(svc.Spec.Selector) == 0 || !labels.SelectorFromSet(svc.Spec.Selector).Matches(podLabels) {
 			continue
 		}
-		if connected != nil || prom.IsCandidateService(svc) {
+		if connected != nil || prom.IsCandidateService(svc) || gkeFrontendCandidate(svc) {
 			return svc
 		}
 	}
@@ -504,16 +540,20 @@ func isNoResponseError(err error) bool {
 // newConnectedPromClientLocked builds a prom.Client for the connected endpoint
 // whose transport reports unanswered requests. Caller holds c.mu.
 func (c *Client) newConnectedPromClientLocked(httpClient *http.Client) *prom.Client {
-	tr := prom.NewHTTPTransport(c.baseURL, c.basePath, httpClient)
-	tr.Headers = copyHeaders(c.headers)
+	tr := c.newTransportLocked(c.baseURL, c.basePath, httpClient, 0)
+	if c.relay != nil {
+		// No other endpoint can replace the relay, so a failure has nothing
+		// to rediscover.
+		return prom.NewClient(tr)
+	}
 	return prom.NewClient(failureReportingTransport{Transport: tr, addr: c.baseURL, report: c.noteQueryFailure})
 }
 
 // cachedServiceLister returns the informer cache's Service lister when that
 // cache was built from this client's cluster connection, else nil.
 func (c *Client) cachedServiceLister() listerscorev1.ServiceLister {
-	cache := k8s.GetResourceCache()
-	if cache == nil || cache.Client() != c.k8sClient {
+	cache := c.cache
+	if cache == nil {
 		return nil
 	}
 	return cache.Services()
@@ -525,8 +565,8 @@ func (c *Client) cachedServiceLister() listerscorev1.ServiceLister {
 // has finished syncing them — a namespace-scoped or partial view would
 // silently drop candidates.
 func (c *Client) cachedServices() ([]*corev1.Service, bool) {
-	cache := k8s.GetResourceCache()
-	if cache == nil || cache.Client() != c.k8sClient {
+	cache := c.cache
+	if cache == nil {
 		return nil, false
 	}
 	if !cache.IsKindClusterWide(string(k8score.Services)) || !cache.IsKindReady(string(k8score.Services)) {

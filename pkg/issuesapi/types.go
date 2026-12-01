@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/readreason"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
 type Severity string
@@ -41,6 +42,9 @@ const (
 	CategoryUnschedulable            Category = "unschedulable"
 	CategoryQuotaExceeded            Category = "quota_exceeded"
 	CategoryAdmissionWebhookBlocking Category = "admission_webhook_blocking"
+	// CategoryQueueAdmissionBlocked is a batch run a queueing controller
+	// (Kueue) will not admit as configured, or a queue that admits nothing.
+	CategoryQueueAdmissionBlocked Category = "queue_admission_blocked"
 
 	CategoryImagePullFailed     Category = "image_pull_failed"
 	CategoryContainerWaiting    Category = "container_waiting"
@@ -52,8 +56,13 @@ const (
 	CategoryReadinessFailed   Category = "readiness_failed"
 	CategoryWorkloadDegraded  Category = "workload_degraded"
 	CategoryHighRestart       Category = "high_restart"
+	CategoryPodEvicted        Category = "pod_evicted"
 	CategoryJobFailed         Category = "job_failed"
 	CategoryCronJobFailed     Category = "cronjob_failed"
+	// CategoryBatchRunStopped is a batch run its queueing controller stopped
+	// trying: too many requeues, or past its maximum execution time. It does
+	// not establish that the run's Pods ever ran.
+	CategoryBatchRunStopped Category = "batch_run_stopped"
 
 	CategoryMissingConfigRef         Category = "missing_config_ref"
 	CategoryInvalidConfiguration     Category = "invalid_configuration"
@@ -74,6 +83,8 @@ const (
 	CategoryPVCResizeFailed          Category = "pvc_resize_failed"
 	CategoryVolumeMountFailed        Category = "volume_mount_failed"
 	CategoryVolumeAccessModeConflict Category = "volume_access_mode_conflict"
+	CategoryVolumeFaulted            Category = "volume_faulted"
+	CategoryVolumeDegraded           Category = "volume_degraded"
 	CategoryBackupFailed             Category = "backup_failed"
 	CategoryBackupTargetUnavailable  Category = "backup_target_unavailable"
 	CategoryBackupStalled            Category = "backup_stalled"
@@ -81,6 +92,7 @@ const (
 	CategoryHPALimitedOrFailed       Category = "hpa_limited_or_failed"
 	CategoryRBACForbidden            Category = "rbac_forbidden"
 	CategoryCertificateNotReady      Category = "certificate_not_ready"
+	CategoryCertificateRenewalFailed Category = "certificate_renewal_failed"
 	CategoryPodSecurityViolation     Category = "pod_security_violation"
 	CategoryTerminationStuck         Category = "termination_stuck"
 	CategoryNodeNotReady             Category = "node_not_ready"
@@ -88,6 +100,7 @@ const (
 	CategoryNodeProvisioningFail     Category = "node_provisioning_failed"
 	CategoryCrossplaneReconcile      Category = "crossplane_reconcile_failed"
 	CategoryOperatorConditionFail    Category = "operator_condition_failed"
+	CategoryGitOpsResourceWarning    Category = "gitops_resource_warning"
 	CategoryGitOpsSyncFailed         Category = "gitops_sync_failed"
 	// Specific GitOps failure modes — split out from the gitops_sync_failed
 	// catch-all so the Issues page + MCP can distinguish "couldn't render from
@@ -124,6 +137,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryUnschedulable:            GroupScheduling,
 	CategoryQuotaExceeded:            GroupScheduling,
 	CategoryAdmissionWebhookBlocking: GroupScheduling,
+	CategoryQueueAdmissionBlocked:    GroupScheduling,
 	CategoryImagePullFailed:          GroupStartup,
 	CategoryContainerWaiting:         GroupStartup,
 	CategoryInitContainerFailed:      GroupStartup,
@@ -133,8 +147,10 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryReadinessFailed:          GroupRuntime,
 	CategoryWorkloadDegraded:         GroupRuntime,
 	CategoryHighRestart:              GroupRuntime,
+	CategoryPodEvicted:               GroupRuntime,
 	CategoryJobFailed:                GroupRuntime,
 	CategoryCronJobFailed:            GroupRuntime,
+	CategoryBatchRunStopped:          GroupRuntime,
 	CategoryMissingConfigRef:         GroupConfiguration,
 	CategoryInvalidConfiguration:     GroupConfiguration,
 	CategoryPDBBlocksEvictions:       GroupConfiguration,
@@ -154,6 +170,8 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryPVCResizeFailed:          GroupStorage,
 	CategoryVolumeMountFailed:        GroupStorage,
 	CategoryVolumeAccessModeConflict: GroupStorage,
+	CategoryVolumeFaulted:            GroupStorage,
+	CategoryVolumeDegraded:           GroupStorage,
 	CategoryBackupFailed:             GroupStorage,
 	CategoryBackupTargetUnavailable:  GroupStorage,
 	CategoryBackupStalled:            GroupStorage,
@@ -161,6 +179,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryHPALimitedOrFailed:       GroupScaling,
 	CategoryRBACForbidden:            GroupSecurity,
 	CategoryCertificateNotReady:      GroupSecurity,
+	CategoryCertificateRenewalFailed: GroupSecurity,
 	CategoryPodSecurityViolation:     GroupSecurity,
 	CategoryTerminationStuck:         GroupControlPlane,
 	CategoryNodeNotReady:             GroupControlPlane,
@@ -169,6 +188,7 @@ var categoryGroup = map[Category]CategoryGroup{
 	CategoryCrossplaneReconcile:      GroupControlPlane,
 	CategoryOperatorConditionFail:    GroupControlPlane,
 	CategoryGitOpsSyncFailed:         GroupControlPlane,
+	CategoryGitOpsResourceWarning:    GroupControlPlane,
 	CategoryGitOpsRenderFailed:       GroupControlPlane,
 	CategoryGitOpsSpecInvalid:        GroupControlPlane,
 	CategoryGitOpsOperationFailed:    GroupControlPlane,
@@ -271,7 +291,7 @@ type IncidentParent struct {
 	Ref        Ref        `json:"ref"` // parent subject, for display + deep-link
 	Category   Category   `json:"category,omitempty"`
 	Confidence Confidence `json:"confidence,omitempty"`
-	FactType   string     `json:"fact_type,omitempty"` // node_blast_radius | pvc_blast_radius | apiservice_hpa | secret_not_ready
+	FactType   string     `json:"fact_type,omitempty"` // the diagnostic fact type that establishes the link; an open vocabulary (e.g. pvc_blast_radius, kueue_queue)
 }
 
 type IssueRef struct {
@@ -349,6 +369,12 @@ type RecentChange struct {
 	RunningPreviousValue *RunningPreviousValue `json:"running_previous_value,omitempty"`
 	UpdatesInWindow      int                   `json:"updates_in_window,omitempty"`
 	FirstUpdateAt        string                `json:"first_update_at,omitempty"`
+	// EventID is the ID of the timeline event this row was read from, set
+	// only where a caller asks for it (the per-resource issues endpoint's
+	// correlation). A row with several updates folded into it carries its
+	// newest event's ID. Absent on rows that come from no timeline event,
+	// such as native Helm release records.
+	EventID string `json:"event_id,omitempty"`
 }
 
 // RunningPreviousValue describes Pods that likely retain an earlier env value.
@@ -388,24 +414,35 @@ type CreatedObjects struct {
 	Objects     []string          `json:"objects"`
 }
 
+// ClusterContext is cluster-wide context attached to an issues response.
+// DNSConfig holds the CoreDNS rules and the DNS signals that make them relevant.
 type ClusterContext struct {
-	DNS *ClusterDNSContext `json:"dns,omitempty"`
+	DNSConfig *ClusterDNSContext `json:"dns_config,omitempty"`
 }
 
+// ClusterDNSContext is attached when DNS is already the subject: DNS failures
+// were seen, or CoreDNS changed recently. It reports what is configured and
+// what was observed, with no verdict.
 type ClusterDNSContext struct {
-	Signals  []string            `json:"signals,omitempty"`
-	Findings []ClusterDNSFinding `json:"findings,omitempty"`
-	Hint     string              `json:"hint,omitempty"`
+	Signals []string         `json:"signals,omitempty"`
+	Rules   []ClusterDNSRule `json:"rules,omitempty"`
+	// OmittedRules counts stored rules left out of Rules by the cap.
+	OmittedRules int    `json:"omitted_rules,omitempty"`
+	Hint         string `json:"hint,omitempty"`
 }
 
-type ClusterDNSFinding struct {
+// ClusterDNSRule is one rewrite or template rule copied from a stored CoreDNS
+// Corefile. It carries no verdict: Text is what the ConfigMap says, not what
+// CoreDNS did.
+type ClusterDNSRule struct {
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
-	Severity  string `json:"severity"`
-	Reason    string `json:"reason"`
-	Message   string `json:"message,omitempty"`
-	Evidence  string `json:"evidence,omitempty"`
+	Key       string `json:"key"`
+	// Line is the 1-based line of the rule within Key.
+	Line      int    `json:"line"`
+	Text      string `json:"text"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 // RestartLoop describes a container that keeps restarting. A crashloop issue
@@ -468,6 +505,9 @@ type EvidenceRead struct {
 	Resource  string
 	Namespace string
 	Verb      string
+	// Exact asks for the exact (group, resource, namespace, verb) check even
+	// where namespace access usually stands for a namespaced read.
+	Exact bool
 }
 
 // DegradedFinding is a finding as told to a caller who can't make its
@@ -477,6 +517,9 @@ type DegradedFinding struct {
 	Message string
 	Cause   string
 	Action  string
+	// KeepSubjectOnset preserves timing derived from the finding's own
+	// readable subject, independent of the withheld supporting evidence.
+	KeepSubjectOnset bool `json:"-"`
 }
 
 // ConditionalCleanup is a step that is right only when Condition holds. It is
@@ -509,13 +552,18 @@ type FinalizerRemoval struct {
 
 type Issue struct {
 	// Degraded replaces the message, cause and action for a caller who can't
-	// make RequiredReads, and the onset is withheld with it. Without it such a
-	// caller doesn't get the finding.
+	// make RequiredReads. Evidence-derived onset is withheld too, unless the
+	// degraded form preserves independently readable subject timing. Without
+	// a degraded form such a caller doesn't get the finding.
 	Degraded *DegradedFinding `json:"-"`
 
 	// RequiredReads describe the inventories behind a cross-resource finding.
 	// They are retained internally so cached and grouped projections can authorize it.
 	RequiredReads []EvidenceRead `json:"-"`
+	// ExpectedWhenVerified marks a finding the evidence shows is expected: a
+	// caller who can make every RequiredRead doesn't get it, and one who
+	// can't gets Degraded.
+	ExpectedWhenVerified bool `json:"-"`
 	// AffectedRefs are the resources a finding about another subject affects,
 	// all of them rather than the capped links a diagnostic fact shows.
 	// Related-issue lookup matches them; they are never serialized.
@@ -543,10 +591,20 @@ type Issue struct {
 	// enough evidence. All optional — empty for issues without a parser.
 	// RemediationKind names a structured one-click fix (e.g. "create-namespace");
 	// RemediationTarget is the resource it acts on.
-	Cause             string `json:"cause,omitempty"`
-	Action            string `json:"action,omitempty"`
-	RemediationKind   string `json:"remediation_kind,omitempty"`
-	RemediationTarget string `json:"remediation_target,omitempty"`
+	Cause  string `json:"cause,omitempty"`
+	Action string `json:"action,omitempty"`
+	// Hazard warns what the suggested or most obvious action could destroy or
+	// take over, such as a GitOps sync that would prune every managed
+	// resource. Consumers show it even when they replace Cause or Action with
+	// their own guidance. Action also contains it. Absence means no warning
+	// was supplied, not that the action is safe; older producers omit it.
+	Hazard string `json:"hazard,omitempty"`
+	// Presentation fields split optional guidance; Action remains complete for all consumers.
+	ActionPrimary        string   `json:"action_primary,omitempty"`
+	ActionSecondaryTitle string   `json:"action_secondary_title,omitempty"`
+	ActionSecondary      []string `json:"action_secondary,omitempty"`
+	RemediationKind      string   `json:"remediation_kind,omitempty"`
+	RemediationTarget    string   `json:"remediation_target,omitempty"`
 	// ConditionalCleanup is a cleanup that applies only under its stated
 	// condition; it is never part of Action.
 	ConditionalCleanup *ConditionalCleanup `json:"conditional_cleanup,omitempty"`
@@ -643,20 +701,84 @@ type Issue struct {
 	// or when the candidate fetch saturated and may have missed changes;
 	// absence must never be read as "no changes".
 	NoRecentChanges *NoRecentChangesMarker `json:"no_recent_changes,omitempty"`
-	// CorrelatedChangesIncomplete is set when CorrelatedChanges is non-empty
-	// but the subject's change history in the window was larger than Radar's
-	// fetch bound, so older changes were not read. The listed changes are
-	// leads, not the subject's full history.
+	// CorrelatedChangesIncomplete is set when the change history in the
+	// window was larger than Radar's fetch bound, so older changes were not
+	// read. The listed changes are leads, not the full history. The MCP
+	// issues tool sets it only with a non-empty CorrelatedChanges; an issue
+	// correlated on request (?correlate=) also carries it with no changes,
+	// where it means the empty list is not complete.
 	CorrelatedChangesIncomplete bool `json:"correlated_changes_incomplete,omitempty"`
+	// CorrelatedChangesMoreNotShown is set when the window held more
+	// changes this caller may see than CorrelatedChanges lists.
+	CorrelatedChangesMoreNotShown bool `json:"correlated_changes_more_not_shown,omitempty"`
+	// Correlation describes the window and completeness of the correlated
+	// changes. An issue correlated on request (the per-resource issues
+	// endpoint's correlate parameter) carries all of it. The MCP issues tool
+	// sets only Unknown and History, and only when it withholds
+	// no_recent_changes although the subject's own reads found nothing: a
+	// source couldn't be resolved or isn't collected, a kind was watched only
+	// since after the window began, or the admission policy side is unknown.
+	Correlation *ChangeCorrelation `json:"correlation,omitempty"`
 }
+
+// ChangeCorrelation is the scope of one issue's change correlation.
+type ChangeCorrelation struct {
+	// WindowFrom and WindowTo bound the changes read: an hour before the
+	// issue was first seen, whether or not its onset is known, until the
+	// read; the 24 hours before the read when the issue has no first-seen
+	// time. Always set on an issue correlated on request; the MCP issues tool
+	// leaves them out.
+	WindowFrom time.Time `json:"window_from,omitzero"`
+	WindowTo   time.Time `json:"window_to,omitzero"`
+	// ObservedSince is when this Radar process started recording changes.
+	ObservedSince time.Time `json:"observed_since,omitzero"`
+	// Unknown says why an empty CorrelatedChanges is not "nothing changed".
+	// Listed changes are still real when it is set.
+	Unknown *CorrelationUnknown `json:"unknown,omitempty"`
+	// History is set when Radar's held history does not cover the window.
+	History *HistoryCoverage `json:"history,omitempty"`
+}
+
+// CorrelationUnknown is the reason Radar can't say nothing changed, and the
+// kinds it concerns. Whether it is set depends only on the caller's
+// permissions and Radar's own collection, never on whether a change the
+// caller can't see exists.
+type CorrelationUnknown struct {
+	Reason CorrelationUnknownReason `json:"reason"`
+	Kinds  []UncheckedKind          `json:"kinds,omitempty"`
+}
+
+// CorrelationUnknownReason is a readreason code, or one of the two reasons
+// specific to change correlation. Wire contract: clients branch on the values.
+type CorrelationUnknownReason string
+
+const (
+	CorrelationUnknownUserForbidden         = CorrelationUnknownReason(readreason.UserForbidden)
+	CorrelationUnknownPermissionCheckFailed = CorrelationUnknownReason(readreason.UserPermissionCheckFailed)
+	CorrelationUnknownKindNotCollected      = CorrelationUnknownReason(readreason.RadarKindNotCollected)
+	CorrelationUnknownNamespaceNotCollected = CorrelationUnknownReason(readreason.RadarNamespaceNotCollected)
+	CorrelationUnknownKindSyncPending       = CorrelationUnknownReason(readreason.KindSyncPending)
+	CorrelationUnknownReadError             = CorrelationUnknownReason(readreason.ReadError)
+	// CorrelationUnknownSourcesUnresolved: Radar can't tell which objects the
+	// answer depends on. Either it couldn't read the workload's pod template,
+	// so it doesn't know which ConfigMaps and Secrets it uses (kinds names the
+	// workload), or it can't identify the policy that rejected an admission
+	// request: no cached webhook configuration declares the webhook (kinds
+	// names both configuration kinds), the named ResourceQuota is gone (kinds
+	// names ResourceQuota), or the message names no policy (no kinds).
+	CorrelationUnknownSourcesUnresolved CorrelationUnknownReason = "sources_unresolved"
+	// CorrelationUnknownHistoryIncomplete: the window starts before the
+	// history Radar holds; ChangeCorrelation.History says why.
+	CorrelationUnknownHistoryIncomplete CorrelationUnknownReason = "history_incomplete"
+)
 
 // HistoryGapReason names why Radar's recorded change history does not cover a
 // requested window. Wire contract: clients branch on the values.
 type HistoryGapReason string
 
 const (
-	// HistoryObservationStartedLate: this Radar process started observing
-	// after the window began, so earlier changes were never recorded by it.
+	// HistoryObservationStartedLate: Radar began observing the process or a
+	// dependent kind after the window began; earlier changes may be missing.
 	HistoryObservationStartedLate HistoryGapReason = "observation_started_late"
 	// HistoryEventsEvicted: Radar deleted recorded events from the window to
 	// stay within its history size or retention limit.
@@ -665,9 +787,10 @@ const (
 
 // HistoryCoverage reports that a change answer's window starts before the
 // history Radar holds, so an empty or short answer does not establish that
-// nothing changed. Present only when Incomplete. CompleteSince is when the
-// held history becomes complete; it is store-wide, so it is sent only to
-// callers who can read the whole cluster.
+// nothing changed. Present only when Incomplete. CompleteSince is the
+// retained-history boundary, including a later dependent-kind watch when
+// applicable. When events were evicted it dates store-wide activity, so it
+// is then sent only to callers who can read the whole cluster.
 type HistoryCoverage struct {
 	Incomplete    bool               `json:"incomplete"`
 	CompleteSince time.Time          `json:"complete_since,omitzero"`
@@ -679,7 +802,19 @@ type HistoryCoverage struct {
 // window.
 type NoRecentChangesMarker struct {
 	WindowSeconds int `json:"window_seconds"`
+	// Scope narrows what was checked. On an issue correlated on request
+	// (?correlate=), absent means the subject and its referenced ConfigMaps
+	// and Secrets were checked, and for an admission rejection the rejecting
+	// policy too; NoRecentChangesScopeAdmissionPolicy means only the policy
+	// that rejected the admission request was checked, since the subject's
+	// own kind (a Job, a bare ReplicaSet) isn't tracked. The MCP issues tool
+	// never sets Scope.
+	Scope string `json:"scope,omitempty"`
 }
+
+// NoRecentChangesScopeAdmissionPolicy is NoRecentChangesMarker.Scope for a
+// claim about the rejecting admission policy alone.
+const NoRecentChangesScopeAdmissionPolicy = "admission_policy"
 
 type Response struct {
 	Issues              []Issue         `json:"issues"`
@@ -776,16 +911,25 @@ func (c *ClusterScopedChanges) Informative() bool {
 type UncheckedSource struct {
 	Source UncheckedSourceName `json:"source"`
 	Reason UncheckedReason     `json:"reason"`
-	// Kinds names the kinds within the source that went unchecked. Absent
+	// Kinds names the kinds within the source that couldn't be read or
+	// checked. Findings on other resources that depend on them (a run whose
+	// queue is one of them) may be missing too. Absent
 	// means the whole source, or that Radar can't tell which kinds.
 	Kinds []UncheckedKind `json:"kinds,omitempty"`
-	// Namespaces names the namespaces whose read failed when the source was
-	// read in the others, so issues outside them are complete. Absent means
-	// the gap is not limited to particular namespaces.
+	// Namespaces names the namespaces this entry's gap is limited to: the
+	// source was checked in the others, so issues outside them are complete,
+	// and wasn't checked in these (the read failed or was refused there, or
+	// Radar didn't read there because the caller can't). Absent means the gap
+	// is not limited to particular namespaces.
 	Namespaces []string `json:"namespaces,omitempty"`
+	// Subjects are resources whose own issues this gap may hide, when a
+	// check knows them. They supplement kind-wide inventory gaps when
+	// entries merge; they do not narrow those gaps. Never serialized.
+	Subjects []Ref `json:"-"`
 }
 
-// UncheckedKind is a resource kind whose issues went unchecked.
+// UncheckedKind is a resource kind that couldn't be read or checked as input
+// to an issue source.
 type UncheckedKind struct {
 	Group string `json:"group,omitempty"`
 	Kind  string `json:"kind"`
@@ -809,13 +953,18 @@ const (
 	// UncheckedSourceKarpenter is the Karpenter NodePool, NodeClass and
 	// NodeClaim checks.
 	UncheckedSourceKarpenter UncheckedSourceName = "karpenter"
+	// UncheckedSourceKueue is the Kueue checks: runs Kueue will not admit or
+	// stopped, and LocalQueues and ClusterQueues that admit nothing.
+	UncheckedSourceKueue UncheckedSourceName = "kueue"
 )
 
 type UncheckedReason string
 
 const (
-	// UncheckedReasonReadFailed: the read failed, for example an API server
-	// error, rejected credentials, or Radar's own request deadline.
+	// UncheckedReasonReadFailed: the read, or a permission check it depended
+	// on, failed, for example an API server error, rejected credentials,
+	// Radar's own request deadline, or an unanswered access check. Also used
+	// when one entry covers namespaces that failed for different reasons.
 	UncheckedReasonReadFailed UncheckedReason = "read_failed"
 	// UncheckedReasonSyncPending: Radar is still loading these kinds, for
 	// example right after it starts. A later request can succeed.
@@ -826,6 +975,10 @@ const (
 	// identity, such as a ServiceAccount that may not impersonate the
 	// caller. Granting the caller more access does not help.
 	UncheckedReasonCollectorAccessDenied UncheckedReason = "collector_access_denied"
+	// UncheckedReasonCallerAccessDenied: the check needs kinds the caller may
+	// not read, so Radar does not answer it for them. Radar's other answers
+	// are unaffected.
+	UncheckedReasonCallerAccessDenied UncheckedReason = "caller_access_denied"
 )
 
 type BindingType string
@@ -875,4 +1028,36 @@ var CELBindings = []CELBinding{
 	{Name: "issue_timing_basis", Type: BindingString},
 	{Name: "operation_retry_count", Type: BindingInt},
 	{Name: "stuck", Type: BindingBool},
+}
+
+// RelatedFindingsGroup carries current findings from one bounded local inventory.
+// Absence or an empty list of groups means no enrichment was supplied, not that
+// associations or issues are absent. Omitted findings never establish recovery.
+type RelatedFindingsGroup struct {
+	// AssociatedVia is the association anchor, not the finding subject.
+	AssociatedVia Ref `json:"associatedVia"`
+	// Kinds is a nonempty finite set of resource kinds selected for assessment.
+	// Extent is not used; names, when present, lists the whole set.
+	Kinds resourceapi.KindSet `json:"kinds"`
+	// Checked counts authorized candidate resource snapshots, not findings or API calls.
+	Checked int `json:"checked"`
+	// Unknown counts checked snapshots the producer could not assess. A known
+	// inactive state is not itself unknown. Checked-Unknown is not a healthy count.
+	Unknown int `json:"unknown"`
+	// Findings retain their original subjects and IDs; omission is not recovery.
+	Findings []Issue `json:"findings,omitempty"`
+	// Gaps describe limitations reading the associated inventory; encoded as [] when empty.
+	Gaps []resourceapi.Gap `json:"gaps"`
+	// Truncated means findings were omitted from output, not that inventory reads failed.
+	Truncated bool `json:"truncated,omitempty"`
+}
+
+// MarshalJSON keeps the required gaps array non-null for every producer.
+func (g RelatedFindingsGroup) MarshalJSON() ([]byte, error) {
+	type wire RelatedFindingsGroup
+	w := wire(g)
+	if w.Gaps == nil {
+		w.Gaps = []resourceapi.Gap{}
+	}
+	return json.Marshal(w)
 }

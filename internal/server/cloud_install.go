@@ -134,7 +134,7 @@ type cloudInstallClients struct {
 // cloudInstallBackend is the seam between the flow manager's state machine and
 // the real discovery/prepare/preflight/provision/Hub machinery.
 type cloudInstallBackend struct {
-	captureClients func() (cloudInstallClients, string, error)
+	captureClients func(context.Context) (cloudInstallClients, string, error)
 	contextSource  func(name string) (sourceFile, inFileName string, ok bool)
 	inspectPlan    func(ctx context.Context, c cloudInstallClients, namespace, release string) (cloudinstall.InstallPlan, error)
 	// discover is the workload half of inspectPlan on its own: the chart's
@@ -267,6 +267,9 @@ type cloudInstallFlow struct {
 	// canceling is set under the manager lock the moment a cancel is accepted,
 	// so the run goroutine cannot claim the provisioning state afterwards.
 	canceling bool
+	// prepareStep is the attemptStage* a preparing flow is in, so the dialog
+	// can show which check a long wait is spent on.
+	prepareStep string
 
 	connected *cloudInstallConnected
 	failure   *cloudInstallFailure
@@ -292,8 +295,9 @@ func newCloudInstallManager(cfg CloudConnectConfig) *cloudInstallManager {
 	m := &cloudInstallManager{cfg: cfg}
 	m.backend = cloudInstallBackend{
 		contextSource: k8s.GetContextSource,
-		captureClients: func() (cloudInstallClients, string, error) {
-			base, contextName := k8s.GetConfigSnapshot()
+		captureClients: func(ctx context.Context) (cloudInstallClients, string, error) {
+			conn := k8s.BoundOrCurrent(ctx)
+			base, contextName := conn.ConfigCopy(), k8s.TimelineClusterContext(conn.ContextName())
 			if base == nil {
 				return cloudInstallClients{}, "", errors.New("no Kubernetes connection is available")
 			}
@@ -434,7 +438,7 @@ type cloudInstallConnectedRadar struct {
 }
 
 func (m *cloudInstallManager) discoverConnected(ctx context.Context) (*cloudInstallDiscovered, error) {
-	clients, _, err := m.backend.captureClients()
+	clients, _, err := m.backend.captureClients(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -526,7 +530,7 @@ func hostOf(origin string) string {
 }
 
 func (m *cloudInstallManager) prepare(ctx context.Context) (*cloudInstallFlow, *cloudInstallBlocked, error) {
-	flow := &cloudInstallFlow{id: newCloudFlowID(), state: cloudFlowPreparing}
+	flow := &cloudInstallFlow{id: newCloudFlowID(), state: cloudFlowPreparing, prepareStep: attemptStageInspect}
 	m.mu.Lock()
 	if m.flow != nil && !m.flow.terminal() {
 		active := m.flow
@@ -548,6 +552,17 @@ func (m *cloudInstallManager) prepare(ctx context.Context) (*cloudInstallFlow, *
 }
 
 var errFlowActive = errors.New("a Cloud connection flow is already in progress")
+
+// setPrepareStep records progress only while flow is still the live flow: a
+// preparation canceled or replaced mid-way keeps running until its final
+// identity check and must not relabel the flow that took its place.
+func (m *cloudInstallManager) setPrepareStep(flow *cloudInstallFlow, step string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.flow == flow {
+		flow.prepareStep = step
+	}
+}
 
 // connectRequestFailure turns a failed connect-request creation into a
 // failure the card can show: a headline that says what happened in words,
@@ -633,7 +648,7 @@ func attemptedFor(plan cloudinstall.InstallPlan, stage string) *cloudInstallAtte
 }
 
 func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstallFlow) (*cloudInstallBlocked, error) {
-	clients, contextName, err := m.backend.captureClients()
+	clients, contextName, err := m.backend.captureClients(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -694,6 +709,7 @@ func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstall
 		}, nil
 	}
 
+	m.setPrepareStep(flow, attemptStagePrepare)
 	prepared, err := m.backend.prepare(ctx, clients, cloudinstall.PrepareConfig{
 		Namespace:     plan.Namespace,
 		ReleaseName:   plan.Release,
@@ -704,6 +720,7 @@ func (m *cloudInstallManager) runPrepare(ctx context.Context, flow *cloudInstall
 	}
 	flow.prepared = prepared
 
+	m.setPrepareStep(flow, attemptStagePreflight)
 	pf, err := m.backend.preflight(ctx, clients, prepared)
 	if err != nil {
 		return nil, fmt.Errorf("permission preflight failed: %w", err)
@@ -1058,6 +1075,7 @@ func (m *cloudInstallManager) clearFlow(flow *cloudInstallFlow) {
 type cloudInstallStatus struct {
 	FlowID      string                   `json:"flowId,omitempty"`
 	State       string                   `json:"state"`
+	PrepareStep string                   `json:"prepareStep,omitempty"`
 	Plan        *cloudInstallPlanSummary `json:"plan,omitempty"`
 	ClusterName string                   `json:"clusterName,omitempty"`
 	ConnectURL  string                   `json:"connectUrl,omitempty"`
@@ -1084,7 +1102,9 @@ func (m *cloudInstallManager) statusLocked() cloudInstallStatus {
 		Connected:   flow.connected,
 		Failure:     flow.failure,
 	}
-	if flow.state != cloudFlowPreparing {
+	if flow.state == cloudFlowPreparing {
+		st.PrepareStep = flow.prepareStep
+	} else {
 		summary := flow.summary
 		if summary.Mode != "" {
 			st.Plan = &summary

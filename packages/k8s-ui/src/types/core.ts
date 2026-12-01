@@ -1,4 +1,7 @@
+import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
+import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ReviewedActionsCapability } from './resource-actions'
 
 // Topology types matching the Go backend
 
@@ -57,6 +60,14 @@ export interface WorkloadWritePermissions {
   daemonSets: boolean
   statefulSets: boolean
   rollouts: boolean
+  /** Absent from a Radar older than Workflow Stop; treat absence as not allowed. */
+  workflows?: boolean
+  /** Can create Argo Workflows (submit a WorkflowTemplate). Absent from an older Radar; treat absence as not allowed. */
+  createWorkflows?: boolean
+  /** Can patch CronJobs (Suspend, Resume). Absent from an older Radar, which showed the actions to everyone. */
+  cronJobs?: boolean
+  /** Can create Jobs (Trigger a CronJob). Absent from an older Radar, which showed the action to everyone. */
+  createJobs?: boolean
 }
 
 export type WorkloadContainerType = 'container' | 'initContainer'
@@ -117,17 +128,26 @@ export interface IntegrationCapability {
 // Feature capabilities based on RBAC permissions
 export interface Capabilities {
   configManagement?: 'local' | 'operator' | 'cloud'
+  podExecUID?: boolean
+  podDebugImage?: string
+  podDebug?: boolean
   exec: boolean           // Terminal feature (pods/exec)
   localTerminal: boolean  // Local terminal available (not in-cluster, not disabled)
+  /** Shell family where a hand-off command runs; absent from older Radars. */
+  localShell?: 'powershell' | 'posix'
   logs: boolean           // Log viewer (pods/log)
   portForward: boolean    // Port forwarding (pods/portforward)
   secrets: boolean        // List secrets
   secretsUpdate: boolean  // Update secrets (inline editing)
   helmWrite: boolean      // Helm write operations (install, upgrade, rollback, uninstall, apply values)
   nodeWrite: boolean      // Node write operations (cordon, uncordon, drain)
-  workloadWrites?: WorkloadWritePermissions // Workload patch permissions (restart/scale controls)
+  workloadWrites?: WorkloadWritePermissions
+  mcpExecTools?: boolean // Full MCP registration; does not grant the caller exec permission
+  mcpHelmTools?: boolean // Native Helm MCP tool registered; target Kubernetes permissions still required
+  mcpHttpTools?: boolean // Effective in-cluster HTTP registration; services/proxy permission is still required
   mcpReadOnly?: boolean  // Full MCP endpoint is disabled; read-only endpoints remain available
   mcpEnabled: boolean     // MCP server is running
+  mcpApplicationEvidence?: boolean
   // Karpenter discovery and NodePool read state. Optional on the wire for the
   // same newer-frontend/older-backend reason as `deployment` below — consumers
   // must treat absence as "unknown" and fall back to discovery signals.
@@ -140,12 +160,17 @@ export interface Capabilities {
   // Optional because Radar Hub can embed a newer frontend against an older
   // in-cluster Radar agent. Features require an explicit server advertisement.
   features?: FeatureCapabilities
+  /** Live review-capable action IDs and contract version advertised by Radar. Absent from older Radars. */
+  reviewedActions?: ReviewedActionsCapability
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)
   // Which Cloud-connect lane this deployment gets. Optional on the wire:
   // older backends don't advertise it — consumers fall back to wizard links.
   cloudConnect?: CloudConnectCapability
+  // An access check errored, so a false above may be unanswered rather than
+  // denied. Older Radars never send it.
+  checksIncomplete?: boolean
 }
 
 // CloudConnectCapability picks the Cloud funnel's connect lane: 'driver'
@@ -161,20 +186,79 @@ export interface CloudConnectCapability {
 }
 
 export interface FeatureCapabilities {
+  gitopsActionCapabilities?: boolean
+  ownerAccessGrantReview?: boolean
  helmSourceIdentity?: boolean
+  helmInventory?: boolean
+  datadogRightsizing?: boolean
+  datadogAgentPresence?: boolean
+  openobserveCollectorPresence?: boolean
+  openobserveLocalSetup?: boolean
+  resourceReadCoverage?: boolean
+  searchCoverage?: boolean
+ applicationEvidence?: boolean
+  searchEventContent?: boolean
   yamlReview?: boolean
   yamlSchemas?: boolean
   workloadImages?: boolean
+  deploymentPause?: boolean
+  substrateHealthMetrics?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
+  // GET /api/issues/resource/... with ?correlate=<issueID>
+  issueCorrelation?: boolean
+  podDebugAccess?: boolean
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
+  workloadSource?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
+  cnpgPostureChecks?: boolean
+  veleroWorkspace?: boolean
+  /** POST /api/velero/schedules/{namespace}/{name}/backup */
+  veleroBackupNow?: boolean
+  /** POST /api/velero/schedules/{namespace}/{name}/{pause|resume} */
+  veleroSchedulePause?: boolean
+  /** GET /api/velero/runs/{backups|restores} */
+  veleroRuns?: boolean
+  /** POST /api/velero/backups/{namespace}/{name}/delete and GET .../deletion */
+  veleroDeleteBackup?: boolean
+  veleroRunArtifacts?: boolean
+  veleroRunVolumes?: boolean
+  /** DELETE /api/resources/... honours ?uid=&resourceVersion= preconditions */
+  resourceDeletePreconditions?: boolean
+  /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
+  workloadRestartPreconditions?: boolean
+  /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
+  resourceActions?: boolean
   gitopsWriteEvidence?: boolean
+  agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
   trafficRecords?: boolean
+  argoRollbackSync?: boolean
+  argoSyncInheritance?: boolean
+  argoEnableSelfHealOff?: boolean
+  clusterScopedPlaceholder?: boolean
+  kueuePendingPosition?: boolean
+  // GET /api/workloads/rayclusters/{namespace}/{name}/pods. Older Radars that
+  // serve the route omit the flag; radarFeatures falls back to v1.15.0.
+  rayClusterPods?: boolean
+  replicaSetLogs?: boolean
+  // Workload Pod info marks native sidecars (containerStatuses[].sidecar).
+  podSidecarMarks?: boolean
+  kueueQueueWorkloads?: boolean
+  podFileUpload?: boolean
+  vulnerabilities?: boolean
+  vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
+  runtimeAdvisoryChecks?: boolean
+  runtimeAdvisoryProgress?: boolean
+  sealedSecretsController?: boolean // GET /api/sealedsecrets/controller
+  traefikRoutes?: boolean // GET /api/traefik/routes
+  cronJobTriggerJobName?: boolean
+  sealedSecretsCert?: boolean // GET /api/sealedsecrets/cert
+  workflowStop?: boolean // POST /api/workflows/{namespace}/{name}/stop
+  workflowTemplateSubmit?: boolean // POST /api/workflowtemplates/{namespace}/{name}/submit
 }
 
 // DeploymentMode is the closed set of topologies Radar can run in.
@@ -229,6 +313,7 @@ export type CoreNodeKind =
   | 'HorizontalPodAutoscaler'
   | 'Job'
   | 'CronJob'
+  | 'JobSet' // jobset.x-k8s.io JobSet
   | 'Workflow'
   | 'CronWorkflow'
   | 'WorkflowTemplate'
@@ -563,6 +648,21 @@ export interface TopologyGroup {
 }
 
 // Selected resource (for resources view drawer)
+// What installs and reconciles a Helm release. Tool is "flux", "k3s", or a
+// tool a newer Radar knows; consumers show Kind and the object for any tool.
+export interface HelmReleaseController {
+  tool: string
+  kind: string
+  group: string
+  namespace: string
+  name: string
+  // Where values are changed when that is a separate object. exists: true
+  // it was read, false a complete read found none (create it), absent unknown.
+  valuesRef?: { kind: string; group: string; namespace: string; name: string; exists?: boolean }
+  // k3s: the Addon (server manifest) that applies and re-applies the HelmChart.
+  addon?: string
+}
+
 export interface SelectedResource {
   kind: string
   namespace: string
@@ -641,6 +741,14 @@ export interface ResourceRef {
   namespace: string
   name: string
   group?: string  // API group for CRDs (e.g., 'cert-manager.io')
+  /**
+   * Set when the subject's own spec names this object but the viewer may not
+   * read it ('denied'), or Radar couldn't check the viewer's access
+   * ('access_unverified'). Only the name
+   * is known: not whether it exists, nor its state. Absent means no qualifier
+   * was recorded, not that the object exists.
+   */
+  state?: 'denied' | 'access_unverified'
 }
 
 // Computed relationships for a resource
@@ -652,10 +760,23 @@ export interface Relationships {
     sourceResourceVersion?: string
     mirrors?: ResourceRef[]
   }
-  owner?: ResourceRef
+  owner?: ResourceRef        // The owner Kubernetes acts through: the controller reference, else the only reference
+  owners?: ResourceRef[]     // Every owner reference that resolves to an existing owner
   deployment?: ResourceRef   // Grandparent Deployment (for Pods owned by ReplicaSets)
   managedBy?: ResourceRef[]  // Topmost meaningful manager(s): GitOps controller (ArgoCD Application / Flux Kustomization / Flux HelmRelease), Helm release, or the topmost K8s owner. Synthesized server-side; replaces client-side detectGitOpsOwner.
-  children?: ResourceRef[]
+  children?: ResourceRef[]   // Objects whose owner references name this one, less olderRevisions
+  // Children kept apart because they only keep history: ReplicaSets that run
+  // no Pods and aren't their owner's current revision. ownership.children
+  // covers both lists together.
+  olderRevisions?: ResourceRef[]
+  // Management without an owner reference: GitOps member lists, class
+  // bindings, spec and status references. Never ownership or garbage collection.
+  managers?: ResourceRef[]
+  manages?: ResourceRef[]
+  /** How complete the owner-reference and recorded-membership answers are.
+   * Absent: no completeness is claimed, whether because the server answers
+   * Owner and Children from graph edges or because the resource is an Event. */
+  ownership?: OwnershipCoverage
   services?: ResourceRef[]
   ingresses?: ResourceRef[]
   gateways?: ResourceRef[]
@@ -682,9 +803,105 @@ export interface Relationships {
   resourceClaims?: ResourceRef[]    // For Pods: DRA ResourceClaims (direct + template-generated)
 }
 
+/** A kind Radar couldn't read, in namespace or (without one) in several or all of them, or the cluster for a cluster-scoped kind; reason is a readreason code. No kind stands for kinds discovery didn't list; no group is the core group. */
+export interface OwnershipGap {
+  group?: string
+  kind?: string
+  namespace?: string
+  reason: string
+}
+
+export interface OwnershipCoverage {
+  /** The owner reference's state when no owner is named: gone, replaced, withheld, unknown, unresolvable, excluded (it names an Event) or several. */
+  primaryOwnerState?: string
+  /** The owner the reference names when it is gone, replaced or unknown. */
+  ownerRef?: ResourceRef
+  /** A readreason code saying why an unknown owner couldn't be checked. */
+  ownerReason?: string
+  children: {
+    /** Children are every child the viewer may read. */
+    complete: boolean
+    notChecked?: OwnershipGap[]
+    truncated?: boolean
+    /** The viewer may read only some of the places children could be. */
+    narrowed?: boolean
+  }
+  /** For a GitOps manager whose status lists its members. */
+  manages?: {
+    membership: 'recorded' | 'remote' | 'unreadable'
+    /** A readreason code when the member list couldn't be read, as opposed to the status recording none. */
+    unavailableReason?: string
+    missing?: number
+    withheld?: number
+    unknown?: number
+    truncated?: boolean
+  }
+  /** Set when the search for the GitOps managers whose status lists this resource, for `managers`, couldn't settle every one the viewer may read. */
+  managers?: {
+    /** Managers with a member list Radar can't read, any of which may list this resource. */
+    unreadable?: number
+    /** Managers listing this resource's coordinates for a cluster Radar can't confirm is this one. */
+    remote?: number
+    notChecked?: OwnershipGap[]
+  }
+  /** What manages this resource, from its own evidence or its nearest controller ancestor's. Absent means no answer (a Radar that predates it, or unavailableReason), never "none". */
+  manager?: ManagerAnswer
+  /** A readreason code when Radar couldn't answer at all. */
+  unavailableReason?: string
+}
+
+/** What manages a resource: the managers whose status lists name it and what its metadata claims. It names no winner the evidence doesn't support. */
+export interface ManagerAnswer {
+  /** none: no evidence in what Radar collects and the viewer may read, never "unmanaged". */
+  state: 'shared' | 'disagree' | 'agree' | 'listed' | 'claimed' | 'unknown' | 'none'
+  /** The manager to show first, never a verdict: the recorder for agree/listed; for shared, the one recorder a claim names, if exactly one; for claimed, the manager every claim names, if they agree. Its namespace is "" when it comes from a claim that names none. */
+  lead?: ResourceRef
+  /** The evidence on the resource itself. */
+  direct: ManagerEvidence
+  /** The nearest controller ancestor's evidence that settles it when the resource's own doesn't, or, when nothing does and the resource makes no claim that isn't copied, the nearest ancestor that makes one; state and lead then come from it. */
+  via?: ManagerEvidence
+  /** Other objects the walk passed that make claims, in chain order. When via is a fallback to the nearest claim, claims farther up stay here. */
+  between?: ManagerEvidence[]
+  /** Why a walk that found no settling evidence stopped short. Absent when evidence settled it first, or the walk reached the chain's top. */
+  chainEnd?: 'unfollowed' | 'cycle' | 'truncated'
+  /** The controller reference the walk couldn't follow, when chainEnd is unfollowed. */
+  stop?: {
+    at: ResourceRef
+    /** As primaryOwnerState: gone, replaced, withheld, unknown, unresolvable or excluded. */
+    state: string
+    /** The owner the reference names when it is gone, replaced or unknown. */
+    owner?: ResourceRef
+    /** A readreason code when the owner is unknown. */
+    reason?: string
+  }
+  /** The viewer's access is restricted, so the evidence is the part it may read. */
+  narrowed?: boolean
+}
+
+export interface ManagerEvidence {
+  object: ResourceRef
+  /** Local managers whose status lists name it. */
+  recorders?: ResourceRef[]
+  /** Managers its own metadata names. */
+  claims?: ManagerClaim[]
+}
+
+/** source, check, and the answer's state and chainEnd may gain values in newer Radars: show an unfamiliar one generically and never treat it as confirming. */
+export interface ManagerClaim {
+  /** Its namespace is "" when the metadata doesn't say. */
+  manager: ResourceRef
+  source: 'flux-helm-labels' | 'flux-kustomize-labels' | 'argo-tracking-id' | 'argo-instance-label' | 'helm-release'
+  check: 'recorded' | 'omitted' | 'unreadable' | 'remote' | 'missing' | 'not-recording' | 'unresolved' | 'withheld' | 'unchecked'
+  /** An Argo CD tracking ID naming another object. */
+  copied?: boolean
+  /** Copied, or an instance label or Helm release annotation on an object a controller owns: it doesn't stop the walk. One that isn't copied can still answer when nothing on the chain settles it. */
+  weak?: boolean
+}
+
 // Parsed X.509 certificate metadata (from backend cert parsing)
 export interface CertificateInfo {
   subject: string
+  organizations?: string[]
   sans?: string[]
   issuer: string
   selfSigned?: boolean
@@ -698,6 +915,49 @@ export interface CertificateInfo {
 
 export interface SecretCertificateInfo {
   certificates: CertificateInfo[]
+  additionalKeys?: Record<string, CertificateInfo[]>
+}
+
+/** How much of a CertificateSigningRequest payload Radar could read (pkg/csr). */
+export type CSRDecodeStatus = 'absent' | 'decoded' | 'partial' | 'invalid'
+
+/** The PKCS#10 request: the identity its creator asked for, not what was approved or issued. */
+export interface CSRRequestDetails {
+  status: CSRDecodeStatus
+  error?: string
+  subject?: string
+  commonName?: string
+  organizations?: string[]
+  dnsNames?: string[]
+  ipAddresses?: string[]
+  emailAddresses?: string[]
+  uris?: string[]
+  /** Set when the request has a SAN extension but none of its names is a type Radar reads. */
+  unreadableSANs?: boolean
+  publicKey?: string
+  signatureAlgorithm?: string
+  /** Set when the request parses but is not signed by its own key. */
+  signatureError?: string
+}
+
+export interface CSRIssuedCertificate extends CertificateInfo {
+  /** The whole subject; CertificateInfo.subject keeps only the common name. */
+  subjectDN?: string
+  emailAddresses?: string[]
+  uris?: string[]
+}
+
+export interface CSRCertificateDetails {
+  status: CSRDecodeStatus
+  certificates?: CSRIssuedCertificate[]
+  /** Each part of status.certificate that is not a readable certificate. */
+  problems?: string[]
+}
+
+/** Decoded spec.request and status.certificate of a CertificateSigningRequest. */
+export interface CertificateSigningRequestDetails {
+  request: CSRRequestDetails
+  certificate: CSRCertificateDetails
 }
 
 export type HPADiagnosisState =
@@ -763,12 +1023,35 @@ export interface HPAMetricSummary {
   status: string
 }
 
+/** Current findings from one bounded local inventory, independent of parent health.
+ * No groups or no findings never establishes absence of associations or recovery. */
+export interface RelatedFindingsGroup {
+  /** Association anchor; each finding identifies its own subject. */
+  associatedVia: IssueResourceRef
+  /** Nonempty finite set of resource kinds selected for assessment; names, when present, lists all. */
+  kinds: { count: number; names?: ReadKindRef[] }
+  /** Authorized candidate resource snapshots, not findings or API calls. */
+  checked: number
+  /** Checked snapshots the producer could not assess, not known inactive states.
+   * checked - unknown is not a healthy count. */
+  unknown: number
+  findings?: Issue[]
+  /** Inventory-read limitations; always an array, including when empty. */
+  gaps: ReadGap[]
+  /** Findings were omitted from output; inventory read failures use gaps. */
+  truncated?: boolean
+}
+
 // Resource with computed relationships and optional certificate info (API response wrapper)
 export interface ResourceWithRelationships<T = unknown> {
+  /** Optional association bundle; absence is not an all-clear. */
+  relatedFindings?: RelatedFindingsGroup[]
   resource: T
   relationships?: Relationships
   certificateInfo?: SecretCertificateInfo
   hpaDiagnosis?: HPADiagnosis
+  /** Absent from Radar versions that predate CertificateSigningRequest decoding. */
+  certificateSigningRequest?: CertificateSigningRequestDetails
 }
 
 // API Resource (from discovery endpoint)
@@ -805,6 +1088,8 @@ export interface APIResource {
   definitionName?: string
   featured?: boolean
   verbs: string[]
+  /** kubectl short names from API discovery (e.g. "pdb"). Absent on older Radar. */
+  shortNames?: string[]
   observation?: DynamicResourceObservation
 }
 
@@ -826,11 +1111,18 @@ export interface HelmRelease {
   resourceHealth?: 'healthy' | 'degraded' | 'unhealthy' | 'neutral' | 'unknown'
   healthIssue?: string    // Primary issue if unhealthy (e.g., "OOMKilled")
   healthSummary?: string  // Brief summary like "2/3 pods ready"
-  // When set, this release was installed by Flux's helm-controller — the
-  // user should manage it via the named HelmRelease CR (GitOps tab) rather
-  // than helm CLI / Radar's Helm view, since changes here would get
-  // reverted at the next reconcile. Format: "namespace/name".
+  /** Workloads and Pods whose live status wasn't read; other unread objects keep per-resource markers. */
+  statusUnreadCount?: number
+  // Flux ownership remains visible when the controller reference is withheld.
+  managedByFlux?: boolean
+  // Readable controller reference, in namespace/name form.
   managedByFluxHelmRelease?: string
+  // k3s/RKE2 ownership, kept when the controller (its HelmChart) is withheld.
+  managedByK3s?: boolean
+  // The controller that installs this release from its own definition (Flux,
+  // k3s, …); a Helm change made here can be overwritten by it. Older Radar sends only
+  // managedByFluxHelmRelease.
+  controller?: HelmReleaseController
 }
 
 export interface HelmRevision {
@@ -899,6 +1191,8 @@ export interface HelmReleaseDetail {
   resourceHealth?: 'healthy' | 'degraded' | 'unhealthy' | 'neutral' | 'unknown'
   healthIssue?: string
   healthSummary?: string
+  /** See HelmRelease.statusUnreadCount. */
+  statusUnreadCount?: number
   hooks?: HelmHook[]
   hookDiagnostics?: HookDiagnostic[]
   readme?: string
@@ -906,9 +1200,15 @@ export interface HelmReleaseDetail {
   lastOperation?: HelmOperation
   operations?: HelmOperation[]
   operationInsight?: HelmOperationInsight
-  // When set, this release was installed by Flux's helm-controller — see
-  // HelmRelease.managedByFluxHelmRelease for context. Format: "namespace/name".
+  // Ownership is retained even when the controller reference is withheld.
+  managedByFlux?: boolean
   managedByFluxHelmRelease?: string
+  // k3s/RKE2 ownership, kept when the controller (its HelmChart) is withheld.
+  managedByK3s?: boolean
+  // The controller that installs this release from its own definition (Flux,
+  // k3s, …); a Helm change made here can be overwritten by it. Older Radar sends only
+  // managedByFluxHelmRelease.
+  controller?: HelmReleaseController
 }
 
 export interface HelmHook {
@@ -1006,6 +1306,8 @@ export interface HelmOwnedResource {
   message?: string  // Status message or reason
   summary?: string  // Brief status like "0/3 OOMKilled"
   issue?: string    // Primary issue if unhealthy (e.g., "OOMKilled")
+  /** Why the caller isn't shown this object's live status (a read code such as user_forbidden); release health doesn't count it. */
+  statusUnread?: string
 }
 
 export interface HelmValues {
@@ -1070,11 +1372,76 @@ export interface ResourceDiff {
   parseErrorCount?: number
 }
 
+// A release as its deployed objects describe it, built without Helm's release
+// Secrets. It has no status, revision or update time because only those Secrets
+// record them. An absent chart, chartVersion or appVersion is unknown.
+export interface ObservedHelmRelease {
+  name: string
+  namespace: string
+  // Set when a readable Flux HelmRelease records another storage namespace.
+  // Absent doesn't say where it's stored.
+  storageNamespace?: string
+  chart?: string
+  chartVersion?: string
+  appVersion?: string
+  // Other helm.sh/chart labels on its objects. With no chart, these are the
+  // candidates Radar wouldn't choose between.
+  otherCharts?: string[]
+  // The distinct versions, sorted, found when the chart's objects disagree, as
+  // after an interrupted upgrade; chartVersion or appVersion is then absent.
+  // From object labels only: when a readable Flux HelmRelease names the chart
+  // in its history, its versions replace them. Absent doesn't prove the
+  // objects agree.
+  chartVersions?: string[]
+  appVersions?: string[]
+  // Objects the caller can read, which can be fewer than the release has.
+  resourceCount: number
+  // 'unknown' when the object read had gaps, even beside a summary of what was read.
+  resourceHealth?: 'healthy' | 'degraded' | 'unhealthy' | 'neutral' | 'unknown'
+  healthIssue?: string
+  healthSummary?: string
+  // Absent doesn't mean Flux isn't managing it: its HelmRelease may be unreadable.
+  managedByFluxHelmRelease?: string
+  // From objects the caller can read; absent doesn't mean none.
+  controller?: HelmReleaseController
+}
+
+// One entry of a Flux HelmRelease's status.history.
+export interface FluxHelmRevision {
+  revision: number
+  status?: string
+  chartName?: string
+  chartVersion?: string
+  appVersion?: string
+  // Flux's checksum of the stored Helm release, not an image digest.
+  digest?: string
+  lastDeployed?: string
+}
+
+export interface ObservedHelmReleaseDetail extends ObservedHelmRelease {
+  resources?: HelmOwnedResource[]
+  // Newest first. Absent means no Flux record was read, not that there are no revisions.
+  fluxHistory?: FluxHelmRevision[]
+  objectCoverage: SearchCoverage
+}
+
+// The Helm list as far as the caller's access reaches. storageDenied is absent
+// when nothing was denied; objectCoverage is present when objects were read.
+export interface HelmInventory {
+  releases: HelmRelease[]
+  observed: ObservedHelmRelease[]
+  storageDenied?: ReadGapSet<string>
+  objectCoverage?: SearchCoverage
+}
+
 // Selected Helm release (for drawer state)
 export interface SelectedHelmRelease {
   namespace: string
   name: string
   storageNamespace?: string
+  // Opened from a row built without Helm's release Secrets, so the full release
+  // read would only be refused. A shared link has no such hint.
+  observed?: boolean
 }
 
 // Upgrade availability info
@@ -1212,6 +1579,7 @@ export interface InstallChartRequest {
 
 // ArtifactHub chart with rich metadata
 export interface ArtifactHubChart {
+  official?: boolean
   packageId: string
   name: string
   version: string
@@ -1234,6 +1602,9 @@ export interface ArtifactHubChart {
 
 // ArtifactHub repository info
 export interface ArtifactHubRepository {
+  organizationDisplayName?: string
+  userAlias?: string
+  displayName?: string
   name: string
   url: string
   official?: boolean
@@ -1351,11 +1722,16 @@ export interface TrafficEndpoint {
 }
 
 // Traffic flow between two endpoints
+/** Set when a port was not observed but taken from the destination's Services:
+ *  `service` for their one port, `serviceMultiple` (port 0) for several. */
+export type TrafficPortSource = 'service' | 'serviceMultiple'
+
 export interface TrafficFlow {
   source: TrafficEndpoint
   destination: TrafficEndpoint
   protocol: string // tcp, udp, http, grpc
   port: number
+  portSource?: TrafficPortSource
   l7Protocol?: string // HTTP, gRPC, DNS
   httpMethod?: string
   httpPath?: string
@@ -1379,11 +1755,14 @@ export interface TrafficFlow {
   /** The conversation's initiator could not be established, so source and
    *  destination are ordered arbitrarily rather than describing a caller. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   /** 5xx responses per second. How a rate-based source reports failures: it
    *  measures a rate rather than observing individual responses, so it has a
    *  status code for no single flow. */
   errorRate?: number
-  verdict: string // forwarded, dropped, error
+  verdict: string // forwarded, dropped, error; empty when the source reports none
   /** The network plugin's own account of which policies decided this flow
    *  (Hubble reports it). Absent when the plugin said nothing. */
   policyVerdict?: {
@@ -1419,7 +1798,10 @@ export interface AggregatedFlow {
   destination: TrafficEndpoint
   protocol: string
   port: number
+  portSource?: TrafficPortSource
   flowCount: number
+  bytesByProtocol?: Record<string, { bytesSent: number; bytesRecv: number }>
+  /** Cross-protocol sums kept for compatibility; display the breakdown when present. */
   bytesSent: number
   bytesRecv: number
   connections: number
@@ -1427,6 +1809,9 @@ export interface AggregatedFlow {
   /** The conversation's initiator could not be established, so the endpoints are
    *  ordered arbitrarily and the edge is drawn without an arrowhead. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   l7Protocol?: string // HTTP, gRPC, DNS
   requestCount?: number
   errorCount?: number
@@ -1451,7 +1836,7 @@ export interface AggregatedFlow {
 
 // Cluster info for traffic detection
 export interface TrafficClusterInfo {
-  platform: string // rke2, gke, eks, aks, minikube, kind, docker-desktop, openshift, rancher, generic
+  platform: string // nkp, rke2, gke, eks, aks, nutanix, minikube, kind, docker-desktop, openshift, rancher, generic
   cni: string // cilium, canal, calico, flannel, vpc-cni, azure-cni, gke-native, unknown
   dataplaneV2: boolean
   clusterName?: string
@@ -1524,9 +1909,18 @@ export interface TrafficFlowsResponse {
    *  their values are missing or wrong, so show the warning next to them and do
    *  not refetch. 'incomplete' means the fetch worked but could not see
    *  everything — events lost, nodes unreachable — so flows may be missing; show
-   *  it, with or without flows, and do not retry at once. */
-  warningKind?: 'transient' | 'partial' | 'incomplete'
+   *  it, with or without flows, and do not retry at once. 'cluster' is about
+   *  which cluster the traffic belongs to in a metrics store shared by several:
+   *  why none of it could be tied to this cluster, or, beside flows, that they
+   *  may include other clusters'. It holds until the configuration changes, so
+   *  do not retry. */
+  warningKind?: TrafficWarningKind
+  /** Set when the warning includes a reason tied to keeping the map to this
+   *  cluster in a shared metrics store, so the view links to how that works. */
+  warningClusterScope?: boolean
 }
+
+export type TrafficWarningKind = 'transient' | 'partial' | 'incomplete' | 'cluster'
 
 // Response from GET /api/traffic/flows/records — the newest records behind
 // one graph selection.
@@ -1542,7 +1936,7 @@ export interface TrafficRecordsResponse {
   nodeFlowLimit?: number
   flowLimit?: number
   warning?: string
-  warningKind?: 'transient' | 'partial' | 'incomplete'
+  warningKind?: TrafficWarningKind
 }
 
 // Wizard state for traffic setup
@@ -1621,8 +2015,16 @@ export interface ImageMetadata {
 export interface WorkloadPodContainerInfo {
   name: string
   init?: boolean
+  /** An init container with restartPolicy Always. Absent from older Radars. */
+  sidecar?: boolean
   ready: boolean
   restartCount: number
+  /** Current run's state. Absent from older Radars. */
+  state?: 'waiting' | 'running' | 'terminated'
+  /** Waiting or terminated reason, e.g. PodInitializing, CrashLoopBackOff, Completed. */
+  reason?: string
+  /** Past its startup probe; a started native sidecar no longer holds up initialization. */
+  started?: boolean
 }
 
 export interface WorkloadPodInfo {
@@ -1651,6 +2053,7 @@ export type WorkloadLogEventType =
   | 'log'
   | 'pod_added'
   | 'pod_removed'
+  | 'pod_updated'
   | 'end'
   | 'error'
 
@@ -1662,9 +2065,21 @@ export interface WorkloadRevision {
   isCurrent: boolean
   replicas: number
   template?: string // Pod template spec as YAML (for revision diff)
-  // Rollouts only: mid-canary isCurrent (rolling out) and isStable (serving traffic) differ.
+  // Rollouts only: isStable identifies the abort target, regardless of traffic weight.
   isStable?: boolean
   podHash?: string
+  // This revision's own ready pods. Absent when the kind has no per-revision count.
+  readyReplicas?: number
+  // For blue-green Rollouts, whether the active Service selects this revision.
+  // For native workloads, whether this revision has ready pods. Absent means unknown:
+  // a StatefulSet or DaemonSet mid-update has no per-revision split. A canary
+  // Rollout leaves it unset because traffic weights are unknown.
+  serving?: boolean
+  // The kubernetes.io/change-cause note, when the rollout set one.
+  changeCause?: string
+  // Deployments only: whether the spec asks for this revision's pod template.
+  // isCurrent is just the highest number, which isn't it while a change waits.
+  matchesDesired?: boolean
 }
 
 // Workload log stream event data

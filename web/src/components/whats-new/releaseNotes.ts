@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { Bot, Database, GitCompareArrows, HardDrive, Hourglass, Layers, Network, RefreshCcw, Scale, ScrollText, SlidersHorizontal, Undo2 } from 'lucide-react'
+import { Activity, BellOff, Bot, Boxes, Braces, Bug, ChartLine, Database, Download, GitBranch, GitCompareArrows, HardDrive, History, Hourglass, Layers, MessageCircleQuestionMark, Network, RefreshCcw, Scale, ScanSearch, ScrollText, Search, ShieldAlert, SlidersHorizontal, Undo2, Zap } from 'lucide-react'
 import { compareVersions } from '../../utils/version'
 
 export interface ReleaseHighlight {
@@ -41,12 +41,334 @@ export interface ReleaseNotes {
 
 export const CHANGELOG_URL = 'https://radarhq.io/changelog'
 
+// Read .agents/skills/whats-new/SKILL.md before authoring or regrouping notes.
 // One entry per release that has something to announce. A user sees the
 // entries for the releases they haven't seen yet, composed into one dialog, so
 // a patch upgrade, or one that skips releases, still gets them. Every minor and
 // major release must have its own entry: scripts/check-whats-new.sh refuses to
 // release one without it.
 export const RELEASE_NOTES: ReleaseNotes[] = [
+  {
+    version: 'v1.22.0',
+    highlights: [
+      {
+        id: 'app-deploys-timeline',
+        icon: History,
+        title: 'Detailed deployment and rollout history for applications and workloads',
+        description: 'Applications get a Deploys tab (Helm, Flux and Argo CD, with Argo sync diffs) and a richer Timeline; workloads get a Revisions tab to diff specs.',
+        leadDescription: "The Timeline tab in Applications now puts deploys, config changes and problems in one view. A new Deploys tab tracks Helm releases, Flux history and Argo CD syncs (with inline rendered diffs when the Argo CD API is connected), and a new Revisions tab on workloads lets you diff pod templates even when the image tag didn't change.",
+        importance: 7,
+        path: '/applications',
+        cta: 'Open Applications',
+      },
+      {
+        id: 'new-integration-views',
+        icon: Boxes,
+        title: 'New integrations: MetalLB, Longhorn and k3s',
+        description: 'MetalLB pools, peers and config Issues; Longhorn Volumes with live replicas, PV links and Issues; and k3s/RKE2 HelmChart badges and drawers.',
+        importance: 7,
+      },
+      {
+        id: 'issues-recent-changes',
+        icon: GitCompareArrows,
+        title: 'See what changed before an issue started',
+        description: 'Issue rows and expanded details show recent changes before failure, and related issues group into one panel per application.',
+        importance: 7,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'vulnerabilities-exposure-csv',
+        icon: ShieldAlert,
+        title: 'Prioritize exposed CVEs and export CSV',
+        description: 'Sort CVEs by severity then external exposure, filter exposed workloads in UI or MCP, export full CSVs, and scan private Amazon ECR for Java4Shell.',
+        importance: 7,
+        path: '/checks/vulnerabilities',
+        cta: 'Open Vulnerabilities',
+      },
+      {
+        id: 'export-graphs',
+        icon: Download,
+        title: 'Export graphs to SVG and draw.io',
+        description: 'Export Topology and Live Traffic as editable draw.io diagrams with K8s icons and namespace containers, vector SVG, or theme-matched images.',
+        importance: 6,
+        path: '/topology',
+        cta: 'Open Topology',
+      },
+      {
+        id: 'better-pod-log-secret-debugging',
+        icon: Bug,
+        title: 'Better Pod, log and Secret debugging',
+        description: 'Start and reopen custom-image debug containers right from Pod details, stream ReplicaSet logs, copy Secret values unrevealed, and read any cert key.',
+        importance: 6,
+      },
+      {
+        id: 'more-metrics-sources',
+        icon: ChartLine,
+        title: 'OpenObserve, GKE and shared metrics stores',
+        description: 'Connect local Radar to shared OpenObserve, chart GKE system metrics via Managed Prometheus, and keep shared multi-cluster stores scoped cleanly.',
+        importance: 6,
+      },
+    ],
+    improvements: [
+      // The grid fills row by row: pair lines of similar length.
+      'Match kubectl short names in the kind filter and Cmd-K, and see other-namespace counts on empty lists',
+      'GitOps actions check missing permissions upfront and explain RBAC or admission refusals',
+      'Flux flags sources ahead of what is applied, builds Activity from history, and follows ArtifactGenerators and dependsOn',
+      'Traefik IngressRoute drawers show each rule path to ready backends, cert expiry and Middleware usage',
+      'Stop or terminate Argo Workflows and submit WorkflowTemplates right from Radar',
+      'Remote MCP clients can sign in with OAuth on standalone OIDC installs (--mcp-oauth / mcp.oauth.enabled)',
+      'Beyla Live Traffic infers ports from Services and lets you hide node-to-node overlay UDP',
+      'CloudNativePG Clusters gain a fleet backup/HA posture bar with one-click filters',
+    ],
+  },
+  {
+    version: 'v1.21.0',
+    highlights: [
+      {
+        id: 'velero-workspace',
+        icon: HardDrive,
+        title: 'Manage your Velero backups in Radar',
+        description: 'Run backups on demand, manage schedules, and inspect backup and restore contents, logs and per-volume progress.',
+        leadDescription: 'Start a backup on demand, pause or resume schedules, and delete backups through Velero. Spot late schedules and storage problems, then open a backup or restore for its contents, logs and per-volume progress when available.',
+        importance: 9,
+        path: '/velero',
+        cta: 'Open Backup & restore',
+      },
+      {
+        id: 'relationship-performance',
+        icon: Zap,
+        title: 'Radar now uses up to 69% less CPU and 20% less peak heap memory',
+        description: 'Resource neighborhoods respond faster. Applications show Services, routes and scalers even on large clusters.',
+        importance: 8,
+      },
+      {
+        id: 'running-image-vulnerabilities',
+        icon: ShieldAlert,
+        title: 'New Vulnerabilities view',
+        description: 'See CVEs for running images in one place with Trivy Operator. Find affected workloads, available fixes and gaps in scan coverage.',
+        importance: 8,
+        path: '/checks/vulnerabilities',
+        cta: 'Open Vulnerabilities',
+      },
+      {
+        id: 'agent-runtime-health',
+        icon: Bot,
+        title: 'Agent Sandbox and Agent Substrate',
+        description: 'See Sandbox and WorkerPool status and issues. With Prometheus, check WorkerPool capacity and snapshot health on Nodes.',
+        importance: 7,
+      },
+      {
+        id: 'java4shell-check',
+        icon: ScanSearch,
+        title: 'Check for Java4Shell',
+        description: 'Find affected Java versions in Checks or with radar check java4shell. Node CPU features help prioritize fixes. Works without Trivy.',
+        importance: 7,
+        path: '/checks/vulnerabilities',
+        cta: 'Open Java4Shell check',
+      },
+      {
+        id: 'flux-operator',
+        icon: GitBranch,
+        title: 'Flux Operator in GitOps',
+        description: 'See Flux versions, controller readiness and failing reconciler counts in GitOps. Open dedicated views for Flux Operator resources.',
+        importance: 7,
+        path: '/gitops',
+        cta: 'Open GitOps',
+      },
+    ],
+    improvements: [
+      'Pod Logs opens on the init container holding up startup, and the Pods table distinguishes starting containers from failures',
+      'Radar retries namespace and permission checks after timeouts when switching clusters',
+      'GitOps refreshes live for Argo CD and Flux, with clearer rollout, auto-sync and managed resource details',
+      'Istio Live Traffic shows waypoint requests and errors, rates for the selected time range, and TCP throughput',
+      'Pages load faster, long timelines scroll smoothly, and resource views fetch only the check badges they display',
+      'Windows Desktop gains a compact title bar, single-instance launch, safer updates, better PowerShell defaults and fixed zoom shortcuts',
+      'New views for system-upgrade-controller Plans, CSI snapshots and Strimzi Kafka, plus CloudNativePG backup checks',
+      'Denser resource tables fit columns to their contents and hide lower-priority columns when space is tight',
+    ],
+  },
+  {
+    version: 'v1.20.0',
+    highlights: [
+      {
+        id: 'crd-schema-browser',
+        icon: Braces,
+        title: 'Explore CRDs and their schemas',
+        description: 'CRDs now have a sidebar row and a schema browser. Search fields, paste a path from an API error, and read types, defaults and validation rules.',
+        leadDescription: "CustomResourceDefinitions now have a sidebar row, and typing crd finds them in Cmd-K. The drawer and a full Schema tab show each version's fields in a tree like kubectl explain, with types, defaults and validation rules. Paste a path from an API server error to find the field and see the rules on its parents.",
+        importance: 8,
+        path: '/resources/customresourcedefinitions?apiGroup=apiextensions.k8s.io',
+        cta: 'Open CRDs',
+      },
+      {
+        id: 'rollbacks-safer-syncs',
+        icon: Undo2,
+        title: 'Reliable rollbacks and safer Argo CD syncs',
+        description: "Argo CD rollback works and reports what it deployed; Deployment rollback matches kubectl. Syncs keep the Application's options and leave pruning off.",
+        importance: 7,
+        path: '/gitops',
+        cta: 'Open GitOps',
+      },
+      {
+        id: 'kueue-support',
+        icon: Layers,
+        title: 'Deep Kueue support',
+        description: 'Browse queue Workloads, admission history and Kueue-reported pending positions. Issues flag rejected checks and broken queues, not quota waits.',
+        importance: 7,
+      },
+      {
+        id: 'issues-more-failures',
+        icon: ShieldAlert,
+        title: 'Issues explain more failures',
+        description: 'Failed cert-manager renewals, evicted Pods with their node, surge deadlocks on ReadWriteOnce volumes, and webhooks that may block Pod creation.',
+        importance: 6,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'deeper-operator-support',
+        icon: Boxes,
+        title: 'Deeper Strimzi, Ray, JobSet and KServe support',
+        description: 'See failed connector tasks even when Ready, JobSet members in Topology and current Ray Pod logs. KServe flags failed components, not planned stops.',
+        importance: 6,
+      },
+      {
+        id: 'application-evidence',
+        icon: Database,
+        title: 'Collect RabbitMQ, NATS and Vault evidence locally',
+        description: "On local Radar, collect one Pod's RabbitMQ alarms, NATS consumer counters or Vault seal state from a default plaintext endpoint.",
+        importance: 6,
+      },
+      {
+        id: 'otel-flagger',
+        icon: Activity,
+        title: 'Deeper OpenTelemetry and Flagger support',
+        description: 'Flagger Issues name missing targets, metric templates and provider Secrets. AI diagnosis reads Collectors and Canaries through current workloads.',
+        importance: 5,
+      },
+    ],
+    improvements: [
+      // The grid fills row by row: pair lines of similar length.
+      'Switching to an unreachable context keeps your current cluster; Cannot Connect says since when',
+      'Issue rows and Investigate buttons show recent local investigations; see an example before your first',
+      'Limit what Radar can reach with rbac.namespaces, disableExec and --disable-auto-port-forward',
+      'GitOps trees show operator-created workloads; drawers link webhooks, issuers and Secrets',
+      'get_changes includes RBAC and Node edits; search finds resources by a pasted IP or ip:port',
+      'Issues link a missing Secret to its SealedSecret',
+    ],
+  },
+  {
+    version: 'v1.19.0',
+    highlights: [
+      {
+        id: 'investigate-a-question',
+        icon: MessageCircleQuestionMark,
+        title: 'Start an AI investigation from a question',
+        description: 'Describe what you see, like "checkout is slow", with or without a resource, and choose where to start and how far back to look.',
+        leadDescription: "When Radar runs locally, investigations no longer need a resource to start. On the Investigations page, describe what you are seeing, choose the namespaces to start in and how far back to look, and optionally pin a resource by typing @. Or type a symptom into the Omnibar to open the composer with your words. Findings now lead with the verdict and show more of the metrics charts the agent cited inline, and Radar's routine read limits no longer crowd out the open questions.",
+        importance: 9,
+      },
+      {
+        id: 'mcp-delete-exec-tools',
+        icon: Bot,
+        title: 'New MCP tools: delete and exec',
+        description: "delete_resource previews a deletion's likely impact and requires confirmation before deleting. Opt-in exec_pod runs one command in a container.",
+        importance: 7,
+      },
+      {
+        id: 'read-coverage',
+        icon: ScanSearch,
+        title: "Answers say what Radar couldn't see",
+        description: "Resource tables, search and MCP tools say when an answer is partial and why, so neither you nor an agent reads a gap as absence.",
+        importance: 6,
+      },
+      {
+        id: 'issues-new-checks',
+        icon: ShieldAlert,
+        title: 'New issue checks',
+        description: 'Issues now flag expired TLS certificates in use, dropped Traefik routes, Pods stuck on readiness gates, blocked Argo CD auto-sync and failed canaries.',
+        importance: 6,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'issues-fewer-false-alarms',
+        icon: BellOff,
+        title: 'Fewer false alarms',
+        description: 'Issues stop flagging completed Pods, in-budget Deployment rollout dips, expected pause and deletion conditions, and recovered Cluster API Machines.',
+        importance: 6,
+      },
+      {
+        id: 'custom-resource-changes',
+        icon: GitCompareArrows,
+        title: 'Custom-resource history names changed fields',
+        description: 'Change history names the custom-resource fields that changed, with values when safe to show. get_changes for a kind also returns creates and deletes.',
+        importance: 5,
+      },
+    ],
+    improvements: [
+      'The Delete dialog previews owned objects, GitOps cleanup and storage at risk',
+      'Phone layouts for Home, Issues, Resources, Topology, Helm and Capacity',
+      'Native views for OpenTelemetry Operator collectors and Flagger canaries',
+      'Related Resources and Managed By tell owners apart from GitOps managers',
+      'Investigations check Claude Code and Codex sign-in, and let you stop a run when all slots are busy',
+      'The install script verifies checksums; Helm installs check repository checksums when published',
+      'Windows desktop updates work again; --no-version-check turns off automatic checks',
+    ],
+  },
+  {
+    version: 'v1.18.0',
+    highlights: [
+      {
+        id: 'trivy-cve-search',
+        icon: Search,
+        title: 'Investigate CVEs across your cluster',
+        description: 'Search Trivy findings by CVE, package or image, including in resource tables. MCP agents can inventory declared runtime versions.',
+        leadDescription: 'With Trivy Operator installed, search globally or within report tables by CVE, package, failed check ID or image to find matching scan reports, then open a report for installed and fixed package versions. Partial searches say what could not be checked. MCP agents can also inventory runtime versions declared by running images and compare supported versions with a fixed release. Missing or unreadable declarations stay unknown; image metadata does not verify a fix.',
+        importance: 8,
+      },
+      {
+        id: 'mcp-guidance-waits-controls',
+        icon: Bot,
+        title: 'More capable agents through MCP',
+        description: 'MCP agents get built-in tool guidance and can wait for rollouts, readiness or deletion. An optional read-only mode exposes only read tools.',
+        importance: 5,
+      },
+      {
+        id: 'investigation-change-evidence',
+        icon: GitCompareArrows,
+        title: 'See more of what changed',
+        description: 'Investigations show more spec edits, NetworkPolicy changes, Secret rotations and stale env readers, and flag incomplete history.',
+        importance: 5,
+      },
+      {
+        id: 'workload-blockers',
+        icon: Network,
+        title: 'Better issue detection and warnings',
+        description: 'Issues catch more network, storage and scheduling problems, add diagnostic context, and flag checks that could not complete.',
+        importance: 5,
+        path: '/issues',
+        cta: 'Open Issues',
+      },
+      {
+        id: 'log-viewer-improvements',
+        icon: ScrollText,
+        title: 'Log viewer improvements',
+        description: 'Keep your place in fast-moving logs, select text without auto-scroll, and wait for containers to start with clearer status messages.',
+        importance: 4,
+      },
+    ],
+    improvements: [
+      'Resource tables remember your column order for each kind',
+      'Open terminals and browse files in native sidecars',
+      'Node drains keep results visible and name remaining Pods',
+      'Audits recognize shared Pod CPU and memory budgets',
+      'Helm upgrades need a confirmed source; find public sources on ArtifactHub',
+      'Prometheus reconnects automatically when it appears',
+      'Argo CD views confirm when a local resource is missing',
+    ],
+  },
   {
     version: 'v1.17.0',
     highlights: [
@@ -217,7 +539,7 @@ export function releaseNotesFor(
 ): ReleaseNotes | undefined {
   if (!version) return undefined
   const normalized = version.startsWith('v') ? version : `v${version}`
-  return catalog.find(notes => notes.version === normalized)
+  return catalog.find(notes => notes.version === normalized || releaseLine(notes.version) === normalized)
 }
 
 /** The release line a catalog entry covers, e.g. v1.15 for v1.15.0: its patches show the same notes. */
@@ -262,11 +584,13 @@ export function unreadReleases(
 // skipped releases sees the best of them, weighted toward the newest; older
 // releases than this list covers are left to the changelog.
 export const RELEASE_WEIGHTS = [1, 0.75, 0.5]
-export const MAX_CARDS = 5
+export const MAX_CARDS = 7
+// Auto-open weighs only the strongest cards, so a release can't clear the bar
+// on a long list of minor ones.
+export const SCORED_CARDS = 5
 export const MAX_LINES = 8
-// The dialog opens by itself only when the cards it shows add up to this.
-// A release of mostly 4-6s stays behind the unread dot; one with a few solid
-// features, or a skipped release with them, opens it.
+// A fuller set of useful improvements can merit an announcement even without
+// a single release-defining feature.
 export const AUTO_OPEN_SCORE = 25
 
 export interface ComposedHighlight extends ReleaseHighlight {
@@ -285,7 +609,7 @@ export interface ComposedNotes {
   /** The first one leads the dialog at full width. */
   highlights: ComposedHighlight[]
   lines: ComposedLine[]
-  /** Sum of the shown highlights' scores. */
+  /** Sum of the strongest shown highlights' scores, up to SCORED_CARDS. */
   score: number
   /** False when older unseen releases were left out. */
   complete: boolean
@@ -308,7 +632,7 @@ export function composeReleaseNotes(releases: ReleaseNotes[]): ComposedNotes {
     versions: shown.map(notes => notes.version),
     highlights,
     lines,
-    score: highlights.reduce((sum, h) => sum + h.score, 0),
+    score: highlights.slice(0, SCORED_CARDS).reduce((sum, h) => sum + h.score, 0),
     complete: shown.length === releases.length,
   }
 }

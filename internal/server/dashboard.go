@@ -19,13 +19,17 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/helm"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/timeline"
-	"github.com/skyhook-io/radar/internal/traffic"
+	bp "github.com/skyhook-io/radar/pkg/audit"
 	"github.com/skyhook-io/radar/pkg/health"
+	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/netpol"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"github.com/skyhook-io/radar/pkg/timeutil"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
@@ -52,7 +56,7 @@ type DashboardResponse struct {
 	// rendering an empty state.
 	GitOpsControllers *DashboardGitOpsControllers `json:"gitopsControllers,omitempty"`
 	DeferredLoading   bool                        `json:"deferredLoading,omitempty"`  // True while deferred informers (secrets, events, etc.) are still syncing
-	PartialData       []string                    `json:"partialData,omitempty"`      // Resource kinds that timed out during critical sync (e.g. ["Pod", "Deployment"])
+	PartialData       []string                    `json:"partialData,omitempty"`      // Resources still loading after the initial wait
 	AccessRestricted  bool                        `json:"accessRestricted,omitempty"` // True when user has no namespace access (RBAC)
 }
 
@@ -62,10 +66,14 @@ type DashboardCRDsResponse struct {
 }
 
 type DashboardCluster struct {
-	Name      string `json:"name"`
-	Platform  string `json:"platform"`
-	Version   string `json:"version"`
-	Connected bool   `json:"connected"`
+	// Name is the kubeconfig context, or "in-cluster" in in-cluster mode.
+	Name string `json:"name"`
+	// KubeconfigCluster is the kubeconfig cluster entry the context points at.
+	// Several contexts can share one. Omitted in in-cluster mode.
+	KubeconfigCluster string `json:"kubeconfigCluster,omitempty"`
+	Platform          string `json:"platform"`
+	Version           string `json:"version"`
+	Connected         bool   `json:"connected"`
 	// UpgradeReviewedThrough is the newest Kubernetes minor the upgrade-impact
 	// catalog covers. A static catalog fact, so Home can hint that the cluster
 	// is behind without triggering the (expensive) upgrade-readiness scan.
@@ -97,6 +105,7 @@ type DashboardProblem struct {
 	// degraded is what a caller who can't make them sees instead.
 	requiredReads []issues.EvidenceRead
 	degraded      *issues.DegradedFinding
+	expected      bool
 }
 
 // mergeResourceCounts adds src's per-namespace counts into dst. Cluster-scoped
@@ -242,23 +251,20 @@ type DashboardChange struct {
 	Timestamp  string `json:"timestamp"`
 }
 
+// DashboardTrafficSummary names the traffic source Radar has detected. Home's
+// Live Traffic card draws a fixed picture of the Traffic view and reads only
+// this name, so the dashboard does not read flows.
 type DashboardTrafficSummary struct {
-	Source    string             `json:"source"`
-	FlowCount int                `json:"flowCount"`
-	TopFlows  []DashboardTopFlow `json:"topFlows"`
-}
-
-type DashboardTopFlow struct {
-	Src            string  `json:"src"`
-	Dst            string  `json:"dst"`
-	RequestsPerSec float64 `json:"requestsPerSec,omitempty"`
-	Connections    int64   `json:"connections"`
+	Source string `json:"source"`
 }
 
 type DashboardHelmSummary struct {
-	Total      int                    `json:"total"`
-	Releases   []DashboardHelmRelease `json:"releases"`
-	Restricted bool                   `json:"restricted,omitempty"` // True when user lacks permissions to list Helm releases (RBAC-denied)
+	Total    int                    `json:"total"`
+	Releases []DashboardHelmRelease `json:"releases"`
+	// Restricted is true when no Helm records could be read and the caller was
+	// refused. A refusal in only some namespaces leaves it false and fills
+	// UnreadNamespaces instead.
+	Restricted bool `json:"restricted,omitempty"`
 	// Error + ErrorCode are populated when the Helm read failed for a
 	// reason other than RBAC (Helm client not initialized, no resolved
 	// rest.Config, network error). Lets the dashboard widget render
@@ -268,6 +274,12 @@ type DashboardHelmSummary struct {
 	// unreachable, timed_out, unconfigured, auth_required).
 	Error     string `json:"error,omitempty"`
 	ErrorCode string `json:"errorCode,omitempty"`
+	// UnreadNamespaces are namespaces whose Helm records weren't read: the
+	// caller was refused there, or the permission check behind that went
+	// unanswered. Their releases are missing from Total and Releases; the Helm
+	// view may still list them from objects the caller can read. Absent when
+	// every namespace in scope was read, and on a restricted or failed answer.
+	UnreadNamespaces *resourceapi.NameSet `json:"unreadNamespaces,omitempty"`
 }
 
 type DashboardHelmRelease struct {
@@ -277,6 +289,8 @@ type DashboardHelmRelease struct {
 	ChartVersion   string `json:"chartVersion"`
 	Status         string `json:"status"`
 	ResourceHealth string `json:"resourceHealth,omitempty"`
+	// See helm.HelmRelease.StatusUnreadCount.
+	StatusUnreadCount int `json:"statusUnreadCount,omitempty"`
 }
 
 func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
@@ -304,14 +318,15 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		iterateNamespaces = namespaces
 	}
 
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
 
 	resp := DashboardResponse{}
-	if result := k8s.GetCachedPermissionResult(); result != nil {
+	if result := conn.CachedPermissionResult(); result != nil {
 		resp.Visibility = k8s.BuildVisibilitySummary(result, k8s.VisibilityNamespace(namespaces))
 	}
 	canReadNodes := s.canRead(r, "", "nodes", "", "list")
@@ -333,11 +348,10 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	var wg sync.WaitGroup
 	var cluster DashboardCluster
 	var metrics *DashboardMetrics
-	var trafficSummary *DashboardTrafficSummary
 
 	ctx := r.Context()
 
-	wg.Add(3)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		t := time.Now()
@@ -356,12 +370,6 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 		}
 		k8s.LogTiming("  [dashboard] metrics: %v", time.Since(t))
 	}()
-	go func() {
-		defer wg.Done()
-		t := time.Now()
-		trafficSummary = s.getDashboardTrafficSummary(ctx, namespaces)
-		k8s.LogTiming("  [dashboard] traffic: %v", time.Since(t))
-	}()
 
 	// --- Fast cache-based calls: run while network calls are in flight ---
 	// Iterate per allowed namespace and aggregate. For cluster-admin / no-auth
@@ -374,7 +382,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	canReadClusterScoped := s.issueClusterScopedAccess(r)
 	canReadSubject, canReadEvidence := s.issueSubjectAccess(r), s.issueEvidenceAccess(r)
 	for _, ns := range iterateNamespaces {
-		h, probs := s.getDashboardHealth(cache, ns)
+		h, probs := s.getDashboardHealth(conn, cache, ns)
 		resp.Health.Healthy += h.Healthy
 		resp.Health.Warning += h.Warning
 		resp.Health.Error += h.Error
@@ -388,12 +396,14 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 			if !canReadSubject(issues.Ref{Group: p.Group, Kind: p.Kind, Namespace: p.Namespace, Name: p.Name}) {
 				continue
 			}
-			switch issues.ViewEvidence(p.requiredReads, p.degraded, canReadEvidence, false) {
-			case issues.EvidenceWithheld:
+			switch issues.ViewEvidence(p.requiredReads, p.degraded, p.expected, canReadEvidence, false) {
+			case issues.EvidenceWithheld, issues.EvidenceExpected:
 				continue
 			case issues.EvidenceDegraded:
 				p.Message = p.degraded.Message
-				p.Duration, p.DurationSeconds, p.OnsetUnknown = "", 0, true
+				if !p.degraded.KeepSubjectOnset {
+					p.Duration, p.DurationSeconds, p.OnsetUnknown = "", 0, true
+				}
 			}
 			resp.Problems = append(resp.Problems, p)
 		}
@@ -402,7 +412,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 
 	t = time.Now()
 	for _, ns := range iterateNamespaces {
-		mergeResourceCounts(&resp.ResourceCounts, s.getDashboardResourceCounts(cache, ns))
+		mergeResourceCounts(&resp.ResourceCounts, s.getDashboardResourceCounts(conn, cache, ns))
 	}
 	k8s.LogTiming("  [dashboard] resource counts: %v", time.Since(t))
 
@@ -417,25 +427,51 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	k8s.LogTiming("  [dashboard] changes: %v", time.Since(t))
 
 	// Cert health is derived from TLS Secrets — gate by per-user secrets RBAC.
-	resp.CertificateHealth = s.getDashboardCertificateHealth(s.secretReadableNamespaces(r, namespaces))
-	resp.NetworkPolicyCoverage = s.getDashboardNetworkPolicyCoverage(r, cache, namespaces)
+	resp.CertificateHealth = s.getDashboardCertificateHealth(cache, s.secretReadableNamespaces(r, namespaces))
+	if cache.CustomResourcesPendingWith(conn.DynamicResourceCache()) {
+		resp.PartialData = append(resp.PartialData, "custom resources")
+	} else {
+		resp.NetworkPolicyCoverage = s.getDashboardNetworkPolicyCoverage(r, cache, namespaces)
+	}
 	resp.Audit = s.getDashboardAudit(r, cache, namespaces)
 	resp.GitOpsControllers = s.getDashboardGitOpsControllers(cache, namespaces)
 
+	// A zero would read as an empty cluster, so a kind that neither the caller
+	// nor Radar's own identity can list is marked restricted. Without auth
+	// canRead is always true, yet Radar may have no informer for the kind.
+	nodesCounted := false
 	if canReadNodes {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, _ := nodeLister.List(labels.Everything())
 			resp.ResourceCounts.Nodes = health.CountNodeFleet(nodeList, time.Now())
+			nodesCounted = true
 		}
 	}
+	if !nodesCounted {
+		resp.ResourceCounts.Restricted = append(resp.ResourceCounts.Restricted, "nodes")
+	}
+	namespacesCounted := false
 	if canReadNamespaces {
 		if nsLister := cache.Namespaces(); nsLister != nil {
 			nss, _ := nsLister.List(labels.Everything())
 			resp.ResourceCounts.Namespaces = len(nss)
+			namespacesCounted = true
 		}
-	} else if len(namespaces) > 0 {
-		// Restricted user — surface their accessible count instead of "0".
-		resp.ResourceCounts.Namespaces = len(namespaces)
+	}
+	if !namespacesCounted {
+		// Count the namespaces the caller can see that Radar collects Pods in,
+		// whatever the picker narrowed this request to, as the listed count
+		// would be. It is a lower bound: the cluster may hold more.
+		// KindNamespaces is nil both for cluster-wide Pods and for no Pods at
+		// all; only the first may stand in for every namespace.
+		collected := cache.KindNamespaces(k8score.Pods)
+		if cache.KindReadinessFor(k8score.Pods) == k8s.KindUnavailable {
+			collected = []string{}
+		}
+		if visible := s.getUserNamespaces(r, nil); !readscope.NoNamespaceAccess(visible) {
+			resp.ResourceCounts.Namespaces = len(readscope.SelectNamespaces(collected, visible))
+		}
+		resp.ResourceCounts.Restricted = append(resp.ResourceCounts.Restricted, "namespaces")
 	}
 
 	if canReadNodes && cache.Nodes() != nil {
@@ -452,7 +488,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	// data exists. metrics is now non-nil whenever nodes are cached, so gate the
 	// flag on actual usage so the frontend's "usage unavailable" hint still fires.
 	resp.MetricsServerAvailable = metrics != nil && metrics.UsageAvailable
-	resp.TrafficSummary = trafficSummary
+	resp.TrafficSummary = s.getDashboardTrafficSummary(k8s.BoundOrCurrent(r.Context()))
 
 	k8s.LogTiming(" [dashboard] total: %v", time.Since(dashStart))
 	s.writeJSON(w, resp)
@@ -463,13 +499,14 @@ func (s *Server) handleDashboardHelm(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
-	namespaces, ok := s.resolveHelmNamespaces(r)
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	namespaces, ok, checked, unread := s.resolveHelmStorageScope(r)
 	if !ok {
 		s.writeJSON(w, DashboardHelmSummary{})
 		return
 	}
 
-	summary := s.getDashboardHelmSummary(r, namespaces)
+	summary := s.getDashboardHelmSummary(r, namespaces, checked, unread...)
 	s.writeJSON(w, summary)
 }
 
@@ -484,13 +521,13 @@ func (s *Server) handleDashboardHelm(w http.ResponseWriter, r *http.Request) {
 // (auth disabled or user has cluster-wide namespaced access). Empty =
 // no access.
 func (s *Server) handleDashboardCRDs(w http.ResponseWriter, r *http.Request) {
-	if !s.requireConnected(w) {
+	if !s.requireConnected(w) || s.writeIfDiscoveryPending(w, r) {
 		return
 	}
 	namespaces := s.parseNamespacesForUser(r)
 
 	clusterScoped := s.collectClusterScopedCRDCounts(r)
-	nsScoped := s.collectNamespacedCRDCounts(r.Context(), namespaces)
+	nsScoped := s.collectNamespacedCRDCounts(r, namespaces)
 
 	s.writeJSON(w, DashboardCRDsResponse{TopCRDs: mergeCRDCounts(clusterScoped, nsScoped)})
 }
@@ -500,8 +537,13 @@ func (s *Server) getDashboardCluster(ctx context.Context) DashboardCluster {
 	if err != nil {
 		return DashboardCluster{Connected: false}
 	}
+	return dashboardClusterFromInfo(info)
+}
+
+func dashboardClusterFromInfo(info *k8s.ClusterInfo) DashboardCluster {
 	return DashboardCluster{
-		Name:                   info.Cluster,
+		Name:                   info.DisplayName(),
+		KubeconfigCluster:      info.KubeconfigCluster(),
 		Platform:               info.Platform,
 		Version:                info.KubernetesVersion,
 		Connected:              true,
@@ -509,7 +551,7 @@ func (s *Server) getDashboardCluster(ctx context.Context) DashboardCluster {
 	}
 }
 
-func (s *Server) getDashboardHealth(cache *k8s.ResourceCache, namespace string) (DashboardHealth, []DashboardProblem) {
+func (s *Server) getDashboardHealth(conn *k8s.Connection, cache *k8s.ResourceCache, namespace string) (DashboardHealth, []DashboardProblem) {
 	dh := DashboardHealth{}
 	problems := make([]DashboardProblem, 0)
 
@@ -581,6 +623,10 @@ func (s *Server) getDashboardHealth(cache *k8s.ResourceCache, namespace string) 
 		}
 		sort.Strings(reasonParts)
 
+		duration := ""
+		if !g.onsetUnknown {
+			duration = timeutil.FormatAgeShort(g.newestDur)
+		}
 		problems = append(problems, DashboardProblem{
 			Kind:      key.kind,
 			Namespace: key.namespace,
@@ -595,8 +641,9 @@ func (s *Server) getDashboardHealth(cache *k8s.ResourceCache, namespace string) 
 			Message:         k8s.Truncate(strings.Join(reasonParts, ", "), 200),
 			Age:             timeutil.FormatAgeShort(g.newestAge),
 			AgeSeconds:      int64(g.newestAge.Seconds()),
-			Duration:        timeutil.FormatAgeShort(g.newestDur),
+			Duration:        duration,
 			DurationSeconds: int64(g.newestDur.Seconds()),
+			OnsetUnknown:    g.onsetUnknown,
 			PodCount:        g.podCount,
 		})
 	}
@@ -615,7 +662,7 @@ func (s *Server) getDashboardHealth(cache *k8s.ResourceCache, namespace string) 
 	// catch pods stuck Pending on missing refs, which the pod-error loop
 	// above doesn't surface.)
 	detected := append(k8s.DetectProblems(cache, namespace), k8s.DetectMissingRefs(cache, namespace)...)
-	detected = append(detected, k8s.DetectMissingWebhookRefs(cache, k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace)...)
+	detected = append(detected, k8s.DetectMissingWebhookRefs(cache, conn.DynamicResourceCache(), conn.Discovery(), namespace)...)
 	// DetectProblems Pod rows duplicate REST's pod rollup above; skip them.
 	// DetectMissingRefs Pod rows are kept (different failure category — won't-
 	// schedule etc.). We can't tell the source from the Problem struct, so
@@ -654,7 +701,7 @@ func (s *Server) getDashboardHealth(cache *k8s.ResourceCache, namespace string) 
 	}
 
 	// CAPI problems (Cluster API resources)
-	for _, p := range k8s.DetectCAPIProblems(k8s.GetDynamicResourceCache(), k8s.GetResourceDiscovery(), namespace) {
+	for _, p := range k8s.DetectCAPIProblems(conn.DynamicResourceCache(), conn.Discovery(), namespace) {
 		problems = append(problems, detectionToDashboardProblem(p))
 	}
 
@@ -697,6 +744,7 @@ func detectionToDashboardProblem(p k8s.Detection) DashboardProblem {
 		OnsetUnknown:    p.OnsetUnknown,
 		requiredReads:   p.RequiredReads,
 		degraded:        p.Degraded,
+		expected:        p.ExpectedWhenVerified,
 	}
 }
 
@@ -739,8 +787,15 @@ func podToProblem(pod *corev1.Pod, severity string, now time.Time) DashboardProb
 		}
 	}
 
+	if verdict := health.Pod(pod, now); verdict.Reason == "ReadinessGatesNotReady" {
+		reason, message = verdict.Reason, verdict.Message
+	}
 	ageDur := now.Sub(pod.CreationTimestamp.Time)
-	durDur := podProblemDuration(pod, now)
+	durDur, onsetUnknown := podProblemDuration(pod, now)
+	duration := ""
+	if !onsetUnknown {
+		duration = timeutil.FormatAgeShort(durDur)
+	}
 
 	return DashboardProblem{
 		Kind:            "Pod",
@@ -751,45 +806,54 @@ func podToProblem(pod *corev1.Pod, severity string, now time.Time) DashboardProb
 		Message:         k8s.Truncate(message, 200),
 		Age:             timeutil.FormatAgeShort(ageDur),
 		AgeSeconds:      int64(ageDur.Seconds()),
-		Duration:        timeutil.FormatAgeShort(durDur),
+		Duration:        duration,
 		DurationSeconds: int64(durDur.Seconds()),
+		OnsetUnknown:    onsetUnknown,
 	}
 }
 
 // podProblemDuration estimates how long a pod has been in a problematic state.
 // Uses condition lastTransitionTime when available, falls back to creation time.
-func podProblemDuration(pod *corev1.Pod, now time.Time) time.Duration {
+func podProblemDuration(pod *corev1.Pod, now time.Time) (time.Duration, bool) {
+	if verdict := health.Pod(pod, now); verdict.Reason == "ReadinessGatesNotReady" {
+		since, _ := health.PodReadinessGateFailure(pod, now)
+		if since.IsZero() {
+			return 0, true
+		}
+		return now.Sub(since), false
+	}
 	// For pending pods: use the PodScheduled or Ready condition transition
 	// For running-but-unhealthy: use ContainersReady condition transition
 	// For failed: use the Ready condition transition
 	for _, cond := range pod.Status.Conditions {
 		if cond.Type == corev1.ContainersReady && cond.Status == corev1.ConditionFalse {
 			if !cond.LastTransitionTime.IsZero() {
-				return now.Sub(cond.LastTransitionTime.Time)
+				return now.Sub(cond.LastTransitionTime.Time), false
 			}
 		}
 		if cond.Type == corev1.PodReady && cond.Status == corev1.ConditionFalse {
 			if !cond.LastTransitionTime.IsZero() {
-				return now.Sub(cond.LastTransitionTime.Time)
+				return now.Sub(cond.LastTransitionTime.Time), false
 			}
 		}
 		if cond.Type == corev1.PodScheduled && cond.Status == corev1.ConditionFalse {
 			if !cond.LastTransitionTime.IsZero() {
-				return now.Sub(cond.LastTransitionTime.Time)
+				return now.Sub(cond.LastTransitionTime.Time), false
 			}
 		}
 	}
 	// Fallback: use pod creation time
-	return now.Sub(pod.CreationTimestamp.Time)
+	return now.Sub(pod.CreationTimestamp.Time), false
 }
 
 type ownerKey struct{ kind, namespace, name string }
 type ownerGroup struct {
-	podCount  int
-	severity  string
-	reasons   map[string]int
-	newestDur time.Duration
-	newestAge time.Duration
+	podCount     int
+	severity     string
+	reasons      map[string]int
+	newestDur    time.Duration
+	onsetUnknown bool
+	newestAge    time.Duration
 }
 
 // collectPodForRollup groups a problematic pod under its owner workload, or adds it as an orphan.
@@ -842,7 +906,8 @@ func collectPodForRollup(pod *corev1.Pod, severity string, now time.Time, groups
 	}
 
 	ageDur := now.Sub(pod.CreationTimestamp.Time)
-	durDur := podProblemDuration(pod, now)
+	durDur, onsetUnknown := podProblemDuration(pod, now)
+	g.onsetUnknown = g.onsetUnknown || onsetUnknown
 	if durDur < g.newestDur {
 		g.newestDur = durDur
 	}
@@ -851,7 +916,7 @@ func collectPodForRollup(pod *corev1.Pod, severity string, now time.Time, groups
 	}
 }
 
-func (s *Server) getDashboardResourceCounts(cache *k8s.ResourceCache, namespace string) DashboardResourceCounts {
+func (s *Server) getDashboardResourceCounts(conn *k8s.Connection, cache *k8s.ResourceCache, namespace string) DashboardResourceCounts {
 	counts := DashboardResourceCounts{}
 	var restricted []string
 
@@ -1000,8 +1065,8 @@ func (s *Server) getDashboardResourceCounts(cache *k8s.ResourceCache, namespace 
 	}
 
 	// Gateways and routes (via dynamic cache)
-	dynamicCache := k8s.GetDynamicResourceCache()
-	resourceDiscovery := k8s.GetResourceDiscovery()
+	dynamicCache := conn.DynamicResourceCache()
+	resourceDiscovery := conn.Discovery()
 	if dynamicCache != nil && resourceDiscovery != nil {
 		if gwGVR, ok := resourceDiscovery.GetGVR("Gateway"); ok {
 			gateways, err := dynamicCache.List(gwGVR, namespace)
@@ -1145,7 +1210,7 @@ func (s *Server) getDashboardRecentChanges(ctx context.Context, namespaces []str
 		Since:          time.Now().Add(-1 * time.Hour),
 		Limit:          5,
 		FilterPreset:   "workloads",
-		ClusterContext: k8s.ActiveClusterContext(),
+		ClusterContext: k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName()),
 	}
 
 	events, err := store.Query(ctx, opts)
@@ -1178,80 +1243,24 @@ func (s *Server) getDashboardRecentChanges(ctx context.Context, namespaces []str
 	return result
 }
 
-func (s *Server) getDashboardTrafficSummary(ctx context.Context, namespaces []string) *DashboardTrafficSummary {
-	manager := traffic.GetManager()
+func (s *Server) getDashboardTrafficSummary(conn *k8s.Connection) *DashboardTrafficSummary {
+	manager := connectionruntime.SetFor(conn).Traffic
 	if manager == nil {
 		return nil
 	}
-
 	sourceName := manager.GetActiveSourceName()
 	if sourceName == "" {
 		return nil
 	}
-
-	opts := traffic.DefaultFlowOptions()
-	// Traffic only supports single namespace filter for now
-	if len(namespaces) == 1 {
-		opts.Namespace = namespaces[0]
-	}
-
-	response, err := manager.GetFlows(ctx, opts)
-	if err != nil || len(response.Flows) == 0 {
-		return &DashboardTrafficSummary{
-			Source:    sourceName,
-			FlowCount: 0,
-			TopFlows:  []DashboardTopFlow{},
-		}
-	}
-
-	// The source only filters by a single namespace; restrict multi-namespace
-	// users here so the summary doesn't count flows outside their allowed set.
-	flows := response.Flows
-	if allowed := namespaceLookup(namespaces); allowed != nil {
-		kept := make([]traffic.Flow, 0, len(flows))
-		for _, f := range flows {
-			if flowVisibleForNamespaces(f, allowed) {
-				kept = append(kept, f)
-			}
-		}
-		flows = kept
-	}
-
-	// Aggregate flows
-	aggregated := traffic.AggregateFlows(flows)
-
-	// Sort by connection count
-	sort.Slice(aggregated, func(i, j int) bool {
-		return aggregated[i].Connections > aggregated[j].Connections
-	})
-
-	topFlows := make([]DashboardTopFlow, 0, 3)
-	limit := min(len(aggregated), 3)
-	for _, f := range aggregated[:limit] {
-		srcName := f.Source.Name
-		if f.Source.Workload != "" {
-			srcName = f.Source.Workload
-		}
-		dstName := f.Destination.Name
-		if f.Destination.Workload != "" {
-			dstName = f.Destination.Workload
-		}
-		topFlows = append(topFlows, DashboardTopFlow{
-			Src:         srcName,
-			Dst:         dstName,
-			Connections: f.Connections,
-		})
-	}
-
-	return &DashboardTrafficSummary{
-		Source:    sourceName,
-		FlowCount: len(aggregated),
-		TopFlows:  topFlows,
-	}
+	return &DashboardTrafficSummary{Source: sourceName}
 }
 
-func (s *Server) getDashboardHelmSummary(r *http.Request, namespaces []string) DashboardHelmSummary {
-	helmClient := helm.GetClient()
+// unread are namespaces the storage scope already left out because the caller
+// can't list Secrets there; checked is false when a permission check behind
+// that went unanswered.
+func (s *Server) getDashboardHelmSummary(r *http.Request, namespaces []string, checked bool, unread ...string) DashboardHelmSummary {
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	helmClient := helm.GetClient(r.Context())
 	if helmClient == nil {
 		return DashboardHelmSummary{
 			Releases:  []DashboardHelmRelease{},
@@ -1260,17 +1269,21 @@ func (s *Server) getDashboardHelmSummary(r *http.Request, namespaces []string) D
 		}
 	}
 
-	var username string
-	var groups []string
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		username = user.Username
-		groups = user.Groups
-	}
-	releases, err := helmClient.ListReleasesAcrossNamespaces(r.Context(), namespaces, username, groups)
-	if err != nil {
-		if helm.ReleaseReadDeniedForCaller(err) {
-			return DashboardHelmSummary{Releases: []DashboardHelmRelease{}, Restricted: true}
+	releases, read, denied, err := helmClient.ListReleasesRecordingAccess(r.Context(), namespaces, auth.UserFromContext(r.Context()), s.helmObjectScope(r))
+	if (err == nil && len(read) == 0 && len(denied) > 0) || helm.ReleaseReadDeniedForCaller(err) {
+		// With a permission check unanswered, the read may have fallen back
+		// to a cluster-wide list the caller can't make even though some
+		// namespace would allow it, so the refusal doesn't establish that.
+		if !checked {
+			return DashboardHelmSummary{
+				Releases:  []DashboardHelmRelease{},
+				Error:     "Couldn't check your access to Helm's records. Try again shortly.",
+				ErrorCode: ErrCodeUnreachable,
+			}
 		}
+		return DashboardHelmSummary{Releases: []DashboardHelmRelease{}, Restricted: true}
+	}
+	if err != nil {
 		if !errors.Is(r.Context().Err(), context.Canceled) {
 			log.Printf("[dashboard] Failed to list Helm releases: %v", err)
 		}
@@ -1281,7 +1294,11 @@ func (s *Server) getDashboardHelmSummary(r *http.Request, namespaces []string) D
 		}
 	}
 
-	return dashboardHelmSummaryFromReleases(releases)
+	summary := dashboardHelmSummaryFromReleases(releases)
+	if missing := helm.UnreadStorageNamespaces(unread, denied); len(missing) > 0 {
+		summary.UnreadNamespaces = resourceapi.Names(missing, resourceapi.RESTSetLimit)
+	}
+	return summary
 }
 
 func dashboardHelmSummaryFromReleases(releases []helm.HelmRelease) DashboardHelmSummary {
@@ -1301,12 +1318,13 @@ func dashboardHelmSummaryFromReleases(releases []helm.HelmRelease) DashboardHelm
 	result.Releases = make([]DashboardHelmRelease, 0, limit)
 	for _, rel := range releases[:limit] {
 		result.Releases = append(result.Releases, DashboardHelmRelease{
-			Name:           rel.Name,
-			Namespace:      rel.Namespace,
-			Chart:          rel.Chart,
-			ChartVersion:   rel.ChartVersion,
-			Status:         rel.Status,
-			ResourceHealth: rel.ResourceHealth,
+			Name:              rel.Name,
+			Namespace:         rel.Namespace,
+			Chart:             rel.Chart,
+			ChartVersion:      rel.ChartVersion,
+			Status:            rel.Status,
+			ResourceHealth:    rel.ResourceHealth,
+			StatusUnreadCount: rel.StatusUnreadCount,
 		})
 	}
 
@@ -1338,7 +1356,7 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 	// metrics-server. Live usage does. Compute the cached values first and
 	// treat usage as best-effort so a missing/slow metrics-server still leaves
 	// requests vs. capacity on the dashboard.
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -1400,8 +1418,9 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 // the calling user is authorized to see. Each cluster-scoped CRD is gated by
 // a per-kind SubjectAccessReview; CRDs the user can't list are omitted.
 func (s *Server) collectClusterScopedCRDCounts(r *http.Request) []DashboardCRDCount {
-	disc := k8s.GetResourceDiscovery()
-	dynamicCache := k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	disc := conn.Discovery()
+	dynamicCache := conn.DynamicResourceCache()
 	if disc == nil || dynamicCache == nil {
 		return nil
 	}
@@ -1458,12 +1477,15 @@ func (s *Server) collectClusterScopedCRDCounts(r *http.Request) []DashboardCRDCo
 //     access). One call to dynamicCache.List with namespace="".
 //   - empty:      user has no namespace access; returns nil.
 //   - non-empty:  iterate per allowed namespace and sum.
-func (s *Server) collectNamespacedCRDCounts(_ context.Context, allowed []string) []DashboardCRDCount {
+//
+// Trivy reports count only in namespaces where the caller may list them.
+func (s *Server) collectNamespacedCRDCounts(r *http.Request, allowed []string) []DashboardCRDCount {
 	if allowed != nil && len(allowed) == 0 {
 		return nil
 	}
-	disc := k8s.GetResourceDiscovery()
-	dynamicCache := k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	disc := conn.Discovery()
+	dynamicCache := conn.DynamicResourceCache()
 	if disc == nil || dynamicCache == nil {
 		return nil
 	}
@@ -1474,6 +1496,7 @@ func (s *Server) collectNamespacedCRDCounts(_ context.Context, allowed []string)
 
 	seen := make(map[string]bool)
 	var counts []DashboardCRDCount
+	trivyAccess := s.newTrivyCountAccess(r)
 	for _, res := range resources {
 		if !res.IsCRD || !res.Namespaced {
 			continue
@@ -1491,8 +1514,16 @@ func (s *Server) collectNamespacedCRDCounts(_ context.Context, allowed []string)
 		if !dynamicCache.IsSynced(gvr) {
 			continue
 		}
+		scope := allowed
+		if k8s.RequiresExactNamespaceAccess(gvr) {
+			readable, all, complete := trivyAccess.scope(gvr, allowed)
+			if !complete || (!all && len(readable) == 0) {
+				continue
+			}
+			scope = readable
+		}
 		total := 0
-		if allowed == nil {
+		if scope == nil {
 			// Cluster-wide list across all namespaces.
 			items, err := dynamicCache.List(gvr, "")
 			if err != nil {
@@ -1501,7 +1532,7 @@ func (s *Server) collectNamespacedCRDCounts(_ context.Context, allowed []string)
 			}
 			total = len(items)
 		} else {
-			for _, ns := range allowed {
+			for _, ns := range scope {
 				items, err := dynamicCache.List(gvr, ns)
 				if err != nil {
 					log.Printf("WARNING [dashboard] Failed to count namespaced CRD %s.%s in ns=%s: %v", k8s.SanitizeForLog(res.Name), k8s.SanitizeForLog(res.Group), k8s.SanitizeForLog(ns), err)
@@ -1543,6 +1574,9 @@ type DashboardNetworkPolicyCoverage struct {
 	CoveredWorkloads         int `json:"coveredWorkloads"`
 	CoveredWorkloadsIfStaged int `json:"coveredWorkloadsIfStaged"`
 	TotalWorkloads           int `json:"totalWorkloads"`
+	// Workloads left out of TotalWorkloads, so the card can say what it skipped.
+	IgnoredNamespaceWorkloads int `json:"ignoredNamespaceWorkloads,omitempty"`
+	HostNetworkWorkloads      int `json:"hostNetworkWorkloads,omitempty"`
 }
 
 type npSelector struct {
@@ -1557,7 +1591,7 @@ type npSelector struct {
 
 type dashboardCalicoPolicy struct {
 	policy     *unstructured.Unstructured
-	matcher    *topology.CalicoPolicyMatcher
+	matcher    *netpol.CalicoPolicyMatcher
 	definition topology.CalicoPolicyKind
 	// previewsProtection is false for the staged actions that describe removing
 	// or ignoring a policy rather than adding one.
@@ -1674,8 +1708,9 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 
 	var calicoPolicies []dashboardCalicoPolicy
 	seenCalicoPolicies := make(map[string]struct{})
-	if dynamicCache := k8s.GetDynamicResourceCache(); dynamicCache != nil {
-		if discovery := k8s.GetResourceDiscovery(); discovery != nil {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if dynamicCache := conn.DynamicResourceCache(); dynamicCache != nil {
+		if discovery := conn.Discovery(); discovery != nil {
 			if cnpGVR, ok := discovery.GetGVRWithGroup("CiliumNetworkPolicy", "cilium.io"); ok {
 				clusterWide, readableNamespaces := s.dashboardPolicyReadScope(r, namespaces, cnpGVR.Group, cnpGVR.Resource)
 				var cnps []*unstructured.Unstructured
@@ -1684,6 +1719,11 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 					cnps, err = dynamicCache.List(cnpGVR, "")
 				} else if len(readableNamespaces) > 0 {
 					cnps, err = dynamicCache.ListNamespaces(cnpGVR, readableNamespaces)
+				}
+				// An informer that hasn't synced lists nothing; that is unknown
+				// coverage, not "no policies".
+				if (clusterWide || len(readableNamespaces) > 0) && err == nil && !dynamicCache.IsSynced(cnpGVR) {
+					return nil
 				}
 				if err == nil {
 					for _, cnp := range cnps {
@@ -1718,20 +1758,27 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 					}
 					var policies []*unstructured.Unstructured
 					var err error
+					read := false
 					if definition.Namespaced {
 						clusterWide, readableNamespaces := s.dashboardPolicyReadScope(r, namespaces, group, gvr.Resource)
 						if clusterWide {
+							read = true
 							policies, err = dynamicCache.List(gvr, "")
 						} else if len(readableNamespaces) > 0 {
+							read = true
 							policies, err = dynamicCache.ListNamespaces(gvr, readableNamespaces)
 						}
 					} else {
 						if s.canRead(r, group, gvr.Resource, "", "list") {
+							read = true
 							policies, err = dynamicCache.List(gvr, "")
 						}
 					}
 					if err != nil {
 						continue
+					}
+					if read && !dynamicCache.IsSynced(gvr) {
+						return nil
 					}
 					for _, policy := range policies {
 						identity := definition.Kind + "\x00" + policy.GetNamespace() + "\x00" + policy.GetName()
@@ -1741,10 +1788,10 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 						seenCalicoPolicies[identity] = struct{}{}
 						calicoPolicies = append(calicoPolicies, dashboardCalicoPolicy{
 							policy:             policy,
-							matcher:            topology.CompileCalicoPolicyMatcher(policy),
+							matcher:            netpol.CompileCalicoPolicyMatcher(policy),
 							definition:         definition,
-							previewsProtection: !definition.Staged || topology.CalicoStagedActionPreviewsProtection(policy),
-							stagesRemoval:      definition.Staged && topology.CalicoStagedActionStagesRemoval(policy),
+							previewsProtection: !definition.Staged || netpol.CalicoStagedActionPreviewsProtection(policy),
+							stagesRemoval:      definition.Staged && netpol.CalicoStagedActionStagesRemoval(policy),
 						})
 					}
 				}
@@ -1752,8 +1799,24 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 		}
 	}
 
+	// Workloads in the audit's ignored namespaces are left out of the total,
+	// the same as the audit findings leave them out. So are hostNetwork
+	// workloads: their pods use the node's network, and whether a network
+	// policy applies there depends on the network plugin.
+	ignoredNamespace := bp.IgnoredNamespaceMatcher(getAuditConfig().IgnoredNamespaces)
 	workloads := make([]dashboardPolicyWorkload, 0)
-	addWorkload := func(kind, ns, name string, templateLabels map[string]string, serviceAccount string) {
+	ignoredNamespaceWorkloads, hostNetworkWorkloads := 0, 0
+	addWorkload := func(kind, ns, name string, template *corev1.PodTemplateSpec) {
+		if ignoredNamespace(ns) {
+			ignoredNamespaceWorkloads++
+			return
+		}
+		if template.Spec.HostNetwork {
+			hostNetworkWorkloads++
+			return
+		}
+		templateLabels := template.Labels
+		serviceAccount := template.Spec.ServiceAccountName
 		if serviceAccount == "" {
 			serviceAccount = "default"
 		}
@@ -1769,13 +1832,13 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 		if allNamespaces {
 			deps, _ := depLister.List(labels.Everything())
 			for _, d := range deps {
-				addWorkload("Deployment", d.Namespace, d.Name, d.Spec.Template.Labels, d.Spec.Template.Spec.ServiceAccountName)
+				addWorkload("Deployment", d.Namespace, d.Name, &d.Spec.Template)
 			}
 		} else {
 			for _, ns := range namespaces {
 				deps, _ := depLister.Deployments(ns).List(labels.Everything())
 				for _, d := range deps {
-					addWorkload("Deployment", d.Namespace, d.Name, d.Spec.Template.Labels, d.Spec.Template.Spec.ServiceAccountName)
+					addWorkload("Deployment", d.Namespace, d.Name, &d.Spec.Template)
 				}
 			}
 		}
@@ -1785,13 +1848,13 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 		if allNamespaces {
 			stss, _ := stsLister.List(labels.Everything())
 			for _, s := range stss {
-				addWorkload("StatefulSet", s.Namespace, s.Name, s.Spec.Template.Labels, s.Spec.Template.Spec.ServiceAccountName)
+				addWorkload("StatefulSet", s.Namespace, s.Name, &s.Spec.Template)
 			}
 		} else {
 			for _, ns := range namespaces {
 				stss, _ := stsLister.StatefulSets(ns).List(labels.Everything())
 				for _, s := range stss {
-					addWorkload("StatefulSet", s.Namespace, s.Name, s.Spec.Template.Labels, s.Spec.Template.Spec.ServiceAccountName)
+					addWorkload("StatefulSet", s.Namespace, s.Name, &s.Spec.Template)
 				}
 			}
 		}
@@ -1801,13 +1864,13 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 		if allNamespaces {
 			dss, _ := dsLister.List(labels.Everything())
 			for _, d := range dss {
-				addWorkload("DaemonSet", d.Namespace, d.Name, d.Spec.Template.Labels, d.Spec.Template.Spec.ServiceAccountName)
+				addWorkload("DaemonSet", d.Namespace, d.Name, &d.Spec.Template)
 			}
 		} else {
 			for _, ns := range namespaces {
 				dss, _ := dsLister.DaemonSets(ns).List(labels.Everything())
 				for _, d := range dss {
-					addWorkload("DaemonSet", d.Namespace, d.Name, d.Spec.Template.Labels, d.Spec.Template.Spec.ServiceAccountName)
+					addWorkload("DaemonSet", d.Namespace, d.Name, &d.Spec.Template)
 				}
 			}
 		}
@@ -1855,7 +1918,7 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 				coveredIfStaged[workload.key] = true
 			}
 		}
-		calicoEndpointLabels := topology.CalicoEndpointLabels(workload.namespace, workload.labels, workload.serviceAccount)
+		calicoEndpointLabels := netpol.CalicoEndpointLabels(workload.namespace, workload.labels, workload.serviceAccount)
 		for _, policy := range calicoPolicies {
 			if policy.definition.Namespaced && policy.policy.GetNamespace() != workload.namespace {
 				continue
@@ -1894,11 +1957,13 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 	}
 
 	return &DashboardNetworkPolicyCoverage{
-		TotalPolicies:            len(allNPs) + len(calicoPolicies),
-		StagedPolicies:           stagedPolicies,
-		CoveredWorkloads:         len(covered),
-		CoveredWorkloadsIfStaged: len(coveredIfStaged),
-		TotalWorkloads:           len(workloads),
+		TotalPolicies:             len(allNPs) + len(calicoPolicies),
+		StagedPolicies:            stagedPolicies,
+		CoveredWorkloads:          len(covered),
+		CoveredWorkloadsIfStaged:  len(coveredIfStaged),
+		TotalWorkloads:            len(workloads),
+		IgnoredNamespaceWorkloads: ignoredNamespaceWorkloads,
+		HostNetworkWorkloads:      hostNetworkWorkloads,
 	}
 }
 

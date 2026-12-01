@@ -42,7 +42,7 @@ func TestMCPUpgradeAuthorizerDecisionMatrix(t *testing.T) {
 			t.Fatalf("CanList(%q,%q,%q) = %+v, want allowed=%v authoritative=%v", tc.group, tc.resource, tc.namespace, got, tc.wantAllowed, tc.wantAuthoritative)
 		}
 	}
-	filtered := authz.FilterNamespacesByCanList("", "secrets", []string{"team-a", "team-b"})
+	filtered, _ := authz.FilterNamespacesByCanList("", "secrets", []string{"team-a", "team-b"})
 	if len(filtered) != 1 || filtered[0] != "team-a" {
 		t.Fatalf("FilterNamespacesByCanList = %v, want [team-a]", filtered)
 	}
@@ -66,7 +66,7 @@ func TestMCPUpgradeAuthorizerNamespacesMirrorsHTTPScope(t *testing.T) {
 	}
 
 	restricted := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "upgrade-scope-user"})
-	getPermCache().Set("upgrade-scope-user", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"tenant-b"}})
+	seedTestPermCache("upgrade-scope-user", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"tenant-b"}})
 	if got := (mcpUpgradeAuthorizer{ctx: restricted}).Namespaces(); len(got) != 1 || got[0] != "tenant-b" {
 		t.Fatalf("restricted scope = %v, want [tenant-b]", got)
 	}

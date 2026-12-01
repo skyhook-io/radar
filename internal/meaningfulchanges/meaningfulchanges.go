@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/configrefs"
+	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 
@@ -227,6 +228,10 @@ var (
 		// get_changes, not in a single-namespace query — correct, since one
 		// webhook config gates admission across all namespaces.
 		"MutatingWebhookConfiguration", "ValidatingWebhookConfiguration", "GatewayClass",
+		// A new or edited grant changes what a workload's ServiceAccount may
+		// do, with no trace on the workload. Roles and RoleBindings list in
+		// their namespace's feed; the cluster-scoped kinds list cluster-wide.
+		"Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding",
 	}
 	// lifecycleOnlyKinds contribute deletes; Secret updates have a separate
 	// reference gate in the default feed.
@@ -238,6 +243,20 @@ type Query struct {
 	Kinds      []string
 	Name       string
 	Since      time.Duration
+	// From and To fix the window instead of Since. From, when set, is the
+	// window's start; To, when set, bounds the store read at its end, so a
+	// window anchored in the past does not slide forward with the clock.
+	From time.Time
+	To   time.Time
+	// SplitAt, when inside the window, reads the part of the window up to it
+	// and the part after it separately, each with its own fetch bound, so a
+	// run of rows on one side can't push the other side's out of the read.
+	// The candidates are combined before recreate pairs are coalesced.
+	SplitAt time.Time
+	// Select, when set, replaces the significance ranking and the Limit cut:
+	// it picks the rows to return from every qualifying row and says whether
+	// it left any out.
+	Select     func([]issuesapi.RecentChange) ([]issuesapi.RecentChange, bool)
 	Limit      int
 	FieldLimit int
 	// Allow, when set, drops changes the caller may not read before ranking
@@ -247,6 +266,16 @@ type Query struct {
 
 	// Viewer gates what rows say about other objects.
 	Viewer Viewer
+	// TrackedOnly restricts internally selected sources to their tracked API
+	// groups. User kind/name filters may instead name colliding custom kinds.
+	TrackedOnly bool
+	// Groups, when set, limits every store read to these API groups and to
+	// rows that record their apiVersion, before the store applies its limit,
+	// so rows outside them can't take its places. A read whose own groups
+	// don't overlap Groups is skipped.
+	Groups []string
+	// EventIDs sets each row's EventID to the timeline event it was read from.
+	EventIDs bool
 
 	// start is the window's lower bound, fixed once per answer so every
 	// candidate query reads the same window.
@@ -303,7 +332,8 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 	if store == nil {
 		return RecentResult{}, timeline.StoreMissingError()
 	}
-	q = normalizeQuery(q)
+	conn := k8s.BoundOrCurrent(ctx)
+	q = normalizeQuery(conn.Discovery(), q)
 	bound := FetchBound
 	if q.Name != "" {
 		bound = NamedFetchBound
@@ -322,14 +352,14 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 	var events []timeline.TimelineEvent
 	saturated := false
 	for _, kinds := range updateKinds {
-		got, full, err := queryCandidates(ctx, store, q, kinds, updateEventTypes, bound)
+		got, full, err := readCandidates(ctx, store, q, kinds, updateEventTypes, bound)
 		if err != nil {
 			return RecentResult{}, err
 		}
 		events = append(events, got...)
 		saturated = saturated || full
 	}
-	got, full, err := queryCandidates(ctx, store, q, lifecycleKinds, lifecycleEventTypes, bound)
+	got, full, err := readCandidates(ctx, store, q, lifecycleKinds, lifecycleEventTypes, bound)
 	if err != nil {
 		return RecentResult{}, err
 	}
@@ -341,7 +371,7 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 		Changes:        changes,
 		OutputCapped:   capped,
 		FetchSaturated: saturated,
-		History:        historyCoverage(q.start, q.Namespaces),
+		History:        historyCoverage(conn.ResourceCache(), q.start, q.Namespaces),
 	}, nil
 }
 
@@ -349,16 +379,15 @@ func Recent(ctx context.Context, q Query) (RecentResult, error) {
 // namespaces. A namespace created after the boundary holds its whole history,
 // since nothing in it can predate it; an answer scoped to such namespaces is
 // complete.
-func historyCoverage(windowStart time.Time, namespaces []string) issuesapi.HistoryCoverage {
+func historyCoverage(cache *k8s.ResourceCache, windowStart time.Time, namespaces []string) issuesapi.HistoryCoverage {
 	coverage := HistoryCoverageSince(windowStart)
-	if coverage.Incomplete && namespacesCreatedAfter(namespaces, coverage.CompleteSince) {
+	if coverage.Incomplete && namespacesCreatedAfter(cache, namespaces, coverage.CompleteSince) {
 		return issuesapi.HistoryCoverage{}
 	}
 	return coverage
 }
 
-func namespacesCreatedAfter(namespaces []string, t time.Time) bool {
-	cache := k8s.GetResourceCache()
+func namespacesCreatedAfter(cache *k8s.ResourceCache, namespaces []string, t time.Time) bool {
 	if len(namespaces) == 0 || cache == nil || cache.Namespaces() == nil {
 		return false
 	}
@@ -372,14 +401,16 @@ func namespacesCreatedAfter(namespaces []string, t time.Time) bool {
 }
 
 // HistoryCoverageFor returns coverage as a response carries it: nil when the
-// history covers the window. CompleteSince is store-wide, so it can date
-// events the caller may not read; it is kept only for callers who can read
-// every namespace.
+// history covers the window. When events were evicted, CompleteSince dates
+// the newest deleted event store-wide, which can be one in a namespace the
+// caller may not read, so it is then kept only for callers who can read every
+// namespace. A boundary from a late start alone is when Radar began watching,
+// which says nothing about other namespaces, so every caller gets it.
 func HistoryCoverageFor(coverage issuesapi.HistoryCoverage, readsAllNamespaces bool) *issuesapi.HistoryCoverage {
 	if !coverage.Incomplete {
 		return nil
 	}
-	if !readsAllNamespaces {
+	if !readsAllNamespaces && slices.Contains(coverage.Reasons, issuesapi.HistoryEventsEvicted) {
 		coverage.CompleteSince = time.Time{}
 	}
 	return &coverage
@@ -440,13 +471,14 @@ func RecentForResource(ctx context.Context, kind, namespace, name string, since 
 // negative-claim gating.
 func RecentForResourceDetailed(ctx context.Context, kind, namespace, name string, since time.Duration, limit, fieldLimit int, viewer Viewer) (RecentResult, error) {
 	return Recent(ctx, Query{
-		Namespaces: []string{namespace},
-		Kinds:      []string{canonicalKind(kind)},
-		Name:       name,
-		Since:      since,
-		Limit:      limit,
-		FieldLimit: fieldLimit,
-		Viewer:     viewer,
+		Namespaces:  []string{namespace},
+		Kinds:       []string{CanonicalKind(ctx, kind)},
+		Name:        name,
+		Since:       since,
+		Limit:       limit,
+		FieldLimit:  fieldLimit,
+		Viewer:      viewer,
+		TrackedOnly: true,
 	})
 }
 
@@ -475,14 +507,44 @@ func RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 	includeSource func(kind, name string) bool,
 	viewer Viewer,
 ) (result RecentResult, coverageLimited bool, err error) {
+	return RecentForWorkloadSources(ctx, obj, kind, namespace, name,
+		Query{Since: since, Limit: limit, FieldLimit: fieldLimit, Viewer: viewer}, includeSource)
+}
+
+// RecentForWorkloadSources is RecentForWorkloadAndConfigMapsAuthorizedDetailed
+// with the window, limits, viewer and row filter taken from q. q's namespaces,
+// kinds and name are replaced by the workload and its sources.
+func RecentForWorkloadSources(
+	ctx context.Context,
+	obj any,
+	kind, namespace, name string,
+	q Query,
+	includeSource func(kind, name string) bool,
+) (result RecentResult, coverageLimited bool, err error) {
+	return RecentForWorkloadSourceRefs(ctx, DirectConfigReferences(k8s.BoundOrCurrent(ctx).ResourceCache(), obj), kind, namespace, name, q, includeSource)
+}
+
+// RecentForWorkloadSourceRefs is RecentForWorkloadSources over references the
+// caller already resolved, so the sources read are exactly the ones it
+// checked: the workload's template is not read again.
+func RecentForWorkloadSourceRefs(
+	ctx context.Context,
+	refs []configrefs.Ref,
+	kind, namespace, name string,
+	q Query,
+	includeSource func(kind, name string) bool,
+) (result RecentResult, coverageLimited bool, err error) {
 	store := timeline.GetStore()
 	if store == nil {
 		return RecentResult{}, false, timeline.StoreMissingError()
 	}
-	q := normalizeQuery(Query{Namespaces: []string{namespace}, Since: since, Limit: limit, FieldLimit: fieldLimit, Viewer: viewer})
+	conn := k8s.BoundOrCurrent(ctx)
+	disc := conn.Discovery()
+	q.Namespaces, q.Kinds, q.Name = []string{namespace}, nil, ""
+	q = normalizeQuery(disc, q)
 	var events []timeline.TimelineEvent
 	fetch := func(resourceKind, resourceName string) error {
-		canonicalResourceKind := canonicalKind(resourceKind)
+		canonicalResourceKind := canonicalKindWithDiscovery(disc, resourceKind)
 		if includeSource != nil && !includeSource(canonicalResourceKind, resourceName) {
 			coverageLimited = true
 			return nil
@@ -490,8 +552,9 @@ func RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 		sourceQuery := q
 		sourceQuery.Kinds = []string{canonicalResourceKind}
 		sourceQuery.Name = resourceName
+		sourceQuery.TrackedOnly = true
 		for _, eventTypes := range [][]timeline.EventType{updateEventTypes, lifecycleEventTypes} {
-			got, saturated, err := queryCandidates(ctx, store, sourceQuery, sourceQuery.Kinds, eventTypes, NamedFetchBound)
+			got, saturated, err := readCandidates(ctx, store, sourceQuery, sourceQuery.Kinds, eventTypes, NamedFetchBound)
 			if err != nil {
 				return err
 			}
@@ -506,14 +569,14 @@ func RecentForWorkloadAndConfigMapsAuthorizedDetailed(
 			return RecentResult{}, coverageLimited, err
 		}
 	}
-	for _, ref := range DirectConfigReferences(obj) {
+	for _, ref := range refs {
 		if err := fetch(ref.Kind, ref.Name); err != nil {
 			return RecentResult{}, coverageLimited, err
 		}
 	}
-	result.History = historyCoverage(q.start, q.Namespaces)
+	result.History = historyCoverage(conn.ResourceCache(), q.start, q.Namespaces)
 	// These are explicitly scoped sources: retain every update, as for a name query.
-	q.Kinds = []string{canonicalKind(kind)}
+	q.Kinds = []string{canonicalKindWithDiscovery(disc, kind)}
 	result.Changes, result.OutputCapped = rankedChanges(ctx, coalesceRecreatePairs(dedupeEvents(events)), q)
 	return result, coverageLimited, nil
 }
@@ -568,8 +631,8 @@ func WorkloadKind(kind string) bool { return isWorkloadKind(kind) }
 
 // DirectConfigReferences returns env and native volume references, excluding
 // image-pull and volume-driver credentials.
-func DirectConfigReferences(obj any) []configrefs.Ref {
-	spec, ok := podSpecForObject(obj)
+func DirectConfigReferences(cache *k8s.ResourceCache, obj any) []configrefs.Ref {
+	spec, ok := podSpecForObject(cache, obj)
 	if !ok {
 		return nil
 	}
@@ -603,7 +666,7 @@ func DirectConfigReferences(obj any) []configrefs.Ref {
 	return out
 }
 
-func normalizeQuery(q Query) Query {
+func normalizeQuery(disc *k8s.ResourceDiscovery, q Query) Query {
 	if q.Since <= 0 {
 		q.Since = DefaultSince
 	}
@@ -620,7 +683,10 @@ func normalizeQuery(q Query) Query {
 		q.FieldLimit = 50
 	}
 	for i, kind := range q.Kinds {
-		q.Kinds[i] = canonicalKind(kind)
+		q.Kinds[i] = canonicalKindWithDiscovery(disc, kind)
+	}
+	if q.start.IsZero() {
+		q.start = q.From
 	}
 	if q.start.IsZero() {
 		q.start = time.Now().Add(-q.Since)
@@ -635,36 +701,115 @@ var (
 
 // queryCandidates reads up to bound of the newest matching rows and reports
 // whether the window held more: it asks for one extra row, which it drops.
-// The returned events are group-filtered; when all kinds share one known
-// group, the store applies that group before its limit, and heterogeneous
-// queries keep the row-level guard.
+// Tracked-source queries filter groups before the limit where possible.
+// Explicit user filters also admit custom resources, including owned ones,
+// and owned Nodes. Other owned built-ins (Pods, ReplicaSets, Endpoints) stay
+// out even then: they are derived copies whose churn would crowd the rows
+// asked for. A Node's owner (Karpenter's NodeClaim) manages the machine, and
+// the Node's taints and labels are its own configuration.
+// readCandidates is queryCandidates over q's window, read in two parts when
+// q.SplitAt falls inside it. Saturation of either part is reported.
+func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
+	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
+		return queryCandidates(ctx, store, q, kinds, eventTypes, bound)
+	}
+	before, after := q, q
+	before.To = q.SplitAt
+	after.start = q.SplitAt.Add(time.Nanosecond)
+	early, earlyFull, err := queryCandidates(ctx, store, before, kinds, eventTypes, bound)
+	if err != nil {
+		return nil, false, err
+	}
+	late, lateFull, err := queryCandidates(ctx, store, after, kinds, eventTypes, bound)
+	if err != nil {
+		return nil, false, err
+	}
+	return append(late, early...), earlyFull || lateFull, nil
+}
+
 func queryCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
-	queryKinds := compactKinds(kinds)
+	conn := k8s.BoundOrCurrent(ctx)
+	queryKinds := compactKinds(conn.Discovery(), kinds)
+	includeCustom := !q.TrackedOnly && (len(q.Kinds) > 0 || q.Name != "")
+	trackedGroups := commonTrackedAPIGroups(queryKinds)
+	skipTracked := false
+	if len(q.Groups) > 0 {
+		if trackedGroups == nil {
+			trackedGroups = q.Groups
+		} else {
+			trackedGroups = slices.DeleteFunc(slices.Clone(trackedGroups), func(g string) bool { return !slices.Contains(q.Groups, g) })
+			skipTracked = len(trackedGroups) == 0
+		}
+	}
 	opts := timeline.QueryOptions{
 		Namespaces: q.Namespaces,
 		Kinds:      queryKinds,
 		Names:      compactNames(q.Name),
-		APIGroups:  commonTrackedAPIGroups(queryKinds),
-		Since:      q.start,
-		Sources:    []timeline.EventSource{timeline.SourceInformer},
-		EventTypes: eventTypes,
-		// Changes are root-cause evidence for the CURRENT cluster — the
+		APIGroups:  trackedGroups,
+		// Groups are matched against the recorded apiVersion.
+		RequireAPIVersion: len(q.Groups) > 0,
+		Since:             q.start,
+		Until:             q.To,
+		Sources:           []timeline.EventSource{timeline.SourceInformer},
+		EventTypes:        eventTypes,
+		// Changes are root-cause evidence for the request's cluster — the
 		// persistent store retains other contexts' events across switches,
 		// and serving those here hands agents phantom changes.
-		ClusterContext:   k8s.ActiveClusterContext(),
+		ClusterContext:   k8s.TimelineClusterContext(conn.ContextName()),
 		Limit:            bound + 1,
 		IncludeManaged:   false,
 		IncludeK8sEvents: false,
 	}
-	events, err := store.Query(ctx, opts)
+	var events []timeline.TimelineEvent
+	saturated := false
+	if !skipTracked {
+		var err error
+		if events, err = store.Query(ctx, opts); err != nil {
+			return nil, false, err
+		}
+		saturated = len(events) > bound
+		if saturated {
+			events = events[:bound]
+		}
+		events = filterTrackedGroupEvents(events)
+	}
+	if !includeCustom {
+		return events, saturated, nil
+	}
+
+	// Scan custom resources separately so owned built-ins cannot crowd out
+	// the tracked rows before the store applies its limit.
+	scanBound := 4 * bound
+	opts.APIGroups = q.Groups
+	opts.IncludeManaged = true
+	opts.Limit = scanBound + 1
+	custom, err := store.Query(ctx, opts)
 	if err != nil {
 		return nil, false, err
 	}
-	saturated := len(events) > bound
-	if saturated {
+	if len(custom) > scanBound {
+		saturated = true
+		custom = custom[:scanBound]
+	}
+	trackedIDs := make(map[string]bool, len(events))
+	for _, e := range events {
+		trackedIDs[e.ID] = true
+	}
+	// The custom read is a superset of the tracked read. Its prefix orders
+	// overlapping rows, including store-specific ties; tracked rows outside
+	// that prefix follow it in their original order.
+	merged := make([]timeline.TimelineEvent, 0, len(events)+len(custom))
+	for _, e := range custom {
+		if isCustomResourceEvent(e) || isNodeEvent(e) || trackedIDs[e.ID] {
+			merged = append(merged, e)
+		}
+	}
+	events = dedupeEvents(append(merged, events...))
+	if len(events) > bound {
+		saturated = true
 		events = events[:bound]
 	}
-	return filterTrackedGroupEvents(events), saturated, nil
+	return events, saturated, nil
 }
 
 // commonTrackedAPIGroups returns a store-level filter only when every queried
@@ -710,6 +855,20 @@ func filterTrackedGroupEvents(events []timeline.TimelineEvent) []timeline.Timeli
 	return out
 }
 
+// isNodeEvent reports a core Node row; an unrecorded apiVersion is taken as
+// core, as eventGroupMatchesTracked does.
+func isNodeEvent(e timeline.TimelineEvent) bool {
+	return e.Kind == "Node" && (e.APIVersion == "" || resourceid.GroupFromAPIVersion(e.APIVersion) == "")
+}
+
+func isCustomResourceEvent(e timeline.TimelineEvent) bool {
+	if e.APIVersion != "" {
+		return !k8score.IsBuiltInAPIGroup(resourceid.GroupFromAPIVersion(e.APIVersion))
+	}
+	_, builtin := resourceid.BuiltinGroup(e.Kind)
+	return !builtin
+}
+
 func eventGroupMatchesTracked(kind, apiVersion string) bool {
 	if apiVersion == "" {
 		return true // emitter did not record it — unknown, not mismatched
@@ -725,14 +884,18 @@ func eventGroupMatchesTracked(kind, apiVersion string) bool {
 }
 
 func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query) ([]issuesapi.RecentChange, bool) {
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	out := make([]issuesapi.RecentChange, 0, len(events))
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
 		}
-		change := fromEvent(e, q.FieldLimit)
+		change := fromEvent(cache, e, q.FieldLimit)
 		if change.ChangeCategory == "" {
 			continue
+		}
+		if q.EventIDs {
+			change.EventID = e.ID
 		}
 		if q.Allow != nil && !q.Allow(change) {
 			continue
@@ -754,6 +917,12 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 	if len(q.Kinds) == 0 && q.Name == "" {
 		out = collapseSecretUpdates(out)
 	}
+	if q.Select != nil {
+		for i := range out {
+			classifyApplicationConfigurationChange(&out[i])
+		}
+		return q.Select(out)
+	}
 	capped := len(out) > q.Limit
 	RankAndCap(&out, q.Limit)
 	return out, capped
@@ -770,18 +939,21 @@ type configConsumers struct {
 }
 
 func annotateConfigConsumers(ctx context.Context, changes []issuesapi.RecentChange, q Query) (map[string]configConsumers, map[string][]*corev1.Pod) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil
 	}
 	namespaces := map[string]bool{}
 	for _, change := range changes {
-		if (change.Kind == "ConfigMap" || change.Kind == "Secret") && change.Namespace != "" {
+		if eventGroupMatchesTracked(change.Kind, change.APIVersion) && (change.Kind == "ConfigMap" || change.Kind == "Secret") && change.Namespace != "" {
 			namespaces[change.Namespace] = true
 		}
 	}
 	index, pods := configConsumerIndex(ctx, cache, namespaces, q)
 	for i := range changes {
+		if !eventGroupMatchesTracked(changes[i].Kind, changes[i].APIVersion) {
+			continue
+		}
 		entry := index[resourceKey(changes[i].Kind, changes[i].Namespace, changes[i].Name)]
 		changes[i].ConsumedBy = entry.names
 		changes[i].ConsumedByWithheld = withheldCount(len(entry.withheld))
@@ -803,7 +975,7 @@ func configConsumerIndex(ctx context.Context, cache *k8s.ResourceCache, namespac
 		return allowed
 	}
 	add := func(namespace, kind, name string, obj any, showName bool) {
-		for _, ref := range DirectConfigReferences(obj) {
+		for _, ref := range DirectConfigReferences(cache, obj) {
 			key := resourceKey(ref.Kind, namespace, ref.Name)
 			entry := index[key]
 			entry.referenced = true
@@ -1017,6 +1189,10 @@ var trackedKindGroups = map[string]string{
 	"UDPRoute":                       "gateway.networking.k8s.io",
 	"TLSRoute":                       "gateway.networking.k8s.io",
 	"ReferenceGrant":                 "gateway.networking.k8s.io",
+	"Role":                           "rbac.authorization.k8s.io",
+	"RoleBinding":                    "rbac.authorization.k8s.io",
+	"ClusterRole":                    "rbac.authorization.k8s.io",
+	"ClusterRoleBinding":             "rbac.authorization.k8s.io",
 }
 
 // TrackedKindForGroup is TrackedKind with kind-collision protection: when
@@ -1063,7 +1239,7 @@ func RankAndCap(changes *[]issuesapi.RecentChange, limit int) {
 	}
 }
 
-func fromEvent(e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange {
+func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange {
 	category, reason := classify(e)
 	if category == "" {
 		return issuesapi.RecentChange{}
@@ -1079,8 +1255,21 @@ func fromEvent(e timeline.TimelineEvent, fieldLimit int) issuesapi.RecentChange 
 		ChangeCategory: category,
 		RankReason:     reason,
 	}
+	grant := bindingGrantReason(cache, e)
+	if grant != "" {
+		change.RankReason = grant
+	}
+	// Every binding create records its subjects and roleRef. A RoleBinding
+	// that grants nothing outside its namespace reads as a plain create in the
+	// feed, so an install's run of them stays compact; the timeline keeps the
+	// record. Cluster-scoped rows never compact, so a ClusterRoleBinding keeps
+	// its fields.
+	if grant == "" && e.Kind == "RoleBinding" && e.EventType == timeline.EventTypeAdd && e.Reason != timeline.ReasonRecreated {
+		change.Summary = string(e.EventType)
+		return change
+	}
 	if e.Diff != nil {
-		if hasApplicationConfigField(e.Kind, e.Diff.Fields) {
+		if eventGroupMatchesTracked(e.Kind, e.APIVersion) && hasApplicationConfigField(e.Kind, e.Diff.Fields) {
 			change.ApplicationConfigurationChange = true
 		}
 		fields := e.Diff.Fields
@@ -1125,21 +1314,21 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 		return "", ""
 	}
 	if e.EventType == timeline.EventTypeAdd || e.EventType == timeline.EventTypeDelete {
-		if isLifecycleOnlyKind(e.Kind) {
+		if isLifecycleOnlyKind(e.Kind) && eventGroupMatchesTracked(e.Kind, e.APIVersion) {
 			if e.EventType == timeline.EventTypeDelete {
 				return issuesapi.ChangeCategoryLifecycle, "secret deleted (name only)"
 			}
 			return "", ""
 		}
-		if isConfigKind(e.Kind) || isSpecKind(e.Kind) {
-			// A recreate-join add carries the diff against the object it
-			// replaced — that's a desired-state change, not mere lifecycle.
-			if e.EventType == timeline.EventTypeAdd && e.Reason == timeline.ReasonRecreated && e.Diff != nil && len(e.Diff.Fields) > 0 {
-				return issuesapi.ChangeCategorySpecConfig, "recreated with desired-state or configuration changes"
-			}
-			return issuesapi.ChangeCategoryLifecycle, lifecycleRankReason
+		// Candidate queries restrict the default feed's kinds; explicit kind
+		// or name queries also admit custom-resource lifecycle rows.
+		if !isConfigKind(e.Kind) && !isSpecKind(e.Kind) && !isCustomResourceEvent(e) {
+			return "", ""
 		}
-		return "", ""
+		if e.EventType == timeline.EventTypeAdd && e.Reason == timeline.ReasonRecreated && e.Diff != nil && len(e.Diff.Fields) > 0 {
+			return issuesapi.ChangeCategorySpecConfig, "recreated with desired-state or configuration changes"
+		}
+		return issuesapi.ChangeCategoryLifecycle, lifecycleRankReason
 	}
 	if e.Diff == nil || len(e.Diff.Fields) == 0 {
 		return "", ""
@@ -1154,15 +1343,20 @@ func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
 }
 
 func hasSpecConfigField(e timeline.TimelineEvent) bool {
-	// ConfigMap data and admission webhook configs hold their configuration at
-	// the top level (data / webhooks[]), not under spec. — the path-prefix
-	// heuristic below would drop their (curated, status-free) diffs entirely.
-	if isConfigKind(e.Kind) || isWebhookConfigKind(e.Kind) {
+	// ConfigMap data, admission webhook configs and RBAC objects hold their
+	// configuration at the top level (data / webhooks[] / rules, subjects),
+	// not under spec; the path-prefix heuristic below would drop their
+	// (curated, status-free) diffs entirely.
+	trackedGroup := eventGroupMatchesTracked(e.Kind, e.APIVersion)
+	if trackedGroup && (isConfigKind(e.Kind) || isWebhookConfigKind(e.Kind) || isRBACKind(e.Kind)) {
 		return true
 	}
 	for _, f := range e.Diff.Fields {
 		p := strings.ToLower(f.Path)
-		if strings.HasPrefix(p, "spec.") || strings.HasPrefix(p, "metadata.generation") || p == "immutable" || strings.HasPrefix(p, "data") {
+		if isNodeEvent(e) && (strings.HasPrefix(p, "metadata.labels") || strings.HasPrefix(p, "metadata.annotations")) {
+			return true
+		}
+		if strings.HasPrefix(p, "spec.") || strings.HasPrefix(p, "metadata.generation") || (trackedGroup && (p == "immutable" || strings.HasPrefix(p, "data"))) {
 			return true
 		}
 	}
@@ -1187,6 +1381,14 @@ func score(c issuesapi.RecentChange) int {
 	}
 	if isGenerationOnly(c) {
 		return 80
+	}
+	// A binding create or delete that grants to, or revoked a grant from, a
+	// ServiceAccount outside its namespace (its rank_reason names them)
+	// points at an actor the namespace's own objects never mention, so it
+	// ranks with desired-state edits rather than with install runs of
+	// creates.
+	if c.ChangeCategory == issuesapi.ChangeCategoryLifecycle && isRBACBindingKind(c.Kind) && c.RankReason != lifecycleRankReason {
+		return 100
 	}
 	switch c.ChangeCategory {
 	case issuesapi.ChangeCategorySpecConfig:
@@ -1224,7 +1426,7 @@ func secretRankReason(change issuesapi.RecentChange) string {
 }
 
 func classifyApplicationConfigurationChange(change *issuesapi.RecentChange) {
-	if change == nil || change.NotLinkedToReturnedIssues {
+	if change == nil || change.NotLinkedToReturnedIssues || !eventGroupMatchesTracked(change.Kind, change.APIVersion) {
 		return
 	}
 	if change.Kind == "Secret" && change.ChangeCategory == issuesapi.ChangeCategorySpecConfig {
@@ -1374,11 +1576,11 @@ func eventSummary(e timeline.TimelineEvent) string {
 	return string(e.EventType)
 }
 
-func compactKinds(kinds []string) []string {
+func compactKinds(disc *k8s.ResourceDiscovery, kinds []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(kinds))
 	for _, kind := range kinds {
-		kind = canonicalKind(kind)
+		kind = canonicalKindWithDiscovery(disc, kind)
 		if kind == "" || seen[kind] {
 			continue
 		}
@@ -1402,13 +1604,13 @@ func compactNames(name string) []string {
 // the paired delete would present one change as two entries. True deletions —
 // no recreate add after them — always survive.
 func coalesceRecreatePairs(events []timeline.TimelineEvent) []timeline.TimelineEvent {
-	var recreates map[string]time.Time
+	var recreates map[resourceid.Ref]time.Time
 	for _, e := range events {
 		if e.EventType == timeline.EventTypeAdd && e.Reason == timeline.ReasonRecreated {
 			if recreates == nil {
-				recreates = map[string]time.Time{}
+				recreates = map[resourceid.Ref]time.Time{}
 			}
-			key := e.Kind + "/" + e.Namespace + "/" + e.Name
+			key := resourceid.NewRef(resourceid.GroupFromAPIVersion(e.APIVersion), e.Kind, e.Namespace, e.Name)
 			if ts, ok := recreates[key]; !ok || e.Timestamp.After(ts) {
 				recreates[key] = e.Timestamp
 			}
@@ -1420,7 +1622,8 @@ func coalesceRecreatePairs(events []timeline.TimelineEvent) []timeline.TimelineE
 	out := make([]timeline.TimelineEvent, 0, len(events))
 	for _, e := range events {
 		if e.EventType == timeline.EventTypeDelete {
-			if ts, ok := recreates[e.Kind+"/"+e.Namespace+"/"+e.Name]; ok && !e.Timestamp.After(ts) {
+			key := resourceid.NewRef(resourceid.GroupFromAPIVersion(e.APIVersion), e.Kind, e.Namespace, e.Name)
+			if ts, ok := recreates[key]; ok && !e.Timestamp.After(ts) {
 				continue
 			}
 		}
@@ -1435,7 +1638,7 @@ func dedupeEvents(events []timeline.TimelineEvent) []timeline.TimelineEvent {
 	for _, e := range events {
 		key := e.ID
 		if key == "" {
-			key = fmt.Sprintf("%s/%s/%s/%s/%s", e.Timestamp.Format(time.RFC3339Nano), e.Kind, e.Namespace, e.Name, e.EventType)
+			key = fmt.Sprintf("%s/%s/%s/%s/%s/%s", e.Timestamp.Format(time.RFC3339Nano), resourceid.GroupFromAPIVersion(e.APIVersion), e.Kind, e.Namespace, e.Name, e.EventType)
 		}
 		if seen[key] {
 			continue
@@ -1453,6 +1656,20 @@ func isConfigKind(kind string) bool { return kind == "ConfigMap" }
 // tracked diff is a configuration change.
 func isWebhookConfigKind(kind string) bool {
 	return kind == "MutatingWebhookConfiguration" || kind == "ValidatingWebhookConfiguration"
+}
+
+// isRBACKind reports the RBAC kinds. Their differs compare only rules,
+// subjects and roleRef, so every tracked diff is a configuration change.
+func isRBACKind(kind string) bool {
+	switch kind {
+	case "Role", "RoleBinding", "ClusterRole", "ClusterRoleBinding":
+		return true
+	}
+	return false
+}
+
+func isRBACBindingKind(kind string) bool {
+	return kind == "RoleBinding" || kind == "ClusterRoleBinding"
 }
 
 func isLifecycleOnlyKind(kind string) bool {
@@ -1482,12 +1699,22 @@ func isWorkloadKind(kind string) bool {
 	}
 }
 
+// CanonicalKind is the Kind a change query matches for kind: a kind, its
+// plural or a short name, as get_changes accepts them.
+func CanonicalKind(ctx context.Context, kind string) string {
+	return canonicalKindWithDiscovery(k8s.BoundOrCurrent(ctx).Discovery(), kind)
+}
+
 func canonicalKind(kind string) string {
+	return canonicalKindWithDiscovery(nil, kind)
+}
+
+func canonicalKindWithDiscovery(d *k8s.ResourceDiscovery, kind string) string {
 	// Discovery is the authority: lowercase-keyed by kind AND plural, yields
 	// the exact PascalCase Kind for everything on the cluster, CRDs included.
 	// The static table below only covers the window before discovery exists
 	// (cold start, context switch) and kinds not installed on this cluster.
-	if d := k8s.GetResourceDiscovery(); d != nil {
+	if d != nil {
 		if res, ok := d.GetResource(strings.TrimSpace(kind)); ok && res.Kind != "" {
 			return res.Kind
 		}
@@ -1511,6 +1738,8 @@ func canonicalKind(kind string) string {
 		return "HorizontalPodAutoscaler"
 	case "pod", "pods":
 		return "Pod"
+	case "no", "node", "nodes":
+		return "Node"
 	case "application", "applications":
 		return "Application"
 	case "kustomization", "kustomizations":
@@ -1565,6 +1794,14 @@ func canonicalKind(kind string) string {
 		return "GRPCRoute"
 	case "gateway", "gateways":
 		return "Gateway"
+	case "role", "roles":
+		return "Role"
+	case "rolebinding", "rolebindings":
+		return "RoleBinding"
+	case "clusterrole", "clusterroles":
+		return "ClusterRole"
+	case "clusterrolebinding", "clusterrolebindings":
+		return "ClusterRoleBinding"
 	default:
 		if kind == "" {
 			return ""
@@ -1580,7 +1817,7 @@ func canonicalKind(kind string) string {
 	}
 }
 
-func podSpecForObject(obj any) (corev1.PodSpec, bool) {
+func podSpecForObject(cache *k8s.ResourceCache, obj any) (corev1.PodSpec, bool) {
 	switch o := obj.(type) {
 	case *corev1.Pod:
 		return o.Spec, true
@@ -1603,7 +1840,7 @@ func podSpecForObject(obj any) (corev1.PodSpec, bool) {
 					return spec, true
 				}
 			}
-			return rolloutWorkloadRefPodSpec(o)
+			return rolloutWorkloadRefPodSpec(cache, o)
 		}
 	}
 	return corev1.PodSpec{}, false
@@ -1611,9 +1848,8 @@ func podSpecForObject(obj any) (corev1.PodSpec, bool) {
 
 // rolloutWorkloadRefPodSpec reads the pod template of the Deployment or
 // ReplicaSet a Rollout's spec.workloadRef names, from the informer cache.
-func rolloutWorkloadRefPodSpec(rollout *unstructured.Unstructured) (corev1.PodSpec, bool) {
+func rolloutWorkloadRefPodSpec(cache *k8s.ResourceCache, rollout *unstructured.Unstructured) (corev1.PodSpec, bool) {
 	target, err := rollouts.ResolveTemplateTarget(rollout)
-	cache := k8s.GetResourceCache()
 	if err != nil || target.GVR == rollouts.GVR || cache == nil {
 		return corev1.PodSpec{}, false
 	}
@@ -1634,10 +1870,36 @@ func rolloutWorkloadRefPodSpec(rollout *unstructured.Unstructured) (corev1.PodSp
 	return corev1.PodSpec{}, false
 }
 
+// RolloutTemplateSource names the object whose pod template
+// DirectConfigReferences reads for a Rollout that takes its template from
+// spec.workloadRef rather than its own spec.template: the target Deployment
+// or ReplicaSet. ok is false for any other object, including a Rollout with
+// its own template or an unsupported reference.
+func RolloutTemplateSource(obj any) (group, kind string, ok bool) {
+	rollout, isUnstructured := obj.(*unstructured.Unstructured)
+	if !isUnstructured || rollout.GetKind() != "Rollout" || resourceid.GroupFromAPIVersion(rollout.GetAPIVersion()) != "argoproj.io" {
+		return "", "", false
+	}
+	if _, found, err := unstructured.NestedMap(rollout.Object, "spec", "template", "spec"); err == nil && found {
+		return "", "", false
+	}
+	target, err := rollouts.ResolveTemplateTarget(rollout)
+	if err != nil || target.GVR == rollouts.GVR {
+		return "", "", false
+	}
+	switch target.GVR.Resource {
+	case "deployments":
+		return target.GVR.Group, "Deployment", true
+	case "replicasets":
+		return target.GVR.Group, "ReplicaSet", true
+	}
+	return "", "", false
+}
+
 // ConfigReferencesKnown reports whether obj's pod template could be read, so
 // its referenced ConfigMaps and Secrets are known.
-func ConfigReferencesKnown(obj any) bool {
-	_, ok := podSpecForObject(obj)
+func ConfigReferencesKnown(cache *k8s.ResourceCache, obj any) bool {
+	_, ok := podSpecForObject(cache, obj)
 	return ok
 }
 

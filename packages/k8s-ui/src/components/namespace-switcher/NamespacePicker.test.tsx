@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act, type ReactNode } from 'react'
+import { act, createRef, useState, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { NamespacePicker, type NamespacePickerProps, type NamespaceScopeView } from './NamespacePicker'
+import { NamespacePicker, type NamespacePickerHandle, type NamespacePickerProps, type NamespaceScopeView } from './NamespacePicker'
+import type { NamespaceCollection } from '../../utils/namespace-collection'
 
 vi.mock('../ui/Tooltip', () => ({
   Tooltip: ({ children, content }: { children: ReactNode; content: ReactNode }) => (
@@ -136,5 +137,311 @@ describe('NamespacePicker incomplete-list notice', () => {
     const done = Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Done')!
     await act(async () => { done.click() })
     expect(onApply).toHaveBeenCalledWith(['team-a'])
+  })
+})
+
+describe('NamespacePicker collection', () => {
+  const collection: NamespaceCollection = {
+    groups: [{ kinds: [{ kind: 'Pod' }], namespaces: { count: 1, names: ['team-a'] } }],
+  }
+  const unfiltered: Partial<NamespaceScopeView> = { actives: [], mode: 'cluster-wide', authoritative: true }
+  const chip = () => document.querySelector<HTMLButtonElement>('button[aria-expanded][aria-label^="Partial"]')
+
+  it('shows a labelled chip beside the trigger, leaving the trigger and its tooltip as they were', async () => {
+    const { tooltip, text } = await renderOpen({ ...unfiltered, collection })
+    expect(chip()?.textContent).toBe('Partial')
+    expect(tooltip).toBe('Currently viewing all namespaces. Click to narrow the view.')
+    expect(document.querySelector('button[aria-label="Switch active namespaces"] .lucide-info')).toBeNull()
+    expect(text).not.toContain('Pods in team-a')
+  })
+
+  it('shows no chip for a Radar that sends no collection', async () => {
+    await renderOpen(unfiltered)
+    expect(chip()).toBeNull()
+  })
+
+  it('shows no chip when the collection names no group', async () => {
+    await renderOpen({ ...unfiltered, collection: { groups: [] } })
+    expect(chip()).toBeNull()
+  })
+
+  it('shows no chip for a pick Radar collects every kind in', async () => {
+    await renderOpen({ ...unfiltered, actives: ['team-a'], mode: 'namespace', collection })
+    expect(chip()).toBeNull()
+  })
+
+  it('keeps the chip for a pick that reaches a namespace Radar leaves out', async () => {
+    await renderOpen({ ...unfiltered, actives: ['team-a', 'team-b'], mode: 'namespace', collection })
+    expect(chip()).not.toBeNull()
+  })
+
+  it('keeps the chip when the host disables the picker, since it describes Radar and not the pick', async () => {
+    await renderOpen({ ...unfiltered, collection }, { disabled: true, disabledTooltip: 'Not available here.' })
+    expect(chip()).not.toBeNull()
+  })
+
+  describe('on a phone', () => {
+    beforeEach(() => {
+      window.matchMedia = ((query: string) => ({
+        matches: true,
+        media: query,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      })) as unknown as typeof window.matchMedia
+    })
+    afterEach(() => {
+      delete (window as { matchMedia?: unknown }).matchMedia
+    })
+
+    it('has no room for a chip in the header, so the dropdown carries the note', async () => {
+      const { text } = await renderOpen({ ...unfiltered, collection })
+      expect(chip()).toBeNull()
+      expect(text).toContain('Radar collects some kinds only in some namespaces.')
+      expect(text).toContain('Pods in team-a')
+    })
+
+    it('says nothing without a collection', async () => {
+      const { text } = await renderOpen(unfiltered)
+      expect(text).not.toContain('collects some kinds')
+    })
+
+    it('adds the note to the disabled tooltip, since the dropdown can\u2019t open', async () => {
+      const { tooltip } = await renderOpen({ ...unfiltered, collection }, { disabled: true, disabledTooltip: 'Not available here.' })
+      expect(tooltip).toBe('Not available here. Radar collects some kinds only in some namespaces.')
+    })
+  })
+})
+
+describe('NamespacePicker Only button', () => {
+  const scope = { ...baseScope, actives: ['team-a'], accessibleNamespaces: ['team-a', 'team-b', 'team-c'] }
+
+  const triggerButton = () =>
+    document.querySelector<HTMLButtonElement>('button[aria-label="Switch active namespaces"]')!
+
+  async function open(onApply = vi.fn()) {
+    await act(async () => {
+      root.render(<NamespacePicker scope={scope} onApply={onApply} />)
+    })
+    await act(async () => { triggerButton().click() })
+    return onApply
+  }
+
+  const onlyButton = (ns: string) =>
+    document.querySelector<HTMLButtonElement>(`button[aria-label="Show only ${ns}"]`)!
+  const row = (ns: string) =>
+    Array.from(document.querySelectorAll('label')).find(l => l.textContent?.includes(ns))!
+  const checkbox = (ns: string) => row(ns).querySelector<HTMLInputElement>('input[type="checkbox"]')!
+  const doneButton = () =>
+    Array.from(document.querySelectorAll('button')).find(b => b.textContent === 'Done')!
+  const isOpen = () => document.querySelector('input[type="checkbox"]') !== null
+
+  it('puts an Only button on every row', async () => {
+    await open()
+    for (const ns of ['team-a', 'team-b', 'team-c']) expect(onlyButton(ns).textContent).toBe('Only')
+  })
+
+  it('applies just that namespace and closes the dropdown', async () => {
+    const onApply = await open()
+    expect(isOpen()).toBe(true)
+    await act(async () => { onlyButton('team-c').click() })
+
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(onApply).toHaveBeenCalledWith(['team-c'])
+    expect(isOpen()).toBe(false)
+  })
+
+  it('replaces unsaved checkbox toggles', async () => {
+    const onApply = await open()
+    await act(async () => { checkbox('team-b').click() })
+    await act(async () => { onlyButton('team-c').click() })
+
+    expect(onApply).toHaveBeenCalledWith(['team-c'])
+  })
+
+  it('does not re-apply when that namespace is already the only one active', async () => {
+    const onApply = await open()
+    await act(async () => { onlyButton('team-a').click() })
+
+    expect(onApply).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(false)
+  })
+
+  it('keeps the name and checkbox as add/remove toggles', async () => {
+    const onApply = await open()
+    await act(async () => { checkbox('team-b').click() })
+    expect(checkbox('team-b').checked).toBe(true)
+    expect(onApply).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(true)
+
+    const name = Array.from(row('team-c').querySelectorAll('span')).find(s => s.textContent === 'team-c')!
+    await act(async () => { name.click() })
+    expect(checkbox('team-c').checked).toBe(true)
+    expect(onApply).not.toHaveBeenCalled()
+    expect(isOpen()).toBe(true)
+
+    await act(async () => { doneButton().click() })
+    expect(onApply).toHaveBeenCalledWith(['team-a', 'team-b', 'team-c'])
+  })
+
+  it('keeps the button out of the row label', async () => {
+    await open()
+    expect(document.querySelector('label button')).toBeNull()
+    expect(onlyButton('team-b').parentElement).toBe(row('team-b').parentElement)
+  })
+
+  it('is reachable by keyboard, with no tabindex taking it out of the tab order', async () => {
+    await open()
+    const only = onlyButton('team-b')
+    expect(only.tabIndex).toBe(0)
+    only.focus()
+    expect(document.activeElement).toBe(only)
+  })
+
+  it.each(['Only', 'Done', 'Clear all'])('reopens from active namespaces after an unacknowledged %s apply', async (action) => {
+    const onApply = await open()
+    if (action === 'Only') {
+      await act(async () => { onlyButton('team-c').click() })
+    } else if (action === 'Done') {
+      await act(async () => { checkbox('team-b').click() })
+      await act(async () => { doneButton().click() })
+    } else {
+      const clear = document.querySelector<HTMLButtonElement>('button[aria-label="Clear namespace selection"]')!
+      await act(async () => { clear.click() })
+    }
+    expect(onApply).toHaveBeenCalledTimes(1)
+    expect(isOpen()).toBe(false)
+
+    await act(async () => { triggerButton().click() })
+    expect(checkbox('team-a').checked).toBe(true)
+    expect(checkbox('team-b').checked).toBe(false)
+    expect(checkbox('team-c').checked).toBe(false)
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+
+  it('also refreshes the draft when the keyboard shortcut opens the picker', async () => {
+    const ref = createRef<NamespacePickerHandle>()
+    const onApply = vi.fn()
+    await act(async () => { root.render(<NamespacePicker ref={ref} scope={scope} onApply={onApply} />) })
+    await act(async () => { ref.current?.open() })
+    await act(async () => { onlyButton('team-c').click() })
+    await act(async () => { ref.current?.open() })
+    expect(checkbox('team-a').checked).toBe(true)
+    expect(checkbox('team-c').checked).toBe(false)
+    await act(async () => { doneButton().click() })
+    expect(onApply).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps current edits if the open shortcut is used while the menu is already open', async () => {
+    const ref = createRef<NamespacePickerHandle>()
+    const onApply = vi.fn()
+    await act(async () => { root.render(<NamespacePicker ref={ref} scope={scope} onApply={onApply} />) })
+    await act(async () => { ref.current?.open() })
+    await act(async () => { checkbox('team-b').click() })
+    await act(async () => { ref.current?.open() })
+    expect(checkbox('team-a').checked).toBe(true)
+    expect(checkbox('team-b').checked).toBe(true)
+    expect(onApply).not.toHaveBeenCalled()
+  })
+
+  describe('returning focus after the switch', () => {
+    let setPending: (pending: boolean) => void
+
+    function Host({ onApply, pendingOnApply = true }: { onApply: (namespaces: string[]) => void; pendingOnApply?: boolean }) {
+      const [pending, setPendingState] = useState(false)
+      setPending = setPendingState
+      return (
+        <NamespacePicker
+          scope={scope}
+          pending={pending}
+          onApply={namespaces => {
+            if (pendingOnApply) setPendingState(true)
+            onApply(namespaces)
+          }}
+        />
+      )
+    }
+
+    async function openAndPressOnly(ns: string, pendingOnApply = true) {
+      const onApply = vi.fn()
+      await act(async () => { root.render(<Host onApply={onApply} pendingOnApply={pendingOnApply} />) })
+      await act(async () => { triggerButton().click() })
+      const only = onlyButton(ns)
+      only.focus()
+      await act(async () => { only.click() })
+      return onApply
+    }
+
+    // A browser blurs a focused button the moment it becomes disabled; jsdom does not.
+    async function startPending() {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      await act(async () => { setPending(true) })
+    }
+
+    it('puts focus back on the trigger when the switch is instant', async () => {
+      await open()
+      const only = onlyButton('team-a')
+      only.focus()
+      await act(async () => { only.click() })
+
+      expect(document.activeElement).toBe(triggerButton())
+    })
+
+    it('waits for the pending switch to finish, because the trigger is inert until then', async () => {
+      await openAndPressOnly('team-c')
+      expect(triggerButton().disabled).toBe(true)
+      expect(document.activeElement).toBe(document.body)
+
+      await act(async () => { setPending(false) })
+      expect(document.activeElement).toBe(triggerButton())
+    })
+
+    it('restores focus again when the host only reports pending after the menu has closed', async () => {
+      await openAndPressOnly('team-c', false)
+      expect(document.activeElement).toBe(triggerButton())
+
+      await startPending()
+      expect(triggerButton().disabled).toBe(true)
+      expect(document.activeElement).toBe(document.body)
+
+      await act(async () => { setPending(false) })
+      expect(document.activeElement).toBe(triggerButton())
+    })
+
+    it('leaves focus alone when the user moved elsewhere during the switch', async () => {
+      const elsewhere = document.createElement('input')
+      document.body.appendChild(elsewhere)
+      await openAndPressOnly('team-c')
+      await act(async () => { elsewhere.focus() })
+
+      await act(async () => { setPending(false) })
+      expect(document.activeElement).toBe(elsewhere)
+    })
+
+    it('leaves focus alone when the user clicked elsewhere during the switch', async () => {
+      await openAndPressOnly('team-c')
+      await act(async () => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true })) })
+
+      await act(async () => { setPending(false) })
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('does not claim focus for a later switch once the user has moved on', async () => {
+      const elsewhere = document.createElement('input')
+      document.body.appendChild(elsewhere)
+      await openAndPressOnly('team-c', false)
+      await act(async () => { elsewhere.focus() })
+      await act(async () => { elsewhere.blur() })
+
+      await startPending()
+      await act(async () => { setPending(false) })
+      expect(document.activeElement).toBe(document.body)
+    })
+
+    it('does not move focus for other ways of closing', async () => {
+      await open()
+      await act(async () => { doneButton().click() })
+      expect(document.activeElement).toBe(document.body)
+    })
   })
 })

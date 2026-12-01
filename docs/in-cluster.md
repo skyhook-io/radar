@@ -14,6 +14,10 @@ Choose the path that matches what you are trying to do:
 
 ## Quick Start
 
+To check the chart's signature before it runs in your cluster, use
+[Install from OCI and verify the signature](#install-from-oci-and-verify-the-signature)
+instead.
+
 ```bash
 helm repo add skyhook https://skyhook-io.github.io/helm-charts
 helm repo update skyhook
@@ -25,6 +29,37 @@ Access via port-forward:
 kubectl port-forward svc/radar 9280:9280 -n radar
 open http://localhost:9280
 ```
+
+## Install from OCI and verify the signature
+
+Install from Radar's OCI registry when you want to confirm, before the chart
+runs in your cluster, that it is the chart Skyhook's release pipeline published
+and that nobody changed it.
+
+- Only OCI charts are signed, from chart version 1.20.3. The `helm repo add`
+  repository above is unsigned.
+- A valid signature proves who published the chart and that it is unchanged. It
+  does not mean the chart is safe to run.
+- You need Helm 3.8 or later and
+  [Cosign 3.1.4 or later](https://docs.sigstore.dev/cosign/system_config/installation/).
+  There is no key to download: GitHub issues the signing certificate during the
+  release, and Cosign checks it against the identity in the command.
+
+Set `VERSION` to the chart version you want (1.20.3 or later;
+`helm show chart oci://ghcr.io/skyhook-io/charts/radar` shows the latest).
+Check the signature, then install that same version. Run the install only if
+`cosign verify` succeeds:
+
+```bash
+VERSION="CHART_VERSION"
+cosign verify "ghcr.io/skyhook-io/charts/radar:${VERSION}" \
+  --certificate-identity https://github.com/skyhook-io/helm-charts/.github/workflows/release.yml@refs/heads/main \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+helm upgrade --install radar oci://ghcr.io/skyhook-io/charts/radar \
+  --version "$VERSION" -n radar --create-namespace
+```
+
+To use your values file, add `-f values.yaml` to the install command.
 
 ## Installation settings
 
@@ -41,7 +76,7 @@ scaling workloads still follow their existing permissions.
 | Cost data | `cost.source`, `cost.kubecost.url`, `cost.kubecost.clusterId`, `cost.kubecost.existingSecret`, `cost.currency` |
 | Audit policy | `audit.ignoredNamespaces`, `audit.disabledChecks` |
 | Helm OCI chart sources | `helm.ociSources` |
-| Timeline / MCP | `timeline`, `persistence`, `mcp.enabled` |
+| Timeline / MCP | `timeline`, `persistence`, `mcp.enabled`, `mcp.oauth.enabled` |
 
 For example, add this to your existing values file:
 
@@ -257,6 +292,19 @@ helm upgrade --install radar skyhook/radar \
   -n radar -f values.yaml
 ```
 
+Without authentication Radar answers only hostnames it can trust not to be a
+rebound attacker page: `localhost`, IP addresses, Kubernetes Service names
+(`radar`, `radar.<namespace>`, `radar.<namespace>.svc`), and the ingress and
+HTTPRoute hostnames, which the chart adds for you. If you reach
+Radar by another name (a second DNS name, an external load balancer hostname,
+the Gateway listener hostname when `httpRoute.hostnames` is empty), add it to
+`allowedHosts`; otherwise requests fail with *Radar without
+authentication answers only ...* naming the host. A wildcard ingress host such
+as `*.example.com` is added as is and covers the names under it. Keep the
+ingress forwarding the original `Host`: a controller that rewrites it to the
+Service name or an IP bypasses this check. See
+[HTTP Listener](configuration.md#http-listener).
+
 ### Subpath Ingress (No Strip-Prefix)
 
 If your ingress forwards `/radar/...` to the Radar service as `/radar/...`, set `basePath` to the same prefix:
@@ -401,6 +449,7 @@ Radar uses its ServiceAccount to access the Kubernetes API. The Helm chart creat
 - Pods, Services, ConfigMaps, Events, Namespaces, Nodes, ServiceAccounts, Endpoints
 - Deployments, DaemonSets, StatefulSets, ReplicaSets
 - Ingresses, NetworkPolicies, Jobs, CronJobs, HPAs, PVCs
+- CertificateSigningRequests (read-only; no approve, deny or sign)
 - Kubernetes 1.37 Workloads, PodGroups, CompositePodGroups, PodCertificateRequests, and ClusterTrustBundles when the API server advertises them; the scheduling APIs are feature-gated
 - Pod logs (enabled by default)
 
@@ -417,8 +466,11 @@ Some features require additional permissions. Most are disabled by default for s
 | Helm Write | `rbac.helm: true` | `false` | Install/upgrade/rollback/uninstall Helm releases (grants broad write access; auto-enables secrets). When auth or cloud is on, also emits a split helm add-on: `radar-helm` (CRDs/storage/PDBs/namespaces, bound to owner+member) and `radar-helm-admin` (RBAC/webhooks/APIServices, owner-only) — see [authentication.md](authentication.md#cloud-mode-helm-bindings) |
 | RBAC view | `rbac.viewRBAC: true` | `false` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings in the resource browser. Off by default: cache-served reads bypass per-user RBAC, so granting this exposes the cluster's authorization graph to every authenticated Radar user |
 | Webhooks view | `rbac.viewWebhooks: true` | `false` | Show admission webhook configurations. Off by default because they expose the cluster's admission-control posture; auto-enabled when auth or cloud mode enforces each user's own RBAC |
+| Admission policies view | `rbac.viewAdmissionPolicies: true` | `false` | Show native validating and mutating admission policies and bindings. Off by default because they expose admission-control coverage and gaps; auto-enabled when auth or cloud mode enforces each user's own RBAC |
 | Node runtime evidence | `rbac.viewNodeRuntime: true` | `false` | Let upgrade-impact checks inspect kubelet metrics and effective configuration through `nodes/proxy`. Enable only for a trusted no-auth audience; authenticated users need this permission on their own Kubernetes identity |
 | Traffic TLS | `rbac.traffic: true` | `true` | Read Hubble relay TLS certs for Cilium traffic observation |
+
+Mutating admission policies use the version served by the cluster (v1, v1beta1 or v1alpha1). The policy drawer shows each CEL patch in order and links to its bindings. The binding narrows the policy’s matching rules. Authenticated users need their own cluster-scoped permissions to read these resources. The default Radar Cloud user tiers require an explicit grant for these two kinds.
 
 > **Node management** (cordon, uncordon, drain) is available via the MCP server and API. These operations require `patch` on nodes, `list` on pods, and `create` on `pods/eviction`, which are not included in the default ClusterRole. The read-only drain plan (`POST /api/nodes/{name}/drain-plan`) needs `get` on nodes, `list` on pods and `list` on `poddisruptionbudgets`; without the last one the plan is still returned, marked as not having evaluated PodDisruptionBudgets. Note the defaults differ when `deleteEmptyDirData` is omitted from the request body: the drain plan assumes `false`, while the drain itself (and the MCP `manage_node` drain) assumes `true` — API callers should always send the field explicitly. Add the grants via `rbac.additionalRules` or use [per-user authentication](authentication.md) so each user's own RBAC governs node operations.
 
@@ -434,7 +486,13 @@ rbac:
   helm: false         # Enable Helm write operations (broad permissions)
 ```
 
-The terminal's **Debug** action launches a throwaway container (ephemeral container on a pod, or a privileged pod on a node) using `busybox:latest` by default. If the built-in restricted Pod Security Standard rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default, so custom images used in restricted namespaces must work as a non-root user. In air-gapped or private-registry clusters where the default image can't be pulled, point it at a reachable mirror:
+Pod **Debug** requires `get pods`, `create pods/exec`, and a separate `update pods/ephemeralcontainers` grant in the Pod’s namespace. The chart’s `rbac.podExec` grants exec only. Use a namespaced Role and RoleBinding for Radar’s ServiceAccount when authentication is off, or for the signed-in user or group when per-user authentication is enabled. Standalone and in-cluster Radar can start a new debug container from Pod details or missing-shell recovery. Radar Hub keeps debug-container creation disabled. A host that supports Pod exec can still open a shell in an existing running debugger.
+
+For a selected Pod, Radar checks named exec and ephemeral-container update permissions when the namespace-wide grant is insufficient. A Role with `resourceNames` can therefore grant debugging on one Pod. In a shell-less container, the terminal offers a running debugger targeting that container first. If access is denied it can copy a request for the specific Pod, namespace and permission.
+
+To open a fresh shell in an existing container, open the Pod and choose **Open terminal** under **Running debug containers**. This requires Pod read and exec access. Closing the tab and opening it again uses the same container.
+
+The **Debug** action launches a throwaway container (ephemeral container on a pod, or a privileged pod on a node) using `busybox:latest` by default. If the built-in restricted Pod Security Standard rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default, so custom images used in restricted namespaces must work as a non-root user. In air-gapped or private-registry clusters where the default image can't be pulled, point it at a reachable mirror:
 
 ```yaml
 # values.yaml
@@ -481,7 +539,7 @@ Radar decides what it can read at startup, so RBAC changes take effect when the 
 
 You see what you have access to — Radar doesn't require cluster-admin. Whatever your ServiceAccount (or the impersonated user, when auth is enabled) can list, Radar shows. Resource types you can't list show an actionable denied-state instead of a misleading "0 / None found": for a core cluster-scoped kind (Node, PV, StorageClass, and the like) your identity can't read, Radar shows a copyable `ClusterRole` + `ClusterRoleBinding` request to hand to a cluster admin (reason `rbac_denied`), and distinguishes that from a kind Radar's own ServiceAccount can't read, where a user-level grant wouldn't help (reason `unavailable`, no snippet). The "Your access on this cluster" dialog lists the core cluster-scoped kinds being hidden alongside your effective rules. Namespaces you can't access don't appear.
 
-A namespace-scoped ServiceAccount (RoleBinding without a ClusterRole) is fully supported — Radar detects this at startup and works within the permitted namespace.
+A namespace-scoped ServiceAccount (RoleBinding without a ClusterRole) is fully supported — Radar detects this at startup and works within the permitted namespaces. With the Helm chart, set `rbac.namespaces` to the namespaces Radar may read; the chart binds Radar's role and, in Radar Cloud, each Cloud role only there. See the chart README's [Limit Radar to selected namespaces](../deploy/helm/radar/README.md#limit-radar-to-selected-namespaces). The manual setup below is for `rbac.create: false`.
 
 **Stalled API requests.** If a read from the Kubernetes API stalls without the connection resetting (for example, a proxy whose upstream dropped silently), Radar ends it after 60 seconds with no data and retries, instead of freezing that resource's data until a restart. Slow transfers that keep making progress are never cut, and log streams, exec and port-forward are unaffected.
 
@@ -553,6 +611,8 @@ auth:
     redirectURL: https://radar.example.com/auth/callback
 ```
 
+To connect remote MCP clients through browser login, also set `mcp.oauth.enabled: true`. This requires standalone OIDC mode, an HTTPS callback URL, and `replicaCount: 1`. The chart uses `Recreate` rollouts because OAuth registrations and tokens are held in memory; clients must re-register and authorize after pod restarts. See [Remote MCP authentication](mcp.md#remote-authentication-with-oidc) for the full setup and discovery paths your ingress must expose.
+
 ## Security Considerations
 
 When deploying Radar in-cluster:
@@ -607,6 +667,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `service.port` | Service port | `9280` |
 | `basePath` | URL prefix Radar serves under, e.g. `/radar` for no-strip-prefix subpath ingress | `""` |
 | `mcp.enabled` | Enable MCP server for AI tools | `true` |
+| `mcp.oauth.enabled` | Enable MCP OAuth for single-replica standalone OIDC deployments | `false` |
 | `debug.image` | Image for ephemeral debug containers and node debug pods. In built-in restricted PodSecurity namespaces, pod debug containers may retry as the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. | `""` (busybox:latest) |
 | `listPageSize` | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) on very large clusters that fail to sync; `0` = off, try `2000`. Only used when the apiserver lacks WatchList streaming. | `0` |
 | `timeline.storage` | Event storage (memory/sqlite/postgres) | `memory` |
@@ -631,6 +692,7 @@ See [Helm Chart README](../deploy/helm/radar/README.md) for all available values
 | `rbac.helm` | Enable Helm write operations | `false` |
 | `rbac.viewRBAC` | Show RBAC objects in resource browser | `false` |
 | `rbac.viewWebhooks` | Show admission webhook configurations | `false` |
+| `rbac.viewAdmissionPolicies` | Show native validating and mutating admission policies and bindings | `false` |
 | `rbac.viewNodeRuntime` | Inspect kubelet metrics and effective configuration for upgrade impact | `false` |
 | `rbac.traffic` | Read Hubble TLS certs | `true` |
 | `rbac.crdGroups.all` | `get/list/watch` on every API group and resource, including core Secrets; overrides per-group flags | `false` |
@@ -654,6 +716,17 @@ kubectl logs -n ingress-nginx -l app.kubernetes.io/name=ingress-nginx
 ```
 
 If the UI loads through an ingress but pod exec does not connect, ensure the ingress forwards WebSocket upgrades. If it does and exec still fails, see the next section: the terminal uses the same address check as changes.
+
+### Requests fail with "Radar without authentication answers only ..."
+
+Without authentication, Radar refuses requests addressed to a hostname it does
+not know, so that a web page cannot reach it by pointing its own hostname at
+Radar's address. The message names the hostname. Add it to `allowedHosts` in
+the Helm chart (outside Helm, `--allowed-hosts` or `RADAR_ALLOWED_HOSTS`), or
+enable authentication. The chart already allows its Service names and the
+ingress and HTTPRoute hostnames you set; names it cannot know include a Gateway
+listener hostname, a load balancer hostname and a custom cluster domain. See
+[HTTP Listener](configuration.md#http-listener).
 
 ### Node drain requests time out
 

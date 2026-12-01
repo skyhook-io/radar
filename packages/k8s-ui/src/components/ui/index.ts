@@ -1,4 +1,5 @@
 export { Tooltip, WithTooltip } from './Tooltip'
+export { TruncatedText } from './TruncatedText'
 export { CronValue, TimeValue } from './ScheduleValue'
 export type { CronDialect } from './ScheduleValue'
 export { Badge } from './Badge'
@@ -12,6 +13,7 @@ export type { MiddleEllipsisProps } from './MiddleEllipsis'
 export { EmptyState } from './EmptyState'
 export type { EmptyStateTone, EmptyStateVariant } from './EmptyState'
 export { RestrictedState } from './RestrictedState'
+export { ClusterScopeNote } from './ClusterScopeNote'
 export { FetchResult } from './FetchResult'
 export { SearchBox } from './SearchBox'
 export { SelectMenu } from './SelectMenu'
@@ -82,5 +84,6 @@ export {
   RadarUpgradeContext,
   radarUpgradeDetail,
   radarUpgradeHeadline,
+  radarUpgradeNoteText,
 } from "./RadarUpgradeNote";
 export type { RadarUpgradeActions } from "./RadarUpgradeNote";

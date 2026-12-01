@@ -7,16 +7,17 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/issues"
 	"github.com/skyhook-io/radar/internal/k8s"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	bp "github.com/skyhook-io/radar/pkg/audit"
-	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 )
 
 type cnpgReadAdapter struct {
@@ -25,6 +26,7 @@ type cnpgReadAdapter struct {
 	config        *rest.Config
 	actionContext string
 	captured      bool
+	promClient    *prometheuspkg.Client
 }
 
 func (s *Server) cnpgActionClients(r *http.Request, req integration.ActionRequest) (cnpgsvc.ActionClients, error) {
@@ -47,8 +49,15 @@ func (s *Server) requireCNPGReader(w http.ResponseWriter, r *http.Request) (*cnp
 	return reader, true
 }
 
+func (s *Server) writeCNPGMetricsResponse(w http.ResponseWriter, reader *cnpgReadAdapter, response any) {
+	if reader.promClient != nil && reader.promClient.Closed() {
+		s.writeError(w, http.StatusServiceUnavailable, prometheuspkg.ConnectionClosedMessage)
+		return
+	}
+	s.writeJSON(w, response)
+}
+
 func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
-	var promClient *prometheuspkg.Client
 	var cache *k8s.ResourceCache
 	var discovery *k8s.ResourceDiscovery
 	var dynamicCache *k8s.DynamicResourceCache
@@ -56,32 +65,34 @@ func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
 	var identity, clusterContext, target string
 	var connected, forced bool
 	adapter := &cnpgReadAdapter{Reader: &cnpgsvc.Reader{}}
+	stillBound := true
 	adapter.captured = k8s.CaptureClusterReads(func() {
-		operation = k8s.OperationContext()
-		cache, discovery, dynamicCache = k8s.GetResourceCache(), k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
-		connected = k8s.IsConnected()
-		identity, clusterContext = cnpgRuntimeIdentity(r), k8s.ActiveClusterContext()
-		forced, target = k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
-		promClient = prometheuspkg.GetClient()
-		adapter.dynamic, adapter.actionContext = k8s.GetDynamicClientSnapshot()
-		adapter.config, _ = k8s.GetConfigSnapshot()
-		if client := k8s.GetClient(); client != nil {
-			adapter.Clients.Typed = client
+		if stillBound = k8s.StillBound(r.Context()); !stillBound {
+			return
 		}
+		operation = k8s.OperationContext()
+		conn := k8s.BoundOrCurrent(r.Context())
+		cache, discovery, dynamicCache = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
+		connected = k8s.IsConnected()
+		identity, clusterContext = cnpgRuntimeIdentity(r), k8s.TimelineClusterContext(conn.ContextName())
+		forced, target = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
+		adapter.promClient = connectionruntime.SetFor(conn).Metrics
+		adapter.dynamic, adapter.actionContext = conn.Dynamic(), clusterContext
+		adapter.config = conn.ConfigCopy()
+		adapter.Clients.Typed = conn.ClientInterface()
 		adapter.Clients.ClusterDone = operation.Done()
-	})
+	}) && stillBound
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		adapter.dynamic, adapter.Clients.Typed = nil, nil
 		if adapter.config != nil {
-			base := adapter.config
-			adapter.config = pkgauth.ImpersonatedConfig(base, user.Username, user.Groups)
+			adapter.config = k8s.UserRESTConfig(adapter.config, user)
 			var err error
-			adapter.Clients.Typed, err = pkgauth.ImpersonatedClient(base, user.Username, user.Groups)
+			adapter.Clients.Typed, err = kubernetes.NewForConfig(adapter.config)
 			if err != nil {
 				adapter.Clients.Typed = nil
 				log.Printf("[auth] Failed to build CNPG typed client for %s: %v", k8s.SanitizeForLog(user.Username), err)
 			}
-			adapter.dynamic, err = pkgauth.ImpersonatedDynamicClient(base, user.Username, user.Groups)
+			adapter.dynamic, err = dynamic.NewForConfig(adapter.config)
 			if err != nil {
 				adapter.dynamic = nil
 				log.Printf("[auth] Failed to build CNPG dynamic client for %s: %v", k8s.SanitizeForLog(user.Username), err)
@@ -90,6 +101,13 @@ func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
 	}
 	adapter.Clients.Proxy = cnpgRuntimeClient(adapter.config)
 	adapter.Clients.Exec = cnpgsvc.NewExec(adapter.Clients.Typed, adapter.config)
+	if k8s.ForceDisableExec {
+		// Session reads and cancel/terminate actions run psql through this
+		// client; a forbidden error surfaces as "exec denied" in both.
+		adapter.Clients.Exec = func(context.Context, string, string, string, []string, string) ([]byte, error) {
+			return nil, errExecDisabled
+		}
+	}
 	current := func() bool { return operation != nil && operation.Err() == nil }
 	boundBudget := func(ctx context.Context) *syncBudget {
 		budget := newSyncBudget(ctx)
@@ -99,10 +117,12 @@ func (s *Server) cnpgReader(r *http.Request) *cnpgReadAdapter {
 	budget := boundBudget(r.Context())
 	auditConfig := getAuditConfig()
 	clients := adapter.Clients
+	promClient := adapter.promClient
 	adapter.Reader = &cnpgsvc.Reader{
 		ClusterContext: clusterContext,
 		Identity:       identity,
 		Metrics: cnpgsvc.Metrics{
+			Closed: func() bool { return promClient != nil && promClient.Closed() },
 			Connection: func(ctx context.Context) (bool, error) {
 				if promClient == nil {
 					return false, nil

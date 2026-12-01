@@ -1,6 +1,7 @@
 package k8s
 
 import (
+	"encoding/json"
 	"os"
 	"reflect"
 	"regexp"
@@ -15,12 +16,16 @@ const radarFeaturesPath = "../../web/src/api/radarFeatures.ts"
 
 var flagInRadarFeatures = regexp.MustCompile(`flag:\s*['"]([A-Za-z]+)['"]`)
 
-// Flags that hide a control rather than gate an endpoint, so an older Radar
-// shows no upgrade note for them and they have no entry in the table.
+// Flags that hide a control or pick a request shape rather than gate an
+// endpoint, so an older Radar shows no upgrade note for them and they have no
+// entry in the table.
 var flagsWithoutUpgradeNote = map[string]bool{
-	"yamlReview":     true,
-	"yamlSchemas":    true,
-	"workloadImages": true,
+	"yamlReview":               true,
+	"yamlSchemas":              true,
+	"workloadImages":           true,
+	"clusterScopedPlaceholder": true,
+	"podSidecarMarks":          true,
+	"resourceActions":          true,
 }
 
 // TestFeatureFlagsHaveFrontendGates fails when FeatureCapabilities and the
@@ -65,5 +70,19 @@ func TestFeatureFlagsHaveFrontendGates(t *testing.T) {
 	}
 	if len(unadvertised) > 0 {
 		t.Errorf("%s gates on flags FeatureCapabilities does not advertise: %v", radarFeaturesPath, unadvertised)
+	}
+}
+
+func TestGitOpsActionCapabilitiesWireKey(t *testing.T) {
+	body, err := json.Marshal(FeatureCapabilities{GitOpsActionCapabilities: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var features map[string]bool
+	if err := json.Unmarshal(body, &features); err != nil {
+		t.Fatal(err)
+	}
+	if !features["gitopsActionCapabilities"] {
+		t.Fatalf("missing enabled gitopsActionCapabilities in %s", body)
 	}
 }

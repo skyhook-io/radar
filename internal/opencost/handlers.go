@@ -13,6 +13,7 @@ import (
 	localconfig "github.com/skyhook-io/radar/internal/config"
 	"github.com/skyhook-io/radar/internal/connections"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/portforward"
 	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
 	"github.com/skyhook-io/radar/pkg/prom"
@@ -21,19 +22,21 @@ import (
 )
 
 type RouteScope struct {
+	Capture           func(*http.Request) (*Manager, func() string)
 	AllowedNamespaces func(*http.Request, []string) []string
 	CanReadNodes      func(*http.Request) bool
 }
 
 // RegisterRoutes registers OpenCost routes on the given router.
-func RegisterRoutes(r chi.Router, resolveCurrency func() string, scope RouteScope) {
-	r.Get("/opencost/summary", func(w http.ResponseWriter, r *http.Request) { handleSummaryScoped(w, r, resolveCurrency, scope) })
-	r.Get("/opencost/workloads", func(w http.ResponseWriter, r *http.Request) { handleWorkloadsScoped(w, r, resolveCurrency, scope) })
-	r.Get("/opencost/trend", func(w http.ResponseWriter, r *http.Request) { handleTrendScoped(w, r, resolveCurrency, scope) })
-	r.Get("/opencost/nodes", func(w http.ResponseWriter, r *http.Request) { handleNodesScoped(w, r, resolveCurrency, scope) })
+func RegisterRoutes(r chi.Router, scope RouteScope) {
+	r.Get("/opencost/summary", func(w http.ResponseWriter, r *http.Request) { handleSummaryScoped(w, r, scope) })
+	r.Get("/opencost/workloads", func(w http.ResponseWriter, r *http.Request) { handleWorkloadsScoped(w, r, scope) })
+	r.Get("/opencost/trend", func(w http.ResponseWriter, r *http.Request) { handleTrendScoped(w, r, scope) })
+	r.Get("/opencost/nodes", func(w http.ResponseWriter, r *http.Request) { handleNodesScoped(w, r, scope) })
 }
 
-func handleSummaryScoped(w http.ResponseWriter, r *http.Request, resolveCurrency func() string, scope RouteScope) {
+func handleSummaryScoped(w http.ResponseWriter, r *http.Request, scope RouteScope) {
+	manager, resolveCurrency := scope.Capture(r)
 	var allowedNamespaces []string
 	if scope.AllowedNamespaces != nil {
 		allowedNamespaces = scope.AllowedNamespaces(r, nil)
@@ -42,42 +45,51 @@ func handleSummaryScoped(w http.ResponseWriter, r *http.Request, resolveCurrency
 			return
 		}
 	}
-	connection, err := Selected(r.Context())
+	connection, err := manager.Selected(r.Context())
 	currency := resolvedCurrency(resolveCurrency)
 	if err != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency})
+		WriteCostResponse(w, manager, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency})
 		return
 	}
 	if connection.Source == SourceKubecost {
 		resp, err := pkgopencost.ComputeKubecostSummary(r.Context(), connection.Client, pkgopencost.KubecostCurrentOptions{Currency: currency, ClusterID: connection.ClusterID})
 		if err != nil {
 			log.Printf("[opencost] Kubecost summary failed: %s", k8s.SanitizeForLog(err.Error()))
-			writeJSON(w, http.StatusOK, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
+			WriteCostResponse(w, manager, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
 			return
 		}
 		if allowedNamespaces != nil {
 			FilterCostSummary(resp, allowedNamespaces)
 		}
-		writeJSON(w, http.StatusOK, resp)
+		WriteCostResponse(w, manager, resp)
 		return
 	}
-	client, connectionErr := prometheuspkg.ClientForOperation()
+	client, connectionErr := manager.MetricsClient()
 	if connectionErr != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
 		return
 	}
 	if _, _, err := client.EnsureConnected(r.Context()); err != nil {
 		log.Printf("[opencost] EnsureConnected failed (summary): %v", err)
-		writeJSON(w, http.StatusOK, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.CostSummary{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
 		return
 	}
-	resp := pkgopencost.ComputeCostSummaryFromProm(
-		r.Context(), client.Prom(), pkgopencost.SummaryOptions{Currency: currency, SkipNodeCost: allowedNamespaces != nil})
+	resp := NewPromCost(client).Summary(r.Context(), pkgopencost.SummaryOptions{Currency: currency, SkipNodeCost: allowedNamespaces != nil})
 	resp.Source = "prometheus"
 	if allowedNamespaces != nil {
 		FilterCostSummary(resp, allowedNamespaces)
 	}
-	writeJSON(w, http.StatusOK, resp)
+	WriteCostResponse(w, manager, resp)
+}
+
+const ConnectionClosedMessage = "Cost connection closed. Retry the request"
+
+func WriteCostResponse(w http.ResponseWriter, manager *Manager, response any) {
+	if manager.Closed() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": ConnectionClosedMessage})
+		return
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v interface{}) {
@@ -88,7 +100,8 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	}
 }
 
-func handleWorkloadsScoped(w http.ResponseWriter, r *http.Request, resolveCurrency func() string, scope RouteScope) {
+func handleWorkloadsScoped(w http.ResponseWriter, r *http.Request, scope RouteScope) {
+	manager, resolveCurrency := scope.Capture(r)
 	ns := r.URL.Query().Get("namespace")
 	if ns == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "namespace parameter is required"})
@@ -98,45 +111,45 @@ func handleWorkloadsScoped(w http.ResponseWriter, r *http.Request, resolveCurren
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "no access to namespace " + ns})
 		return
 	}
-	connection, err := Selected(r.Context())
+	connection, err := manager.Selected(r.Context())
 	currency := resolvedCurrency(resolveCurrency)
 	if err != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency})
+		WriteCostResponse(w, manager, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency})
 		return
 	}
 	if connection.Source == SourceKubecost {
-		resp, err := pkgopencost.ComputeKubecostWorkloads(r.Context(), connection.Client, ns, pkgopencost.KubecostCurrentOptions{Currency: currency, ClusterID: connection.ClusterID, Owners: BuildPodOwnerLookup(ns)})
+		resp, err := pkgopencost.ComputeKubecostWorkloads(r.Context(), connection.Client, ns, pkgopencost.KubecostCurrentOptions{Currency: currency, ClusterID: connection.ClusterID, Owners: manager.BuildPodOwnerLookup(ns)})
 		if err != nil {
 			log.Printf("[opencost] Kubecost workloads failed for namespace %q: %s", k8s.SanitizeForLog(ns), k8s.SanitizeForLog(err.Error()))
-			writeJSON(w, http.StatusOK, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
+			WriteCostResponse(w, manager, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
 			return
 		}
-		writeJSON(w, http.StatusOK, resp)
+		WriteCostResponse(w, manager, resp)
 		return
 	}
 
-	client, connectionErr := prometheuspkg.ClientForOperation()
+	client, connectionErr := manager.MetricsClient()
 	if connectionErr != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
 		return
 	}
 	if _, _, err := client.EnsureConnected(r.Context()); err != nil {
 		log.Printf("[opencost] EnsureConnected failed (workloads): %v", err)
-		writeJSON(w, http.StatusOK, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.WorkloadCostResponse{Namespace: ns, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
 		return
 	}
 
-	resp := pkgopencost.ComputeWorkloadsFromProm(r.Context(), client.Prom(), ns, BuildPodOwnerLookup(ns))
+	resp := NewPromCost(client).Workloads(r.Context(), ns, manager.BuildPodOwnerLookup(ns))
 	resp.Currency = currency
 	resp.Source = "prometheus"
-	writeJSON(w, http.StatusOK, resp)
+	WriteCostResponse(w, manager, resp)
 }
 
 // BuildPodOwnerLookup snapshots radar's pod informer for `ns` so
 // pkg/opencost.ComputeWorkloadsFromProm can resolve pod→workload without
 // depending on client-go.
-func BuildPodOwnerLookup(ns string) pkgopencost.PodOwnerLookup {
-	rc := k8s.GetResourceCache()
+func (manager *Manager) BuildPodOwnerLookup(ns string) pkgopencost.PodOwnerLookup {
+	rc := manager.cache
 	if rc == nil || rc.Pods() == nil {
 		return nil
 	}
@@ -177,7 +190,8 @@ func stripReplicaSetSuffix(name string) string {
 	return name
 }
 
-func handleTrendScoped(w http.ResponseWriter, r *http.Request, resolveCurrency func() string, scope RouteScope) {
+func handleTrendScoped(w http.ResponseWriter, r *http.Request, scope RouteScope) {
+	manager, resolveCurrency := scope.Capture(r)
 	var namespaces []string
 	if scope.AllowedNamespaces != nil {
 		namespaces = scope.AllowedNamespaces(r, nil)
@@ -191,10 +205,10 @@ func handleTrendScoped(w http.ResponseWriter, r *http.Request, resolveCurrency f
 			return
 		}
 	}
-	connection, err := Selected(r.Context())
+	connection, err := manager.Selected(r.Context())
 	currency := resolvedCurrency(resolveCurrency)
 	if err != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Range: r.URL.Query().Get("range")})
+		WriteCostResponse(w, manager, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Range: r.URL.Query().Get("range")})
 		return
 	}
 	if connection.Source == SourceKubecost {
@@ -206,68 +220,69 @@ func handleTrendScoped(w http.ResponseWriter, r *http.Request, resolveCurrency f
 		})
 		if err != nil {
 			log.Printf("[opencost] Kubecost trend failed: %s", k8s.SanitizeForLog(err.Error()))
-			writeJSON(w, http.StatusOK, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost", Range: r.URL.Query().Get("range")})
+			WriteCostResponse(w, manager, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost", Range: r.URL.Query().Get("range")})
 			return
 		}
-		writeJSON(w, http.StatusOK, resp)
+		WriteCostResponse(w, manager, resp)
 		return
 	}
-	client, connectionErr := prometheuspkg.ClientForOperation()
+	client, connectionErr := manager.MetricsClient()
 	if connectionErr != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus", Range: r.URL.Query().Get("range")})
+		WriteCostResponse(w, manager, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus", Range: r.URL.Query().Get("range")})
 		return
 	}
 	if _, _, err := client.EnsureConnected(r.Context()); err != nil {
 		log.Printf("[opencost] EnsureConnected failed (trend): %v", err)
-		writeJSON(w, http.StatusOK, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus", Range: r.URL.Query().Get("range")})
+		WriteCostResponse(w, manager, pkgopencost.CostTrendResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus", Range: r.URL.Query().Get("range")})
 		return
 	}
-	resp := pkgopencost.ComputeCostTrendFromProm(r.Context(), client.Prom(), pkgopencost.TrendPromOptions{
+	resp := NewPromCost(client).Trend(r.Context(), pkgopencost.TrendPromOptions{
 		Range:      r.URL.Query().Get("range"),
 		Namespaces: namespaces,
 	})
 	resp.Currency = currency
 	resp.Source = "prometheus"
-	writeJSON(w, http.StatusOK, resp)
+	WriteCostResponse(w, manager, resp)
 }
 
-func handleNodesScoped(w http.ResponseWriter, r *http.Request, resolveCurrency func() string, scope RouteScope) {
+func handleNodesScoped(w http.ResponseWriter, r *http.Request, scope RouteScope) {
+	manager, resolveCurrency := scope.Capture(r)
 	if scope.CanReadNodes != nil && !scope.CanReadNodes(r) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "no access to nodes"})
 		return
 	}
-	connection, err := Selected(r.Context())
+	connection, err := manager.Selected(r.Context())
 	currency := resolvedCurrency(resolveCurrency)
 	if err != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency})
+		WriteCostResponse(w, manager, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency})
 		return
 	}
 	if connection.Source == SourceKubecost {
 		resp, err := pkgopencost.ComputeKubecostNodes(r.Context(), connection.Client, pkgopencost.KubecostCurrentOptions{Currency: currency, ClusterID: connection.ClusterID})
 		if err != nil {
 			log.Printf("[opencost] Kubecost nodes failed: %s", k8s.SanitizeForLog(err.Error()))
-			writeJSON(w, http.StatusOK, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
+			WriteCostResponse(w, manager, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "kubecost"})
 			return
 		}
-		attachNodeProviderIDs(resp)
-		writeJSON(w, http.StatusOK, resp)
+		manager.attachNodeProviderIDs(resp)
+		WriteCostResponse(w, manager, resp)
 		return
 	}
-	client, connectionErr := prometheuspkg.ClientForOperation()
+	client, connectionErr := manager.MetricsClient()
 	if connectionErr != nil {
-		writeJSON(w, http.StatusOK, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(connectionErr), Currency: currency, Source: "prometheus"})
 		return
 	}
 	if _, _, err := client.EnsureConnected(r.Context()); err != nil {
 		log.Printf("[opencost] EnsureConnected failed (nodes): %v", err)
-		writeJSON(w, http.StatusOK, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
+		WriteCostResponse(w, manager, pkgopencost.NodeCostResponse{Available: false, Reason: ConnectionFailureReason(err), Currency: currency, Source: "prometheus"})
 		return
 	}
-	resp := pkgopencost.ComputeNodeCosts(r.Context(), client.Prom())
+	resp := NewPromCost(client).Nodes(r.Context())
 	resp.Currency = currency
 	resp.Source = "prometheus"
-	attachNodeProviderIDs(resp)
-	writeJSON(w, http.StatusOK, resp)
+	manager.attachNodeProviderIDs(resp)
+	WriteCostResponse(w, manager, resp)
 }
 
 func FilterCostSummary(resp *pkgopencost.CostSummary, allowed []string) {
@@ -286,7 +301,6 @@ func FilterCostSummary(resp *pkgopencost.CostSummary, allowed []string) {
 	}
 	filtered := make([]pkgopencost.NamespaceCost, 0, len(resp.Namespaces))
 	resp.TotalHourlyCost = 0
-	resp.TotalStorageCost = 0
 	resp.TotalNetworkCost = 0
 	resp.TotalIdleCost = 0
 	// Unrequested node capacity cannot be attributed to a namespace, so a
@@ -295,14 +309,19 @@ func FilterCostSummary(resp *pkgopencost.CostSummary, allowed []string) {
 	resp.TotalNodeCost = nil
 	resp.TotalUnusedRequestCost = 0
 	resp.HourlyCostBasis = pkgopencost.HourlyCostBasisAllocated
-	var allocated, usage float64
+	var allocated, usage, storage float64
+	storageMeasured := true
 	for _, row := range resp.Namespaces {
 		if _, ok := allow[row.Name]; !ok {
 			continue
 		}
 		filtered = append(filtered, row)
 		resp.TotalHourlyCost += row.HourlyCost
-		resp.TotalStorageCost += row.StorageCost
+		if row.StorageCost == nil {
+			storageMeasured = false
+		} else {
+			storage += *row.StorageCost
+		}
 		resp.TotalNetworkCost += row.NetworkCost
 		resp.TotalIdleCost += row.IdleCost
 		resp.TotalUnusedRequestCost += row.IdleCost
@@ -312,6 +331,10 @@ func FilterCostSummary(resp *pkgopencost.CostSummary, allowed []string) {
 		}
 	}
 	resp.Namespaces = filtered
+	resp.TotalStorageCost = nil
+	if storageMeasured {
+		resp.TotalStorageCost = &storage
+	}
 	resp.TotalAllocatedCost = resp.TotalHourlyCost
 	if sourceAvailable && len(filtered) == 0 {
 		resp.Available = false
@@ -332,6 +355,14 @@ func resolvedCurrency(resolve func() string) string {
 }
 
 func ConnectionFailureReason(err error) string {
+	// First: a Prometheus error carrying this is also IsUnreachable, and the
+	// remedy is a URL for the integration that needed the forward.
+	if errors.Is(err, portforward.ErrAutoDisabled) {
+		if errors.Is(err, ErrKubecostUnavailable) {
+			return pkgopencost.ReasonKubecostPortForwardDisabled
+		}
+		return pkgopencost.ReasonMetricsPortForwardDisabled
+	}
 	if prometheuspkg.IsUnreachable(err) {
 		return pkgopencost.ReasonQueryError
 	}
@@ -384,11 +415,11 @@ func ConnectionFailureReason(err error) string {
 	return pkgopencost.ReasonQueryError
 }
 
-func attachNodeProviderIDs(resp *pkgopencost.NodeCostResponse) {
+func (manager *Manager) attachNodeProviderIDs(resp *pkgopencost.NodeCostResponse) {
 	if resp == nil || !resp.Available || len(resp.Nodes) == 0 {
 		return
 	}
-	rc := k8s.GetResourceCache()
+	rc := manager.cache
 	if rc == nil || rc.Nodes() == nil {
 		return
 	}

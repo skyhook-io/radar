@@ -32,7 +32,7 @@ func TestProgressiveGatingContract(t *testing.T) {
 
 	prevStatus := k8s.GetConnectionStatus()
 	t.Cleanup(func() {
-		k8s.SetConnectionStatus(prevStatus)
+		k8s.PublishTestConnectionStatus(prevStatus)
 		k8s.ResetResourceCache()
 		if err := k8s.InitTestResourceCache(testFakeClient); err != nil {
 			t.Fatalf("restore package fixture cache: %v", err)
@@ -42,14 +42,15 @@ func TestProgressiveGatingContract(t *testing.T) {
 	// Pods' informer start is delayed past Phase 1, so it is promoted at the
 	// patience gate; the deferred deadline (shorter than the delay) then marks
 	// it terminally failed; when the delay elapses the informer syncs late.
-	if err := k8s.InitTestPromotedSyncingCache(client, 5*time.Second, 700*time.Millisecond,
-		map[string]time.Duration{"pods": 2 * time.Second}); err != nil {
+	if err := k8s.InitTestPromotedSyncingCache(client, 5*time.Second, 500*time.Millisecond,
+		map[string]time.Duration{"pods": 1500 * time.Millisecond}); err != nil {
 		t.Fatalf("InitTestPromotedSyncingCache: %v", err)
 	}
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnecting, Context: "contract-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnecting, Context: "contract-test"})
 
 	// 1. Still-syncing typed kind: retryable, machine-readable pending.
 	assertGateResponse(t, "/api/resources/pods", http.StatusServiceUnavailable, "kind_sync_pending")
+	assertGateResponse(t, "/api/resources/pods/default/not-found", http.StatusServiceUnavailable, "kind_sync_pending")
 
 	// 2. Synced typed kind serves while the connection is still 'connecting'.
 	// Polled: under -race the services informer can still be completing when
@@ -75,7 +76,7 @@ func TestProgressiveGatingContract(t *testing.T) {
 	deadline = time.Now().Add(5 * time.Second)
 	for {
 		code, errCode := gateProbe(t, "/api/resources/pods")
-		if code == http.StatusServiceUnavailable && errCode == "kind_sync_failed" {
+		if code == http.StatusServiceUnavailable && errCode == "kind_sync_timed_out" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -83,6 +84,7 @@ func TestProgressiveGatingContract(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	assertGateResponse(t, "/api/resources/pods/default/not-found", http.StatusServiceUnavailable, "kind_sync_timed_out")
 
 	// 5. The delayed informer starts, its LIST completes after the deadline:
 	//    the store is real, so serve it (gate and lister must agree — this

@@ -1,17 +1,22 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { ApiError, debugNamespaceLog, fetchJSON, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAudit } from '../../api/client'
+import { fetchJSON, useNamespaceScope, isForbiddenError, isKindSyncFailed, isStillLoadingError, useCapabilities, useNamespaceCapabilities, useResources, useSecretCertExpiry, useTopPodMetrics, useTopNodeMetrics, useBulkDeleteResources, useBulkRestartWorkloads, useBulkScaleWorkloads, useAuditBadges, useIssues, fetchResourceList, isListTooLargeError, isUnretryableReadError, useRadarFeature } from '../../api/client'
+import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
-import type { AuditBadgeMessage } from '@skyhook-io/k8s-ui'
-import { apiUrl, getAuthHeaders, getCredentialsMode, stripBasename } from '../../api/config'
-import { readErrorBody } from '../../api/httpErrors'
+import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
+import type { Issue, AuditBadgeMessage } from '@skyhook-io/k8s-ui'
+import { stripBasename } from '../../api/config'
+import { createListRefetchInterval, listSyncPending, type ResourceListResult } from '../../api/resourceLists'
 import { useAPIResources } from '../../api/apiResources'
 import { useConnection } from '../../context/ConnectionContext'
 import { getSecretStoreProviderType } from '@skyhook-io/k8s-ui'
 import { usePinnedKinds } from '../../hooks/useFavorites'
 import { useResourceCounts } from '../../hooks/useResourceCounts'
 import { useCNPGSidebarWorkspace } from '../cnpg/useCNPGSidebarWorkspace'
+import { useVeleroSidebarWorkspace } from '../velero/useVeleroSidebarWorkspace'
+import { isVeleroBackupKind } from '../velero/routes'
+import { useMergedSidebarWorkspaces } from '../workspace/sidebar'
 import { renderResourceKindList, resourceKindListMode, useResourceHostFeatures } from '../../integrations/resourceHosts'
 import { useOpenLogs, useOpenWorkloadLogs } from '../dock'
 import {
@@ -21,13 +26,14 @@ import {
   CORE_RESOURCES,
   intersectWorkloadWrites,
   hasCuratedColumns,
-  sanitizePrinterTable,
 } from '@skyhook-io/k8s-ui'
-import type { Capabilities, PrinterTable, ResourceQueryResult, WorkloadWritePermissions } from '@skyhook-io/k8s-ui'
+import type { APIResource, Capabilities, ResourceQueryResult, WorkloadWritePermissions } from '@skyhook-io/k8s-ui'
 import type { SelectedResource } from '../../types'
 import { apiVersionToGroup, kindToPluralWithGroup, type NavigateToResource } from '../../utils/navigation'
 import { CreateResourceDialog } from '../shared/CreateResourceDialog'
 import { getSkeletonYaml } from '../../utils/skeleton-yaml'
+import { EmptyNamespaceHint } from './EmptyNamespaceHint'
+import { emptyNamespaceHint } from './namespaceHint'
 
 interface ResourcesViewProps {
   namespaces: string[]
@@ -70,6 +76,13 @@ function resourceCountKey(kind: NonNullable<SelectedKindInfo>): string {
   return kind.group ? `${kind.group}/${kind.kind}` : kind.kind
 }
 
+function namespacedKind(apiResources: APIResource[] | undefined, kind: SelectedKindInfo): boolean {
+  if (!kind) return false
+  const match = apiResources?.find(r => r.name === kind.name && r.group === kind.group)
+    ?? CORE_RESOURCES.find(r => r.name === kind.name && r.group === kind.group)
+  return match?.namespaced ?? false
+}
+
 function hasResourceCount(counts: Record<string, number> | undefined, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(counts ?? {}, key)
 }
@@ -78,6 +91,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const location = useLocation()
   const navigate = useNavigate()
   const { connection } = useConnection()
+  const { data: namespaceScope } = useNamespaceScope()
 
   const { data: capabilities, isPending: capabilitiesPending } = useCapabilities()
   const hostFeatures = useResourceHostFeatures()
@@ -111,7 +125,21 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
 
   // Track the selected kind from the k8s-ui component
   const [selectedKind, setSelectedKind] = useState<SelectedKindInfo>(null)
+  const { data: issuesData } = useIssues(namespaces, selectedKind?.group === 'batch' && selectedKind?.name === 'cronjobs', 'CronJob')
+  const operationalIssues = useMemo(() => {
+    const result: Record<string, Issue> = {}
+    for (const issue of issuesData?.issues ?? []) {
+      if (issue.kind !== 'CronJob' || issue.group !== 'batch') continue
+      const key = `${issue.namespace ?? ''}/${issue.name}`
+      const previous = result[key]
+      if (!previous || ISSUE_SEVERITY_RANK[issue.severity] > ISSUE_SEVERITY_RANK[previous.severity] ||
+        (issue.severity === previous.severity && issue.id < previous.id)) result[key] = issue
+    }
+    return result
+  }, [issuesData])
   const cnpgSidebarWorkspace = useCNPGSidebarWorkspace({ apiResources, namespaces, withMetrics: selectedKind?.group === 'postgresql.cnpg.io' })
+  const veleroSidebarWorkspace = useVeleroSidebarWorkspace({ apiResources })
+  const sidebarCategoryWorkspaces = useMergedSidebarWorkspaces(cnpgSidebarWorkspace, veleroSidebarWorkspace)
   const workloadWrites = namespaces.length === 0
     ? capabilities?.workloadWrites
     : namespaces.length === 1
@@ -121,7 +149,6 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const canBulkScaleSelectedKind = useMemo(() => canBulkScaleKind(selectedKind, workloadWrites), [selectedKind, workloadWrites])
 
   // Lightweight resource counts for sidebar badges (~2KB instead of ~608MB)
-  const namespacesParam = namespaces.join(',')
   const { data: countsData, isError: countsIsError } = useResourceCounts(namespaces)
 
   // Determine if selected kind is a CRD (only CRDs should send ?group= to backend)
@@ -150,7 +177,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // kind shared across groups doesn't bleed findings across the two lists. Only
   // "badge-worthy" findings count (reference-integrity / lifecycle) — posture
   // and best-practice nags fire near-universally and would just be noise.
-  const audit = useAudit(namespaces)
+  const audit = useAuditBadges(namespaces)
   const auditBadges = useMemo(() => {
     if (!selectedKind || !audit.data?.findings) return undefined
     const wantGroup = selectedKind.group
@@ -171,7 +198,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     return map
   }, [audit.data?.findings, audit.data?.checks, selectedKind, selectedKindCanonical])
 
-  const selectedCountKey = selectedKind ? resourceCountKey(selectedKind) : ''
+  const selectedCountKey = selectedKind && selectedKindCanonical
+    ? resourceCountKey({ ...selectedKind, kind: selectedKindCanonical })
+    : ''
   const selectedCount = selectedCountKey ? countsData?.counts[selectedCountKey] : undefined
   const selectedCountKnown = selectedCountKey ? hasResourceCount(countsData?.counts, selectedCountKey) : false
   const selectedCountUnavailable = selectedCountKey ? countsData?.unavailable?.includes(selectedCountKey) ?? false : false
@@ -183,23 +212,17 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // unguarded on exactly the clusters the guard protects. Counts arrive
   // right after 'connected' and settle the guard then.
   const syncShellActive = connection.state === 'connecting'
-  // A kind whose sync deadline fired is unavailable-with-a-reason: hand it to
-  // the list endpoint, whose 503 kind_sync_failed renders the honest error —
-  // the guard would otherwise trap it on "count unavailable" forever. Safe to
-  // unblock: the server serves no rows for a failed kind.
-  const selectedCountFailedSync =
-    selectedCountUnavailable && countsData?.reasons?.[selectedCountKey] === 'kind_sync_failed'
-  // A guarded kind whose informer hasn't finished reports unavailable with a
-  // kind_sync_pending reason — "count not known YET", so keep the loading
-  // state. Keyed on the reason, not on connection.state: deferred kinds sync
-  // after connect. Reasonless unavailable stays a real verification failure
-  // and blocks the view as before.
+  // A reasoned unavailable count must reach the list endpoint, which supplies
+  // the collector error without materializing an unchecked large payload.
+  const selectedCountReadFailure = selectedCountUnavailable &&
+    Boolean(countsData?.reasons?.[selectedCountKey]) &&
+    countsData?.reasons?.[selectedCountKey] !== 'kind_sync_pending'
   const selectedCountPendingSync =
     (selectedCountUnavailable && countsData?.reasons?.[selectedCountKey] === 'kind_sync_pending') ||
-    (syncShellActive && selectedCountUnavailable && !selectedCountFailedSync)
+    (syncShellActive && selectedCountUnavailable && !selectedCountReadFailure)
   const waitingForGuardCount = isSelectedKindGuarded &&
     ((!countsData && (!countsIsError || syncShellActive)) || selectedCountPendingSync)
-  const largeListBlocked = isSelectedKindGuarded && countsData != null && !selectedCountPendingSync && !selectedCountFailedSync &&
+  const largeListBlocked = isSelectedKindGuarded && countsData != null && !selectedCountPendingSync && !selectedCountReadFailure &&
     (selectedCountUnavailable || (selectedCountKnown && (selectedCount ?? 0) > selectedKindRowLimit))
   const selectedKindQueryBlocked = waitingForGuardCount || largeListBlocked
   const podCount = countsData?.counts.Pod
@@ -227,64 +250,32 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       }
     : null
 
+  const loadingInterval = useMemo(() => createListRefetchInterval(120000), [])
+
+  const selectedKindListsAsTable = resourceKindListMode(selectedKind, hostFeatures, capabilitiesPending) === 'table'
+
   // Fetch full data only for the selected kind
   const selectedKindQuery = useQuery({
     queryKey: ['resources', selectedKind?.name, isSelectedCrd ? selectedKind?.group : '', namespaces],
-    queryFn: async (): Promise<{ items: any[]; printerTable: PrinterTable | null }> => {
-      if (!selectedKind) return { items: [], printerTable: null }
-      const params = new URLSearchParams()
-      if (namespaces.length > 0) params.set('namespaces', namespacesParam)
-      if (isSelectedCrd && selectedKind.group) params.set('group', selectedKind.group)
-      if (selectedKindSummaryServed) params.set('include', 'summary')
+    queryFn: async ({ signal }): Promise<ResourceListResult<any>> => {
+      if (!selectedKind) return { items: [], coverage: { status: 'unknown' }, printerTable: null }
       // Only CRDs can declare printer columns, and a curated kind discards the
       // result — so table mode is requested from exactly the kinds that can use
       // it. Resolving a table costs the server a CRD read per request; doing
       // that for a kind whose columns are hand-curated is pure waste.
-      const wantsTable = isSelectedCrd && !!selectedKind.group &&
-        !hasCuratedColumns(selectedKind.name, selectedKind.group)
-      if (wantsTable) params.set('table', '1')
-      const startedAt = performance.now()
-      debugNamespaceLog('resources:selected-kind-fetch-start', {
-        kind: selectedKind.name,
-        group: isSelectedCrd ? selectedKind.group : '',
-        namespaces,
-        params: params.toString(),
+      const wantsTable = isSelectedCrd && !!selectedKind.group && !hasCuratedColumns(selectedKind.name, selectedKind.group)
+      return fetchResourceList(selectedKind.name, {
+        namespaces, group: isSelectedCrd ? selectedKind.group : undefined,
+        summary: selectedKindSummaryServed, table: wantsTable, signal,
       })
-      const res = await fetch(apiUrl(`/resources/${selectedKind.name}?${params}`), {
-        credentials: getCredentialsMode(),
-        headers: getAuthHeaders(),
-      })
-      debugNamespaceLog('resources:selected-kind-fetch-response', {
-        kind: selectedKind.name,
-        group: isSelectedCrd ? selectedKind.group : '',
-        namespaces,
-        params: params.toString(),
-        status: res.status,
-        durationMs: Math.round(performance.now() - startedAt),
-      })
-      if (!res.ok) {
-        const errorData = await readErrorBody(res)
-        throw new ApiError(errorData.error || `Failed to fetch ${selectedKind.name}`, res.status, errorData)
-      }
-      const body = await res.json()
-      // Both branches are current shapes, not a guess at a legacy one: a Radar
-      // backend that predates `table` ignores the parameter and answers with
-      // the bare array. @skyhook-io/radar-app is versioned independently of the
-      // backend it points at, so a consumer can pair a new frontend with an
-      // older Radar — and reading that array as a missing envelope would render
-      // every CRD list empty. Items and columns still come from one response,
-      // so a row can never render against another fetch's cells.
-      if (!wantsTable || Array.isArray(body)) return { items: body as any[], printerTable: null }
-      return {
-        items: Array.isArray(body?.items) ? body.items as any[] : [],
-        printerTable: sanitizePrinterTable(body),
-      }
     },
-    enabled: !!selectedKind && !selectedKindQueryBlocked && resourceKindListMode(selectedKind, hostFeatures, capabilitiesPending) === 'table',
+    enabled: !!selectedKind && !selectedKindQueryBlocked && selectedKindListsAsTable,
     staleTime: 30000,
-    refetchInterval: 120000, // Safety net — SSE k8s_event drives near-real-time invalidation
+    // Safety net — SSE k8s_event drives near-real-time invalidation. A list
+    // whose namespaces are still loading is re-read until they finish.
+    refetchInterval: loadingInterval,
     retry: (failureCount: number, error: Error) => {
-      if (isForbiddenError(error) || isKindSyncFailed(error)) return false
+      if (isForbiddenError(error) || isKindSyncFailed(error) || isUnretryableReadError(error)) return false
       // Cluster still connecting, or this kind's informer still completing
       // its initial sync: keep the query in its loading state and retry —
       // the header's sync-progress label explains the wait.
@@ -301,13 +292,29 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     return {
       resourceName: selectedKind.name,
       group: selectedKind.group,
+      coverage: selectedKindQuery.data?.coverage,
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
       isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
       refetch: selectedKindQuery.refetch,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
+
+  // An empty filtered list reads as "there are none" unless it says what the
+  // filter hides. Under --namespace-scope the cache holds no other namespace,
+  // so there is nothing to count. The All-namespaces counts are the query the
+  // sidebar runs at All, and it runs only while a filtered list is empty.
+  const selectedKindRows = selectedKindQueryResult && !selectedKindQueryResult.isLoading && !largeListGuard ? selectedKindQueryResult.data?.length : undefined
+  const selectedKindNamespaced = namespacedKind(apiResources, selectedKind)
+  const wantsEmptyHint = namespaces.length > 0 && selectedKindRows === 0 && selectedKindNamespaced &&
+    namespaceScope?.cacheScoped === false && !listSyncPending(selectedKindQueryResult?.coverage) && selectedKindListsAsTable
+  const { data: allNamespaceCounts } = useResourceCounts([], { enabled: wantsEmptyHint })
+  const emptyHint = useMemo(() => {
+    if (!wantsEmptyHint || !selectedCountKey) return null
+    const total = hasResourceCount(allNamespaceCounts?.counts, selectedCountKey) ? allNamespaceCounts?.counts[selectedCountKey] : undefined
+    return emptyNamespaceHint(total, allNamespaceCounts?.coverage?.[selectedCountKey])
+  }, [wantsEmptyHint, selectedCountKey, allNamespaceCounts])
 
   // Metrics
   const { data: topPodMetrics } = useTopPodMetrics({ enabled: topPodMetricsEnabled, namespaces })
@@ -346,11 +353,13 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   // Dock actions
   const openLogs = useOpenLogs()
   const openWorkloadLogs = useOpenWorkloadLogs()
+  const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
 
   // Bulk delete
   const bulkDeleteMutation = useBulkDeleteResources()
   const bulkRestartMutation = useBulkRestartWorkloads()
   const bulkScaleMutation = useBulkScaleWorkloads()
+  const resourceActionAdapter = useResourceActionAdapter()
 
   // Navigation adapter. k8s-ui constructs paths from `basePath` (which
   // includes the router basename so they line up with window.location.pathname
@@ -373,9 +382,9 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const [createDialogYaml, setCreateDialogYaml] = useState('')
   const [createDialogTitle, setCreateDialogTitle] = useState<string | undefined>()
 
-  const handleCreateResource = useCallback((kind: { name: string; kind: string; group: string } | null) => {
+  const handleCreateResource = useCallback((kind: SelectedKindInfo, initialYaml?: string) => {
     if (kind?.kind) {
-      setCreateDialogYaml(getSkeletonYaml(kind.kind, kind.group))
+      setCreateDialogYaml(initialYaml ?? getSkeletonYaml(kind.kind, kind.group))
       setCreateDialogTitle(`Create ${kind.kind}`)
     } else {
       setCreateDialogYaml('')
@@ -408,24 +417,32 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       rememberedKindSearch={rememberedKindSearch}
       onKindFiltersChange={onKindFiltersChange}
       onApplyNamespacesToAllSections={onApplyNamespacesToAllSections}
+      emptyScopeHint={emptyHint && selectedKindCanonical
+        ? <EmptyNamespaceHint hint={emptyHint} namespaces={namespaces} kind={selectedKindCanonical} onShowAll={namespaceScope?.canClearNamespace ? onClearNamespaces : undefined} />
+        : undefined}
       // Injected data
       apiResources={apiResources}
       // Lightweight counts for sidebar (replaces 233 parallel queries)
       resourceCounts={countsData?.counts ?? EMPTY_RESOURCE_COUNTS}
+      resourceCoverage={countsData?.coverage}
       resourceForbidden={countsData?.forbidden}
       resourceReasons={countsData?.reasons}
       resourceUnavailable={countsData?.unavailable}
       selectedKindQuery={selectedKindQueryResult}
       printerTable={selectedKindQueryBlocked ? null : selectedKindQuery.data?.printerTable ?? null}
       connectionState={connection.state === 'connecting' && connection.syncStatus ? 'syncing' : connection.state}
-      largeListGuard={largeListGuard}
+      largeListGuard={selectedKind && isListTooLargeError(selectedKindQuery.error)
+        ? { kind: selectedKind.name, reason: 'too-many', count: typeof selectedKindQuery.error.data?.count === 'number' ? selectedKindQuery.error.data.count : undefined, limit: selectedKindRowLimit, namespaces }
+        : largeListGuard}
       onSelectedKindChange={setSelectedKind}
-      sidebarCategoryWorkspaces={cnpgSidebarWorkspace}
+      sidebarCategoryWorkspaces={sidebarCategoryWorkspaces}
       topPodMetrics={topPodMetrics}
       topNodeMetrics={topNodeMetrics}
       certExpiry={certExpiry}
       storeProviders={storeProviders}
       certExpiryError={certExpiryError}
+      operationalIssues={operationalIssues}
+      operationalIssuesIncomplete={Boolean(issuesData && (issuesData.total_matched ?? issuesData.total ?? issuesData.issues.length) > issuesData.issues.length)}
       auditBadges={auditBadges}
       // Pinned kinds
       pinned={pinned}
@@ -445,16 +462,19 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       // Dock actions
       onOpenLogs={openLogs}
       onOpenWorkloadLogs={openWorkloadLogs}
+      replicaSetLogs={replicaSetLogSupport === 'supported'}
       // Create resource
       onCreateResource={handleCreateResource}
       renderKindView={renderKindView}
       // Bulk operations
-      onBulkDelete={(items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: options?.onSuccess })}
+      // A Velero backup is deleted one at a time, through Velero (Delete backup in its drawer).
+      onBulkDelete={isVeleroBackupKind(selectedKind?.name, selectedKind?.group) ? undefined : (items, options) => bulkDeleteMutation.mutate({ items, force: options?.force }, { onSuccess: results => { if (!results.some(({ result }) => result.outcomeUnknown)) options?.onSuccess?.() } })}
       isBulkDeleting={bulkDeleteMutation.isPending}
       onBulkRestart={canBulkRestartSelectedKind ? (items, options) => bulkRestartMutation.mutate({ items }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkRestarting={canBulkRestartSelectedKind && bulkRestartMutation.isPending}
       onBulkScale={canBulkScaleSelectedKind ? (items, replicas, options) => bulkScaleMutation.mutate({ items, replicas }, { onSuccess: options?.onSuccess }) : undefined}
       isBulkScaling={canBulkScaleSelectedKind && bulkScaleMutation.isPending}
+      resourceActionAdapter={resourceActionAdapter}
     />
     <CreateResourceDialog
       open={createDialogOpen}

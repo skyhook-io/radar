@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -9,7 +11,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/portforward"
 	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/traffic"
 )
@@ -98,7 +102,7 @@ const recentSourcesMaxAge = 2 * time.Minute
 func (s *Server) handleGetTrafficSources(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(k8s.BoundOrCurrent(r.Context())).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -115,6 +119,10 @@ func (s *Server) handleGetTrafficSources(w http.ResponseWriter, r *http.Request)
 		if ctx.Err() != nil {
 			return // the client left
 		}
+		if portforward.IsMemberClosed(ctx, err) {
+			s.writeError(w, http.StatusServiceUnavailable, "Traffic connection closed. Retry the request")
+			return
+		}
 		log.Printf("[traffic] Error detecting sources: %v", err)
 		s.writeError(w, http.StatusInternalServerError, "Failed to detect traffic sources")
 		return
@@ -128,7 +136,8 @@ func (s *Server) handleGetTrafficSources(w http.ResponseWriter, r *http.Request)
 func (s *Server) handleGetTrafficFlows(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	manager := traffic.GetManager()
+	conn := k8s.BoundOrCurrent(r.Context())
+	manager := connectionruntime.SetFor(conn).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -147,12 +156,19 @@ func (s *Server) handleGetTrafficFlows(w http.ResponseWriter, r *http.Request) {
 
 	response, err := manager.GetFlows(ctx, opts)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if portforward.IsMemberClosed(r.Context(), err) {
+			s.writeError(w, http.StatusServiceUnavailable, "Traffic connection closed. Retry the request")
+			return
+		}
 		log.Printf("[traffic] Error getting flows: %v", err)
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
 
-	flows := resolveFlowWorkloads(k8s.GetResourceCache(), response.Flows)
+	flows := resolveFlowWorkloads(conn.ResourceCache(), response.Flows)
 	byPod := r.URL.Query().Get("groupBy") == "pod"
 	s.writeJSON(w, trafficFlowsPayload(response, s.visibleFlows(r, flows, namespaces, opts), byPod))
 }
@@ -246,9 +262,16 @@ func trafficFlowOptions(r *http.Request, namespaces []string) (traffic.FlowOptio
 // source; and a source that cannot apply the exclusions has them applied here.
 func (s *Server) visibleFlows(r *http.Request, flows []traffic.Flow, namespaces []string, opts traffic.FlowOptions) []traffic.Flow {
 	allowed := namespaceLookup(namespaces)
+	readable := s.readableNamespaces(r)
 	kept := make([]traffic.Flow, 0, len(flows))
 	for _, f := range flows {
-		if flowVisibleForNamespaces(f, allowed) && !opts.Excludes(f) && opts.Match.Matches(f) {
+		if !flowVisibleForNamespaces(f, allowed) || opts.Excludes(f) {
+			continue
+		}
+		// Withheld before matching: a selection names the port the caller was
+		// shown, and matching the original would also reveal it.
+		withholdServicePort(&f, readable)
+		if opts.Match.Matches(f) {
 			kept = append(kept, f)
 		}
 	}
@@ -256,6 +279,21 @@ func (s *Server) visibleFlows(r *http.Request, flows []traffic.Flow, namespaces 
 		kept[i].PolicyVerdict = s.redactPolicyRefs(r, kept[i].PolicyVerdict)
 	}
 	return kept
+}
+
+// readableNamespaces is the caller's namespace access (nil = all), not the
+// namespaces the request is viewing.
+func (s *Server) readableNamespaces(r *http.Request) map[string]bool {
+	return namespaceLookup(s.getUserNamespaces(r, nil))
+}
+
+// withholdServicePort clears a port taken from the destination's Services when
+// the caller cannot read that namespace: a flow is visible through either end,
+// but the port is a read of the destination's Services.
+func withholdServicePort(f *traffic.Flow, readable map[string]bool) {
+	if readable != nil && f.PortSource != "" && !readable[f.Destination.Namespace] {
+		f.Port, f.PortSource = 0, ""
+	}
 }
 
 // newestFlows returns up to limit flows, newest first.
@@ -317,8 +355,10 @@ func addFlowsWarning(result map[string]any, response *traffic.FlowsResponse, flo
 	// may be missing, which may be exactly why this user sees none. A source
 	// that returned no flows in the first place is different again: there the
 	// warning is the explanation for the empty result, which is what it is for.
+	// A cluster warning beside flows is the note that they may include other
+	// clusters' traffic, so it goes with them the same way.
 	filteredEverythingOut := len(flows) == 0 && len(response.Flows) > 0
-	if response.WarningKind == traffic.WarningPartial && filteredEverythingOut {
+	if (response.WarningKind == traffic.WarningPartial || response.WarningKind == traffic.WarningCluster) && filteredEverythingOut {
 		return
 	}
 
@@ -330,6 +370,9 @@ func addFlowsWarning(result map[string]any, response *traffic.FlowsResponse, flo
 		// endless retry loop.
 		if response.WarningKind != "" {
 			result["warningKind"] = response.WarningKind
+		}
+		if response.WarningClusterScope {
+			result["warningClusterScope"] = true
 		}
 	}
 }
@@ -376,18 +419,30 @@ func (s *Server) handleGetTrafficRecords(w http.ResponseWriter, r *http.Request)
 	}
 	opts.Match = &match
 
-	manager := traffic.GetManager()
+	conn := k8s.BoundOrCurrent(r.Context())
+	manager := connectionruntime.SetFor(conn).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
 	}
 	response, err := manager.GetFlows(r.Context(), opts)
 	if err != nil {
+		if r.Context().Err() != nil {
+			return
+		}
+		if portforward.IsMemberClosed(r.Context(), err) {
+			s.writeError(w, http.StatusServiceUnavailable, "Traffic connection closed. Retry the request")
+			return
+		}
 		log.Printf("[traffic] Error getting flow records: %v", err)
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
 	}
-	flows := s.visibleFlows(r, resolveFlowWorkloads(k8s.GetResourceCache(), response.Flows), namespaces, opts)
+	flows := s.visibleFlows(r, resolveFlowWorkloads(conn.ResourceCache(), response.Flows), namespaces, opts)
+	s.writeJSON(w, trafficRecordsPayload(response, flows))
+}
+
+func trafficRecordsPayload(response *traffic.FlowsResponse, flows []traffic.Flow) map[string]any {
 	result := map[string]any{
 		"source":                    response.Source,
 		"timestamp":                 response.Timestamp,
@@ -397,15 +452,22 @@ func (s *Server) handleGetTrafficRecords(w http.ResponseWriter, r *http.Request)
 	}
 	addFlowsCoverage(result, response)
 	addFlowsWarning(result, response, flows)
-	s.writeJSON(w, result)
+	return result
 }
 
 // handleTrafficFlowsStream provides SSE stream of traffic flows
 // GET /api/traffic/flows/stream
 func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	admission, err := k8s.CaptureServingConnection()
+	if err != nil {
+		s.writeError(w, http.StatusServiceUnavailable, "No cluster connection is serving")
+		return
+	}
+	ctx, cancel := context.WithCancel(admission.Bind(r.Context()))
+	defer cancel()
+	r = r.WithContext(ctx)
 
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(admission.Connection()).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -419,6 +481,7 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 	allowed := namespaceLookup(namespaces)
+	readable := s.readableNamespaces(r)
 
 	opts := traffic.FlowOptions{
 		Follow: true,
@@ -431,6 +494,10 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 
 	flowCh, err := manager.StreamFlows(ctx, opts)
 	if err != nil {
+		if portforward.IsMemberClosed(r.Context(), err) {
+			s.writeError(w, http.StatusServiceUnavailable, "Traffic connection closed. Retry the request")
+			return
+		}
 		log.Printf("[traffic] Error starting flow stream: %v", err)
 		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 		return
@@ -442,17 +509,26 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	if _, ok := w.(http.Flusher); !ok {
 		s.writeError(w, http.StatusInternalServerError, "Streaming not supported")
 		return
 	}
+	controller := http.NewResponseController(w)
+	send := func(frame string) error {
+		if err := controller.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
+		defer controller.SetWriteDeadline(time.Time{})
+		if _, err := w.Write([]byte(frame)); err != nil {
+			return err
+		}
+		return controller.Flush()
+	}
 
 	// Send initial connection event
-	if _, err := w.Write([]byte("event: connected\ndata: {}\n\n")); err != nil {
+	if err := send("event: connected\ndata: {}\n\n"); err != nil {
 		return
 	}
-	flusher.Flush()
 
 	// Heartbeat ticker
 	heartbeat := time.NewTicker(15 * time.Second)
@@ -461,6 +537,8 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 	for {
 		select {
 		case <-ctx.Done():
+			return
+		case <-admission.Done():
 			return
 
 		case flow, ok := <-flowCh:
@@ -472,28 +550,26 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 				continue
 			}
 			flow.PolicyVerdict = s.redactPolicyRefs(r, flow.PolicyVerdict)
+			withholdServicePort(&flow, readable)
 
 			data, err := json.Marshal(flow)
 			if err != nil {
 				log.Printf("[traffic] Error marshaling flow: %v", err)
 				// Notify client of the error
-				if _, writeErr := w.Write([]byte("event: error\ndata: {\"error\":\"Failed to serialize flow data\"}\n\n")); writeErr != nil {
+				if err := send("event: error\ndata: {\"error\":\"Failed to serialize flow data\"}\n\n"); err != nil {
 					return
 				}
-				flusher.Flush()
 				continue
 			}
 
-			if _, err := w.Write([]byte("event: flow\ndata: " + string(data) + "\n\n")); err != nil {
+			if err := send("event: flow\ndata: " + string(data) + "\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
 
 		case <-heartbeat.C:
-			if _, err := w.Write([]byte("event: heartbeat\ndata: {}\n\n")); err != nil {
+			if err := send("event: heartbeat\ndata: {}\n\n"); err != nil {
 				return
 			}
-			flusher.Flush()
 		}
 	}
 }
@@ -501,7 +577,7 @@ func (s *Server) handleTrafficFlowsStream(w http.ResponseWriter, r *http.Request
 // handleSetTrafficSource sets the active traffic source
 // POST /api/traffic/source
 func (s *Server) handleSetTrafficSource(w http.ResponseWriter, r *http.Request) {
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(k8s.BoundOrCurrent(r.Context())).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -534,7 +610,7 @@ func (s *Server) handleSetTrafficSource(w http.ResponseWriter, r *http.Request) 
 // handleGetActiveTrafficSource returns the currently active traffic source
 // GET /api/traffic/source
 func (s *Server) handleGetActiveTrafficSource(w http.ResponseWriter, r *http.Request) {
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(k8s.BoundOrCurrent(r.Context())).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -553,7 +629,7 @@ func (s *Server) handleGetActiveTrafficSource(w http.ResponseWriter, r *http.Req
 func (s *Server) handleTrafficConnect(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(k8s.BoundOrCurrent(r.Context())).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return
@@ -561,6 +637,13 @@ func (s *Server) handleTrafficConnect(w http.ResponseWriter, r *http.Request) {
 
 	connInfo, err := manager.Connect(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return
+		}
+		if portforward.IsMemberClosed(ctx, err) {
+			s.writeError(w, http.StatusServiceUnavailable, "Traffic connection closed. Retry the request")
+			return
+		}
 		log.Printf("[traffic] Error connecting: %v", err)
 		s.writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -572,7 +655,7 @@ func (s *Server) handleTrafficConnect(w http.ResponseWriter, r *http.Request) {
 // handleTrafficConnectionStatus returns current connection status
 // GET /api/traffic/connection
 func (s *Server) handleTrafficConnectionStatus(w http.ResponseWriter, r *http.Request) {
-	manager := traffic.GetManager()
+	manager := connectionruntime.SetFor(k8s.BoundOrCurrent(r.Context())).Traffic
 	if manager == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Traffic manager not initialized")
 		return

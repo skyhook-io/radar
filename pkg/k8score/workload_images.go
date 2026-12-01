@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -19,7 +21,8 @@ import (
 var (
 	ErrUnsupportedImageWorkload = errors.New("image updates are not supported for this workload kind")
 	ErrInvalidImageUpdate       = errors.New("invalid image update")
-	ErrImageWorkloadTerminating = errors.New("workload is terminating")
+	ErrWorkloadTerminating      = errors.New("workload is terminating")
+	ErrImageWorkloadTerminating = ErrWorkloadTerminating
 )
 
 const (
@@ -89,6 +92,9 @@ var workloadImageRoots = map[string]workloadImageRoot{
 		templatePath: []string{"spec", "template"},
 	},
 }
+
+// WorkloadImageKinds lists the normalized kinds supported by image updates.
+func WorkloadImageKinds() []string { return slices.Sorted(maps.Keys(workloadImageRoots)) }
 
 type resolvedWorkloadImageTarget struct {
 	normalizedKind string

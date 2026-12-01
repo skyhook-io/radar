@@ -19,6 +19,15 @@ import (
 // answering from decide and recording every review's resource attributes.
 func fakeSARServer(t *testing.T, decide func(authv1.ResourceAttributes) bool) *[]authv1.ResourceAttributes {
 	t.Helper()
+	client, reviews := fakeSARClient(t, decide)
+	previousClient := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(previousClient) })
+	return reviews
+}
+
+// fakeSARClient is fakeSARServer without installing the client.
+func fakeSARClient(t *testing.T, decide func(authv1.ResourceAttributes) bool) (*kubernetes.Clientset, *[]authv1.ResourceAttributes) {
+	t.Helper()
 	reviews := &[]authv1.ResourceAttributes{}
 	var mu sync.Mutex
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,13 +57,13 @@ func fakeSARServer(t *testing.T, decide func(authv1.ResourceAttributes) bool) *[
 	client, err := kubernetes.NewForConfig(&rest.Config{
 		Host:          apiServer.URL,
 		ContentConfig: rest.ContentConfig{ContentType: "application/json"},
+		// client-go's default 5/s limit turns a few dozen reviews into seconds.
+		QPS: -1,
 	})
 	if err != nil {
 		t.Fatalf("build Kubernetes client: %v", err)
 	}
-	previousClient := k8s.SetTestClient(client)
-	t.Cleanup(func() { k8s.SetTestClient(previousClient) })
-	return reviews
+	return client, reviews
 }
 
 func TestPrometheusAuthGate_NoAuthPassesThrough(t *testing.T) {
@@ -78,7 +87,7 @@ func TestPrometheusAuthGate_NoAuthPassesThrough(t *testing.T) {
 // what a namespaced Role produces.
 func TestPrometheusAuthGate_NamespaceScopedUser(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	reviews := fakeSARServer(t, func(a authv1.ResourceAttributes) bool { return a.Namespace == "alpha" })
 	r := requestWithUser(http.MethodGet, "/api/prometheus/cluster", &auth.User{Username: "alice"})
 
@@ -110,7 +119,7 @@ func TestPrometheusAuthGate_NamespaceScopedUser(t *testing.T) {
 // in the user's discovered allow-list, matching the main resource API.
 func TestPrometheusAuthGate_SARAllowedButNamespaceFilteredOut(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	fakeSARServer(t, func(authv1.ResourceAttributes) bool { return true })
 	r := requestWithUser(http.MethodGet, "/api/prometheus/resources/Deployment/beta/web", &auth.User{Username: "alice"})
 
@@ -124,7 +133,7 @@ func TestPrometheusAuthGate_SARAllowedButNamespaceFilteredOut(t *testing.T) {
 
 func TestPrometheusAuthGate_ClusterWideUser(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("bob", nil, &auth.UserPermissions{AllowedNamespaces: nil})
+	s.seedUserPerms("bob", nil, &auth.UserPermissions{AllowedNamespaces: nil})
 	reviews := fakeSARServer(t, func(a authv1.ResourceAttributes) bool {
 		return a.Namespace == "" && a.Resource == "pods" && a.Verb == "list"
 	})
@@ -146,7 +155,7 @@ func TestPrometheusAuthGate_ClusterWideUser(t *testing.T) {
 // cache TTL.
 func TestPrometheusAuthGate_SARErrorFailsClosedWithoutCaching(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("bob", nil, &auth.UserPermissions{AllowedNamespaces: nil})
+	s.seedUserPerms("bob", nil, &auth.UserPermissions{AllowedNamespaces: nil})
 	var failing atomic.Bool
 	failing.Store(true)
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -92,6 +92,9 @@ func TestFromTLSSecret_SkipsNonServingSecrets(t *testing.T) {
 				if in.NotAfter == nil {
 					t.Error("NotAfter = nil, want parsed expiry from the leaf cert")
 				}
+				if in.NotBefore == nil || in.NotBefore.After(time.Now()) {
+					t.Errorf("NotBefore = %v, want the leaf cert's past start time", in.NotBefore)
+				}
 			}
 		})
 	}
@@ -115,5 +118,21 @@ func TestFromTLSSecretDoesNotSkipUnterminatedLeaf(t *testing.T) {
 	data := append([]byte("-----BEGIN CERTIFICATE-----\nmissing end marker\n"), selfSignedPEM(t, "intermediate", nil, time.Now().Add(365*24*time.Hour))...)
 	if _, ok := FromTLSSecret(&corev1.Secret{Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": data}}); ok {
 		t.Fatal("unterminated leaf promoted intermediate")
+	}
+}
+
+// Ingress controllers such as Traefik load tls.crt from a Secret of any type.
+func TestFromSecretTLSCrtReadsAnyType(t *testing.T) {
+	notAfter := time.Now().Add(40 * 24 * time.Hour).Truncate(time.Second)
+	sec := &corev1.Secret{Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"tls.crt": selfSignedPEM(t, "svc.example", nil, notAfter)}}
+	in, ok := FromSecretTLSCrt(sec)
+	if !ok || in.NotAfter == nil || !in.NotAfter.Equal(notAfter) {
+		t.Fatalf("FromSecretTLSCrt = %+v, %v", in, ok)
+	}
+	if _, ok := FromTLSSecret(sec); ok {
+		t.Fatal("FromTLSSecret must still skip a non-TLS type")
+	}
+	if _, ok := FromSecretTLSCrt(&corev1.Secret{Type: corev1.SecretTypeOpaque, Data: map[string][]byte{"password": []byte("x")}}); ok {
+		t.Fatal("no tls.crt must not read as a certificate")
 	}
 }

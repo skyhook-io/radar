@@ -7,7 +7,7 @@ import (
 )
 
 func TestHTTPUpgradeAuthorizerDecisionMatrix(t *testing.T) {
-	s := &Server{permCache: auth.NewPermissionCache()}
+	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "nodes", "", true)
 	perms.SetCanI("list", "", "persistentvolumes", "", false)
@@ -16,7 +16,7 @@ func TestHTTPUpgradeAuthorizerDecisionMatrix(t *testing.T) {
 	perms.SetCanI("list", "scheduling.k8s.io", "workloads", "team-a", true)
 	perms.SetCanI("list", "", "secrets", "team-a", true)
 	perms.SetCanI("list", "", "secrets", "team-b", false)
-	s.permCache.Set("upgrade-matrix", nil, perms)
+	s.seedUserPerms("upgrade-matrix", nil, perms)
 
 	r := requestWithUser("GET", "/api/upgrade-readiness", &auth.User{Username: "upgrade-matrix"})
 	authz := httpUpgradeAuthorizer{s: s, r: r}
@@ -37,7 +37,7 @@ func TestHTTPUpgradeAuthorizerDecisionMatrix(t *testing.T) {
 			t.Fatalf("CanList(%q,%q,%q) = %+v, want allowed=%v authoritative=%v", tc.group, tc.resource, tc.namespace, got, tc.wantAllowed, tc.wantAuthoritative)
 		}
 	}
-	filtered := authz.FilterNamespacesByCanList("", "secrets", []string{"team-a", "team-b"})
+	filtered, _ := authz.FilterNamespacesByCanList("", "secrets", []string{"team-a", "team-b"})
 	if len(filtered) != 1 || filtered[0] != "team-a" {
 		t.Fatalf("FilterNamespacesByCanList = %v, want [team-a]", filtered)
 	}

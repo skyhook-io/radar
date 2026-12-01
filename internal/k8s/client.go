@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,10 +18,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
@@ -29,13 +33,13 @@ import (
 	"k8s.io/client-go/util/homedir"
 
 	"github.com/skyhook-io/radar/internal/errorlog"
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 var (
-	k8sClient                    *kubernetes.Clientset
-	k8sConfig                    *rest.Config
-	discoveryClient              *discovery.DiscoveryClient
-	dynamicClient                dynamic.Interface
+	// installedConn is the connection whose clients are installed, also while
+	// it is still being built. Written under clientMu; read lock-free.
+	installedConn                atomic.Pointer[Connection]
 	initOnce                     sync.Once
 	initErr                      error
 	kubeconfigPath               string
@@ -73,6 +77,10 @@ var (
 	contextNamespace   string   // Default namespace from kubeconfig context
 	fallbackNamespace  string   // Explicit namespace from --namespace flag
 	fallbackNamespaces []string // Explicit namespace candidates from --namespaces flag
+	// rbacNamespaces is the --rbac-namespaces list: every namespace this
+	// install's ServiceAccount is granted. When the cluster-wide namespace LIST
+	// is denied, it is the complete namespace set rather than a best-effort one.
+	rbacNamespaces []string
 	// fallbackNamespacesExplicit distinguishes SetFallbackNamespaces (the
 	// plural --namespaces flag, which also seeds the per-user picker) from
 	// SetFallbackNamespace (--namespace, which only steers RBAC probing).
@@ -84,10 +92,11 @@ var (
 	fallbackNamespaceContext string
 	namespaceScopeOverride   string // Runtime namespace selected by local --namespace-scope rescope
 	namespaceScopeResolver   func(contextName string) (string, bool)
+	namespaceScopePersister  func(contextName string, pick []string) ([]string, error)
 	contextUsesExec          bool // True when the current context uses an exec credential plugin
 	// execPluginCommands is the set of unique exec-auth plugin command basenames
 	// referenced by any context in the resolved kubeconfig sources. Populated from
-	// rawConfig.AuthInfos at load time and refreshed on SwitchContext. Stored
+	// rawConfig.AuthInfos at load time and refreshed when a context is installed. Stored
 	// as basenames only so diagnostics never leak full binary paths. Used by
 	// GetKubeconfigSummary() to produce present/missing lists against the
 	// current process PATH.
@@ -140,6 +149,25 @@ type kubeconfigSources struct {
 	directoryPaths             []string
 }
 
+// ResolveContextSource resolves a requested display name from the configured
+// kubeconfig sources before initialization, without building clients or contacting
+// a cluster. Each file is loaded in isolation, as it is during Initialize.
+func ResolveContextSource(opts InitOptions, name string) (ContextRef, error) {
+	sources, err := resolveKubeconfigSources(opts, os.Getenv("KUBECONFIG"), homedir.HomeDir())
+	if err != nil {
+		return ContextRef{}, err
+	}
+	registry, configs := buildContextRegistry(sources.paths)
+	entry, ok := registry[name]
+	if !ok {
+		return ContextRef{}, fmt.Errorf("%w: %q", errKubeconfigContextNotFound, name)
+	}
+	if err := clientcmd.ConfirmUsable(*configs[entry.SourceFile], entry.InFileName); err != nil {
+		return ContextRef{}, err
+	}
+	return ContextRef{Name: name, SourceFile: entry.SourceFile, InFileName: entry.InFileName}, nil
+}
+
 // Initialize initializes the K8s client with the given options
 func Initialize(opts InitOptions) error {
 	initOnce.Do(func() {
@@ -164,6 +192,13 @@ func doInit(opts InitOptions) error {
 	// paths, registry, or clients.
 	clientMu.Lock()
 	defer clientMu.Unlock()
+	// A start that fails before its clients exist still names the context it
+	// resolved, as a dropped connection does, for readers that key settings by it.
+	defer func() {
+		if installedConn.Load() == nil {
+			installedConn.Store(installedConnectionLocked(nil, nil))
+		}
+	}()
 	initializationStarted = true
 
 	sources, err := resolveKubeconfigSources(opts, os.Getenv("KUBECONFIG"), homedir.HomeDir())
@@ -334,11 +369,7 @@ func doInit(opts InitOptions) error {
 		return err
 	}
 
-	k8sConfig = config
-	k8sClient = clients.clientset
-	discoveryClient = clients.discovery
-	dynamicClient = clients.dynamic
-	activeClientGeneration = clients.generation
+	newCandidateLocked(config, clients, namespaceScopeOverride)
 
 	return nil
 }
@@ -727,78 +758,35 @@ func isValidKubeconfig(path string) bool {
 
 // GetClient returns the K8s clientset
 func GetClient() *kubernetes.Clientset {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return k8sClient
+	return Current().Client()
 }
 
-// GetClientInterface returns the clientset as kubernetes.Interface, or an
-// untyped nil when no client exists. Callers that store the result in an
-// interface must use this rather than GetClient(): a nil *Clientset wrapped in
-// an interface is non-nil, so "client == nil" guards downstream never fire and
-// the first API call panics.
-func GetClientInterface() kubernetes.Interface {
-	c := GetClient()
-	if c == nil {
-		return nil
+// GetClientInterface returns an untyped nil when no client exists, so callers
+// can safely test a kubernetes.Interface for nil.
+func GetClientInterface() kubernetes.Interface { return Current().ClientInterface() }
+
+// GetConfig returns the shared REST config. Do not mutate it.
+func GetConfig() *rest.Config { return Current().Config() }
+
+func GetDiscoveryClient() *discovery.DiscoveryClient { return Current().DiscoveryClient() }
+
+func GetDynamicClient() dynamic.Interface { return Current().Dynamic() }
+
+func GetInformerClient() kubernetes.Interface { return Current().InformerClient() }
+
+func InformerClientFor(client kubernetes.Interface) kubernetes.Interface {
+	if typed, ok := client.(*kubernetes.Clientset); ok {
+		if typed == nil {
+			return nil
+		}
+		if c := Current(); c.Client() == typed {
+			return c.InformerClient()
+		}
 	}
-	return c
+	return client
 }
 
-func GetClientSafetySnapshot() (*kubernetes.Clientset, string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return k8sClient, contextBinding
-}
-
-// GetConfig returns the K8s rest config
-func GetConfig() *rest.Config {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return k8sConfig
-}
-
-func GetConfigSnapshot() (*rest.Config, string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	if k8sConfig == nil {
-		return nil, activeClusterContextLocked()
-	}
-	return rest.CopyConfig(k8sConfig), activeClusterContextLocked()
-}
-
-// GetClusterClientSnapshot reads the active client, config, context name and
-// in-cluster mode together, so a concurrent context switch cannot pair one
-// cluster's API endpoint with another cluster's credentials.
-func GetClusterClientSnapshot() (kubernetes.Interface, *rest.Config, string, bool) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	var client kubernetes.Interface
-	if k8sClient != nil {
-		client = k8sClient
-	}
-	return client, k8sConfig, contextName, isInClusterLocked()
-}
-
-// GetDiscoveryClient returns the K8s discovery client for API resource discovery
-func GetDiscoveryClient() *discovery.DiscoveryClient {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return discoveryClient
-}
-
-// GetDynamicClient returns the K8s dynamic client for CRD access
-func GetDynamicClient() dynamic.Interface {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return dynamicClient
-}
-
-func GetDynamicClientSnapshot() (dynamic.Interface, string) {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return dynamicClient, activeClusterContextLocked()
-}
+func GetInformerDynamicClient() dynamic.Interface { return Current().InformerDynamicClient() }
 
 // GetKubeconfigPath returns the path to the kubeconfig file used
 func GetKubeconfigPath() string {
@@ -837,6 +825,20 @@ type KubeconfigSummary struct {
 // still gets accurate data.
 func GetKubeconfigSummary() KubeconfigSummary {
 	clientMu.RLock()
+	return kubeconfigSummaryAndUnlock()
+}
+
+// TryKubeconfigSummary also identifies the context whose exec setting was read.
+// A kubeconfig writer can hold clientMu during file I/O.
+func TryKubeconfigSummary() (KubeconfigSummary, string, bool) {
+	if !clientMu.TryRLock() {
+		return KubeconfigSummary{}, "", false
+	}
+	name := contextName
+	return kubeconfigSummaryAndUnlock(), name, true
+}
+
+func kubeconfigSummaryAndUnlock() KubeconfigSummary {
 	mode := kubeconfigMode
 	fileCount := 0
 	if contextRegistry != nil {
@@ -1096,11 +1098,11 @@ func ClusterSafetyBinding(ctx context.Context) string {
 // client-state snapshot. In-cluster mode replaces its generic display sentinel
 // with the cluster UID identity when one can be established.
 func ClusterSafetySnapshot(ctx context.Context) (display, binding string) {
+	conn := BoundOrCurrent(ctx)
 	clientMu.RLock()
-	display = activeClusterContextLocked()
-	binding = contextBinding
 	mode := kubeconfigMode
 	clientMu.RUnlock()
+	display, binding = TimelineClusterContext(conn.ContextName()), conn.ContextBinding()
 	if binding != "" {
 		return display, binding
 	}
@@ -1121,10 +1123,11 @@ func ClusterSafetySnapshot(ctx context.Context) (display, binding string) {
 func ActiveClusterContext() string {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
-	return activeClusterContextLocked()
+	return TimelineClusterContext(contextName)
 }
 
-func activeClusterContextLocked() string {
+// TimelineClusterContext maps a captured kubeconfig context to the identity stamped on timeline records.
+func TimelineClusterContext(contextName string) string {
 	if contextName != "" {
 		return contextName
 	}
@@ -1152,13 +1155,15 @@ const clusterUIDNegativeTTL = 45 * time.Second
 // Returns "" when even that read fails; callers must treat empty as "no stable
 // identity" and never persist per-cluster state under a shared fallback key.
 func ClusterIdentity(ctx context.Context) string {
+	conn := BoundOrCurrent(ctx)
 	clientMu.RLock()
-	name, mode := contextName, kubeconfigMode
+	mode := kubeconfigMode
 	clientMu.RUnlock()
+	name := conn.ContextName()
 	if name != "" && mode != "in-cluster" {
 		return name
 	}
-	client := GetClient()
+	client := conn.Client()
 	if client == nil {
 		return ""
 	}
@@ -1261,6 +1266,21 @@ func SetFallbackNamespaces(namespaces []string) {
 	fallbackNamespaceContext = contextName
 }
 
+// SetRBACNamespaces sets the --rbac-namespaces list. Unlike --namespaces it
+// seeds no picks: it describes the install's RBAC, not a view filter.
+func SetRBACNamespaces(namespaces []string) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	rbacNamespaces = dedupeNamespacesLocked(namespaces)
+}
+
+// RBACNamespaces returns the --rbac-namespaces list, or nil when it is unset.
+func RBACNamespaces() []string {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return slices.Clone(rbacNamespaces)
+}
+
 // ConfiguredNamespacesForCurrentContext returns the --namespaces list when
 // the current kubeconfig context is still the one the flag was configured
 // against. --namespaces is an *initial* value: after a context switch the
@@ -1309,8 +1329,9 @@ func dedupeNamespacesLocked(namespaces []string) []string {
 }
 
 func fallbackNamespaceCandidatesLocked() []string {
-	candidates := make([]string, 0, len(fallbackNamespaces)+1)
+	candidates := make([]string, 0, len(fallbackNamespaces)+len(rbacNamespaces)+1)
 	candidates = append(candidates, fallbackNamespaces...)
+	candidates = append(candidates, rbacNamespaces...)
 	if fallbackNamespace != "" {
 		candidates = append(candidates, fallbackNamespace)
 	}
@@ -1324,19 +1345,15 @@ func fallbackNamespaceCandidatesLocked() []string {
 func SetNamespaceScopeOverride(ns string) {
 	clientMu.Lock()
 	namespaceScopeOverride = ns
+	if conn := Current(); conn != nil {
+		conn.scopeOverride = ns
+		conn.ResetPermissions()
+	}
 	clientMu.Unlock()
-	// After the write, and outside clientMu: the permissions cache retires a
-	// probe by comparing the generation it captured before reading its inputs,
-	// so retiring first would leave a probe holding the old scope under the new
-	// generation.
-	InvalidateResourcePermissionsCache()
 }
 
 func ClearNamespaceScopeOverride() {
-	clientMu.Lock()
-	namespaceScopeOverride = ""
-	clientMu.Unlock()
-	InvalidateResourcePermissionsCache()
+	SetNamespaceScopeOverride("")
 }
 
 func SetNamespaceScopePreferenceResolver(resolver func(contextName string) (string, bool)) {
@@ -1345,15 +1362,34 @@ func SetNamespaceScopePreferenceResolver(resolver func(contextName string) (stri
 	namespaceScopeResolver = resolver
 }
 
-func RestoreNamespaceScopePreference(contextName string) {
+// SetNamespaceScopePreferencePersister registers the settings writer. It
+// returns the previous pick, with nil denoting an absent saved preference.
+func SetNamespaceScopePreferencePersister(persist func(contextName string, pick []string) ([]string, error)) {
+	clientMu.Lock()
+	defer clientMu.Unlock()
+	namespaceScopePersister = persist
+}
+
+func savedNamespaceScopePreference(contextName string) string {
 	clientMu.RLock()
 	resolver := namespaceScopeResolver
 	clientMu.RUnlock()
-	if resolver == nil {
-		return
+	if resolver != nil {
+		if namespace, ok := resolver(contextName); ok {
+			return namespace
+		}
 	}
-	if namespace, ok := resolver(contextName); ok && namespace != "" {
-		SetNamespaceScopeOverride(namespace)
+	return ""
+}
+
+func RestoreNamespaceScopePreference(contextName string) {
+	if namespace := savedNamespaceScopePreference(contextName); namespace != "" {
+		clientMu.Lock()
+		namespaceScopeOverride = namespace
+		if conn := Current(); conn != nil {
+			conn.scopeOverride = namespace
+		}
+		clientMu.Unlock()
 	}
 }
 
@@ -1364,16 +1400,32 @@ func RestoreNamespaceScopePreference(contextName string) {
 func GetNamespaceScopeTarget() string {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
-	if namespaceScopeOverride != "" {
-		return namespaceScopeOverride
+	return namespaceScopeTargetLocked(namespaceScopeOverride, contextName, contextNamespace)
+}
+
+// NamespaceScopeTarget returns the connection's namespace for --namespace-scope.
+// A nil receiver uses the process-wide override, then the startup fallback
+// if it was set for an empty context name.
+func (c *Connection) NamespaceScopeTarget() string {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	if c == nil {
+		return namespaceScopeTargetLocked(namespaceScopeOverride, "", "")
+	}
+	return namespaceScopeTargetLocked(c.scopeOverride, c.contextName, c.contextNamespace)
+}
+
+func namespaceScopeTargetLocked(override, name, namespace string) string {
+	if override != "" {
+		return override
 	}
 	// --namespace is an *initial* filter, so it only pins the scope while we're on
 	// the context it was set for. After a cross-cluster switch the new context's own
 	// namespace takes over — the stale startup value must not follow across clusters.
-	if fallbackNamespace != "" && contextName == fallbackNamespaceContext {
+	if fallbackNamespace != "" && name == fallbackNamespaceContext {
 		return fallbackNamespace
 	}
-	return contextNamespace
+	return namespace
 }
 
 // ProspectiveNamespaceScopeTarget resolves what GetNamespaceScopeTarget would
@@ -1420,12 +1472,40 @@ func GetEffectiveNamespace() string {
 	return fallbackNamespace
 }
 
+// capabilityProbeNamespace is where a capability check that is denied
+// cluster-wide is retried: the effective namespace, or for an install limited
+// by --rbac-namespaces, the first listed namespace.
+func (c *Connection) capabilityProbeNamespace() string {
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	switch {
+	case c != nil && c.contextNamespace != "":
+		return c.contextNamespace
+	case fallbackNamespace != "":
+		return fallbackNamespace
+	case len(rbacNamespaces) > 0:
+		return rbacNamespaces[0]
+	}
+	return ""
+}
+
 // HasNamespaceFallback reports whether the current kubeconfig/context provides
 // a namespace fallback (kubeconfig context namespace or --namespace flag).
 func HasNamespaceFallback() bool {
 	clientMu.RLock()
 	defer clientMu.RUnlock()
 	return contextNamespace != "" || fallbackNamespace != "" || len(fallbackNamespaces) > 0
+}
+
+// HasNamespaceFallback reports whether this connection's kubeconfig context or
+// process namespace flags provide a namespace fallback.
+func (c *Connection) HasNamespaceFallback() bool {
+	if c != nil && c.contextNamespace != "" {
+		return true
+	}
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return fallbackNamespace != "" || len(fallbackNamespaces) > 0
 }
 
 // GetAccessibleNamespaces returns the list of namespaces the user has
@@ -1441,7 +1521,7 @@ func HasNamespaceFallback() bool {
 //     surfaces in diagnostics rather than silently degrading the UI.
 func GetAccessibleNamespaces(ctx context.Context) ([]string, bool) {
 	namespaces, source := GetAccessibleNamespacesWithSource(ctx)
-	return namespaces, source == NamespaceListCluster
+	return namespaces, source.Complete()
 }
 
 // NamespaceListSource records how GetAccessibleNamespacesWithSource built its
@@ -1458,12 +1538,50 @@ const (
 	// NamespaceListFailed: the LIST failed for another reason (timeout, network,
 	// no client); the list is the same seeds, but RBAC is not the cause.
 	NamespaceListFailed NamespaceListSource = "list-failed"
+	// NamespaceListRBAC: the LIST was denied and --rbac-namespaces names every
+	// namespace the install is granted, so the list is complete for this install.
+	NamespaceListRBAC NamespaceListSource = "rbac-namespaces"
+	// NamespaceListCache: the LIST failed and the synced namespace informer
+	// answered. Complete as of the cache, but it can lag a namespace created
+	// moments ago, so it must not prune a pick.
+	NamespaceListCache NamespaceListSource = "cache"
 )
+
+// Complete reports whether the list holds every namespace Radar can be
+// granted, rather than a best-effort short list.
+func (s NamespaceListSource) Complete() bool {
+	return s == NamespaceListCluster || s == NamespaceListRBAC || s == NamespaceListCache
+}
 
 // GetAccessibleNamespacesWithSource is GetAccessibleNamespaces plus the reason
 // the list is or isn't complete.
 func GetAccessibleNamespacesWithSource(ctx context.Context) ([]string, NamespaceListSource) {
-	client := GetClient()
+	c := BoundOrCurrent(ctx)
+	return c.accessibleNamespaces(ctx, c.namespaceListInputs())
+}
+
+type namespaceListInputs struct {
+	candidates, granted []string
+	forceNamespace      bool
+	target              string
+}
+
+func (c *Connection) namespaceListInputs() namespaceListInputs {
+	if c == nil {
+		return namespaceListInputs{}
+	}
+	clientMu.RLock()
+	defer clientMu.RUnlock()
+	return namespaceListInputs{
+		candidates:     fallbackNamespaceCandidatesLocked(),
+		granted:        slices.Clone(rbacNamespaces),
+		forceNamespace: ForceNamespaceScope,
+		target:         namespaceScopeTargetLocked(c.scopeOverride, c.contextName, c.contextNamespace),
+	}
+}
+
+func (c *Connection) accessibleNamespaces(ctx context.Context, inputs namespaceListInputs) ([]string, NamespaceListSource) {
+	client := c.Client()
 	if client == nil {
 		return nil, NamespaceListFailed
 	}
@@ -1483,25 +1601,47 @@ func GetAccessibleNamespacesWithSource(ctx context.Context) ([]string, Namespace
 
 	source := NamespaceListSeeded
 	if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
+		// After a context switch the LIST can time out behind informer and
+		// discovery traffic on the shared client; the synced cluster-wide
+		// namespace informer holds the same list.
+		// A LIST that outlived a context switch still falls back to its seeds.
+		if names, ok := cachedNamespaceNames(c.ResourceCache()); ok && Current() == c {
+			log.Printf("[k8s] GetAccessibleNamespaces: listing namespaces failed: %v (using the synced namespace cache)", err)
+			return names, NamespaceListCache
+		}
 		source = NamespaceListFailed
 		log.Printf("[k8s] GetAccessibleNamespaces: non-auth error listing namespaces: %v (falling back to best-effort short list)", err)
 	}
-
-	// Cluster-wide list denied (or transient). Best-effort fallback so
-	// the picker isn't empty for a namespace-scoped user.
-	seen := map[string]bool{}
-	var fallback []string
-	clientMu.RLock()
-	candidates := append([]string{contextNamespace}, fallbackNamespaceCandidatesLocked()...)
-	for _, ns := range candidates {
-		if ns != "" && !seen[ns] {
-			seen[ns] = true
-			fallback = append(fallback, ns)
-		}
+	if source == NamespaceListSeeded && len(inputs.granted) > 0 {
+		sort.Strings(inputs.granted)
+		return inputs.granted, NamespaceListRBAC
 	}
-	clientMu.RUnlock()
+
+	// Keep the picker usable when the namespace LIST cannot answer.
+	fallback := slices.Clone(inputs.candidates)
+	if c.contextNamespace != "" && !slices.Contains(fallback, c.contextNamespace) {
+		fallback = append(fallback, c.contextNamespace)
+	}
 	sort.Strings(fallback)
 	return fallback, source
+}
+
+// cachedNamespaceNames lists namespaces from the informer cache when it is
+// synced and cluster-wide, so it holds what a successful LIST would return.
+func cachedNamespaceNames(rc *ResourceCache) ([]string, bool) {
+	if rc == nil || rc.Namespaces() == nil || !rc.IsKindReady(k8score.Namespaces) || !rc.IsKindClusterWide(k8score.Namespaces) {
+		return nil, false
+	}
+	items, err := rc.Namespaces().List(labels.Everything())
+	if err != nil {
+		return nil, false
+	}
+	names := make([]string, 0, len(items))
+	for _, ns := range items {
+		names = append(names, ns.Name)
+	}
+	sort.Strings(names)
+	return names, true
 }
 
 // ForceInCluster overrides in-cluster detection for testing
@@ -1786,75 +1926,126 @@ func validateContextSwitchTarget(name string) error {
 	return nil
 }
 
-// SwitchContext switches the K8s client to use a different context
-// This reinitializes all clients (k8sClient, discoveryClient, dynamicClient)
-func SwitchContext(name string) error {
-	if IsInCluster() {
-		return fmt.Errorf("cannot switch context when running in-cluster")
-	}
+// preparedContext is a context loaded from its kubeconfig source with its
+// clients already built, so the clients Radar checks before leaving the
+// current cluster are exactly the ones it installs.
+type preparedContext struct {
+	name        string
+	sourceFile  string
+	inFileName  string
+	rawConfig   clientcmdapi.Config
+	kubeContext *clientcmdapi.Context
+	config      *rest.Config
+	clients     *sharedKubernetesClients
+	usesExec    bool
+	fingerprint string
+}
 
+// loadContextSource resolves a context name to the one kubeconfig file that
+// owns it and loads it. In isolated-load mode every other file is ignored, so
+// colliding user/cluster names in sibling files can't pollute this context's
+// credentials (issue #519).
+func loadContextSource(name string) (*clientcmd.ClientConfigLoadingRules, string, clientcmd.ClientConfig, clientcmdapi.Config, *clientcmdapi.Context, error) {
 	// Snapshot registry-related globals under the lock. MergeAndSwitchContext
-	// can mutate all three concurrently, so reads have to be atomic as a set.
+	// can mutate them concurrently, so reads have to be atomic as a set.
 	clientMu.RLock()
 	registry := contextRegistry
 	singlePath := kubeconfigPath
-	pathsSnapshot := append([]string(nil), kubeconfigPaths...)
-	configsSnapshot := make(map[string]*clientcmdapi.Config, len(perFileConfigs))
-	for k, v := range perFileConfigs {
-		configsSnapshot[k] = v
-	}
 	clientMu.RUnlock()
 
 	var loadingRules *clientcmd.ClientConfigLoadingRules
 	var overrideContextName string
-
 	if registry != nil {
-		// Isolated-load mode: resolve the qualified name to the source file
-		// and load only that file. Every other file is ignored here, so
-		// colliding user/cluster names in sibling files can't pollute this
-		// context's credentials (issue #519).
 		entry, ok := registry[name]
 		if !ok {
-			return fmt.Errorf("%w: %q", errKubeconfigContextNotFound, name)
+			return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("%w: %q", errKubeconfigContextNotFound, name)
 		}
 		loadingRules = &clientcmd.ClientConfigLoadingRules{ExplicitPath: entry.SourceFile}
 		overrideContextName = entry.InFileName
 	} else {
-		kubeconfig := singlePath
-		if kubeconfig == "" {
-			return fmt.Errorf("kubeconfig path not set")
+		if singlePath == "" {
+			return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("kubeconfig path not set")
 		}
-		loadingRules = &clientcmd.ClientConfigLoadingRules{ExplicitPath: kubeconfig}
+		loadingRules = &clientcmd.ClientConfigLoadingRules{ExplicitPath: singlePath}
 		overrideContextName = name
 	}
 	if err := validateKubeconfigFileType(loadingRules.ExplicitPath); err != nil {
 		if errors.Is(err, errKubeconfigNotRegular) {
-			return fmt.Errorf("kubeconfig source for context %q is unavailable: %w", name, errKubeconfigNotRegular)
+			return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("kubeconfig source for context %q is unavailable: %w", name, errKubeconfigNotRegular)
 		}
-		return fmt.Errorf("kubeconfig source for context %q is unavailable: %s", name, kubeconfigDiagnosticError(err))
+		return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("kubeconfig source for context %q is unavailable: %s", name, kubeconfigDiagnosticError(err))
 	}
 
-	// Build config with the new context
 	configOverrides := &clientcmd.ConfigOverrides{CurrentContext: overrideContextName}
 	kubeConfig := clientcmd.NewNonInteractiveDeferredLoadingClientConfig(loadingRules, configOverrides)
-
-	// Verify the context exists
 	rawConfig, err := kubeConfig.RawConfig()
 	if err != nil {
 		log.Printf("[k8s] Failed to load kubeconfig for context %q: %v", name, err)
-		return fmt.Errorf("failed to load kubeconfig for context %q: %s", name, kubeconfigDiagnosticError(err))
+		return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("failed to load kubeconfig for context %q: %s", name, kubeconfigDiagnosticError(err))
 	}
-
-	ctx, ok := rawConfig.Contexts[overrideContextName]
+	kubeContext, ok := rawConfig.Contexts[overrideContextName]
 	if !ok {
-		return fmt.Errorf("%w: %q", errKubeconfigContextNotFound, name)
+		return nil, "", nil, clientcmdapi.Config{}, nil, fmt.Errorf("%w: %q", errKubeconfigContextNotFound, name)
+	}
+	return loadingRules, overrideContextName, kubeConfig, rawConfig, kubeContext, nil
+}
+
+// refreshedAuthProviderKeys are the auth-provider config fields client-go's
+// OIDC, GCP and Azure providers rewrite in the kubeconfig when they refresh.
+var refreshedAuthProviderKeys = []string{"id-token", "refresh-token", "access-token", "expiry", "expires-in", "expires-on"}
+
+// contextSourceFingerprint identifies what a context resolves to: its source
+// file, the cluster entry and how it authenticates. A kubeconfig edit or a
+// CAPI merge that repoints the name changes it. Only the token fields an auth
+// provider refreshes and writes back during a request are left out, or a
+// successful check would look like a concurrent edit.
+func contextSourceFingerprint(sourceFile, inFileName string, rawConfig clientcmdapi.Config, kubeContext *clientcmdapi.Context) string {
+	var authInfo *clientcmdapi.AuthInfo
+	if ai, ok := rawConfig.AuthInfos[kubeContext.AuthInfo]; ok && ai != nil {
+		authInfo = ai.DeepCopy()
+		if authInfo.AuthProvider != nil {
+			for _, key := range refreshedAuthProviderKeys {
+				delete(authInfo.AuthProvider.Config, key)
+			}
+		}
+	}
+	encoded, _ := json.Marshal(struct {
+		Source   string
+		Name     string
+		Context  *clientcmdapi.Context
+		Cluster  *clientcmdapi.Cluster
+		AuthInfo *clientcmdapi.AuthInfo
+	}{sourceFile, inFileName, kubeContext, rawConfig.Clusters[kubeContext.Cluster], authInfo})
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:])
+}
+
+// currentContextSourceFingerprint re-reads the context's source without
+// building clients, to confirm a prepared context is still what the name
+// resolves to.
+func currentContextSourceFingerprint(name string) (string, error) {
+	loadingRules, inFileName, _, rawConfig, kubeContext, err := loadContextSource(name)
+	if err != nil {
+		return "", err
+	}
+	return contextSourceFingerprint(loadingRules.ExplicitPath, inFileName, rawConfig, kubeContext), nil
+}
+
+// prepareContext loads a context and builds its clients without touching the
+// active connection.
+func prepareContext(name string) (*preparedContext, error) {
+	if IsInCluster() {
+		return nil, fmt.Errorf("cannot switch context when running in-cluster")
+	}
+	loadingRules, inFileName, kubeConfig, rawConfig, kubeContext, err := loadContextSource(name)
+	if err != nil {
+		return nil, err
 	}
 
-	// Build the REST config for the new context
 	config, err := kubeConfig.ClientConfig()
 	if err != nil {
 		log.Printf("[k8s] Failed to build client config for context %q: %v", name, err)
-		return fmt.Errorf("%w for %q: %s", errKubeconfigClientSetupFailed, name, kubeconfigDiagnosticError(err))
+		return nil, fmt.Errorf("%w for %q: %s", errKubeconfigClientSetupFailed, name, kubeconfigDiagnosticError(err))
 	}
 
 	// Apply the same QPS/Burst settings as initial client creation.
@@ -1865,14 +2056,41 @@ func SwitchContext(name string) error {
 
 	clients, err := newSharedKubernetesClients(config)
 	if err != nil {
-		return fmt.Errorf("%w for %q: %w", errKubeconfigClientSetupFailed, name, err)
+		return nil, fmt.Errorf("%w for %q: %w", errKubeconfigClientSetupFailed, name, err)
 	}
 
-	// Update global variables atomically
 	usesExec := false
-	if ai, ok := rawConfig.AuthInfos[ctx.AuthInfo]; ok && ai.Exec != nil {
+	if ai, ok := rawConfig.AuthInfos[kubeContext.AuthInfo]; ok && ai.Exec != nil {
 		usesExec = true
 	}
+
+	return &preparedContext{
+		name:        name,
+		sourceFile:  loadingRules.ExplicitPath,
+		inFileName:  inFileName,
+		rawConfig:   rawConfig,
+		kubeContext: kubeContext,
+		config:      config,
+		clients:     clients,
+		usesExec:    usesExec,
+		fingerprint: contextSourceFingerprint(loadingRules.ExplicitPath, inFileName, rawConfig, kubeContext),
+	}, nil
+}
+
+// installPreparedContext makes a prepared context the active one. The
+// registry-wide diagnostics (context count, exec plugins) are read now rather
+// than when the context was prepared: a checked switch spends seconds probing,
+// and the registry may have been reconciled meanwhile.
+func installPreparedContext(p *preparedContext, scopeOverride string) *Connection {
+	clientMu.RLock()
+	registry := contextRegistry
+	pathsSnapshot := append([]string(nil), kubeconfigPaths...)
+	configsSnapshot := make(map[string]*clientcmdapi.Config, len(perFileConfigs))
+	for k, v := range perFileConfigs {
+		configsSnapshot[k] = v
+	}
+	clientMu.RUnlock()
+
 	// Re-collect exec plugin commands. In isolated-load mode rawConfig only
 	// reflects the one chosen file, so we walk the full registry to keep
 	// the diagnostic honest about which plugins span the whole configuration.
@@ -1882,33 +2100,26 @@ func SwitchContext(name string) error {
 		execCmds, emptyAIs = aggregateExecPluginCommands(pathsSnapshot, configsSnapshot)
 		totalContexts = len(registry)
 	} else {
-		execCmds, emptyAIs = collectExecPluginCommands(&rawConfig)
-		totalContexts = len(rawConfig.Contexts)
+		execCmds, emptyAIs = collectExecPluginCommands(&p.rawConfig)
+		totalContexts = len(p.rawConfig.Contexts)
 	}
 	if len(emptyAIs) > 0 {
 		recordEmptyCommandWarning("context-switch", emptyAIs)
 	}
 
 	clientMu.Lock()
-	newContextBinding := sourceSafetyBindingLocked(loadingRules.ExplicitPath, overrideContextName)
-	k8sConfig = config
-	k8sClient = clients.clientset
-	discoveryClient = clients.discovery
-	dynamicClient = clients.dynamic
-	activeClientGeneration = clients.generation
-	contextName = name
-	contextBinding = newContextBinding
-	activeSourceFile = loadingRules.ExplicitPath
-	activeSourceName = overrideContextName
-	activeSourceConfig = rawConfig.DeepCopy()
-	clusterName = ctx.Cluster
-	contextNamespace = ctx.Namespace
-	contextUsesExec = usesExec
+	defer clientMu.Unlock()
+	contextName = p.name
+	contextBinding = sourceSafetyBindingLocked(p.sourceFile, p.inFileName)
+	activeSourceFile = p.sourceFile
+	activeSourceName = p.inFileName
+	activeSourceConfig = p.rawConfig.DeepCopy()
+	clusterName = p.kubeContext.Cluster
+	contextNamespace = p.kubeContext.Namespace
+	contextUsesExec = p.usesExec
 	totalContextCount = totalContexts
 	execPluginCommands = execCmds
-	clientMu.Unlock()
-
-	return nil
+	return newCandidateLocked(p.config, p.clients, scopeOverride)
 }
 
 // capiKubeconfigs tracks temp kubeconfig files by stable CAPI cluster binding
@@ -1951,6 +2162,9 @@ func MergeAndSwitchContext(kubeconfigData []byte, contextName, safetyBinding str
 	newConfig, err := clientcmd.Load(kubeconfigData)
 	if err != nil {
 		return "", "", false, fmt.Errorf("failed to parse kubeconfig: %w", err)
+	}
+	if reasons := UntrustedKubeconfigReasons(newConfig); len(reasons) > 0 {
+		return "", "", false, fmt.Errorf("kubeconfig would run a command or read a file on this computer: %s", strings.Join(reasons, "; "))
 	}
 	if _, ok := newConfig.Contexts[contextName]; !ok {
 		return "", "", false, fmt.Errorf("context %q not found in provided kubeconfig", contextName)

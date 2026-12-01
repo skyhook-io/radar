@@ -1,6 +1,6 @@
 import { cnpgDimensions } from './ha'
 import { describe, it, expect } from 'vitest'
-import { buildCNPGFleet, cnpgReadyInstances, cnpgRecoveryMatchesCluster, getCNPGRestoreValidation, type CNPGWorkspaceResponse, type CNPGWorkspaceKey, CNPG_WORKSPACE_KEYS } from './workspace'
+import { applyCNPGDisk, buildCNPGFleet, CNPG_POSTURE_FILTERS, cnpgMatchesPostureFilter, cnpgReadyInstances, cnpgRecoveryMatchesCluster, getCNPGRestoreValidation, type CNPGPostureFilter, type CNPGWorkspaceResponse, type CNPGWorkspaceKey, CNPG_WORKSPACE_KEYS } from './workspace'
 
 const G = 'postgresql.cnpg.io/v1'
 
@@ -19,8 +19,13 @@ it('preserves declared archiver failures and distinguishes backup-only and opaqu
   const barman = { name: 'barman-cloud.cloudnative-pg.io', isWALArchiver: true }
   expect(make([barman], 'False')).toMatchObject({ text: 'Failing', tone: 'unhealthy', detail: 'archive report' })
   expect(make([barman])).toMatchObject({ text: 'Not archived: no destination configured', tone: 'neutral' })
-  expect(make([{ ...barman, isWALArchiver: false, parameters: { barmanObjectName: 'store' } }])).toMatchObject({ text: 'Not archived: no destination configured', tone: 'neutral' })
+  // CNPG hands WAL to barman-cloud whether or not it is marked isWALArchiver; with a store it archives.
+  const unflagged = { ...barman, isWALArchiver: false, parameters: { barmanObjectName: 'store' } }
+  expect(make([unflagged])).toMatchObject({ text: 'CNPG reports archiving', tone: 'healthy' })
+  expect(make([unflagged], 'False')).toMatchObject({ text: 'Failing', tone: 'unhealthy', detail: 'archive report' })
   expect(make([{ name: 'third-party-archive', isWALArchiver: true }])).toMatchObject({ text: 'CNPG reports archiving', detail: 'Archive plugin declared; its destination is not assessed here' })
+  expect(make([{ name: 'third-party-sidecar' }])).toMatchObject({ state: 'unknown', text: 'Not assessed', tone: 'unknown' })
+  expect(make([{ name: 'third-party-sidecar' }], 'False')).toMatchObject({ text: 'Failing', tone: 'unhealthy' })
   expect(make([{ ...barman, enabled: false, parameters: { barmanObjectName: 'store' } }])).toMatchObject({ text: 'Not archived: no destination configured', tone: 'neutral' })
 })
 
@@ -133,6 +138,27 @@ describe('buildCNPGFleet', () => {
     expect(row.attention).toBe(false)
     expect(row.problems[0].title).toBe('No declarative backup schedule')
     expect(row.protection.schedule.text).toBe('No declarative schedule')
+  })
+
+  it('titles and files each CNPG check by its id, as posture', () => {
+    const ids = ['cnpgNoDeclarativeBackup', 'cnpgNoBackupDestination', 'cnpgNoWALArchiving', 'cnpgSingleInstance', 'cnpgInTreeBackupDeprecated', 'cnpgFutureCheck']
+    const fleet = buildCNPGFleet(
+      resp({ clusters: [cluster('pg-a', 'db')] }, {
+        audit: ids.map((checkId) => ({ checkId, severity: 'warning', kind: 'Cluster', namespace: 'db', name: 'pg-a', message: `message of ${checkId}` })),
+      }),
+    )
+    const row = fleet.rows[0]
+    const byId = Object.fromEntries(row.problems.filter((p) => p.source === 'audit').map((p) => [p.id.split(':')[1], p]))
+    expect(Object.fromEntries(Object.entries(byId).map(([id, p]) => [id, [p.title, p.category, p.severity]]))).toEqual({
+      cnpgNoDeclarativeBackup: ['No declarative backup schedule', 'protection', 'posture'],
+      cnpgNoBackupDestination: ['No backup destination', 'protection', 'posture'],
+      cnpgNoWALArchiving: ['No WAL archiving', 'protection', 'posture'],
+      cnpgSingleInstance: ['Single instance', 'availability', 'posture'],
+      cnpgInTreeBackupDeprecated: ['Deprecated in-tree Barman backup', 'declarations', 'posture'],
+      cnpgFutureCheck: ['message of cnpgFutureCheck', 'protection', 'posture'],
+    })
+    expect(row.attention).toBe(false)
+    expect(row.categories.size).toBe(0)
   })
 
   it('says "no access" rather than "none" when a kind is not readable', () => {
@@ -563,6 +589,16 @@ it('counts an enabled destination-blocked schedule as a Cluster protection probl
   expect(buildCNPGFleet(resp({ clusters: [c], scheduledBackups: [schedule] }, { coverage: { scheduledBackups: { state: 'denied' } } })).attentionCount).toBe(0)
 })
 
+it('does not repeat a blocked schedule as the no-destination posture finding', () => {
+  const c = cluster('payments', 'db', { spec: { instances: 1 }, status: { readyInstances: 1, phase: 'Cluster in healthy state' } })
+  const schedule = { apiVersion: G, kind: 'ScheduledBackup', metadata: { name: 'payments-nightly', namespace: 'db' }, spec: { cluster: { name: 'payments' } } }
+  const audit = [{ checkId: 'cnpgNoBackupDestination', severity: 'warning', kind: 'Cluster', namespace: 'db', name: 'payments', message: 'no destination' }]
+  const blocked = buildCNPGFleet(resp({ clusters: [c], scheduledBackups: [schedule] }, { audit, issues: [serverProblem('CNPGScheduleDestinationMissing', 'Backup schedule payments-nightly cannot run: no backup destination', 'ScheduledBackup', 'payments-nightly')] }))
+  expect(blocked.rows[0].problems.map((p) => p.id)).not.toContain('audit:cnpgNoBackupDestination:db/payments')
+  const unscheduled = buildCNPGFleet(resp({ clusters: [c] }, { audit }))
+  expect(unscheduled.rows[0].problems.map((p) => p.id)).toContain('audit:cnpgNoBackupDestination:db/payments')
+})
+
 it('marks a schedule-method mismatch even when the Cluster has another working destination', () => {
   const c = cluster('payments', 'db', { spec: { instances: 1, plugins: [{ name: 'barman-cloud.cloudnative-pg.io', isWALArchiver: true, parameters: { barmanObjectName: 'store' } }] }, status: { readyInstances: 1, conditions: [{ type: 'ContinuousArchiving', status: 'True' }] } })
   const schedule = { metadata: { name: 'payments-nightly', namespace: 'db' }, spec: { cluster: { name: 'payments' }, method: 'barmanObjectStore' } }
@@ -653,4 +689,49 @@ it('a single-instance replica cluster does not read its replication as calm', ()
   const solo = (replica?: any) => buildCNPGFleet(resp({ clusters: [cluster('pg', 'db', { spec: { instances: 1, ...(replica ? { replica } : {}) } })] })).rows[0].replication
   expect(solo()).toMatchObject({ text: 'Single instance', tone: 'neutral' })
   expect(solo({ enabled: true, source: 'origin' })).toMatchObject({ text: 'Single instance · upstream feed not assessed', tone: 'unknown' })
+})
+
+describe('fleet posture', () => {
+  const finding = (name: string, checkId: string, namespace = 'db') => ({ checkId, severity: 'warning', kind: 'Cluster', namespace, name, message: checkId })
+  const clusters = [
+    cluster('bare', 'db', { spec: { instances: 1 } }),
+    cluster('snap', 'db', { spec: { instances: 3, backup: { volumeSnapshot: {} } } }),
+    cluster('intree', 'db', { spec: { instances: 3, backup: { barmanObjectStore: { destinationPath: 's3://b' } } } }),
+    // Single instance by its spec, but Checks reports nothing: an ignored or annotated namespace, or a disabled Check.
+    cluster('quiet', 'scratch-system', { spec: { instances: 1 } }),
+  ]
+  const audit = [
+    finding('bare', 'cnpgNoBackupDestination'),
+    finding('bare', 'cnpgSingleInstance'),
+    finding('snap', 'cnpgNoWALArchiving'),
+    finding('intree', 'cnpgInTreeBackupDeprecated'),
+  ]
+  const fleet = buildCNPGFleet(resp({ clusters }, { audit }))
+  const names = (f: CNPGPostureFilter, rows = fleet.rows) => rows.filter((r) => cnpgMatchesPostureFilter(r, f)).map((r) => r.name).sort()
+
+  it("counts the Clusters with each Check's finding, never re-deciding from the spec", () => {
+    expect(fleet.posture).toEqual({ none: 1, nowal: 1, single: 1, intree: 1 })
+    expect(names('single')).toEqual(['bare'])
+  })
+
+  it('keeps exactly the Clusters it counts', () => {
+    for (const f of CNPG_POSTURE_FILTERS) expect(names(f)).toHaveLength(fleet.posture[f])
+    expect(names('none')).toEqual(['bare'])
+    expect(names('nowal')).toEqual(['snap'])
+    expect(names('intree')).toEqual(['intree'])
+  })
+
+  it('counts a missing destination that a blocked schedule already names on the row', () => {
+    const schedule = { apiVersion: G, kind: 'ScheduledBackup', metadata: { name: 'bare-nightly', namespace: 'db' }, spec: { cluster: { name: 'bare' } } }
+    const blocked = buildCNPGFleet(resp({ clusters, scheduledBackups: [schedule] }, { audit, issues: [serverProblem('CNPGScheduleDestinationMissing', 'Backup schedule bare-nightly cannot run: no backup destination', 'ScheduledBackup', 'bare-nightly')] }))
+    expect(blocked.rows.find((r) => r.name === 'bare')!.problems.map((p) => p.id)).not.toContain('audit:cnpgNoBackupDestination:db/bare')
+    expect(blocked.posture.none).toBe(1)
+    expect(names('none', blocked.rows)).toEqual(['bare'])
+  })
+
+  it('ignores findings on other kinds and keeps the counts after applyCNPGDisk rebuilds the fleet', () => {
+    const other = buildCNPGFleet(resp({ clusters }, { audit: [...audit, { ...finding('bare', 'cnpgSingleInstance'), kind: 'Pooler' }, finding('bare', 'cnpgSingleInstance', 'elsewhere')] }))
+    expect(other.posture.single).toBe(1)
+    expect(applyCNPGDisk(fleet, []).posture).toEqual(fleet.posture)
+  })
 })

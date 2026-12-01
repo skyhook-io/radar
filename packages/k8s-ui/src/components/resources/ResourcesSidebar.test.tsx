@@ -68,6 +68,7 @@ describe('ResourcesSidebar count visibility', () => {
         onSelectedKindChange={() => {}}
         apiResources={[horizontalPodAutoscaler]}
         resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 0 }}
+        resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'complete', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' } } }}
       />
     )
 
@@ -82,6 +83,7 @@ describe('ResourcesSidebar count visibility', () => {
         onSelectedKindChange={() => {}}
         apiResources={[horizontalPodAutoscaler]}
         resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 0 }}
+        resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'complete', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' } } }}
       />
     )
 
@@ -96,6 +98,7 @@ describe('ResourcesSidebar count visibility', () => {
         onSelectedKindChange={() => {}}
         apiResources={[horizontalPodAutoscaler]}
         resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 0 }}
+        resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'complete', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'all_namespaces' } } }}
         pinned={[{ name: 'horizontalpodautoscalers', kind: 'HorizontalPodAutoscaler', group: 'autoscaling' }]}
         isPinned={(name, group) => name === 'horizontalpodautoscalers' && group === 'autoscaling'}
       />
@@ -126,7 +129,10 @@ describe('ResourcesSidebar category workspaces', () => {
     verbs: ['list'],
   }
 
-  it('renders destinations above the kinds, with the active object nested and no kind selected', () => {
+  const deployment: APIResource = { group: 'apps', version: 'v1', kind: 'Deployment', name: 'deployments', namespaced: true, isCrd: false, verbs: ['list'] }
+  const clusterKind = { name: 'clusters', kind: 'Cluster', group: 'postgresql.cnpg.io' }
+
+  it('lists an integration under Integrations by its job, the tool beneath, with its total and its destinations', () => {
     const html = renderToString(
       <ResourcesSidebar
         selectedKind={null}
@@ -135,22 +141,39 @@ describe('ResourcesSidebar category workspaces', () => {
         resourceCounts={{ 'postgresql.cnpg.io/Cluster': 2, 'barmancloud.cnpg.io/ObjectStore': 1 }}
         categoryWorkspaces={{
           CloudNativePG: {
+            label: 'Databases',
+            count: 3,
             destinations: [
-              { id: 'overview', label: 'Overview', count: 3, countTitle: '3 clusters need attention', active: true, child: { label: 'pg-orders' }, onSelect: () => {} },
+              { id: 'overview', label: 'Overview', active: true, child: { label: 'pg-orders' }, onSelect: () => {} },
+              { id: 'protection', label: 'Protection', onSelect: () => {} },
             ],
-            defaultKindsCollapsed: true,
             scopeNote: 'Counts for namespace payments',
           },
         }}
       />
     )
-    expect(html).toContain('Views')
-    expect(html).toContain('Overview')
+    expect(html).toContain('Integrations')
+    expect(html).toMatch(/>Databases<\/span><span[^>]*>CloudNativePG</)
+    expect(html).toMatch(/status-degraded[^>]*>(<!-- -->)?3</)
     expect(html).toContain('pg-orders')
     expect(html).toContain('Counts for namespace payments')
-    expect(html).toContain('Resource kinds')
-    expect(html).toMatch(/aria-expanded="false"[^>]*>(?:(?!<\/button>).)*Resource kinds/)
-    expect(html).not.toContain('selection-strong selection-text">Pod')
+    expect(html).toMatch(/aria-expanded="false"[^>]*>(?:(?!<\/button>).)*Other kinds \((<!-- -->)?2(<!-- -->)?\)/)
+    expect(html).not.toContain('>Views<')
+    expect(html).not.toContain('Resource kinds')
+  })
+
+  it('highlights the destination whose kind is selected, and does not list that kind again under Other kinds', () => {
+    const html = renderToString(
+      <ResourcesSidebar
+        selectedKind={clusterKind}
+        onSelectedKindChange={() => {}}
+        apiResources={[cnpgCluster, objectStore]}
+        resourceCounts={{ 'postgresql.cnpg.io/Cluster': 2, 'barmancloud.cnpg.io/ObjectStore': 1 }}
+        categoryWorkspaces={{ CloudNativePG: { destinations: [{ id: 'clusters', label: 'Clusters', kind: clusterKind, onSelect: () => {} }] } }}
+      />
+    )
+    expect(html).toMatch(/aria-current="page"[^>]*>(?:(?!<\/button>).)*Clusters/)
+    expect(html).toMatch(/Other kinds \((<!-- -->)?1(<!-- -->)?\)/)
   })
 
   it('marks a count taken over partly readable data as a lower bound, and never shows its zero as none', () => {
@@ -161,14 +184,14 @@ describe('ResourcesSidebar category workspaces', () => {
           onSelectedKindChange={() => {}}
           apiResources={[cnpgCluster]}
           resourceCounts={{ 'postgresql.cnpg.io/Cluster': 1 }}
-          categoryWorkspaces={{ CloudNativePG: { destinations: [{ id: 'overview', label: 'Overview', count, countLowerBound: true, onSelect: () => {} }] } }}
+          categoryWorkspaces={{ CloudNativePG: { count, countLowerBound: true, destinations: [{ id: 'overview', label: 'Overview', active: true, onSelect: () => {} }] } }}
         />,
       )
     expect(render(2)).toMatch(/≥(<!-- -->)?2/)
     expect(render(0)).toContain('–')
   })
 
-  it('keeps a workspace category visible when it has no resources', () => {
+  it('keeps an integration listed when it has no resources', () => {
     const html = renderToString(
       <ResourcesSidebar
         selectedKind={null}
@@ -178,23 +201,65 @@ describe('ResourcesSidebar category workspaces', () => {
         categoryWorkspaces={{ CloudNativePG: { destinations: [{ id: 'overview', label: 'Overview', onSelect: () => {} }] } }}
       />
     )
+    expect(html).toContain('Integrations')
     expect(html).toContain('CloudNativePG')
-    expect(html).toContain('Overview')
   })
 
-  it('labels API groups when a workspace category spans several', () => {
+  it('lists integrations above the kind categories, wherever the user is', () => {
+    for (const selectedKind of [clusterKind, { name: 'deployments', kind: 'Deployment', group: 'apps' }]) {
+      const html = renderToString(
+        <ResourcesSidebar
+          selectedKind={selectedKind}
+          onSelectedKindChange={() => {}}
+          apiResources={[deployment, cnpgCluster]}
+          resourceCounts={{ 'apps/Deployment': 3, 'postgresql.cnpg.io/Cluster': 2 }}
+          categoryWorkspaces={{ CloudNativePG: { label: 'Databases', destinations: [{ id: 'overview', label: 'Overview', onSelect: () => {} }] } }}
+        />,
+      )
+      expect(html.indexOf('Databases')).toBeLessThan(html.indexOf('Workloads'))
+    }
+  })
+
+  it('labels API groups when the other kinds of an integration span several', () => {
     const html = renderToString(
       <ResourcesSidebar
-        selectedKind={{ name: 'clusters', kind: 'Cluster', group: 'postgresql.cnpg.io' }}
+        selectedKind={clusterKind}
         onSelectedKindChange={() => {}}
         apiResources={[cnpgCluster, objectStore]}
         resourceCounts={{ 'postgresql.cnpg.io/Cluster': 2, 'barmancloud.cnpg.io/ObjectStore': 1 }}
-        categoryWorkspaces={{ CloudNativePG: { destinations: [{ id: 'overview', label: 'Overview', onSelect: () => {} }], defaultKindsCollapsed: true } }}
+        categoryWorkspaces={{ CloudNativePG: { destinations: [{ id: 'overview', label: 'Overview', onSelect: () => {} }] } }}
       />
     )
     expect(html).toContain('postgresql.cnpg.io')
     expect(html).toContain('barmancloud.cnpg.io')
   })
+})
+
+describe('ResourcesSidebar counts from a Radar that predates coverage', () => {
+  it('hides an empty kind and shows plain counts, as before coverage', () => {
+    const hidden = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[horizontalPodAutoscaler]} resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 0 }} resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'unknown' } }} />)
+    expect(hidden).not.toContain('HorizontalPodAutoscaler')
+    const shown = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[horizontalPodAutoscaler]} resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 23 }} />)
+    expect(shown).toContain('>23</')
+    expect(shown).not.toContain('≥')
+  })
+})
+
+it('sizes the count badge to fit a bounded count in the thousands', () => {
+  const html = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[horizontalPodAutoscaler]} resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 12345 }} resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'partial', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { names: ['alpha'], count: 1 } } } }} />)
+  const label = `≥${(12345).toLocaleString()}`
+  const badge = html.slice(html.lastIndexOf('<span', html.indexOf(label)), html.indexOf(label))
+  const classes = badge.match(/class="([^"]*)"/)?.[1].split(/\s+/) ?? []
+  expect(classes).toContain('min-w-8')
+  expect(classes).not.toContain('w-8')
+  expect(classes).not.toContain('w-9')
+})
+
+it('keeps a partial zero visible rather than hiding the kind as empty', () => {
+  const html = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[horizontalPodAutoscaler]} resourceCounts={{ 'autoscaling/HorizontalPodAutoscaler': 0 }} resourceCoverage={{ 'autoscaling/HorizontalPodAutoscaler': { status: 'partial', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { names: ['alpha'], count: 1 } } } }} />)
+  expect(html).toContain('HorizontalPodAutoscaler')
+  expect(html).toContain('–')
+  expect(html).not.toContain('≥0')
 })
 
 describe('sidebarDestinationsMatching', () => {
@@ -214,4 +279,43 @@ describe('sidebarDestinationsMatching', () => {
   it('keeps every view without a term', () => {
     expect(labels('  ')).toHaveLength(5)
   })
+  it('finds a view by the job the integration is named for, and by the kind it lists', () => {
+    expect(sidebarDestinationsMatching('Velero', [], views, 'backups', 'Backups')).toHaveLength(5)
+    const locations = [{ id: 'locations', label: 'Locations', kind: { name: 'backupstoragelocations', kind: 'BackupStorageLocation', group: 'velero.io' }, onSelect: () => {} }]
+    expect(sidebarDestinationsMatching('Velero', [], locations, 'storagelocation')).toHaveLength(1)
+    expect(sidebarDestinationsMatching('Velero', [{ group: 'velero.io', kind: 'BackupStorageLocation', name: 'backupstoragelocations', shortNames: ['bsl'] }], locations, 'bsl')).toHaveLength(1)
+  })
+})
+
+it('qualifies the collapsed category total as well as the individual kind', () => {
+  const widget = { name: 'widgets', kind: 'Widget', group: 'read.example.test', version: 'v1', namespaced: true, isCrd: true, verbs: ['get', 'list', 'watch'] }
+  const html = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[widget]} resourceCounts={{ 'read.example.test/Widget': 3 }} resourceCoverage={{ 'read.example.test/Widget': { status: 'partial', gaps: [], scope: { type: 'all_namespaces' }, read: { type: 'namespaces', namespaces: { names: ['alpha'], count: 1 } } } }} />)
+  const start = html.indexOf('>Test Read Example</span>')
+  expect(start).toBeGreaterThan(-1)
+  expect(html.slice(start, html.indexOf('</button>', start))).toContain('≥3')
+})
+
+it('bounds a category total over kinds Radar collects in only some namespaces', () => {
+  const widget = { name: 'widgets', kind: 'Widget', group: 'read.example.test', version: 'v1', namespaced: true, isCrd: true, verbs: ['get', 'list', 'watch'] }
+  const gadget = { ...widget, name: 'gadgets', kind: 'Gadget' }
+  const collected = (ns: string) => ({ status: 'complete' as const, narrowedBy: ['namespace_collection'], gaps: [], scope: { type: 'namespaces' as const, namespaces: { names: [ns], count: 1 } }, read: { type: 'namespaces' as const, namespaces: { names: [ns], count: 1 } } })
+  const html = renderToString(<ResourcesSidebar selectedKind={null} onSelectedKindChange={() => {}} apiResources={[widget, gadget]} resourceCounts={{ 'read.example.test/Widget': 3, 'read.example.test/Gadget': 2 }} resourceCoverage={{ 'read.example.test/Widget': collected('alpha'), 'read.example.test/Gadget': collected('beta') }} />)
+  const start = html.indexOf('>Test Read Example</span>')
+  expect(start).toBeGreaterThan(-1)
+  // Each kind is exact where Radar collects it; their sum is exact for no scope.
+  expect(html.slice(start, html.indexOf('</button>', start))).toContain('≥5')
+})
+
+it('matches CRD aliases only for the definition API identity', () => {
+  const crd = { group: 'apiextensions.k8s.io', kind: 'CustomResourceDefinition', name: 'customresourcedefinitions' }
+  expect(resourceMatchesSidebarFilter(crd, 'crd')).toBe(true)
+  expect(resourceMatchesSidebarFilter(crd, 'CRDS')).toBe(true)
+  expect(resourceMatchesSidebarFilter(horizontalPodAutoscaler, 'crd')).toBe(false)
+  expect(resourceMatchesSidebarFilter({ ...crd, group: 'other.io' }, 'crd')).toBe(false)
+})
+
+it('matches discovered kubectl short names in the kind filter', () => {
+  const pdb = { group: 'policy', kind: 'PodDisruptionBudget', name: 'poddisruptionbudgets', shortNames: ['pdb'] }
+  expect(resourceMatchesSidebarFilter(pdb, 'pdb')).toBe(true)
+  expect(resourceMatchesSidebarFilter({ ...pdb, shortNames: undefined }, 'pdb')).toBe(false)
 })

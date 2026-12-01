@@ -26,7 +26,7 @@ func TestProxyAuth_AIGetSecret_PerNamespaceRBAC_Denied(t *testing.T) {
 	// nginx-tls (seeded as the SA which has cluster-wide secrets RBAC),
 	// so without the preflight a 200 would leak secret bytes.
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	seedServerSecretGetCanI(t, env, "alice", nil, []string{"default"})
@@ -47,7 +47,7 @@ func TestProxyAuth_AIGetNode_ClusterScopedRBAC_Denied(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", "", "nodes", "", false)
-	env.srv.permCache.Set("broad-reader", nil, perms)
+	env.srv.seedUserPerms("broad-reader", nil, perms)
 
 	resp := env.authGet(t, "/api/ai/resources/node/_/worker-1", "broad-reader", "")
 	defer resp.Body.Close()
@@ -62,7 +62,7 @@ func TestProxyAuth_AIGetPod_NamespaceDenied(t *testing.T) {
 	// A regression that fetched first and then filtered would let timing
 	// signal whether the pod exists (oracle).
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 
@@ -79,7 +79,7 @@ func TestProxyAuth_AIGetPod_NamespaceAllowed(t *testing.T) {
 	// Pins that the preflight isn't accidentally over-gating happy-path
 	// requests (e.g., a misordered check that always denies).
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 
@@ -118,7 +118,7 @@ func TestAI_SecretsList_PerNamespaceDenied_Returns403(t *testing.T) {
 	// `list secrets` is denied. preflightResourceList must intercept
 	// before reaching the cache.
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("alice", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 	seedServerSecretListCanI(t, env, "alice", nil, []string{"default"})
@@ -137,7 +137,7 @@ func TestAI_NodesList_NoClusterRBAC_Returns403(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "nodes", "", false)
-	env.srv.permCache.Set("broad-reader", nil, perms)
+	env.srv.seedUserPerms("broad-reader", nil, perms)
 
 	resp := env.authGet(t, "/api/ai/resources/nodes", "broad-reader", "")
 	defer resp.Body.Close()
@@ -152,7 +152,7 @@ func TestAI_NamespacesList_NoListNamespacesSAR_Returns403(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "namespaces", "", false)
-	env.srv.permCache.Set("broad-reader", nil, perms)
+	env.srv.seedUserPerms("broad-reader", nil, perms)
 
 	resp := env.authGet(t, "/api/ai/resources/namespaces", "broad-reader", "")
 	defer resp.Body.Close()
@@ -161,22 +161,11 @@ func TestAI_NamespacesList_NoListNamespacesSAR_Returns403(t *testing.T) {
 	}
 }
 
-// TestAI_ListServices_WithGroup_RoutesToDynamicCache pins the group-aware
-// short-circuit in handleAIListResources. For kind=services with no group,
-// the typed core Service list path returns the seeded nginx Service. For
-// kind=services&group=serving.knative.dev, the handler must skip the
-// typed cache (which is group-blind — it would silently return core
-// Services and drop the group filter on the floor) and route through
-// aiListDynamic instead. Mirrors the same fix on GET in PR #721.
-//
-// The smoke TestMain seeds typed caches only; the dynamic resource cache
-// isn't initialized, so the dynamic path surfaces a 500 with "resource
-// discovery not initialized". That 500 IS the assertion: pre-fix the
-// handler would return 200 with the core Service rows (silent
-// wrong-kind result), which is the bug.
+// A group-qualified request must not inherit the typed core Service cache's
+// rows or readiness when its own dynamic cache is unavailable.
 func TestAI_ListServices_WithGroup_RoutesToDynamicCache(t *testing.T) {
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 
@@ -201,26 +190,9 @@ func TestAI_ListServices_WithGroup_RoutesToDynamicCache(t *testing.T) {
 		t.Fatalf("baseline (no group): expected nginx Service in typed list, got %+v", coreRows)
 	}
 
-	// With group: must route through aiListDynamic. Dynamic cache isn't
-	// initialized in the smoke harness, so we expect either 400 ("unknown
-	// resource kind") or 500 ("dynamic resource cache not initialized" /
-	// "resource discovery not initialized") — anything BUT a 200 with
-	// core Services, which is the pre-fix wrong-result path.
 	respCRD := env.authGet(t, "/api/ai/resources/services?namespace=default&group=serving.knative.dev", "bob", "")
 	defer respCRD.Body.Close()
-	if respCRD.StatusCode == http.StatusOK {
-		var crdRows []map[string]any
-		if err := json.NewDecoder(respCRD.Body).Decode(&crdRows); err == nil {
-			for _, row := range crdRows {
-				if row["name"] == "nginx" {
-					t.Fatalf("group=serving.knative.dev leaked typed core Service into result (pre-fix bug): row=%+v", row)
-				}
-			}
-		}
-	}
-	if respCRD.StatusCode != http.StatusBadRequest && respCRD.StatusCode != http.StatusInternalServerError && respCRD.StatusCode != http.StatusOK {
-		t.Fatalf("group=serving.knative.dev: unexpected status %d (want 400/500 from uninitialized dynamic cache, or 200 with non-core rows)", respCRD.StatusCode)
-	}
+	assertResourceReadError(t, respCRD, http.StatusServiceUnavailable, "kind_sync_pending")
 }
 
 func TestAI_DeploymentsList_HappyPath_AttachesSummaryContext(t *testing.T) {
@@ -230,7 +202,7 @@ func TestAI_DeploymentsList_HappyPath_AttachesSummaryContext(t *testing.T) {
 	// adds — pin it so a refactor that skipped attachment surfaces
 	// here).
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("bob", nil, &auth.UserPermissions{
+	env.srv.seedUserPerms("bob", nil, &auth.UserPermissions{
 		AllowedNamespaces: []string{"default"},
 	})
 

@@ -1,12 +1,14 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"log"
 	"net/http"
 	"time"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/upgrade"
 	"github.com/skyhook-io/radar/pkg/upgradereadiness"
@@ -27,8 +29,12 @@ func (s *Server) handleUpgradeReadiness(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
+	ctx := k8s.CaptureConnection(r.Context())
+	memo := connectionruntime.Capture(ctx).Upgrade
 	refresh := r.URL.Query().Get("refresh") == "true"
-	outcome, err := upgrade.ScanMemoized(r.Context(), httpUpgradeAuthorizer{s: s, r: r}, r.URL.Query().Get("target"), refresh)
+	outcome, err := upgrade.ScanMemoized(ctx, memo, func(ctx context.Context) upgrade.EvidenceAuthorizer {
+		return httpUpgradeAuthorizer{s: s, r: r.WithContext(ctx)}
+	}, r.URL.Query().Get("target"), refresh)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return
@@ -52,8 +58,6 @@ func (s *Server) writeUpgradeReadinessError(w http.ResponseWriter, err error) {
 		s.writeError(w, http.StatusServiceUnavailable, "Unable to determine the cluster Kubernetes version")
 	case errors.Is(err, upgrade.ErrScanNotReady):
 		s.writeError(w, http.StatusServiceUnavailable, "Cache not initialized")
-	case errors.Is(err, upgrade.ErrScanStaleContext):
-		s.writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		s.writeError(w, http.StatusInternalServerError, "Upgrade impact scan failed")
 	}
@@ -65,7 +69,7 @@ func (s *Server) writeUpgradeReadinessError(w http.ResponseWriter, err error) {
 // and --namespace-scope remains an explicit hard boundary on cached evidence.
 func (s *Server) upgradeReadinessNamespaces(r *http.Request) []string {
 	if k8s.ForceNamespaceScope {
-		if namespace := k8s.GetNamespaceScopeTarget(); namespace != "" {
+		if namespace := k8s.BoundOrCurrent(r.Context()).NamespaceScopeTarget(); namespace != "" {
 			return s.getUserNamespaces(r, []string{namespace})
 		}
 		return []string{}
@@ -83,7 +87,7 @@ func (s *Server) canReadSubresourceDecision(r *http.Request, group, resource, su
 	if user == nil {
 		return true, true
 	}
-	client := k8s.GetClient()
+	client := k8s.BoundOrCurrent(r.Context()).Client()
 	if client == nil {
 		return false, false
 	}
@@ -117,6 +121,6 @@ func (a httpUpgradeAuthorizer) CanGetSubresource(group, resource, subresource st
 	return upgrade.EvidenceAuthorizationDecision{Allowed: allowed, Authoritative: authoritative}
 }
 
-func (a httpUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) []string {
-	return a.s.filterNamespacesByCanRead(a.r, group, resource, "list", namespaces)
+func (a httpUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) ([]string, bool) {
+	return a.s.filterNamespacesByCanReadDecision(a.r, group, resource, "list", namespaces)
 }

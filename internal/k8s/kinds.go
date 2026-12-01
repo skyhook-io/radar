@@ -49,6 +49,30 @@ var clusterOnlyKinds = map[string]ClusterOnlyKindInfo{
 	"customresourcedefinitions":       {"apiextensions.k8s.io", "customresourcedefinitions"},
 	"customresourcedefinition":        {"apiextensions.k8s.io", "customresourcedefinitions"},
 	"crd":                             {"apiextensions.k8s.io", "customresourcedefinitions"},
+	"validatingadmissionpolicies": {
+		"admissionregistration.k8s.io", "validatingadmissionpolicies",
+	},
+	"validatingadmissionpolicy": {
+		"admissionregistration.k8s.io", "validatingadmissionpolicies",
+	},
+	"validatingadmissionpolicybindings": {
+		"admissionregistration.k8s.io", "validatingadmissionpolicybindings",
+	},
+	"validatingadmissionpolicybinding": {
+		"admissionregistration.k8s.io", "validatingadmissionpolicybindings",
+	},
+	"mutatingadmissionpolicies": {
+		"admissionregistration.k8s.io", "mutatingadmissionpolicies",
+	},
+	"mutatingadmissionpolicy": {
+		"admissionregistration.k8s.io", "mutatingadmissionpolicies",
+	},
+	"mutatingadmissionpolicybindings": {
+		"admissionregistration.k8s.io", "mutatingadmissionpolicybindings",
+	},
+	"mutatingadmissionpolicybinding": {
+		"admissionregistration.k8s.io", "mutatingadmissionpolicybindings",
+	},
 }
 
 var clusterOnlyKindsByGroup = map[string]ClusterOnlyKindInfo{
@@ -107,6 +131,10 @@ func ClusterOnlyKindGVR(kind string) (group, resource string, ok bool) {
 // Returns (false, "", "") for namespaced kinds, unknown kinds, or when
 // discovery isn't available.
 func ClassifyKindScope(kind, group string) (clusterScoped bool, gvrGroup, gvrResource string) {
+	return GetResourceDiscovery().ClassifyKindScope(kind, group)
+}
+
+func (disc *ResourceDiscovery) ClassifyKindScope(kind, group string) (clusterScoped bool, gvrGroup, gvrResource string) {
 	if group != "" {
 		key := strings.ToLower(group) + "\x00" + strings.ToLower(kind)
 		if info, ok := clusterOnlyKindsByGroup[key]; ok {
@@ -121,7 +149,6 @@ func ClassifyKindScope(kind, group string) (clusterScoped bool, gvrGroup, gvrRes
 	if g, r, ok := ClusterOnlyKindGVR(kind); ok && (group == "" || group == g) {
 		return true, g, r
 	}
-	disc := GetResourceDiscovery()
 	if disc == nil {
 		return false, "", ""
 	}

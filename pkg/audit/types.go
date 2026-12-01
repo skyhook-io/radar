@@ -54,7 +54,7 @@ type CheckInput struct {
 	// coverage. Visible warnings establish failure even with partial coverage;
 	// a Failed volume's phase establishes it without any.
 	PVDeletionEventsComplete bool
-	// ClusterVersion is the K8s server version (e.g. "1.30"). Used for deprecated API checks.
+	// ClusterVersion is the K8s server version (e.g. "1.30"). Used for resource defaulting and deprecated API checks.
 	ClusterVersion string
 	// ServedAPIs lists API group/versions the cluster still serves (e.g. ["apps/v1", "batch/v1beta1"]).
 	// Used to detect deprecated APIs. Callers populate from discovery client.
@@ -62,6 +62,9 @@ type CheckInput struct {
 	// ConfigObjectRefs lists ConfigMaps and Secrets referenced by non-core
 	// resources that the typed Kubernetes structs above do not cover.
 	ConfigObjectRefs []ConfigObjectRef
+	// Namespaces carry the namespace-wide radarhq.io/ignore-checks opt-outs.
+	// Nil means not provided: no namespace opt-out is applied.
+	Namespaces []*corev1.Namespace
 
 	// Crossplane resources arrive unstructured because every provider ships
 	// its own CRDs — there's no typed Go schema to share across them. The
@@ -94,8 +97,8 @@ type CheckInput struct {
 	AllServices []*corev1.Service
 
 	// CloudNativePG CRDs arrive unstructured (no shared typed schema). Clusters
-	// are the subjects of the declarative-backup check; ScheduledBackups are the
-	// targets it looks for. Both nil when CNPG isn't installed or RBAC denies it.
+	// are the subjects of the CNPG checks; ScheduledBackups are the targets the
+	// declarative-backup check looks for. Both nil when CNPG isn't installed or RBAC denies it.
 	CNPGClusters         []*unstructured.Unstructured
 	CNPGScheduledBackups []*unstructured.Unstructured
 	// CNPGScheduledBackupsAuthoritative is true only when a synced cluster-wide
@@ -160,11 +163,15 @@ type ScanResults struct {
 	// means some subject was left unevaluated; a gap in supplemental evidence
 	// that still lets a finding fire is stated in that finding's message.
 	MissingInputs []string `json:"missingInputs,omitempty"`
-	// IgnoreChecksAnnotation names the per-resource opt-out annotation this
-	// Radar honors. Its presence is what tells a newer UI the opt-out exists.
+	// IgnoreChecksAnnotation names the opt-out annotation this Radar honors on
+	// resources. Its presence is what tells a newer UI the opt-out exists.
 	IgnoreChecksAnnotation string `json:"ignoreChecksAnnotation,omitempty"`
+	// NamespaceIgnoreChecks reports that this scan also honored the annotation
+	// on Namespace objects, which needs a synced cluster-wide Namespace list.
+	NamespaceIgnoreChecks bool `json:"namespaceIgnoreChecks,omitempty"`
 	// AnnotationIgnoredByNamespace maps checkID → namespace → distinct subjects
-	// whose findings were dropped by IgnoreChecksAnnotation, shaped like
+	// whose findings were dropped by IgnoreChecksAnnotation on the subject or
+	// its Namespace, shaped like
 	// EvaluatedByNamespace so ApplySettings filters both the same way.
 	AnnotationIgnoredByNamespace map[string]map[string]int `json:"annotationIgnoredByNamespace,omitempty"`
 	// GroupedChecks is the per-check remediation-queue rollup (one Check per

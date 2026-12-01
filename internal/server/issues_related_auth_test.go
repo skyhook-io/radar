@@ -26,7 +26,7 @@ func TestRESTCachedIssuesAuthorizeEvidenceAtReadGranularity(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"db"}}
 	perms.SetCanI("list", "", "secrets", "db", false)
-	s.permCache.Set("evidence-user", nil, perms)
+	s.seedUserPerms("evidence-user", nil, perms)
 	r := requestWithUser(http.MethodGet, "/api/issues/resource/widget/db/w", &auth.User{Username: "evidence-user"})
 	options := issues.RelatedIssueOptions{CanReadEvidence: s.issueEvidenceAccess(r)}
 	lookup := func(reads ...issues.EvidenceRead) int {
@@ -57,7 +57,7 @@ func TestRESTRelatedIssuesAuthorizeNodeClassSubject(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", karpenter.Group, "nodepools", "", true)
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 	r := requestWithUser(http.MethodGet, "/api/issues/resource/nodepool/_/compute", &auth.User{Username: "alice"})
 	access := s.issueRelatedResourceAccess(r)
 
@@ -84,7 +84,7 @@ func TestRESTRelatedIssuesAuthorizeMissingNodeClassEvidence(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", karpenter.Group, "nodepools", "", true)
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
-	s.permCache.Set("alice", nil, perms)
+	s.seedUserPerms("alice", nil, perms)
 	r := requestWithUser(http.MethodGet, "/api/issues/resource/nodepool/_/compute", &auth.User{Username: "alice"})
 	access := s.issueRelatedResourceAccess(r)
 	pool := issues.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: "compute"}
@@ -136,9 +136,10 @@ func relatedMissingNodeClassIssueForAuthTest(pool, nodeClass issues.Ref) []issue
 }
 
 func TestRESTPodTemplateEvidenceRequiresKindRead(t *testing.T) {
+	addPackageNamespaces(t, "test")
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
-	s.permCache.Set("template-reader", nil, perms)
+	s.seedUserPerms("template-reader", nil, perms)
 	r := requestWithUser(http.MethodGet, "/api/issues", &auth.User{Username: "template-reader"})
 	access := s.issueRelatedResourceAccess(r)
 	for _, tc := range []struct{ kind, group, resource string }{{"ReplicaSet", "apps", "replicasets"}, {"Job", "batch", "jobs"}, {"LimitRange", "", "limitranges"}} {
@@ -158,7 +159,7 @@ func TestTerminationInventoryFollowsReadGranularity(t *testing.T) {
 	initRelatedIssueAuthDiscovery(t)
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
-	s.permCache.Set("inventory-reader", nil, perms)
+	s.seedUserPerms("inventory-reader", nil, perms)
 	r := requestWithUser(http.MethodGet, "/api/issues?namespace=team", &auth.User{Username: "inventory-reader"})
 	access := s.issueEvidenceAccess(r)
 	for _, resource := range []struct{ group, resource string }{
@@ -171,6 +172,16 @@ func TestTerminationInventoryFollowsReadGranularity(t *testing.T) {
 		if access(issues.EvidenceRead{Group: resource.group, Resource: resource.resource, Namespace: "other", Verb: "list"}) {
 			t.Fatalf("another namespace's inventory was authorized: %+v", resource)
 		}
+	}
+	// A Velero storage location is read as its kind is: namespace access does not authorize it.
+	bsl := issues.EvidenceRead{Group: "velero.io", Resource: "backupstoragelocations", Namespace: "team", Verb: "list"}
+	perms.SetCanI("list", "velero.io", "backupstoragelocations", "team", false)
+	if access(bsl) {
+		t.Fatal("namespace access must not authorize a Velero storage location read")
+	}
+	perms.SetCanI("list", "velero.io", "backupstoragelocations", "team", true)
+	if !access(bsl) {
+		t.Fatal("a caller who may list storage locations must see findings resting on them")
 	}
 	for _, resource := range []struct{ group, resource string }{
 		{karpenter.Group, "nodepools"}, {"", "pods"}, {"apps", "deployments"}, {"apps", "statefulsets"}, {"apps", "daemonsets"},
@@ -215,7 +226,7 @@ func TestRESTIssuesHandlerUsesTerminationReadGranularity(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", gvr.Group, gvr.Resource, "team", true)
-	s.permCache.Set("termination-reader", nil, perms)
+	s.seedUserPerms("termination-reader", nil, perms)
 
 	for _, allowed := range []bool{false, true} {
 		perms.SetCanI("list", gvr.Group, gvr.Resource, "team", allowed)
@@ -308,8 +319,8 @@ func TestRESTIssuesCarryConditionalCleanup(t *testing.T) {
 // the issue through them.
 func TestRESTRelatedIssuesAuthorizeNetworkPolicyIsolationLinks(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("shop-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
-	s.permCache.Set("other-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
+	s.seedUserPerms("shop-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"shop"}})
+	s.seedUserPerms("other-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
 	svc := issues.Ref{Kind: "Service", Namespace: "shop", Name: "recommendation"}
 	links := []issuesapi.Ref{svc, {Kind: "Pod", Namespace: "shop", Name: "rec-a"}}
 	policyIssue := issues.Issue{

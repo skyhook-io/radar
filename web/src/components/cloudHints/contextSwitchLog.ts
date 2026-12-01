@@ -1,5 +1,3 @@
-// Kept free of API imports so the context-switch mutation in api/client can
-// record switches without an import cycle.
 import { safeGet, safeSet, session } from './hintStorage'
 
 // Context switching: three switches within ten minutes suggests someone

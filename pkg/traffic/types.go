@@ -3,12 +3,22 @@ package traffic
 
 import "time"
 
+// Flow.PortSource values. Empty means the port was observed.
+const (
+	PortSourceService         = "service"
+	PortSourceServiceMultiple = "serviceMultiple"
+)
+
 // Flow represents a single network flow between two endpoints.
 type Flow struct {
-	Source           Endpoint `json:"source"`
-	Destination      Endpoint `json:"destination"`
-	Protocol         string   `json:"protocol"` // tcp, udp, http, grpc
-	Port             int      `json:"port"`
+	Source      Endpoint `json:"source"`
+	Destination Endpoint `json:"destination"`
+	Protocol    string   `json:"protocol"` // tcp, udp, http, grpc
+	Port        int      `json:"port"`
+	// PortSource is set when Port was not observed but taken from the
+	// destination's Services: PortSourceService for their one port,
+	// PortSourceServiceMultiple (Port 0) when they declare several.
+	PortSource       string   `json:"portSource,omitempty"`
 	L7Protocol       string   `json:"l7Protocol,omitempty"` // HTTP, gRPC, DNS (if L7 visibility)
 	HTTPMethod       string   `json:"httpMethod,omitempty"`
 	HTTPPath         string   `json:"httpPath,omitempty"`
@@ -34,8 +44,12 @@ type Flow struct {
 	// BytesRecv follow that ordering rather than describing a caller and a callee.
 	// The graph draws these without an arrowhead: the traffic is real, only its
 	// direction is not known.
-	DirectionUnknown bool   `json:"directionUnknown,omitempty"`
-	Verdict          string `json:"verdict"` // forwarded, dropped, error
+	DirectionUnknown bool `json:"directionUnknown,omitempty"`
+	// LikelyOverlay marks node-to-node UDP, which on a VXLAN overlay is pod
+	// traffic already on the map, encapsulated. A guess: without the port it
+	// cannot be confirmed, and WireGuard or DNS between nodes match too.
+	LikelyOverlay bool   `json:"likelyOverlay,omitempty"`
+	Verdict       string `json:"verdict"` // forwarded, dropped, error; empty when the source reports none
 	// PolicyVerdict is the network plugin's own account of which policies
 	// decided this flow, when it reports one (Hubble does). It is the ground
 	// truth a static evaluation can only approximate, and it names policy
@@ -188,12 +202,13 @@ func (r EndpointRef) matches(e Endpoint) bool {
 
 // EndpointPair is one edge of the aggregation, keyed as AggregateFlows keys
 // it: the two endpoints, the port (zero when the source reports none), and
-// whether the direction is known.
+// whether the direction is known and the traffic is likely overlay.
 type EndpointPair struct {
 	Source           EndpointRef `json:"source"`
 	Destination      EndpointRef `json:"destination"`
 	Port             int         `json:"port"`
 	DirectionUnknown bool        `json:"directionUnknown,omitempty"`
+	LikelyOverlay    bool        `json:"likelyOverlay,omitempty"`
 }
 
 // FlowMatch selects the flows behind a graph node or edge: those between one
@@ -212,7 +227,7 @@ func (m *FlowMatch) Matches(f Flow) bool {
 	}
 	for _, p := range m.Pairs {
 		if p.Source.matches(f.Source) && p.Destination.matches(f.Destination) &&
-			p.Port == f.Port && p.DirectionUnknown == f.DirectionUnknown {
+			p.Port == f.Port && p.DirectionUnknown == f.DirectionUnknown && p.LikelyOverlay == f.LikelyOverlay {
 			return true
 		}
 	}
@@ -243,8 +258,12 @@ type FlowsResponse struct {
 	// it keeps the retrying behaviour it had. A client must not retry
 	// WarningPartial: the answer will not change, and the warning explains
 	// something the user needs to read rather than wait out. WarningIncomplete
-	// is not retried either.
+	// and WarningCluster are not retried either.
 	WarningKind string `json:"warningKind,omitempty"`
+	// WarningClusterScope is set when Warning includes a reason tied to keeping
+	// the map to this cluster in a metrics store shared by several, so a client
+	// can link to how that works and how to set this cluster's label.
+	WarningClusterScope bool `json:"warningClusterScope,omitempty"`
 	// CoveredSince is when Flows start being complete, set when a source read
 	// only its newest records and some of the window did not fit: Hubble
 	// returns at most NodeFlowLimit flows per node. Before it, traffic may be
@@ -274,15 +293,29 @@ const (
 	// came with, so it is shown beside them and not retried for, and it goes
 	// when they are filtered away.
 	WarningPartial = "partial"
+	// WarningCluster is about which cluster the traffic belongs to, in a
+	// metrics store shared by several: why none of it could be tied to this
+	// cluster, or that the flows shown may include other clusters'. It holds
+	// until the store or Radar's cluster labels change, so it is not retried.
+	WarningCluster = "cluster"
 )
+
+type ProtocolBytes struct {
+	BytesSent int64 `json:"bytesSent"`
+	BytesRecv int64 `json:"bytesRecv"`
+}
 
 // AggregatedFlow represents flows aggregated by service pair.
 type AggregatedFlow struct {
-	Source      Endpoint  `json:"source"`
-	Destination Endpoint  `json:"destination"`
-	Protocol    string    `json:"protocol"`
-	Port        int       `json:"port"`
-	FlowCount   int64     `json:"flowCount"`
+	Source          Endpoint                 `json:"source"`
+	Destination     Endpoint                 `json:"destination"`
+	Protocol        string                   `json:"protocol"`
+	Port            int                      `json:"port"`
+	PortSource      string                   `json:"portSource,omitempty"`
+	FlowCount       int64                    `json:"flowCount"`
+	BytesByProtocol map[string]ProtocolBytes `json:"bytesByProtocol,omitempty"`
+	// BytesSent and BytesRecv are the cross-protocol sums kept for compatibility.
+	// Display BytesByProtocol instead when more than one protocol is present.
 	BytesSent   int64     `json:"bytesSent"`
 	BytesRecv   int64     `json:"bytesRecv"`
 	Connections int64     `json:"connections"`
@@ -290,6 +323,9 @@ type AggregatedFlow struct {
 	// DirectionUnknown is set when the flows behind this edge could not be
 	// oriented; the graph then draws it without an arrowhead.
 	DirectionUnknown bool `json:"directionUnknown,omitempty"`
+	// LikelyOverlay edges hold only Flow.LikelyOverlay flows; the rest of the
+	// traffic between the same two ends is a separate edge.
+	LikelyOverlay bool `json:"likelyOverlay,omitempty"`
 	// L7 stats (if available)
 	L7Protocol   string `json:"l7Protocol,omitempty"` // HTTP, gRPC, DNS (from majority of flows)
 	RequestCount int64  `json:"requestCount,omitempty"`
@@ -350,7 +386,7 @@ type DetectionResult struct {
 
 // ClusterInfo contains cluster platform and CNI information.
 type ClusterInfo struct {
-	Platform    string `json:"platform"`    // rke2, gke, eks, aks, minikube, kind, docker-desktop, openshift, rancher, generic
+	Platform    string `json:"platform"`    // nkp, rke2, gke, eks, aks, nutanix, minikube, kind, docker-desktop, openshift, rancher, generic
 	CNI         string `json:"cni"`         // cilium, canal, calico, flannel, vpc-cni, azure-cni, gke-native, unknown
 	DataplaneV2 bool   `json:"dataplaneV2"` // GKE-specific: is Dataplane V2 enabled?
 	ClusterName string `json:"clusterName"` // Cluster name if available

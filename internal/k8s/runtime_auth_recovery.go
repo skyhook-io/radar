@@ -3,6 +3,7 @@ package k8s
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync/atomic"
@@ -30,7 +31,7 @@ var (
 	// values (a hung-plugin retry classifies "timeout", Helm handlers mark the
 	// cluster unreachable), and inferring exit from that string would kill the
 	// only reconnect path headless deployments have. Set on any auth-shaped
-	// disconnect, cleared only by a successful connect.
+	// disconnect, cleared by a successful connect or an explicit switch stop.
 	runtimeAuthRecoveryOwed atomic.Bool
 	// Wakes a sleeping worker so a new auth-loss episode isn't stuck waiting
 	// out the previous episode's backoff — worst case the 30min hung-plugin
@@ -82,14 +83,25 @@ func runRuntimeAuthRecovery() {
 		if !runtimeAuthRecoveryOwed.Load() {
 			return
 		}
-		status := GetConnectionStatus()
+		var status ConnectionStatus
+		var observedGen uint64
+		if !CaptureClusterReads(func() {
+			status = GetConnectionStatus()
+			observedGen = currentOperationGen()
+		}) {
+			interval = initialInterval
+			continue
+		}
+		if status.ErrorType == switchStoppedErrorType {
+			return
+		}
 		if status.State == StateConnected {
 			// The publish-side hook clears the debt on connect; this is a
 			// guard against direct status writes that bypass it.
 			runtimeAuthRecoveryOwed.Store(false)
 			return
 		}
-		if status.State == StateConnecting || activeContextOperations.Load() != 0 {
+		if status.State == StateConnecting {
 			// A connect attempt owns the moment (user-driven switch or retry);
 			// its failure republishes a disconnected status and the debt
 			// persists, so check again soon. Don't re-sleep the accumulated
@@ -100,7 +112,6 @@ func runRuntimeAuthRecovery() {
 			continue
 		}
 		contextName := status.Context
-		observedGen := currentOperationGen()
 		ctx, cancel := context.WithTimeout(context.Background(), connectionTestOperationTimeout())
 		err := getRuntimeAuthProbe()(ctx)
 		cancel()
@@ -198,9 +209,58 @@ func getRuntimeAuthReconnect() func(string, uint64) error {
 
 func reconnectRuntimeAuth(contextName string, observedOperationGen uint64) error {
 	if IsInCluster() {
-		return reinitializeCurrentContextIfOperationCurrent(contextName, observedOperationGen, InitAllSubsystems)
+		return reconnectInCluster(contextName, observedOperationGen, (*Connection).InitSubsystems)
 	}
 	return PerformContextSwitchIfOperationCurrent(contextName, observedOperationGen)
+}
+
+func reconnectInCluster(contextName string, observedOperationGen uint64, initialize func(*Connection, context.Context, func(string)) error) error {
+	reconnectStart := time.Now()
+	activeContextOperations.Add(1)
+	contextOpMu.Lock()
+	defer func() {
+		activeContextOperations.Add(-1)
+		contextOpMu.Unlock()
+	}()
+
+	operation := OperationContext()
+	if currentOperationGen() != observedOperationGen || !IsInCluster() || GetContextName() != contextName {
+		return ErrReconnectSuperseded
+	}
+
+	reportProgress("Restoring cluster caches...")
+	ResetAllSubsystems()
+	clientMu.RLock()
+	scopeOverride := namespaceScopeOverride
+	clientMu.RUnlock()
+	build := newCandidateOnCurrentClients(scopeOverride)
+
+	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
+	defer initCancel()
+	err := openCandidate(operation, build, AdmissionSwitch, "", func() error {
+		if err := initialize(build, initCtx, reportProgress); err != nil {
+			if currentOperationGen() != observedOperationGen {
+				return ErrReconnectSuperseded
+			}
+			return fmt.Errorf("subsystem init failed: %w", err)
+		}
+		return nil
+	}, func() error {
+		if currentOperationGen() != observedOperationGen {
+			return ErrReconnectSuperseded
+		}
+		reportProgress("Building topology...")
+		return nil
+	})
+	if err != nil {
+		build.Close()
+		if err == context.Canceled {
+			return ErrReconnectSuperseded
+		}
+		return err
+	}
+	log.Printf("[ops] In-cluster reconnect to %q COMPLETE (%v total)", contextName, time.Since(reconnectStart))
+	return nil
 }
 
 func setRuntimeAuthReconnect(fn func(string, uint64) error) {

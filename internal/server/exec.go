@@ -3,12 +3,15 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -30,6 +33,7 @@ func (s *Server) upgradeWebSocket(w http.ResponseWriter, r *http.Request) (*webs
 }
 
 const podExecHeartbeatInterval = 30 * time.Second
+const terminalCloseTimeout = time.Second
 
 // defaultShellScript is the built-in fallback command used when no shell is
 // requested explicitly via ?shell= and no override is set via --pod-shell-default.
@@ -94,25 +98,11 @@ func defaultExecCommand(override, fallback, podOS string) []string {
 	return []string{"sh", "-c", defaultShellScript}
 }
 
-// defaultContainerAnnotation is the client-side convention kubectl, k9s, and
-// Lens use to mark the "main" container of a multi-container pod. Service
-// meshes (Istio, Linkerd, ASM) set it during injection to point past their
-// sidecar — without it, an unspecified container defaults to containers[0],
-// which on a mesh pod is the distroless proxy with no shell.
-const defaultContainerAnnotation = "kubectl.kubernetes.io/default-container"
-
-// defaultExecContainer picks the container to target when the request doesn't
-// name one. It honors defaultContainerAnnotation (matching kubectl exec
-// behavior), falling back to the first container. Returns "" only for a pod
-// with no containers.
 func defaultExecContainer(pod *corev1.Pod) string {
-	if name := pod.Annotations[defaultContainerAnnotation]; name != "" {
-		for _, c := range pod.Spec.Containers {
-			if c.Name == name {
-				return name
-			}
-		}
+	if container := k8score.DefaultExecContainer(pod); container != "" {
+		return container
 	}
+	// An interactive terminal still needs a default for proxy-only gateway pods.
 	if len(pod.Spec.Containers) > 0 {
 		return pod.Spec.Containers[0].Name
 	}
@@ -179,11 +169,13 @@ func nodeLabelsLookupFor(client kubernetes.Interface) osNodeLabelsLookup {
 
 // ExecSession tracks an active exec WebSocket connection
 type ExecSession struct {
-	ID        string `json:"id"`
-	Namespace string `json:"namespace"`
-	Pod       string `json:"pod"`
-	Container string `json:"container"`
-	conn      *websocket.Conn
+	ID          string `json:"id"`
+	Namespace   string `json:"namespace"`
+	Pod         string `json:"pod"`
+	Container   string `json:"container"`
+	admissionID string
+	conn        *websocket.Conn
+	cancel      context.CancelFunc
 }
 
 // execSessionManager tracks active exec sessions
@@ -193,26 +185,104 @@ type execSessionManager struct {
 	nextID   int
 }
 
-var execManager = &execSessionManager{
-	sessions: make(map[string]*ExecSession),
+func newExecSessionManager() *execSessionManager {
+	return &execSessionManager{
+		sessions: make(map[string]*ExecSession),
+	}
 }
 
-// GetExecSessionCount returns the number of active exec sessions
-func GetExecSessionCount() int {
-	execManager.mu.RLock()
-	defer execManager.mu.RUnlock()
-	return len(execManager.sessions)
+func stopExecSession(session *ExecSession) {
+	if session.cancel != nil {
+		session.cancel()
+	}
+	if session.conn != nil {
+		_ = session.conn.Close()
+	}
 }
 
-// StopAllExecSessions closes all active exec WebSocket connections
-func StopAllExecSessions() {
-	execManager.mu.Lock()
-	defer execManager.mu.Unlock()
+func (m *execSessionManager) countForAdmission(admissionID string) int {
+	if m == nil || admissionID == "" {
+		return 0
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	count := 0
+	for _, session := range m.sessions {
+		if session.admissionID == admissionID {
+			count++
+		}
+	}
+	return count
+}
 
-	for id, session := range execManager.sessions {
-		log.Printf("Closing exec session %s (%s/%s)", id, session.Namespace, session.Pod)
-		session.conn.Close()
-		delete(execManager.sessions, id)
+func (m *execSessionManager) register(session *ExecSession, admission k8s.Admission, sessionDone <-chan struct{}) (string, bool) {
+	m.mu.Lock()
+	if m.sessions == nil {
+		m.sessions = make(map[string]*ExecSession)
+	}
+	m.nextID++
+	sessionID := fmt.Sprintf("exec-%d", m.nextID)
+	session.ID = sessionID
+	session.admissionID = admission.ID()
+	done := admission.Done()
+	if done != nil {
+		select {
+		case <-done:
+			// Not registered; the caller tells the terminal why and closes it.
+			m.mu.Unlock()
+			return sessionID, false
+		default:
+		}
+	}
+	m.sessions[sessionID] = session
+	m.mu.Unlock()
+
+	if done != nil {
+		go m.watchAdmission(sessionID, session, done, sessionDone)
+	}
+	return sessionID, true
+}
+
+func (m *execSessionManager) watchAdmission(sessionID string, session *ExecSession, admissionDone, sessionDone <-chan struct{}) {
+	select {
+	case <-admissionDone:
+		m.mu.Lock()
+		active := m.sessions[sessionID] == session
+		if active {
+			delete(m.sessions, sessionID)
+		}
+		m.mu.Unlock()
+		if active {
+			log.Printf("Closing exec session %s (%s/%s)", sessionID, session.Namespace, session.Pod)
+			stopExecSession(session)
+		}
+	case <-sessionDone:
+	}
+}
+
+func (m *execSessionManager) unregister(sessionID string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	m.mu.Unlock()
+}
+
+func (m *execSessionManager) stopAll() {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	sessions := make([]*ExecSession, 0, len(m.sessions))
+	for id, session := range m.sessions {
+		sessions = append(sessions, session)
+		delete(m.sessions, id)
+	}
+	m.mu.Unlock()
+	for _, session := range sessions {
+		log.Printf("Closing exec session %s (%s/%s)", session.ID, session.Namespace, session.Pod)
+		stopExecSession(session)
 	}
 }
 
@@ -244,8 +314,9 @@ func runPodExecHeartbeat(conn *websocket.Conn, interval time.Duration, done <-ch
 
 // wsWriter wraps a websocket connection to satisfy io.Writer
 type wsWriter struct {
-	conn *websocket.Conn
-	mu   sync.Mutex
+	wroteOutput atomic.Bool
+	conn        *websocket.Conn
+	mu          sync.Mutex
 }
 
 func (w *wsWriter) Write(p []byte) (int, error) {
@@ -259,6 +330,9 @@ func (w *wsWriter) Write(p []byte) (int, error) {
 	}
 	if err := w.conn.WriteMessage(websocket.TextMessage, data); err != nil {
 		return 0, err
+	}
+	if len(p) > 0 {
+		w.wroteOutput.Store(true)
 	}
 	return len(p), nil
 }
@@ -276,8 +350,31 @@ func (t *terminalSizeQueue) Next() *remotecommand.TerminalSize {
 	return &size
 }
 
+// errExecDisabled reads as a Kubernetes "forbidden" so callers that classify
+// exec failures treat it as a permission denial.
+var errExecDisabled = errors.New("forbidden: exec is disabled on this Radar instance (--disable-exec)")
+
+// requireExecEnabled rejects routes that run commands in Pods or start debug
+// shells when the operator started Radar with --disable-exec.
+func (s *Server) requireExecEnabled(w http.ResponseWriter) bool {
+	if k8s.ForceDisableExec {
+		s.writeError(w, http.StatusForbidden, "exec is disabled on this Radar instance (--disable-exec)")
+		return false
+	}
+	return true
+}
+
 // handlePodExec handles WebSocket connections for pod exec
 func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
+	if !s.requireExecEnabled(w) {
+		return
+	}
+	admission, ok := k8s.AdmissionFrom(r.Context())
+	if !ok {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, errCodeClusterUnavailable,
+			"Nothing was changed: Radar has no usable cluster connection right now. Try again once it is connected.")
+		return
+	}
 	namespace := chi.URLParam(r, "namespace")
 	podName := chi.URLParam(r, "name")
 	container := r.URL.Query().Get("container")
@@ -290,32 +387,33 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Register the session
-	execManager.mu.Lock()
-	execManager.nextID++
-	sessionID := fmt.Sprintf("exec-%d", execManager.nextID)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
 	session := &ExecSession{
-		ID:        sessionID,
 		Namespace: namespace,
 		Pod:       podName,
 		Container: container,
 		conn:      conn,
+		cancel:    cancel,
 	}
-	execManager.sessions[sessionID] = session
-	execManager.mu.Unlock()
+	sessionID, registered := s.execSessions.register(session, admission, ctx.Done())
+	if !registered {
+		sendWSError(conn, "The cluster connection changed while the terminal was opening. Open a new terminal.")
+		conn.Close()
+		return
+	}
 	log.Printf("Exec session %s started (%s/%s)", sessionID, namespace, podName)
 
 	// Ensure cleanup on exit
 	defer func() {
-		execManager.mu.Lock()
-		delete(execManager.sessions, sessionID)
-		execManager.mu.Unlock()
+		s.execSessions.unregister(sessionID)
 		conn.Close()
 		log.Printf("Exec session %s ended (%s/%s)", sessionID, namespace, podName)
 	}()
-	heartbeatDone := make(chan struct{})
-	defer close(heartbeatDone)
-	go runPodExecHeartbeat(conn, podExecHeartbeatInterval, heartbeatDone)
+	go func() {
+		runPodExecHeartbeat(conn, podExecHeartbeatInterval, ctx.Done())
+		cancel()
+	}()
 
 	// Get K8s client and config (impersonated when auth is enabled)
 	client := s.getClientForRequest(r)
@@ -333,19 +431,32 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 	// kubectl does. Pod-fetch failure is non-fatal: log, assume Linux, and let
 	// the apiserver apply its own containers[0] default.
 	var podOS string
-	if overrideShell == "" || container == "" {
-		pod, err := client.CoreV1().Pods(namespace).Get(r.Context(), podName, metav1.GetOptions{})
+	var podUID types.UID
+	expectedUID := types.UID(r.URL.Query().Get("uid"))
+	if overrideShell == "" || container == "" || expectedUID != "" {
+		pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+		if expectedUID != "" {
+			if err != nil {
+				sendWSError(conn, fmt.Sprintf("Could not verify the original Pod: %v", err))
+				return
+			}
+			if pod.UID != expectedUID {
+				closeWithWSError(conn, "pod_replaced", "The original Pod was replaced. Open its details to start a new terminal.")
+				return
+			}
+		}
 		if err != nil {
 			log.Printf("[exec] pod fetch failed for %s/%s (OS detection + container defaulting skipped): %v", k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(podName), err)
 		} else {
+			podUID = pod.UID
 			if overrideShell == "" {
-				podOS = detectPodOS(r.Context(), pod, nodeLabelsLookupFor(client))
+				podOS = detectPodOS(ctx, pod, nodeLabelsLookupFor(client))
 			}
 			if container == "" {
 				container = defaultExecContainer(pod)
-				execManager.mu.Lock()
+				s.execSessions.mu.Lock()
 				session.Container = container
-				execManager.mu.Unlock()
+				s.execSessions.mu.Unlock()
 				log.Printf("[exec] session %s defaulted to container %q for %s/%s", sessionID, container, k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(podName))
 			}
 		}
@@ -359,149 +470,151 @@ func (s *Server) handlePodExec(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Set up pipes for stdin
+	streamPodTerminal(ctx, conn, podUID, command[0], exec.StreamWithContext)
+}
+
+func streamPodTerminal(parent context.Context, conn *websocket.Conn, uid types.UID, executable string, stream func(context.Context, remotecommand.StreamOptions) error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	stdinReader, stdinWriter := io.Pipe()
-	defer stdinWriter.Close()
+	sizes := &terminalSizeQueue{resizeChan: make(chan remotecommand.TerminalSize, 1)}
+	sizes.resizeChan <- remotecommand.TerminalSize{Width: 80, Height: 24}
+	output := &wsWriter{conn: conn}
 
-	// Set up terminal size queue
-	sizeQueue := &terminalSizeQueue{
-		resizeChan: make(chan remotecommand.TerminalSize, 1),
-	}
-
-	// Send initial size
-	sizeQueue.resizeChan <- remotecommand.TerminalSize{Width: 80, Height: 24}
-
-	// Set up stdout/stderr writer
-	wsOut := &wsWriter{conn: conn}
-
-	// Run exec in goroutine
-	execDone := make(chan error, 1)
+	inputDone := make(chan struct{})
 	go func() {
-		err := exec.StreamWithContext(r.Context(), remotecommand.StreamOptions{
-			Stdin:             stdinReader,
-			Stdout:            wsOut,
-			Stderr:            wsOut,
-			Tty:               true,
-			TerminalSizeQueue: sizeQueue,
-		})
-		execDone <- err
-	}()
-
-	// Channel to receive WebSocket messages from reader goroutine
-	msgChan := make(chan []byte, 1)
-	readErrChan := make(chan error, 1)
-
-	// Read WebSocket messages in a separate goroutine
-	// Block on reads - use conn.Close() from watcher to unblock
-	go func() {
+		defer close(inputDone)
+		defer close(sizes.resizeChan)
+		defer stdinWriter.Close()
+		var reportedMalformed bool
 		for {
-			_, message, err := conn.ReadMessage()
+			_, frame, err := conn.ReadMessage()
 			if err != nil {
-				// Any error (including from Close()) means we're done
-				if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) &&
-					!websocket.IsUnexpectedCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					select {
-					case readErrChan <- err:
-					default:
-					}
+				if ctx.Err() == nil && !errors.Is(err, net.ErrClosed) && !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway, websocket.CloseNoStatusReceived) {
+					log.Printf("[exec] terminal WebSocket read failed: %v", err)
 				}
 				return
 			}
-			select {
-			case msgChan <- message:
-			default:
-				// Drop message if main loop isn't reading
-			}
-		}
-	}()
-
-	// Watch for exec completion - close connection to unblock reader
-	go func() {
-		select {
-		case err := <-execDone:
-			if err != nil {
-				errMsg := err.Error()
-				errorType := "exec_error"
-				if isShellNotFoundError(errMsg) {
-					errorType = "shell_not_found"
-				} else if looksLikeShellNotFound(errMsg) {
-					// Drift canary: the error has shell-not-found hallmarks but
-					// isShellNotFoundError's substring matcher didn't recognize
-					// it. Most likely kubelet/runc/containerd reworded the
-					// upstream error text. Log a breadcrumb so we notice before
-					// users start filing "Failed to connect" bugs. See the
-					// looksLikeShellNotFound doc comment for rationale.
-					log.Printf("[exec] WARNING: error looks shell-related but isShellNotFoundError did not match — kubelet error text may have drifted; update isShellNotFoundError patterns if this recurs. errMsg=%q", errMsg)
-				}
-				log.Printf("Exec failed (%s): %v", errorType, err)
-				sendWSErrorWithType(conn, errorType, errMsg)
-			}
-			// Give browser time to process the error message before closing.
-			// Without this delay, conn.Close() tears down TCP before the
-			// browser's onmessage fires, so the error never reaches the UI.
-			time.Sleep(200 * time.Millisecond)
-			conn.Close()
-		case <-r.Context().Done():
-			conn.Close()
-		}
-	}()
-
-	// Main loop - process messages until read error (watcher handles exec completion)
-	for {
-		select {
-		case err := <-readErrChan:
-			// WebSocket read error
-			if !websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-				log.Printf("WebSocket read error: %v", err)
-			}
-			goto cleanup
-		case message := <-msgChan:
 			var msg TerminalMessage
-			if err := json.Unmarshal(message, &msg); err != nil {
-				log.Printf("WebSocket: invalid terminal message: %v", err)
+			if err := json.Unmarshal(frame, &msg); err != nil {
+				if !reportedMalformed {
+					log.Printf("[exec] malformed terminal WebSocket message")
+					reportedMalformed = true
+				}
 				continue
 			}
-
 			switch msg.Type {
 			case "input":
-				stdinWriter.Write([]byte(msg.Data))
+				// A blocked Kubernetes stdin must backpressure the browser, not discard keystrokes.
+				if _, err := io.WriteString(stdinWriter, msg.Data); err != nil {
+					if errors.Is(err, io.ErrClosedPipe) {
+						drainTerminalPeer(conn)
+					}
+					return
+				}
 			case "resize":
-				// Drain any stale pending size so the new one isn't dropped.
-				// The initial 80x24 may still be buffered if StreamWithContext
-				// hasn't consumed it yet (K8s API connect is slower than local WS).
 				select {
-				case <-sizeQueue.resizeChan:
+				case <-sizes.resizeChan:
 				default:
 				}
-				sizeQueue.resizeChan <- remotecommand.TerminalSize{
-					Width:  msg.Cols,
-					Height: msg.Rows,
+				sizes.resizeChan <- remotecommand.TerminalSize{Width: msg.Cols, Height: msg.Rows}
+			}
+		}
+	}()
+
+	streamDone := make(chan struct{})
+	var streamErr error
+	go func() {
+		defer close(streamDone)
+		streamErr = stream(ctx, remotecommand.StreamOptions{Stdin: stdinReader, Stdout: output, Stderr: output, Tty: true, TerminalSizeQueue: sizes})
+	}()
+
+	select {
+	case <-streamDone:
+		if ctx.Err() == nil {
+			deadline := time.Now().Add(terminalCloseTimeout)
+			if streamErr != nil {
+				conn.SetWriteDeadline(deadline)
+				sendPodExecError(conn, streamErr, uid, executable, output.wroteOutput.Load())
+			}
+			if writeTerminalClose(conn, deadline) == nil {
+				// Release any blocked input so the sole reader can consume the peer's close reply.
+				stdinReader.Close()
+				select {
+				case <-inputDone:
+				case <-ctx.Done():
+				case <-time.After(time.Until(deadline)):
 				}
 			}
-		case <-r.Context().Done():
-			goto cleanup
 		}
+	case <-inputDone:
+	case <-ctx.Done():
 	}
+	cancel()
+	conn.Close()
+	stdinReader.Close()
+	<-inputDone
+	<-streamDone
+}
 
-cleanup:
-	close(sizeQueue.resizeChan)
-	stdinWriter.Close()
+func sendPodExecError(conn *websocket.Conn, err error, podUID types.UID, executable string, wroteOutput bool) {
+	errMsg := err.Error()
+	errorType := "exec_error"
+	if !wroteOutput && isShellNotFoundError(errMsg, executable) {
+		errorType = "shell_not_found"
+	} else if !wroteOutput && looksLikeShellNotFound(errMsg) {
+		// Drift canary: the error has shell-not-found hallmarks but
+		// isShellNotFoundError's substring matcher didn't recognize
+		// it. Most likely kubelet/runc/containerd reworded the
+		// upstream error text. Log a breadcrumb so we notice before
+		// users start filing "Failed to connect" bugs. See the
+		// looksLikeShellNotFound doc comment for rationale.
+		log.Printf("[exec] WARNING: error looks shell-related but isShellNotFoundError did not match — kubelet error text may have drifted; update isShellNotFoundError patterns if this recurs. errMsg=%q", errMsg)
+	}
+	log.Printf("Exec failed (%s): %v", errorType, err)
+	sendWSErrorWithType(conn, errorType, errMsg, podUID, executable)
 }
 
 func sendWSError(conn *websocket.Conn, msg string) {
-	sendWSErrorWithType(conn, "exec_error", msg)
+	closeWithWSError(conn, "exec_error", msg)
+}
+
+func closeWithWSError(conn *websocket.Conn, errorType, msg string) {
+	deadline := time.Now().Add(terminalCloseTimeout)
+	conn.SetWriteDeadline(deadline)
+	sendWSErrorWithType(conn, errorType, msg, "", "")
+	if writeTerminalClose(conn, deadline) == nil {
+		conn.SetReadDeadline(deadline)
+		drainTerminalPeer(conn)
+	}
+}
+
+func writeTerminalClose(conn *websocket.Conn, deadline time.Time) error {
+	return conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), deadline)
+}
+
+func drainTerminalPeer(conn *websocket.Conn) {
+	for {
+		if _, _, err := conn.NextReader(); err != nil {
+			return
+		}
+	}
 }
 
 // sendWSErrorWithType sends an error with a specific error type to help frontend distinguish error causes
-func sendWSErrorWithType(conn *websocket.Conn, errorType, msg string) {
+func sendWSErrorWithType(conn *websocket.Conn, errorType, msg string, podUID types.UID, executable string) {
 	errMsg := struct {
-		Type      string `json:"type"`
-		ErrorType string `json:"errorType,omitempty"`
-		Data      string `json:"data"`
+		Type       string    `json:"type"`
+		ErrorType  string    `json:"errorType,omitempty"`
+		Executable string    `json:"executable,omitempty"`
+		PodUID     types.UID `json:"podUID,omitempty"`
+		Data       string    `json:"data"`
 	}{
-		Type:      "error",
-		ErrorType: errorType,
-		Data:      msg,
+		Type:       "error",
+		ErrorType:  errorType,
+		Executable: executable,
+		PodUID:     podUID,
+		Data:       msg,
 	}
 	data, err := json.Marshal(errMsg)
 	if err != nil {
@@ -514,14 +627,25 @@ func sendWSErrorWithType(conn *websocket.Conn, errorType, msg string) {
 }
 
 // isShellNotFoundError detects errors indicating the shell binary is missing
-func isShellNotFoundError(errMsg string) bool {
+func isShellNotFoundError(errMsg, executable string) bool {
+	lower := strings.ToLower(errMsg)
+	if strings.Contains(lower, "chdir") || strings.Contains(lower, "working directory") {
+		return false
+	}
+	if isShellMissing(errMsg) || isCommandNotFound(errMsg) {
+		return true
+	}
+	// A missing working directory can also return ENOENT. Match the executable
+	// named by the runtime before assigning the error to the command.
+	if executable != "" && strings.Contains(lower, "no such file or directory") {
+		command := strings.ToLower(executable)
+		if strings.Contains(lower, `exec: "`+command+`": stat `+command+`:`) ||
+			strings.Contains(lower, `exec: "`+command+`": no such file or directory`) {
+			return true
+		}
+	}
 	patterns := []string{
-		"executable file not found",
-		"no such file or directory",
-		"command not found",
-		"oci runtime exec failed",
 		"executable not found",
-		"not found in $path",
 		// POSIX exit 127 = "command not found". Some runtime/kubelet
 		// combinations surface a missing shell as "command terminated with
 		// exit code 127" via the exec stream rather than as a structured
@@ -540,9 +664,8 @@ func isShellNotFoundError(errMsg string) bool {
 		"hcs::system::createprocess",
 		"the system cannot find the file",
 	}
-	errLower := strings.ToLower(errMsg)
 	for _, pattern := range patterns {
-		if strings.Contains(errLower, pattern) {
+		if strings.Contains(lower, pattern) {
 			return true
 		}
 	}
@@ -601,6 +724,9 @@ type NodeDebugResponse struct {
 
 // handleNodeDebug creates a privileged debug pod on a node
 func (s *Server) handleNodeDebug(w http.ResponseWriter, r *http.Request) {
+	if !s.requireExecEnabled(w) {
+		return
+	}
 	if !s.requireConnected(w) {
 		return
 	}
@@ -698,8 +824,10 @@ func (s *Server) handleNodeDebugCleanup(w http.ResponseWriter, r *http.Request) 
 
 // DebugContainerRequest is the request body for creating a debug container
 type DebugContainerRequest struct {
-	TargetContainer string `json:"targetContainer,omitempty"`
-	Image           string `json:"image,omitempty"`
+	PodUID            types.UID `json:"uid,omitempty"`
+	TargetContainer   string    `json:"targetContainer,omitempty"`
+	Image             string    `json:"image,omitempty"`
+	ReturnImmediately bool      `json:"returnImmediately,omitempty"`
 }
 
 // DebugContainerResponse is the response after creating a debug container
@@ -711,6 +839,9 @@ type DebugContainerResponse struct {
 
 // handleCreateDebugContainer creates an ephemeral debug container in a pod
 func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Request) {
+	if !s.requireExecEnabled(w) {
+		return
+	}
 	namespace := chi.URLParam(r, "namespace")
 	podName := chi.URLParam(r, "name")
 
@@ -730,17 +861,29 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 	ec, err := k8s.CreateEphemeralContainerWithClient(r.Context(), k8s.EphemeralContainerOptions{
 		Namespace:       namespace,
 		PodName:         podName,
+		PodUID:          req.PodUID,
 		TargetContainer: req.TargetContainer,
 		Image:           s.resolveDebugImage(req.Image),
 	}, client)
 	if err != nil {
 		errMsg := err.Error()
-		if strings.Contains(errMsg, "not found") {
+		if apierrors.IsForbidden(err) {
+			s.writeError(w, http.StatusForbidden, errMsg)
+			return
+		}
+		if apierrors.IsConflict(err) {
+			s.writeError(w, http.StatusConflict, errMsg)
+			return
+		}
+		if apierrors.IsNotFound(err) {
 			s.writeError(w, http.StatusNotFound, errMsg)
 			return
 		}
-		if strings.Contains(errMsg, "ephemeral containers are disabled") ||
-			strings.Contains(errMsg, "ephemeralcontainers") {
+		if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
+			s.writeError(w, http.StatusBadRequest, errMsg)
+			return
+		}
+		if strings.Contains(errMsg, "ephemeral containers are disabled") {
 			s.writeError(w, http.StatusBadRequest, "ephemeral containers are not enabled on this cluster")
 			return
 		}
@@ -749,12 +892,13 @@ func (s *Server) handleCreateDebugContainer(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Wait for container to be running (with timeout)
-	err = k8s.WaitForEphemeralContainer(r.Context(), namespace, podName, ec.Name, 30*time.Second)
-	status := "running"
-	if err != nil {
-		status = "pending"
-		log.Printf("[exec] Debug container %s created but not yet running: %v", ec.Name, err)
+	status := "pending"
+	if !req.ReturnImmediately {
+		if err = k8score.WaitForEphemeralContainer(r.Context(), client, namespace, podName, ec.Name, 30*time.Second); err == nil {
+			status = "running"
+		} else {
+			log.Printf("[exec] Debug container %s created but not yet running: %v", ec.Name, err)
+		}
 	}
 
 	s.writeJSON(w, DebugContainerResponse{

@@ -24,6 +24,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 )
@@ -38,12 +39,70 @@ func resourceIssuesRequest(t *testing.T, s *Server, path string) *httptest.Respo
 	return w
 }
 
+func TestIssuesAPICompletedPodsRemainQuiet(t *testing.T) {
+	completed := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "completed", Namespace: "batch"},
+		Status: corev1.PodStatus{Phase: corev1.PodSucceeded, Conditions: []corev1.PodCondition{{
+			Type: corev1.PodReady, Status: corev1.ConditionFalse, Reason: "PodCompleted",
+		}}},
+	}
+	failed := completed.DeepCopy()
+	failed.Name = "failed"
+	failed.Status.Phase = corev1.PodFailed
+	failed.Status.Conditions[0].Reason = "PodFailed"
+	useTestResourceCache(t, fake.NewClientset(completed, failed))
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynamicfake.NewSimpleDynamicClient(scheme, completed, failed)
+	if err := k8s.InitTestDynamicResourceCache(dyn, []k8s.APIResource{{Version: "v1", Kind: "Pod", Name: "pods", Namespaced: true, Verbs: []string{"get", "list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+	gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	if _, err := k8s.GetDynamicResourceCache().ListBlocking(gvr, "batch", 2*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"none", "proxy"} {
+		t.Run(mode, func(t *testing.T) {
+			s := newAuthServer(auth.Config{Mode: mode})
+			var user *auth.User
+			if mode == "proxy" {
+				user = &auth.User{Username: "batch-user"}
+				s.seedUserPerms(user.Username, nil, &auth.UserPermissions{AllowedNamespaces: []string{"batch"}})
+			}
+			for range 2 {
+				w := httptest.NewRecorder()
+				s.handleIssues(w, requestWithUser(http.MethodGet, "/api/issues?namespaces=batch&kind=Pod", user))
+				if w.Code != http.StatusOK {
+					t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+				}
+				var response issuesapi.Response
+				if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+					t.Fatal(err)
+				}
+				failedReported := false
+				for _, issue := range response.Issues {
+					if issue.Name != failed.Name {
+						t.Errorf("completed Pod must not appear in Issues: %s", w.Body.String())
+					}
+					failedReported = failedReported || (issue.Name == failed.Name && issue.Severity == issues.SeverityCritical)
+				}
+				if !failedReported {
+					t.Fatalf("failed Pod must remain critical: %s", w.Body.String())
+				}
+			}
+		})
+	}
+}
+
 // Namespaced issues follow the drawer: namespace access opens a Deployment,
 // so it opens the Deployment's issues too, with no per-kind check.
 // Fixture: TestMain seeds Deployment broken/stuck-app with no available replicas.
 func TestResourceIssuesFollowTheDrawersNamespaceAccess(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/broken/stuck-app?group=apps&coverage=1")
 	if w.Code != http.StatusOK {
@@ -63,7 +122,7 @@ func TestResourceIssuesFollowTheDrawersNamespaceAccess(t *testing.T) {
 		t.Fatalf("plural kind: status %d (body %s)", w.Code, w.Body.String())
 	}
 
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"other"}})
 	if w := resourceIssuesRequest(t, s, "/api/issues/resource/Deployment/broken/stuck-app?group=apps"); w.Code != http.StatusForbidden {
 		t.Fatalf("no namespace access: status %d, want 403", w.Code)
 	}
@@ -73,7 +132,7 @@ func TestIssueSubjectAccessFollowsTheDrawer(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	perms.SetCanI("get", "", "secrets", "team-a", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	access := s.issueSubjectAccess(requestWithUser(http.MethodGet, "/", &auth.User{Username: "pg-user"}))
 
 	if !access(issues.Ref{Group: "apps", Kind: "Deployment", Namespace: "team-a", Name: "web"}) {
@@ -101,7 +160,7 @@ func TestIssueEvidenceAccessFollowsReadGranularity(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}}
 	perms.SetCanI("list", "", "secrets", "team-a", false)
 	perms.SetCanI("list", "", "nodes", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	access := s.issueEvidenceAccess(requestWithUser(http.MethodGet, "/", &auth.User{Username: "pg-user"}))
 
 	if !access(issues.EvidenceRead{Resource: "pods", Namespace: "team-a", Verb: "list"}) {
@@ -138,7 +197,7 @@ func TestIssuesListWithholdsSecretsTheCallerCantRead(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"vault"}}
 	perms.SetCanI("get", "", "secrets", "vault", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	secretIssue := func() bool {
 		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=vault")
@@ -168,7 +227,7 @@ func TestIssuesListWithholdsSecretsTheCallerCantRead(t *testing.T) {
 }
 
 func TestResourceIssuesCoverageOfAnUnwatchedKind(t *testing.T) {
-	if got := resourceIssuesCoverage("Widget", "example.com", "pg"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "pg"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage %q, want notWatched before discovery is ready", got)
 	}
 }
@@ -184,10 +243,10 @@ func TestResourceIssuesCoverageOfAKindTheClusterDoesNotServe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(k8s.ResetTestDynamicState)
-	if got := resourceIssuesCoverage("Widget", "example.com", "pg"); got != resourceIssuesCoverageUnknownKind {
+	if got := resourceIssuesCoverage(k8s.Current(), "Widget", "example.com", "pg"); got != resourceIssuesCoverageUnknownKind {
 		t.Fatalf("coverage %q, want unknownKind for a kind discovery doesn't serve", got)
 	}
-	if got := resourceIssuesCoverage("Application", "argoproj.io", "pg"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Application", "argoproj.io", "pg"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage %q, want notWatched for a served kind with no watch", got)
 	}
 }
@@ -210,10 +269,10 @@ func TestResourceIssuesCoverageOfAKindWatchedElsewhere(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("InitScopedTestResourceCache: %v", err)
 	}
-	if got := resourceIssuesCoverage("Deployment", "apps", "broken"); got != resourceIssuesCoverageNotWatched {
+	if got := resourceIssuesCoverage(k8s.Current(), "Deployment", "apps", "broken"); got != resourceIssuesCoverageNotWatched {
 		t.Fatalf("coverage in an unwatched namespace %q, want notWatched", got)
 	}
-	if got := resourceIssuesCoverage("Deployment", "apps", "default"); got != resourceIssuesCoverageOK {
+	if got := resourceIssuesCoverage(k8s.Current(), "Deployment", "apps", "default"); got != resourceIssuesCoverageOK {
 		t.Fatalf("coverage in the watched namespace %q, want ok", got)
 	}
 }
@@ -236,7 +295,7 @@ func TestResourceIssuesCountNodeIssuesTheListGateDropped(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", "", "nodes", "", true)
 	perms.SetCanI("list", "", "nodes", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/Node/_/n1?coverage=1")
 	if w.Code != http.StatusOK {
@@ -280,7 +339,7 @@ func TestResourceIssuesCountWithheldWithAndWithoutTheGroupParam(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", "rbac.authorization.k8s.io", "clusterrolebindings", "", true)
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "clusterrolebindings", "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 
 	for _, path := range []string{
 		"/api/issues/resource/ClusterRoleBinding/_/dangling?coverage=1",
@@ -308,7 +367,7 @@ func TestResourceIssuesCountWithheldWithAndWithoutTheGroupParam(t *testing.T) {
 
 func TestResourceIssuesUnresolvedKindUsesPreflight(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.seedUserPerms("pg-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/NewWidget/broken/new?group=widgets.example.io&coverage=1")
 	if w.Code != http.StatusOK {
 		t.Fatalf("unresolved kind: status=%d body=%s", w.Code, w.Body.String())
@@ -412,9 +471,9 @@ func TestSecretDerivedFindingsDegradeWithoutSecretAccess(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
 	perms.SetCanI("get", "", "secrets", "shop", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("pg-user", nil, perms)
+	env.srv.seedUserPerms("pg-user", nil, perms)
 
 	findings := func() (stale *issues.Issue, tls bool) {
 		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=shop")
@@ -502,7 +561,7 @@ func TestDashboardClusterScopedProblemsNeedListOnTheKind(t *testing.T) {
 	env := newAuthTestServer(t)
 	perms := &auth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "rbac.authorization.k8s.io", "clusterrolebindings", "", false)
-	env.srv.permCache.Set("pod-reader", nil, perms)
+	env.srv.seedUserPerms("pod-reader", nil, perms)
 
 	dangling := func() bool {
 		resp := env.authGet(t, "/api/dashboard", "pod-reader", "")
@@ -559,7 +618,7 @@ func TestResourceIssuesCountsWithheldTerminatingClusterCR(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", gvr.Group, gvr.Resource, "", true)
 	perms.SetCanI("list", gvr.Group, gvr.Resource, "", false)
-	s.permCache.Set("pg-user", nil, perms)
+	s.seedUserPerms("pg-user", nil, perms)
 	w := resourceIssuesRequest(t, s, "/api/issues/resource/ClusterWidget/_/stuck?coverage=1&group="+gvr.Group)
 	if w.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -579,5 +638,158 @@ func TestResourceIssuesCountsWithheldTerminatingClusterCR(t *testing.T) {
 	}
 	if len(response.Issues) != 1 || response.Issues[0].Category != issuesapi.CategoryTerminationStuck || response.Withheld != nil {
 		t.Fatalf("the list grant must expose the termination issue: %s", w.Body.String())
+	}
+}
+
+// A Kueue queue check needs the ClusterQueue, which the server authorizes by
+// one cluster-scoped permission; a caller without it gets "not checked" on the
+// pages of the queue and its runs, never an empty "none".
+func TestResourceIssuesReportAKueueQueueCheckTheCallerCannotMake(t *testing.T) {
+	restoreFixtureCache(t)
+	k8s.ResetResourceCache()
+	if err := k8s.InitTestResourceCache(fake.NewClientset()); err != nil {
+		t.Fatal(err)
+	}
+	k8s.ResetTestDynamicState()
+	t.Cleanup(k8s.ResetTestDynamicState)
+	lqGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: "v1beta2", Resource: "localqueues"}
+	wlGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: "v1beta2", Resource: "workloads"}
+	cqGVR := schema.GroupVersionResource{Group: "kueue.x-k8s.io", Version: "v1beta2", Resource: "clusterqueues"}
+	old := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	obj := func(gvr schema.GroupVersionResource, kind, namespace, name string, spec map[string]any, conditions []any) *unstructured.Unstructured {
+		u := &unstructured.Unstructured{Object: map[string]any{"apiVersion": gvr.Group + "/" + gvr.Version, "kind": kind, "spec": spec, "status": map[string]any{"conditions": conditions}}}
+		u.SetNamespace(namespace)
+		u.SetName(name)
+		u.SetUID(types.UID(kind + "-" + name))
+		u.SetGeneration(1)
+		u.SetCreationTimestamp(metav1.NewTime(time.Now().Add(-time.Hour)))
+		return u
+	}
+	cond := func(t, status, reason, message string) map[string]any {
+		return map[string]any{"type": t, "status": status, "reason": reason, "message": message, "observedGeneration": int64(1), "lastTransitionTime": old}
+	}
+	lq := obj(lqGVR, "LocalQueue", "team", "q", map[string]any{"clusterQueue": "gpu", "stopPolicy": "None"}, []any{cond("Active", "False", "ClusterQueueIsInactive", "Can't submit new workloads to clusterQueue")})
+	wl := obj(wlGVR, "Workload", "team", "w", map[string]any{"queueName": "q"}, []any{cond("QuotaReserved", "False", "Inadmissible", "ClusterQueue gpu is inactive")})
+	cq := obj(cqGVR, "ClusterQueue", "", "gpu", map[string]any{"stopPolicy": "None"}, []any{cond("Active", "False", "FlavorNotFound", "Can't admit new workloads: references missing ResourceFlavor(s): gpu.")})
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		lqGVR: "LocalQueueList", wlGVR: "WorkloadList", cqGVR: "ClusterQueueList",
+	}, lq, wl, cq)
+	if err := k8s.InitTestDynamicResourceCache(client, []k8s.APIResource{
+		{Group: lqGVR.Group, Version: lqGVR.Version, Kind: "LocalQueue", Name: lqGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"list", "watch"}},
+		{Group: wlGVR.Group, Version: wlGVR.Version, Kind: "Workload", Name: wlGVR.Resource, Namespaced: true, IsCRD: true, Verbs: []string{"list", "watch"}},
+		{Group: cqGVR.Group, Version: cqGVR.Version, Kind: "ClusterQueue", Name: cqGVR.Resource, IsCRD: true, Verbs: []string{"list", "watch"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// No pre-warm: the Issues read itself starts the namespace informers.
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+	perms.SetCanI("list", cqGVR.Group, cqGVR.Resource, "", false)
+	perms.SetCanI("get", cqGVR.Group, cqGVR.Resource, "", false)
+	s.seedUserPerms("pg-user", nil, perms)
+	for _, path := range []string{
+		"/api/issues/resource/LocalQueue/team/q?coverage=1&group=kueue.x-k8s.io",
+		"/api/issues/resource/Workload/team/w?coverage=1&group=kueue.x-k8s.io",
+	} {
+		var w *httptest.ResponseRecorder
+		var response ResourceIssuesResponse
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+			w = resourceIssuesRequest(t, s, path)
+			if w.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s", path, w.Code, w.Body.String())
+			}
+			response = ResourceIssuesResponse{}
+			if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if len(response.Unchecked) == 1 && response.Unchecked[0].Reason == issuesapi.UncheckedReasonCallerAccessDenied || time.Now().After(deadline) {
+				break
+			}
+		}
+		if len(response.Issues) != 0 || len(response.Unchecked) != 1 || response.Unchecked[0].Source != issuesapi.UncheckedSourceKueue || response.Unchecked[0].Reason != issuesapi.UncheckedReasonCallerAccessDenied {
+			t.Fatalf("%s: want an unchecked Kueue queue check, not an all-clear: %s", path, w.Body.String())
+		}
+		if strings.Contains(w.Body.String(), "subjects") || strings.Contains(w.Body.String(), "FlavorNotFound") {
+			t.Fatalf("%s leaks internal subjects or the ClusterQueue's state: %s", path, w.Body.String())
+		}
+	}
+
+	// With the permission, the LocalQueue row shows and nothing is unchecked.
+	perms.SetCanI("list", cqGVR.Group, cqGVR.Resource, "", true)
+	perms.SetCanI("get", cqGVR.Group, cqGVR.Resource, "", true)
+	// The first ClusterQueue read starts its informer; until it syncs the
+	// LocalQueue page says so instead of "none".
+	var w *httptest.ResponseRecorder
+	var response ResourceIssuesResponse
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		w = resourceIssuesRequest(t, s, "/api/issues/resource/LocalQueue/team/q?coverage=1&group=kueue.x-k8s.io")
+		response = ResourceIssuesResponse{}
+		if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if len(response.Issues) > 0 || time.Now().After(deadline) {
+			break
+		}
+		if len(response.Unchecked) != 1 || response.Unchecked[0].Reason != issuesapi.UncheckedReasonSyncPending {
+			t.Fatalf("while ClusterQueues load the page must say so: %s", w.Body.String())
+		}
+	}
+	if len(response.Issues) != 1 || response.Issues[0].Reason != issues.ReasonKueueClusterQueueInactive || len(response.Unchecked) != 0 {
+		t.Fatalf("a caller who can list ClusterQueues gets the row: %s", w.Body.String())
+	}
+}
+
+// The DNS context carries raw kube-system config. A caller limited to some
+// namespaces needs kube-system among them as well as the ConfigMap read.
+func TestIssuesDNSContextNeedsKubeSystemInAllowedNamespaces(t *testing.T) {
+	restoreFixtureCache(t)
+	k8s.ResetResourceCache()
+	client := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"},
+			Data:       map[string]string{"Corefile": ".:53 {\n  rewrite name a.example a.default.svc.cluster.local\n}\n"},
+		},
+		&corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "dns-failure", Namespace: "shop"},
+			Type:       corev1.EventTypeWarning,
+			Reason:     "Failed",
+			Message:    "lookup payments.shop.svc.cluster.local: no such host",
+		},
+	)
+	if err := k8s.InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+
+	rules := func(allowed []string) []issuesapi.ClusterDNSRule {
+		perms := &auth.UserPermissions{AllowedNamespaces: allowed}
+		perms.SetCanI("list", "", "configmaps", "kube-system", true)
+		s.seedUserPerms("pg-user", nil, perms)
+		w := resourceIssuesRequest(t, s, "/api/issues?namespaces=shop")
+		if w.Code != http.StatusOK {
+			t.Fatalf("status %d (body %s)", w.Code, w.Body.String())
+		}
+		var resp struct {
+			ClusterContext *issuesapi.ClusterContext `json:"cluster_context"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if resp.ClusterContext == nil || resp.ClusterContext.DNSConfig == nil {
+			if strings.Contains(w.Body.String(), "a.example") {
+				t.Fatalf("rule text leaked outside cluster_context: %s", w.Body.String())
+			}
+			return nil
+		}
+		return resp.ClusterContext.DNSConfig.Rules
+	}
+
+	if got := rules([]string{"shop"}); got != nil {
+		t.Fatalf("a caller without kube-system among its namespaces got its config: %+v", got)
+	}
+	got := rules([]string{"shop", "kube-system"})
+	if len(got) != 1 || !strings.Contains(got[0].Text, "rewrite name a.example") {
+		t.Fatalf("a caller with kube-system access lost the stored rule: %+v", got)
 	}
 }

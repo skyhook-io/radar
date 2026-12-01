@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -38,7 +39,7 @@ func Classify(in classifyInput) issuesapi.Category {
 			// Pod Security admission (built-in PSA) is NOT a webhook — don't
 			// mislabel it as such.
 			return issuesapi.CategoryPodSecurityViolation
-		case "WebhookDenied", "WebhookUnavailable":
+		case "WebhookDenied", "WebhookUnavailable", "CreateTimeout":
 			return issuesapi.CategoryAdmissionWebhookBlocking
 		case "RBACForbidden":
 			return issuesapi.CategoryRBACForbidden
@@ -56,7 +57,8 @@ func Classify(in classifyInput) issuesapi.Category {
 		// config/resource reference.
 		switch in.Reason {
 		case "Missing backend Service", "Missing backend Service port",
-			"Missing ALB action annotation", "Invalid ALB action annotation":
+			"Missing ALB action annotation", "Invalid ALB action annotation",
+			k8s.TraefikRouterMissingServiceReason, k8s.TraefikRouterMissingMiddlewareReason:
 			return issuesapi.CategoryIngressBackendMissing
 		case "Missing IngressClass":
 			return issuesapi.CategoryIngressClassMissing
@@ -76,12 +78,30 @@ func Classify(in classifyInput) issuesapi.Category {
 
 	case SourceCondition:
 		switch in.Reason {
+		case ReasonVeleroServerNotRunning:
+			// Filed on the server's Deployment, but what stops is backups.
+			return issuesapi.CategoryBackupStalled
+		case ReasonCertificateRenewalFailed:
+			return issuesapi.CategoryCertificateRenewalFailed
 		case ReasonKarpenterNodePoolNotReady,
 			ReasonKarpenterNodeClassNotReady,
 			ReasonKarpenterNodeClassNotFound,
 			ReasonKarpenterNodeClassKindNotInstalled,
 			ReasonKarpenterNodeClaimProvisioningFailed:
 			return issuesapi.CategoryNodeProvisioningFail
+		}
+		switch in.Reason {
+		case ReasonKueueResourceUnavailable,
+			ReasonKueueNamespaceNotEligible,
+			ReasonKueueLocalQueueMissing,
+			ReasonKueueClusterQueueMissing,
+			ReasonKueueClusterQueueInactive,
+			ReasonKueueInvalidWorkload,
+			ReasonKueueAdmissionCheckRejected,
+			ReasonKueueDeactivatedByKueue:
+			return issuesapi.CategoryQueueAdmissionBlocked
+		case ReasonKueueRequeuingLimitExceeded, ReasonKueueMaximumExecutionTimeExceeded:
+			return issuesapi.CategoryBatchRunStopped
 		}
 		// Generic CRD .status.conditions[]=False fallback. Discriminate the
 		// well-known controller families by API group.
@@ -113,6 +133,14 @@ func Classify(in classifyInput) issuesapi.Category {
 				return issuesapi.CategoryGatewayRouteInvalid
 			}
 			return issuesapi.CategoryOperatorConditionFail
+		case g == "longhorn.io":
+			switch in.Reason {
+			case ReasonLonghornVolumeFaulted:
+				return issuesapi.CategoryVolumeFaulted
+			case ReasonLonghornVolumeDegraded:
+				return issuesapi.CategoryVolumeDegraded
+			}
+			return issuesapi.CategoryOperatorConditionFail
 		case g == "apiregistration.k8s.io" && in.Kind == "APIService":
 			return issuesapi.CategoryAPIServiceUnavailable
 		case g == "velero.io":
@@ -127,7 +155,8 @@ func Classify(in classifyInput) issuesapi.Category {
 			// under backup_failed it renders as "Backup failed" above a message
 			// saying the run is still in progress, and points at the wrong fix:
 			// you look at the controller, not at an error the run never produced.
-			if in.Reason == ReasonVeleroRunStalled {
+			switch in.Reason {
+			case ReasonVeleroRunStalled, ReasonVeleroScheduleLate, ReasonVeleroScheduleHeld, ReasonVeleroScheduleNotValidated:
 				return issuesapi.CategoryBackupStalled
 			}
 			return issuesapi.CategoryBackupFailed
@@ -159,13 +188,24 @@ func Classify(in classifyInput) issuesapi.Category {
 			return issuesapi.CategoryOperatorConditionFail
 		case g == "external-secrets.io":
 			return issuesapi.CategorySecretSyncFailed
+		case g == "bitnami.com":
+			// Only a SealedSecret whose Synced condition is False failed to
+			// PRODUCE its Secret (e.g. "no key could decrypt") — that is the
+			// secret-production failure the producer root-cause link keys on, the
+			// same bucket as External Secrets. Any other condition type (Ready,
+			// Available, …) or other bitnami.com kind is generic: don't mislabel
+			// it "secret sync failed" or make it a secret-producer root.
+			if in.Kind == "SealedSecret" && conditionTypeFromReason(in.Reason) == "Synced" {
+				return issuesapi.CategorySecretSyncFailed
+			}
+			return issuesapi.CategoryOperatorConditionFail
 		case g == "keda.sh":
 			return issuesapi.CategoryHPALimitedOrFailed
 		case strings.Contains(g, "karpenter"):
 			return issuesapi.CategoryNodeProvisioningFail
 		case strings.Contains(g, "crossplane.io"):
 			return issuesapi.CategoryCrossplaneReconcile
-		case g == "source.toolkit.fluxcd.io" || g == "image.toolkit.fluxcd.io" || g == "notification.toolkit.fluxcd.io":
+		case g == "source.toolkit.fluxcd.io" || g == "source.extensions.fluxcd.io" || g == "image.toolkit.fluxcd.io" || g == "notification.toolkit.fluxcd.io":
 			// Source objects (GitRepository/OCIRepository/HelmRepository/…) fail
 			// at the fetch/render stage, so render_failed is the right default.
 			// Reasons here arrive as condTypeReason display strings ("Ready:
@@ -185,6 +225,15 @@ func Classify(in classifyInput) issuesapi.Category {
 	return issuesapi.CategoryUnknown
 }
 
+// conditionTypeFromReason extracts the condition type from a condTypeReason-encoded
+// string: "Synced: UnsealError" or "Ready=False" → "Synced" / "Ready".
+func conditionTypeFromReason(reason string) string {
+	if i := strings.IndexAny(reason, ":="); i >= 0 {
+		return strings.TrimSpace(reason[:i])
+	}
+	return strings.TrimSpace(reason)
+}
+
 // classifyProblem handles the broad source=problem channel (radar's per-kind
 // detection). Split out to keep Classify readable.
 func classifyProblem(in classifyInput) issuesapi.Category {
@@ -200,12 +249,12 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		return issuesapi.CategoryGitOpsStale
 	}
 	switch in.Reason {
-	case "CoreDNS NXDOMAIN override", "CoreDNS service DNS rewrite":
-		return issuesapi.CategoryDNSFailure
 	case "DuplicateEnvVar", "StaleSecretEnv":
 		return issuesapi.CategoryInvalidConfiguration
 	case k8s.NetworkPolicyDenyAllIngressReason:
 		return issuesapi.CategoryNetworkPolicyDenied
+	case k8s.TLSCertificateExpiredReason, k8s.TLSCertificateNotYetValidReason, k8s.TLSCertificateExpiringReason:
+		return issuesapi.CategoryCertificateNotReady
 	case "Missing referenced Service":
 		return issuesapi.CategoryMissingConfigRef
 	case "Service port mismatch":
@@ -219,6 +268,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		if in.Reason == "OOMKilled" {
 			return issuesapi.CategoryOOMKilled
 		}
+		if in.Reason == health.PodEvictedReason {
+			return issuesapi.CategoryPodEvicted
+		}
 		switch in.Reason {
 		case "ImagePullBackOff", "ErrImagePull", "InvalidImageName", "ImageInspectError":
 			return issuesapi.CategoryImagePullFailed
@@ -231,7 +283,7 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 			return issuesapi.CategoryHighRestart
 		case "LivenessProbeFailed", "LivenessProbeInvalid":
 			return issuesapi.CategoryLivenessProbeFail
-		case "ReadinessProbeFailed", "ReadinessProbeInvalid":
+		case "ReadinessProbeFailed", "ReadinessProbeInvalid", "ReadinessGatesNotReady":
 			return issuesapi.CategoryReadinessFailed
 		case "InitContainerStalled":
 			return issuesapi.CategoryInitContainerFailed
@@ -268,9 +320,9 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		if in.Reason == "Rollout stuck" || in.Reason == "ReplicaFailure" {
 			return issuesapi.CategoryRolloutStalled
 		}
-		// Stable reason literal emitted by sharedRWOVolumeConflicts —
-		// a multi-replica Deployment mounting a ReadWriteOnce volume.
-		if in.Reason == "ReadWriteOnce volume shared across replicas" {
+		// A multi-replica Deployment mounting a single-node volume. Only the
+		// ReadWriteOncePod form reaches issues; ReadWriteOnce is info posture.
+		if in.Reason == k8s.SharedRWOPVolumeReason || in.Reason == k8s.SharedRWOVolumeReason {
 			return issuesapi.CategoryVolumeAccessModeConflict
 		}
 		// "{avail}/{desired} available" / "{ready}/{desired} ready" /
@@ -284,6 +336,8 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 
 	case "Node":
 		switch in.Reason {
+		case k8s.NodeCertificateIssueReason:
+			return issuesapi.CategoryCertificateNotReady
 		case "NotReady", "MemoryPressure", "DiskPressure", "PIDPressure", "NetworkUnavailable":
 			return issuesapi.CategoryNodeNotReady
 		}
@@ -317,18 +371,15 @@ func classifyProblem(in classifyInput) issuesapi.Category {
 		return issuesapi.CategoryUnknown
 
 	case "Job":
-		// DetectProblems only emits Job problems for genuine failures: a
-		// JobFailed condition (reason e.g. BackoffLimitExceeded /
-		// DeadlineExceeded, or the "Failed" fallback) or a stuck-active job
-		// ("Running for … with no completions"). All map to the batch
-		// workload-failure category rather than being discarded.
+		// DetectProblems only emits Job problems for a genuine terminal
+		// failure: a JobFailed condition (reason e.g. BackoffLimitExceeded /
+		// DeadlineExceeded, or the "Failed" fallback). It maps to the batch
+		// workload-failure category. (A deleting Job is classified as
+		// terminating earlier, before this switch.)
 		return issuesapi.CategoryJobFailed
 
 	case "CronJob":
-		// CronJob schedule-level failures: no recent run, no run at all, or
-		// repeated schedules without a recorded success.
-		switch in.Reason {
-		case "stale", "never-scheduled", "repeated-without-success":
+		if isBatchFailureProblem(in.Kind, in.Reason) {
 			return issuesapi.CategoryCronJobFailed
 		}
 		return issuesapi.CategoryUnknown
@@ -389,7 +440,7 @@ func isBatchFailureProblem(kind, reason string) bool {
 	if kind == "Job" {
 		return true
 	}
-	return kind == "CronJob" && (reason == "stale" || reason == "never-scheduled" || reason == "repeated-without-success")
+	return kind == "CronJob" && (reason == "stale" || reason == "never-scheduled" || reason == "repeated-without-success" || k8s.IsCronJobScheduleFailureReason(reason))
 }
 
 // classifyGitOpsReason maps a GitOps detector/condition reason to a specific
@@ -407,8 +458,12 @@ func classifyGitOpsReason(reason string, fallback issuesapi.Category) issuesapi.
 		return issuesapi.CategoryGitOpsRenderFailed
 	case "InvalidSpecError":
 		return issuesapi.CategoryGitOpsSpecInvalid
-	case "OperationFailed", "SyncError", "StuckDriftLoop":
+	case "OperationFailed", "SyncError", "StuckDriftLoop", "RollbackRevisionMismatch":
 		return issuesapi.CategoryGitOpsOperationFailed
+	case "AutoSyncBlockedEmpty":
+		return issuesapi.CategoryGitOpsSyncFailed
+	case "SharedResourceWarning", "RepeatedResourceWarning", "OrphanedResourceWarning":
+		return issuesapi.CategoryGitOpsResourceWarning
 	case "OutOfSync", "OutOfSyncManual":
 		return issuesapi.CategoryGitOpsOutOfSync
 	case "GitOpsControllerStalled", "GitOpsComparisonsStale", "ComparisonStale":

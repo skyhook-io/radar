@@ -28,7 +28,8 @@ import { radarHealthNote } from '../health-provenance'
 import { servicePortsTooltip, type ServicePortEntry } from '../../topology/K8sResourceNode'
 import { getTopologyIcon } from '../../../utils/resource-icons'
 import { Tooltip } from '../../ui/Tooltip'
-import { hasGitOpsTreeFilters, matchesGitOpsTreeFilters, type GitOpsTreeFilters } from './tree-helpers'
+import { TruncatedText } from '../../ui/TruncatedText'
+import { hasGitOpsTreeFilters, matchesGitOpsTreeFilters, treeNodeHealth, type GitOpsTreeFilters } from './tree-helpers'
 import { rankTree, renderedEdge, shortcutEdges, upstreamClosure, upstreamEdges } from './layout'
 
 export type GitOpsTreePreset = 'full' | 'compact' | 'workloads' | 'app'
@@ -541,7 +542,7 @@ function positionRanks(ranks: Map<number, string[]>, nodes: Map<string, GitOpsTr
 const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<Node<{ node: GitOpsTreeNode; highlighted?: boolean; cause?: NodeCause }>>) {
   const node = data.node
   const kind = normalizeDisplayKind(node)
-  const status = normalizeHealth(node.topologyStatus)
+  const status = node.missing ? 'unhealthy' : normalizeHealth(node.topologyStatus)
   const terminating = isNodeTerminating(node)
   const gitopsTool = gitopsToolForNode(node)
   const chips = buildChips(node)
@@ -634,12 +635,15 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
             {(node.role === 'group' || gitopsTool) && <ChevronRight className="ml-auto h-3 w-3 shrink-0 text-theme-text-tertiary" />}
           </div>
           {chips.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1">
+            // One row only: the layout spaces cards by a fixed height, so a
+            // wrapped second row would run into the card below. A chip that
+            // doesn't fit is cut and shows its full text on hover.
+            <div className="mt-2 flex flex-nowrap gap-1 overflow-hidden">
               {chips.slice(0, 4).map(chip => (
                 <span
                   key={`${chip.label}:${chip.value}`}
                   className={clsx(
-                    'max-w-[145px] truncate rounded border px-1.5 py-0.5 text-[10px] leading-3',
+                    'min-w-0 max-w-[145px] shrink rounded border px-1.5 py-0.5 text-[10px] leading-3',
                     chip.tone === 'warning'
                       ? 'border-yellow-500/30 bg-yellow-500/10 text-yellow-700 dark:text-yellow-300'
                       : chip.tone === 'danger'
@@ -647,12 +651,12 @@ const GitOpsResourceNode = memo(function GitOpsResourceNode({ data }: NodeProps<
                         : 'border-theme-border bg-theme-elevated/70 text-theme-text-secondary'
                   )}
                 >
-                  {chip.label ? `${chip.label}: ` : ''}{chip.value}
+                  <TruncatedText text={`${chip.label ? `${chip.label}: ` : ''}${chip.value}`} />
                 </span>
               ))}
               {radarNote && (
                 <Tooltip content={radarNote} delay={200}>
-                  <span className="rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
+                  <span className="shrink-0 whitespace-nowrap rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
                     Found by Radar
                   </span>
                 </Tooltip>
@@ -702,7 +706,7 @@ function gitopsToolForNode(node: GitOpsTreeNode): 'argocd' | 'fluxcd' | undefine
   return undefined
 }
 
-function buildChips(node: GitOpsTreeNode): Array<{ label?: string; value: string; tone?: 'neutral' | 'warning' | 'danger' }> {
+export function buildChips(node: GitOpsTreeNode): Array<{ label?: string; value: string; tone?: 'neutral' | 'warning' | 'danger' }> {
   const data = node.data ?? {}
   const chips: Array<{ label?: string; value: string; tone?: 'neutral' | 'warning' | 'danger' }> = []
   // Terminating dominates: surface a single Terminating chip and skip the
@@ -725,9 +729,16 @@ function buildChips(node: GitOpsTreeNode): Array<{ label?: string; value: string
   const hook = stringData(data.hook)
   if (hook) chips.push({ value: hook })
   const relationship = stringData(data.relationship)
-  if (relationship) chips.push({ value: relationship })
+  // An ArtifactGenerator names each source by the alias its copy rules use.
+  const alias = stringData(data.alias)
+  const aliases = alias ? alias.split(', ').map((a) => `@${a}`).join(' ') : ''
+  if (relationship) chips.push({ value: aliases ? `${relationship} ${aliases}` : relationship })
+  if (typeof data.generatedCount === 'number') chips.push({ label: 'artifacts', value: String(data.generatedCount) })
+  // The source chain walk stopped here with more upstream; the tree's warning names where to continue.
+  if (data.chainContinues === true) chips.push({ value: 'chain continues…' })
   if (node.sync === 'OutOfSync') chips.push({ value: 'OutOfSync', tone: 'warning' })
-  if (node.health === 'Degraded' || node.health === 'Missing') chips.push({ value: node.health, tone: 'danger' })
+  const health = treeNodeHealth(node)
+  if (health === 'Degraded' || health === 'Missing') chips.push({ value: health, tone: 'danger' })
   return chips
 }
 
@@ -789,6 +800,7 @@ export function getSubtitle(node: GitOpsTreeNode): string {
     // a state description, not an affordance.
     return 'Click to expand'
   }
+  if (node.missing) return `${node.sync ? `${node.sync} • ` : ''}Not found in cluster`
   if (isNodeTerminating(node)) {
     return 'Pending deletion'
   }
@@ -825,7 +837,7 @@ function matchesQuery(node: GitOpsTreeNode, query: string): boolean {
     node.ref.namespace,
     node.ref.group,
     node.sync,
-    node.health,
+    treeNodeHealth(node),
   ].some(value => String(value ?? '').toLowerCase().includes(query))
 }
 

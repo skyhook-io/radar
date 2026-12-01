@@ -13,7 +13,7 @@ const (
 	karpenterNodePoolResource = "nodepools"
 )
 
-func (s *Server) karpenterCapability(r *http.Request) k8s.IntegrationCapability {
+func (s *Server) karpenterCapability(r *http.Request, conn *k8s.Connection) k8s.IntegrationCapability {
 	connection := k8s.GetConnectionStatus()
 	switch connection.State {
 	case k8s.StateConnecting:
@@ -22,10 +22,10 @@ func (s *Server) karpenterCapability(r *http.Request) k8s.IntegrationCapability 
 	default:
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "cluster_disconnected"}
 	}
-	if k8s.GetClient() == nil {
+	if conn.Client() == nil {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "cluster_client_unavailable"}
 	}
-	discovery := k8s.GetResourceDiscovery()
+	discovery := conn.Discovery()
 	if discovery == nil {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "discovery_unavailable"}
 	}
@@ -36,11 +36,11 @@ func (s *Server) karpenterCapability(r *http.Request) k8s.IntegrationCapability 
 		}
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationNotDetected}
 	}
-	if !s.canRead(r, karpenterGroup, karpenterNodePoolResource, "", "list") {
+	if !s.canListNodePools(r) {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationDenied, ReasonCode: "nodepools_list_denied"}
 	}
 
-	cache := k8s.GetDynamicResourceCache()
+	cache := conn.DynamicResourceCache()
 	if cache == nil {
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "dynamic_cache_unavailable"}
 	}
@@ -50,10 +50,14 @@ func (s *Server) karpenterCapability(r *http.Request) k8s.IntegrationCapability 
 	if err := cache.EnsureWatching(gvr); err != nil {
 		// The CRD exists but this deployment's identity cannot watch it. For a
 		// single-identity deployment that is denial, not a cache hiccup — the
-		// per-user canRead above only covers auth-proxy mode. Mapping it to
+		// per-user list check above only covers auth-proxy mode. Mapping it to
 		// denied lets the Overview soften to the cluster-only shape while the
 		// Karpenter screens refuse, instead of an eternally empty "available".
 		return k8s.IntegrationCapability{State: capacityapi.IntegrationDenied, ReasonCode: "nodepools_watch_denied", CacheUnavailable: true}
 	}
 	return k8s.IntegrationCapability{State: capacityapi.IntegrationSyncing, ReasonCode: "nodepools_syncing"}
+}
+
+func (s *Server) canListNodePools(r *http.Request) bool {
+	return s.canRead(r, karpenterGroup, karpenterNodePoolResource, "", "list")
 }

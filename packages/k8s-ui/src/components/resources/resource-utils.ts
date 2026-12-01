@@ -1,8 +1,17 @@
+import { getCRDColumnValue } from './resource-utils-crd'
+import { getStrimziConnectorColumnValue, getStrimziClusterColumnValue } from './resource-utils-strimzi'
+import { getOpenTelemetryColumnValue } from './resource-utils-opentelemetry'
+import { getVolumeSnapshotColumnValue } from './resource-utils-volumesnapshot'
+import { getMetalLBColumnValue } from './resource-utils-metallb'
+import { getFlaggerColumnValue } from './resource-utils-flagger'
+import { getK3sHelmChartColumnValue } from './resource-utils-k3s'
+import { getUpgradePlanColumnValue } from './resource-utils-upgrade-plan'
+import { FLUX_OPERATOR_GROUP, getFluxOperatorColumnValue, getFluxOperatorStatus } from './resource-utils-flux-operator'
 // Utility functions for resource display in tables
 
 import { getNodeLifecycle } from '../../utils/node-lifecycle'
 import { effectivePolicyTypeNames } from '../../utils/network-policy'
-import { formatCPUString, formatMemoryString, formatBytes, formatCompactAge } from '../../utils/format'
+import { formatCPUString, formatMemoryString, formatBytes, formatCompactAge, splitCamelCase } from '../../utils/format'
 import { pluralize } from '../../utils/pluralize'
 import type { WorkloadPodInfo } from '../../types/core'
 import { getArgoRolloutStepNumber, getObservedGeneration, getWorkloadRolloutActivity, isArgoRolloutResource, isRolloutActivityVisible, rolloutActivityBadge, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
@@ -11,7 +20,7 @@ import { getArgoRolloutStepNumber, getObservedGeneration, getWorkloadRolloutActi
 import { getCertificateStatus, getCertificateRequestStatus, getClusterIssuerStatus, getClusterIssuerType, getOrderState, getChallengeState, getChallengeType } from './resource-utils-certmanager'
 import { getNodePoolStatus, getNodeClaimStatus } from './resource-utils-karpenter'
 import { getScaledObjectStatus, getScaledJobStatus } from './resource-utils-keda'
-import { getGitRepositoryStatus, getOCIRepositoryStatus, getHelmRepositoryStatus, getHelmRepositoryType, getKustomizationStatus, getFluxHelmReleaseStatus, getFluxAlertStatus } from './resource-utils-flux'
+import { getGitRepositoryStatus, getOCIRepositoryStatus, getHelmRepositoryStatus, getHelmRepositoryType, getKustomizationStatus, getFluxHelmReleaseStatus, getFluxAlertStatus, getExternalArtifactStatus, getArtifactGeneratorStatus } from './resource-utils-flux'
 import { getArgoApplicationStatus, getArgoApplicationSetStatus, getArgoApplicationSync, getArgoApplicationHealth, getArgoApplicationProject } from './resource-utils-argo'
 import { getVulnerabilityReportImage as _getVulnerabilityReportImage } from './resource-utils-trivy'
 import { getKyvernoPolicyRuleTypes as _getKyvernoPolicyRuleTypes, getPolicyReportStatus as _getPolicyReportStatus, getKyvernoPolicyStatus as _getKyvernoPolicyStatus } from './resource-utils-kyverno'
@@ -25,6 +34,7 @@ import { getInferencePoolStatus as _getInferencePoolStatus, getInferenceObjectiv
 import { getVolcanoJobStatus as _getVolcanoJobStatus, getVolcanoQueueStatus as _getVolcanoQueueStatus, getVolcanoPodGroupStatus as _getVolcanoPodGroupStatus, getJobFlowStatus as _getJobFlowStatus, getJobTemplateStatus as _getJobTemplateStatus } from './resource-utils-volcano'
 import { getKaiQueueStatus as _getKaiQueueStatus, getKaiPodGroupStatus as _getKaiPodGroupStatus } from './resource-utils-kai'
 import { getKaitoWorkspaceStatus as _getKaitoWorkspaceStatus, getRAGEngineStatus as _getRAGEngineStatus } from './resource-utils-kaito'
+import { getAgentRuntimeColumnValue, getSandboxClaimStatus as _getSandboxClaimStatus, getSandboxStatus as _getSandboxStatus, getSandboxWarmPoolStatus as _getSandboxWarmPoolStatus, getWorkerPoolStatus as _getWorkerPoolStatus } from './resource-utils-agent-runtimes'
 import { getNIMServiceStatus as _getNIMServiceStatus, getNIMCacheStatus as _getNIMCacheStatus, getNIMPipelineStatus as _getNIMPipelineStatus } from './resource-utils-nim'
 import { getAMDDeviceConfigStatus as _getAMDDeviceConfigStatus } from './resource-utils-amd-gpu'
 import { getPyTorchJobStatus as _getPyTorchJobStatus, getTFJobStatus as _getTFJobStatus, getMPIJobStatus as _getMPIJobStatus, getTrainJobStatus as _getTrainJobStatus } from './resource-utils-kubeflow-training'
@@ -33,8 +43,10 @@ import { getExternalSecretStatus as _getExternalSecretStatus, getClusterExternal
 import { getHPATableState, hpaStatusFromState } from './resource-utils-hpa'
 import { getCNPGClusterStatus as _getCNPGClusterStatus, getCNPGBackupStatus as _getCNPGBackupStatus, getCNPGScheduledBackupStatus as _getCNPGScheduledBackupStatus, getCNPGPoolerStatus as _getCNPGPoolerStatus, isApiGroup as _isApiGroup, CNPG_GROUP as _CNPG_GROUP } from './resource-utils-cnpg'
 import { getGenericResourceStatus } from './generic-status'
+import { getCrossplaneStatus, getProviderStatus, getProviderConfigStatus, isManagedResource, isComposite } from './resource-utils-crossplane'
 import { getIstioGatewayStatus as _getIstioGatewayStatus, getIstioGatewayServerCount as _getIstioGatewayServerCount, getIstioGatewaySelectorString as _getIstioGatewaySelectorString, getAuthorizationPolicySelectorString as _getAuthorizationPolicySelectorString, getDestinationRuleTlsMode as _getDestinationRuleTlsMode } from './resource-utils-istio'
 import { formatKubernetesLabelSelector, getCalicoIPPoolAllowedUses, getCalicoIPPoolBlockSize, getCalicoIPPoolEncapsulation, getCalicoPolicyNamespaceSelector, getCalicoPolicyServiceAccountSelector, getCalicoPolicyTypes, isCalicoApiVersion, isCalicoPolicyResource } from './resource-utils-calico'
+import { getCertificateSigningRequestStatus as _getCertificateSigningRequestStatus, isCertificateSigningRequest as _isCertificateSigningRequest } from './resource-utils-csr'
 
 // ============================================================================
 // STATUS & HEALTH UTILITIES
@@ -159,7 +171,7 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
     case 'Unschedulable':
       return msgs.includes('Unschedulable')
     case 'Not Ready':
-      return msgs.includes('Not Ready') || msgs.some(m => m.includes('Probe'))
+      return msgs.includes('Not Ready') || msgs.some(m => m.includes('Probe') || m.includes('Readiness Gate'))
     case 'High Restarts':
       return restarts > 5
     case 'Init Failed':
@@ -169,7 +181,7 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
     case 'Failed':
       return msgs.includes('Failed') || msgs.includes('Unknown')
     case 'Other': {
-      const knownPatterns = ['CrashLoopBackOff', 'ImagePull', 'ErrImagePull', 'OOMKilled', 'Unschedulable', 'Not Ready', 'Probe', 'Init:', 'Exit Code', 'Failed', 'Unknown']
+      const knownPatterns = ['CrashLoopBackOff', 'ImagePull', 'ErrImagePull', 'OOMKilled', 'Unschedulable', 'Not Ready', 'Probe', 'Readiness Gate', 'Init:', 'Exit Code', 'Failed', 'Unknown']
       return problems.some(p => !knownPatterns.some(pat => p.message.includes(pat)) && p.message !== `${restarts} restarts`)
     }
     default:
@@ -185,12 +197,12 @@ export function podMatchesProblemCategory(problems: PodProblem[], restarts: numb
 // also flags at once: fatal *container* states (CrashLoopBackOff, ImagePull,
 // InvalidImageName, OOMKilled, …) and Unschedulable (the scheduler tried and
 // could not place the pod).
-const PENDING_STUCK_MINUTES = 5
+export const PENDING_STUCK_MINUTES = 5
 const TERMINATING_STUCK_MINUTES = 10
 
 // minutesSince returns minutes elapsed since an ISO timestamp, or 0 when it's
 // missing/invalid — so "unknown age" is treated as not-yet-stuck (benign).
-function minutesSince(timestamp?: string): number {
+export function minutesSince(timestamp?: string): number {
   if (!timestamp) return 0
   const t = new Date(timestamp).getTime()
   if (Number.isNaN(t)) return 0
@@ -202,6 +214,22 @@ function podUnschedulable(pod: any): boolean {
   return conds.some(
     (c: any) => c.type === 'PodScheduled' && c.status === 'False' && c.reason === 'Unschedulable'
   )
+}
+
+// A non-empty spec.schedulingGates means a controller is deliberately holding the
+// pod in Pending (Kueue admission, topology assignment, a custom gate). Mirrors the
+// backend health.PodHasSchedulingGates — keep the two in lockstep (the cross-language
+// golden fixture pins it). The spec field is authoritative and is kept in the summary
+// list payload, so this reads it directly rather than racing the scheduler's
+// PodScheduled=SchedulingGated condition (which lags gate changes in both directions).
+function podSchedulingGated(pod: any): boolean {
+  return (pod?.spec?.schedulingGates || []).length > 0
+}
+
+function schedulingGateNames(pod: any): string[] {
+  return (pod?.spec?.schedulingGates || [])
+    .map((g: any) => g?.name)
+    .filter((n: any): n is string => typeof n === 'string' && n.length > 0)
 }
 
 // A container that has terminated successfully (exit 0) is done, not "not ready".
@@ -216,7 +244,7 @@ function containerSettledOk(cs: any): boolean {
 // isFatalWaitingReason. These escalate immediately regardless of pod age or a
 // Terminating overlay (a bad image / config error is a real failure now, not a
 // benign young-Pending pod).
-const FATAL_WAITING_REASONS = new Set([
+export const FATAL_WAITING_REASONS = new Set([
   'CrashLoopBackOff', 'ImagePullBackOff', 'ErrImagePull', 'InvalidImageName',
   'ImageInspectError', 'CreateContainerConfigError', 'CreateContainerError', 'RunContainerError',
 ])
@@ -293,6 +321,59 @@ function podCrashRestartTotal(pod: any): number {
     .reduce((sum, cs) => sum + (cs?.restartCount || 0), 0)
 }
 
+function podReadinessGateBlocked(pod: any): boolean {
+  const gates: { conditionType: string }[] = pod.spec?.readinessGates || []
+  if (pod.metadata?.deletionTimestamp || pod.status?.phase !== 'Running' || gates.length === 0) return false
+  const conditions: any[] = pod.status?.conditions || []
+  const ready = conditions.find(c => c.type === 'Ready')
+  const containersReady = conditions.find(c => c.type === 'ContainersReady')
+  if (ready?.status !== 'False' || ready.reason !== 'ReadinessGatesNotReady' || containersReady?.status !== 'True') return false
+  const now = Date.now()
+  let recent = false
+  for (const c of [ready, containersReady]) {
+    const since = Date.parse(c.lastTransitionTime || pod.metadata?.creationTimestamp)
+    if (!Number.isFinite(since)) continue
+    recent ||= since <= now + PENDING_STUCK_MINUTES * 60000 && now - since < PENDING_STUCK_MINUTES * 60000
+  }
+  if (recent) return false
+  return gates.some(g => {
+    const condition = conditions.find(c => c.type === g.conditionType)
+    return !condition || condition.status !== 'True'
+  })
+}
+
+// Match the health classifier's OOM recovery precedence before showing a gate failure.
+function readinessGateOOMRecovery(pod: any): string | null {
+  const now = Date.now()
+  for (const cs of pod.status?.containerStatuses || []) {
+    if (cs.lastState?.terminated?.reason !== 'OOMKilled') continue
+    const probe = pod.spec?.containers?.find((c: any) => c.name === cs.name)?.readinessProbe
+    if (cs.ready && probe) continue
+    const startedAt = Date.parse(cs.state?.running?.startedAt)
+    if (Number.isFinite(startedAt)) {
+      if (now - startedAt <= CRASH_SETTLE_MS) return cs.name
+      continue
+    }
+    const finishedAt = Date.parse(cs.lastState.terminated.finishedAt)
+    if (cs.state?.waiting || (Number.isFinite(finishedAt) && now - finishedAt <= CRASH_SETTLE_MS)) return cs.name
+  }
+  for (const cs of pod.status?.initContainerStatuses || []) {
+    if (cs.lastState?.terminated?.reason !== 'OOMKilled') continue
+    if (cs.state?.terminated?.exitCode === 0) continue
+    const startedAt = Date.parse(cs.state?.running?.startedAt)
+    if (Number.isFinite(startedAt) && now - startedAt > CRASH_SETTLE_MS) continue
+    return cs.name
+  }
+  return null
+}
+
+// Longhorn (and any other operator) can serve a `nodes` plural of its own; only
+// the core Node gets the Node drawer, status and node actions. Data without an
+// apiVersion is a core Node from a typed read.
+export function isCoreNode(data: any): boolean {
+  return !data?.apiVersion || data.apiVersion === 'v1'
+}
+
 export function getPodStatus(pod: any): StatusBadge {
   const phase = pod.status?.phase || 'Unknown'
   const containerStatuses = pod.status?.containerStatuses || []
@@ -314,6 +395,12 @@ export function getPodStatus(pod: any): StatusBadge {
   // dashboard report it as an error regardless).
   if (phase === 'Failed') {
     return { text: 'Failed', color: healthColors.unhealthy, level: 'unhealthy' }
+  }
+
+  const gateBlocked = podReadinessGateBlocked(pod)
+  const gateOOM = gateBlocked ? readinessGateOOMRecovery(pod) : null
+  if (gateOOM) {
+    return { text: 'OOMKilled', color: healthColors.unhealthy, level: 'unhealthy' }
   }
 
   const crashHistoryLevel = phase !== 'Succeeded' && phase !== 'Unknown'
@@ -348,6 +435,9 @@ export function getPodStatus(pod: any): StatusBadge {
 
   switch (phase) {
     case 'Running': {
+      if (gateBlocked) {
+        return { text: 'Readiness gate blocked', color: healthColors.degraded, level: 'degraded' }
+      }
       // Degrade only on containers that are neither ready nor successfully done —
       // a completed container (exit 0) on a Running pod is finishing, not a fault.
       const ready = containerStatuses.filter((c: any) => c.ready).length
@@ -369,6 +459,12 @@ export function getPodStatus(pod: any): StatusBadge {
     case 'Succeeded':
       return { text: 'Completed', color: healthColors.neutral, level: 'neutral' }
     case 'Pending':
+      // A scheduling gate deliberately holds the pod in Pending; it's an
+      // intentional state, not an age-based problem, so it reads neutral and never
+      // ages into a warning. Checked before the unschedulable/age branches.
+      if (podSchedulingGated(pod)) {
+        return { text: 'Scheduling gated', color: healthColors.neutral, level: 'neutral' }
+      }
       // Unschedulable = the scheduler tried and failed to place this pod; the
       // backend flags it immediately (severity ramps with duration), so the badge
       // does too. Plain Pending (not yet placed) keeps the young-grace window.
@@ -439,6 +535,12 @@ export function getPodPhaseDisplay(pod: any): PodPhaseDisplay {
     return { phase, text: 'Failed', level: 'unhealthy' }
   }
 
+  const gateBlocked = podReadinessGateBlocked(pod)
+  const gateOOM = gateBlocked ? readinessGateOOMRecovery(pod) : null
+  if (gateOOM) {
+    return { phase, text: `${phase} — OOMKilled`, level: 'unhealthy', hint: `Container "${gateOOM}" is recovering from an OOM kill.` }
+  }
+
   const crashHistoryLevel = phase !== 'Succeeded' && phase !== 'Unknown'
     ? podCrashHistoryLevel(pod)
     : null
@@ -477,6 +579,9 @@ export function getPodPhaseDisplay(pod: any): PodPhaseDisplay {
 
   switch (phase) {
     case 'Running': {
+      if (gateBlocked) {
+        return { phase, text: 'Running — Readiness gate blocked', level: 'degraded', hint: pod.status?.conditions?.find((c: any) => c.type === 'Ready')?.message }
+      }
       // A successfully-completed container (exit 0) is settled, not "not ready" —
       // don't degrade a completing pod over it (matches getPodStatus / timeline).
       const unsettled = containerStatuses.filter((c) => !containerSettledOk(c)).length
@@ -510,7 +615,22 @@ export function getPodPhaseDisplay(pod: any): PodPhaseDisplay {
     }
     case 'Succeeded':
       return { phase, text: 'Completed', level: 'neutral' }
-    case 'Pending':
+    case 'Pending': {
+      // A scheduling gate deliberately holds the pod in Pending; surface it as a
+      // calm, explained state (with the gate name) rather than a bare Pending or an
+      // age-based warning. Checked before the unschedulable/age branches.
+      if (podSchedulingGated(pod)) {
+        const gates = schedulingGateNames(pod)
+        return {
+          phase,
+          text: `${phase} — Scheduling gated`,
+          level: 'neutral',
+          hint:
+            gates.length > 0
+              ? `Held by scheduling gate(s): ${gates.join(', ')}. A controller is intentionally blocking scheduling until a condition is met.`
+              : 'A controller is intentionally blocking scheduling until a condition is met.',
+        }
+      }
       // Unschedulable = the scheduler tried and failed; surface it immediately
       // (the backend does, with severity ramping by duration). Plain Pending
       // (not yet placed) keeps the young-grace window.
@@ -531,6 +651,7 @@ export function getPodPhaseDisplay(pod: any): PodPhaseDisplay {
         }
       }
       return { phase, text: 'Pending', level: 'neutral' }
+    }
     case 'Failed':
       return { phase, text: 'Failed', level: 'unhealthy' }
     default:
@@ -611,6 +732,10 @@ export function getPodProblems(pod: any): PodProblem[] {
     if (lastMsg.includes('failed to mount') || lastMsg.includes('failedattachvolume')) {
       problems.push({ severity: 'high', message: 'Volume Mount Failed', detail: lastMsgRaw || undefined })
     }
+  }
+
+  if (podReadinessGateBlocked(pod)) {
+    problems.push({ severity: 'medium', message: 'Readiness Gate Blocked', detail: conditions.find((c: any) => c.type === 'Ready')?.message })
   }
 
   // Check conditions
@@ -704,7 +829,8 @@ export function getPodRestarts(pod: any): number {
 
 export interface ContainerSquareState {
   name: string
-  status: 'ready' | 'running' | 'waiting' | 'completed' | 'terminated' | 'unknown'
+  /** starting: waiting on a transient reason (PodInitializing, ContainerCreating), not a failure. */
+  status: 'ready' | 'running' | 'starting' | 'waiting' | 'completed' | 'terminated' | 'unknown'
   restarts: number
   reason?: string
   message?: string
@@ -738,17 +864,80 @@ export function getDefaultContainerName(pod: any): string | undefined {
   return containers[0]?.name
 }
 
+interface EphemeralContainerRef { name: string; image: string; targetContainerName?: string }
+
+export function getRunningEphemeralContainers(pod: {
+  spec?: { ephemeralContainers?: EphemeralContainerRef[] }
+  status?: { ephemeralContainerStatuses?: { name: string; state?: { running?: { startedAt?: string } } }[] }
+}): (EphemeralContainerRef & { startedAt?: string })[] {
+  return [...(pod.spec?.ephemeralContainers ?? [])].reverse().flatMap(container => {
+    const running = pod.status?.ephemeralContainerStatuses?.find(status => status.name === container.name)?.state?.running
+    return running ? [{ ...container, startedAt: running.startedAt }] : []
+  })
+}
+
 /**
  * The containers a terminal can target: the regular containers, then native
  * sidecars (init containers with restartPolicy: Always, Kubernetes 1.29+),
  * which keep running for the pod's lifetime like regular containers.
  */
-export function getExecContainerNames(pod: any): string[] {
+export function getExecContainerNames(pod: any, options?: { runningOnly: boolean }): string[] {
   const regular = (pod?.spec?.containers || []).map((c: any) => c.name)
   const sidecars = (pod?.spec?.initContainers || [])
     .filter((c: any) => c.restartPolicy === 'Always')
     .map((c: any) => c.name)
-  return [...regular, ...sidecars].filter(Boolean)
+  const names: string[] = [...regular, ...sidecars].filter(Boolean)
+  if (!options?.runningOnly) return names
+  const statuses = [...(pod?.status?.containerStatuses ?? []), ...(pod?.status?.initContainerStatuses ?? [])]
+  const running = new Set(statuses.filter(status => status.state?.running).map(status => status.name))
+  return names.filter(name => running.has(name))
+}
+
+/** Init container names in run order, native sidecars included. */
+export function getInitContainerNames(pod: any): string[] {
+  return (pod?.spec?.initContainers || []).map((c: any) => c.name).filter(Boolean)
+}
+
+/** The containers that can have logs: init containers (in run order), then the regular ones. */
+export function getLogContainerNames(pod: any): string[] {
+  return [...(pod?.spec?.initContainers || []), ...(pod?.spec?.containers || [])]
+    .map((c: any) => c.name)
+    .filter(Boolean)
+}
+
+/**
+ * The container to open logs on. While a pod is stuck initializing, its regular
+ * containers wait in PodInitializing and have no logs, so this picks the first
+ * init container that hasn't exited 0, or a native sidecar that hasn't started
+ * while the pod is still initializing. Otherwise it falls back to
+ * getDefaultContainerName.
+ *
+ * Sidecars are only candidates during initialization: kubelet routinely stops
+ * them with a non-zero exit when a pod finishes, and one that fails after
+ * initialization doesn't override the pod's default container. Regular init
+ * containers need no such gate; they have all exited 0 in an initialized pod,
+ * except when a recreated sandbox runs them again while Initialized stays True.
+ * Table rows carry no `started`, so a running sidecar counts as started there.
+ */
+export function getDefaultLogContainerName(pod: any): string | undefined {
+  const phase = pod?.status?.phase
+  const initializing = phase !== 'Succeeded' && phase !== 'Failed' &&
+    !(pod?.status?.conditions || []).some((c: any) => c.type === 'Initialized' && c.status === 'True')
+  const sidecars = new Set(
+    (pod?.spec?.initContainers || []).filter((c: any) => c.restartPolicy === 'Always').map((c: any) => c.name),
+  )
+  const stuck = (pod?.status?.initContainerStatuses || []).find((s: any) =>
+    sidecars.has(s.name)
+      ? initializing && !(s.started ?? Boolean(s.state?.running))
+      : s.state?.terminated?.exitCode !== 0,
+  )
+  return stuck?.name || getDefaultContainerName(pod)
+}
+
+// PodInitializing and ContainerCreating are steps every container passes
+// through, so they read as starting; any other waiting reason is a problem.
+function waitingSquareStatus(reason: string | undefined): ContainerSquareState['status'] {
+  return reason === 'PodInitializing' || reason === 'ContainerCreating' ? 'starting' : 'waiting'
 }
 
 export function getContainerSquareStates(pod: any): ContainerSquareState[] {
@@ -765,7 +954,7 @@ export function getContainerSquareStates(pod: any): ContainerSquareState[] {
     } else if (stateKey === 'running') {
       status = cs.ready ? 'ready' : 'running'
     } else if (stateKey === 'waiting') {
-      status = 'waiting'
+      status = waitingSquareStatus(cs.state?.waiting?.reason)
     } else if (stateKey === 'terminated') {
       status = 'terminated'
     }
@@ -798,7 +987,7 @@ export function getContainerSquareStates(pod: any): ContainerSquareState[] {
       } else if (stateKey === 'terminated') {
         status = 'terminated'
       } else if (stateKey === 'waiting') {
-        status = 'waiting'
+        status = waitingSquareStatus(cs.state?.waiting?.reason)
       }
       const stateDetail = cs.state?.[stateKey]
       const lastTerm = cs.lastState?.terminated
@@ -1272,6 +1461,15 @@ export function getSecretKeyCount(secret: any): number {
 // JOB / CRONJOB UTILITIES
 // ============================================================================
 
+// Kueue owns spec.suspend for a Job submitted to a LocalQueue: it suspends the
+// Job until admission and again on preemption, so resuming it is not the user's
+// next step. Callers that also read the Workload pass that evidence separately.
+export function isKueueQueuedJob(job: any): boolean {
+  if (job?.apiVersion && job.apiVersion !== 'batch/v1') return false
+  if (job?.kind && job.kind !== 'Job') return false
+  return Boolean(job?.metadata?.labels?.['kueue.x-k8s.io/queue-name'])
+}
+
 export function getJobStatus(job: any): StatusBadge {
   const status = job.status || {}
   const conditions = status.conditions || []
@@ -1290,6 +1488,7 @@ export function getJobStatus(job: any): StatusBadge {
   }
 
   if (job.spec?.suspend) {
+    if (isKueueQueuedJob(job)) return { text: 'Held by Kueue', color: healthColors.neutral, level: 'neutral' }
     return { text: 'Suspended', color: healthColors.neutral, level: 'neutral' }
   }
 
@@ -1327,7 +1526,7 @@ export function getCronJobStatus(cj: any): StatusBadge {
   if (activeJobs > 0) {
     return { text: `Active (${activeJobs})`, color: healthColors.neutral, level: 'neutral' }
   }
-  return { text: 'Scheduled', color: healthColors.healthy, level: 'healthy' }
+  return { text: 'Enabled', color: healthColors.neutral, level: 'neutral' }
 }
 
 export function getCronJobSchedule(cj: any): { cron: string; readable: string } {
@@ -1430,7 +1629,7 @@ export function getNodeConditions(node: any): { problems: string[]; healthy: boo
     // Other conditions are problems when True
     if (lifecycle.problems.includes(cond.type) && cond.status === 'True') {
       // Format: "DiskPressure" -> "Disk Pressure"
-      const formatted = cond.type.replace(/([A-Z])/g, ' $1').trim()
+      const formatted = splitCamelCase(cond.type)
       problems.push(formatted)
     }
   }
@@ -1532,8 +1731,22 @@ export function cronToHuman(cron: string): string {
   ) {
     return `Weekdays at ${hour}:${minute.padStart(2, '0')}`
   }
+  // A literal time on every day, or on one day of the week. Literal means a
+  // plain number: a list or range ("1,13", "9-17") is not one time.
+  const literal = (v: string, max: number) => /^\d{1,2}$/.test(v) && Number(v) <= max
+  if (literal(minute, 59) && literal(hour, 23) && dayOfMonth === '*' && month === '*') {
+    const at = `${hour}:${minute.padStart(2, '0')}`
+    if (dayOfWeek === '*') return `Daily at ${at}`
+    const day = CRON_WEEKDAYS[dayOfWeek.toUpperCase()]
+    if (day) return `Weekly on ${day} at ${at}`
+  }
 
   return cron
+}
+
+const CRON_WEEKDAYS: Record<string, string> = {
+  '0': 'Sunday', '1': 'Monday', '2': 'Tuesday', '3': 'Wednesday', '4': 'Thursday', '5': 'Friday', '6': 'Saturday',
+  SUN: 'Sunday', MON: 'Monday', TUE: 'Tuesday', WED: 'Wednesday', THU: 'Thursday', FRI: 'Friday', SAT: 'Saturday',
 }
 
 // ============================================================================
@@ -1756,6 +1969,16 @@ export {
 // ============================================================================
 export {
   getFluxResourceStatus,
+  getExternalArtifactStatus,
+  getExternalArtifactRevision,
+  getExternalArtifactGenerator,
+  getExternalArtifactProducer,
+  getArtifactGeneratorStatus,
+  getArtifactGeneratorSources,
+  getArtifactGeneratorCount,
+  getArtifactGeneratorArtifacts,
+  isArtifactGeneratorPaused,
+  shortArtifactRevision,
   getGitRepositoryStatus,
   getOCIRepositoryStatus,
   getHelmRepositoryStatus,
@@ -1925,18 +2148,36 @@ const GATEWAY_API_GROUP = 'gateway.networking.k8s.io'
  * gateway.networking.k8s.io, Gateway, and the route's own namespace.
  */
 function isReportForParentRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return isSameParent(ref, reported, routeNamespace) &&
+    ref?.sectionName === reported?.sectionName && ref?.port === reported?.port
+}
+
+function isSameParent(a: any, b: any, routeNamespace: string): boolean {
   const norm = (r: any) => ({
     group: r?.group ?? GATEWAY_API_GROUP,
     kind: r?.kind ?? 'Gateway',
     namespace: r?.namespace ?? routeNamespace,
     name: r?.name,
-    sectionName: r?.sectionName,
-    port: r?.port,
   })
-  const a = norm(ref)
-  const b = norm(reported)
-  return a.group === b.group && a.kind === b.kind && a.namespace === b.namespace &&
-    a.name === b.name && a.sectionName === b.sectionName && a.port === b.port
+  const x = norm(a)
+  const y = norm(b)
+  return x.group === y.group && x.kind === y.kind && x.namespace === y.namespace && x.name === y.name
+}
+
+const isListenerScoped = (ref: any) => (ref?.sectionName ?? '') !== '' || ref?.port != null
+
+/**
+ * Whether a listener-scoped report belongs to a Gateway parentRef that names no
+ * listener. NGINX Gateway Fabric reports a single-listener Gateway this way.
+ * Widening a scoped parentRef to an unscoped one leaves the old report behind
+ * in the same shape, so the caller only lets such a report speak through
+ * conditions written for the route's current generation.
+ */
+function isListenerReportForUnscopedRef(ref: any, reported: any, routeNamespace: string): boolean {
+  return !isListenerScoped(ref) && isListenerScoped(reported) &&
+    (reported?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
+    (reported?.kind ?? 'Gateway') === 'Gateway' &&
+    isSameParent(ref, reported, routeNamespace)
 }
 
 // All Gateway API route types share the same status/parents/rules/hostnames structure
@@ -1966,8 +2207,16 @@ function routeParentEvidence(route: any) {
   // parent can carry reports from two controllers while one replaces the other.
   // All of them count: reading a single report would make the verdict depend on
   // their order in the array.
+
+  // A listener report for an unscoped parentRef has nothing else showing it
+  // describes the current spec, so only its conditions written for the current
+  // generation count, and without any it is not this parent's report at all.
+  const isProvenCurrent = (c: any) => generation !== undefined && c?.observedGeneration === generation
+  const isInferredReportFor = (ref: any, p: any) =>
+    isListenerReportForUnscopedRef(ref, p?.parentRef, routeNamespace) &&
+    (p?.conditions || []).some(isProvenCurrent)
   const reportsFor = (ref: any) =>
-    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace))
+    reports.filter((p: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace) || isInferredReportFor(ref, p))
   const perRef = refs.map(reportsFor)
 
   // A route can also attach to default Gateways without naming them, in which
@@ -1985,6 +2234,10 @@ function routeParentEvidence(route: any) {
   const isDefaultGatewayReport = (p: any) =>
     (p?.parentRef?.group ?? GATEWAY_API_GROUP) === GATEWAY_API_GROUP &&
     (p?.parentRef?.kind ?? 'Gateway') === 'Gateway'
+  // A Gateway report on a route attached by default counts in full anyway.
+  const inferred = new Set(attachedByDefault ? [] : reports.filter((p: any) =>
+    !refs.some((ref: any) => isReportForParentRef(ref, p?.parentRef, routeNamespace)) &&
+    refs.some((ref: any) => isInferredReportFor(ref, p))))
   const considered = attachedByDefault
     ? [...perRef.flat(), ...reports.filter((p: any) => !claimed.has(p) && isDefaultGatewayReport(p))]
     : perRef.flat()
@@ -1995,7 +2248,9 @@ function routeParentEvidence(route: any) {
   const isCurrent = (c: any) =>
     c?.observedGeneration === undefined || generation === undefined || c.observedGeneration === generation
   const conditionOf = (report: any, type: string) =>
-    (report?.conditions || []).filter((c: any) => c?.type === type && isCurrent(c)).pop()
+    (report?.conditions || [])
+      .filter((c: any) => c?.type === type && (inferred.has(report) ? isProvenCurrent(c) : isCurrent(c)))
+      .pop()
   const statusOf = (report: any, type: string) => conditionOf(report, type)?.status
 
   // A report whose conditions all describe a superseded spec says nothing about
@@ -2393,6 +2648,31 @@ function parseColumnFilterPair(
 
 export function getCellFilterValue(resource: any, column: string, kind: string): string {
   try {
+  const connectorValue = getStrimziConnectorColumnValue(resource, column)
+  if (connectorValue !== undefined) return connectorValue
+  const strimziClusterValue = getStrimziClusterColumnValue(resource, column)
+  if (strimziClusterValue !== undefined) return strimziClusterValue
+  const volumeSnapshotValue = getVolumeSnapshotColumnValue(resource, column)
+  if (volumeSnapshotValue !== undefined) return volumeSnapshotValue
+  const metalLBValue = getMetalLBColumnValue(resource, column)
+  if (metalLBValue !== undefined) return metalLBValue
+  const otelValue = getOpenTelemetryColumnValue(resource, column)
+  if (otelValue !== undefined) return otelValue
+  const flaggerValue = getFlaggerColumnValue(resource, column)
+  if (flaggerValue !== undefined) return flaggerValue
+  const k3sValue = getK3sHelmChartColumnValue(resource, column)
+  if (k3sValue !== undefined) return k3sValue
+  const agentRuntimeValue = getAgentRuntimeColumnValue(resource, column)
+  if (agentRuntimeValue !== undefined) return agentRuntimeValue
+  const planValue = getUpgradePlanColumnValue(resource, column)
+  if (planValue !== undefined) return planValue
+  if (_isApiGroup(resource?.apiVersion, FLUX_OPERATOR_GROUP)) {
+    if (column === 'status') return getFluxOperatorStatus(resource).text
+    const fluxOperatorValue = getFluxOperatorColumnValue(kind.toLowerCase(), resource, column)
+    if (fluxOperatorValue !== undefined) return fluxOperatorValue
+  }
+  const crdValue = getCRDColumnValue(resource, column)
+  if (crdValue !== undefined) return crdValue
   const kindLower = kind.toLowerCase()
 
   switch (column) {
@@ -2422,6 +2702,7 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'cronjobs') return getCronJobStatus(resource).text
       if (kindLower === 'certificates') return getCertificateStatus(resource).text
       if (kindLower === 'certificaterequests') return getCertificateRequestStatus(resource).text
+      if (kindLower === 'certificatesigningrequests' && _isCertificateSigningRequest(resource)) return _getCertificateSigningRequestStatus(resource).text
       if (kindLower === 'clusterissuers' || kindLower === 'issuers') return getClusterIssuerStatus(resource).text
       if (kindLower === 'persistentvolumeclaims') return getPVCStatus(resource).text
       if (kindLower === 'persistentvolumes') return getPVStatus(resource).text
@@ -2437,6 +2718,8 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'applications') return getArgoApplicationStatus(resource).text
       if (kindLower === 'applicationsets') return getArgoApplicationSetStatus(resource).text
       if (kindLower === 'gitrepositories') return getGitRepositoryStatus(resource).text
+      if (kindLower === 'externalartifacts' && _isApiGroup(resource.apiVersion, 'source.toolkit.fluxcd.io')) return getExternalArtifactStatus(resource).text
+      if (kindLower === 'artifactgenerators' && _isApiGroup(resource.apiVersion, 'source.extensions.fluxcd.io')) return getArtifactGeneratorStatus(resource).text
       if (kindLower === 'ocirepositories') return getOCIRepositoryStatus(resource).text
       if (kindLower === 'helmrepositories') return getHelmRepositoryStatus(resource).text
       if (kindLower === 'kustomizations') return getKustomizationStatus(resource).text
@@ -2476,6 +2759,10 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'kaiqueues') return _getKaiQueueStatus(resource).text
       if (kindLower === 'kaipodgroups') return _getKaiPodGroupStatus(resource).text
       if (kindLower === 'kaitoworkspaces') return _getKaitoWorkspaceStatus(resource).text
+      if (kindLower === 'substrateworkerpools') return _getWorkerPoolStatus(resource).text
+      if (kindLower === 'agentsandboxes') return _getSandboxStatus(resource).text
+      if (kindLower === 'agentsandboxclaims') return _getSandboxClaimStatus(resource).text
+      if (kindLower === 'agentsandboxwarmpools') return _getSandboxWarmPoolStatus(resource).text
       if (kindLower === 'ragengines') return _getRAGEngineStatus(resource).text
       if (kindLower === 'nimservices') return _getNIMServiceStatus(resource).text
       if (kindLower === 'nimcaches') return _getNIMCacheStatus(resource).text
@@ -2530,6 +2817,9 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       if (kindLower === 'scheduledbackups' && _isApiGroup(resource.apiVersion, _CNPG_GROUP)) return _getCNPGScheduledBackupStatus(resource).text
       if (kindLower === 'poolers' && _isApiGroup(resource.apiVersion, _CNPG_GROUP)) return _getCNPGPoolerStatus(resource).text
       if (kindLower === 'istiogateways') return _getIstioGatewayStatus(resource).text
+      if (kindLower === 'providers' && _isApiGroup(resource.apiVersion, 'pkg.crossplane.io')) return getProviderStatus(resource).text
+      if (kindLower === 'providerconfigs') return getProviderConfigStatus(resource).text
+      if (isManagedResource(resource) || isComposite(resource)) return getCrossplaneStatus(resource).text
       // Generic CRDs. Must read the same text the cell renders or the dropdown
       // offers strings that appear on no row — hence the shared derivation.
       return getGenericResourceStatus(resource)?.text ?? ''
@@ -2572,6 +2862,11 @@ export function getCellFilterValue(resource: any, column: string, kind: string):
       return getStorageClassExpansion(resource)
     case 'automount':
       return getServiceAccountAutomount(resource)
+    case 'mutationCount':
+      return _isApiGroup(resource.apiVersion, 'admissionregistration.k8s.io') && Array.isArray(resource.spec?.mutations) ? String(resource.spec.mutations.length) : ''
+    case 'reinvocationPolicy':
+    case 'policyName':
+      return _isApiGroup(resource.apiVersion, 'admissionregistration.k8s.io') ? resource.spec?.[column] ?? '' : ''
     case 'policyTypes':
       return getNetworkPolicyTypes(resource)
     case 'types':

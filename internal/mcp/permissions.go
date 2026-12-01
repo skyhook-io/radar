@@ -4,15 +4,19 @@ import (
 	"context"
 	"log"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/issuecorrelation"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
+	"github.com/skyhook-io/radar/internal/readscope"
 	"github.com/skyhook-io/radar/internal/timeline"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
@@ -74,8 +78,9 @@ func recentChangeReadFilter(ctx context.Context) func(issuesapi.RecentChange) bo
 		}
 		return all || authz(group, resource, namespace)
 	}
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	return func(c issuesapi.RecentChange) bool {
-		return c.Source == helmChangeSource || k8s.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authorize)
+		return c.Source == issuecorrelation.HelmChangeSource || disc.ChangeReadAllowed(c.Kind, c.APIVersion, c.Namespace, authorize)
 	}
 }
 
@@ -105,9 +110,10 @@ func filterTimelineEventsRBAC(ctx context.Context, events []timeline.TimelineEve
 		return events
 	}
 	authz := mcpChangeAuthorizer(ctx)
+	disc := k8s.BoundOrCurrent(ctx).Discovery()
 	out := events[:0]
 	for _, e := range events {
-		if k8s.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
+		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
 			out = append(out, e)
 		}
 	}
@@ -124,15 +130,14 @@ var (
 	mcpPermCacheOnce sync.Once
 )
 
+// getPermCache returns the unbound-caller fallback permission cache, keyed by
+// installed client generation so a switch or reconnect never serves another
+// cluster's permissions. Bound MCP calls read their connection's own cache via
+// k8s.PermissionCacheFor.
 func getPermCache() *pkgauth.PermissionCache {
 	mcpPermCacheOnce.Do(func() {
-		// Stamp entries with the current K8s context — a request mid-context-
-		// switch can't be authorized by the previous cluster's RBAC even if
-		// the OnContextSwitch invalidation hasn't fired yet.
-		mcpPermCache = pkgauth.NewPermissionCache().WithContextName(k8s.GetContextName)
-		// New cluster ⇒ stale RBAC: drop everything we cached for the old one.
-		k8s.OnContextSwitch(func(_ string) {
-			mcpPermCache.Invalidate()
+		mcpPermCache = pkgauth.NewPermissionCache().WithConnectionKey(func() string {
+			return strconv.FormatUint(k8s.Current().ClientGeneration(), 10)
 		})
 	})
 	return mcpPermCache
@@ -146,50 +151,91 @@ func getPermCache() *pkgauth.PermissionCache {
 // struct with a non-nil but empty AllowedNamespaces on discovery failure
 // (fail-closed: treat the user as having no access rather than leaking).
 func resolveUserPerms(ctx context.Context) (*pkgauth.User, *pkgauth.UserPermissions) {
-	user := pkgauth.UserFromContext(ctx)
-	if user == nil {
-		return nil, nil
-	}
-	cache := getPermCache()
-	if perms := cache.Get(user.Username, user.Groups); perms != nil {
-		return user, perms
-	}
-
-	client := k8s.GetClient()
-	if client == nil {
-		log.Printf("[mcp] K8s client unavailable for namespace discovery (user=%s) — denying access", user.Username)
-		// Empty (not nil) AllowedNamespaces means "no access"; nil would mean cluster-admin.
-		return user, &pkgauth.UserPermissions{AllowedNamespaces: []string{}}
-	}
-
-	allNamespaces := mcpAllNamespaceNames(ctx)
-	allowed, err := pkgauth.DiscoverNamespaces(ctx, client, user.Username, user.Groups, allNamespaces)
-	if err != nil {
-		log.Printf("[mcp] DiscoverNamespaces failed for %s: %v — denying access (fail-closed)", user.Username, err)
-		return user, &pkgauth.UserPermissions{AllowedNamespaces: []string{}}
-	}
-
-	perms := &pkgauth.UserPermissions{AllowedNamespaces: allowed}
-	cache.Set(user.Username, user.Groups, perms)
+	user, perms, _ := resolveUserPermsDecision(ctx)
 	return user, perms
 }
 
+func resolveUserPermsDecision(ctx context.Context) (*pkgauth.User, *pkgauth.UserPermissions, bool) {
+	user := pkgauth.UserFromContext(ctx)
+	if user == nil {
+		return nil, nil, true
+	}
+	cache := k8s.PermissionCacheFor(ctx, getPermCache())
+	if perms := cache.Get(user.Username, user.Groups); perms != nil {
+		return user, perms, true
+	}
+
+	conn := k8s.BoundOrCurrent(ctx)
+	client, generation := conn.Client(), conn.ClientGeneration()
+	if client == nil {
+		log.Printf("[mcp] K8s client unavailable for namespace discovery (user=%s) — denying access", user.Username)
+		// Empty (not nil) AllowedNamespaces means "no access"; nil would mean cluster-admin.
+		return user, &pkgauth.UserPermissions{AllowedNamespaces: []string{}}, false
+	}
+	perms, ok := cache.Resolve(ctx, user.Username, user.Groups, strconv.FormatUint(generation, 10), func(ctx context.Context) *pkgauth.UserPermissions {
+		return discoverUserPermissions(ctx, client, user)
+	})
+	if !ok {
+		return user, &pkgauth.UserPermissions{AllowedNamespaces: []string{}}, false
+	}
+	return user, perms, true
+}
+
+// discoverUserPermissions computes the user's namespace access on client, or
+// returns nil when it can't be decided.
+func discoverUserPermissions(ctx context.Context, client kubernetes.Interface, user *pkgauth.User) *pkgauth.UserPermissions {
+	allNamespaces, listed := mcpAllNamespaceNamesDecision(ctx)
+	allowed, err := pkgauth.DiscoverNamespaces(ctx, client, user.Username, user.Groups, allNamespaces)
+	if err != nil {
+		log.Printf("[mcp] DiscoverNamespaces failed for %s: %v — denying access (fail-closed)", user.Username, err)
+		return nil
+	}
+	// Cluster-wide access needs no namespace list. A per-namespace answer
+	// does: checked against a list that couldn't be read, it would say "no
+	// access" where the truth is unknown.
+	if allowed != nil && !listed {
+		log.Printf("[mcp] namespace list unavailable for discovery (user=%s), denying access (fail-closed, not cached)", k8s.SanitizeForLog(user.Username))
+		return nil
+	}
+	return &pkgauth.UserPermissions{AllowedNamespaces: allowed}
+}
+
+func resolveUserPermsWithStatus(ctx context.Context) (*pkgauth.User, *pkgauth.UserPermissions, bool) {
+	user, perms, checked := resolveUserPermsDecision(ctx)
+	return user, perms, !checked
+}
+
 func mcpAllNamespaceNames(ctx context.Context) []string {
+	namespaces, _ := mcpAllNamespaceNamesDecision(ctx)
+	return namespaces
+}
+
+// mcpAllNamespaceNamesDecision is mcpAllNamespaceNames plus whether the list
+// could be read. It reports false when the namespace LIST failed for a reason
+// other than RBAC: discovery over that best-effort list would answer "no
+// access" when the truth is "unknown". The list itself is the same either way.
+func mcpAllNamespaceNamesDecision(ctx context.Context) ([]string, bool) {
 	var allNamespaces []string
-	if rc := k8s.GetResourceCache(); rc != nil {
+	listed := true
+	if rc := k8s.BoundOrCurrent(ctx).ResourceCache(); rc != nil {
 		if nsLister := rc.Namespaces(); nsLister != nil {
-			nsList, _ := nsLister.List(labels.Everything())
+			nsList, err := nsLister.List(labels.Everything())
+			if err != nil {
+				listed = false
+			}
 			for _, ns := range nsList {
 				allNamespaces = append(allNamespaces, ns.Name)
 			}
 		}
 	}
 	if len(allNamespaces) == 0 {
-		if accessible, _ := k8s.GetAccessibleNamespaces(ctx); len(accessible) > 0 {
+		accessible, source := k8s.GetAccessibleNamespacesWithSource(ctx)
+		listed = source != k8s.NamespaceListFailed
+		if len(accessible) > 0 {
 			allNamespaces = accessible
 		}
 	}
-	return allNamespaces
+	return allNamespaces, listed
 }
 
 // filterNamespacesForUser intersects requested namespaces with the user's
@@ -202,11 +248,18 @@ func mcpAllNamespaceNames(ctx context.Context) []string {
 // requested may be nil ("all namespaces"). Pass a single-element slice to
 // check a specific namespace.
 func filterNamespacesForUser(ctx context.Context, requested []string) []string {
-	user, perms := resolveUserPerms(ctx)
+	namespaces, _ := filterNamespacesForUserWithStatus(ctx, requested)
+	return namespaces
+}
+
+// filterNamespacesForUserWithStatus is filterNamespacesForUser plus whether
+// the result is fail-closed because namespace discovery failed.
+func filterNamespacesForUserWithStatus(ctx context.Context, requested []string) ([]string, bool) {
+	user, perms, failed := resolveUserPermsWithStatus(ctx)
 	if user == nil {
-		return requested
+		return requested, false
 	}
-	return pkgauth.FilterNamespacesForUser(requested, user, perms)
+	return pkgauth.FilterNamespacesForUser(requested, user, perms), failed
 }
 
 // scopedNamespacesForUser applies the --namespace pin before the RBAC filter,
@@ -215,7 +268,7 @@ func filterNamespacesForUser(ctx context.Context, requested []string) []string {
 // caches are pinned to, so a tool reading them must clamp the scope itself or a
 // namespace-scoped Radar reports spend for namespaces it was told to ignore.
 func scopedNamespacesForUser(ctx context.Context, requested []string) []string {
-	clamped, ok := clampToNamespacePin(requested)
+	clamped, ok := clampToNamespacePin(ctx, requested)
 	if !ok {
 		return []string{}
 	}
@@ -224,45 +277,63 @@ func scopedNamespacesForUser(ctx context.Context, requested []string) []string {
 
 // namespaceWithinPin reports whether a single namespace survives the --namespace
 // pin, for tools that authorize it with their own exact SubjectAccessReview.
-func namespaceWithinPin(namespace string) bool {
-	_, ok := clampToNamespacePin([]string{namespace})
+func namespaceWithinPin(ctx context.Context, namespace string) bool {
+	_, ok := clampToNamespacePin(ctx, []string{namespace})
 	return ok
 }
 
 // deniedScopeReason names why a namespace request resolved to nothing. The pin
 // and an RBAC denial are indistinguishable in the resulting namespace list, so
 // the cause has to be re-derived from configuration: "you cannot read this"
-// and "radar was started with --namespace-scope" need different answers.
-func deniedScopeReason(requested []string) string {
-	if _, ok := clampToNamespacePin(requested); !ok {
-		return ReasonOutsideNamespaceScope
+// and "radar was started with --namespace-scope" need different answers. The
+// pin is the answer only for namespaces the caller can see: one they can't is
+// an access denial either way, so guessing names can't find the pin.
+func deniedScopeReason(ctx context.Context, requested []string) string {
+	if pinExcludesVisible(ctx, requested) {
+		return ReasonOutsideNamespacePin
 	}
 	return pkgopencost.ReasonAccessDenied
 }
 
-// ReasonOutsideNamespaceScope marks a request the --namespace pin excluded,
+// pinExcludesVisible reports whether the --namespace pin excludes a request
+// once it is limited to the namespaces the caller can see.
+func pinExcludesVisible(ctx context.Context, requested []string) bool {
+	if requested == nil {
+		return false
+	}
+	if visible := filterNamespacesForUser(ctx, requested); visible != nil {
+		if len(visible) == 0 {
+			return false
+		}
+		requested = visible
+	}
+	_, ok := clampToNamespacePin(ctx, requested)
+	return !ok
+}
+
+// ReasonOutsideNamespacePin marks a request the --namespace pin excluded,
 // rather than one this identity lacks permission for.
-const ReasonOutsideNamespaceScope = "outside_namespace_scope"
+const ReasonOutsideNamespacePin = "outside_namespace_pin"
 
 // NamespacePinned reports whether informer caches are pinned to one namespace,
 // and which. Callers use it to attribute a narrowed scope: a pin and an RBAC
 // limit produce the same namespace list, and telling a cluster-admin their
 // access is restricted when the operator pinned the process is a wrong answer.
-func NamespacePinned() (string, bool) {
+func NamespacePinned(ctx context.Context) (string, bool) {
 	if !k8s.ForceNamespaceScope {
 		return "", false
 	}
-	target := k8s.GetNamespaceScopeTarget()
+	target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 	return target, target != ""
 }
 
 // clampToNamespacePin applies only the --namespace pin, reporting false when the
 // request falls outside it.
-func clampToNamespacePin(requested []string) ([]string, bool) {
+func clampToNamespacePin(ctx context.Context, requested []string) ([]string, bool) {
 	if !k8s.ForceNamespaceScope {
 		return requested, true
 	}
-	target := k8s.GetNamespaceScopeTarget()
+	target := k8s.BoundOrCurrent(ctx).NamespaceScopeTarget()
 	if target == "" {
 		return nil, false
 	}
@@ -294,6 +365,11 @@ func checkNamespaceAccess(ctx context.Context, namespace string) bool {
 // subjectCanI is overridden in tests to bypass the live apiserver call.
 var subjectCanI = pkgauth.SubjectCanI
 
+// accessReviews collapses identical access reviews in flight at once. A review
+// carries no cap of its own: each tool call waits as long as its own context
+// allows, as it did when it sent the review itself.
+var accessReviews pkgauth.AccessReviews
+
 // canReadClusterScopedKind authorizes a single (verb, kind) cluster-scoped
 // read for the calling user via SubjectAccessReview. Mirrors Server.canRead
 // for the MCP package. Result is cached on UserPermissions per the same TTL
@@ -306,37 +382,16 @@ var subjectCanI = pkgauth.SubjectCanI
 // Returns true (passthrough) when the kind is namespaced/unknown — the
 // caller's namespace check is the gate in that case.
 func canReadClusterScopedKind(ctx context.Context, kind, group, verb string) bool {
-	user, perms := resolveUserPerms(ctx)
-	if user == nil {
-		return true
-	}
-
-	clusterScoped, gvrGroup, gvrResource := k8s.ClassifyKindScope(kind, group)
-	if !clusterScoped {
-		return true // namespaced or unknown — gate via namespace check elsewhere
-	}
-
-	if perms != nil {
-		if v, ok := perms.CanI(verb, gvrGroup, gvrResource, ""); ok {
-			return v
-		}
-	}
-	client := k8s.GetClient()
-	if client == nil {
-		// Fail-closed: no apiserver to ask, refuse the read rather than
-		// quietly serving the user something they may not be entitled to.
-		log.Printf("[mcp] canReadClusterScopedKind: no K8s client, denying %s on %s/%s for %s", verb, gvrGroup, gvrResource, user.Username)
-		return false
-	}
-	allowed, err := subjectCanI(ctx, client, user.Username, user.Groups, "", gvrGroup, gvrResource, verb)
-	if err != nil {
-		log.Printf("[mcp] canReadClusterScopedKind SAR failed for %s on %s/%s: %v", user.Username, gvrGroup, gvrResource, err)
-		return false
-	}
-	if perms != nil {
-		perms.SetCanI(verb, gvrGroup, gvrResource, "", allowed)
-	}
+	allowed, _ := canReadClusterScopedKindDecision(ctx, kind, group, verb)
 	return allowed
+}
+
+func canReadClusterScopedKindDecision(ctx context.Context, kind, group, verb string) (bool, bool) {
+	clusterScoped, gvrGroup, gvrResource := k8s.BoundOrCurrent(ctx).Discovery().ClassifyKindScope(kind, group)
+	if !clusterScoped {
+		return true, true
+	}
+	return canReadInNamespaceDecision(ctx, gvrGroup, gvrResource, "", verb)
 }
 
 // canReadInNamespace authorizes a single (verb, group, resource, namespace)
@@ -357,29 +412,31 @@ func canReadInNamespace(ctx context.Context, group, resource, namespace, verb st
 }
 
 func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace, verb string) (bool, bool) {
-	user, perms := resolveUserPerms(ctx)
+	user, perms, authoritative := resolveUserPermsDecision(ctx)
 	if user == nil {
 		return true, true
 	}
-	if perms != nil {
-		if v, ok := perms.CanI(verb, group, resource, namespace); ok {
-			return v, true
+	if !authoritative {
+		perms = nil
+	}
+	// Keyed by connection generation, not context name: a reconnect under the
+	// same name can reach a different cluster, and the review must run on the
+	// client its key names.
+	conn := k8s.BoundOrCurrent(ctx)
+	client, generation := conn.Client(), conn.ClientGeneration()
+	question := pkgauth.AccessReviewQuestion{Verb: verb, Group: group, Resource: resource, Namespace: namespace}
+	return accessReviews.Decide(ctx, user, perms, strconv.FormatUint(generation, 10), question, func(ctx context.Context) (bool, bool) {
+		if client == nil {
+			log.Printf("[mcp] canReadInNamespace: no K8s client, denying %s on %s/%s in %q for %s", k8s.SanitizeForLog(verb), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(user.Username))
+			return false, false
 		}
-	}
-	client := k8s.GetClient()
-	if client == nil {
-		log.Printf("[mcp] canReadInNamespace: no K8s client, denying %s on %s/%s in %q for %s", k8s.SanitizeForLog(verb), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(namespace), k8s.SanitizeForLog(user.Username))
-		return false, false
-	}
-	allowed, err := subjectCanI(ctx, client, user.Username, user.Groups, namespace, group, resource, verb)
-	if err != nil {
-		log.Printf("[mcp] canReadInNamespace SAR failed for %s on %s/%s in %q: %v", k8s.SanitizeForLog(user.Username), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(namespace), err)
-		return false, false
-	}
-	if perms != nil {
-		perms.SetCanI(verb, group, resource, namespace, allowed)
-	}
-	return allowed, true
+		allowed, err := subjectCanI(ctx, client, user.Username, user.Groups, namespace, group, resource, verb)
+		if err != nil {
+			log.Printf("[mcp] canReadInNamespace SAR failed for %s on %s/%s in %q: %v", k8s.SanitizeForLog(user.Username), k8s.SanitizeForLog(group), k8s.SanitizeForLog(resource), k8s.SanitizeForLog(namespace), err)
+			return false, false
+		}
+		return allowed, true
+	})
 }
 
 // filterNamespacesByCanRead returns the subset of `namespaces` where the
@@ -393,30 +450,25 @@ func canReadInNamespaceDecision(ctx context.Context, group, resource, namespace,
 //
 // nil or empty input is returned unchanged.
 func filterNamespacesByCanRead(ctx context.Context, group, resource, verb string, namespaces []string) []string {
+	namespaces, _ = filterNamespacesByCanReadDecision(ctx, group, resource, verb, namespaces)
+	return namespaces
+}
+
+func filterNamespacesByCanReadDecision(ctx context.Context, group, resource, verb string, namespaces []string) ([]string, bool) {
 	if len(namespaces) == 0 {
-		return namespaces
+		return namespaces, true
 	}
-	const maxConcurrent = 16
-	sem := make(chan struct{}, maxConcurrent)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	out := make([]string, 0, len(namespaces))
-	for _, ns := range namespaces {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func(ns string) {
-			defer wg.Done()
-			defer func() { <-sem }()
-			if canReadInNamespace(ctx, group, resource, ns, verb) {
-				mu.Lock()
-				out = append(out, ns)
-				mu.Unlock()
-			}
-		}(ns)
-	}
-	wg.Wait()
-	slices.Sort(out)
-	return out
+	allowed, _, unchecked := partitionNamespacesByCanRead(ctx, group, resource, verb, namespaces)
+	return allowed, len(unchecked) == 0
+}
+
+// partitionNamespacesByCanRead splits namespaces by the caller's per-namespace
+// SAR: allowed, denied, and unchecked (the check itself failed). Each part is
+// sorted and non-nil.
+func partitionNamespacesByCanRead(ctx context.Context, group, resource, verb string, namespaces []string) (allowed, denied, unchecked []string) {
+	return readscope.PartitionAccess(namespaces, func(ns string) (bool, bool) {
+		return canReadInNamespaceDecision(ctx, group, resource, ns, verb)
+	})
 }
 
 // retainAllowedObjects post-filters cache results for namespace-restricted users.

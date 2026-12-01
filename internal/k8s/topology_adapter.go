@@ -31,6 +31,10 @@ func NewTopologyResourceProvider(cache *ResourceCache) topology.ResourceProvider
 	return &topologyResourceProvider{cache: cache}
 }
 
+func (a *topologyResourceProvider) APIDiscoveryPending() bool {
+	return a.cache.apiDiscoveryPending.Load()
+}
+
 func (a *topologyResourceProvider) Pods() ([]*corev1.Pod, error) {
 	lister := a.cache.Pods()
 	if lister == nil {
@@ -134,6 +138,13 @@ func (a *topologyResourceProvider) ServiceAccounts() ([]*corev1.ServiceAccount, 
 		return nil, fmt.Errorf("serviceaccounts not available (RBAC not granted)")
 	}
 	return lister.List(labels.Everything())
+}
+
+// AssessKindRead lets a reader tell a loading, failed or uncollected
+// namespace from one Radar holds completely, before it reads an empty list as
+// "none".
+func (a *topologyResourceProvider) AssessKindRead(resource string, namespaces []string) k8score.KindReadAssessment {
+	return a.cache.AssessKindRead(resource, namespaces)
 }
 
 func (a *topologyResourceProvider) Namespaces() ([]*corev1.Namespace, error) {
@@ -260,4 +271,12 @@ func (a *topologyDynamicProvider) IsCRD(kind string) bool {
 
 func (a *topologyDynamicProvider) IsCRDGVR(gvr schema.GroupVersionResource) bool {
 	return a.discovery.IsCRDGVR(gvr)
+}
+
+func (a *topologyDynamicProvider) ListWatchedReadOnly(gvr schema.GroupVersionResource) ([]*unstructured.Unstructured, error) {
+	return a.dynCache.ListWatchedReadOnly(gvr)
+}
+
+func (a *topologyDynamicProvider) Observation(gvr schema.GroupVersionResource) k8score.DynamicResourceObservation {
+	return a.dynCache.Observation(gvr)
 }

@@ -12,13 +12,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	"k8s.io/client-go/dynamic"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/podlogs"
+	"github.com/skyhook-io/radar/internal/resourceactions"
 	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -27,12 +29,24 @@ import (
 // Workload tool input types
 
 type manageWorkloadInput struct {
-	Action    string `json:"action" jsonschema:"action to perform: restart, scale, or rollback"`
+	Action    string `json:"action" jsonschema:"action to perform: restart, scale, rollback, pause, or resume"`
 	Kind      string `json:"kind" jsonschema:"workload kind: deployment, statefulset, daemonset, or rollout"`
 	Namespace string `json:"namespace" jsonschema:"workload namespace"`
 	Name      string `json:"name" jsonschema:"workload name"`
 	Replicas  *int32 `json:"replicas,omitempty" jsonschema:"target replica count (required for scale)"`
 	Revision  *int64 `json:"revision,omitempty" jsonschema:"target revision number (required for rollback); enumerate valid values with get_resource include=revisions"`
+}
+
+// manageWorkloadInputSchema publishes the replica count's real domain. The
+// generator emits int32 bounds, which advertise negative counts.
+func manageWorkloadInputSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[manageWorkloadInput](nil)
+	if err != nil {
+		panic(err)
+	}
+	minReplicas := float64(0)
+	schema.Properties["replicas"].Minimum = &minReplicas
+	return schema
 }
 
 type manageRolloutInput struct {
@@ -41,22 +55,15 @@ type manageRolloutInput struct {
 	Name      string `json:"name" jsonschema:"rollout name"`
 }
 
-var rolloutActions = map[string]func(context.Context, dynamic.Interface, string, string) (rollouts.OperationResult, error){
-	"abort":        rollouts.Abort,
-	"retry":        rollouts.Retry,
-	"promote":      rollouts.Promote,
-	"promote-full": rollouts.PromoteFull,
-	"skip-step":    rollouts.SkipCurrentStep,
-}
-
 type manageCronJobInput struct {
 	Action    string `json:"action" jsonschema:"action to perform: trigger, suspend, or resume"`
 	Namespace string `json:"namespace" jsonschema:"cronjob namespace"`
 	Name      string `json:"name" jsonschema:"cronjob name"`
+	JobName   string `json:"job_name,omitempty" jsonschema:"trigger only: the new Job's name; omit to generate one"`
 }
 
 type getWorkloadLogsInput struct {
-	Kind      string `json:"kind,omitempty" jsonschema:"workload kind: deployment, statefulset, daemonset, job, or workflow. Defaults to deployment when omitted."`
+	Kind      string `json:"kind,omitempty" jsonschema:"workload kind: deployment, statefulset, daemonset, rollout, job, or workflow. Defaults to deployment when omitted."`
 	Namespace string `json:"namespace" jsonschema:"workload namespace"`
 	Name      string `json:"name" jsonschema:"workload name"`
 	Container string `json:"container,omitempty" jsonschema:"specific container name, defaults to all containers"`
@@ -104,9 +111,12 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 
 	switch strings.ToLower(input.Action) {
 	case "restart":
+		if !k8score.SupportsWorkloadRestart(kind) {
+			return nil, nil, restartFailure(k8score.ErrUnsupportedRestartKind)
+		}
 		warnings := schedulingBlockerWarnings(ctx, kind, input.Namespace, input.Name)
-		if err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
-			return nil, nil, fmt.Errorf("restart failed: %w", err)
+		if _, err := k8s.RestartWorkloadWithClient(ctx, kind, input.Namespace, input.Name, dynClient); err != nil {
+			return nil, nil, restartFailure(err)
 		}
 		resp := map[string]any{
 			"next":    fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
@@ -139,24 +149,80 @@ func handleManageWorkload(ctx context.Context, req *mcp.CallToolRequest, input m
 		if input.Revision == nil {
 			return nil, nil, fmt.Errorf("revision is required for rollback action (list valid numbers with get_resource include=revisions)")
 		}
-		if err := k8s.RollbackWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Revision, dynClient); err != nil {
-			return nil, nil, fmt.Errorf("rollback failed: %w", err)
-		}
-		resp := map[string]any{
-			"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), input.Name, input.Namespace),
-			"status":   "ok",
-			"message":  fmt.Sprintf("Rollback of %s %s/%s to revision %d initiated — the controller applies it", kind, input.Namespace, input.Name, *input.Revision),
-			"revision": *input.Revision,
-		}
-		if kind == "rollouts" {
-			resp["note"] = "This starts a new rollout of the old template — every canary step, pause, and analysis re-runs. " +
-				"Use manage_rollout action=promote-full to skip them, or action=abort to revert traffic immediately instead."
+		resp, err := rollbackResult(kind, input.Namespace, input.Name, *input.Revision,
+			k8s.RollbackWorkloadWithClient(ctx, kind, input.Namespace, input.Name, *input.Revision, dynClient))
+		if err != nil {
+			return nil, nil, err
 		}
 		return toJSONResult(resp)
 
+	case "pause", "resume":
+		action := strings.ToLower(input.Action)
+		if kind != "deployments" {
+			return nil, nil, fmt.Errorf("%s is only supported for Deployments", action)
+		}
+		paused := action == "pause"
+		if err := k8s.SetDeploymentPausedWithClient(ctx, input.Namespace, input.Name, paused, dynClient); err != nil {
+			return nil, nil, fmt.Errorf("%s failed: %w", action, err)
+		}
+		return toJSONResult(deploymentPausedResult(input.Namespace, input.Name, paused))
+
 	default:
-		return nil, nil, fmt.Errorf("unknown action %q: must be restart, scale, or rollback", input.Action)
+		return nil, nil, fmt.Errorf("unknown action %q: must be restart, scale, rollback, pause, or resume", input.Action)
 	}
+}
+
+// deploymentPausedResult offers wait_for only after a resume: a paused
+// Deployment starts no rollout, so there is nothing to wait for.
+func deploymentPausedResult(namespace, name string, paused bool) map[string]any {
+	if paused {
+		return map[string]any{
+			"status":  "ok",
+			"message": fmt.Sprintf("Paused rollouts of Deployment %s/%s: pod template changes wait, and rollback is refused, until action=resume", namespace, name),
+		}
+	}
+	return map[string]any{
+		"next":    fmt.Sprintf("wait_for Deployment %s in %s to see any held rollout finish", name, namespace),
+		"status":  "ok",
+		"message": fmt.Sprintf("Resumed rollouts of Deployment %s/%s", namespace, name),
+	}
+}
+
+func restartFailure(err error) error {
+	if errors.Is(err, k8score.ErrRestartPaused) {
+		return fmt.Errorf("restart failed: %w (manage_workload action=resume)", err)
+	}
+	return fmt.Errorf("restart failed: %w", err)
+}
+
+// rollbackResult builds the manage_workload rollback result. A revision whose
+// pod template is already live is reported as a skipped no-op, not a failure,
+// as kubectl rollout undo does.
+func rollbackResult(kind, namespace, name string, revision int64, err error) (map[string]any, error) {
+	if errors.Is(err, rollouts.ErrTemplateUnchanged) {
+		return map[string]any{
+			"status":   "unchanged",
+			"message":  fmt.Sprintf("Skipped rollback of %s %s/%s: its pod template already matches revision %d, so nothing was changed", kind, namespace, name, revision),
+			"revision": revision,
+		}, nil
+	}
+	if errors.Is(err, k8score.ErrWorkloadPaused) {
+		return nil, fmt.Errorf("rollback failed: %w (manage_workload action=resume)", err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("rollback failed: %w", err)
+	}
+	resp := map[string]any{
+		"next":     fmt.Sprintf("wait_for %s %s in %s to see it finish", k8s.CanonicalWorkloadKind(kind), name, namespace),
+		"status":   "ok",
+		"message":  fmt.Sprintf("Rollback of %s %s/%s to revision %d initiated — the controller applies it", kind, namespace, name, revision),
+		"revision": revision,
+	}
+	if kind == "rollouts" {
+		resp["note"] = "This starts a new rollout of the old template — every canary step, pause, and analysis re-runs. " +
+			"Use manage_rollout action=promote-full to skip them, or action=abort to revert traffic immediately instead."
+	}
+	return resp, nil
 }
 
 func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input manageRolloutInput) (*mcp.CallToolResult, any, error) {
@@ -166,12 +232,12 @@ func handleManageRollout(ctx context.Context, req *mcp.CallToolRequest, input ma
 	}
 
 	action := strings.ToLower(strings.TrimSpace(input.Action))
-	op, ok := rolloutActions[action]
+	op, ok := rollouts.LookupOperation(action)
 	if !ok {
 		return nil, nil, fmt.Errorf("unknown action %q: must be abort, retry, promote, promote-full, or skip-step", input.Action)
 	}
 
-	result, err := op(ctx, dynClient, input.Namespace, input.Name)
+	result, err := op.Run(ctx, dynClient, input.Namespace, input.Name)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%s failed: %w", action, err)
 	}
@@ -199,9 +265,18 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "trigger":
-		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, dynClient)
+	action := strings.ToLower(input.Action)
+	if input.JobName != "" && action != "trigger" {
+		return nil, nil, fmt.Errorf("job_name applies only to action=trigger, not %q", input.Action)
+	}
+	actionID, ok := cronJobActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionCronJobTrigger:
+		job, err := k8s.TriggerCronJobWithClient(ctx, input.Namespace, input.Name, input.JobName, dynClient)
 		if err != nil {
 			return nil, nil, fmt.Errorf("trigger failed: %w", err)
 		}
@@ -211,7 +286,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"jobName": job.GetName(),
 		})
 
-	case "suspend":
+	case resourceactions.ActionCronJobSuspend:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, true, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("suspend failed: %w", err)
 		}
@@ -220,7 +295,7 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"message": fmt.Sprintf("Suspended CronJob %s/%s", input.Namespace, input.Name),
 		})
 
-	case "resume":
+	case resourceactions.ActionCronJobResume:
 		if err := k8s.SetCronJobSuspendWithClient(ctx, input.Namespace, input.Name, false, dynClient); err != nil {
 			return nil, nil, fmt.Errorf("resume failed: %w", err)
 		}
@@ -228,23 +303,33 @@ func handleManageCronJob(ctx context.Context, req *mcp.CallToolRequest, input ma
 			"status":  "ok",
 			"message": fmt.Sprintf("Resumed CronJob %s/%s", input.Namespace, input.Name),
 		})
-
-	default:
-		return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
 	}
+	return nil, nil, fmt.Errorf("unknown action %q: must be trigger, suspend, or resume", input.Action)
+}
+
+// workloadPodsHaveContainer accepts every container a log read can target,
+// including init containers, which the default selection returns while one is
+// failing during initialization.
+func workloadPodsHaveContainer(pods []*corev1.Pod, name string) bool {
+	for _, pod := range pods {
+		if len(k8s.GetContainersForPod(pod, name, true)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input getWorkloadLogsInput) (*mcp.CallToolResult, any, error) {
 	kind := normalizeWorkloadLogsKind(input.Kind)
 	if kind == "" {
-		return nil, nil, fmt.Errorf("invalid kind %q: must be deployment, statefulset, daemonset, job, or workflow", input.Kind)
+		return nil, nil, fmt.Errorf("invalid kind %q: must be deployment, statefulset, daemonset, rollout, job, or workflow", input.Kind)
 	}
 
 	if !checkNamespaceAccess(ctx, input.Namespace) {
 		return nil, nil, fmt.Errorf("forbidden: no access to namespace %q", input.Namespace)
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, nil, errNotConnected()
 	}
@@ -263,7 +348,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 		return nil, nil, workloadSelectorMCPError(ctx, err, kind, input.Namespace, input.Name)
 	}
 	if len(pods) == 0 {
-		empty := describeMCPWorkloadLogEmpty(ctx, kind, input.Namespace, input.Name)
+		empty := describeMCPWorkloadLogEmpty(ctx, cache, kind, input.Namespace, input.Name)
 		response := map[string]any{
 			"workload": fmt.Sprintf("%s/%s/%s", kind, input.Namespace, input.Name),
 			"pods":     0,
@@ -289,19 +374,7 @@ func handleGetWorkloadLogs(ctx context.Context, req *mcp.CallToolRequest, input 
 
 	// Validate container name if specified
 	if input.Container != "" {
-		found := false
-		for _, pod := range pods {
-			for _, c := range pod.Spec.Containers {
-				if c.Name == input.Container {
-					found = true
-					break
-				}
-			}
-			if found {
-				break
-			}
-		}
-		if !found {
+		if !workloadPodsHaveContainer(pods, input.Container) {
 			return nil, nil, fmt.Errorf("container %q not found in any pod of %s %s/%s", input.Container, kind, input.Namespace, input.Name)
 		}
 	}
@@ -378,12 +451,12 @@ type mcpWorkloadLogEmptyMetadata struct {
 	Command string
 }
 
-func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkloadLogEmpty(ctx context.Context, cache *k8s.ResourceCache, kind, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	switch kind {
 	case "jobs":
-		return describeMCPJobLogEmpty(namespace, name)
+		return describeMCPJobLogEmpty(cache, namespace, name)
 	case "workflows":
-		return describeMCPWorkflowLogEmpty(ctx, namespace, name)
+		return describeMCPWorkflowLogEmpty(ctx, cache, namespace, name)
 	default:
 		return mcpWorkloadLogEmptyMetadata{
 			Reason:  "no-pods",
@@ -392,13 +465,12 @@ func describeMCPWorkloadLogEmpty(ctx context.Context, kind, namespace, name stri
 	}
 }
 
-func describeMCPJobLogEmpty(namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPJobLogEmpty(cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No pods found for this Job yet. Check scheduling, admission, or controller events.",
 		Command: "kubectl logs job/" + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil || cache.Jobs() == nil {
 		return metadata
 	}
@@ -419,13 +491,12 @@ func applyMCPTerminalJobEmptyState(metadata *mcpWorkloadLogEmptyMetadata, job *b
 	metadata.Command = "kubectl describe job/" + name + " -n " + namespace
 }
 
-func describeMCPWorkflowLogEmpty(ctx context.Context, namespace, name string) mcpWorkloadLogEmptyMetadata {
+func describeMCPWorkflowLogEmpty(ctx context.Context, cache *k8s.ResourceCache, namespace, name string) mcpWorkloadLogEmptyMetadata {
 	metadata := mcpWorkloadLogEmptyMetadata{
 		Reason:  "no-pods",
 		Message: "No Workflow pods found yet. Check scheduling, admission, or controller events.",
 		Command: "argo logs " + name + " -n " + namespace,
 	}
-	cache := k8s.GetResourceCache()
 	if cache == nil {
 		return metadata
 	}
@@ -475,7 +546,7 @@ const schedulingBlockerReadBudget = 250 * time.Millisecond
 // block pod creation entirely, so there are no Pending pods to key on, and the
 // FailedCreate event names the controller rather than a Pod.
 func schedulingBlockerWarnings(ctx context.Context, kind, namespace, name string) []string {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil
 	}
@@ -618,20 +689,8 @@ type podLogEntry struct {
 // zero restart count with no last termination covers both an apiserver
 // "not found" response and an empty successful previous-log stream.
 func expectedPreviousLogAbsence(pod *corev1.Pod, container string) bool {
-	if pod == nil {
-		return false
-	}
-	for _, statuses := range [][]corev1.ContainerStatus{
-		pod.Status.ContainerStatuses,
-		pod.Status.InitContainerStatuses,
-	} {
-		matching := filterContainerStatuses(statuses, container)
-		if len(matching) == 0 {
-			continue
-		}
-		return matching[0].RestartCount == 0 && matching[0].LastTerminationState.Terminated == nil
-	}
-	return false
+	had, known := podlogs.EarlierRun(pod, container)
+	return known && !had
 }
 
 // fetchPodLogs fans out kubectl-logs requests across the given pods x containers.
@@ -676,8 +735,7 @@ func fetchPodLogs(ctx context.Context, pods []*corev1.Pod, namespace, containerF
 				if err != nil {
 					log.Printf("[mcp] Failed to get logs for %s/%s: %v", podName, containerName, err)
 					entry.Error = fmt.Sprintf("failed to get logs: %v", err)
-					entry.previousLogNotFound = previous && apierrors.IsBadRequest(err) &&
-						strings.Contains(err.Error(), fmt.Sprintf("previous terminated container %q in pod %q not found", containerName, podName))
+					entry.previousLogNotFound = previous && podlogs.IsNoPreviousRun(err)
 					mu.Lock()
 					allLogs = append(allLogs, entry)
 					mu.Unlock()
@@ -755,8 +813,14 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 		return nil, nil, errNotConnected()
 	}
 
-	switch strings.ToLower(input.Action) {
-	case "cordon":
+	action := strings.ToLower(input.Action)
+	actionID, ok := nodeActionIDs[action]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown action %q: must be cordon, uncordon, or drain", input.Action)
+	}
+
+	switch actionID {
+	case resourceactions.ActionNodeCordon:
 		if err := k8s.CordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("cordon failed: %w", err)
 		}
@@ -765,7 +829,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s cordoned (marked unschedulable)", input.Name),
 		})
 
-	case "uncordon":
+	case resourceactions.ActionNodeUncordon:
 		if err := k8s.UncordonNodeWithClient(ctx, input.Name, client); err != nil {
 			return nil, nil, fmt.Errorf("uncordon failed: %w", err)
 		}
@@ -774,7 +838,7 @@ func handleManageNode(ctx context.Context, req *mcp.CallToolRequest, input manag
 			"message": fmt.Sprintf("Node %s uncordoned (marked schedulable)", input.Name),
 		})
 
-	case "drain":
+	case resourceactions.ActionNodeDrain:
 		// Default deleteEmptyDirData to true (most pods use emptyDir for tmp/caches)
 		deleteLocal := true
 		if input.DeleteEmptyDirData != nil {

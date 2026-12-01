@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import yaml from 'yaml'
@@ -14,6 +15,9 @@ import {
   GitOpsTreeGraph,
   RollbackDialog,
   SyncOptionsDialog,
+  argoApplicationSyncOptions,
+  argoComparedRevisionCurrent,
+  isArgoMultiSource,
   buildFluxSourceUrlMap,
   buildTreeFacets,
   describeGitOpsTerminating,
@@ -21,7 +25,12 @@ import {
   formatGitOpsSourceUrl,
   getGitOpsResourceStatus,
   getGitOpsTool,
+  gitOpsDetailGroup,
   isDestinationRef,
+  isArgoAutoSyncEnabled,
+  isArgoAutoSyncSwitchedOff,
+  argoAutoSyncController,
+  argoResumeSettings,
   isArgoOperationInProgress,
   isArgoSuspendedByRadar,
   gitOpsInsightChangeKey,
@@ -31,6 +40,7 @@ import {
   normalizeFluxHelmRelease,
   normalizeFluxKustomization,
   parseArgoRollbackID,
+  radarUpgradeNoteText,
   toggleSet,
   type APIResource,
   type ArgoActionHandlers,
@@ -47,13 +57,18 @@ import {
   type GitOpsTreePreset,
   type SelectedResource,
 } from '@skyhook-io/k8s-ui'
+import { GitOpsActionError } from '../../api/httpErrors'
+import { GitOpsPermissionRowActions } from './GitOpsPermissionRowActions'
 import { useToast } from '../ui/Toast'
 import { useContextSwitchFlow } from '../useContextSwitchFlow'
+import { FluxOperatorCard } from './FluxOperatorCard'
 import { useDestinationCluster } from './useDestinationCluster'
 import { destinationToast } from './destination-toast'
 
 import {
+  ApiError,
   fetchJSON,
+  fetchResourceList as fetchCoveredResourceList,
   buildArgoResourceSyncVars,
   useApplyResource,
   useArgoRefresh,
@@ -62,6 +77,7 @@ import {
   useArgoRollback,
   useArgoSuspend,
   useArgoSync,
+  useGitOpsActionCapabilities,
   useArgoTerminate,
   useFluxReconcile,
   useFluxResume,
@@ -69,11 +85,14 @@ import {
   useFluxSyncWithSource,
   useGitOpsInsights,
   useGitOpsTree,
+  useRadarFeature,
   useResource,
 } from '../../api/client'
 import { useAPIResources, GITOPS_KINDS } from '../../api/apiResources'
+import { getApiBase } from '../../api/config'
+import { connectionHeaderValue } from '../../api/connectionBinding'
+import { combinedListStatus, lowerBound } from '../../api/resourceLists'
 import { useConnection } from '../../context/ConnectionContext'
-import { apiUrl, getAuthHeaders, getCredentialsMode } from '../../api/config'
 import { useRegisterShortcut } from '../../hooks/useKeyboardShortcuts'
 import { CodeViewer } from '../ui/CodeViewer'
 import { ArgoResourceDiffLoader } from './ArgoResourceDiffLoader'
@@ -88,15 +107,23 @@ type ArgoSyncDialogTarget =
   | { scope: 'application' }
   | { scope: 'resource'; resource: GitOpsInsightRef }
 
+function useActiveSyncDialog<T>(dialog: T | null) {
+  const active = useRef<T | null>(null)
+  useLayoutEffect(() => {
+    active.current = dialog
+    return () => { active.current = null }
+  }, [dialog])
+  return active
+}
+
 const KIND_BY_NAME = new Map(GITOPS_KINDS.map((k) => [k.name, k]))
 
-// Rows are the table's primary content; their poll cadence is what the toolbar
-// freshness signal advertises ("Auto-refreshes every 2m"). Single source of
-// truth so the signal can't drift from the actual refetchInterval below.
+// Fallback poll for the rows; SSE changes to row kinds refetch them within 15s (App.tsx slow tier).
 const GITOPS_ROWS_REFRESH_INTERVAL_MS = 120_000
 
 interface ResourceCountsResponse {
   counts: Record<string, number>
+  coverage?: Record<string, ResourceCoverage>
   forbidden?: string[]
   unavailable?: string[]
 }
@@ -123,6 +150,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   const { data: apiResources, isLoading: apiResourcesLoading } = useAPIResources()
+  const fluxReportsServed = !!apiResources?.some((r) => r.name === 'fluxreports' && r.group === 'fluxcd.controlplane.io')
 
   const argoSync = useArgoSync()
   const argoRefresh = useArgoRefresh()
@@ -133,8 +161,13 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const fluxSyncWithSource = useFluxSyncWithSource()
   const fluxSuspend = useFluxSuspend()
   const fluxResume = useFluxResume()
+  const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
+  const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
 
-  const [syncDialogRow, setSyncDialogRow] = useState<GitOpsRow | null>(null)
+  const clusterKey = JSON.stringify([getApiBase(), connection.context])
+  const [syncSelection, setSyncSelection] = useState<{ rowId: string; clusterKey: string } | null>(null)
+  if (syncSelection && syncSelection.clusterKey !== clusterKey) setSyncSelection(null)
+  const syncDialogRowId = syncSelection?.clusterKey === clusterKey ? syncSelection.rowId : null
   const [pendingActions, setPendingActions] = useState<Map<string, Set<GitOpsRowAction>>>(new Map())
 
   // Mark an action as in-flight (or done) for a given row. Cloning the
@@ -182,6 +215,21 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   const rowsQuery = useQuery({
     queryKey: ['gitops-rows-main', namespaces, apiResources?.length ?? 0],
     queryFn: async () => {
+      const coverage: ResourceCoverage[] = []
+      const failures: unknown[] = []
+      const fetchResourceList = async (kind: string, group: string, namespacesParam: string): Promise<any[]> => {
+        try {
+          // Summary drops status.resources / status.inventory, which the rows
+          // never read and which dominate the payload on large fleets.
+          const result = await fetchCoveredResourceList<any>(kind, { group, namespaces: namespacesParam ? namespacesParam.split(',') : [], summary: true })
+          coverage.push(result.coverage)
+          return result.items
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 401) throw error
+          failures.push(error)
+          return []
+        }
+      }
       const hasApplications = hasAPIResource(apiResources, 'applications', 'argoproj.io')
       const hasApplicationSets = hasAPIResource(apiResources, 'applicationsets', 'argoproj.io')
       const hasKustomizations = hasAPIResource(apiResources, 'kustomizations', 'kustomize.toolkit.fluxcd.io')
@@ -201,18 +249,31 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         hasOCIRepos ? fetchResourceList('ocirepositories', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
         hasBuckets ? fetchResourceList('buckets', 'source.toolkit.fluxcd.io', '') : Promise.resolve([]),
       ])
+      if (coverage.length === 0 && failures.length > 0) throw failures[0]
       const fluxSourceUrls = buildFluxSourceUrlMap([...gitRepos, ...helmRepos, ...ociRepos, ...buckets])
-      return [
+      // Discovery that finds no row kind is itself a complete answer: nothing
+      // was fetched because there is nothing to fetch.
+      const rowKindsDiscovered = hasApplications || hasApplicationSets || hasKustomizations || hasHelmReleases
+      return { coverageStatus: combinedListStatus(coverage, failures.length > 0, apiResources != null && !rowKindsDiscovered), rows: [
         ...applications.map((r) => normalizeArgoApplication(r)),
         ...applicationSets.map((r) => normalizeArgoApplicationSet(r)),
         ...kustomizations.map((r) => normalizeFluxKustomization(r, fluxSourceUrls)),
         ...helmReleases.map((r) => normalizeFluxHelmRelease(r, fluxSourceUrls)),
-      ]
+      ] }
     },
     enabled: !apiResourcesLoading,
     staleTime: 30_000,
     refetchInterval: GITOPS_ROWS_REFRESH_INTERVAL_MS,
   })
+
+  const syncDialogRow = rowsQuery.data?.rows.find((row) => row.id === syncDialogRowId)
+  const activeSyncDialog = useActiveSyncDialog(syncDialogRow ? syncSelection : null)
+  const { disabledReasons: syncDialogDisabledReasons } = useGitOpsActionCapabilities(
+    syncDialogRow?.kindName ?? '', syncDialogRow?.group, syncDialogRow?.namespace ?? '', syncDialogRow?.name ?? '', !!syncDialogRow,
+  )
+  useEffect(() => {
+    if (syncDialogRowId && !syncDialogRow) setSyncSelection(null)
+  }, [syncDialogRowId, syncDialogRow])
 
   // Row mutations invalidate granular keys (['resource', …], ['gitops-tree', …])
   // that don't match the table's aggregate gitops-rows-main / counts queries,
@@ -246,7 +307,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   useEffect(() => {
     if (!hasGitOpsRowResource || rowsQuery.error) { setColdRetrying(false); return }
     if (apiResourcesLoading || rowsQuery.isFetching) return
-    if ((rowsQuery.data?.length ?? 0) > 0) { setColdRetrying(false); return }
+    if ((rowsQuery.data?.rows.length ?? 0) > 0) { setColdRetrying(false); return }
     if (coldRetriesRef.current >= 4) { setColdRetrying(false); return }
     setColdRetrying(true)
     const t = window.setTimeout(() => { coldRetriesRef.current += 1; refetchTable() }, 2000)
@@ -264,7 +325,8 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         // detail page uses. The mutation fires from onConfirm; clear the
         // in-flight flag here since the dialog now owns the lifecycle.
         markAction(id, action, false)
-        setSyncDialogRow(row)
+        argoSync.reset()
+        setSyncSelection({ rowId: id, clusterKey })
         return
       case 'refresh':
         argoRefresh.mutate({ namespace, name, hard: false }, settle)
@@ -280,6 +342,10 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
         else fluxSuspend.mutate({ kind, namespace, name }, settle)
         return
       case 'resume':
+        if (row.tool === 'argo' && isArgoAutoSyncSwitchedOff(row.raw) && (argoResumeUpgrade || argoResumeBlockedReason)) {
+          markAction(id, action, false)
+          return
+        }
         if (row.tool === 'argo') argoResume.mutate({ namespace, name }, settle)
         else fluxResume.mutate({ kind, namespace, name }, settle)
         return
@@ -295,11 +361,14 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
   return (
     <>
       <SharedGitOpsTableView
-        rows={rowsQuery.data ?? []}
+        headerSlot={fluxReportsServed ? <FluxOperatorCard available refetchInterval={GITOPS_ROWS_REFRESH_INTERVAL_MS} /> : undefined}
+        rows={rowsQuery.data?.rows ?? []}
+        coverageStatus={rowsQuery.data?.coverageStatus ?? 'unknown'}
         loading={apiResourcesLoading || countsQuery.isLoading || rowsQuery.isLoading || coldRetrying}
-        error={(rowsQuery.error as Error | null) ?? null}
+        error={rowsQuery.error}
         counts={countsQuery.data?.counts ?? {}}
         countsUnavailable={countsQuery.data?.unavailable}
+        countsPartial={Object.entries(countsQuery.data?.coverage ?? {}).filter(([, c]) => lowerBound(c)).map(([key]) => key)}
         freshnessSlot={
           <FreshnessControl
             mode="auto"
@@ -314,26 +383,41 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
           params.set('apiGroup', row.group)
           navigate({ pathname: gitOpsDetailPath(row.kindName, ns, row.name), search: params.toString() })
         }}
+        renderRowActions={(row, items) => <GitOpsPermissionRowActions row={row} items={items} />}
         onRowAction={handleRowAction}
         pendingRowActions={pendingActions}
+        argoResumeUpgrade={argoResumeUpgrade}
+        argoResumeBlockedReason={argoResumeBlockedReason}
         searchHotkey
         globalNamespaces={namespaces}
         onClearNamespaces={onClearNamespaces}
       />
       <SyncOptionsDialog
         open={!!syncDialogRow}
+        disabledReason={syncDialogDisabledReasons.sync}
         appLabel={syncDialogRow ? `${syncDialogRow.namespace}/${syncDialogRow.name}` : ''}
+        multiSource={isArgoMultiSource(syncDialogRow?.raw)}
+        comparedRevision={syncDialogRow?.raw?.status?.sync?.revision}
+        pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(syncDialogRow?.raw)}
+        applicationSyncOptions={argoApplicationSyncOptions(syncDialogRow?.raw)}
+        autoSyncEnabled={!!syncDialogRow && isArgoAutoSyncEnabled(syncDialogRow.raw)}
         pending={argoSync.isPending}
-        onCancel={() => setSyncDialogRow(null)}
+        syncError={argoSync.error?.message}
+        syncRawError={argoSync.error?.rawDetail}
+        onCancel={() => setSyncSelection(null)}
         onConfirm={(opts) => {
-          if (!syncDialogRow) return
+          if (!syncDialogRow || syncDialogDisabledReasons.sync) return
           const { namespace, name } = syncDialogRow
           argoSync.mutate(
-            { namespace, name, ...opts },
-            // onSettled so the dialog closes on both success and error —
-            // otherwise the error toast surfaces behind the still-open
-            // modal and the user can't read it.
-            { onSuccess: refetchTableAfterMutation, onSettled: () => setSyncDialogRow(null) },
+            {
+              namespace, name, ...opts,
+              applicationSyncOptions: argoApplicationSyncOptions(syncDialogRow.raw),
+              isErrorShownInline: () => activeSyncDialog.current === syncSelection,
+            },
+            { onSuccess: () => {
+              refetchTableAfterMutation()
+              setSyncSelection(null)
+            } },
           )
         }}
       />
@@ -344,6 +428,7 @@ function GitOpsTableView({ namespaces, onClearNamespaces }: { namespaces: string
 function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOpsViewProps) {
   const location = useLocation()
   const navigate = useNavigate()
+  const { connection } = useConnection()
   const { showError, showSuccess, showToast } = useToast()
   const parts = location.pathname.split('/').filter(Boolean)
   const kind = parts[2] || 'applications'
@@ -373,20 +458,33 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const treeQ = useGitOpsTree(kind, namespace, name, group, namespaces)
   const insightsQ = useGitOpsInsights(kind, namespace, name, group, namespaces)
   const switchFlow = useContextSwitchFlow()
-  const status = resourceQ.data ? getGitOpsResourceStatus(kind, resourceQ.data) : null
-  const tool = getGitOpsTool(kind, group)
-  // Argo "auto-sync ON" is determined by spec.syncPolicy.automated being set,
-  // not by health.status === Suspended (which is Argo's CronJob-style suspend).
+  const effectiveGroup = gitOpsDetailGroup(group, resourceQ.data)
+  const tool = resourceQ.data ? getGitOpsTool(kind, effectiveGroup) : null
+  const isArgoApp = tool === 'argo' && kind === 'applications'
+  const status = tool && resourceQ.data ? getGitOpsResourceStatus(kind, resourceQ.data) : null
+  // Argo "auto-sync ON" is read from spec.syncPolicy.automated (honoring
+  // `enabled: false`), not from health.status === Suspended (which is Argo's
+  // CronJob-style suspend).
   // The toggle button reads from this so the label flips correctly when an
   // app is in Manual mode or suspended via Radar's annotations.
-  const argoAutoSyncEnabled = kind === 'applications' && Boolean(resourceQ.data?.spec?.syncPolicy?.automated)
+  const argoAutoSyncEnabled = isArgoApp && isArgoAutoSyncEnabled(resourceQ.data)
+  const appSyncOptions = argoApplicationSyncOptions(resourceQ.data)
+  // What a sync of this Application would deploy: its source(s), and the
+  // revision(s) Argo last compared with the source(s) compared, which decide
+  // whether the sync pins them. A dry-run result describes the value it was
+  // run against.
+  const deployTargetKey = JSON.stringify([
+    kind, namespace, name,
+    resourceQ.data?.spec?.source, resourceQ.data?.spec?.sources, resourceQ.data?.spec?.sourceHydrator,
+    resourceQ.data?.status?.sync?.revision, resourceQ.data?.status?.sync?.revisions, resourceQ.data?.status?.sync?.comparedTo,
+  ])
   // Radar-driven Argo suspension is signaled by annotations that record the
   // pre-suspend prune/selfHeal state for restoration on resume. When present,
   // the app is in a deliberately-paused state (vs. Manual mode, which is a
   // normal operational choice) and should surface a Suspended chip alongside
   // the other status indicators. Shared with the fleet table's row normalizer
   // (isArgoSuspendedByRadar) so both surfaces agree on what "suspended" means.
-  const argoSuspendedByRadar = kind === 'applications' && isArgoSuspendedByRadar(resourceQ.data)
+  const argoSuspendedByRadar = isArgoApp && isArgoSuspendedByRadar(resourceQ.data)
   const effectiveSuspended = (status?.suspended ?? false) || argoSuspendedByRadar
   // Lifecycle gate: when the resource is pending deletion, mutating
   // actions are futile (the controller is processing finalizers and
@@ -423,20 +521,33 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const [graphFullscreen, setGraphFullscreen] = useState(false)
   const [helmValuesOpen, setHelmValuesOpen] = useState(false)
 
+  const { permissions: actionPermissions, disabledReasons: actionDisabledReasons, permissionCheckUnavailable } = useGitOpsActionCapabilities(kind, effectiveGroup, namespace, name)
   const argoSync = useArgoSync()
+  const remediationSync = useArgoSync({ reportErrors: false })
   const argoResourceValidation = useArgoResourceValidation()
   const argoRefresh = useArgoRefresh()
   const argoTerminate = useArgoTerminate()
   const argoSuspend = useArgoSuspend()
   const argoResume = useArgoResume()
   const argoRollback = useArgoRollback()
+  const { upgrade: argoRollbackUpgrade, blockedReason: argoRollbackBlockedReason } = useRadarFeature('argoRollback')
+  const { upgrade: argoResumeUpgrade, blockedReason: argoResumeBlockedReason } = useRadarFeature('argoAutoSyncEnable')
+  const { support: argoInheritanceSupport } = useRadarFeature('argoSyncInheritance')
+  const { support: argoSelfHealOffSupport } = useRadarFeature('argoEnableSelfHealOff')
   const applyResource = useApplyResource()
   const fluxReconcile = useFluxReconcile()
   const fluxSyncWithSource = useFluxSyncWithSource()
   const fluxSuspend = useFluxSuspend()
   const fluxResume = useFluxResume()
 
-  const [syncDialogTarget, setSyncDialogTarget] = useState<ArgoSyncDialogTarget | null>(null)
+  const appKey = JSON.stringify([getApiBase(), connection.context, kind, effectiveGroup, namespace, name])
+  const [syncDialog, setSyncDialog] = useState<{ appKey: string; target: ArgoSyncDialogTarget } | null>(null)
+  if (syncDialog && syncDialog.appKey !== appKey) setSyncDialog(null)
+  const syncDialogTarget = syncDialog?.appKey === appKey ? syncDialog.target : null
+  const activeSyncDialog = useActiveSyncDialog(syncDialogTarget ? syncDialog : null)
+  const argoSyncBusy = argoSync.isPending || remediationSync.isPending || applyResource.isPending
+  const [validatedTargetKey, setValidatedTargetKey] = useState<string | null>(null)
+  const validationStale = validatedTargetKey !== null && validatedTargetKey !== deployTargetKey
   // Doubles as the "open" flag (truthy = dialog open) and the data carrier
   // for which history entry to roll back to.
   const [rollbackTarget, setRollbackTarget] = useState<GitOpsHistoryItem | null>(null)
@@ -444,18 +555,20 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const [refreshKind, setRefreshKind] = useState<'normal' | 'hard'>('normal')
 
   function openArgoSyncDialog(target: ArgoSyncDialogTarget) {
+    if (argoSyncBusy) return
+    argoSync.reset()
     argoResourceValidation.reset()
-    setSyncDialogTarget(target)
+    setSyncDialog({ appKey, target })
   }
 
   function closeArgoSyncDialog() {
     argoResourceValidation.reset()
-    setSyncDialogTarget(null)
+    setSyncDialog(null)
   }
 
-  const detailRow = resourceQ.data ? normalizeDetailResource(kind, group, resourceQ.data) : null
+  const detailRow = tool && resourceQ.data ? normalizeDetailResource(kind, effectiveGroup, tool, resourceQ.data) : null
   const tree = treeQ.data ?? null
-  const helmValues = useMemo(() => extractHelmValues(kind, resourceQ.data), [kind, resourceQ.data])
+  const helmValues = useMemo(() => (tool ? extractHelmValues(kind, resourceQ.data) : null), [tool, kind, resourceQ.data])
   const graphFilters = useMemo<GitOpsTreeFilters>(() => ({
     kinds: graphKinds,
     sync: graphSync,
@@ -466,8 +579,8 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
   const graphFacets = useMemo(() => buildTreeFacets(tree), [tree])
   // The tree and insights load separately; either one seeing a remote
   // destination is enough to keep its resources from opening here.
-  const remoteDestination = !!(tree?.remoteDestination || insightsQ.data?.summary?.remoteDestination)
-  const destination = useDestinationCluster(remoteDestination, kind, namespace, name)
+  const remoteDestination = tool !== null && !!(tree?.remoteDestination || insightsQ.data?.summary?.remoteDestination)
+  const destination = useDestinationCluster(remoteDestination, kind, namespace, name, effectiveGroup)
 
   function openResourceFromTree(ref: GitOpsTreeRef | GitOpsInsightRef, node?: GitOpsTreeNode) {
     // Locality comes from the node, not the name: a remote app can deploy a
@@ -488,6 +601,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           }),
         } : undefined,
       })
+      return
+    }
+    if (node?.missing) {
+      const nextStep = node.sync === 'Synced'
+        ? 'Argo reports it as synced. Refresh the application to check its status.'
+        : 'Review the desired changes and sync policy before deciding whether to sync.'
+      showToast(`${ref.kind} ${ref.name} is not present in this cluster. ${nextStep}`, { type: 'info' })
       return
     }
     if (isGitOpsDetailRef(ref) && isValidKubernetesName(ref.name)) {
@@ -535,9 +655,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
 
   const isRunning = resourceQ.data?.status?.operationState?.phase === 'Running'
   const operationInProgress = isArgoOperationInProgress(resourceQ.data)
-  const isFluxWorkload = kind === 'kustomizations' || kind === 'helmreleases'
+  const isFluxWorkload = tool === 'flux' && (kind === 'kustomizations' || kind === 'helmreleases')
   const isFlux = tool === 'flux'
-  const isArgoApp = kind === 'applications'
+  const notGitOpsError = resourceQ.data && tool === null
+    ? new Error(notGitOpsMessage(resourceQ.data.kind ?? apiKind?.kind ?? kind, effectiveGroup, namespace, name))
+    : null
 
   // Detail-page shortcuts. Skip when a modal is already open so a stray "s"
   // in an input field doesn't pop another sync dialog.
@@ -549,11 +671,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     category: 'GitOps',
     scope: 'gitops',
     handler: () => {
+      const reason = actionDisabledReasons[isArgoApp ? 'sync' : 'reconcile']
+      if (reason) { showToast(reason, { type: 'info', id: `gitops-denied:${reason}` }); return }
       if (effectiveSuspended || terminating || operationInProgress) return
       if (isArgoApp) openArgoSyncDialog({ scope: 'application' })
       else if (isFlux) fluxReconcile.mutate({ kind, namespace, name })
     },
-    enabled: shortcutsEnabled && (isArgoApp || isFlux) && !effectiveSuspended && !terminating && !(isArgoApp && operationInProgress),
+    enabled: shortcutsEnabled && (isArgoApp || isFlux) && !effectiveSuspended && !terminating && !(isArgoApp && (operationInProgress || argoSyncBusy)),
   })
   useRegisterShortcut({
     id: 'gitops-detail-refresh',
@@ -563,6 +687,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     scope: 'gitops',
     handler: () => {
       if (!isArgoApp) return
+      if (actionDisabledReasons.refresh) { showToast(actionDisabledReasons.refresh, { type: 'info', id: `gitops-denied:${actionDisabledReasons.refresh}` }); return }
       setRefreshKind('normal')
       argoRefresh.mutate({ namespace, name, hard: false })
     },
@@ -576,6 +701,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     scope: 'gitops',
     handler: () => {
       if (!isArgoApp) return
+      if (actionDisabledReasons.refresh) { showToast(actionDisabledReasons.refresh, { type: 'info', id: `gitops-denied:${actionDisabledReasons.refresh}` }); return }
       setRefreshKind('hard')
       argoRefresh.mutate({ namespace, name, hard: true })
     },
@@ -588,6 +714,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     category: 'GitOps',
     scope: 'gitops',
     handler: () => {
+      if (actionDisabledReasons.terminate) { showToast(actionDisabledReasons.terminate, { type: 'info', id: `gitops-denied:${actionDisabledReasons.terminate}` }); return }
       if (isArgoApp && isRunning) argoTerminate.mutate({ namespace, name })
     },
     enabled: shortcutsEnabled && isArgoApp && isRunning,
@@ -621,8 +748,11 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     },
     onTerminate: () => argoTerminate.mutate({ namespace, name }),
     onSuspend: () => argoSuspend.mutate({ namespace, name }),
-    onResume: () => argoResume.mutate({ namespace, name }),
-    syncing: argoSync.isPending,
+    onResume: () => {
+      if (isArgoAutoSyncSwitchedOff(resourceQ.data) && (argoResumeUpgrade || argoResumeBlockedReason)) return
+      argoResume.mutate({ namespace, name })
+    },
+    syncing: argoSyncBusy,
     refreshing: argoRefresh.isPending,
     refreshingKind: refreshKind,
     terminating: argoTerminate.isPending,
@@ -631,6 +761,12 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
     autoSyncEnabled: argoAutoSyncEnabled,
     isRunning,
     operationInProgress,
+    resumeUpgrade: isArgoAutoSyncSwitchedOff(resourceQ.data) ? argoResumeUpgrade : null,
+    autoSyncController: argoAutoSyncController(resourceQ.relationships, { namespace, name }),
+    resumeSettings: argoInheritanceSupport === 'unknown' || argoSelfHealOffSupport === 'unknown'
+      ? argoResumeSettings(resourceQ.data, undefined)
+      : argoResumeSettings(resourceQ.data, argoInheritanceSupport === 'supported', argoSelfHealOffSupport === 'supported'),
+    resumeBlockedReason: isArgoAutoSyncSwitchedOff(resourceQ.data) ? argoResumeBlockedReason : undefined,
   } : undefined
 
   const fluxHandlers: FluxActionHandlers | undefined = isFlux ? {
@@ -651,7 +787,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         group,
         namespace,
         name,
-        toolLabel: tool === 'argo' ? 'ArgoCD' : 'FluxCD',
+        toolLabel: tool === 'argo' ? 'ArgoCD' : tool === 'flux' ? 'FluxCD' : undefined,
         kindLabel: apiKind?.kind ?? kind,
       }}
       parent={parent}
@@ -659,8 +795,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       terminating={terminating}
       terminatingChipTooltip={terminatingChipTooltip}
       terminatingActionTooltip={terminatingActionTooltip}
-      detail={detail}
-      insight={insightsQ.data ?? null}
+      detail={tool ? detail : undefined}
+      insight={tool ? insightsQ.data ?? null : null}
+      warnings={tree?.warnings}
       insightLoading={insightsQ.isLoading}
       healthDocsUrl={GITOPS_HEALTH_DOCS_URL}
       remoteDestinationHint={<RemoteDestinationCloudHint />}
@@ -683,10 +820,12 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
         // away and back.
         window.setTimeout(() => setChangesFocusKey(null), 4000)
       }}
-      remediationPending={applyResource.isPending || argoSync.isPending}
+      remediationPending={argoSyncBusy}
       onRemediate={(remediation) => {
         if (remediation.kind === 'create-namespace' && remediation.target) {
           const nsName = remediation.target
+          const apiBase = getApiBase()
+          const expectedConnection = { apiBase, connectionId: connectionHeaderValue(apiBase) }
           const yamlManifest = `apiVersion: v1\nkind: Namespace\nmetadata:\n  name: ${nsName}\n`
           applyResource.mutate(
             { yaml: yamlManifest, mode: 'apply' },
@@ -695,16 +834,16 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                 // Defer the success toast until we know whether the follow-on
                 // sync was triggered, so a successful create-namespace + sync
                 // failure doesn't yield a misleading "sync triggered" toast.
-                if (kind === 'applications') {
-                  argoSync.mutate(
-                    { namespace, name },
-                    {
-                      onSuccess: () => {
-                        showSuccess(`Created namespace ${nsName}`, 'Sync triggered to retry the apply.')
-                      },
-                      onError: () => {
-                        showSuccess(`Created namespace ${nsName}`, "Couldn't trigger sync automatically — click Sync to retry.")
-                      },
+                if (isArgoApp) {
+                  void remediationSync.mutateAsync({ namespace, name, applicationSyncOptions: appSyncOptions, expectedConnection }).then(
+                    () => showSuccess(`Created namespace ${nsName}`, 'Sync triggered to retry the apply.'),
+                    (error: Error) => {
+                      const title = `Created namespace ${nsName}, but sync failed`
+                      if (error instanceof GitOpsActionError) {
+                        showError(title, `${error.notificationDetail}\nCheck the application’s status before retrying Sync.`, error.rawDetail)
+                      } else {
+                        showError(title, error.message)
+                      }
                     },
                   )
                 } else {
@@ -731,6 +870,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       isArgoApp={isArgoApp}
       isFlux={isFlux}
       isFluxWorkload={isFluxWorkload}
+      actionDisabledReasons={actionDisabledReasons}
+      actionPermissions={actionPermissions}
+      permissionCheckUnavailable={permissionCheckUnavailable}
       argo={argoHandlers}
       flux={fluxHandlers}
       activeTab={appView}
@@ -738,7 +880,7 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
       fullscreen={graphFullscreen}
       onToggleFullscreen={() => setGraphFullscreen(!graphFullscreen)}
       resourceLoading={resourceQ.isLoading}
-      resourceError={(resourceQ.error as Error | null) ?? null}
+      resourceError={(resourceQ.error as Error | null) ?? notGitOpsError}
       onNavigateRoot={() => navigate('/gitops')}
       onNavigateParent={parent ? () => {
         const params = new URLSearchParams()
@@ -776,10 +918,13 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             <GitOpsActivityInsightView
               insight={insightsQ.data}
               error={insightsQ.error as Error | null}
+              rollbackDisabledReason={actionDisabledReasons.rollback}
               onRollback={isArgoApp && !operationInProgress ? (item) => {
-                if (parseArgoRollbackID(item.id) == null) return
+                if (argoRollbackUpgrade || argoRollbackBlockedReason || parseArgoRollbackID(item.id) == null) return
                 setRollbackTarget(item)
               } : undefined}
+              rollbackUpgrade={argoRollbackUpgrade}
+              rollbackBlockedReason={argoRollbackBlockedReason}
             />
           )
         }
@@ -795,9 +940,9 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
                   ? terminatingActionTooltip
                   : effectiveSuspended
                     ? 'Resume the Application before syncing a resource.'
-                    : operationInProgress || argoSync.isPending
+                    : operationInProgress || argoSyncBusy
                       ? 'Wait for the current sync operation to finish.'
-                      : undefined
+                      : actionDisabledReasons.sync
               ) : undefined}
               focusKey={changesFocusKey}
               tree={tree}
@@ -855,26 +1000,39 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
           <SyncOptionsDialog
             open={!!syncDialogTarget}
             appLabel={`${namespace}/${name}`}
+            multiSource={isArgoMultiSource(resourceQ.data)}
+            pinsComparedRevision={argoInheritanceSupport === 'supported' && argoComparedRevisionCurrent(resourceQ.data)}
             resource={syncDialogTarget?.scope === 'resource' ? syncDialogTarget.resource : undefined}
+            disabledReason={actionDisabledReasons.sync}
+            comparedRevision={resourceQ.data?.status?.sync?.revision}
+            applicationSyncOptions={appSyncOptions}
             pending={argoSync.isPending}
             autoSyncEnabled={argoAutoSyncEnabled}
             validationPending={argoResourceValidation.isPending}
             operationInProgress={operationInProgress}
-            validationResult={argoResourceValidation.data}
-            validationError={argoResourceValidation.error?.message}
+            validationResult={validationStale ? null : argoResourceValidation.data}
+            validationError={validationStale ? undefined : argoResourceValidation.error?.message}
+            validationRawError={validationStale ? undefined : argoResourceValidation.error?.rawDetail}
+            syncError={argoSync.error?.message}
+            syncRawError={argoSync.error?.rawDetail}
             onCancel={closeArgoSyncDialog}
             onValidationReset={() => argoResourceValidation.reset()}
             onValidate={syncDialogTarget?.scope === 'resource' ? (opts) => {
-              argoResourceValidation.mutate(buildArgoResourceSyncVars(namespace, name, syncDialogTarget.resource, opts))
+              if (actionDisabledReasons.validate) return
+              argoSync.reset()
+              setValidatedTargetKey(deployTargetKey)
+              argoResourceValidation.mutate(buildArgoResourceSyncVars(namespace, name, syncDialogTarget.resource, opts, appSyncOptions))
             } : undefined}
             onConfirm={(opts) => {
-              if (!syncDialogTarget) return
+              if (!syncDialogTarget || actionDisabledReasons.sync) return
+              if (argoResourceValidation.isError) argoResourceValidation.reset()
               const variables = syncDialogTarget.scope === 'resource'
-                ? buildArgoResourceSyncVars(namespace, name, syncDialogTarget.resource, opts)
-                : { namespace, name, ...opts }
-              argoSync.mutate(variables, {
-                onSettled: closeArgoSyncDialog,
-              })
+                ? buildArgoResourceSyncVars(namespace, name, syncDialogTarget.resource, opts, appSyncOptions)
+                : { namespace, name, ...opts, applicationSyncOptions: appSyncOptions }
+              argoSync.mutate({
+                ...variables,
+                isErrorShownInline: () => activeSyncDialog.current === syncDialog,
+              }, { onSuccess: closeArgoSyncDialog })
             }}
           />
           <RollbackDialog
@@ -882,9 +1040,19 @@ function GitOpsDetailView({ namespaces, onOpenResource, onOpenSettings }: GitOps
             appLabel={`${namespace}/${name}`}
             revision={rollbackTarget?.revision || ''}
             historyId={rollbackTarget?.id}
+            disabledReason={actionDisabledReasons.rollback}
+            source={rollbackTarget?.source}
+            multiSourceWarning={rollbackTarget?.rollbackMultiSourceWarning}
             pending={argoRollback.isPending}
+            blockedReason={argoRollbackBlockedReason || (argoRollbackUpgrade ? radarUpgradeNoteText(argoRollbackUpgrade) : undefined)}
             onCancel={() => setRollbackTarget(null)}
             onConfirm={(opts) => {
+              if (argoRollbackUpgrade || argoRollbackBlockedReason) {
+                showError('Rollback unavailable', argoRollbackBlockedReason || radarUpgradeNoteText(argoRollbackUpgrade!))
+                setRollbackTarget(null)
+                return
+              }
+              if (actionDisabledReasons.rollback) return
               const id = parseArgoRollbackID(rollbackTarget?.id)
               if (id == null) {
                 showError('Rollback target became invalid', 'The history entry changed while the dialog was open. Reselect a target and try again.')
@@ -974,16 +1142,23 @@ function tryParseYaml(value: string): unknown {
 
 
 
-function normalizeDetailResource(kind: string, group: string, resource: any): GitOpsRow | null {
-  if (kind === 'applications') return normalizeArgoApplication(resource)
-  if (kind === 'applicationsets') return normalizeArgoApplicationSet(resource)
-  if (kind === 'kustomizations') return normalizeFluxKustomization(resource)
-  if (kind === 'helmreleases') return normalizeFluxHelmRelease(resource)
+// notGitOpsMessage matches the tree/insights endpoints' refusal text.
+function notGitOpsMessage(kind: string, group: string, namespace: string, name: string): string {
+  const kindGroup = group ? `${kind}.${group}` : kind
+  const ref = namespace ? `${namespace}/${name}` : name
+  return `${kindGroup} ${ref} is not a supported Argo CD or Flux resource, so it has no GitOps view`
+}
+
+function normalizeDetailResource(kind: string, group: string, tool: 'argo' | 'flux', resource: any): GitOpsRow | null {
+  if (tool === 'argo' && kind === 'applications') return normalizeArgoApplication(resource)
+  if (tool === 'argo' && kind === 'applicationsets') return normalizeArgoApplicationSet(resource)
+  if (tool === 'flux' && kind === 'kustomizations') return normalizeFluxKustomization(resource)
+  if (tool === 'flux' && kind === 'helmreleases') return normalizeFluxHelmRelease(resource)
   const status = getGitOpsResourceStatus(kind, resource)
   return {
     id: `${group}/${kind}/${resource.metadata?.namespace ?? ''}/${resource.metadata?.name ?? ''}`,
     mode: 'applications',
-    tool: getGitOpsTool(kind, group),
+    tool,
     kindName: kind,
     kind: resource.kind ?? kind,
     group,
@@ -1001,7 +1176,7 @@ function normalizeDetailResource(kind: string, group: string, resource: any): Gi
     destination: 'in-cluster',
     destinationNamespace: resource.spec?.targetNamespace ?? resource.metadata?.namespace ?? '',
     createdAt: resource.metadata?.creationTimestamp ?? '',
-    lastSync: newestConditionTime(resource),
+    lastSync: '',
     autoSync: !resource.spec?.suspend,
     terminating: isTerminating(resource),
     terminationStartedAt: terminationStartedAt(resource),
@@ -1044,19 +1219,6 @@ function hasAPIResource(resources: APIResource[] | undefined, name: string, grou
   return (resources ?? []).some((resource) => resource.name === name && resource.group === group)
 }
 
-async function fetchResourceList(kind: string, group: string, namespacesParam: string): Promise<any[]> {
-  const params = new URLSearchParams()
-  if (namespacesParam) params.set('namespaces', namespacesParam)
-  if (group) params.set('group', group)
-  const res = await fetch(apiUrl(`/resources/${kind}?${params}`), {
-    credentials: getCredentialsMode(),
-    headers: getAuthHeaders(),
-  })
-  if (res.status === 400 || res.status === 403 || res.status === 404) return []
-  if (!res.ok) throw new Error(`Failed to fetch ${kind}: HTTP ${res.status}`)
-  return res.json()
-}
-
 function isTerminating(resource: any): boolean {
   return Boolean(resource?.metadata?.deletionTimestamp)
 }
@@ -1067,14 +1229,6 @@ function isTerminating(resource: any): boolean {
 // on the field path.
 function terminationStartedAt(resource: any): string | undefined {
   return resource?.metadata?.deletionTimestamp || undefined
-}
-
-function newestConditionTime(resource: any): string {
-  const times = (resource.status?.conditions ?? [])
-    .map((condition: any) => condition.lastTransitionTime)
-    .filter(Boolean)
-    .sort()
-  return times[times.length - 1] ?? ''
 }
 
 
@@ -1099,7 +1253,7 @@ function TopologyCounts({ tree }: { tree: GitOpsResourceTree }) {
   const outOfSync = nodes.filter((n) => (n.sync || '').toLowerCase() === 'outofsync').length
   return (
     <div className="hidden min-w-0 flex-1 items-center gap-3 truncate text-[11px] text-theme-text-tertiary sm:flex">
-      <span><span className="text-theme-text-primary">{total}</span> resources</span>
+      <span><span className="text-theme-text-primary">{total}</span> resources shown</span>
       {dependencies > 0 && <span><span className="text-theme-text-primary">{dependencies}</span> {dependencies === 1 ? 'dependency' : 'dependencies'}</span>}
       {failingDependencies > 0 && <span className="flex items-center gap-1 font-medium text-red-600 dark:text-red-400"><span className="h-1.5 w-1.5 rounded-full bg-red-500" /> {failingDependencies} {failingDependencies === 1 ? 'dependency' : 'dependencies'} failing</span>}
       {healthy > 0 && <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-emerald-500" /> {healthy} healthy</span>}

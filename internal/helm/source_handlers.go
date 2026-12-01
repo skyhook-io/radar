@@ -1,6 +1,7 @@
 package helm
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -22,6 +23,9 @@ func validSourceUpgradeRoute(w http.ResponseWriter, r *http.Request, req ApplyVa
 }
 
 func sourceErrorCode(err error) string {
+	if errors.Is(err, errChartDigest) {
+		return "chart_digest_failed"
+	}
 	if errors.Is(err, errSourceRequired) {
 		return "chart_source_required"
 	}
@@ -43,8 +47,8 @@ func decodeUpgradeRequest(body io.Reader) (ApplyValuesRequest, error) {
 	return req, err
 }
 
-func (c *Client) upgradeRequestAsUser(namespace, name, version, repository string, req ApplyValuesRequest, username string, groups []string, progress func(string, string, string)) error {
-	cfg, err := c.getActionConfigForUser(namespace, username, groups)
+func (c *Client) upgradeRequest(ctx context.Context, namespace, name, version, repository string, req ApplyValuesRequest, progress func(string, string, string)) error {
+	cfg, err := c.actionConfigForWrite(ctx, namespace)
 	if err != nil {
 		return err
 	}
@@ -59,13 +63,12 @@ func (c *Client) upgradeRequestAsUser(namespace, name, version, repository strin
 }
 
 func (h *Handlers) handleSourceVersions(w http.ResponseWriter, r *http.Request) {
-	c := GetClient()
+	c := GetClient(r.Context())
 	if c == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
 	}
-	username, groups := userCreds(r)
-	cfg, err := c.getActionConfigForUser(chi.URLParam(r, "namespace"), username, groups)
+	cfg, err := c.getActionConfigForUser(chi.URLParam(r, "namespace"), userCreds(r))
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return

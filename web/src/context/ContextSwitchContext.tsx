@@ -1,4 +1,7 @@
 import { createContext, useContext, useState, useCallback, useRef, ReactNode } from 'react'
+import { parseContextName } from '../utils/context-name'
+import { useConnection } from './ConnectionContext'
+import { switchInProgress } from '../api/contextSwitch'
 import type { SelectedResource } from '../types'
 
 export interface ParsedContextInfo {
@@ -9,8 +12,21 @@ export interface ParsedContextInfo {
   clusterName: string
 }
 
+// A switch Radar refused before leaving the current cluster, because the new
+// one didn't answer. The app shows the connection error screen for it while
+// staying connected to the current cluster underneath.
+export interface FailedSwitch {
+  context: string
+  error: string
+  errorType: string
+}
+
 interface ContextSwitchState {
   isSwitching: boolean
+  dismissed: boolean
+  setDismissed: (value: boolean) => void
+  failedSwitch: FailedSwitch | null
+  setFailedSwitch: (failed: FailedSwitch | null) => void
   targetContext: ParsedContextInfo | null
   progressMessage: string | null
   startSwitch: (context: ParsedContextInfo) => void
@@ -26,11 +42,16 @@ interface ContextSwitchState {
 const ContextSwitchContext = createContext<ContextSwitchState | null>(null)
 
 export function ContextSwitchProvider({ children }: { children: ReactNode }) {
+  const { contextSwitch } = useConnection()
+  const tracking = switchInProgress(contextSwitch) ? contextSwitch : undefined
+  const [dismissedId, setDismissedId] = useState<string>()
   const [isSwitching, setIsSwitching] = useState(false)
   const [targetContext, setTargetContext] = useState<ParsedContextInfo | null>(null)
   const [progressMessage, setProgressMessage] = useState<string | null>(null)
+  const [failedSwitch, setFailedSwitch] = useState<FailedSwitch | null>(null)
 
   const startSwitch = useCallback((context: ParsedContextInfo) => {
+    setFailedSwitch(null)
     setIsSwitching(true)
     setTargetContext(context)
     setProgressMessage(null)
@@ -57,7 +78,13 @@ export function ContextSwitchProvider({ children }: { children: ReactNode }) {
   }, [])
 
   return (
-    <ContextSwitchContext.Provider value={{ isSwitching, targetContext, progressMessage, startSwitch, updateProgress, endSwitch, setOpenAfterSwitch, takeOpenAfterSwitch }}>
+    <ContextSwitchContext.Provider value={{
+      isSwitching: isSwitching || !!tracking,
+      dismissed: !!tracking && dismissedId === tracking.id,
+      setDismissed: value => setDismissedId(value ? tracking?.id : undefined),
+      failedSwitch, setFailedSwitch,
+      targetContext: tracking ? parseContextName(tracking.target) : targetContext,
+      progressMessage: tracking?.progress || progressMessage, startSwitch, updateProgress, endSwitch, setOpenAfterSwitch, takeOpenAfterSwitch }}>
       {children}
     </ContextSwitchContext.Provider>
   )

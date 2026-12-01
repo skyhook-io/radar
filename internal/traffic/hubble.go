@@ -49,6 +49,10 @@ var allowedHTTPHeaders = map[string]bool{
 
 // HubbleSource implements TrafficSource for Hubble/Cilium
 type HubbleSource struct {
+	forwards       *portforward.Manager
+	handles        *portforward.Handles
+	lifetime       context.Context
+	forward        *portforward.Handle
 	k8sClient      kubernetes.Interface
 	grpcConn       *grpc.ClientConn
 	observerClient observerpb.ObserverClient
@@ -396,20 +400,25 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 			Error:     "traffic source closed (context switched)",
 		}, nil
 	}
+	if h.forwards.Closed() {
+		return nil, portforward.ErrClosed
+	}
 
 	namespace := h.relayNamespace
 	if namespace == "" {
 		namespace = "kube-system" // fallback
 	}
 
-	// If already connected to the same context, verify connection is still valid
 	if h.grpcConn != nil && h.currentContext == contextName {
-		// Test the connection
-		if h.testConnection(ctx) {
-			h.stopOwnStaleForwardLocked(namespace)
-			return h.connectionInfoLocked(namespace, contextName), nil
+		if !h.viaPortForward || h.forward.Alive() {
+			valid := h.testConnection(ctx)
+			if err := ctx.Err(); err != nil {
+				return &portforward.ConnectionInfo{Error: err.Error(), ContextName: contextName}, nil
+			}
+			if valid {
+				return h.connectionInfoLocked(namespace, contextName), nil
+			}
 		}
-		// Connection lost, clean up
 		h.closeConnectionLocked()
 	}
 
@@ -460,15 +469,18 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	log.Printf("[hubble] Direct connection to %s failed (%v); falling back to port-forward", directAddr, directErr)
+	if portforward.AutoDisabled() {
+		log.Printf("[hubble] Direct connection to %s failed (%v); automatic port-forwarding is turned off", directAddr, directErr)
+	} else {
+		log.Printf("[hubble] Direct connection to %s failed (%v); falling back to port-forward", directAddr, directErr)
+	}
 
 	// The cached verdict that skipped the direct lane may itself be stale (a
 	// probe that raced relay startup); once the fallback is dead too, paying
 	// the pre-check inline is free — try the lane for real before reporting
-	// failure. Covers every fallback failure, including a reused forward that
-	// turns out to be broken.
+	// failure, including a tunnel that opens but cannot reach Relay.
 	retryDirectAfterSkip := func() *portforward.ConnectionInfo {
-		if !skippedDirect || ctx.Err() != nil {
+		if !skippedDirect || ctx.Err() != nil || h.forwards.Closed() {
 			return nil
 		}
 		if retryErr := h.tryDirectLocked(ctx, directAddr); retryErr == nil {
@@ -480,9 +492,21 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 	}
 
 	// Fallback lane: managed port-forward, which needs pods/portforward RBAC.
-	log.Printf("[hubble] Starting port-forward to %s/%s:%d", namespace, hubbleRelayService, h.relayPort)
-	connInfo, err := portforward.Start(portforward.OwnerTraffic, ctx, namespace, hubbleRelayService, h.relayPort, contextName)
+	var forward *portforward.Handle
+	var err error
+	if portforward.AutoDisabled() {
+		err = portforward.ErrAutoDisabled
+	} else {
+		log.Printf("[hubble] Starting port-forward to %s/%s:%d", namespace, hubbleRelayService, h.relayPort)
+		forward, err = h.forwards.Start(ctx, portforward.OwnerTraffic, namespace, hubbleRelayService, h.relayPort)
+		if err == nil && h.handles != nil {
+			err = h.handles.Track(forward)
+		}
+	}
 	if err != nil {
+		if portforward.IsMemberClosed(ctx, err) {
+			return nil, err
+		}
 		if info := retryDirectAfterSkip(); info != nil {
 			return info, nil
 		}
@@ -494,14 +518,8 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 		}, nil
 	}
 
-	if !connInfo.Connected {
-		return connInfo, nil
-	}
-
-	h.localPort = connInfo.LocalPort
-	grpcAddr := fmt.Sprintf("localhost:%d", h.localPort)
-	if err := h.connectGRPCLocked(ctx, grpcAddr); err != nil {
-		portforward.Stop(portforward.OwnerTraffic)
+	if err := h.connectForwardLocked(ctx, forward); err != nil {
+		forward.Stop()
 		h.localPort = 0
 		if info := retryDirectAfterSkip(); info != nil {
 			return info, nil
@@ -511,15 +529,31 @@ func (h *HubbleSource) Connect(ctx context.Context, contextName string) (*portfo
 			Error:     fmt.Sprintf("Failed to connect to Hubble Relay via port-forward: %v (direct connection to %s also failed: %v)", err, directAddr, directErr),
 		}, nil
 	}
+	h.forward = forward
 	h.viaPortForward = true
 	return h.connectionInfoLocked(namespace, contextName), nil
+}
+
+func (h *HubbleSource) connectForwardLocked(ctx context.Context, forward *portforward.Handle) error {
+	info := forward.Info()
+	if info.Connected {
+		if err := h.connectGRPCLocked(ctx, fmt.Sprintf("localhost:%d", info.LocalPort)); err != nil {
+			return err
+		}
+		if forward.Alive() {
+			h.localPort = info.LocalPort
+			return nil
+		}
+		h.closeConnectionLocked()
+	}
+	return errors.New("port-forward closed while connecting")
 }
 
 // tryDirectLocked attempts the direct lane: TCP pre-check, then the full
 // gRPC/TLS sequence. Records the reachability observation either way. Caller
 // must hold h.mu.
 func (h *HubbleSource) tryDirectLocked(ctx context.Context, directAddr string) error {
-	if !tcpReachable(directAddr, directDialTimeout) {
+	if !tcpReachable(ctx, directAddr, directDialTimeout) {
 		h.recordProbeLocked(directAddr, false)
 		return errDirectUnreachable
 	}
@@ -534,7 +568,6 @@ func (h *HubbleSource) tryDirectLocked(ctx context.Context, directAddr string) e
 func (h *HubbleSource) commitDirectLocked(directAddr, namespace, contextName string) *portforward.ConnectionInfo {
 	h.viaPortForward = false
 	h.localPort = 0
-	h.stopOwnStaleForwardLocked(namespace)
 	log.Printf("[hubble] Connected to Hubble Relay directly at %s", directAddr)
 	return h.connectionInfoLocked(namespace, contextName)
 }
@@ -571,8 +604,9 @@ func (h *HubbleSource) directAddressLocked(namespace string) string {
 }
 
 // tcpReachable reports whether addr accepts a TCP connection within timeout.
-func tcpReachable(addr string, timeout time.Duration) bool {
-	conn, err := net.DialTimeout("tcp", addr, timeout)
+func tcpReachable(ctx context.Context, addr string, timeout time.Duration) bool {
+	dialer := net.Dialer{Timeout: timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return false
 	}
@@ -587,14 +621,27 @@ func tcpReachable(addr string, timeout time.Duration) bool {
 // verdict (including Connect's own inline observations).
 func (h *HubbleSource) probeDirectAsync(addr string) {
 	h.mu.Lock()
+	if h.closed || h.forwards.Closed() {
+		h.mu.Unlock()
+		return
+	}
 	h.probeSeq++
 	gen := h.probeSeq
 	h.mu.Unlock()
 
-	reachable := tcpReachable(addr, directDialTimeout)
+	ctx, release := portforward.WithLifetime(context.Background(), h.lifetime)
+	defer release()
+	reachable := tcpReachable(ctx, addr, directDialTimeout)
+	if ctx.Err() != nil {
+		return
+	}
 
 	if h.applyProbeResult(gen, addr, reachable) && !reachable {
-		log.Printf("[hubble] Direct address %s unreachable (background probe); connects will use port-forward", addr)
+		if portforward.AutoDisabled() {
+			log.Printf("[hubble] Direct address %s unreachable (background probe); automatic port-forwarding is turned off", addr)
+		} else {
+			log.Printf("[hubble] Direct address %s unreachable (background probe); connects will use port-forward", addr)
+		}
 	}
 }
 
@@ -629,6 +676,13 @@ var errDirectUnreachable = errors.New("tcp dial failed (unreachable or blocked)"
 // composeConnectError reports both failed lanes so the user sees the whole
 // picture; an RBAC-denied port-forward additionally names the real fixes.
 func composeConnectError(directAddr string, directErr, pfErr error) string {
+	if errors.Is(pfErr, portforward.ErrAutoDisabled) {
+		if errors.Is(directErr, errDirectUnreachable) {
+			return "Radar can't reach hubble-relay directly from this machine, and automatic port-forwarding is turned off. Live traffic needs a network route to the hubble-relay Service."
+		}
+		// The route works; the connection itself failed, so that is what to fix.
+		return fmt.Sprintf("Radar reached hubble-relay directly, but the connection failed: %v. Automatic port-forwarding is turned off, so there is no other way to connect.", directErr)
+	}
 	msg := fmt.Sprintf("direct connection to %s (%s) failed (%v); port-forward fallback failed: %v", hubbleRelayService, directAddr, directErr, pfErr)
 	if isForbiddenPortForward(pfErr) {
 		msg += " — grant Radar port-forward permission (Helm: rbac.portForward=true)"
@@ -662,7 +716,7 @@ func (h *HubbleSource) ConnectionInfo() *portforward.ConnectionInfo {
 		namespace = "kube-system"
 	}
 	if h.viaPortForward {
-		pf := portforward.GetConnectionInfo(portforward.OwnerTraffic)
+		pf := h.forward.Info()
 		if !forwardMatches(pf, namespace, hubbleRelayService, h.currentContext) {
 			return &portforward.ConnectionInfo{Connected: false}
 		}
@@ -676,22 +730,6 @@ func (h *HubbleSource) ConnectionInfo() *portforward.ConnectionInfo {
 func forwardMatches(pf *portforward.ConnectionInfo, namespace, serviceName, contextName string) bool {
 	return pf != nil && pf.Connected &&
 		pf.Namespace == namespace && pf.ServiceName == serviceName && pf.ContextName == contextName
-}
-
-// stopOwnStaleForwardLocked drops a traffic-owned forward left from our own
-// earlier port-forward connect once the direct connection is the data path.
-// Deliberately scoped to forwards targeting hubble-relay in our context: a
-// stale Connect can race a source switch, and an unconditional Stop here
-// would kill the forward the newly active source just established. Caller
-// must hold h.mu.
-func (h *HubbleSource) stopOwnStaleForwardLocked(namespace string) {
-	if h.viaPortForward {
-		return
-	}
-	pf := portforward.GetConnectionInfo(portforward.OwnerTraffic)
-	if forwardMatches(pf, namespace, hubbleRelayService, h.currentContext) {
-		portforward.Stop(portforward.OwnerTraffic)
-	}
 }
 
 // connectGRPCLocked runs the plaintext/TLS/SAN-discovery connection sequence
@@ -848,6 +886,8 @@ func (h *HubbleSource) testConnection(ctx context.Context) bool {
 
 // closeConnectionLocked closes the gRPC connection (caller must hold lock)
 func (h *HubbleSource) closeConnectionLocked() {
+	h.forward.Stop()
+	h.forward = nil
 	if h.grpcConn != nil {
 		h.grpcConn.Close()
 		h.grpcConn = nil
@@ -878,7 +918,9 @@ func (h *HubbleSource) GetFlows(ctx context.Context, opts FlowOptions) (*FlowsRe
 
 	fetched, err := h.fetchFlowsViaGRPC(ctx, opts)
 	if err != nil {
-		log.Printf("[hubble] gRPC error: %v", err)
+		if ctx.Err() == nil {
+			log.Printf("[hubble] gRPC error: %v", err)
+		}
 		return &FlowsResponse{
 			Source:    "hubble",
 			Timestamp: time.Now(),
@@ -1288,7 +1330,7 @@ func (h *HubbleSource) connectedNodes(ctx context.Context, client observerpb.Obs
 	defer cancel()
 	if status, err := client.ServerStatus(statusCtx, &observerpb.ServerStatusRequest{}); err == nil {
 		n = int(status.GetNumConnectedNodes().GetValue())
-	} else if c := h.clusterNodeCount(ctx); c > 0 {
+	} else if c := countClusterNodes(ctx, h.k8sClient); c > 0 {
 		n = c
 	}
 	if ctx.Err() != nil {
@@ -1302,16 +1344,16 @@ func (h *HubbleSource) connectedNodes(ctx context.Context, client observerpb.Obs
 	return n
 }
 
-// clusterNodeCount counts the cluster's nodes from a one-item page: the API
+// countClusterNodes counts the cluster's nodes from a one-item page: the API
 // server reports how many it left out, so this reads one node, not all. 0 when
 // it cannot tell.
-func (h *HubbleSource) clusterNodeCount(ctx context.Context) int {
-	if h.k8sClient == nil {
+func countClusterNodes(ctx context.Context, client kubernetes.Interface) int {
+	if client == nil {
 		return 0
 	}
 	listCtx, cancel := context.WithTimeout(ctx, hubbleStatusTimeout)
 	defer cancel()
-	nodes, err := h.k8sClient.CoreV1().Nodes().List(listCtx, metav1.ListOptions{Limit: 1})
+	nodes, err := client.CoreV1().Nodes().List(listCtx, metav1.ListOptions{Limit: 1})
 	if err != nil {
 		return 0
 	}

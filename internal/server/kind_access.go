@@ -28,7 +28,9 @@ import (
 // would disclose namespaces the caller was never shown; partial then carries
 // the fact without the names.
 func (s *Server) listScope(r *http.Request, namespaces []string, group, resource string) (allowed, denied []string, partial, any bool) {
-	return s.listScopeWithCandidates(r, namespaces, group, resource, allNamespaceNames)
+	return s.listScopeWithCandidates(r, namespaces, group, resource, func() []string {
+		return namespaceNamesInCache(k8s.BoundOrCurrent(r.Context()).ResourceCache())
+	})
 }
 
 func (s *Server) listScopeWithCandidates(r *http.Request, namespaces []string, group, resource string, knownNamespaces func() []string) (allowed, denied []string, partial, any bool) {
@@ -65,6 +67,14 @@ func (s *Server) listScopeWithCandidates(r *http.Request, namespaces []string, g
 // kinds: where its identity watches the kind namespace by namespace, what it
 // does not hold is unread (uncached), never empty and never syncing forever.
 func (s *Server) readWorkspaceKind(r *http.Request, cache *k8s.ResourceCache, k integration.WorkspaceKind, namespaces, groups []string, budget *syncBudget) (integration.KindAccess, []*unstructured.Unstructured) {
+	return s.readWorkspaceKindAmong(r, cache, k, namespaces, groups, budget, func() []string { return namespaceNamesInCache(cache) }, false)
+}
+
+// readWorkspaceKindAmong is readWorkspaceKind with the namespaces checked for a
+// caller without cluster-wide list access. With concealExtent, such a caller's
+// read is always partial, so the answer never shows whether the candidates
+// held more than the caller could see.
+func (s *Server) readWorkspaceKindAmong(r *http.Request, cache *k8s.ResourceCache, k integration.WorkspaceKind, namespaces, groups []string, budget *syncBudget, candidates func() []string, concealExtent bool) (integration.KindAccess, []*unstructured.Unstructured) {
 	ctx := r.Context()
 	if k.ClusterScoped {
 		if !s.canRead(r, k.Group, k.Resource, "", "list") {
@@ -76,9 +86,12 @@ func (s *Server) readWorkspaceKind(r *http.Request, cache *k8s.ResourceCache, k 
 		}
 		return integration.KindAccess{State: integration.KindCoverageFull, All: true}, list
 	}
-	allowed, denied, partial, ok := s.listScopeWithCandidates(r, namespaces, k.Group, k.Resource, func() []string { return namespaceNamesInCache(cache) })
+	allowed, denied, partial, ok := s.listScopeWithCandidates(r, namespaces, k.Group, k.Resource, candidates)
 	if !ok {
 		return integration.KindAccess{State: integration.KindCoverageDenied}, nil
+	}
+	if concealExtent && namespaces == nil && allowed != nil {
+		partial = true
 	}
 	acc := integration.AccessFromScope(allowed, partial)
 	acc.Denied = denied
@@ -93,9 +106,12 @@ func (s *Server) readWorkspaceKind(r *http.Request, cache *k8s.ResourceCache, k 
 // apiserver, as well as waiting for it to sync. Once it is spent, or the
 // request is cancelled, a namespace that has not synced is unread.
 type syncBudget struct {
-	ctx          context.Context
-	deadline     time.Time
-	bound        bool
+	ctx      context.Context
+	deadline time.Time
+	bound    bool
+	// readOnly lists a synced namespace without copying its objects. The
+	// caller must neither mutate nor retain them past the request.
+	readOnly     bool
 	discovery    *k8s.ResourceDiscovery
 	dynamicCache *k8s.DynamicResourceCache
 }
@@ -104,11 +120,12 @@ func newSyncBudget(ctx context.Context) *syncBudget {
 	return &syncBudget{ctx: ctx, deadline: time.Now().Add(dynamicSyncWait)}
 }
 
-func (b *syncBudget) dynamicDependencies() (*k8s.ResourceDiscovery, *k8s.DynamicResourceCache) {
+func (b *syncBudget) dynamicDependencies(ctx context.Context) (*k8s.ResourceDiscovery, *k8s.DynamicResourceCache) {
 	if b != nil && b.bound {
 		return b.discovery, b.dynamicCache
 	}
-	return k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	return conn.Discovery(), conn.DynamicResourceCache()
 }
 
 // listBlocking is ListBlocking within the budget; a nil budget waits
@@ -118,8 +135,12 @@ func (b *syncBudget) listBlocking(dc *k8s.DynamicResourceCache, gvr schema.Group
 	if b == nil {
 		return dc.ListBlocking(gvr, namespace, dynamicSyncWait)
 	}
+	list := dc.ListBlockingContext
+	if b.readOnly {
+		list = dc.ListBlockingReadOnlyContext
+	}
 	if dc.IsNamespaceSynced(gvr, namespace) {
-		return dc.ListBlocking(gvr, namespace, 0)
+		return list(context.Background(), gvr, namespace, 0)
 	}
 	if b.ctx.Err() != nil {
 		return nil, integration.ErrDynamicNotSynced
@@ -131,7 +152,7 @@ func (b *syncBudget) listBlocking(dc *k8s.DynamicResourceCache, gvr schema.Group
 	}
 	done := make(chan result, 1)
 	go func() {
-		items, err := dc.ListBlocking(gvr, namespace, wait)
+		items, err := list(context.Background(), gvr, namespace, wait)
 		done <- result{items, err}
 	}()
 	timer := time.NewTimer(wait)
@@ -159,7 +180,7 @@ func readWorkspaceKindEverywhere(ctx context.Context, cache *k8s.ResourceCache, 
 	if !errors.Is(err, integration.ErrDynamicNotSynced) && !radarDenied {
 		return kindAccessFromListError(k, err), nil
 	}
-	dc, gvr, watched, ok := dynamicNamespaceWatches(k, budget)
+	dc, gvr, watched, ok := dynamicNamespaceWatches(ctx, k, budget)
 	if !ok {
 		if radarDenied {
 			return integration.KindAccess{State: integration.KindCoverageUncached}, nil
@@ -244,8 +265,8 @@ func kindAccessFromListError(k integration.WorkspaceKind, err error) integration
 
 // dynamicNamespaceWatches returns the namespaces Radar's identity watches k in
 // when it holds no cluster-wide informer for it.
-func dynamicNamespaceWatches(k integration.WorkspaceKind, budget *syncBudget) (*k8s.DynamicResourceCache, schema.GroupVersionResource, []string, bool) {
-	discovery, dc := budget.dynamicDependencies()
+func dynamicNamespaceWatches(ctx context.Context, k integration.WorkspaceKind, budget *syncBudget) (*k8s.DynamicResourceCache, schema.GroupVersionResource, []string, bool) {
+	discovery, dc := budget.dynamicDependencies(ctx)
 	if discovery == nil || dc == nil {
 		return nil, schema.GroupVersionResource{}, nil, false
 	}

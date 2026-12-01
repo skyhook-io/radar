@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -36,11 +37,9 @@ func TestAttributionChurnRetainsOnlyUnchangedPairs(t *testing.T) {
 }
 
 func TestConnectionChangeClearsAttributionTimers(t *testing.T) {
-	Initialize(nil, nil, "test")
-	defer Reset()
-	for _, change := range []func(){func() { SetManualURL("http://changed:9090") }, func() { SetHeaders(map[string]string{"X-Scope-OrgID": "changed"}) }, Reset} {
+	c := testClient(t, "test", nil)
+	for _, change := range []func(){func() { c.Configure("http://changed:9090", nil) }, func() { c.Configure("http://changed:9090", map[string]string{"X-Scope-OrgID": "changed"}) }, func() { _ = c.Close() }} {
 		ctx, cancel := context.WithCancel(context.Background())
-		c := GetClient()
 		c.mu.Lock()
 		c.workloadAttributionEntries = map[string]*workloadAttributionEntry{"recent": {started: time.Now(), cancel: cancel}}
 		c.mu.Unlock()
@@ -73,6 +72,9 @@ func TestAttributionOversizeIsExplained(t *testing.T) {
 }
 
 func TestAttributionWaitsForDiscoveryBeforeProbeDeadline(t *testing.T) {
+	previousBudget := workloadAttributionProbeBudget
+	workloadAttributionProbeBudget = time.Second
+	t.Cleanup(func() { workloadAttributionProbeBudget = previousBudget })
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		rows := []prom.Series{}
 		if r.FormValue("query") == "up" {
@@ -81,26 +83,33 @@ func TestAttributionWaitsForDiscoveryBeforeProbeDeadline(t *testing.T) {
 		_, _ = w.Write(attributionEvidence(rows, ""))
 	}))
 	defer server.Close()
+	c := &Client{manualURL: server.URL, httpClient: server.Client()}
+	c.discoveryOnce.Do(func() { c.discoveryGate = make(chan struct{}, 1) })
 	select {
-	case discoveryGate <- struct{}{}:
+	case c.discoveryGate <- struct{}{}:
 	default:
 		t.Fatal("discovery gate busy")
 	}
 	held := true
 	defer func() {
 		if held {
-			<-discoveryGate
+			<-c.discoveryGate
 		}
 	}()
-	c := &Client{manualURL: server.URL, httpClient: server.Client()}
+
 	defer func() { c.mu.Lock(); c.retired = true; c.cancelWorkloadAttributionsLocked(); c.mu.Unlock() }()
 	scope := PodScope{Namespace: "shop", Kind: "Deployment", Name: "api", Identities: []prom.WorkloadPodIdentity{{Name: "api-0", UID: "030a7597-c1fc-48b0-9bb4-683489285358"}}}
 	c.automaticWorkloadAttributions(scope)
-	time.Sleep(8200 * time.Millisecond)
+	waitFor(t, "attribution discovery to start", func() bool {
+		c.mu.RLock()
+		defer c.mu.RUnlock()
+		return c.flightActive
+	})
+	time.Sleep(workloadAttributionProbeBudget + 200*time.Millisecond)
 	if _, state := c.automaticWorkloadAttributions(scope); state != "detecting" {
 		t.Fatalf("discovery became probe error: %s", state)
 	}
-	<-discoveryGate
+	<-c.discoveryGate
 	held = false
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -419,5 +428,26 @@ func TestAttributionDoesNotAddHAReplicas(t *testing.T) {
 	}
 	if job, ok := attributionJob(rows[:1], nil, true); !ok || job != `job="beyla"` {
 		t.Fatalf("single population: %q %v", job, ok)
+	}
+}
+
+func TestPartitionRequiresClusterAlongsideProjectAndLocation(t *testing.T) {
+	pods := []prom.WorkloadPodIdentity{{Name: "api-0", UID: "local"}}
+	local := map[string]string{"pod": "api-0", "uid": "local", "project_id": "alpha", "location": "east"}
+	for _, allowUnlabeled := range []bool{false, true} {
+		if got, _ := identifyPartitionWithUnlabeled(pods, []prom.Series{{Labels: local}}, allowUnlabeled); len(got) > 0 {
+			t.Fatalf("qualified an unknown cluster: %v", got)
+		}
+	}
+	local["cluster"] = "prod"
+	foreign := maps.Clone(local)
+	foreign["uid"], foreign["location"] = "foreign", "west"
+	want := map[string]string{"cluster": "prod", "project_id": "alpha", "location": "east"}
+	if got, _ := identifyPartition(pods, []prom.Series{{Labels: local}, {Labels: foreign}}); !maps.Equal(got, want) {
+		t.Fatalf("partition = %v, want %v", got, want)
+	}
+	foreign["uid"] = "local"
+	if got, _ := identifyPartition(pods, []prom.Series{{Labels: local}, {Labels: foreign}}); len(got) > 0 {
+		t.Fatalf("accepted inconsistent qualifier for same local UID: %v", got)
 	}
 }

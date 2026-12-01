@@ -1,9 +1,11 @@
+import type { ResourceCoverage } from '@skyhook-io/k8s-ui'
 import { useQuery } from '@tanstack/react-query'
 import { debugNamespaceLog, fetchJSON, isStillLoadingError } from '../api/client'
 import { useConnection } from '../context/ConnectionContext'
 
 export interface ResourceCountsResponse {
   counts: Record<string, number>
+  coverage?: Record<string, ResourceCoverage>
   forbidden?: string[]
   reasons?: Record<string, string>
   unavailable?: string[]
@@ -12,7 +14,7 @@ export interface ResourceCountsResponse {
 // Lightweight per-kind counts for the Resources sidebar badges. Shared by the
 // Resources view and any surface that renders the same sidebar standalone, so
 // both read one cache entry.
-export function useResourceCounts(namespaces: string[]) {
+export function useResourceCounts(namespaces: string[], options?: { enabled?: boolean }) {
   const { connection } = useConnection()
   const namespacesParam = namespaces.join(',')
   return useQuery({
@@ -32,6 +34,7 @@ export function useResourceCounts(namespaces: string[]) {
         })
       }
     },
+    enabled: options?.enabled ?? true,
     staleTime: 10000,
     // SSE invalidation isn't running while connecting, and mid-sync counts
     // are what unlatch guarded kinds as their informers finish — poll fast

@@ -112,7 +112,8 @@ func (s *Server) handlePolicyResource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status := k8s.GetPolicyReportStatus()
+	conn := k8s.BoundOrCurrent(r.Context())
+	status := conn.PolicyReportStatus()
 	resp := PolicyResourceResponse{
 		Status:       string(status.Status),
 		ReasonCode:   status.ReasonCode,
@@ -121,7 +122,7 @@ func (s *Server) handlePolicyResource(w http.ResponseWriter, r *http.Request) {
 		Findings:     []PolicyResourceFinding{},
 	}
 
-	index := k8s.GetPolicyReportIndex()
+	index := conn.PolicyReportIndex()
 	if index == nil || status.Status != k8s.KyvernoStatusReady {
 		// Not evaluated. Everything above already says why; the empty finding
 		// list is not an assertion of compliance.
@@ -324,7 +325,8 @@ func (s *Server) handlePolicyCoverage(w http.ResponseWriter, r *http.Request) {
 	namespace := r.URL.Query().Get("namespace")
 	limit := coverageLimit(r.URL.Query().Get("limit"))
 
-	status := k8s.GetPolicyReportStatus()
+	conn := k8s.BoundOrCurrent(r.Context())
+	status := conn.PolicyReportStatus()
 	resp := PolicyCoverageResponse{
 		Status:       string(status.Status),
 		ReasonCode:   status.ReasonCode,
@@ -334,7 +336,7 @@ func (s *Server) handlePolicyCoverage(w http.ResponseWriter, r *http.Request) {
 		Rules:        []PolicyCoverageRule{},
 	}
 
-	index := k8s.GetPolicyReportIndex()
+	index := conn.PolicyReportIndex()
 	if index == nil || status.Status != k8s.KyvernoStatusReady {
 		s.writeJSON(w, resp)
 		return
@@ -620,7 +622,7 @@ func listDynamicSynced(ctx context.Context, cache *k8s.ResourceCache, kind, grou
 // listDynamicSyncedWithin is listDynamicSynced bounded by budget (nil: wait
 // dynamicSyncWait for the sync).
 func listDynamicSyncedWithin(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace string, budget *syncBudget) ([]*unstructured.Unstructured, error) {
-	discovery, dynamicCache := budget.dynamicDependencies()
+	discovery, dynamicCache := budget.dynamicDependencies(ctx)
 	if discovery == nil || dynamicCache == nil {
 		if budget != nil && budget.bound {
 			return nil, k8s.ErrDynamicNotReady
@@ -651,7 +653,7 @@ func listDynamicSyncedWithin(ctx context.Context, cache *k8s.ResourceCache, kind
 
 // Long enough for a cold informer on a healthy apiserver, short enough that a
 // drawer section does not hang on one that will not sync.
-const dynamicSyncWait = 3 * time.Second
+var dynamicSyncWait = 3 * time.Second
 
 // policyRequestName is the value Kyverno records in `spec.policy` for this
 // policy. Exactly one form matches, never both: a namespaced Policy is recorded
@@ -684,7 +686,7 @@ func (s *Server) handlePolicyQueued(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return

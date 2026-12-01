@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 type fakeUpgradeAuthorizer struct {
@@ -15,6 +16,9 @@ type fakeUpgradeAuthorizer struct {
 	nodeProxyDecision *EvidenceAuthorizationDecision
 	filterCalls       []string
 	filtered          []string
+	// filterUnchecked makes the per-namespace filter report a check it
+	// couldn't answer.
+	filterUnchecked bool
 }
 
 func (f *fakeUpgradeAuthorizer) Namespaces() []string { return f.namespaces }
@@ -31,9 +35,9 @@ func (f *fakeUpgradeAuthorizer) CanGetSubresource(group, resource, subresource s
 	}
 	return EvidenceAuthorizationDecision{Authoritative: true}
 }
-func (f *fakeUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) []string {
+func (f *fakeUpgradeAuthorizer) FilterNamespacesByCanList(group, resource string, namespaces []string) ([]string, bool) {
 	f.filterCalls = append(f.filterCalls, group+"/"+resource)
-	return f.filtered
+	return f.filtered, !f.filterUnchecked
 }
 
 func TestResolveHelmNamespacesForAuthorizerDecisions(t *testing.T) {
@@ -69,6 +73,21 @@ func TestResolveHelmNamespacesForAuthorizerDecisions(t *testing.T) {
 		}
 	})
 
+	t.Run("an unanswered secrets check is reported, not passed off as a denial", func(t *testing.T) {
+		ctxUser := auth.ContextWithUser(ctx, &auth.User{Username: "alice"})
+		for _, filtered := range [][]string{{"team-a"}, nil} {
+			authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/secrets/": false}, filtered: filtered, filterUnchecked: true}
+			if _, ok, checked, _ := ResolveHelmNamespacesChecked(ctxUser, authz, nil); !ok || checked {
+				t.Fatalf("filtered %v: ok=%v checked=%v, want ok and unchecked", filtered, ok, checked)
+			}
+		}
+		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/secrets/": false}, filtered: []string{"team-a"}}
+		if _, _, checked, _ := ResolveHelmNamespacesChecked(ctxUser, authz, nil); !checked {
+			t.Fatal("every check answered, want checked")
+		}
+
+	})
+
 	t.Run("authenticated cluster-wide with secrets stays cluster-wide", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/secrets/": true}}
 		ctxUser := auth.ContextWithUser(ctx, &auth.User{Username: "alice"})
@@ -85,14 +104,14 @@ func TestResolveHelmNamespacesForAuthorizerDecisions(t *testing.T) {
 func TestResolveCachedEvidenceNamespaces(t *testing.T) {
 	t.Run("cluster-wide grant preserves cluster-wide scope", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/configmaps/": true}}
-		if got := resolveCachedEvidenceNamespaces(authz, "", "configmaps", nil); got != nil {
+		if got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "configmaps", nil); got != nil {
 			t.Fatalf("scope = %v, want nil cluster-wide scope", got)
 		}
 	})
 
 	t.Run("cluster-wide scan narrows to resource-specific grants", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/configmaps/": false}, filtered: []string{"team-a"}}
-		if got := resolveCachedEvidenceNamespaces(authz, "", "configmaps", nil); !slices.Equal(got, []string{"team-a"}) {
+		if got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "configmaps", nil); !slices.Equal(got, []string{"team-a"}) {
 			t.Fatalf("scope = %v, want [team-a]", got)
 		}
 		if !slices.Contains(authz.filterCalls, "/configmaps") {
@@ -102,7 +121,7 @@ func TestResolveCachedEvidenceNamespaces(t *testing.T) {
 
 	t.Run("no resource grant remains explicitly empty", func(t *testing.T) {
 		authz := &fakeUpgradeAuthorizer{canList: map[string]bool{"/persistentvolumeclaims/": false}}
-		got := resolveCachedEvidenceNamespaces(authz, "", "persistentvolumeclaims", []string{"team-a"})
+		got := resolveCachedEvidenceNamespaces(k8s.Current(), authz, "", "persistentvolumeclaims", []string{"team-a"})
 		if got == nil || len(got) != 0 {
 			t.Fatalf("scope = %#v, want explicit empty scope", got)
 		}

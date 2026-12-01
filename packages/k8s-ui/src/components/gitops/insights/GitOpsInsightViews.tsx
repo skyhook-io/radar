@@ -1,13 +1,19 @@
+import { shortRevisionForCommit, commitURLForRepo, gitTreeURL } from '../git-source-links'
 import { AlertTriangle, ArrowUpDown, ChevronDown, ChevronRight, ChevronUp, CircleAlert, Clock3, GitBranch, GitCommit, Info, Loader2, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { IssueGuidance } from '../../issues/IssueGuidance'
 import { PaneLoader } from '../../ui/PaneLoader'
 import { clsx } from 'clsx'
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
+import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import type { GitOpsChange, GitOpsDrift, GitOpsHistoryItem, GitOpsInsight, GitOpsInsightSummary, GitOpsInsightRef, GitOpsIssue, GitOpsPlanItem, GitOpsRemediation, GitOpsResourceTree, GitOpsTreeNode } from '../../../types'
 import { HealthStatusBadge, SyncStatusBadge } from '../GitOpsStatusBadge'
 import { radarHealthNote } from '../health-provenance'
 import { SEVERITY_BADGE, SEVERITY_TEXT } from '../../../utils/badge-colors'
 import { formatRelativeAgeTime } from '../../../utils/format'
 import { Tooltip } from '../../ui/Tooltip'
+import { Badge } from '../../ui/Badge'
+import { parseInterval } from '../SyncCountdown'
+import { RadarUpgradeNote, radarUpgradeNoteText } from '../../ui/RadarUpgradeNote'
+import type { RadarUpgradeRequirement } from '../../../types/fetch-error'
 import { SearchBox } from '../../ui/SearchBox'
 import { FilterPill, type FilterPillTone } from '../../ui/FilterPill'
 import { Collapse, CollapseChevron } from '../../ui/Collapse'
@@ -21,9 +27,10 @@ import {
   entryTone,
   gitopsToSeverity,
   healthStatusRank,
+  historyRollbackBlockedReason,
   isArgoResourceSyncEligible,
   messageToPhase,
-  normalizeHealthStatus,
+  missingResourceMessage,
   normalizeSyncStatus,
   resourceStatusCounts,
   syncStatusRank,
@@ -31,6 +38,7 @@ import {
   type ResourceStatusFacet,
 } from './insights-helpers'
 import { DriftPanel } from './DriftPanel'
+import { TABLE_DENSITY } from '../../ui/table-density'
 
 interface GitOpsStatusStripProps {
   insight?: GitOpsInsight | null
@@ -73,7 +81,6 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
   const revision = summary.lastRevision || summary.targetRevision || ''
   const shortRev = shortRevisionForCommit(revision)
   const commitUrl = revision ? commitURLForRepo(summary.source, revision) : null
-  const reconcileAge = formatRelativeAgeTime(summary.lastReconcile)
   const healthSummary = buildHealthSummary(insight.changes ?? [])
   // STUCK belongs with the operation chip — it's a property of the same
   // state ("failed AND won't self-recover"). Co-locating FAILED + STUCK ·
@@ -84,6 +91,9 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
     (i) => i.severity === 'critical' && i.scope === 'operation' && i.stuck,
   )
   const operationTooltipMessage = summary.rawOperationMessage || summary.operationMessage
+  // A source alone only before the first apply: once Flux recorded an applied
+  // revision that Radar can't match to the source, the plain revision line stays.
+  const fluxChain = summary.tool === 'fluxcd' && !!(summary.appliedRevision || (summary.sourceRevision && !summary.lastRevision))
   return (
     <div className="border-b border-theme-border bg-theme-base px-4 py-2">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
@@ -122,9 +132,10 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
           </Tooltip>
         )}
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-theme-text-tertiary">
-          {shortRev && (
+          {fluxChain && <FluxRevisionChain summary={summary} renderRevisionMeta={renderRevisionMeta} />}
+          {shortRev && !fluxChain && (
             <span className="inline-flex items-baseline gap-1">
-              <span className="shrink-0">Latest revision:</span>
+              <span className="shrink-0">Revision:</span>
               {commitUrl ? (
                 <Tooltip content={`Open commit ${revision} on the remote`} delay={400}>
                   <a
@@ -141,11 +152,10 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
                   <span className="font-mono font-medium text-theme-text-primary">{shortRev}</span>
                 </Tooltip>
               )}
-              {reconcileAge && <span className="text-theme-text-tertiary">· {reconcileAge}</span>}
               {revision && renderRevisionMeta?.(revision)}
             </span>
           )}
-          {!shortRev && reconcileAge && <MetaFact label="Last reconcile" value={reconcileAge} />}
+          <SummaryTiming summary={summary} />
           {healthSummary && (
             <span className={clsx('inline-flex items-baseline gap-1 font-medium', healthSummary.tone)}>
               {healthSummary.text}
@@ -157,66 +167,94 @@ export function GitOpsStatusStrip({ insight, loading, renderRevisionMeta }: GitO
   )
 }
 
-// shortRevisionForCommit normalizes a controller-reported revision to a
-// commit-ish short form. Git SHAs collapse to 7 chars; revisions that
-// already look short (tags, semver, "master@sha1:..." truncated) pass
-// through. Returns empty when the input is empty/whitespace.
-function shortRevisionForCommit(revision: string): string {
-  const trimmed = revision.trim()
-  if (!trimmed) return ''
-  // Flux records "master@sha1:9f4969..." — strip the prefix and shorten.
-  const sha1Match = trimmed.match(/sha1:([0-9a-f]{7,40})/i)
-  if (sha1Match) return sha1Match[1].slice(0, 7)
-  // Pure 40-char SHA → 7 chars.
-  if (/^[0-9a-f]{40}$/i.test(trimmed)) return trimmed.slice(0, 7)
-  return trimmed
+// FluxRevisionChain reads source → applied → objects. Without a readable
+// source it shows the applied step alone and says nothing about freshness.
+function FluxRevisionChain({ summary, renderRevisionMeta }: { summary: GitOpsInsightSummary; renderRevisionMeta?: (revision: string) => ReactNode }) {
+  const applied = summary.appliedRevision || ''
+  const nextRun = fluxNextRunMinutes(summary)
+  const suspended = summary.autoSyncMode === 'Suspended'
+  // The estimate is computed from the clock, so re-render each minute while it shows.
+  const [, setTick] = useState(0)
+  const counting = nextRun !== null
+  useEffect(() => {
+    if (!counting) return
+    const timer = setInterval(() => setTick((t) => t + 1), 60_000)
+    return () => clearInterval(timer)
+  }, [counting])
+  return (
+    <span className="inline-flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
+      {summary.sourceRevision && (
+        <>
+          <span className="shrink-0">Source</span>
+          <Tooltip content={summary.sourceRevision} delay={400}>
+            <span className="font-mono font-medium text-theme-text-primary">{shortFluxRevision(summary.sourceRevision)}</span>
+          </Tooltip>
+          {summary.sourceFetchedAt && <span>· fetched {formatRelativeAgeTime(summary.sourceFetchedAt)}</span>}
+        </>
+      )}
+      {applied && (
+        <>
+          {summary.sourceRevision && <span aria-hidden>→</span>}
+          <span className="shrink-0">Applied</span>
+          <Tooltip content={applied} delay={400}>
+            <span className={clsx('font-mono font-medium', summary.pending && !suspended ? SEVERITY_TEXT.warning : 'text-theme-text-primary')}>{appliedLabel(summary)}</span>
+          </Tooltip>
+          {renderRevisionMeta?.(applied)}
+          {nextRun !== null && <span>· next run in ~{nextRun}m</span>}
+        </>
+      )}
+      {summary.objects ? (
+        <>
+          <span aria-hidden>→</span>
+          <span>{summary.objects} objects</span>
+        </>
+      ) : null}
+      {summary.pending && (suspended
+        ? <Badge severity="neutral" size="sm">Source is ahead (suspended)</Badge>
+        : <Badge severity="warning" size="sm">Pending: source is ahead of the last successful apply</Badge>)}
+    </span>
+  )
 }
 
-// gitTreeURL derives a "browse the source directory" URL from a joined
-// summary.source ("repoURL · path · chart") plus a revision. Used when a
-// resource is Missing — we can't show its live state, but we CAN point at
-// where it's declared in Git so the operator can read the source. Returns
-// null when the host isn't recognized; caller hides the affordance then.
-function gitTreeURL(source: string | undefined, revision: string): string | null {
-  if (!source) return null
-  const parts = source.split(' · ').map((s) => s.trim()).filter(Boolean)
-  if (parts.length === 0) return null
-  const repoOnly = parts[0]!
-  const subPath = parts[1] || ''
-  const clean = repoOnly.replace(/\.git$/, '').replace(/\/$/, '')
-  let sha = revision || 'HEAD'
-  const m = (revision || '').match(/sha1:([0-9a-f]{7,40})/i)
-  if (m) sha = m[1]
-  const pathSegment = subPath ? `/${encodeURI(subPath)}` : ''
-  if (/^https?:\/\/github\.com\//.test(clean)) return `${clean}/tree/${sha}${pathSegment}`
-  if (/^https?:\/\/gitlab\.com\//.test(clean)) return `${clean}/-/tree/${sha}${pathSegment}`
-  if (/^https?:\/\/bitbucket\.org\//.test(clean)) return `${clean}/src/${sha}${pathSegment}`
-  return null
+// Flux records OCI artifacts as "<tag>@sha256:<digest>"; the chain shows
+// the digest's first 7 hex chars, like a Git short SHA.
+function shortFluxRevision(revision: string): string {
+  const digest = revision.match(/sha256:([0-9a-f]{7,64})/i)
+  return digest ? digest[1].slice(0, 7) : shortRevisionForCommit(revision)
 }
 
-// commitURLForRepo derives the remote URL for a commit when we recognize
-// the source host. Returns null for unrecognized hosts (private gitea,
-// self-hosted, etc.) — the caller renders the SHA as plain text in that
-// case rather than a wrong-looking link.
-//
-// `source` arrives joined as "repoURL · path · chart" (see Summary.Source
-// builder server-side). The repo URL is always the first segment; the rest
-// are path/chart suffixes that would confuse the commit URL constructor.
-function commitURLForRepo(source: string | undefined, revision: string): string | null {
-  if (!source || !revision) return null
-  const repoOnly = source.split(' · ')[0].trim()
-  const clean = repoOnly.replace(/\.git$/, '').replace(/\/$/, '')
-  // Pull out a usable SHA: full or short SHA; or the sha1:... form Flux uses.
-  let sha = revision
-  const m = revision.match(/sha1:([0-9a-f]{7,40})/i)
-  if (m) sha = m[1]
-  if (!/^[0-9a-f]{7,40}$/i.test(sha)) return null
-  // Recognized hosts. Self-hosted GitLab/Gitea variants would need the
-  // server to surface a `commitUrlTemplate` annotation — out of scope here.
-  if (/^https?:\/\/github\.com\//.test(clean)) return `${clean}/commit/${sha}`
-  if (/^https?:\/\/gitlab\.com\//.test(clean)) return `${clean}/-/commit/${sha}`
-  if (/^https?:\/\/bitbucket\.org\//.test(clean)) return `${clean}/commits/${sha}`
-  return null
+// A HelmRelease is compared by digest, but people read the chart version.
+function appliedLabel(summary: GitOpsInsightSummary): string {
+  const applied = summary.appliedRevision || ''
+  const short = shortFluxRevision(applied)
+  if (summary.kind === 'HelmRelease' && summary.lastRevision && summary.lastRevision !== applied) {
+    return `${summary.lastRevision} (${short})`
+  }
+  return short
+}
+
+// fluxNextRunMinutes estimates a Kustomization's next run from its last
+// successful apply and interval. The server sends the interval only while the
+// latest reconcile succeeded: after a failure Flux retries on other timers.
+// HelmRelease history records deploys, not runs.
+function fluxNextRunMinutes(summary: GitOpsInsightSummary): number | null {
+  if (summary.kind !== 'Kustomization' || summary.autoSyncMode === 'Suspended') return null
+  const last = Date.parse(summary.lastApplied || '')
+  const attempt = Date.parse(summary.lastApplyAttempt || '')
+  if (Number.isFinite(attempt) && !(last >= attempt)) return null
+  const seconds = summary.interval ? parseInterval(summary.interval) : null
+  if (!Number.isFinite(last) || !seconds) return null
+  const remaining = last + seconds * 1000 - Date.now()
+  return remaining > 0 ? Math.ceil(remaining / 60000) : null
+}
+
+// formatFluxDuration rounds the Go duration Flux records ("984.729484ms",
+// "1.102930992s") for display; anything else passes through.
+function formatFluxDuration(duration: string): string {
+  const match = duration.match(/^(\d+(?:\.\d+)?)(ms|s)$/)
+  if (!match) return duration
+  const value = Number(match[1])
+  return match[2] === 'ms' ? `${Math.round(value)}ms` : `${value.toFixed(1)}s`
 }
 
 // buildHealthSummary turns the per-resource Changes list into a one-line
@@ -237,7 +275,8 @@ function buildHealthSummary(allChanges: GitOpsChange[]): { text: string; tone: s
     // Count HEALTH, not sync — a Synced resource can still be Degraded, so check
     // degraded/missing FIRST and never let a Synced sync-state mask it. A Synced
     // resource with no assessed health (ConfigMaps etc.) still reads as fine.
-    if (c.health === 'Degraded' || c.category === 'Degraded') degraded++
+    if (c.missing) missing++
+    else if (c.health === 'Degraded' || c.category === 'Degraded') degraded++
     else if (c.health === 'Missing' || c.category === 'Missing') missing++
     else if (c.health === 'Healthy' || c.category === 'Synced') healthy++
     else if (c.category === 'OutOfSync') outOfSync++
@@ -286,12 +325,39 @@ function TerminatingStatusStrip({ summary }: { summary: NonNullable<GitOpsInsigh
           {(summary.lastRevision || summary.targetRevision) && (
             <MetaFact label="Revision" value={summary.lastRevision || summary.targetRevision || '-'} mono />
           )}
-          {summary.lastReconcile && <MetaFact label="Last reconcile" value={formatRelativeAgeTime(summary.lastReconcile)} />}
-          {summary.autoSyncMode && <MetaFact label="Sync mode" value={summary.autoSyncMode} />}
+          <SummaryTiming summary={summary} />
+          {summary.autoSyncMode && <MetaFact label="Sync mode" value={summary.autoSyncMode === 'Manual' ? 'Auto-sync off' : summary.autoSyncMode} />}
         </div>
       </Collapse>
     </div>
   )
+}
+
+function SummaryTiming({ summary }: { summary: NonNullable<GitOpsInsight['summary']> }) {
+  let label: string
+  let timestamp: string | undefined
+  let description: string
+  if (summary.tool === 'fluxcd' && summary.kind === 'Kustomization' && summary.lastApplied) {
+    label = 'Last applied'
+    timestamp = summary.lastApplied
+    description = 'Latest successful apply recorded by Flux, including routine re-applies with no changes.'
+  } else if (summary.tool === 'fluxcd' && summary.kind === 'Kustomization') {
+    label = 'Last apply attempt'
+    timestamp = summary.lastApplyAttempt
+    description = 'Latest apply attempt recorded by Flux. It did not succeed. Failures before apply may not add a history entry.'
+  } else if (summary.tool === 'fluxcd' && summary.kind === 'HelmRelease') {
+    label = 'Last deployed'
+    timestamp = summary.lastRevision ? summary.lastDeployed : undefined
+    description = 'Deployment time of the currently deployed Helm release.'
+  } else if (summary.tool === 'argocd' && summary.kind === 'Application') {
+    label = 'Last checked'
+    timestamp = summary.lastReconcile
+    description = 'When Argo CD last compared the application with Git. This is not its deployment or commit date.'
+  } else {
+    return null
+  }
+  if (!timestamp || !Number.isFinite(Date.parse(timestamp))) return null
+  return <MetaFact label={label} value={formatRelativeAgeTime(timestamp)} tooltip={`${description} ${new Date(timestamp).toLocaleString()}`} />
 }
 
 function isInFlightPhase(phase: string): boolean {
@@ -311,14 +377,14 @@ function liveOperationPhase(phase?: string): string | null {
   return phase
 }
 
-function MetaFact({ label, value, mono = false }: { label: string; value: string; mono?: boolean }) {
+function MetaFact({ label, value, mono = false, tooltip }: { label: string; value: string; mono?: boolean; tooltip?: string }) {
   // inline-flex so each fact sizes to content; flex-wrap on the parent
   // handles row breaks. max-w-full guards the pathological "value wider
   // than viewport" case where truncate + tooltip take over.
   return (
     <span className="inline-flex min-w-0 max-w-full items-baseline gap-1">
       <span className="shrink-0">{label}:</span>
-      <Tooltip content={value} delay={400} wrapperClassName="min-w-0">
+      <Tooltip content={tooltip ?? value} delay={400} wrapperClassName="min-w-0">
         <span className={clsx('block truncate font-medium text-theme-text-primary', mono && 'font-mono')}>{value}</span>
       </Tooltip>
     </span>
@@ -358,7 +424,7 @@ export function GitOpsIssuesBand({
         <GitOpsHistoricalIssuesDisclosure operationFailure={operationFailure} others={others} onSelectIssue={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />
       ) : (
         <>
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
           {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
         </>
       )}
@@ -382,7 +448,7 @@ function GitOpsLifecycleBanner({ issue }: { issue: GitOpsIssue }) {
           </div>
           <p className="mt-1 text-[13px] text-theme-text-secondary">{issue.message}</p>
           {issue.cause && <p className="mt-1 text-[12px] text-orange-300/90">{issue.cause}</p>}
-          {issue.action && <p className="mt-1 text-[11px] text-theme-text-tertiary">{issue.action}</p>}
+          <IssueNextStep issue={issue} className="mt-1" />
         </div>
       </div>
     </div>
@@ -430,7 +496,7 @@ function GitOpsHistoricalIssuesDisclosure({
       </button>
       <Collapse open={expanded}>
         <div className="border-t border-theme-border">
-          {operationFailure && <GitOpsFailureCard issue={operationFailure} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
+          {operationFailure && <GitOpsFailureCard issue={operationFailure} emptyRenderGuardShown={others[0]?.reason === 'AutoSyncBlockedEmpty'} onSelect={onSelectIssue} onRemediate={onRemediate} remediationPending={remediationPending} />}
           {others.length > 0 && <GitOpsCompactIssueStack issues={others} onSelectIssue={onSelectIssue} />}
         </div>
       </Collapse>
@@ -439,15 +505,18 @@ function GitOpsHistoricalIssuesDisclosure({
 }
 
 // Structured failure card. One unit, owns the failure narrative end-to-end:
-// title (parsed cause when recognized, falls back to raw reason), affected
-// resource, retry posture, raw controller error in a collapsed details.
+// title (parsed cause when recognized, falls back to raw reason), sync
+// hazard, cause, next step, affected resource, retry posture, raw controller
+// error in a collapsed details.
 function GitOpsFailureCard({
   issue,
+  emptyRenderGuardShown,
   onSelect,
   onRemediate,
   remediationPending,
 }: {
   issue: GitOpsIssue
+  emptyRenderGuardShown: boolean
   onSelect?: (issue: GitOpsIssue) => void
   // onRemediate fires when the contextual fix button is clicked. The host
   // app (web/) dispatches on issue.remediation.kind to run the right
@@ -491,7 +560,16 @@ function GitOpsFailureCard({
               <span className="text-[11px] text-theme-text-tertiary">retried {issue.retryCount}×</span>
             )}
           </div>
+          {/* Ahead of the body: a cause can end in its own sync advice
+              ("so Argo creates it on sync"), which the hazard overrides. */}
+          {issue.hazard && (
+            <div className={clsx('mt-2 flex items-start gap-1.5 rounded border px-2 py-1.5 text-[12px] font-medium', SEVERITY_BADGE.warning)}>
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+              <p className="min-w-0">{emptyRenderGuardShown ? 'See the empty-render guard below before syncing.' : issue.hazard}</p>
+            </div>
+          )}
           {body && <p className="mt-1 text-[13px] text-theme-text-secondary">{body}</p>}
+          <IssueNextStep issue={issue} className="mt-1" />
           {ref && (
             <dl className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[12px]">
               <div className="flex gap-1.5">
@@ -590,6 +668,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
   const [expanded, setExpanded] = useState(false)
   if (issues.length === 0) return null
   const headline = issues[0]!
+  const wrapHeadline = headline.reason === 'RolledBack' || headline.reason === 'RollbackRevisionMismatch' || headline.reason === 'SyncWindowBlocked'
   const remaining = issues.length - 1
   const tone = severityTone(headline.severity)
   const headlineRef = headline.refs?.[0]
@@ -617,7 +696,7 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
         <div className="flex w-full items-center gap-2">
           {tone.icon}
           <span className={clsx('shrink-0 font-semibold', tone.text)}>{headline.reason}</span>
-          <span className="min-w-0 flex-1 truncate text-theme-text-secondary">{headline.message}</span>
+          <span className={clsx('min-w-0 flex-1 text-theme-text-secondary', wrapHeadline ? 'whitespace-normal break-words' : 'truncate')}>{headline.message}</span>
           {/* Inline count when there are more issues behind the headline.
               Lightweight text — pairs with the chevron as a single disclosure
               unit instead of a separator-bordered count button. */}
@@ -636,10 +715,13 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
           )}
           {canExpand && <CollapseChevron open={expanded} className="h-3.5 w-3.5" />}
         </div>
-        {headline.cause && (
-          <p className="truncate pl-[22px] text-[11px] text-theme-text-tertiary">{headline.cause}</p>
-        )}
       </button>
+      {(headline.cause || headline.action) && (
+        <div className="px-4 pb-2 pl-[38px]">
+          {headline.cause && <p className="text-[11px] text-theme-text-tertiary">{headline.cause}</p>}
+          <IssueNextStep issue={headline} />
+        </div>
+      )}
       {canExpand && (
         <Collapse open={expanded}>
         <div className="divide-y divide-theme-border border-t border-theme-border bg-theme-base/40">
@@ -649,33 +731,34 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
             const actionable = !!(onSelectIssue && ref)
             const rawMessage = issue.rawMessage && issue.rawMessage !== issue.message ? issue.rawMessage : ''
             return (
-              <button
-                key={`${issue.reason}-${index}`}
-                type="button"
-                onClick={() => actionable && onSelectIssue?.(issue)}
-                disabled={!actionable}
-                className={clsx(
-                  'group flex w-full items-start gap-2 px-4 py-2 text-left text-xs transition-colors',
-                  actionable ? 'hover:bg-theme-hover/50' : 'cursor-default',
-                )}
-              >
-                {t.icon}
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
-                    <span className={clsx('font-semibold', t.text)}>{issue.reason}</span>
-                    <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
+              <div key={`${issue.reason}-${index}`}>
+                <button
+                  type="button"
+                  onClick={() => actionable && onSelectIssue?.(issue)}
+                  disabled={!actionable}
+                  className={clsx(
+                    'group flex w-full items-start gap-2 px-4 py-2 text-left text-xs transition-colors',
+                    actionable ? 'hover:bg-theme-hover/50' : 'cursor-default',
+                  )}
+                >
+                  {t.icon}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className={clsx('font-semibold', t.text)}>{issue.reason}</span>
+                      <span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{issue.scope}</span>
+                    </div>
+                    <p className="mt-0.5 text-theme-text-secondary">{issue.message}</p>
+                    {issue.cause && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.cause}</p>}
+                    {rawMessage && <p className="mt-0.5 break-words font-mono text-[11px] text-theme-text-tertiary">{rawMessage}</p>}
                   </div>
-                  <p className="mt-0.5 text-theme-text-secondary">{issue.message}</p>
-                  {issue.cause && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.cause}</p>}
-                  {rawMessage && <p className="mt-0.5 break-words font-mono text-[11px] text-theme-text-tertiary">{rawMessage}</p>}
-                  {issue.action && <p className="mt-0.5 text-[11px] text-theme-text-tertiary">{issue.action}</p>}
-                </div>
-                {actionable && ref && (
-                  <span className="shrink-0 self-center text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100">
-                    Open {refText(ref)} →
-                  </span>
-                )}
-              </button>
+                  {actionable && ref && (
+                    <span className="shrink-0 self-center text-[11px] font-medium text-theme-text-secondary opacity-70 transition-opacity group-hover:opacity-100">
+                      Open {refText(ref)} →
+                    </span>
+                  )}
+                </button>
+                <IssueNextStep issue={issue} className="px-4 pb-2 pl-[38px]" />
+              </div>
             )
           })}
         </div>
@@ -683,6 +766,13 @@ function GitOpsCompactIssueStack({ issues, onSelectIssue }: { issues: GitOpsIssu
       )}
     </div>
   )
+}
+
+// IssueNextStep is an issue's next step, styled alike on every surface of the
+// band. Wrapped, never truncated: a next step often ends in the caveat that
+// makes it safe (what not to sync), which truncation would cut.
+function IssueNextStep({ issue, className }: { issue: GitOpsIssue; className?: string }) {
+  return <IssueGuidance action={issue.action} primary={issue.actionPrimary} secondaryTitle={issue.actionSecondaryTitle} secondary={issue.actionSecondary} ordered={issue.reason === 'SharedResourceWarning'} className={clsx('text-[11px] text-theme-text-tertiary', className)} />
 }
 
 // firstSentence/remainderAfterFirstSentence split a string at the first
@@ -864,6 +954,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // honest about what it's NOT checking. Neutral note, not an alarm.
   const ignoredDiffs = insight.summary.ignoredDifferences
   const isArgoRoot = insight.summary.tool === 'argocd' && insight.summary.kind === 'Application'
+  const syncHazard = insight.issues?.find((issue) => issue.hazard)?.hazard
   // Full-diff affordance is offered only when the backend reports the Argo CD
   // integration is connected for this app AND the host wired the loader.
   const argoDiffAvailable = isArgoRoot && !!insight.capabilities?.argoDiffAvailable && !!renderResourceDiff
@@ -876,6 +967,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
   // to a muted placeholder and explain the cause once. Health stays — it's a
   // live signal that's still knowable and still worth reading.
   const syncUnavailable = isArgoRoot && (insight.summary.sync ?? '').toLowerCase() === 'unknown'
+  const rolledBack = !!insight.summary.rollbackRevision
   const toggleFacet = (facet: ResourceStatusFacet) => {
     setStatusFilters((prev) => {
       const next = new Set(prev)
@@ -1082,7 +1174,7 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
           </div>
         ) : (
           <>
-            <div className="grid grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 border-b border-theme-border bg-theme-base/40 px-4 py-2">
+            <div className={clsx('grid grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 border-b border-theme-border bg-theme-base/40 py-2', TABLE_DENSITY.cellXClass)}>
               <ResSortHeader label="Resource" sortKey="name" sort={sort} onSort={onSort} />
               <ResSortHeader label="Sync" sortKey="sync" sort={sort} onSort={onSort} />
               <ResSortHeader label="Health" sortKey="health" sort={sort} onSort={onSort} />
@@ -1096,9 +1188,11 @@ export function GitOpsChangesView({ insight, error, onOpenResource, onSyncResour
                 const waveSet = !!planItem?.waveSet
                 const rowKey = refKey(change.ref)
                 const focused = focusKey === rowKey
-                const explanation = !change.syncError && !change.message
-                  ? explainChangeStatus(change.sync, change.health, insight.summary)
-                  : ''
+                const explanation = change.missing
+                  ? missingResourceMessage(change.sync, { hazard: syncHazard, rolledBack })
+                  : !change.syncError && !change.message
+                    ? explainChangeStatus(change.sync, change.health, insight.summary, { hazard: syncHazard, rolledBack })
+                    : ''
                 const hasInlineDetail = !!(
                   (change.drift && change.drift.entries.length > 0) ||
                   (change.recentEvents && change.recentEvents.length > 0)
@@ -1245,7 +1339,8 @@ function buildTreeExtras(nodes: GitOpsTreeNode[], declared: GitOpsChange[]): Git
       // had a controller verdict to be distinguished from.
       message: n.healthMessage,
       hasDesired: false,
-      hasLive: true,
+      hasLive: !n.missing,
+      missing: n.missing,
       partial: true,
       partialNote: 'Generated resource — not directly tracked by the GitOps controller (no drift / event diagnostics).',
     })
@@ -1263,15 +1358,16 @@ function refKey(ref: { kind: string; namespace?: string; name: string }): string
 // nor a health message is available — otherwise those carry the truth and
 // this would just add noise. Empty string falls through to no row content.
 //
-// The "what to do" framing is intentional: badges already communicate state
-// ("OutOfSync"); the row should communicate what the operator should do
-// about it. With auto-sync on the answer is usually "wait, Argo will fix
-// it"; with manual mode the answer is "click Sync".
 function explainChangeStatus(
   sync: string | undefined,
   health: string | undefined,
   summary: GitOpsInsight['summary'],
+  context?: { hazard?: string; rolledBack?: boolean },
 ): string {
+  if (context?.hazard && (sync === 'OutOfSync' || health === 'Missing')) {
+    return 'See the sync warning above before syncing this Application.'
+  }
+  if (context?.rolledBack && health === 'Missing') return missingResourceMessage(sync, context)
   const isAuto = (summary.autoSyncMode ?? '').toLowerCase().startsWith('auto')
   const phase = (summary.operationPhase ?? '').toLowerCase()
   const inFlight = phase === 'running'
@@ -1283,12 +1379,13 @@ function explainChangeStatus(
   if (sync === 'OutOfSync') {
     if (parentFailed) return 'Sync failed for this resource — see the operation error above for the cause.'
     if (inFlight) return 'Live state differs from Git. A sync is in progress — wait for it to finish.'
+    if (context?.rolledBack) return 'Live state differs from Git after a rollback. Sync applies the desired state and can undo the rollback.'
     if (isAuto) return 'Live state differs from Git. Auto-sync should reconcile this within a few minutes; click Sync to force it.'
-    return 'Live state differs from Git. Click Sync to apply the desired state.'
+    return 'Live state differs from Git. Review the desired changes and sync policy before deciding whether to sync.'
   }
   if (health === 'Missing' && parentFailed) return 'Resource was not created — see the operation error above for the cause.'
   if (health === 'Degraded') return 'Resource reports an unhealthy state. Open the resource for events and logs.'
-  if (health === 'Missing') return 'Declared in Git but not present in the cluster. Sync to create it.'
+  if (health === 'Missing') return missingResourceMessage(sync, context)
   if (health === 'Progressing') return 'Resource is mid-rollout (e.g. pods coming up). Should converge shortly.'
   if (health === 'Suspended') return 'Resource is paused (e.g. CronJob suspended, HPA disabled). Intentional unless surprising.'
   return ''
@@ -1365,8 +1462,10 @@ function ChangeRow({
   // differently: hide the Open pill, suppress the drawer-open click path,
   // and offer "View in Git →" instead so the operator can read the
   // declared source instead of a non-existent live object.
-  const isAbsent = change.health === 'Missing' && !change.hasLive
-  const radarNote = radarHealthNote({ health: change.health, healthSource: change.healthSource, healthMessage: change.message })
+  const isAbsent = change.missing || (change.health === 'Missing' && !change.hasLive)
+  const radarNote = change.missing
+    ? 'Radar confirmed that this resource is not present in the cluster.'
+    : radarHealthNote({ health: change.health, healthSource: change.healthSource, healthMessage: change.message })
   const handleRowClick = () => {
     if (expandable) {
       setExpanded((v) => !v)
@@ -1380,12 +1479,14 @@ function ChangeRow({
   const rowInteractive = expandable || (!isAbsent && !!onOpenResource)
   const hookLabel = change.hookPhase || hook
   const canSyncResource = !!onSyncResource && isArgoResourceSyncEligible(change, declared, hookLabel)
+  const syncDisabledReasonId = useId()
   const syncResourceButton = canSyncResource ? (
     <button
       type="button"
-      onClick={() => onSyncResource(change.ref)}
-      disabled={!!syncResourceDisabledReason}
-      className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+      onClick={() => { if (!syncResourceDisabledReason) onSyncResource(change.ref) }}
+      aria-disabled={!!syncResourceDisabledReason}
+      aria-describedby={syncResourceDisabledReason ? syncDisabledReasonId : undefined}
+      className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-theme-border bg-theme-base px-2 py-1 text-[11px] font-medium text-theme-text-secondary transition-colors hover:bg-theme-hover hover:text-theme-text-primary aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
     >
       <RefreshCw className="h-3 w-3" />
       Sync resource
@@ -1403,7 +1504,7 @@ function ChangeRow({
           across rows regardless of how long "Open <Kind> <name> →" is. With
           an `auto` last column, each row's 1fr column got a different
           residual width, pushing the badges to inconsistent offsets. */}
-      <div className="grid w-full grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 px-4 py-3 text-sm">
+      <div className={clsx('grid w-full grid-cols-[minmax(0,1fr)_120px_120px_220px] gap-3 text-sm', TABLE_DENSITY.cellClass)}>
         <button
           type="button"
           onClick={handleRowClick}
@@ -1463,7 +1564,7 @@ function ChangeRow({
             </Tooltip>
           )}
           {change.message && !change.syncError && <div className="ml-[18px] mt-1 line-clamp-2 text-xs text-theme-text-secondary">{change.message}</div>}
-          {!change.syncError && !change.message && explanation && (
+          {!change.syncError && (change.missing || !change.message) && explanation && (
             <div className="ml-[18px] mt-1 text-xs text-theme-text-tertiary">{explanation}</div>
           )}
         </button>
@@ -1477,7 +1578,7 @@ function ChangeRow({
           )}
         </div>
         <div className="flex flex-col items-start gap-1 self-start">
-          <HealthStatusBadge health={normalizeHealthStatus(change.health)} />
+          <HealthStatusBadge health={changeHealth(change)} />
           {radarNote && (
             <Tooltip content={radarNote} delay={200} wrapperClassName="inline-flex">
               <span className="cursor-help select-none rounded border border-theme-border bg-theme-elevated/70 px-1.5 py-0.5 text-[10px] leading-3 text-theme-text-tertiary">
@@ -1488,9 +1589,12 @@ function ChangeRow({
         </div>
         <div className="self-start space-y-1.5">
           {syncResourceButton && syncResourceDisabledReason ? (
-            <Tooltip content={syncResourceDisabledReason} delay={200} wrapperClassName="block">
-              {syncResourceButton}
-            </Tooltip>
+            <>
+              <span id={syncDisabledReasonId} className="sr-only">{syncResourceDisabledReason}</span>
+              <Tooltip preserveWords content={syncResourceDisabledReason} delay={200} wrapperClassName="block">
+                {syncResourceButton}
+              </Tooltip>
+            </>
           ) : syncResourceButton}
           {/* Three affordance states:
               - Live resource (not Missing): "Open <kind> <name> →" opens the
@@ -1599,13 +1703,19 @@ interface GitOpsActivityInsightViewProps {
   // is true, history rows with an ID expose a Rollback button that fires this
   // with the target entry. The consumer is responsible for the confirmation
   // dialog + the actual mutation.
+  rollbackDisabledReason?: string
   onRollback?: (item: GitOpsHistoryItem) => void
+  // Set when the connected Radar is too old to roll back: every Rollback
+  // renders disabled, with the upgrade note above the history.
+  rollbackUpgrade?: RadarUpgradeRequirement | null
+  rollbackBlockedReason?: string
 }
 
-export function GitOpsActivityInsightView({ insight, error, onRollback }: GitOpsActivityInsightViewProps) {
+export function GitOpsActivityInsightView({ insight, error, onRollback, rollbackDisabledReason, rollbackUpgrade, rollbackBlockedReason }: GitOpsActivityInsightViewProps) {
   if (error && !insight) return <InsightErrorState error={error} />
   if (!insight) return <PaneLoader label="Loading GitOps activity…" className="h-full" />
   const canRollback = !!insight.capabilities?.rollback && !!onRollback
+  const upgrade = canRollback ? rollbackUpgrade ?? null : null
   // Auto-sync makes rollback futile — the controller would re-sync to HEAD
   // immediately. Argo's own Web UI disables the button in this state. Detect
   // by autoSyncMode prefix so "Auto · prune", "Auto · self-heal", etc. all match.
@@ -1619,12 +1729,19 @@ export function GitOpsActivityInsightView({ insight, error, onRollback }: GitOps
         <SectionHeader
           icon={Clock3}
           title="History"
-          hint={canRollback ? 'Each revision can be rolled back to.' : undefined}
+          hint={canRollback && !upgrade && !rollbackBlockedReason && !rollbackDisabledReason ? 'Each revision can be rolled back to.' : undefined}
         />
+        {upgrade && <RadarUpgradeNote requirement={upgrade} className="border-b border-theme-border px-4 py-2.5" />}
+        {canRollback && rollbackBlockedReason && <p className="border-b border-theme-border px-4 py-2.5 text-xs text-theme-text-secondary">{rollbackBlockedReason}</p>}
         <HistoryRows
           items={insight.history ?? []}
           canRollback={canRollback}
-          rollbackBlockedReason={autoSyncBlocksRollback ? 'Auto-sync is enabled. Disable it to enable rollback — otherwise the controller will sync forward to HEAD again.' : undefined}
+          // A newer Radar comes first, then the role: without patch access, disabling auto-sync is not an option either.
+          rollbackBlockedReason={rollbackBlockedReason || (upgrade
+            ? radarUpgradeNoteText(upgrade)
+            : rollbackDisabledReason || (autoSyncBlocksRollback
+              ? 'Auto-sync is enabled. Disable it to enable rollback — otherwise the controller will sync forward to HEAD again.'
+              : undefined))}
           onRollback={onRollback}
         />
       </section>
@@ -1646,6 +1763,7 @@ function HistoryRows({
   rollbackBlockedReason?: string
   onRollback?: (item: GitOpsHistoryItem) => void
 }) {
+  const rollbackDescriptionId = useId()
   if (items.length === 0) {
     return (
       <div className="flex items-center gap-3 px-4 py-6 text-sm text-theme-text-tertiary">
@@ -1664,6 +1782,8 @@ function HistoryRows({
         // the in-flight current operation row has no ID and rolling "back"
         // to it is meaningless.
         const showRollback = canRollback && !!item.id && !!onRollback
+        const blockedReason = historyRollbackBlockedReason(item, rollbackBlockedReason)
+        const descriptionId = blockedReason ? `${rollbackDescriptionId}-${index}` : undefined
         return (
           // `group` enables the Rollback button's hover-reveal; baseline
           // opacity-40 keeps it touch-discoverable.
@@ -1676,37 +1796,44 @@ function HistoryRows({
             </div>
             <div className="min-w-0 text-sm">
               <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                <span className="font-mono text-xs text-theme-text-primary">{item.revision || item.phase || '-'}</span>
+                <span className="font-mono text-xs text-theme-text-primary">{(item.kind === 'event' ? item.id : item.kind === 'condition' && item.id ? `${item.id} condition` : item.revision) || item.phase || '-'}</span>
                 <PhaseChip phase={item.phase} message={item.message} />
                 <span className="text-[11px] text-theme-text-tertiary">{formatRelativeAgeTime(item.deployedAt)}</span>
+                {item.duration && <span className="text-[11px] text-theme-text-tertiary">took {formatFluxDuration(item.duration)}</span>}
+                {item.kind === 'revision' && item.runs ? <span className="text-[11px] text-theme-text-tertiary">{item.runs} {item.runs === 1 ? 'run' : 'runs'}</span> : null}
+                {item.firstAt && item.firstAt !== item.deployedAt && <span className="text-[11px] text-theme-text-tertiary">first {formatRelativeAgeTime(item.firstAt)}</span>}
                 {item.initiatedBy && (
                   <span className="text-[11px] text-theme-text-tertiary">by {item.initiatedBy}</span>
                 )}
                 {showRollback && (
-                  <Tooltip
-                    content={rollbackBlockedReason || `Roll back to revision ${item.revision || `#${item.id}`}`}
-                    delay={200}
-                    wrapperClassName="ml-auto"
-                  >
-                    {/* Two visually distinct states:
-                        - Enabled: low-emphasis baseline (opacity-40), brightens on row hover
-                        - Disabled (auto-sync on): full opacity but desaturated, cursor-not-allowed,
-                          no hover affordance — reads unambiguously as "not actionable, here's why" */}
-                    <button
-                      type="button"
-                      onClick={() => !rollbackBlockedReason && onRollback?.(item)}
-                      disabled={!!rollbackBlockedReason}
-                      aria-disabled={!!rollbackBlockedReason}
-                      className={clsx(
-                        'rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
-                        rollbackBlockedReason
-                          ? 'cursor-not-allowed border-theme-border bg-theme-base text-theme-text-tertiary'
-                          : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
-                      )}
+                  <>
+                    {descriptionId && <span id={descriptionId} className="sr-only">{blockedReason}</span>}
+                    <Tooltip
+                      preserveWords
+                      content={blockedReason || `Roll back to revision ${item.revision || `#${item.id}`}`}
+                      delay={200}
+                      wrapperClassName="ml-auto"
                     >
-                      Rollback
-                    </button>
-                  </Tooltip>
+                      {/* Two visually distinct states:
+                          - Enabled: low-emphasis baseline (opacity-40), brightens on row hover
+                          - Disabled (auto-sync on, or an entry with no source): full opacity but desaturated, cursor-not-allowed,
+                            no hover affordance — reads unambiguously as "not actionable, here's why" */}
+                      <button
+                        type="button"
+                        onClick={() => !blockedReason && onRollback?.(item)}
+                        aria-disabled={!!blockedReason}
+                        aria-describedby={descriptionId}
+                        className={clsx(
+                          'rounded border px-1.5 py-0.5 text-[10px] transition-opacity',
+                          blockedReason
+                            ? 'cursor-not-allowed border-theme-border bg-theme-base text-theme-text-tertiary'
+                            : 'border-theme-border bg-theme-elevated text-theme-text-secondary opacity-40 hover:bg-theme-hover hover:text-theme-text-primary hover:opacity-100 focus-visible:opacity-100 group-hover:opacity-100'
+                        )}
+                      >
+                        Rollback
+                      </button>
+                    </Tooltip>
+                  </>
                 )}
               </div>
               {sourceDisplay && (

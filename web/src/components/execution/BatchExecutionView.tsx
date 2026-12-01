@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import { Activity, GitBranch, Terminal } from 'lucide-react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+import { Activity, Check, Copy, GitBranch, Terminal } from 'lucide-react'
 import { clsx } from 'clsx'
 import {
   Collapse,
@@ -14,7 +14,9 @@ import {
   podStatusClass,
   podStatusLabel,
   workloadPodDetail,
+  WorkflowShutdownBadge,
 } from '@skyhook-io/k8s-ui'
+import { copyText } from '@skyhook-io/k8s-ui/utils/clipboard'
 import { buildWorkflowExecutionModel, flattenWorkflowExecution, type WorkflowExecutionActivity, type WorkflowExecutionModel, type WorkflowExecutionNode, type WorkflowExecutionRow, type WorkflowTemplateReference } from '@skyhook-io/k8s-ui/utils/workflow-execution'
 import { midTruncate } from '@skyhook-io/k8s-ui/utils/format'
 import { isJobSetV1Alpha2 } from '@skyhook-io/k8s-ui/components/resources/resource-utils-jobset-lws'
@@ -26,9 +28,12 @@ import type { WorkloadPodInfo } from '../../types'
 import { getScaledJobStatus } from '../resources/resource-utils-keda'
 import { Tooltip } from '../ui/Tooltip'
 import { ImageFilesystemModal } from '../resources/ImageFilesystemModal'
+import { useIsAuthEnabled } from '../../contexts/CapabilitiesContext'
+import { WorkflowRunStopAction } from './WorkflowRunStopAction'
 import { executionDefinitionDiffers, executionDefinitionSummary, type ExecutionDefinitionSummary, type ExecutionUnitSummary } from './execution-definition'
 import { batchRunHasContainerOutcome, batchRunNextStep, isFailedRunPhase, type BatchRunNextStep } from './batch-run-actions'
 import { JobSetAdmission } from './JobSetAdmission'
+import { runStateLabel } from './runState'
 
 const EMPTY_RUNS: WorkloadRun[] = []
 const SCHEDULED_KINDS = new Set(['CronJob', 'CronWorkflow', 'WorkflowTemplate', 'ClusterWorkflowTemplate', 'ScaledJob', 'JobSet'])
@@ -105,6 +110,7 @@ function mergeWorkflowArguments(base: any, overlay: any): any {
 }
 
 interface BatchExecutionProps {
+  leadContent?: ReactNode
   kind: string
   apiKind: string
   namespace: string
@@ -120,7 +126,15 @@ interface BatchExecutionProps {
   viewNamespaces?: string[]
 }
 
-export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resource, selectedRunKey = '', canViewLogs = false, onSelectRun, onSwitchToLogs, onSwitchToTimeline, onNavigateToResource, viewNamespaces }: BatchExecutionProps) {
+export function BatchExecutionFullscreen(props: BatchExecutionProps) {
+  const { resource, namespace, name, onNavigateToResource } = props
+  if (resource.apiVersion !== 'batch/v1' || resource.kind !== 'Job') return <BatchExecutionContent {...props} />
+  return <JobSetAdmission resource={resource} namespace={namespace} name={name} onNavigate={onNavigateToResource}>
+    {(admissionContent, kueueManaged) => <BatchExecutionContent {...props} admissionContent={admissionContent} kueueManaged={kueueManaged} />}
+  </JobSetAdmission>
+}
+
+function BatchExecutionContent({ leadContent, kind, apiKind, namespace, name, resource, selectedRunKey = '', canViewLogs = false, onSelectRun, onSwitchToLogs, onSwitchToTimeline, onNavigateToResource, viewNamespaces, admissionContent, kueueManaged = false }: BatchExecutionProps & { admissionContent?: ReactNode; kueueManaged?: boolean }) {
   const scheduled = SCHEDULED_KINDS.has(kind)
   const clusterScoped = kind === 'ClusterWorkflowTemplate'
   const jobSetRoot = isJobSetV1Alpha2(resource)
@@ -129,7 +143,7 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
   const debouncedSearch = useDebouncedValue(runSearch, 250, value => value === '')
   const [roleFilter, setRoleFilter] = useState('')
   const memberOptions = { role: roleFilter, search: debouncedSearch, state: runFilter, selected: selectedRunKey }
-  const runsQuery = useWorkloadRuns(apiKind, namespace, name, true, { refetchActive: true, clusterScoped, namespaces: viewNamespaces, ...(jobSetRoot ? memberOptions : {}) })
+  const runsQuery = useWorkloadRuns(apiKind, namespace, name, true, { refetchActive: true, clusterScoped, namespaces: viewNamespaces, ownerUID: kind === 'CronJob' ? resource.metadata?.uid : undefined, ...(jobSetRoot ? memberOptions : {}) })
   const resourcesQuery = useJobSetResources(namespace, name, jobSetRoot ? resource.metadata?.uid : undefined, memberOptions)
   const memberCollection = runsQuery.data?.collection === 'members'
   const memberShell = memberCollection || (!runsQuery.data && jobSetRoot)
@@ -177,6 +191,7 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
   }, [runsQuery.data, runsQuery.isPlaceholderData, runs, resolvedRuns, selectedRunKey, defaultRun, onSelectRun, selectionMissing])
 
   const selectedRun = selectionMissing ? undefined : resolvedRuns.find((run) => workloadRunKey(run) === selectedRunKey) ?? defaultRun
+  const selectedRunHeldByKueue = kueueManaged && selectedRun?.kind === 'jobs' && selectedRun.namespace === namespace && selectedRun.name === name && selectedRun.phase === 'Suspended'
   useEffect(() => {
     if (!selectedRun) return
     const selectionChanged = previousSelection.current !== selectedRunKey
@@ -242,6 +257,17 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
     { enabled: Boolean(fetchTarget), refetchInterval: selectedRun?.active ? 5000 : false },
   )
   const selectedResource = scheduled ? selectedResourceQuery.data : resource
+  // A scheduled parent's selected run is a child Workflow with no action bar
+  // of its own here; a standalone Workflow already has Stop in its bar.
+  // An older Radar's run rows carry no group; the Workflow object's own
+  // apiVersion still decides, in WorkflowStopAction.
+  const selectedRunStoppable = scheduled && selectedRun?.kind === 'workflows' && (!selectedRun.group || selectedRun.group === 'argoproj.io')
+  // Only the selected run's own, currently readable object: never the previous
+  // selection's, nor a last copy kept after a failed refetch.
+  const selectedWorkflow = selectedRunStoppable && !selectedResourceQuery.error &&
+    selectedResource?.metadata?.name === selectedRun.name && selectedResource?.metadata?.namespace === selectedRun.namespace
+    ? selectedResource
+    : undefined
   const workflowExecution = useMemo(
     () => selectedResource && selectedRun?.kind === 'workflows' ? buildWorkflowExecutionModel(selectedResource) : null,
     [selectedResource, selectedRun?.kind],
@@ -253,12 +279,18 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
       : 'Radar could not load retained runs.'
 
   if (runsQuery.isLoading && !jobSetRoot) {
-    return <FetchResult loading className="h-full" />
+    return (
+      <div className="flex h-full min-h-0 flex-col">
+        {leadContent && <div className="p-4">{leadContent}</div>}
+        <FetchResult loading className="min-h-0 flex-1" />
+      </div>
+    )
   }
 
   if (runsQuery.error && !jobSetRoot) {
     return (
-      <div className="p-4">
+      <div className="space-y-4 p-4">
+        {leadContent && <div className="space-y-4">{leadContent}</div>}
         <EmptyState
           tone="neutral"
           variant="card"
@@ -341,12 +373,14 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
 
       <main className="min-w-0 flex-1 overflow-auto">
         <div className="space-y-4 p-4">
+          {leadContent && <div className="space-y-4">{leadContent}</div>}
           {jobSetRoot && (
             <section className="rounded-lg border border-theme-border bg-theme-surface p-4" aria-label="JobSet overview">
               <JobSetRenderer data={resource} mode="overview" shownMemberCounts={shownMemberCounts} onSelectRole={memberCollection ? selectRole : undefined} />
             </section>
           )}
-          {(jobSetRoot || (resource.apiVersion === 'batch/v1' && resource.kind === 'Job')) && <JobSetAdmission resource={resource} namespace={namespace} name={name} onNavigate={onNavigateToResource} />}
+          {admissionContent}
+          {jobSetRoot && <JobSetAdmission resource={resource} namespace={namespace} name={name} onNavigate={onNavigateToResource} />}
           {memberShell && <JobSetMemberComparison
             runs={runs} total={runsQuery.data?.total ?? 0} filteredTotal={runsQuery.data?.filteredTotal ?? runs.length}
             truncated={runsQuery.data?.truncated ?? false} loading={runsQuery.isLoading} error={runsQuery.error}
@@ -398,7 +432,14 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
                         {selectedResourceQuery.isFetching && <span>refreshing</span>}
                       </div>
                     </div>
-                    <span className={clsx('badge', phaseBadgeClass(selectedRun.phase))}>{selectedRun.phase}{selectedRun.deleting ? ' · deleting' : ''}</span>
+                    <div className="flex shrink-0 items-center gap-2">
+                      {/* Stays mounted across selections so a request in flight keeps its dialog. */}
+                      {selectedRunStoppable && (
+                        <WorkflowRunStopAction workflow={selectedWorkflow} namespace={selectedRun.namespace} name={selectedRun.name} />
+                      )}
+                      {selectedWorkflow && <WorkflowShutdownBadge data={selectedWorkflow} />}
+                      <span className={clsx('badge', selectedRunHeldByKueue ? 'status-neutral' : phaseBadgeClass(selectedRun.phase))}>{selectedRunHeldByKueue ? `Held by Kueue until admitted${selectedRun.deleting ? ' · deleting' : ''}` : runStateLabel(selectedRun)}</span>
+                    </div>
                   </div>
                   {memberCollection && <div className="flex flex-wrap items-center gap-3 border-b border-theme-border px-4 py-2 text-xs">
                     {!runs.some(run => workloadRunKey(run) === selectedRunKey) && <span className="text-theme-text-secondary">Selected Job is outside the current filter or shown window.</span>}
@@ -461,7 +502,7 @@ export function BatchExecutionFullscreen({ kind, apiKind, namespace, name, resou
                     <JobSetRenderer data={resource} mode="configuration" />
                   ) : (
                     <SourceFacts
-                      source={sourceFacts(kind, definitionResource, runs)}
+                      source={sourceFacts(kind, definitionResource, runs, kueueManaged)}
                       namespace={selectedRun?.namespace || namespace}
                       definitionLoading={Boolean(referencedDefinitionTarget) && referencedDefinitionQuery.isLoading}
                       definitionError={referencedDefinitionTarget ? referencedDefinitionQuery.error : undefined}
@@ -555,14 +596,14 @@ function scaledJobTone(resource: any): 'info' | 'warning' | 'success' | 'error' 
   }
 }
 
-function sourceFacts(kind: string, resource: any, runs: WorkloadRun[]) {
+function sourceFacts(kind: string, resource: any, runs: WorkloadRun[], kueueManaged = false) {
   const spec = resource?.spec ?? {}
   const status = resource?.status ?? {}
   const latest = pickLatestRun(runs)
   const definition = executionDefinitionSummary(kind, resource)
   if (kind === 'CronJob') {
     return {
-      state: spec.suspend ? 'Suspended' : (status.active?.length ?? 0) > 0 ? 'Active' : 'Scheduled',
+      state: spec.suspend ? 'Suspended' : (status.active?.length ?? 0) > 0 ? 'Active' : 'Enabled',
       stateTone: spec.suspend ? 'warning' : 'info',
       schedule: spec.schedule,
       concurrency: spec.concurrencyPolicy || 'Allow',
@@ -572,7 +613,8 @@ function sourceFacts(kind: string, resource: any, runs: WorkloadRun[]) {
       facts: [
         ['Last schedule', status.lastScheduleTime ? formatTimeAgo(status.lastScheduleTime) : 'Never'],
         ['Last success', status.lastSuccessfulTime ? formatTimeAgo(status.lastSuccessfulTime) : 'Never'],
-        ['Starting deadline', spec.startingDeadlineSeconds ? `${spec.startingDeadlineSeconds}s` : 'None'],
+        ['Time zone', spec.timeZone ?? 'Controller local time (zone not reported)'],
+        ['Starting deadline', spec.startingDeadlineSeconds != null ? `${spec.startingDeadlineSeconds}s` : 'None'],
       ],
       definition,
     }
@@ -639,9 +681,11 @@ function sourceFacts(kind: string, resource: any, runs: WorkloadRun[]) {
     }
   }
   if (kind === 'Job') {
+    const phase = jobPhase(resource)
+    const heldByKueue = kueueManaged && phase === 'Suspended'
     return {
-      state: jobPhase(resource),
-      stateTone: phaseTone(jobPhase(resource)),
+      state: heldByKueue ? 'Held by Kueue until admitted' : phase,
+      stateTone: heldByKueue ? 'info' : phaseTone(phase),
       progress: latest?.progress,
       duration: latest ? formatRunDuration(latest) : '',
       work: latest ? workCount(latest) : '',
@@ -668,7 +712,7 @@ function SourceFacts({ source, namespace, definitionLoading = false, definitionE
   return (
     <>
       <div className="grid grid-cols-2 gap-2">
-        {source.state !== 'Definition' && <FactTile label="State" value={source.state} tone={source.stateTone} />}
+        {source.state !== 'Definition' && <FactTile label="State" value={source.state} tone={source.stateTone} wrap />}
         {source.schedule && <FactTile label="Schedule" value={source.schedule} mono />}
         {source.concurrency && <FactTile label="Concurrency" value={source.concurrency} />}
       </div>
@@ -722,18 +766,21 @@ function ExecutionDefinitionDetails({ summary, namespace, compact = false }: { s
 
 function ExecutionUnitDetails({ unit, namespace, pullSecrets, compact }: { unit: ExecutionUnitSummary; namespace: string; pullSecrets: string[]; compact: boolean }) {
   const [browseImage, setBrowseImage] = useState(false)
+  const authEnabled = useIsAuthEnabled()
+  // With auth on, images are browsed through a Pod; a template has none.
+  const canBrowseImage = !authEnabled
   return (
     <>
       <div className={clsx(!compact && 'rounded-md bg-theme-elevated/40 px-3 py-2')}>
         {!compact && <div className="mb-1 flex items-center justify-between gap-3"><span className="truncate text-xs font-medium text-theme-text-primary">{unit.name}</span><span className="text-[10px] uppercase tracking-wide text-theme-text-tertiary">{unit.type}</span></div>}
         <div className="space-y-1">
-          {unit.image && <DefinitionFact label="Image" value={unit.image} mono onClick={() => setBrowseImage(true)} tooltip="Browse image filesystem from registry" />}
-          {unit.command && <DefinitionFact label="Command" value={unit.command} mono />}
+          {unit.image && <DefinitionFact label="Image" value={unit.image} mono onClick={canBrowseImage ? () => setBrowseImage(true) : undefined} tooltip={canBrowseImage ? 'Browse image filesystem from registry' : IMAGE_BROWSE_VIA_POD} hint={!canBrowseImage} />}
+          {unit.command && <CommandFact key={unit.command} command={unit.command} />}
           {!compact && unit.requests && <DefinitionFact label="Requests" value={unit.requests} />}
           {!compact && unit.limits && <DefinitionFact label="Limits" value={unit.limits} />}
         </div>
       </div>
-      {unit.image && (
+      {unit.image && canBrowseImage && (
         <ImageFilesystemModal
           open={browseImage}
           onClose={() => setBrowseImage(false)}
@@ -747,15 +794,79 @@ function ExecutionUnitDetails({ unit, namespace, pullSecrets, compact }: { unit:
   )
 }
 
-function DefinitionFact({ label, value, mono = false, onClick, tooltip }: { label: string; value: string; mono?: boolean; onClick?: () => void; tooltip?: string }) {
-  const valueClassName = clsx('break-words text-theme-text-primary', mono && 'font-mono text-xs', onClick && 'text-accent-text hover:underline')
+const IMAGE_BROWSE_VIA_POD = "With sign-in on, browse an image's files from one of its Pods."
+
+// A command (command plus args, often a whole `sh -c` script) can be far wider and
+// taller than the card. It gets its own full-width line, keeps the script's line
+// breaks, clamps to a few lines with an explicit toggle when it overflows, and
+// copies whole; a hover tooltip can't hold or copy a script.
+export function CommandFact({ command }: { command: string }) {
+  const ref = useRef<HTMLElement>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [overflows, setOverflows] = useState(false)
+  const [copied, setCopied] = useState(false)
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el || expanded) return
+    const measure = () => setOverflows(el.scrollHeight > el.clientHeight + 1)
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [expanded])
+
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+
+  return (
+    <div className="text-sm">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-theme-text-tertiary">Command</span>
+        <button
+          type="button"
+          onClick={() => { void copyText(command).then((ok) => { if (ok) setCopied(true) }) }}
+          aria-label={copied ? 'Command copied' : 'Copy command'}
+          className="rounded p-0.5 text-theme-text-tertiary hover:bg-theme-hover hover:text-theme-text-primary"
+        >
+          {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+        </button>
+      </div>
+      {/* Padding sits on the wrapper: inside the clamped box it would expose the top of the next line. */}
+      <div className="mt-1 rounded bg-theme-base px-2 py-1.5">
+        <code
+          ref={ref}
+          data-testid="definition-command"
+          className={clsx(
+            'whitespace-pre-wrap font-mono text-xs text-theme-text-primary [overflow-wrap:anywhere]',
+            expanded ? 'block' : 'line-clamp-4',
+          )}
+        >
+          {command}
+        </code>
+      </div>
+      {(overflows || expanded) && (
+        <button type="button" aria-expanded={expanded} onClick={() => setExpanded((open) => !open)} className="mt-1 text-xs text-accent-text hover:underline">
+          {expanded ? 'Show less' : 'Show all'}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function DefinitionFact({ label, value, mono = false, onClick, tooltip, hint = false }: { label: string; value: string; mono?: boolean; onClick?: () => void; tooltip?: string; hint?: boolean }) {
+  const valueClassName = clsx('min-w-0 text-theme-text-primary [overflow-wrap:anywhere]', mono && 'font-mono text-xs', onClick && 'text-accent-text hover:underline', hint && 'cursor-help underline decoration-dotted decoration-theme-text-tertiary underline-offset-2')
   return (
     <div className="flex items-start justify-between gap-3 text-sm">
       <span className="shrink-0 text-theme-text-tertiary">{label}</span>
       <Tooltip content={tooltip ?? value} delay={300} wrapperClassName="min-w-0 text-right">
         {onClick
           ? <button type="button" onClick={onClick} className={clsx(valueClassName, 'text-right')}>{value}</button>
-          : <span className={valueClassName}>{value}</span>}
+          : <span className={valueClassName} tabIndex={hint ? 0 : undefined}>{value}{hint && tooltip && <span className="sr-only">. {tooltip}</span>}</span>}
       </Tooltip>
     </div>
   )
@@ -1258,16 +1369,16 @@ function RunRailButton({ run, selected, showNamespace, onClick }: { run: Workloa
           {formatRunTime(run) || 'time unknown'}{formatRunDuration(run) ? ` · ${formatRunDuration(run)}` : ''} · {workCount(run)}
         </span>
       </span>
-      <span className={clsx('badge-sm shrink-0', phaseBadgeClass(run.phase))}>{shortPhase(run.phase)}{run.deleting ? ' · deleting' : ''}</span>
+      <span className={clsx('badge-sm shrink-0', phaseBadgeClass(run.phase))}>{runStateLabel(run, shortPhase)}</span>
     </button>
   )
 }
 
-function FactTile({ label, value, tone, mono }: { label: string; value: string | number; tone?: string; mono?: boolean }) {
+function FactTile({ label, value, tone, mono, wrap = false }: { label: string; value: string | number; tone?: string; mono?: boolean; wrap?: boolean }) {
   return (
     <div className="rounded-md border border-theme-border bg-theme-surface px-3 py-2">
       <div className="text-[10px] font-medium uppercase tracking-wide text-theme-text-tertiary">{label}</div>
-      <div className={clsx('mt-1 truncate text-sm font-semibold text-theme-text-primary', mono && 'font-mono', tone && phaseTextClass(tone))}>{value}</div>
+      <div className={clsx('mt-1 text-sm font-semibold text-theme-text-primary', wrap ? 'break-words' : 'truncate', mono && 'font-mono', tone && phaseTextClass(tone))}>{value}</div>
     </div>
   )
 }

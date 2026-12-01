@@ -1990,7 +1990,7 @@ func TestClusterDNSContextRequiresTriggerSignal(t *testing.T) {
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
 	if got := provider.ClusterContextForIssues([]string{"prod"}, nil); got != nil {
-		t.Fatalf("static suspicious CoreDNS config should not produce cluster context without symptoms/change evidence: %+v", got)
+		t.Fatalf("stored CoreDNS rules should not produce cluster context without symptoms/change evidence: %+v", got)
 	}
 }
 
@@ -2018,15 +2018,54 @@ func TestClusterDNSContextScansAllNamespacesForSymptoms(t *testing.T) {
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
 	got := provider.ClusterContextForIssues(nil, nil)
-	if got == nil || got.DNS == nil || len(got.DNS.Signals) == 0 {
+	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want namespace DNS symptom signal", got)
 	}
-	if !strings.Contains(strings.Join(got.DNS.Signals, " "), "namespace prod") {
-		t.Fatalf("cluster DNS signals = %+v, want prod namespace symptom", got.DNS.Signals)
+	if !strings.Contains(strings.Join(got.DNSConfig.Signals, " "), "namespace prod") {
+		t.Fatalf("cluster DNS signals = %+v, want prod namespace symptom", got.DNSConfig.Signals)
+	}
+	if len(got.DNSConfig.Rules) != 1 {
+		t.Fatalf("rules = %+v, want the one stored rule", got.DNSConfig.Rules)
+	}
+	f := got.DNSConfig.Rules[0]
+	if f.Kind != "ConfigMap" || f.Namespace != "kube-system" || f.Name != "coredns" || f.Key != "Corefile" || f.Line != 2 {
+		t.Fatalf("finding source = %+v, want ConfigMap kube-system/coredns Corefile line 2", f)
+	}
+	if !strings.Contains(f.Text, "template ANY svc.cluster.local") || !strings.Contains(f.Text, "rcode NXDOMAIN") {
+		t.Fatalf("finding text = %q, want the stored rule copied", f.Text)
 	}
 }
 
-func TestClusterDNSContextFiresOnSuspiciousCoreDNSAndRecentRollout(t *testing.T) {
+// A Corefile with no rewrite or template rule gives the reader nothing to
+// compare a failing name with, so no DNS context is attached even when DNS
+// symptoms exist.
+func TestClusterDNSContextNeedsAStoredRule(t *testing.T) {
+	defer k8s.ResetTestState()
+
+	client := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "prod"}},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"},
+			Data:       map[string]string{"Corefile": ".:53 {\n  kubernetes cluster.local\n  forward . /etc/resolv.conf\n}\n"},
+		},
+		&corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "dns-failure", Namespace: "prod"},
+			Type:       corev1.EventTypeWarning,
+			Reason:     "Failed",
+			Message:    "lookup checkout.prod.svc.cluster.local: no such host",
+		},
+	)
+	if err := k8s.InitTestResourceCache(client); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	provider := &CacheProvider{cache: k8s.GetResourceCache()}
+
+	if got := provider.ClusterContextForIssues(nil, nil); got != nil {
+		t.Fatalf("cluster DNS context = %+v, want none without a stored rule", got.DNSConfig)
+	}
+}
+
+func TestClusterDNSContextFiresOnStoredRuleAndRecentRollout(t *testing.T) {
 	defer k8s.ResetTestState()
 
 	trueVal := true
@@ -2085,15 +2124,19 @@ func TestClusterDNSContextFiresOnSuspiciousCoreDNSAndRecentRollout(t *testing.T)
 	provider := &CacheProvider{cache: k8s.GetResourceCache()}
 
 	got := provider.ClusterContextForIssues([]string{"prod"}, nil)
-	if got == nil || got.DNS == nil || len(got.DNS.Findings) != 1 || len(got.DNS.Signals) == 0 {
+	if got == nil || got.DNSConfig == nil || len(got.DNSConfig.Rules) != 1 || len(got.DNSConfig.Signals) == 0 {
 		t.Fatalf("cluster DNS context = %+v, want DNS finding with rollout signal", got)
 	}
-	if !strings.Contains(got.DNS.Signals[0], "CoreDNS Deployment") || !strings.Contains(got.DNS.Hint, "CoreDNS NXDOMAIN override") {
-		t.Fatalf("cluster DNS context = %+v, want directive CoreDNS rollout hint", got.DNS)
+	if !strings.Contains(got.DNSConfig.Signals[0], "CoreDNS Deployment") || !strings.Contains(got.DNSConfig.Rules[0].Text, "rcode NXDOMAIN") {
+		t.Fatalf("cluster DNS context = %+v, want the rollout signal and the stored rule", got.DNSConfig)
+	}
+	// The context reports what is stored. It passes no verdict on it.
+	if strings.Contains(strings.ToLower(got.DNSConfig.Hint), "suspicious") || !strings.Contains(got.DNSConfig.Hint, "CoreDNS ConfigMap has rewrite or template rules") {
+		t.Fatalf("hint = %q, want a neutral pointer to the config", got.DNSConfig.Hint)
 	}
 
 	// A caller that can't read kube-system CoreDNS sources must not learn its
-	// suspicious state via the cluster-context side channel.
+	// config via the cluster-context side channel.
 	if denied := provider.ClusterContextForIssues([]string{"prod"}, func(string, string) bool { return false }); denied != nil {
 		t.Fatalf("cluster DNS context must be suppressed when caller can't read CoreDNS: %+v", denied)
 	}
@@ -3220,5 +3263,222 @@ func TestAdmissionWebhookCallFailureDoesNotBlameService(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestFromProblemHazardClearedOnReasonPromotion(t *testing.T) {
+	p := k8s.Detection{Kind: "Application", Group: "argoproj.io", Namespace: "argocd", Name: "billing", Severity: "critical", Reason: "OperationFailed", Message: "sync failed", Action: "Review sync. Hazard.", Hazard: "Hazard."}
+	if got := fromProblem(p, time.Now(), SourceProblem); got.Hazard != p.Hazard || got.Action != p.Action {
+		t.Fatalf("lost hazard or complete action: %+v", got)
+	}
+	p.Message = `applications.argoproj.io is forbidden: User "reader" cannot get resource "applications"`
+	if got := fromProblem(p, time.Now(), SourceProblem); got.Reason != "RBACForbidden" || got.Hazard != "" || got.Action != "" {
+		t.Fatalf("promoted reason kept unrelated guidance: %+v", got)
+	}
+}
+
+// TestSealedSecretProducerLink covers the linking + action-rewrite logic: a
+// workload whose missing Secret is attributed to a failing SealedSecret producer.
+func TestSealedSecretProducerLink(t *testing.T) {
+	const genericAction = `Restore the required configuration in namespace "shop", or update the pod template to reference an existing Secret.`
+	sealedSecret := func(message string) Issue {
+		return Issue{ID: "ss-1", Kind: "SealedSecret", Group: "bitnami.com", Namespace: "shop", Name: "app-secret",
+			Category: issuesapi.CategorySecretSyncFailed, Severity: SeverityWarning, Reason: "Synced", Message: message}
+	}
+	symptom := func(reason, message string) Issue {
+		return Issue{ID: "mr-1", Kind: "Pod", Namespace: "shop", Name: "app-a",
+			Category: issuesapi.CategoryMissingConfigRef, Severity: SeverityCritical, Reason: reason, Message: message, Action: genericAction}
+	}
+	resolver := func(extra map[string]secretProducerResult) *fakeProvider {
+		m := map[string]secretProducerResult{
+			"shop/app-secret": {name: "app-secret", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "app-a"}}},
+		}
+		for k, v := range extra {
+			m[k] = v
+		}
+		return &fakeProvider{secretProducer: m}
+	}
+	enrich := func(issues []Issue, p *fakeProvider, grouped bool) []Issue {
+		var g []Issue
+		if grouped {
+			g = issues
+		}
+		return enrichDiagnosticContext(issues, issues, g, p)
+	}
+	const refMsg = `container "app" envFrom references Secret "app-secret" which does not exist`
+
+	t.Run("decrypt failure links and rewrites the action", func(t *testing.T) {
+		ss := sealedSecret("no key could decrypt secret (MONGO_PASSWORD, MONGO_USER)")
+		out := enrich([]Issue{ss, symptom("Missing Secret", refMsg)}, resolver(nil), true)
+		got := findByID(out, "mr-1")
+		if got.IncidentParent == nil || got.IncidentParent.ID != "ss-1" || got.IncidentParent.Confidence != issuesapi.ConfidenceHigh {
+			t.Fatalf("expected a high-confidence link to the SealedSecret, got %+v", got.IncidentParent)
+		}
+		if !strings.Contains(got.Action, `SealedSecret "app-secret"`) || !strings.Contains(got.Action, "re-seal") || !strings.Contains(got.Action, "workaround") {
+			t.Fatalf("action not rewritten with re-seal + workaround guidance: %q", got.Action)
+		}
+		if got.Action == genericAction {
+			t.Fatalf("action still generic")
+		}
+	})
+
+	t.Run("ambiguous producers suppress the link and keep the generic action", func(t *testing.T) {
+		ss := sealedSecret("no key could decrypt secret (MONGO_PASSWORD)")
+		cert := Issue{ID: "cert-1", Kind: "Certificate", Group: "cert-manager.io", Namespace: "shop", Name: "app-cert",
+			Category: issuesapi.CategoryCertificateNotReady, Severity: SeverityCritical, Reason: "Issuing"}
+		p := resolver(map[string]secretProducerResult{
+			"shop/app-cert": {name: "app-secret", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "app-a"}}},
+		})
+		out := enrich([]Issue{ss, cert, symptom("Missing Secret", refMsg)}, p, true)
+		got := findByID(out, "mr-1")
+		if got.IncidentParent != nil {
+			t.Fatalf("two distinct producers must not yield a parent, got %+v", *got.IncidentParent)
+		}
+		if got.Action != genericAction {
+			t.Fatalf("ambiguous case must keep the generic action: %q", got.Action)
+		}
+	})
+
+	t.Run("missing key links but is not rewritten", func(t *testing.T) {
+		ss := sealedSecret("no key could decrypt secret (MONGO_PASSWORD)")
+		keyMsg := `container "app" env var "PW" references key "PW" which is absent from Secret "app-secret"`
+		out := enrich([]Issue{ss, symptom("Missing Secret key", keyMsg)}, resolver(nil), true)
+		got := findByID(out, "mr-1")
+		if got.IncidentParent == nil || got.IncidentParent.ID != "ss-1" {
+			t.Fatalf("missing-key symptom should still link to the producer, got %+v", got.IncidentParent)
+		}
+		if got.Action != genericAction {
+			t.Fatalf("a missing KEY (Secret exists) must not be told the Secret isn't produced: %q", got.Action)
+		}
+	})
+
+	t.Run("non-decrypt reconcile failure uses the neutral action", func(t *testing.T) {
+		ss := sealedSecret("the SealedSecret was moved out of the namespace it was sealed for")
+		out := enrich([]Issue{ss, symptom("Missing Secret", refMsg)}, resolver(nil), true)
+		got := findByID(out, "mr-1")
+		if got.IncidentParent == nil {
+			t.Fatalf("should still link a non-decrypt producer failure")
+		}
+		if !strings.Contains(got.Action, "failing to reconcile") || strings.Contains(got.Action, "re-seal") {
+			t.Fatalf("non-decrypt action should be neutral (no re-seal claim): %q", got.Action)
+		}
+	})
+
+	t.Run("flat query assigns no parent and does not rewrite", func(t *testing.T) {
+		ss := sealedSecret("no key could decrypt secret (MONGO_PASSWORD)")
+		out := enrich([]Issue{ss, symptom("Missing Secret", refMsg)}, resolver(nil), false)
+		got := findByID(out, "mr-1")
+		if got.IncidentParent != nil || got.Action != genericAction {
+			t.Fatalf("flat mode must not link or rewrite: parent=%+v action=%q", got.IncidentParent, got.Action)
+		}
+	})
+}
+
+// TestSealedSecretProducerComposition runs the full Compose path: a Bitnami
+// SealedSecret condition is classified as a secret producer, linked to the
+// workload whose Secret it fails to produce, and that workload's action is
+// rewritten — unless the caller can't read the SealedSecret.
+func TestSealedSecretProducerComposition(t *testing.T) {
+	const genericAction = `Restore the required configuration in namespace "shop", or update the pod template to reference an existing Secret.`
+	ssGVR := schema.GroupVersionResource{Group: "bitnami.com", Version: "v1alpha1", Resource: "sealedsecrets"}
+	ss := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "bitnami.com/v1alpha1",
+		"kind":       "SealedSecret",
+		"metadata":   map[string]any{"name": "app-secret", "namespace": "shop"},
+		"status": map[string]any{"conditions": []any{map[string]any{
+			"type": "Synced", "status": "False", "reason": "UnsealError",
+			"message": "no key could decrypt secret (MONGO_PASSWORD, MONGO_USER)",
+		}}},
+	}}
+	newProvider := func() *fakeProvider {
+		return &fakeProvider{
+			dynamic:    map[schema.GroupVersionResource][]*unstructured.Unstructured{ssGVR: {ss}},
+			kinds:      map[schema.GroupVersionResource]string{ssGVR: "SealedSecret"},
+			namespaced: map[schema.GroupVersionResource]bool{ssGVR: true},
+			missingRefs: []k8s.Detection{{
+				Kind: "Pod", Namespace: "shop", Name: "app-a", Severity: "critical",
+				Reason: "Missing Secret", Message: `container "app" envFrom references Secret "app-secret" which does not exist`,
+				Action: genericAction, OwnerGroup: "apps", OwnerKind: "Deployment", OwnerName: "app", OnsetUnknown: true,
+			}},
+			secretProducer: map[string]secretProducerResult{
+				"shop/app-secret": {name: "app-secret", pods: []Ref{{Kind: "Pod", Namespace: "shop", Name: "app-a"}}},
+			},
+		}
+	}
+
+	find := func(out []Issue, kind string) *Issue {
+		for i := range out {
+			if out[i].Kind == kind {
+				return &out[i]
+			}
+		}
+		return nil
+	}
+
+	out := Compose(newProvider(), Filters{Namespaces: []string{"shop"}, Grouped: true, Limit: NoLimit})
+	if sealed := find(out, "SealedSecret"); sealed == nil || sealed.Category != issuesapi.CategorySecretSyncFailed {
+		t.Fatalf("SealedSecret should classify as secret_sync_failed, got %+v", sealed)
+	}
+	dep := find(out, "Deployment")
+	if dep == nil || dep.IncidentParent == nil || dep.IncidentParent.Ref.Kind != "SealedSecret" {
+		t.Fatalf("workload should be linked to the SealedSecret, got %+v", dep)
+	}
+	if !strings.Contains(dep.Action, "re-seal") || !strings.Contains(dep.Action, `SealedSecret "app-secret"`) {
+		t.Fatalf("workload action not rewritten: %q", dep.Action)
+	}
+
+	// The caller can't read the SealedSecret: no link, no rewrite, no leaked root.
+	denied := Compose(newProvider(), Filters{Namespaces: []string{"shop"}, Grouped: true, Limit: NoLimit,
+		CanReadSubject: func(r Ref) bool { return r.Kind != "SealedSecret" }})
+	if find(denied, "SealedSecret") != nil {
+		t.Fatalf("denied SealedSecret must not appear: %+v", denied)
+	}
+	dep = find(denied, "Deployment")
+	if dep == nil || dep.IncidentParent != nil || dep.Action != genericAction {
+		t.Fatalf("with the producer unreadable the workload keeps the generic action and no parent, got %+v", dep)
+	}
+}
+
+// TestPodsDependingOnSecretProducerSealedSecret proves the resolver uses the
+// SealedSecret's OWN name for the produced Secret (the controller forces it),
+// never spec.template.metadata.name, and finds the pods referencing it.
+func TestPodsDependingOnSecretProducerSealedSecret(t *testing.T) {
+	defer k8s.ResetTestState()
+	defer k8s.ResetTestDynamicState()
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-a", Namespace: "shop"},
+		Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", EnvFrom: []corev1.EnvFromSource{
+			{SecretRef: &corev1.SecretEnvSource{LocalObjectReference: corev1.LocalObjectReference{Name: "app-secret"}}},
+		}}}},
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(pod, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "shop"}})); err != nil {
+		t.Fatal(err)
+	}
+
+	ssGVR := schema.GroupVersionResource{Group: "bitnami.com", Version: "v1alpha1", Resource: "sealedsecrets"}
+	ss := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "bitnami.com/v1alpha1",
+		"kind":       "SealedSecret",
+		"metadata":   map[string]any{"name": "app-secret", "namespace": "shop"},
+		// A DIFFERENT template name: the controller ignores it for naming.
+		"spec": map[string]any{"template": map[string]any{"metadata": map[string]any{"name": "a-different-name"}}},
+	}}
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{ssGVR: "SealedSecretList"}, ss)
+	if err := k8s.InitTestDynamicResourceCache(client, []k8s.APIResource{{Group: ssGVR.Group, Version: "v1alpha1", Kind: "SealedSecret", Name: ssGVR.Resource, Verbs: []string{"list", "watch"}}}); err != nil {
+		t.Fatal(err)
+	}
+	cache := k8s.GetDynamicResourceCache()
+	if err := cache.EnsureWatching(ssGVR); err != nil || !cache.WaitForSync(ssGVR, 2*time.Second) {
+		t.Fatalf("watch sealedsecrets: %v", err)
+	}
+
+	name, pods := NewCacheProviderFor(k8s.Current()).PodsDependingOnSecretProducer("bitnami.com", "SealedSecret", "shop", "app-secret")
+	if name != "app-secret" {
+		t.Fatalf("resolver used the template name instead of the SealedSecret's own name: %q", name)
+	}
+	if len(pods) != 1 || pods[0].Name != "app-a" {
+		t.Fatalf("resolver should find the pod referencing the produced Secret, got %+v", pods)
 	}
 }

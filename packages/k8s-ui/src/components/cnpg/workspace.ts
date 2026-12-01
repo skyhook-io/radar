@@ -1,4 +1,4 @@
-import { cnpgBackupDeclaration, cnpgBarmanPlugin } from '../../utils/cnpg-backup'
+import { cnpgBackupDeclaration, cnpgBarmanPlugin, cnpgWALArchiverUnknown } from '../../utils/cnpg-backup'
 // CloudNativePG workspace model: pure derivations over the /api/cnpg/workspace
 // payload. Every fact here is something the cluster actually reports; when it
 // does not report something the value is "unknown", never zero or healthy.
@@ -120,6 +120,16 @@ export function isCNPGWorkspaceKind(kind: string, group: string | undefined): bo
 
 export type CNPGProblemCategory = 'availability' | 'protection' | 'declarations' | 'pooling'
 
+// Workspace titles and categories for the Checks rules about CNPG Clusters;
+// an id not listed here shows its message, under protection.
+const CNPG_AUDIT_CHECKS: Record<string, { title: string; category: CNPGProblemCategory }> = {
+  cnpgNoDeclarativeBackup: { title: 'No declarative backup schedule', category: 'protection' },
+  cnpgNoBackupDestination: { title: 'No backup destination', category: 'protection' },
+  cnpgNoWALArchiving: { title: 'No WAL archiving', category: 'protection' },
+  cnpgSingleInstance: { title: 'Single instance', category: 'availability' },
+  cnpgInTreeBackupDeprecated: { title: 'Deprecated in-tree Barman backup', category: 'declarations' },
+}
+
 export const CNPG_PROBLEM_CATEGORIES: { id: CNPGProblemCategory; label: string }[] = [
   { id: 'availability', label: 'Availability' },
   { id: 'protection', label: 'Backups' },
@@ -195,6 +205,8 @@ export interface CNPGFleetRow {
   /** False when Poolers are not readable in this cluster's namespace, so an empty list means unknown. */
   poolersKnown: boolean
   problems: CNPGProblem[]
+  /** Checks with a finding on this Cluster, including any `problems` folds into another problem. */
+  checks: Set<string>
   /** Any issue at warning or worse. Posture findings alone do not need attention. */
   attention: boolean
   categories: Set<CNPGProblemCategory>
@@ -213,6 +225,25 @@ export interface CNPGFleet {
   categoryCounts: Record<CNPGProblemCategory, number>
   /** Kinds whose coverage is not complete, so counts built on them are lower bounds. */
   incompleteKinds: CNPGWorkspaceKey[]
+  /** Clusters with each posture Check's finding, as Checks reports them. */
+  posture: CNPGFleetPosture
+}
+
+export type CNPGPostureFilter = 'none' | 'nowal' | 'single' | 'intree'
+export const CNPG_POSTURE_FILTERS: readonly CNPGPostureFilter[] = ['none', 'nowal', 'single', 'intree']
+
+/** The Check whose findings each posture filter counts and keeps. */
+export const CNPG_POSTURE_CHECKS: Record<CNPGPostureFilter, string> = {
+  none: 'cnpgNoBackupDestination',
+  nowal: 'cnpgNoWALArchiving',
+  single: 'cnpgSingleInstance',
+  intree: 'cnpgInTreeBackupDeprecated',
+}
+
+export type CNPGFleetPosture = Record<CNPGPostureFilter, number>
+
+export function cnpgMatchesPostureFilter(row: Pick<CNPGFleetRow, 'checks'>, filter: CNPGPostureFilter): boolean {
+  return row.checks.has(CNPG_POSTURE_CHECKS[filter])
 }
 
 const PROTECTION_ISSUE_REASONS = new Set([
@@ -621,14 +652,23 @@ function walFact(cluster: any): CNPGProtectionFacts['walArchiving'] {
   const conds = cluster?.status?.conditions
   const c = Array.isArray(conds) ? conds.find((x: any) => x?.type === 'ContinuousArchiving') : null
   const declaration = cnpgBackupDeclaration(cluster)
-  const plugin = cnpgBarmanPlugin(declaration)
-  const archivers = declaration.plugins.filter((p) => p.enabled && p.isWALArchiver)
-  const archiveConfigured = archivers.length > 0 || !!declaration.inTreeDestination
+  // CNPG hands every WAL file to each enabled archive-capable plugin, whatever
+  // isWALArchiver says, so a False condition with any plugin or an in-tree
+  // block is a real archiving failure, store or no store.
+  const archiveConfigured = declaration.plugins.some((p) => p.enabled) || !!declaration.inTreeDestination
   if (c?.status === 'False' && archiveConfigured) {
     return { state: 'failing', text: 'Failing', tone: 'unhealthy', source: 'ContinuousArchiving condition', ...(c.lastTransitionTime ? { at: c.lastTransitionTime, atMeaning: 'since' as const } : {}), ...(c.message ? { detail: c.message } : {}) }
   }
-  const destinationKnown = !!(plugin?.isWALArchiver && plugin.barmanObjectName) || !!declaration.inTreeDestination
-  const customArchiver = archivers.some((p: any) => p.name !== plugin?.name)
+  const barman = cnpgBarmanPlugin(declaration)
+  const destinationKnown = !!barman?.barmanObjectName || !!declaration.inTreeDestination
+  const customArchiver = declaration.plugins.some((p) => p.enabled && p.isWALArchiver && p.name !== CNPG_BARMAN_PLUGIN_NAME)
+  if (!destinationKnown && cnpgWALArchiverUnknown(declaration)) {
+    return {
+      state: 'unknown', text: 'Not assessed', tone: 'unknown', source: 'Cluster spec',
+      detail: 'A plugin that may archive WAL is enabled but not marked isWALArchiver; whether it keeps WAL is not assessed here.',
+      ...(c ? { operatorCondition: { type: c.type, status: c.status, message: c.message, lastTransitionTime: c.lastTransitionTime } } : {}),
+    }
+  }
   if (!destinationKnown && !customArchiver) {
     return {
       state: 'no_destination', text: CNPG_NO_WAL_ARCHIVE_DESTINATION,
@@ -876,13 +916,16 @@ function problemsFor(
   }
   const newestBackup = [...backupTimes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0]
   out.push(...cnpgFoldLastBackupFailed(cnpgCollapseBackupFailures(fromIssues, backupTimes), newestBackup))
+  // A blocked schedule's Issue already names the missing destination.
+  const scheduleBlocked = fromIssues.some((p) => p.reason === 'CNPGScheduleDestinationMissing')
   for (const f of audit) {
     if (f.kind !== 'Cluster' || f.name !== name || (f.namespace ?? '') !== ns) continue
+    if (f.checkId === 'cnpgNoBackupDestination' && scheduleBlocked) continue
     out.push({
       id: `audit:${f.checkId}:${ns}/${name}`,
       severity: 'posture',
-      category: 'protection',
-      title: f.checkId === 'cnpgNoDeclarativeBackup' ? 'No declarative backup schedule' : f.message,
+      category: CNPG_AUDIT_CHECKS[f.checkId]?.category ?? 'protection',
+      title: CNPG_AUDIT_CHECKS[f.checkId]?.title ?? f.message,
       detail: f.message,
       subject: { kind: 'Cluster', group: 'postgresql.cnpg.io', namespace: ns, name },
       source: 'audit',
@@ -1032,6 +1075,12 @@ export function buildCNPGFleet(resp: CNPGWorkspaceResponse): CNPGFleet {
   const children = childIndex(resp)
   const jobs = jobPodIndex(resp)
   const poolers = resp.objects.poolers ?? []
+  const checks = new Map<string, Set<string>>()
+  for (const f of resp.audit ?? []) {
+    if (f.kind !== 'Cluster') continue
+    const k = key(f.namespace ?? '', f.name)
+    checks.set(k, (checks.get(k) ?? new Set()).add(f.checkId))
+  }
 
   const rows: CNPGFleetRow[] = clusters.map((cluster) => {
     const ns = cluster.metadata?.namespace ?? ''
@@ -1114,6 +1163,7 @@ export function buildCNPGFleet(resp: CNPGWorkspaceResponse): CNPGFleet {
         .map((p) => p.metadata?.name),
       poolersKnown: coverageReadable(coverageOf(resp, 'poolers'), ns),
       problems,
+      checks: checks.get(key(ns, name)) ?? new Set(),
       attention: problems.some((p) => p.severity !== 'posture'),
       categories,
       managedBy: cnpgManagedBy(resp, cluster),
@@ -1159,11 +1209,14 @@ function finishFleet(rows: CNPGFleetRow[], incompleteKinds: CNPGWorkspaceKey[]):
   rows.sort(compareCNPGFleetUrgency)
   const categoryCounts = { availability: 0, protection: 0, declarations: 0, pooling: 0 } as Record<CNPGProblemCategory, number>
   for (const r of rows) for (const c of r.categories) categoryCounts[c]++
+  const posture: CNPGFleetPosture = { none: 0, nowal: 0, single: 0, intree: 0 }
+  for (const r of rows) for (const f of CNPG_POSTURE_FILTERS) if (cnpgMatchesPostureFilter(r, f)) posture[f]++
   return {
     rows,
     attentionCount: rows.filter((r) => r.attention).length,
     categoryCounts,
     incompleteKinds,
+    posture,
   }
 }
 

@@ -2,9 +2,12 @@ package k8s
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,9 +19,10 @@ import (
 type ConnectionState string
 
 const (
-	StateConnected    ConnectionState = "connected"
-	StateDisconnected ConnectionState = "disconnected"
-	StateConnecting   ConnectionState = "connecting"
+	switchStoppedErrorType                 = "switch-stopped"
+	StateConnected         ConnectionState = "connected"
+	StateDisconnected      ConnectionState = "disconnected"
+	StateConnecting        ConnectionState = "connecting"
 )
 
 // ConnectionStatus holds detailed information about the cluster connection
@@ -29,6 +33,114 @@ type ConnectionStatus struct {
 	Error       string          `json:"error,omitempty"`
 	ErrorType   string          `json:"errorType,omitempty"` // config, auth, auth-rejected, auth-plugin-stuck, rbac, network, timeout, tls, unknown
 	ProgressMsg string          `json:"progressMessage,omitempty"`
+	// DisconnectedAt is when this context stopped working (RFC 3339, UTC).
+	// It survives retries and their changing errors, and clears on connect,
+	// so the UI can say how long the cluster has been down. Set by
+	// SetConnectionStatus; callers leave it empty.
+	DisconnectedAt string `json:"disconnectedAt,omitempty"`
+
+	// ConnectionID names the admitted connection Radar is serving: one
+	// admission of one cluster, unique for this process and across restarts.
+	// Empty while nothing is serving. Set by the publisher; callers leave it empty.
+	ConnectionID string `json:"connectionId,omitempty"`
+
+	// APIUnreachableSince is set while the serving connection's API server has
+	// stopped answering (RFC 3339, UTC). The connection stays connected and
+	// keeps serving its last known state; the field clears when the server
+	// answers again. Absent means no signal: reachable, or an older Radar.
+	// Set by the publisher; callers leave it empty.
+	APIUnreachableSince string `json:"apiUnreachableSince,omitempty"`
+}
+
+var (
+	bootNonce = rand.Text()[:10]
+
+	// Guarded by connectionStatusMu.
+	serving              *Connection
+	connectionAdmissions uint64
+	admissionsClosed     bool
+)
+
+// ServingConnectionID returns the admitted connection Radar is serving, or ""
+// while nothing is serving (a switch, rescope or rebuild is between its point
+// of no return and its admission).
+func ServingConnectionID() string {
+	connectionStatusMu.RLock()
+	defer connectionStatusMu.RUnlock()
+	return servingIDLocked()
+}
+
+func servingIDLocked() string {
+	if serving == nil {
+		return ""
+	}
+	return serving.id
+}
+
+func retireServingLocked() io.Closer {
+	if serving == nil {
+		return nil
+	}
+	conn := serving
+	serving = nil
+	if conn.done != nil {
+		close(conn.done)
+		conn.done = nil
+	}
+	if slot := conn.integrations.Swap(nil); slot != nil {
+		return slot.set
+	}
+	return nil
+}
+
+// RetireServingConnection is the point of no return: called before any
+// destructive teardown, it clears the serving ID so no request can be admitted
+// against a half-retired connection. A connected status becomes connecting.
+func RetireServingConnection() {
+	connectionStatusMu.Lock()
+	if serving == nil {
+		connectionStatusMu.Unlock()
+		return
+	}
+	set := retireServingLocked()
+	status := connectionStatus
+	if status.State == StateConnected {
+		status.State = StateConnecting
+	}
+	status.ConnectionID = ""
+	status.APIUnreachableSince = ""
+	connectionStatus = status
+	connectionStatusMu.Unlock()
+	if set != nil {
+		// A panicking member must not stop the teardown that follows retirement.
+		safeReset("integrations", func() { _ = set.Close() })
+	}
+	notifyConnectionChange(status)
+}
+
+// CloseConnectionAdmissions retires the serving connection for good: after it,
+// no publication can admit a new one. Shutdown calls it before tearing down.
+func CloseConnectionAdmissions() {
+	connectionStatusMu.Lock()
+	admissionsClosed = true
+	connectionStatusMu.Unlock()
+	RetireServingConnection()
+}
+
+// outageStart carries DisconnectedAt from one status to the next: it starts
+// when a context first reports disconnected and holds through retries until
+// the context connects or another context takes over.
+func outageStart(prev, next ConnectionStatus, now time.Time) string {
+	if next.State == StateConnected {
+		return ""
+	}
+	if prev.DisconnectedAt != "" && prev.Context == next.Context {
+		return prev.DisconnectedAt
+	}
+	if next.State == StateDisconnected {
+		return now.UTC().Format(time.RFC3339)
+	}
+	return ""
 }
 
 // ConnectionChangeCallback is called when the connection status changes
@@ -49,35 +161,158 @@ func GetConnectionStatus() ConnectionStatus {
 	return connectionStatus
 }
 
-// SetConnectionStatus updates the connection status and notifies callbacks
-func SetConnectionStatus(status ConnectionStatus) {
+// RegisterIntegrationBuilder is called at process setup before any admission
+// can run. The builder prepares the integration set without remote probes.
+func RegisterIntegrationBuilder(build func(context.Context, *Connection) (io.Closer, func())) {
+	buildIntegrations = build
+}
+
+type AdmissionReason uint8
+
+const (
+	AdmissionStartup AdmissionReason = iota
+	AdmissionSwitch
+	AdmissionRescope
+)
+
+type AdmissionEvent struct {
+	Reason   AdmissionReason
+	Context  string
+	SwitchID string
+}
+
+var admissionEffect func(AdmissionEvent)
+
+// RegisterAdmissionEffect is called during process setup. The effect runs under
+// the operation gate, so it must not start another synchronous context operation.
+func RegisterAdmissionEffect(effect func(AdmissionEvent)) {
+	admissionEffect = effect
+}
+
+// ReplaceIntegrations publishes a prepared replacement for the serving build.
+// Settings writers hold the context operation gate. Retirement also takes
+// connectionStatusMu, since shutdown does not wait for that gate.
+func ReplaceIntegrations(conn *Connection, before, after io.Closer) bool {
 	connectionStatusMu.Lock()
-	if connectionStatus == status {
+	defer connectionStatusMu.Unlock()
+	if admissionsClosed || conn == nil || serving != conn || conn.Integrations() != before {
+		return false
+	}
+	conn.integrations.Store(&integrationSlot{set: after})
+	return true
+}
+
+var buildIntegrations func(context.Context, *Connection) (io.Closer, func())
+
+// AdmitStartup uses the same gate as a settings commit. The startup build can
+// warm its caches while a user is editing offline settings.
+func AdmitStartup(operation context.Context, conn *Connection, status ConnectionStatus) bool {
+	contextOpMu.Lock()
+	defer contextOpMu.Unlock()
+	return Admit(operation, conn, status, AdmissionStartup, "")
+}
+
+// Admit publishes the exact build initialized for this operation. The caller
+// holds the context operation gate through the effect and status notification.
+// A rejected candidate is closed.
+func Admit(operation context.Context, conn *Connection, status ConnectionStatus, reason AdmissionReason, switchID string) bool {
+	return admit(operation, conn, status, reason, switchID, buildIntegrations)
+}
+
+func admit(operation context.Context, conn *Connection, status ConnectionStatus, reason AdmissionReason, switchID string, build func(context.Context, *Connection) (io.Closer, func())) bool {
+	if conn == nil || operation.Err() != nil {
+		conn.Close()
+		return false
+	}
+	var set io.Closer
+	var start func()
+	if build != nil {
+		set, start = build(operation, conn)
+	}
+
+	clientMu.RLock()
+	connectionStatusMu.Lock()
+	if admissionsClosed || serving != nil || Current() != conn || operation.Err() != nil {
 		connectionStatusMu.Unlock()
-		return
+		clientMu.RUnlock()
+		if set != nil {
+			safeReset("integrations", func() { _ = set.Close() })
+		}
+		conn.Close()
+		return false
+	}
+	conn.integrations.Store(&integrationSlot{set: set})
+	connectionAdmissions++
+	conn.id = bootNonce + "-" + strconv.FormatUint(connectionAdmissions, 10)
+	conn.done = make(chan struct{})
+	conn.apiUnreachableSince = time.Time{}
+	serving = conn
+	id, done := conn.id, conn.done
+	status, changed := updateConnectionStatusLocked(status)
+	connectionStatusMu.Unlock()
+	clientMu.RUnlock()
+	if admissionEffect != nil {
+		admissionEffect(AdmissionEvent{Reason: reason, Context: status.Context, SwitchID: switchID})
+	}
+	if changed {
+		connectionStatusChanged(status)
+	}
+	if start != nil {
+		start()
+	}
+	if settings := reachabilitySettings.Load(); settings != nil {
+		go watchReachability(conn, id, done, *settings)
+	}
+	return true
+}
+
+// SetConnectionStatus updates health and progress for the installed build.
+func SetConnectionStatus(status ConnectionStatus) {
+	SetConnectionStatusIfCurrent(context.Background(), status)
+}
+
+// SetConnectionStatusIfCurrent keeps a late bootstrap or liveness probe from
+// overwriting a status published after its operation was cancelled.
+func SetConnectionStatusIfCurrent(operation context.Context, status ConnectionStatus) bool {
+	connectionStatusMu.Lock()
+	if operation.Err() != nil || status.State == StateConnected && serving == nil {
+		connectionStatusMu.Unlock()
+		return false
+	}
+	status, changed := updateConnectionStatusLocked(status)
+	connectionStatusMu.Unlock()
+	if changed {
+		connectionStatusChanged(status)
+	}
+	return true
+}
+
+func updateConnectionStatusLocked(status ConnectionStatus) (ConnectionStatus, bool) {
+	status.DisconnectedAt = outageStart(connectionStatus, status, time.Now())
+	status.ConnectionID = servingIDLocked()
+	status.APIUnreachableSince = apiUnreachableSinceLocked(status)
+	if connectionStatus == status {
+		return status, false
 	}
 	connectionStatus = status
-	connectionStatusMu.Unlock()
 
-	// Publish-side recovery ownership: every route into an auth-shaped
-	// disconnect (bootstrap with expired credentials, failed retry, failed
-	// context switch) must leave a reconnect loop running — the browser no
-	// longer auto-retries auth failures. Owed survives later non-auth
-	// republications (a hung-plugin retry classifies "timeout") and is only
-	// settled by a successful connect.
-	switch status.State {
-	case StateConnected:
+	// Owed survives a failed recovery probe with a different classification.
+	switch {
+	case status.State == StateConnected || status.ErrorType == switchStoppedErrorType:
 		runtimeAuthRecoveryOwed.Store(false)
-		resetInconclusiveStreak()
-	case StateDisconnected:
-		if isAuthClassification(status.ErrorType) {
-			runtimeAuthRecoveryOwed.Store(true)
-		}
-		if runtimeAuthRecoveryOwed.Load() {
-			startRuntimeAuthRecovery()
-		}
+	case status.State == StateDisconnected && isAuthClassification(status.ErrorType):
+		runtimeAuthRecoveryOwed.Store(true)
 	}
+	return status, true
+}
 
+func connectionStatusChanged(status ConnectionStatus) {
+	if status.State == StateConnected {
+		resetInconclusiveStreak()
+	}
+	if status.State == StateDisconnected && runtimeAuthRecoveryOwed.Load() {
+		startRuntimeAuthRecovery()
+	}
 	notifyConnectionChange(status)
 }
 
@@ -92,61 +327,55 @@ func notifyConnectionChange(status ConnectionStatus) {
 	}
 }
 
-// MarkDisconnectedIfClusterUnreachable updates the shared connection state when
-// a live Kubernetes request proves that the current cluster endpoint is gone.
-func MarkDisconnectedIfClusterUnreachable(message string) bool {
+// FlagIfClusterUnreachable flags the serving connection's API server as
+// unreachable when a live Kubernetes request failed in transport and a fresh
+// check confirms the endpoint is gone. The connection stays connected; the
+// reachability watcher clears the flag once the server answers again.
+func FlagIfClusterUnreachable(message string) bool {
 	if isAuthClassification(ClassifyError(errors.New(message))) {
 		// Credential loss must go through the demotion pipeline — it confirms
 		// with a fresh probe, gates on endpoint reachability, and quiesces
-		// cluster-backed work. Publishing disconnected directly would skip
-		// the teardown AND disarm the pipeline (candidate intake requires
-		// StateConnected), leaving informers hammering the dead credential
-		// for the whole outage.
-		clientMu.RLock()
-		generation := activeClientGeneration
-		clientMu.RUnlock()
+		// cluster-backed work.
+		generation := Current().ClientGeneration()
 		reportRuntimeAuthFailure(generation, errors.New(message))
 		return false
 	}
 	if !isClusterUnreachableMessage(message) {
 		return false
 	}
-	current := GetConnectionStatus()
-	if current.State == StateDisconnected && current.Error == message {
-		return true
-	}
-	if clusterReachableNow(2 * time.Second) {
+	admission, ok := ServingAdmission()
+	// Without the reachability watcher nothing would ever clear the flag.
+	if !ok || reachabilitySettings.Load() == nil {
 		return false
 	}
-
-	status := ConnectionStatus{
-		State:       StateDisconnected,
-		Context:     current.Context,
-		ClusterName: current.ClusterName,
-		Error:       message,
-		ErrorType:   ClassifyError(errors.New(message)),
+	if admission.APIUnreachable() {
+		return true
 	}
-	SetConnectionStatus(status)
-	return true
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	err := clusterLivenessProbe(ctx)
+	cancel()
+	// Only a check that reached the network and failed confirms an outage: a
+	// probe that couldn't be set up (an unreadable CA file) proves nothing, and
+	// the watcher could never clear a flag raised on it.
+	if err == nil || errors.Is(err, errProbeSetup) {
+		return false
+	}
+	setAPIUnreachable(admission.ID(), true)
+	return admission.APIUnreachable()
 }
 
-func clusterReachableNow(timeout time.Duration) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return clusterLivenessProbe(ctx) == nil
-}
-
+// defaultClusterLivenessProbe checks the serving connection's endpoint without
+// credentials, so a hung exec plugin can't hold it past its deadline.
 func defaultClusterLivenessProbe(ctx context.Context) error {
-	client := GetClient()
-	if client == nil {
-		return errors.New("kubernetes client is not initialized")
+	admission, ok := ServingAdmission()
+	if !ok {
+		return errors.New("no serving connection")
 	}
-	restClient := client.Discovery().RESTClient()
-	if restClient == nil {
-		return errors.New("kubernetes discovery client is not initialized")
+	probeConfig, err := endpointProbeConfig(admission.Connection().Config())
+	if err != nil {
+		return err
 	}
-	_, err := restClient.Get().AbsPath("/version").Do(ctx).Raw()
-	return err
+	return defaultReachabilityProbe(ctx, probeConfig)
 }
 
 func isClusterUnreachableMessage(message string) bool {

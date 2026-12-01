@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 
@@ -175,11 +176,11 @@ func TestIssueReleasesMatchAFullRead(t *testing.T) {
 	}
 	for scopeName, namespaces := range scopes {
 		t.Run(scopeName, func(t *testing.T) {
-			oldRows, err := listReleasesAcrossNamespacesWithClient(context.Background(), full, "", namespaces, false)
+			oldRows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), full, namespaces, false, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			newRows, err := listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), "", namespaces)
+			newRows, err := NewUninstallMemo().listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), namespaces)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -215,11 +216,11 @@ func TestIssueReleasesFallBackToAFullReadWithoutHelmLabels(t *testing.T) {
 	unlabelled := helmReleaseSecret(t, "apps", helmTestRelease("legacy", "apps", 1, release.StatusFailed, "Release \"legacy\" failed: timed out"), true)
 	secrets = append(secrets, unlabelled)
 
-	oldRows, err := listReleasesAcrossNamespacesWithClient(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), "", nil, false)
+	oldRows, err := NewUninstallMemo().listReleasesAcrossNamespacesWithClient(k8s.CaptureConnection(t.Context()), fake.NewSimpleClientset(secretsToObjects(secrets)...), nil, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	newRows, err := listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), "", nil)
+	newRows, err := NewUninstallMemo().listIssueReleasesWithClients(context.Background(), fake.NewSimpleClientset(secretsToObjects(secrets)...), metadataClientFor(t, secrets), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -325,7 +326,7 @@ func TestIssueReleasesReadOnlyFailedOrPendingReleasesInFull(t *testing.T) {
 	defer server.Close()
 
 	client := &Client{restConfig: &rest.Config{Host: server.URL}}
-	rows, err := client.ListIssueReleasesAcrossNamespaces(context.Background(), nil, "", nil)
+	rows, err := client.ListIssueReleasesAcrossNamespaces(context.Background(), nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,7 +354,9 @@ func TestIssueReleasesSkipOnlyDeniedNamespaces(t *testing.T) {
 		reason     issuesapi.UncheckedReason
 		wantFailed []string
 	}{
-		{name: "forbidden", err: apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("denied"))},
+		// The Helm view lists the denied namespace's releases from their
+		// objects, so Issues must say it didn't check them.
+		{name: "forbidden", err: apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("denied")), unchecked: true, reason: issuesapi.UncheckedReasonCallerAccessDenied, wantFailed: []string{"blocked"}},
 		{name: "unauthorized", err: apierrors.NewUnauthorized("Unauthorized"), unchecked: true, reason: issuesapi.UncheckedReasonReadFailed, wantFailed: []string{"blocked"}},
 		{name: "server error", err: apierrors.NewInternalError(fmt.Errorf("etcdserver: request timed out")), unchecked: true, reason: issuesapi.UncheckedReasonReadFailed, wantFailed: []string{"blocked"}},
 		{name: "Radar may not impersonate", err: impersonation, unchecked: true, reason: issuesapi.UncheckedReasonCollectorAccessDenied, wantFailed: []string{"blocked"}},
@@ -369,7 +372,7 @@ func TestIssueReleasesSkipOnlyDeniedNamespaces(t *testing.T) {
 				return false, nil, nil
 			})
 			ctx := context.Background()
-			releases, err := listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(secretsToObjects(secrets)...), labels, "", []string{"open", "blocked"})
+			releases, err := NewUninstallMemo().listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(secretsToObjects(secrets)...), labels, []string{"open", "blocked"})
 			if len(releases) != 1 || releases[0].Name != "shop" {
 				t.Fatalf("releases = %v, want the failed release read from the open namespace (err: %v)", releases, err)
 			}
@@ -388,6 +391,23 @@ func TestIssueReleasesSkipOnlyDeniedNamespaces(t *testing.T) {
 	}
 }
 
+// Someone with no Secret access sees releases in the Helm view, so their Issues
+// list has to say it didn't check those rather than read as nothing wrong.
+func TestIssueReadUncheckedTellsACompletelyDeniedCaller(t *testing.T) {
+	denied := apierrors.NewForbidden(schema.GroupResource{Resource: "secrets"}, "", fmt.Errorf("denied"))
+	got, unchecked := IssueReadUnchecked(context.Background(), denied)
+	want := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: issuesapi.UncheckedReasonCallerAccessDenied}
+	if !unchecked || !reflect.DeepEqual(got, want) {
+		t.Fatalf("unchecked = %v %+v, want %+v", unchecked, got, want)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, unchecked := IssueReadUnchecked(ctx, denied); unchecked {
+		t.Fatal("a caller who left was told about a denial")
+	}
+}
+
 // When no namespace was read, the whole source is unchecked, with no
 // namespace list to suggest the rest was complete.
 func TestIssueReleasesFailWholeWhenNoNamespaceWasRead(t *testing.T) {
@@ -396,7 +416,7 @@ func TestIssueReleasesFailWholeWhenNoNamespaceWasRead(t *testing.T) {
 		return true, nil, apierrors.NewUnauthorized("Unauthorized")
 	})
 	ctx := context.Background()
-	releases, err := listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(), labels, "", []string{"a", "b"})
+	releases, err := NewUninstallMemo().listIssueReleasesWithClients(ctx, fake.NewSimpleClientset(), labels, []string{"a", "b"})
 	if releases != nil {
 		t.Fatalf("releases = %v, want none", releases)
 	}
@@ -524,5 +544,42 @@ func TestIssueReadUncheckedMixedPartialFailuresUseTheGenericReason(t *testing.T)
 	mixed, _ := IssueReadUnchecked(ctx, &PartialReadError{Namespaces: []string{"a", "b"}, Err: impersonation, Errs: []error{impersonation, timeout}})
 	if mixed.Reason != issuesapi.UncheckedReasonReadFailed {
 		t.Fatalf("mixed causes = %+v, want the generic read_failed", mixed)
+	}
+}
+
+func TestAddUnreadNamespaces(t *testing.T) {
+	denied := issuesapi.UncheckedReasonCallerAccessDenied
+	failed := issuesapi.UncheckedReasonReadFailed
+	helmSource := func(reason issuesapi.UncheckedReason, namespaces ...string) issuesapi.UncheckedSource {
+		return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: reason, Namespaces: namespaces}
+	}
+	for _, tc := range []struct {
+		name           string
+		unchecked      issuesapi.UncheckedSource
+		incomplete     bool
+		unread         []string
+		checked        bool
+		want           issuesapi.UncheckedSource
+		wantIncomplete bool
+	}{
+		{name: "nothing left out", checked: true},
+		{name: "a complete read that skipped denied namespaces", unread: []string{"team-c", "team-b"}, checked: true, want: helmSource(denied, "team-b", "team-c"), wantIncomplete: true},
+		{name: "an unanswered check isn't called a denial", unread: []string{"team-b"}, want: helmSource(failed, "team-b"), wantIncomplete: true},
+		{name: "joins a partial read with the same reason", unchecked: helmSource(denied, "team-a"), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(denied, "team-a", "team-b"), wantIncomplete: true},
+		{name: "different reasons fall back to the generic one", unchecked: helmSource(failed, "team-a"), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(failed, "team-a", "team-b"), wantIncomplete: true},
+		{name: "a read that checked nothing stays whole", unchecked: helmSource(failed), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(failed), wantIncomplete: true},
+		{name: "a whole denial stays a denial when the namespaces left out were denied too", unchecked: helmSource(denied), incomplete: true, unread: []string{"team-b"}, checked: true, want: helmSource(denied), wantIncomplete: true},
+		{name: "a whole denial isn't kept when a check behind the namespaces left out went unanswered", unchecked: helmSource(denied), incomplete: true, unread: []string{"team-b"}, want: helmSource(failed), wantIncomplete: true},
+		// No check succeeded, so the read fell back to one cluster-wide list
+		// and nothing was left out; its 403 still isn't the caller's fault.
+		{name: "an unanswered check downgrades a whole denial with nothing left out", unchecked: helmSource(denied), incomplete: true, want: helmSource(failed), wantIncomplete: true},
+		{name: "a complete read stays complete when a check went unanswered", want: issuesapi.UncheckedSource{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, incomplete := AddUnreadNamespaces(tc.unchecked, tc.incomplete, tc.unread, tc.checked)
+			if incomplete != tc.wantIncomplete || !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("got %+v %v, want %+v %v", got, incomplete, tc.want, tc.wantIncomplete)
+			}
+		})
 	}
 }

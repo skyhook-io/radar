@@ -13,9 +13,9 @@ import (
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
+	"github.com/skyhook-io/radar/pkg/jobset"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourcecontext"
-	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/schedulinginsight"
 )
 
@@ -61,12 +61,13 @@ func (s *Server) handleKueueAdmission(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusForbidden, "no access to this workload")
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Resource cache not available")
 		return
 	}
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if discovery == nil || dynamic == nil || dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 		s.writeError(w, http.StatusServiceUnavailable, "Admission discovery is not ready; retry shortly")
 		return
@@ -120,13 +121,13 @@ func (s *Server) handleKueueAdmission(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-		if (!isRayJob && !isSupportedJobSet(root)) || (isRayJob && (root.GetAPIVersion() != "ray.io/v1" || root.GetKind() != "RayJob")) {
+		if (!isRayJob && !jobset.Supported(root)) || (isRayJob && (root.GetAPIVersion() != "ray.io/v1" || root.GetKind() != "RayJob")) {
 			s.writeError(w, http.StatusBadRequest, "Kueue admission lookup supports JobSet v1alpha2 and RayJob v1")
 			return
 		}
 	}
 	unchanged := func() bool {
-		return operation.Err() == nil && cache == k8s.GetResourceCache() && dynamic == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery()
+		return operation.Err() == nil && cache == conn.ResourceCache() && dynamic == conn.DynamicResourceCache() && !dynamic.IsStopped()
 	}
 	respond := func(response KueueAdmissionResponse) {
 		if !unchanged() {
@@ -161,7 +162,7 @@ type kueueReferenceChecker struct{ checker *requestScopedChecker }
 func (c kueueReferenceChecker) CanRead(ctx context.Context, group, kind, namespace string) bool {
 	// A Workload can reference optional Kueue CRDs that this cluster does not serve.
 	// Unlike the topology caller, this projection cannot assume every ref is known.
-	if _, resource := k8s.LookupResourceGVR(kind, group); resource == "" {
+	if _, resource := k8s.BoundOrCurrent(ctx).Discovery().LookupResourceGVR(kind, group); resource == "" {
 		return false
 	}
 	return c.checker.CanRead(ctx, group, kind, namespace)
@@ -171,7 +172,7 @@ func admissionRootControls(root *unstructured.Unstructured, child metav1.Object)
 	if root == nil || child == nil || root.GetUID() == "" || root.GetNamespace() != child.GetNamespace() {
 		return false
 	}
-	if !isSupportedJobSet(root) && (root.GetAPIVersion() != "batch/v1" || root.GetKind() != "Job") && (root.GetAPIVersion() != "ray.io/v1" || root.GetKind() != "RayJob") {
+	if !jobset.Supported(root) && (root.GetAPIVersion() != "batch/v1" || root.GetKind() != "Job") && (root.GetAPIVersion() != "ray.io/v1" || root.GetKind() != "RayJob") {
 		return false
 	}
 	owner := metav1.GetControllerOf(child)
@@ -222,7 +223,7 @@ func kueueAdmissionForRoot(ctx context.Context, root *unstructured.Unstructured,
 	return response
 }
 
-const provisioningGroup = "autoscaling.x-k8s.io"
+const provisioningGroup = schedulinginsight.ProvisioningRequestGroup
 const maxProvisioningRequests = 20
 
 type KueueProvisioningResponse struct {
@@ -242,8 +243,9 @@ func (s *Server) handleKueueProvisioning(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusForbidden, "no access to this Kueue Workload")
 		return
 	}
-	cache := k8s.GetResourceCache()
-	discovery, dynamic := k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
+	discovery, dynamic := conn.Discovery(), conn.DynamicResourceCache()
 	if cache == nil || discovery == nil || dynamic == nil || dynamic.GetDiscoveryStatus() != k8score.CRDDiscoveryComplete {
 		s.writeError(w, http.StatusServiceUnavailable, "Provisioning discovery is not ready; retry shortly")
 		return
@@ -289,27 +291,7 @@ func (s *Server) handleKueueProvisioning(w http.ResponseWriter, r *http.Request)
 }
 
 func provisioningForWorkload(root *unstructured.Unstructured, items []*unstructured.Unstructured) KueueProvisioningResponse {
-	matches := make([]*unstructured.Unstructured, 0)
-	for _, item := range items {
-		if item == nil || root.GetUID() == "" || item.GroupVersionKind().Group != provisioningGroup || item.GetKind() != "ProvisioningRequest" || item.GetNamespace() != root.GetNamespace() {
-			continue
-		}
-		owner := metav1.GetControllerOf(item)
-		if owner == nil || resourceid.GroupFromAPIVersion(owner.APIVersion) != kueueGroup || owner.Kind != "Workload" || owner.Name != root.GetName() || owner.UID != root.GetUID() {
-			continue
-		}
-		matches = append(matches, item)
-	}
-	sort.Slice(matches, func(i, j int) bool {
-		at, bt := matches[i].GetCreationTimestamp(), matches[j].GetCreationTimestamp()
-		if !at.Equal(&bt) {
-			return at.After(bt.Time)
-		}
-		if matches[i].GetName() != matches[j].GetName() {
-			return matches[i].GetName() < matches[j].GetName()
-		}
-		return matches[i].GetUID() < matches[j].GetUID()
-	})
+	matches := schedulinginsight.KueueProvisioningRequests(root, items)
 	result := KueueProvisioningResponse{UID: string(root.GetUID()), Installed: true, Requests: make([]*unstructured.Unstructured, 0), Total: len(matches), Truncated: len(matches) > maxProvisioningRequests}
 	if result.Truncated {
 		matches = matches[:maxProvisioningRequests]

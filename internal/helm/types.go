@@ -1,12 +1,14 @@
 package helm
 
 import (
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
 type HelmOperation = helmhistory.Operation
@@ -29,13 +31,82 @@ type HelmRelease struct {
 	ResourceHealth string `json:"resourceHealth,omitempty"` // healthy, degraded, unhealthy, unknown
 	HealthIssue    string `json:"healthIssue,omitempty"`    // Primary issue if unhealthy (e.g., "OOMKilled")
 	HealthSummary  string `json:"healthSummary,omitempty"`  // Brief summary like "2/3 pods ready"
-	// ManagedByFluxHelmRelease names the Flux HelmRelease CR that owns this
-	// release when Flux's helm-controller installed it. Empty for releases
-	// installed via the helm CLI or other tools. Surfaces a "Managed by Flux"
-	// affordance in the UI so the user goes to GitOps to manage (changing
-	// values via `helm upgrade` here would get reverted on the next
-	// reconciliation). Format: "namespace/name".
+	// StatusUnreadCount counts workloads and Pods whose live status wasn't read.
+	// Other unread objects retain per-resource markers but do not affect health.
+	StatusUnreadCount int `json:"statusUnreadCount,omitempty"`
+	// ManagedByFlux preserves ownership even when the controller is unreadable.
+	ManagedByFlux bool `json:"managedByFlux,omitempty"`
+	// ManagedByFluxHelmRelease is the owning Flux controller in namespace/name
+	// form, returned only when the caller can read its namespace.
 	ManagedByFluxHelmRelease string `json:"managedByFluxHelmRelease,omitempty"`
+	// ManagedByK3s is ManagedByFlux for a k3s/RKE2 HelmChart: set even when
+	// Controller is withheld because the caller can't read its namespace.
+	ManagedByK3s bool `json:"managedByK3s,omitempty"`
+	// Controller is the controller that installs this release from its own
+	// definition (a Flux HelmRelease, a k3s HelmChart, …), so a Helm change
+	// made here can be overwritten by it. Set for Flux alongside
+	// ManagedByFluxHelmRelease, which older consumers read. Like that field it
+	// comes from Radar's own read (names only); observed rows use only what
+	// the caller can read.
+	Controller *ReleaseController `json:"controller,omitempty"`
+}
+
+// ReleaseController names what installs and reconciles a Helm release. A new
+// kind of controller only needs a detector that fills one in; consumers read
+// Tool, the object, and ValuesRef, not per-tool fields.
+type ReleaseController struct {
+	Tool      string `json:"tool"` // "flux", "k3s"
+	Kind      string `json:"kind"`
+	Group     string `json:"group"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	// ValuesRef is where the release's values are changed when that is not
+	// the controller object itself (k3s: the same-named HelmChartConfig).
+	ValuesRef *ControllerValuesRef `json:"valuesRef,omitempty"`
+	// Addon is the k3s Addon (a manifest on the k3s servers) that applies the
+	// HelmChart; k3s re-applies it, so it is removed with the server's
+	// --disable flag rather than by deleting it.
+	Addon string `json:"addon,omitempty"`
+}
+
+// ControllerValuesRef is an object values are changed in. Exists is true when
+// it was read, false when a complete read found none (it would have to be
+// created), and absent when that is unknown (the read failed, or it was made
+// as a caller who may not see it).
+type ControllerValuesRef struct {
+	Kind      string `json:"kind"`
+	Group     string `json:"group"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Exists    *bool  `json:"exists,omitempty"`
+}
+
+// Ref is "namespace/name" of the controller object.
+func (c *ReleaseController) Ref() string { return c.Namespace + "/" + c.Name }
+
+// ReportsOwnHistory is true for a controller that records a release's
+// failures and revisions itself (Flux), so Radar's native Helm issues and
+// recent changes defer to it. A new controller is decided here, once.
+func (c *ReleaseController) ReportsOwnHistory() bool {
+	return c != nil && c.Tool == "flux"
+}
+
+// releaseController picks the controller of a release from what the detectors
+// found. Flux wins: a release can't be reconciled by two controllers, and the
+// UI must not show two contradicting notes.
+func releaseController(fluxRef string, k3s k3sOwner) *ReleaseController {
+	if fluxRef != "" {
+		ns, name, _ := strings.Cut(fluxRef, "/")
+		return &ReleaseController{Tool: "flux", Kind: fluxHelmReleaseKind, Group: fluxHelmReleaseGroup, Namespace: ns, Name: name}
+	}
+	if k3s.chart == "" {
+		return nil
+	}
+	ns, name, _ := strings.Cut(k3s.chart, "/")
+	return &ReleaseController{
+		Tool: "k3s", Kind: k3sHelmChartKind, Group: k3sHelmGroup, Namespace: ns, Name: name, Addon: k3s.addon,
+		ValuesRef: &ControllerValuesRef{Kind: k3sHelmChartConfigKind, Group: k3sHelmGroup, Namespace: ns, Name: name, Exists: k3s.configExists()},
+	}
 }
 
 // HelmRevision represents a single revision in the release history
@@ -76,7 +147,13 @@ type HelmReleaseDetail struct {
 	Operations       []HelmOperation       `json:"operations,omitempty"`
 	OperationInsight *HelmOperationInsight `json:"operationInsight,omitempty"`
 	// See HelmRelease.ManagedByFluxHelmRelease.
+	ManagedByFlux            bool   `json:"managedByFlux,omitempty"`
 	ManagedByFluxHelmRelease string `json:"managedByFluxHelmRelease,omitempty"`
+	ManagedByK3s             bool   `json:"managedByK3s,omitempty"`
+	// See HelmRelease.Controller.
+	Controller *ReleaseController `json:"controller,omitempty"`
+	// See HelmRelease.StatusUnreadCount.
+	StatusUnreadCount int `json:"statusUnreadCount,omitempty"`
 }
 
 type HelmOperationInsight struct {
@@ -194,6 +271,11 @@ type OwnedResource struct {
 	Message    string `json:"message,omitempty"` // Status message or reason
 	Summary    string `json:"summary,omitempty"` // Brief status like "0/3 OOMKilled"
 	Issue      string `json:"issue,omitempty"`   // Primary issue if unhealthy
+	// StatusUnread says why the caller isn't shown this object's live status,
+	// which release health then doesn't count: user_forbidden or
+	// user_namespace_not_visible when they can't read it, or
+	// user_permission_check_failed when their access couldn't be checked.
+	StatusUnread readreason.Code `json:"statusUnread,omitempty"`
 }
 
 // ReleaseManifestResource is a resource declaration preserved in the latest
@@ -449,6 +531,7 @@ type ArtifactHubChart struct {
 	LogoURL     string                `json:"logoUrl,omitempty"`
 	HomeURL     string                `json:"homeUrl,omitempty"`
 	Deprecated  bool                  `json:"deprecated,omitempty"`
+	Official    bool                  `json:"official,omitempty"`
 	Repository  ArtifactHubRepository `json:"repository"`
 	Stars       int                   `json:"stars"`
 	License     string                `json:"license,omitempty"`
@@ -463,11 +546,14 @@ type ArtifactHubChart struct {
 
 // ArtifactHubRepository contains repository info from ArtifactHub
 type ArtifactHubRepository struct {
-	Name              string `json:"name"`
-	URL               string `json:"url"`
-	Official          bool   `json:"official,omitempty"`
-	VerifiedPublisher bool   `json:"verifiedPublisher,omitempty"`
-	OrganizationName  string `json:"organizationName,omitempty"`
+	Name                    string `json:"name"`
+	URL                     string `json:"url"`
+	Official                bool   `json:"official,omitempty"`
+	VerifiedPublisher       bool   `json:"verifiedPublisher,omitempty"`
+	OrganizationName        string `json:"organizationName,omitempty"`
+	OrganizationDisplayName string `json:"organizationDisplayName,omitempty"`
+	UserAlias               string `json:"userAlias,omitempty"`
+	DisplayName             string `json:"displayName,omitempty"`
 }
 
 // ArtifactHubSecurity contains security report summary
@@ -584,3 +670,15 @@ func ReleasePriority(r HelmRelease) int {
 	}
 	return 6
 }
+
+func (o k3sOwner) configExists() *bool {
+	switch {
+	case o.config != "":
+		return boolRef(true)
+	case o.configKnown:
+		return boolRef(false)
+	}
+	return nil
+}
+
+func boolRef(v bool) *bool { return &v }

@@ -11,6 +11,7 @@ export * from './log-export'
 export * from './log-format'
 export * from './download'
 export * from './clipboard'
+export * from './touch-intent'
 export * from './env-from'
 export * from './extended-resources'
 export * from './api-resources'
@@ -29,11 +30,28 @@ export * from './topology-neighborhood'
 export * from './application-topology'
 export * from './application-history'
 export * from './bulk-workload-actions'
+export * from './workflow-template-submit'
 export * from './inClusterConsent'
 export * from './workflow-execution'
 export * from './network-policy'
 export * from './cnpg-backup'
 export * from './url-path'
 export * from './resource-refs'
+export * from './resource-coverage'
+export * from './read-actions'
 
 export * from './grant'
+export * from './label-selector'
+export * from './flux-report'
+export {
+  RESOURCE_ACTION_IDS,
+  buildResourceActionTarget,
+  isConnectionChangedError,
+  isResourceActionDispatchUncertain,
+  parseResourceActionId,
+  previewHasWarnings,
+  readResourceActionError,
+  requiresReapproval,
+  resourceActionLockKey,
+  supportsReviewedAction,
+} from './resource-actions'

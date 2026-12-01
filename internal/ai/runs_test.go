@@ -28,9 +28,34 @@ func TestRunWorkDirUnderPrivateRoot(t *testing.T) {
 	if filepath.Dir(a) != m.workRoot {
 		t.Errorf("run dir %q is not under workRoot %q", a, m.workRoot)
 	}
-	none := &RunManager{workRoot: ""}
+	none := &RunManager{}
+	none.workRootOnce.Do(func() {}) // as if creating the root failed
 	if none.runWorkDir("run-1") != "" {
 		t.Error("no root must yield empty workdir, not a predictable path")
+	}
+}
+
+// TestScratchRootCreatedByFirstRun pins that a manager creates its scratch root
+// only when a run needs it: only Shutdown removes the root, so one created at
+// construction leaked from every killed process and every test.
+func TestScratchRootCreatedByFirstRun(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	roots := func() []string {
+		m, _ := filepath.Glob(filepath.Join(tmp, "radar-ai-*"))
+		return m
+	}
+	m := NewRunManager(nil, func() string { return "" }, "", func() string { return "ctx" }, nil)
+	if got := roots(); len(got) != 0 {
+		t.Fatalf("construction created a scratch root: %v", got)
+	}
+	dir := m.runWorkDir("run-1")
+	if got := roots(); len(got) != 1 || filepath.Dir(dir) != got[0] {
+		t.Fatalf("first run: roots %v, workdir %q", got, dir)
+	}
+	m.Shutdown()
+	if got := roots(); len(got) != 0 {
+		t.Fatalf("Shutdown left %v", got)
 	}
 }
 
@@ -211,11 +236,11 @@ func TestBeginTurnCapAndRace(t *testing.T) {
 	mk("busy", "running", true, "s1") // occupies the only slot
 	idle := mk("idle", "done", false, "s2")
 
-	if _, err := m.beginTurn(idle, true); err != ErrAtCapacity {
+	if _, err := m.beginTurn(idle, true, nil); err != ErrAtCapacity {
 		t.Fatalf("at cap: want ErrAtCapacity, got %v", err)
 	}
 	m.runs["busy"].inFlight = false // free the slot
-	if _, err := m.beginTurn(idle, true); err != nil {
+	if _, err := m.beginTurn(idle, true, nil); err != nil {
 		t.Fatalf("free slot: want success, got %v", err)
 	}
 	if !idle.inFlight {
@@ -228,7 +253,7 @@ func TestBeginTurnCapAndRace(t *testing.T) {
 	// Below the cap, a second begin on an already-in-flight run is rejected as
 	// in-flight (no double agent on the same run).
 	m.maxConcurrent = 5
-	if _, err := m.beginTurn(idle, true); err != ErrTurnInFlight {
+	if _, err := m.beginTurn(idle, true, nil); err != ErrTurnInFlight {
 		t.Fatalf("double-start: want ErrTurnInFlight, got %v", err)
 	}
 }
@@ -239,7 +264,7 @@ func TestBeginTurnRequiresSession(t *testing.T) {
 	r := &Run{ID: "a", status: "done", subs: map[int]chan RunEvent{}}
 	m.runs["a"] = r
 	m.order = append(m.order, "a")
-	if _, err := m.beginTurn(r, true); err != ErrNoSession {
+	if _, err := m.beginTurn(r, true, nil); err != ErrNoSession {
 		t.Fatalf("want ErrNoSession, got %v", err)
 	}
 }
@@ -368,7 +393,7 @@ func TestApplyRunsImmediateAutomaticVerificationAsOneJob(t *testing.T) {
 	}
 	defer cancel()
 
-	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false, nil); err != nil {
 		t.Fatalf("AddTurn(apply): %v", err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -404,7 +429,7 @@ func TestApplyRunsImmediateAutomaticVerificationAsOneJob(t *testing.T) {
 	if got := r.Summary(); got.Status != "running" {
 		t.Fatalf("status during verification = %q, want running", got.Status)
 	}
-	if err := m.AddTurn(r.ID, "interleave", false, "", false); !errors.Is(err, ErrTurnInFlight) {
+	if err := m.AddTurn(r.ID, "interleave", false, "", false, nil); !errors.Is(err, ErrTurnInFlight) {
 		t.Fatalf("concurrent AddTurn = %v, want ErrTurnInFlight", err)
 	}
 
@@ -442,7 +467,7 @@ func TestApplyVerificationHandoffPersistsRunningUntilFinalVerdict(t *testing.T) 
 	store, _ := testStore(t)
 	sqlite := store.(*sqliteRunStore)
 	m, r, calls := controlledRunManager(t, store)
-	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "set replicas to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -567,7 +592,7 @@ func TestApplyErrorDoesNotStartVerification(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "bad fix", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "bad fix", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -594,7 +619,7 @@ func TestErroredWriteToolRemainsUnknownAndVerifiesOnZeroExit(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "scale to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -632,7 +657,7 @@ func TestZeroExitWithoutWriteCannotBecomeApplied(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "scale to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -663,7 +688,7 @@ func TestAmbiguousApplyFailureRunsReadOnlyVerification(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "scale to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -709,7 +734,7 @@ func TestConfirmedWriteStillVerifiesWhenAgentExitFails(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "scale to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -744,7 +769,7 @@ func TestApplyDoesNotVerifyAgainstDifferentClusterContext(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "scale to 2", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "scale to 2", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -966,20 +991,20 @@ func TestManageRolloutIsTrackedAsAWriteAcrossAgentNameShapes(t *testing.T) {
 func TestStoppedOrStaleApplyDoesNotStartVerification(t *testing.T) {
 	tests := []struct {
 		name       string
-		terminate  func(*RunManager, string) error
+		terminate  func(*RunManager, string, *testLease) error
 		wantStatus string
 	}{
 		{
 			name: "stop",
-			terminate: func(m *RunManager, id string) error {
+			terminate: func(m *RunManager, id string, _ *testLease) error {
 				return m.Stop(id)
 			},
 			wantStatus: "stopped",
 		},
 		{
 			name: "context switch",
-			terminate: func(m *RunManager, _ string) error {
-				m.OnContextSwitch()
+			terminate: func(_ *RunManager, _ string, lease *testLease) error {
+				lease.retire()
 				return nil
 			},
 			wantStatus: "stale",
@@ -988,11 +1013,12 @@ func TestStoppedOrStaleApplyDoesNotStartVerification(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			m, r, calls := controlledRunManager(t, nil)
-			if err := m.AddTurn(r.ID, "", true, "fix", false); err != nil {
+			lease := newTestLease("adm-1")
+			if err := m.AddTurn(r.ID, "", true, "fix", false, lease); err != nil {
 				t.Fatal(err)
 			}
 			apply := receiveDiagnoseCall(t, calls)
-			if err := test.terminate(m, r.ID); err != nil {
+			if err := test.terminate(m, r.ID, lease); err != nil {
 				t.Fatal(err)
 			}
 			<-apply.returned
@@ -1028,7 +1054,7 @@ func TestStopDuringApplyWarnsThatTheWriteOutcomeIsUnknown(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "", true, "fix", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "fix", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -1054,7 +1080,7 @@ func TestManualVerificationDoesNotRecursivelyVerify(t *testing.T) {
 		t.Fatalf("Subscribe: %v", err)
 	}
 	defer cancel()
-	if err := m.AddTurn(r.ID, "check again", false, "", true); err != nil {
+	if err := m.AddTurn(r.ID, "check again", false, "", true, nil); err != nil {
 		t.Fatal(err)
 	}
 	verify := receiveDiagnoseCall(t, calls)
@@ -1073,7 +1099,7 @@ func TestManualVerificationDoesNotRecursivelyVerify(t *testing.T) {
 
 func TestAddTurnRejectsApplyAndVerifyWithoutMutation(t *testing.T) {
 	m, r, calls := controlledRunManager(t, nil)
-	if err := m.AddTurn(r.ID, "", true, "fix", true); !errors.Is(err, ErrInvalidTurn) {
+	if err := m.AddTurn(r.ID, "", true, "fix", true, nil); !errors.Is(err, ErrInvalidTurn) {
 		t.Fatalf("AddTurn(apply+verify) = %v, want ErrInvalidTurn", err)
 	}
 	if got := r.Summary(); got.Status != "done" {
@@ -1093,7 +1119,7 @@ func TestAddTurnRejectsApplyAndVerifyWithoutMutation(t *testing.T) {
 
 func TestAddTurnRejectsBlankVerificationWithoutMutation(t *testing.T) {
 	m, r, calls := controlledRunManager(t, nil)
-	if err := m.AddTurn(r.ID, " \t ", false, "", true); !errors.Is(err, ErrVerificationQuestionRequired) {
+	if err := m.AddTurn(r.ID, " \t ", false, "", true, nil); !errors.Is(err, ErrVerificationQuestionRequired) {
 		t.Fatalf("AddTurn(blank verification) = %v, want ErrVerificationQuestionRequired", err)
 	}
 	if got := r.Summary(); got.Status != "done" {
@@ -1113,7 +1139,7 @@ func TestAddTurnRejectsBlankVerificationWithoutMutation(t *testing.T) {
 
 func TestStopCancelsAutomaticVerificationWithoutExtraTerminal(t *testing.T) {
 	m, r, calls := controlledRunManager(t, nil)
-	if err := m.AddTurn(r.ID, "", true, "fix", false); err != nil {
+	if err := m.AddTurn(r.ID, "", true, "fix", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
@@ -1145,14 +1171,18 @@ func TestStopCancelsAutomaticVerificationWithoutExtraTerminal(t *testing.T) {
 
 func TestContextSwitchCancelsAutomaticVerificationAndCloses(t *testing.T) {
 	m, r, calls := controlledRunManager(t, nil)
-	if err := m.AddTurn(r.ID, "", true, "fix", false); err != nil {
+	lease := newTestLease("adm-1")
+	if err := m.AddTurn(r.ID, "", true, "fix", false, lease); err != nil {
 		t.Fatal(err)
 	}
 	apply := receiveDiagnoseCall(t, calls)
 	emitControlledWriteResult(apply, "write-1", boolPointer(false))
 	apply.respond <- controlledDiagnoseResponse{diag: Diagnosis{Verdict: investigation.Verdict{Report: "changed"}}}
 	verify := receiveDiagnoseCall(t, calls)
-	m.OnContextSwitch()
+	if verify.request.ConnectionID != "adm-1" {
+		t.Fatalf("verification request ConnectionID = %q, want adm-1", verify.request.ConnectionID)
+	}
+	lease.retire()
 	<-verify.returned
 	waitForRunNotInFlight(t, r)
 
@@ -1213,7 +1243,7 @@ func TestTurnCompletionOrdersTerminalBeforeNextTurn(t *testing.T) {
 	addResult := make(chan error, 1)
 	go func() {
 		close(addStarted)
-		_, err := m.beginTurn(r, true) // AddTurn's reservation after hydration
+		_, err := m.beginTurn(r, true, nil) // AddTurn's reservation after hydration
 		if err == nil {
 			r.mu.Lock()
 			r.appendLocked(StreamEvent{Type: "turn", Question: "next question"})
@@ -1277,7 +1307,7 @@ func TestStopOrdersTerminalBeforeAnyLaterTurn(t *testing.T) {
 
 	competingResult := make(chan error, 1)
 	go func() {
-		_, err := m.beginTurn(r, true)
+		_, err := m.beginTurn(r, true, nil)
 		competingResult <- err
 	}()
 	waitForMutexHeld(t, &m.mu)
@@ -1296,7 +1326,7 @@ func TestStopOrdersTerminalBeforeAnyLaterTurn(t *testing.T) {
 	// Model the cancelled DiagnoseStream returning, which releases the slot but
 	// must not add another terminal marker because Stop owns it.
 	r.finishTurn(Diagnosis{}, context.Canceled, false, time.Minute)
-	if _, err := m.beginTurn(r, true); err != nil {
+	if _, err := m.beginTurn(r, true, nil); err != nil {
 		t.Fatalf("turn after stopped agent exited: %v", err)
 	}
 	r.mu.Lock()
@@ -1323,7 +1353,7 @@ func TestContextSwitchWaitsForAdmittedStreamEvent(t *testing.T) {
 	st := newBarrierRunStore("")
 	m := &RunManager{runs: map[string]*Run{}, maxRetained: 10}
 	r := &Run{
-		ID: "run-context", Context: "ctx-old", store: st,
+		ID: "run-context", Context: "ctx-old", store: st, admissionID: "adm-1",
 		status: "running", inFlight: true, hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{},
 	}
@@ -1343,7 +1373,7 @@ func TestContextSwitchWaitsForAdmittedStreamEvent(t *testing.T) {
 
 	switched := make(chan struct{})
 	go func() {
-		m.OnContextSwitch()
+		m.retireAdmission("adm-1")
 		close(switched)
 	}()
 	close(releaseCallback)
@@ -1557,6 +1587,7 @@ func TestPersistenceRestartRoundtrip(t *testing.T) {
 	r.status = "done"
 	r.sessionID = "sess-42"
 	r.preview = "bad image"
+	r.assessedAt = time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
 	r.mu.Unlock()
 	r.append(StreamEvent{Type: "done", Diag: &Diagnosis{Verdict: investigation.Verdict{RootCause: "bad image"}}})
 	st.(*sqliteRunStore).barrier()
@@ -1566,6 +1597,9 @@ func TestPersistenceRestartRoundtrip(t *testing.T) {
 	runs := m2.List()
 	if len(runs) != 1 || runs[0].Status != "done" || runs[0].SessionID != "sess-42" || runs[0].Preview != "bad image" || runs[0].Group != "argoproj.io" {
 		t.Fatalf("restart lost state: %+v", runs)
+	}
+	if runs[0].AssessedAt == nil || !runs[0].AssessedAt.Equal(time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)) {
+		t.Fatalf("restart lost assessedAt: %v", runs[0].AssessedAt)
 	}
 	if got := m2.Get("run-1").Group; got != "argoproj.io" {
 		t.Fatalf("hydrated run group = %q, want argoproj.io", got)
@@ -1628,7 +1662,7 @@ func TestPersistenceCursorNotResumable(t *testing.T) {
 	st.(*sqliteRunStore).barrier()
 
 	m := persistedManager(t, st, "ctx-a")
-	if err := m.AddTurn("run-1", "and?", false, "", false); !errors.Is(err, ErrNoSession) {
+	if err := m.AddTurn("run-1", "and?", false, "", false, nil); !errors.Is(err, ErrNoSession) {
 		t.Fatalf("cursor follow-up after restart = %v, want ErrNoSession", err)
 	}
 }
@@ -1641,7 +1675,7 @@ func TestPersistenceProfilelessRunCannotResume(t *testing.T) {
 	st.(*sqliteRunStore).barrier()
 
 	m := persistedManager(t, st, "ctx-a")
-	err := m.AddTurn("run-legacy", "and?", false, "", false)
+	err := m.AddTurn("run-legacy", "and?", false, "", false, nil)
 	if err == nil || !strings.Contains(err.Error(), "unsupported execution profile") {
 		t.Fatalf("profileless follow-up = %v, want unsupported profile", err)
 	}
@@ -1662,7 +1696,7 @@ func TestPersistenceForeignContextSweep(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != "stale" {
 		t.Fatalf("foreign-context run = %+v, want stale", runs)
 	}
-	if err := m.AddTurn("run-1", "and?", false, "", false); !errors.Is(err, ErrStale) {
+	if err := m.AddTurn("run-1", "and?", false, "", false, nil); !errors.Is(err, ErrStale) {
 		t.Fatalf("foreign-context follow-up = %v, want ErrStale", err)
 	}
 	st.(*sqliteRunStore).barrier()
@@ -1758,7 +1792,7 @@ func TestClearHistoryKeepsRunning(t *testing.T) {
 func TestPersistenceInterruptedFollowup(t *testing.T) {
 	st, _ := testStore(t)
 	m1 := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", sessionID: "s", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1770,7 +1804,7 @@ func TestPersistenceInterruptedFollowup(t *testing.T) {
 	m1.mu.Unlock()
 
 	// A follow-up begins and claims this process before persisting running.
-	if _, err := m1.beginTurn(r, true); err != nil {
+	if _, err := m1.beginTurn(r, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.append(StreamEvent{Type: "turn", Question: "and?"})
@@ -1810,7 +1844,7 @@ func TestPersistenceGracefulShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := NewRunManager(nil, func() string { return "" }, "", func() string { return "ctx-a" }, st)
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "running", inFlight: true, hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1851,7 +1885,7 @@ func TestHydrationFailureRefusesAppends(t *testing.T) {
 	m := persistedManager(t, st, "ctx-a")
 	st.Close() // simulate the DB becoming unreadable before first hydration
 
-	if err := m.AddTurn("run-1", "and?", false, "", false); !errors.Is(err, ErrHistoryUnavailable) {
+	if err := m.AddTurn("run-1", "and?", false, "", false, nil); !errors.Is(err, ErrHistoryUnavailable) {
 		t.Fatalf("AddTurn with unloadable transcript = %v, want ErrHistoryUnavailable", err)
 	}
 	backlog, ch, _, cancel, err := m.Get("run-1").Subscribe(0)
@@ -1869,7 +1903,7 @@ func TestHydrationFailureRefusesAppends(t *testing.T) {
 func TestContextSwitchIdempotentOnStale(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-b")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(),
 		subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -1879,9 +1913,9 @@ func TestContextSwitchIdempotentOnStale(t *testing.T) {
 	m.order = append(m.order, r.ID)
 	m.mu.Unlock()
 
-	m.OnContextSwitch() // ctx change #1: stale + error + closed
+	m.retireAdmission("adm-1") // retirement #1: stale + error + closed
 	before, _ := st.LoadEvents("run-1")
-	m.OnContextSwitch() // ctx change #2: must be a no-op for this run
+	m.retireAdmission("adm-1") // retirement #2: must be a no-op for this run
 	after, _ := st.LoadEvents("run-1")
 	if len(after) != len(before) {
 		t.Fatalf("second switch appended events: %d → %d", len(before), len(after))
@@ -2069,7 +2103,7 @@ func TestClearHistoryPreservesForeignLiveRun(t *testing.T) {
 func TestClearHistoryClosesFollowupRace(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", sessionID: "s", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -2081,7 +2115,7 @@ func TestClearHistoryClosesFollowupRace(t *testing.T) {
 	if err := m.ClearHistory(); err != nil {
 		t.Fatal(err)
 	}
-	if err := m.AddTurn("run-1", "revive?", false, "", false); !errors.Is(err, ErrRunNotFound) {
+	if err := m.AddTurn("run-1", "revive?", false, "", false, nil); !errors.Is(err, ErrRunNotFound) {
 		t.Fatalf("follow-up after clear = %v, want ErrRunNotFound", err)
 	}
 }
@@ -2109,6 +2143,7 @@ func TestClearHistoryFencesStartAndAddTurn(t *testing.T) {
 		baseCtx:       baseCtx,
 		baseCancel:    baseCancel,
 		store:         store,
+		workRoot:      t.TempDir(),
 		runs:          map[string]*Run{},
 		maxRetained:   10,
 		maxConcurrent: 3,
@@ -2137,7 +2172,7 @@ func TestClearHistoryFencesStartAndAddTurn(t *testing.T) {
 	started := make(chan startResult, 1)
 	go func() {
 		close(startReady)
-		summary, err := manager.Start("Pod", "", "default", "new", "claude", ExecutionProfileSafeguarded, "", "", "", "", nil)
+		summary, err := manager.Start(StartSpec{Kind: "Pod", Namespace: "default", Name: "new", Agent: "claude", Profile: ExecutionProfileSafeguarded})
 		started <- startResult{summary: summary, err: err}
 	}()
 	<-startReady
@@ -2146,7 +2181,7 @@ func TestClearHistoryFencesStartAndAddTurn(t *testing.T) {
 	added := make(chan error, 1)
 	go func() {
 		close(addReady)
-		added <- manager.AddTurn(old.ID, "revive?", false, "", false)
+		added <- manager.AddTurn(old.ID, "revive?", false, "", false, nil)
 	}()
 	<-addReady
 
@@ -2229,7 +2264,7 @@ func TestBeginTurnRejectsPointerRemovedByClear(t *testing.T) {
 	if err := manager.ClearHistory(); err != nil {
 		t.Fatalf("ClearHistory: %v", err)
 	}
-	if _, err := manager.beginTurn(resolvedBeforeClear, true); !errors.Is(err, ErrRunNotFound) {
+	if _, err := manager.beginTurn(resolvedBeforeClear, true, nil); !errors.Is(err, ErrRunNotFound) {
 		t.Fatalf("beginTurn on pre-clear pointer = %v, want ErrRunNotFound", err)
 	}
 	run.mu.Lock()
@@ -2307,7 +2342,7 @@ func TestClearHistoryDetachesLazySubscriptionInFlight(t *testing.T) {
 func TestClearHistoryRestoresOnFailure(t *testing.T) {
 	st, _ := testStore(t)
 	m := persistedManager(t, st, "ctx-a")
-	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st,
+	r := &Run{ID: "run-1", Kind: "Pod", Name: "p", Context: "ctx-a", store: st, admissionID: "adm-1",
 		status: "done", hydrated: true,
 		CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
 	st.SaveRun(r.Summary())
@@ -2507,7 +2542,7 @@ func TestStart_JoinedRunKeepsOneIssue(t *testing.T) {
 	}
 	join := func(name, issueID string) RunSummary {
 		t.Helper()
-		sum, err := m.Start("Deployment", "apps", "shop", name, "claude", ExecutionProfileSafeguarded, "", "", "", issueID, nil)
+		sum, err := m.Start(StartSpec{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: name, Agent: "claude", Profile: ExecutionProfileSafeguarded, IssueID: issueID})
 		if err != nil {
 			t.Fatalf("Start: %v", err)
 		}
@@ -2540,5 +2575,197 @@ func TestStart_JoinedRunKeepsOneIssue(t *testing.T) {
 	m2 := persistedManager(t, st, "ctx-a")
 	if got := m2.Get("api").Summary().IssueID; got != "" {
 		t.Fatalf("restart restored a dropped attribution: %q", got)
+	}
+}
+
+func TestPreviewFollowsTheAssessmentFindingsShows(t *testing.T) {
+	cause := investigation.Verdict{Summary: "Pods crash on a bad flag", RootCause: "--bad-flag"}
+	for _, tc := range []struct {
+		name        string
+		turn        StreamEvent
+		apply       bool
+		verdict     investigation.Verdict
+		wantPreview string
+		assessed    bool
+	}{
+		{"opening turn", StreamEvent{Type: "turn"}, false, cause, "Pods crash on a bad flag", true},
+		{"healthy", StreamEvent{Type: "turn"}, false, investigation.Verdict{Healthy: true}, "Healthy", true},
+		{"inconclusive without a headline", StreamEvent{Type: "turn"}, false, investigation.Verdict{Inconclusive: true}, "Inconclusive", true},
+		{"remediation-only verification", StreamEvent{Type: "turn", Question: "check", Verify: true}, false, investigation.Verdict{Remediation: []string{"Roll back to v1"}}, "Roll back to v1", true},
+		{"verification", StreamEvent{Type: "turn", Question: "check again", Verify: true}, false, investigation.Verdict{Summary: "Fixed", Healthy: true}, "Fixed", true},
+		{"revising question", StreamEvent{Type: "turn", Question: "what about the probe?"}, false, investigation.Verdict{Summary: "The probe", RootCause: "probe path", RevisesAssessment: true}, "The probe", true},
+		{"answer", StreamEvent{Type: "turn", Question: "what is a probe?"}, false, investigation.Verdict{RootCause: "an answer"}, "Earlier", false},
+		{"apply", StreamEvent{Type: "turn", Question: "apply", Apply: true}, true, investigation.Verdict{RootCause: "applied"}, "Earlier", false},
+		{"unstructured opening", StreamEvent{Type: "turn"}, false, investigation.Verdict{Report: "prose"}, "Earlier", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			earlier := time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)
+			r := &Run{status: "running", inFlight: true, preview: "Earlier", assessedAt: earlier, subs: map[int]chan RunEvent{}}
+			r.append(tc.turn)
+			r.finishTurn(Diagnosis{Verdict: tc.verdict}, nil, tc.apply, time.Minute)
+			sum := r.Summary()
+			if sum.Preview != tc.wantPreview || sum.AssessedAt == nil || sum.AssessedAt.Equal(earlier) == tc.assessed {
+				t.Fatalf("preview %q assessedAt %v, want %q newly assessed=%v", sum.Preview, sum.AssessedAt, tc.wantPreview, tc.assessed)
+			}
+		})
+	}
+}
+
+type testLease struct {
+	id   string
+	done chan struct{}
+}
+
+func newTestLease(id string) *testLease {
+	return &testLease{id: id, done: make(chan struct{})}
+}
+
+func (l *testLease) ID() string            { return l.id }
+func (l *testLease) Done() <-chan struct{} { return l.done }
+func (l *testLease) retire()               { close(l.done) }
+
+func TestAdmissionRetirementMarksOnlyItsRunsStale(t *testing.T) {
+	m, _, calls := controlledRunManager(t, nil)
+	leaseA := newTestLease("adm-a")
+	leaseB := newTestLease("adm-b")
+
+	sumA, err := m.Start(StartSpec{
+		Kind: "Pod", Namespace: "default", Name: "pod-a",
+		Agent: "claude", Profile: ExecutionProfileSafeguarded, Lease: leaseA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callA := receiveDiagnoseCall(t, calls)
+	if callA.request.ConnectionID != "adm-a" {
+		t.Fatalf("run A ConnectionID = %q, want adm-a", callA.request.ConnectionID)
+	}
+
+	sumB, err := m.Start(StartSpec{
+		Kind: "Pod", Namespace: "default", Name: "pod-b",
+		Agent: "claude", Profile: ExecutionProfileSafeguarded, Lease: leaseB,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	callB := receiveDiagnoseCall(t, calls)
+	if callB.request.ConnectionID != "adm-b" {
+		t.Fatalf("run B ConnectionID = %q, want adm-b", callB.request.ConnectionID)
+	}
+
+	runA := m.Get(sumA.ID)
+	runB := m.Get(sumB.ID)
+
+	leaseA.retire()
+	<-callA.returned
+	waitForRunNotInFlight(t, runA)
+
+	if got := runA.Summary().Status; got != "stale" {
+		t.Fatalf("retired run status = %q, want stale", got)
+	}
+	select {
+	case <-callB.returned:
+		t.Fatal("run under still-serving admission was cancelled")
+	default:
+	}
+	if got := runB.Summary().Status; got != "running" {
+		t.Fatalf("still-serving run status = %q, want running", got)
+	}
+
+	callB.respond <- controlledDiagnoseResponse{diag: Diagnosis{Verdict: investigation.Verdict{Healthy: true}, SessionID: "sess-b"}}
+	<-callB.returned
+	waitForRunNotInFlight(t, runB)
+	if got := runB.Summary().Status; got != "done" {
+		t.Fatalf("still-serving run final status = %q, want done", got)
+	}
+}
+
+func TestAdmissionRetirementStalesFinishedRunAndRefusesFollowUp(t *testing.T) {
+	m, _, calls := controlledRunManager(t, nil)
+	leaseA := newTestLease("adm-a")
+
+	sum, err := m.Start(StartSpec{
+		Kind: "Pod", Namespace: "default", Name: "pod-a",
+		Agent: "claude", Profile: ExecutionProfileSafeguarded, Lease: leaseA,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := m.Get(sum.ID)
+	_, live, _, cancel, err := run.Subscribe(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+
+	call := receiveDiagnoseCall(t, calls)
+	call.respond <- controlledDiagnoseResponse{diag: Diagnosis{Verdict: investigation.Verdict{Healthy: true}, SessionID: "sess-a"}}
+	waitForEvent(t, live, "done", 1)
+	waitForRunNotInFlight(t, run)
+
+	// A reconnect, even under the same context name, retires the admission.
+	leaseA.retire()
+	waitForEvent(t, live, "closed", 1)
+	if got := run.Summary().Status; got != "stale" {
+		t.Fatalf("finished run status after retirement = %q, want stale", got)
+	}
+	if err := m.AddTurn(run.ID, "follow up?", false, "", false, newTestLease("adm-a2")); !errors.Is(err, ErrStale) {
+		t.Fatalf("follow-up on a retired run = %v, want ErrStale", err)
+	}
+	select {
+	case unexpected := <-calls:
+		t.Fatalf("follow-up on a retired run started a turn: %+v", unexpected.request)
+	default:
+	}
+}
+
+func TestTurnOnRetiredAdmissionEndsStale(t *testing.T) {
+	m, r, _ := controlledRunManager(t, nil)
+	retired := newTestLease("adm-retired")
+	retired.retire()
+
+	// The watcher may stale the run before the agent starts, or cancel it after;
+	// cancellation releases a started fake agent.
+	if err := m.AddTurn(r.ID, "follow up?", false, "", false, retired); err != nil && !errors.Is(err, ErrStale) {
+		t.Fatalf("AddTurn = %v", err)
+	}
+	waitForRunNotInFlight(t, r)
+	deadline := time.Now().Add(2 * time.Second)
+	for r.Summary().Status != "stale" {
+		if time.Now().After(deadline) {
+			t.Fatalf("turn on a retired admission ended %q, want stale", r.Summary().Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestRestoredRunsGoStaleWithTheConnectionTheyWereAttachedTo(t *testing.T) {
+	m, _, _ := controlledRunManager(t, nil)
+	restored := &Run{ID: "run-restored", Kind: "Pod", Name: "p", Context: "ctx", status: "done",
+		hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
+	admittedB := &Run{ID: "run-b", Kind: "Pod", Name: "q", Context: "ctx", status: "done", admissionID: "adm-b",
+		hydrated: true, CreatedAt: nowUTC(), updatedAt: nowUTC(), subs: map[int]chan RunEvent{}}
+	m.mu.Lock()
+	for _, r := range []*Run{restored, admittedB} {
+		m.runs[r.ID] = r
+		m.order = append(m.order, r.ID)
+	}
+	m.mu.Unlock()
+
+	leaseA := newTestLease("adm-a")
+	m.AttachRestored(leaseA)
+	if got := restored.Summary().Status; got != "done" {
+		t.Fatalf("attaching changed the restored run to %q", got)
+	}
+	leaseA.retire()
+	deadline := time.Now().Add(2 * time.Second)
+	for restored.Summary().Status != "stale" {
+		if time.Now().After(deadline) {
+			t.Fatalf("restored run after its connection retired = %q, want stale", restored.Summary().Status)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := admittedB.Summary().Status; got != "done" {
+		t.Fatalf("a run admitted under another connection was attached and staled: %q", got)
 	}
 }

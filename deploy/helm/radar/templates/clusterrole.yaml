@@ -1,3 +1,19 @@
+{{- if and (include "radar.userTokenMode" . | eq "true") (not .Values.cloud.enabled) }}
+{{- fail "auth.kubernetesCredentials=user-token requires cloud.enabled=true: the user's token reaches Radar only through the Radar Cloud tunnel" }}
+{{- end }}
+{{- if and (include "radar.userTokenMode" . | eq "true") (or .Values.cloud.insecureSkipVerify (hasPrefix "ws://" (toString .Values.cloud.url)) (and (include "radar.cloudEnrollmentMode" . | eq "true") (hasPrefix "http://" (toString .Values.cloud.hubURL)))) }}
+{{- fail "auth.kubernetesCredentials=user-token needs a verified tunnel: people's tokens travel over it, so cloud.insecureSkipVerify must be false, cloud.url must be wss:// and cloud.hubURL https://. Give the control plane a certificate the cluster trusts." }}
+{{- end }}
+{{- if and (include "radar.userTokenMode" . | eq "true") .Values.cloud.defaultRbac.create }}
+{{- fail "auth.kubernetesCredentials=user-token requires cloud.defaultRbac.create=false: the Hub-role bindings (radar:owner/member/viewer) would grant cluster access to any token whose IdP groups include one of those names. People's access comes from your own RBAC in this mode." }}
+{{- end }}
+{{- /* A pinned image older than the mode would ignore it and keep impersonating,
+       while this chart drops the impersonate grant: every call would 403.
+       Only release-style tags are checked; others can't be compared. */}}
+{{- $tag := toString .Values.image.tag }}
+{{- if and (include "radar.userTokenMode" . | eq "true") (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.18.0-0" $tag) }}
+{{- fail (printf "auth.kubernetesCredentials=user-token requires Radar 1.18.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.18.0 or later." $tag) }}
+{{- end }}
 {{- if .Values.rbac.create -}}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -20,6 +36,7 @@ rules:
       - persistentvolumes
       - persistentvolumeclaims
       - serviceaccounts
+      - podtemplates
       - endpoints
       - limitranges
       - resourcequotas
@@ -84,6 +101,12 @@ rules:
   - apiGroups: ["operator.victoriametrics.com"]
     resources: ["vmagents", "vmclusters", "vmsingles"]
     verbs: ["get", "list", "watch"]
+  {{- if .Values.rbac.crdGroups.metallb }}
+  # spec.password can hold the BGP session password inline.
+  - apiGroups: ["metallb.io"]
+    resources: ["bgppeers"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- end }}
 
   # Workload resources (read-only)
@@ -93,6 +116,7 @@ rules:
       - daemonsets
       - statefulsets
       - replicasets
+      - controllerrevisions
     verbs: ["get", "list", "watch"]
 
   # Networking resources (read-only)
@@ -159,6 +183,13 @@ rules:
       - clusterroles
       - clusterrolebindings
     verbs: ["get", "list", "watch"]
+  # CertificateSigningRequests record the requester's username, groups and
+  # authenticator extra data, which is the same authorization information,
+  # so they share this gate.
+  - apiGroups: ["certificates.k8s.io"]
+    resources:
+      - certificatesigningrequests
+    verbs: ["get", "list", "watch"]
   {{- end }}
 
   {{- if or .Values.rbac.viewWebhooks (ne .Values.auth.mode "none") .Values.cloud.enabled }}
@@ -172,6 +203,19 @@ rules:
     resources:
       - mutatingwebhookconfigurations
       - validatingwebhookconfigurations
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+
+  {{- if or .Values.rbac.viewAdmissionPolicies (ne .Values.auth.mode "none") .Values.cloud.enabled }}
+  # Native validating admission policies (read). Kept separate from
+  # rbac.viewWebhooks so no-auth installs can grant either admission surface
+  # independently. Auth/cloud reads are re-checked per requesting user.
+  - apiGroups: ["admissionregistration.k8s.io"]
+    resources:
+      - validatingadmissionpolicies
+      - validatingadmissionpolicybindings
+      - mutatingadmissionpolicies
+      - mutatingadmissionpolicybindings
     verbs: ["get", "list", "watch"]
   {{- end }}
 
@@ -193,7 +237,7 @@ rules:
     verbs: ["get"]
   {{- end }}
 
-  {{- if .Values.rbac.podExec }}
+  {{- if and .Values.rbac.podExec (not .Values.disableExec) (include "radar.userTokenMode" . | eq "false") }}
   # Pod exec (opt-in - enables terminal feature)
   - apiGroups: [""]
     resources:
@@ -201,7 +245,7 @@ rules:
     verbs: ["create"]
   {{- end }}
 
-  {{- if .Values.rbac.portForward }}
+  {{- if and .Values.rbac.portForward (include "radar.userTokenMode" . | eq "false") }}
   # Port forwarding (opt-in - enables port forward feature)
   - apiGroups: [""]
     resources:
@@ -243,6 +287,16 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- else }}
   # Per-group CRD access
+  {{- if .Values.rbac.crdGroups.agentSandbox }}
+  - apiGroups: ["agents.x-k8s.io", "extensions.agents.x-k8s.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.agentSubstrate }}
+  - apiGroups: ["ate.dev"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.antrea }}
   # Antrea policies can allow traffic a core NetworkPolicy denies; the
   # NetworkPolicy deny-all check treats an unreadable kind as "may allow" and
@@ -340,7 +394,12 @@ rules:
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.flux }}
-  - apiGroups: ["source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
+  - apiGroups: ["source.toolkit.fluxcd.io", "source.extensions.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.fluxOperator }}
+  - apiGroups: ["fluxcd.controlplane.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
@@ -378,6 +437,9 @@ rules:
   - apiGroups: ["serving.knative.dev", "eventing.knative.dev", "sources.knative.dev", "messaging.knative.dev", "flows.knative.dev", "networking.internal.knative.dev"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["sinks.knative.dev"]
+    resources: ["jobsinks"]
+    verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.kubeshark }}
   - apiGroups: ["kubeshark.io"]
@@ -408,6 +470,21 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.metallb }}
+  # The kinds Radar curates and the controller's ConfigurationState reports.
+  # BGPPeers are granted with Secrets, below. BFD profiles, communities and
+  # the per-Service announcement statuses are not read.
+  - apiGroups: ["metallb.io"]
+    resources: ["ipaddresspools", "l2advertisements", "bgpadvertisements", "configurationstates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.multus }}
+  # Pod details link each secondary network to its NetworkAttachmentDefinition;
+  # nothing else in the group is read.
+  - apiGroups: ["k8s.cni.cncf.io"]
+    resources: ["network-attachment-definitions"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.networkPolicyApi }}
   # SIG-network out-of-tree Network Policy API; ClusterNetworkPolicy is
   # cluster-scoped and surfaced in topology.
@@ -420,6 +497,11 @@ rules:
   # not a CRD, but gated like one since pre-1.32 clusters don't serve it.
   - apiGroups: ["resource.k8s.io"]
     resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.longhorn }}
+  - apiGroups: ["longhorn.io"]
+    resources: ["volumes", "engines", "replicas"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.nvidia }}
@@ -443,6 +525,12 @@ rules:
   - apiGroups: ["kueue.x-k8s.io", "autoscaling.x-k8s.io"]
     resources: ["*"]
     verbs: ["get", "list", "watch"]
+  # Kueue's visibility API: where a pending Workload sits in its LocalQueue.
+  # Without authentication Radar asks as itself; signed-in users are asked as
+  # themselves and need this through their own roles (Kueue aggregates it to view).
+  - apiGroups: ["visibility.kueue.x-k8s.io"]
+    resources: ["localqueues/pendingworkloads"]
+    verbs: ["get"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.kserve }}
   - apiGroups: ["serving.kserve.io"]
@@ -501,6 +589,21 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.flagger }}
+  - apiGroups: ["flagger.app"]
+    resources: ["canaries", "metrictemplates"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.k3sHelm }}
+  - apiGroups: ["helm.cattle.io"]
+    resources: ["helmcharts", "helmchartconfigs"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.systemUpgrade }}
+  - apiGroups: ["upgrade.cattle.io"]
+    resources: ["plans"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.opentelemetry }}
   - apiGroups: ["opentelemetry.io"]
     resources: ["*"]
@@ -526,9 +629,22 @@ rules:
     resources: ["*"]
     verbs: ["get", "list", "watch"]
   {{- end }}
+  {{- if .Values.rbac.crdGroups.secretsStoreCsi }}
+  - apiGroups: ["secrets-store.csi.x-k8s.io"]
+    resources: ["secretproviderclasses", "secretproviderclasspodstatuses"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
+  {{- if .Values.rbac.crdGroups.volumeSnapshots }}
+  - apiGroups: ["snapshot.storage.k8s.io"]
+    resources: ["volumesnapshots", "volumesnapshotcontents", "volumesnapshotclasses"]
+    verbs: ["get", "list", "watch"]
+  {{- end }}
   {{- if .Values.rbac.crdGroups.strimzi }}
   - apiGroups: ["strimzi.io", "kafka.strimzi.io"]
     resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["core.strimzi.io"]
+    resources: ["strimzipodsets"]
     verbs: ["get", "list", "watch"]
   {{- end }}
   {{- if .Values.rbac.crdGroups.tekton }}
@@ -567,12 +683,14 @@ rules:
   {{- end }}
 
   {{- if or (ne .Values.auth.mode "none") .Values.cloud.enabled }}
+  {{- if include "radar.userTokenMode" . | eq "false" }}
   # Auth: Impersonation permissions for user-scoped operations.
   # Required under cloud-mode too — the binary forces --auth-mode=proxy there
   # and impersonates Cloud-injected identities to the K8s API.
   - apiGroups: [""]
     resources: ["users", "groups"]
     verbs: ["impersonate"]
+  {{- end }}
   # Auth: SubjectAccessReview for per-user permission checks
   - apiGroups: ["authorization.k8s.io"]
     resources: ["subjectaccessreviews"]

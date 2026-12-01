@@ -32,8 +32,7 @@ type dynamicConfigRefContext struct {
 	certManagerClusterResourceNSNames []string
 }
 
-func listDynamicConfigObjectRefs(namespaces []string, opts dynamicConfigRefOptions) []bp.ConfigObjectRef {
-	cache := k8s.GetDynamicResourceCache()
+func listDynamicConfigObjectRefs(cache *k8s.DynamicResourceCache, namespaces []string, opts dynamicConfigRefOptions) []bp.ConfigObjectRef {
 	if cache == nil {
 		return nil
 	}
@@ -69,7 +68,7 @@ func listDynamicConfigObjectRefs(namespaces []string, opts dynamicConfigRefOptio
 		if handler == nil {
 			continue
 		}
-		items, err := cache.ListWatched(gvr)
+		items, err := cache.ListWatchedReadOnly(gvr)
 		if err != nil {
 			if !apierrors.IsForbidden(err) && !apierrors.IsUnauthorized(err) {
 				log.Printf("[audit] CRD config-ref scan: skipping %s/%s: %v", gvr.GroupResource(), gvr.Version, err)

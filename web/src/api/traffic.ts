@@ -1,9 +1,9 @@
 import { useCallback, useMemo } from 'react'
-import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { TrafficSourcesResponse, TrafficFlowsResponse, TrafficRecordsResponse } from '../types'
 import { fetchJSON as fetchApiJSON, useRadarFeature } from './client'
 import { shouldRetryRadarQuery } from './radarFeatures'
-import { apiUrl, getAuthHeaders, getCredentialsMode } from './config'
+import { apiUrl, automaticRequestHeaders, getAuthHeaders, getCredentialsMode } from './config'
 import { readErrorBody } from './httpErrors'
 
 async function fetchJSON<T>(path: string, signal?: AbortSignal): Promise<T> {
@@ -48,11 +48,18 @@ export async function fetchTrafficSources(queryClient: QueryClient, fresh: boole
 export async function detectTrafficSourcesAgain(queryClient: QueryClient): Promise<TrafficSourcesResponse> {
   // A pending fetch of the same key would otherwise be returned in its place.
   await queryClient.cancelQueries({ queryKey: ['traffic-sources'], exact: true })
-  return queryClient.fetchQuery({
+  let detectionSignal: AbortSignal | undefined
+  const sources = await queryClient.fetchQuery({
     queryKey: ['traffic-sources'],
-    queryFn: ({ signal }) => fetchTrafficSources(queryClient, true, signal),
+    queryFn: ({ signal }) => {
+      detectionSignal = signal
+      return fetchTrafficSources(queryClient, true, signal)
+    },
     staleTime: 0,
   })
+  // A cancelled fetch with cached data can resolve with the previous answer.
+  if (detectionSignal?.aborted) throw new CancelledError()
+  return sources
 }
 
 export function useTrafficSources() {
@@ -149,6 +156,7 @@ export interface TrafficEndpointPair {
   destination: TrafficEndpointRef
   port: number
   directionUnknown?: boolean
+  likelyOverlay?: boolean
 }
 
 /** The selection rides in the query string, URL-encoded. Proxies in front of
@@ -267,11 +275,12 @@ export function useRefetchTrafficSources() {
 }
 
 // Get traffic connection status
-export function useTrafficConnectionStatus() {
+export function useTrafficConnectionStatus(enabled = true) {
   return useQuery<TrafficConnectionInfo>({
     queryKey: ['traffic-connection'],
-    queryFn: () => fetchJSON('/traffic/connection'),
+    queryFn: ({ signal }) => fetchJSON('/traffic/connection', signal),
     staleTime: 5000, // 5 seconds
+    enabled,
   })
 }
 
@@ -279,12 +288,17 @@ export function useTrafficConnectionStatus() {
 export function useTrafficConnect() {
   const queryClient = useQueryClient()
 
-  return useMutation<TrafficConnectionInfo, Error>({
-    mutationFn: async () => {
+  // `automatic`: the page connected by itself, not for a click.
+  return useMutation<TrafficConnectionInfo, Error, { automatic?: boolean } | void>({
+    mutationFn: async (vars) => {
       const response = await fetch(apiUrl('/traffic/connect'), {
         method: 'POST',
         credentials: getCredentialsMode(),
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
+        headers: {
+          'Content-Type': 'application/json',
+          ...getAuthHeaders(),
+          ...(vars?.automatic ? automaticRequestHeaders() : {}),
+        },
       })
       if (!response.ok) {
         const error = await readErrorBody(response)

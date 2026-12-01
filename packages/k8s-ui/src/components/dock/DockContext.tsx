@@ -14,12 +14,21 @@ export interface DockTab {
   // Terminal / logs props
   namespace?: string
   podName?: string
+  podUID?: string
   containerName?: string
   containers?: string[]
+  /** Logs: which of `containers` are init containers, labelled in the selector. */
+  initContainers?: string[]
   /** Terminal: run this command instead of a shell (one argv element, e.g. "psql"). */
   shell?: string
   /** Terminal: a short line shown in the toolbar, e.g. what the session is connected to. */
   sessionNote?: string
+  /** Terminal: the host's cluster connection when the tab opened. A tab from
+   *  another connection is never reused, so reopening a terminal after that
+   *  connection closed gives a fresh tab. */
+  connectionId?: string
+  /** An already-created debug container. Reconnects use the reviewed connection. */
+  debugSession?: { connectionId?: string; apiBase: string; podUID: string; image: string }
   // Workload logs props
   workloadKind?: string
   workloadName?: string
@@ -40,6 +49,7 @@ export interface DockContextValue {
   isResizing: boolean
   addTab: (tab: Omit<DockTab, 'id'>) => string
   setTabTitle: (id: string, title: string, titleTooltip?: string) => void
+  setTerminalContainer: (id: string, name: string) => void
   removeTab: (id: string) => void
   setActiveTab: (id: string) => void
   toggleExpanded: () => void
@@ -58,7 +68,36 @@ let tabIdCounter = 0
 const DOCK_DEFAULT_HEIGHT = 400
 const DOCK_COLLAPSED_HEIGHT = 36
 
-export function DockProvider({ children }: { children: ReactNode }) {
+function matchesDockTab(t: DockTab, tabData: Omit<DockTab, 'id'>): boolean {
+  if (t.type !== tabData.type) return false
+  // Include orgId + clusterId so same-named pods/workloads on different clusters don't deduplicate
+  if (t.orgId !== tabData.orgId || t.clusterId !== tabData.clusterId) return false
+  if (t.type === 'workload-logs') {
+    return t.namespace === tabData.namespace &&
+           t.workloadKind === tabData.workloadKind &&
+           t.workloadName === tabData.workloadName
+  }
+  if (t.type === 'node-terminal') {
+    return t.nodeName === tabData.nodeName
+  }
+  if (t.type === 'local-terminal') {
+    return false // Allow multiple local terminals
+  }
+  if (t.type === 'traffic-flows') {
+    return true // Singleton — always reuse existing tab
+  }
+  if (t.podUID !== tabData.podUID || t.connectionId !== tabData.connectionId ||
+      t.debugSession?.podUID !== tabData.debugSession?.podUID ||
+      t.debugSession?.connectionId !== tabData.debugSession?.connectionId ||
+      t.debugSession?.apiBase !== tabData.debugSession?.apiBase) return false
+  return t.namespace === tabData.namespace &&
+         t.podName === tabData.podName &&
+         t.containerName === tabData.containerName &&
+         t.shell === tabData.shell
+}
+
+/** `connectionId` reports the host's current cluster connection; Pod terminal tabs record it. */
+export function DockProvider({ children, connectionId }: { children: ReactNode; connectionId?: () => string | undefined }) {
   const [tabs, setTabs] = useState<DockTab[]>([])
   const [activeTabId, setActiveTabId] = useState<string | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
@@ -70,30 +109,9 @@ export function DockProvider({ children }: { children: ReactNode }) {
   const tabsRef = useRef<DockTab[]>(tabs)
   useEffect(() => { tabsRef.current = tabs }, [tabs])
 
-  const addTab = useCallback((tabData: Omit<DockTab, 'id'>) => {
-    const existingTab = tabsRef.current.find(t => {
-      if (t.type !== tabData.type) return false
-      // Include orgId + clusterId so same-named pods/workloads on different clusters don't deduplicate
-      if (t.orgId !== tabData.orgId || t.clusterId !== tabData.clusterId) return false
-      if (t.type === 'workload-logs') {
-        return t.namespace === tabData.namespace &&
-               t.workloadKind === tabData.workloadKind &&
-               t.workloadName === tabData.workloadName
-      }
-      if (t.type === 'node-terminal') {
-        return t.nodeName === tabData.nodeName
-      }
-      if (t.type === 'local-terminal') {
-        return false // Allow multiple local terminals
-      }
-      if (t.type === 'traffic-flows') {
-        return true // Singleton — always reuse existing tab
-      }
-      return t.namespace === tabData.namespace &&
-             t.podName === tabData.podName &&
-             t.containerName === tabData.containerName &&
-             t.shell === tabData.shell
-    })
+  const addTab = useCallback((requested: Omit<DockTab, 'id'>) => {
+    const tabData = requested.type === 'terminal' && connectionId ? { ...requested, connectionId: connectionId() } : requested
+    const existingTab = tabsRef.current.find(tab => matchesDockTab(tab, tabData))
 
     if (existingTab) {
       if (tabData.type === 'terminal' && tabData.sessionNote !== undefined) {
@@ -112,7 +130,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
     setIsExpanded(true)
 
     return id
-  }, [])
+  }, [connectionId])
 
   const removeTab = useCallback((id: string) => {
     setTabs(prev => {
@@ -131,6 +149,22 @@ export function DockProvider({ children }: { children: ReactNode }) {
 
   const setTabTitle = useCallback((id: string, title: string, titleTooltip?: string) => {
     setTabs(prev => prev.map(tab => tab.id === id ? { ...tab, title, titleTooltip } : tab))
+  }, [])
+
+  const setTerminalContainer = useCallback((id: string, name: string) => {
+    const tab = tabsRef.current.find(item => item.id === id)
+    if (!tab || tab.type !== 'terminal' || tab.shell || tab.debugSession || tab.containerName === name) return
+    const target = { ...tab, containerName: name }
+    const existing = tabsRef.current.find(item => matchesDockTab(item, target))
+    if (existing) {
+      setActiveTabId(existing.id)
+      return
+    }
+    setTabs(prev => prev.map(item => {
+      if (item.id !== id) return item
+      const title = item.title === `${item.podName}/${item.containerName}` ? `${item.podName}/${name}` : item.title
+      return { ...item, containerName: name, title }
+    }))
   }, [])
 
   const setActiveTab = useCallback((id: string) => {
@@ -158,6 +192,7 @@ export function DockProvider({ children }: { children: ReactNode }) {
       isResizing,
       addTab,
       setTabTitle,
+      setTerminalContainer,
       removeTab,
       setActiveTab,
       toggleExpanded,
@@ -179,6 +214,15 @@ export function useDock() {
     throw new Error('useDock must be used within a DockProvider')
   }
   return context
+}
+
+/**
+ * Whether the dock's content is on screen. A collapsed dock keeps its tabs
+ * mounted and the selected one still reports itself active. Safe without a
+ * DockProvider ancestor (treated as shown).
+ */
+export function useDockContentVisible(): boolean {
+  return useContext(DockContext)?.isExpanded ?? true
 }
 
 /**
@@ -210,6 +254,7 @@ export function useOpenTerminal() {
   return (opts: {
     namespace: string
     podName: string
+    podUID?: string
     containerName: string
     containers: string[]
     orgId?: string
@@ -217,6 +262,7 @@ export function useOpenTerminal() {
     clusterName?: string
     shell?: string
     sessionNote?: string
+    debugSession?: DockTab['debugSession']
     title?: string
   }) => {
     const id = addTab({
@@ -226,8 +272,10 @@ export function useOpenTerminal() {
       podName: opts.podName,
       containerName: opts.containerName,
       containers: opts.containers,
+      podUID: opts.podUID,
       shell: opts.shell,
       sessionNote: opts.sessionNote,
+      debugSession: opts.debugSession,
       orgId: opts.orgId,
       clusterId: opts.clusterId,
       clusterName: opts.clusterName,
@@ -244,6 +292,7 @@ export function useOpenLogs() {
     podName: string
     containers: string[]
     containerName?: string
+    initContainers?: string[]
     orgId?: string
     clusterId?: string
     clusterName?: string
@@ -259,6 +308,7 @@ export function useOpenLogs() {
       podName: opts.podName,
       containerName: opts.containerName,
       containers: opts.containers,
+      initContainers: opts.initContainers,
       orgId: opts.orgId,
       clusterId: opts.clusterId,
       clusterName: opts.clusterName,

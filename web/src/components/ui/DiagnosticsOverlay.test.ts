@@ -27,6 +27,31 @@ const desktop: NonNullable<DiagnosticsSnapshot['desktop']> = {
   gpuPolicy: 'on-demand',
 }
 
+describe('formatForGitHub profiling state', () => {
+  it.each([
+    [true, 'true'],
+    [false, 'false'],
+    [undefined, 'unknown'],
+  ] as const)('reports %s as %s', (pprof, expected) => {
+    const md = formatForGitHub({
+      ...baseSnapshot,
+      config: {
+        port: 9280,
+        devMode: false,
+        timelineStorage: 'memory',
+        historyLimit: 10000,
+        debugEvents: false,
+        mcpEnabled: true,
+        mcpReadOnly: false,
+        hasPrometheusURL: false,
+        hasPrometheusHeaders: false,
+        pprof,
+      },
+    }, undefined, false)
+    expect(md).toContain(`Pprof: ${expected}`)
+  })
+})
+
 describe('formatEnvValue', () => {
   it('separates a variable that was never set from one set to empty', () => {
     // Only the second suppresses the desktop app's own WebKit defaults, so
@@ -92,9 +117,10 @@ describe('formatForGitHub kubeconfig section', () => {
 
     expect(md).toContain('Mode: `multi-source` | Files: 3 | Directory Files: 2 | Contexts (after source resolution): 7')
     expect(md).toContain('KUBECONFIG Captured From Shell: Yes | Ignored: Yes — directories-only configuration')
+    expect(md).toContain('Current Context Uses Exec: No')
   })
 
-  it('omits directory counts for environment path lists', () => {
+  it('omits directory counts and unobserved current-context auth', () => {
     const md = formatForGitHub({
       ...baseSnapshot,
       kubeconfig: {
@@ -105,11 +131,11 @@ describe('formatForGitHub kubeconfig section', () => {
         enrichedFromShell: false,
         kubeconfigEnvIgnored: false,
         kubeconfigEnvIgnoredReason: '',
-        currentContextUsesExec: true,
       },
     }, undefined, false)
 
     expect(md).toContain('Mode: `multi-env` | Files: 2 | Contexts (after source resolution): 4')
     expect(md).not.toContain('Directory Files:')
+    expect(md).not.toContain('Current Context Uses Exec:')
   })
 })

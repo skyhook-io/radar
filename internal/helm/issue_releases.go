@@ -57,16 +57,16 @@ var secretsResource = schema.GroupVersionResource{Version: "v1", Resource: "secr
 //
 // Unlike ListReleasesAcrossNamespaces, a namespace whose read fails does not
 // discard the others: their releases come back with a *PartialReadError.
-func (c *Client) ListIssueReleasesAcrossNamespaces(ctx context.Context, namespaces []string, username string, groups []string) ([]HelmRelease, error) {
+func (c *Client) ListIssueReleasesAcrossNamespaces(ctx context.Context, namespaces []string, user *pkgauth.User) ([]HelmRelease, error) {
+	c, ctx = c.capture(ctx)
 	if namespaces != nil && len(namespaces) == 0 {
 		return []HelmRelease{}, nil
 	}
-	contextName := k8s.GetContextName()
-	client, labelsClient, err := c.issueStorageClients(username, groups)
+	client, labelsClient, err := c.issueStorageClients(user)
 	if err != nil {
 		return nil, err
 	}
-	return listIssueReleasesWithClients(ctx, client, labelsClient, contextName, namespaces)
+	return c.memo().listIssueReleasesWithClients(ctx, client, labelsClient, namespaces)
 }
 
 // IssueReadDenied reports whether a failed ListIssueReleasesAcrossNamespaces
@@ -80,9 +80,11 @@ func IssueReadDenied(err error) bool {
 // ReleaseReadDeniedForCaller reports whether err is Kubernetes refusing the
 // caller's own read of release storage, as opposed to a failure of Radar's
 // access: rejected credentials (401), or a ServiceAccount without the
-// impersonate permission, which refuses every user the same way.
+// impersonate permission, which refuses every user the same way. Radar's own
+// refusal of a request without a user token isn't either: the caller's RBAC
+// was never asked.
 func ReleaseReadDeniedForCaller(err error) bool {
-	return err != nil && isReleaseReadForbidden(err) && !isImpersonationDenied(err)
+	return err != nil && isReleaseReadForbidden(err) && !isImpersonationDenied(err) && !k8s.IsUserTokenRequired(err.Error())
 }
 
 // isImpersonationDenied matches the API server refusing Radar's identity
@@ -100,30 +102,78 @@ func isImpersonationDenied(err error) bool {
 }
 
 // IssueReadUnchecked reports what a failed ListIssueReleasesAcrossNamespaces
-// leaves unchecked, if anything. A denial leaves nothing unchecked: the caller
-// may not read release Secrets, so it sees no Helm issues, like any other kind
-// it can't list. Neither does a caller that left, since nobody gets the
-// answer. Radar's own request deadline does: the caller is still waiting. A
-// *PartialReadError names the namespaces that failed; the releases returned
-// with it are still valid.
+// leaves unchecked, if anything. A caller denied all of it gets no Helm issues,
+// and is told, because the Helm view still lists releases for them and "no
+// issues" would otherwise read as those releases being fine. A caller that left
+// leaves nothing unchecked, since nobody gets the answer. Radar's own request
+// deadline does: the caller is still waiting. A *PartialReadError names the
+// namespaces that failed; the releases returned with it are still valid.
 func IssueReadUnchecked(ctx context.Context, err error) (issuesapi.UncheckedSource, bool) {
-	if err == nil || ReleaseReadDeniedForCaller(err) || errors.Is(ctx.Err(), context.Canceled) {
+	if err == nil || errors.Is(ctx.Err(), context.Canceled) {
 		return issuesapi.UncheckedSource{}, false
 	}
-	unchecked := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: issueReadReason(err)}
+	// A partial read comes first: it wraps the first namespace's error, which
+	// can itself be a denial, and it names only the namespaces that failed.
 	var partial *PartialReadError
 	if errors.As(err, &partial) {
+		unchecked := issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(partial.Err)}
 		unchecked.Namespaces = slices.Clone(partial.Namespaces)
 		slices.Sort(unchecked.Namespaces)
 		// The namespaces share one entry, so a specific reason is only
 		// honest when every one of them failed for it.
 		for _, e := range partial.Errs {
-			if issueReadReason(e) != unchecked.Reason {
+			if uncheckedReason(e) != unchecked.Reason {
 				unchecked.Reason = issuesapi.UncheckedReasonReadFailed
 				break
 			}
 		}
+		return unchecked, true
 	}
+	return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: uncheckedReason(err)}, true
+}
+
+func uncheckedReason(err error) issuesapi.UncheckedReason {
+	if ReleaseReadDeniedForCaller(err) {
+		return issuesapi.UncheckedReasonCallerAccessDenied
+	}
+	return issueReadReason(err)
+}
+
+// AddUnreadNamespaces adds to an Issues read's unchecked entry the namespaces
+// the read never tried: the storage scope left them out because the caller
+// can't list Secrets there (checked) or because that check went unanswered
+// (not checked). A read that already left everything unchecked stays so, with
+// the generic reason if the two reasons differ.
+func AddUnreadNamespaces(unchecked issuesapi.UncheckedSource, incomplete bool, unread []string, checked bool) (issuesapi.UncheckedSource, bool) {
+	// A refusal can't be blamed on the caller when a check behind the storage
+	// scope went unanswered: the namespaces it would have allowed were never
+	// read. That holds even when the scope left nothing out, as when no check
+	// succeeded and the read fell back to one cluster-wide list.
+	if !checked && incomplete && unchecked.Reason == issuesapi.UncheckedReasonCallerAccessDenied {
+		unchecked.Reason = issuesapi.UncheckedReasonReadFailed
+	}
+	if len(unread) == 0 {
+		return unchecked, incomplete
+	}
+	reason := issuesapi.UncheckedReasonCallerAccessDenied
+	if !checked {
+		reason = issuesapi.UncheckedReasonReadFailed
+	}
+	if !incomplete {
+		namespaces := slices.Clone(unread)
+		slices.Sort(namespaces)
+		return issuesapi.UncheckedSource{Source: issuesapi.UncheckedSourceHelm, Reason: reason, Namespaces: namespaces}, true
+	}
+	// One entry covers both, so a specific reason holds only when they share it.
+	if unchecked.Reason != reason {
+		unchecked.Reason = issuesapi.UncheckedReasonReadFailed
+	}
+	if len(unchecked.Namespaces) == 0 {
+		return unchecked, true
+	}
+	unchecked.Namespaces = append(slices.Clone(unchecked.Namespaces), unread...)
+	slices.Sort(unchecked.Namespaces)
+	unchecked.Namespaces = slices.Compact(unchecked.Namespaces)
 	return unchecked, true
 }
 
@@ -157,7 +207,7 @@ func ReportIssueRead(ctx context.Context, err error, username string, groups []s
 	switch {
 	case errors.Is(ctx.Err(), context.Canceled):
 		// The caller went away; nobody is left to tell.
-	case ReleaseReadDeniedForCaller(err):
+	case unchecked.Reason == issuesapi.UncheckedReasonCallerAccessDenied:
 		if _, seen := issueReadDeniedLogged.LoadOrStore(pkgauth.IdentityCacheKey(username, groups), struct{}{}); !seen {
 			// Without this a cluster with no Secret-read binding would drop
 			// Helm alerts with no trace anywhere.
@@ -192,33 +242,27 @@ func issueReadFailureClass(err error) string {
 // Only a caller denial skips a namespace here. Any other failure is recorded
 // against its namespace, and the rest are still read, so one failing namespace
 // can't hide the issues of the others.
-func listIssueReleasesWithClients(ctx context.Context, client kubernetes.Interface, labelsClient metadata.Interface, contextName string, namespaces []string) ([]HelmRelease, error) {
-	return listReleaseRows(ctx, contextName, namespaces, false, true, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
+func (m *UninstallMemo) listIssueReleasesWithClients(ctx context.Context, client kubernetes.Interface, labelsClient metadata.Interface, namespaces []string) ([]HelmRelease, error) {
+	return m.listReleaseRows(ctx, namespaces, false, nil, true, ReleaseReadDeniedForCaller, func(ctx context.Context, namespace string) (*helmReleaseStorageSnapshot, error) {
 		snapshot, skipped, err := helmIssueStorageSnapshot(ctx, client, labelsClient, namespace)
 		if err != nil {
 			return nil, err
 		}
-		forgetUninstallStarts(contextName, skipped)
+		m.forgetUninstallStarts(skipped)
 		return snapshot, nil
 	})
 }
 
 // issueStorageClients builds the label and Secret clients from one config,
 // so a context switch between the two lists can't send them to different
-// clusters. Like storageClient, it uses c's own rest.Config when it has one,
-// else Radar's current cluster.
-func (c *Client) issueStorageClients(username string, groups []string) (kubernetes.Interface, metadata.Interface, error) {
-	c.mu.RLock()
-	restConfig := c.restConfig
-	c.mu.RUnlock()
-	if restConfig == nil {
-		restConfig = k8s.GetConfig()
-	}
+// clusters.
+func (c *Client) issueStorageClients(user *pkgauth.User) (kubernetes.Interface, metadata.Interface, error) {
+	restConfig := c.config()
 	if restConfig == nil {
 		return nil, nil, fmt.Errorf("kubernetes config not initialized for release storage lookup")
 	}
-	if username != "" {
-		restConfig = pkgauth.ImpersonatedConfig(restConfig, username, groups)
+	if user != nil {
+		restConfig = k8s.UserRESTConfig(restConfig, user)
 	}
 	client, err := kubernetes.NewForConfig(restConfig)
 	if err != nil {
@@ -315,8 +359,8 @@ func helmIssueStorageSnapshot(ctx context.Context, client kubernetes.Interface, 
 // forgetUninstallStarts does for skipped releases what analyzeReleaseHistory
 // does for a release whose newest revision is not uninstalling: it clears the
 // release's uninstall start.
-func forgetUninstallStarts(contextName string, skipped []storedRelease) {
-	if len(skipped) == 0 || contextName != k8s.GetContextName() {
+func (m *UninstallMemo) forgetUninstallStarts(skipped []storedRelease) {
+	if len(skipped) == 0 {
 		return
 	}
 	now := time.Now()
@@ -325,7 +369,7 @@ func forgetUninstallStarts(contextName string, skipped []storedRelease) {
 		if action.ListAll&action.ListAll.FromName(rel.status) == 0 {
 			continue
 		}
-		key := uninstallStartKey{context: contextName, storageNamespace: rel.namespace, name: rel.name}
-		uninstallStarts.observe(key, helmhistory.Revision{Revision: rel.revision, Status: rel.status}, now)
+		key := uninstallStartKey{storageNamespace: rel.namespace, name: rel.name}
+		m.observe(key, helmhistory.Revision{Revision: rel.revision, Status: rel.status}, now)
 	}
 }

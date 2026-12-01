@@ -26,7 +26,7 @@ func TestMCPRelatedIssuesAuthorizeNodeClassSubject(t *testing.T) {
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", karpenter.Group, "nodepools", "", true)
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
-	getPermCache().Set("alice", nil, perms)
+	seedTestPermCache("alice", nil, perms)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 	access := issueRelatedResourceAccess(ctx)
 
@@ -58,7 +58,7 @@ func TestMCPRelatedIssuesAuthorizeMissingNodeClassEvidence(t *testing.T) {
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("get", karpenter.Group, "nodepools", "", true)
 	perms.SetCanI("get", "karpenter.k8s.aws", "ec2nodeclasses", "", false)
-	getPermCache().Set("alice", nil, perms)
+	seedTestPermCache("alice", nil, perms)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 	access := issueRelatedResourceAccess(ctx)
 	pool := issues.Ref{Group: karpenter.Group, Kind: karpenter.NodePoolKind, Name: "compute"}
@@ -100,7 +100,7 @@ func TestTerminationInventoryFollowsReadGranularity(t *testing.T) {
 	initMCPRelatedIssueAuthDiscovery(t)
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "inventory-reader"})
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"team"}}
-	getPermCache().Set("inventory-reader", nil, perms)
+	seedTestPermCache("inventory-reader", nil, perms)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 	access := issueEvidenceAccess(ctx)
 	for _, resource := range []struct{ group, resource string }{
@@ -113,6 +113,16 @@ func TestTerminationInventoryFollowsReadGranularity(t *testing.T) {
 		if access(issues.EvidenceRead{Group: resource.group, Resource: resource.resource, Namespace: "other", Verb: "list"}) {
 			t.Fatalf("another namespace's inventory was authorized: %+v", resource)
 		}
+	}
+	// A Velero storage location is read as its kind is: namespace access does not authorize it.
+	bsl := issues.EvidenceRead{Group: "velero.io", Resource: "backupstoragelocations", Namespace: "team", Verb: "list"}
+	perms.SetCanI("list", "velero.io", "backupstoragelocations", "team", false)
+	if access(bsl) {
+		t.Fatal("namespace access must not authorize a Velero storage location read")
+	}
+	perms.SetCanI("list", "velero.io", "backupstoragelocations", "team", true)
+	if !access(bsl) {
+		t.Fatal("a caller who may list storage locations must see findings resting on them")
 	}
 	for _, resource := range []struct{ group, resource string }{
 		{karpenter.Group, "nodepools"}, {"", "pods"}, {"apps", "deployments"}, {"apps", "statefulsets"}, {"apps", "daemonsets"},
@@ -162,7 +172,7 @@ func TestMCPIssuesHandlerUsesTerminationReadGranularity(t *testing.T) {
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "termination-reader"})
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	perms.SetCanI("get", gvr.Group, gvr.Resource, "team", true)
-	getPermCache().Set("termination-reader", nil, perms)
+	seedTestPermCache("termination-reader", nil, perms)
 	t.Cleanup(func() { getPermCache().Invalidate() })
 
 	for _, allowed := range []bool{false, true} {

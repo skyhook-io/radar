@@ -9,12 +9,14 @@ import { nonEmptyString, record, stringArray } from "../parse";
 import {
   type InvestigationEvidenceRelevance,
   type InvestigationEvidenceSource,
+  type InvestigationHelmController,
   type InvestigationHelmOperation,
   type InvestigationHelmOwnedResource,
   type InvestigationHelmRelease,
   InvestigationHelmRevision,
   InvestigationHelmHook,
 } from "../types";
+import { adaptListHelmReleases } from "./listings";
 
 function helmOwnedResource(
   value: unknown,
@@ -35,6 +37,7 @@ function helmOwnedResource(
     "message",
     "summary",
     "issue",
+    "statusUnread",
   ] as const) {
     if (candidate[field] !== undefined && typeof candidate[field] !== "string")
       return undefined;
@@ -124,12 +127,61 @@ function helmOperation(value: unknown): InvestigationHelmOperation | undefined {
     return undefined;
   return candidate as unknown as InvestigationHelmOperation;
 }
+// The release manages the target when the target is among the resources
+// Helm rendered for it; a release is never the investigated object itself.
+// Without an API version the owned row cannot tell colliding kinds apart
+// (CNPG vs CAPI Cluster), so it establishes nothing.
+function releaseRelevance(
+  builder: ProjectionBuilder,
+  resources: readonly InvestigationHelmOwnedResource[],
+): InvestigationEvidenceRelevance {
+  return resources.some(
+    (owned) =>
+      owned.apiVersion !== undefined &&
+      resourceMatchesTarget(builder.target, {
+        kind: owned.kind,
+        group: apiVersionToGroup(owned.apiVersion),
+        namespace: owned.namespace || undefined,
+        name: owned.name,
+      }),
+  )
+    ? "producer-related"
+    : "broader";
+}
+
 export function adaptHelmRelease(
   builder: ProjectionBuilder,
   source: InvestigationEvidenceSource,
   payload: unknown,
 ): void {
   const value = record(payload);
+  // Without Helm's Secrets the release comes from its objects, with no status
+  // or history: it reads as list_helm_releases' observed rows do. The call's
+  // namespace is where Helm stores the release, which a Flux HelmRelease can
+  // set apart from the release's own, so the card is scoped to the release.
+  const observed = record(value?.observed);
+  if (value && observed && nonEmptyString(value.summary)) {
+    adaptListHelmReleases(
+      builder,
+      {
+        ...source,
+        args: JSON.stringify({
+          namespace: observed.namespace,
+          name: observed.name,
+        }),
+      },
+      { summary: value.summary, releases: [], observed: [observed] },
+      releaseRelevance(
+        builder,
+        (Array.isArray(observed.resources) ? observed.resources : [])
+          .map(helmOwnedResource)
+          .filter((item): item is InvestigationHelmOwnedResource =>
+            Boolean(item),
+          ),
+      ),
+    );
+    return;
+  }
   if (
     !value ||
     !nonEmptyString(value.name) ||
@@ -156,6 +208,13 @@ export function adaptHelmRelease(
       invalidPayload(builder, source);
       return;
     }
+  }
+  if (
+    (value.managedByFlux !== undefined && typeof value.managedByFlux !== "boolean") ||
+    (value.managedByK3s !== undefined && typeof value.managedByK3s !== "boolean")
+  ) {
+    invalidPayload(builder, source);
+    return;
   }
   const resourcesRaw =
     value.resources === undefined || value.resources === null
@@ -199,30 +258,22 @@ export function adaptHelmRelease(
     resourceHealth: value.resourceHealth as string | undefined,
     healthIssue: value.healthIssue as string | undefined,
     healthSummary: value.healthSummary as string | undefined,
+    ...(typeof value.statusUnreadCount === "number" &&
+    value.statusUnreadCount > 0
+      ? { statusUnreadCount: value.statusUnreadCount }
+      : {}),
+    ...(value.managedByFlux === true ? { managedByFlux: true } : {}),
+    ...(value.managedByK3s === true ? { managedByK3s: true } : {}),
     managedByFluxHelmRelease: value.managedByFluxHelmRelease as
       string | undefined,
+    ...releaseControllerField(value.controller),
     lastOperation,
     resources,
     ...(history ? { history } : {}),
     ...(hooks ? { hooks } : {}),
     ...(values ? { values } : {}),
   };
-  // The release manages the target when the target is among the resources
-  // Helm rendered for it; a release is never the investigated object itself.
-  // Without an API version the owned row cannot tell colliding kinds apart
-  // (CNPG vs CAPI Cluster), so it establishes nothing.
-  const relevance: InvestigationEvidenceRelevance = resources.some(
-    (owned) =>
-      owned.apiVersion !== undefined &&
-      resourceMatchesTarget(builder.target, {
-        kind: owned.kind,
-        group: apiVersionToGroup(owned.apiVersion),
-        namespace: owned.namespace || undefined,
-        name: owned.name,
-      }),
-  )
-    ? "producer-related"
-    : "broader";
+  const relevance = releaseRelevance(builder, resources);
   const status = release.status.toLowerCase();
   const operationFailed =
     lastOperation?.status === "failed" ||
@@ -274,4 +325,18 @@ export function adaptHelmRelease(
       builder.limit(source, label, message, "error");
     }
   }
+}
+
+// controller is kept only when it names an object; any tool counts.
+function releaseControllerField(value: unknown): { controller?: InvestigationHelmController } {
+  const v = record(value);
+  if (!v) return {};
+  const { tool, kind, name, namespace } = v;
+  if (!nonEmptyString(tool) || !nonEmptyString(kind) || !nonEmptyString(name)) return {};
+  const ref = record(v.valuesRef);
+  const values =
+    ref && ref.exists === true && nonEmptyString(ref.kind) && nonEmptyString(ref.name)
+      ? `${ref.kind} ${typeof ref.namespace === "string" ? ref.namespace : ""}/${ref.name}`
+      : undefined;
+  return { controller: { tool, kind, name, namespace: typeof namespace === "string" ? namespace : "", ...(values ? { values } : {}) } };
 }

@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/hpadiag"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 	k8score "github.com/skyhook-io/radar/pkg/k8score"
 )
 
@@ -58,6 +59,7 @@ const (
 	KindNodeClass                      NodeKind = "NodeClass"            // Karpenter NodeClass (EC2NodeClass, AKSNodeClass, etc.)
 	KindScaledObject                   NodeKind = "ScaledObject"         // KEDA ScaledObject
 	KindScaledJob                      NodeKind = "ScaledJob"            // KEDA ScaledJob
+	KindJobSet                         NodeKind = "JobSet"               // jobset.x-k8s.io JobSet
 	KindGatewayClass                   NodeKind = "GatewayClass"         // Gateway API GatewayClass
 	KindVirtualService                 NodeKind = "VirtualService"       // Istio VirtualService
 	KindDestinationRule                NodeKind = "DestinationRule"      // Istio DestinationRule
@@ -169,14 +171,16 @@ type Node struct {
 
 // Edge represents a connection between two nodes
 type Edge struct {
-	ID                string   `json:"id"`
-	Source            string   `json:"source"`
-	Target            string   `json:"target"`
-	Type              EdgeType `json:"type"`
-	Label             string   `json:"label,omitempty"`
-	Partial           bool     `json:"partial,omitempty"`
-	SkipIfKindVisible string   `json:"skipIfKindVisible,omitempty"` // Hide this edge if this kind is visible (for shortcut edges)
-	PolicyEffect      string   `json:"policyEffect,omitempty"`      // "allowed", "blocked", or "unprotected" — set when ShowPolicyEffect is true
+	ID     string   `json:"id"`
+	Source string   `json:"source"`
+	Target string   `json:"target"`
+	Type   EdgeType `json:"type"`
+	Label  string   `json:"label,omitempty"`
+	// Partial marks a protects edge from a staged policy, which previews
+	// what it would select and enforces nothing.
+	Partial           bool   `json:"partial,omitempty"`
+	SkipIfKindVisible string `json:"skipIfKindVisible,omitempty"` // Hide this edge if this kind is visible (for shortcut edges)
+	PolicyEffect      string `json:"policyEffect,omitempty"`      // "allowed", "blocked", or "unprotected" — set when ShowPolicyEffect is true
 }
 
 // PolicyEffect constants for edge annotation
@@ -394,7 +398,7 @@ type BuildOptions struct {
 	IncludePVCs          bool     // Include PersistentVolumeClaim nodes
 	IncludeReplicaSets   bool     // Include ReplicaSet nodes (noisy intermediate objects)
 	IncludeGenericCRDs   bool     // Include CRDs with owner refs to topology nodes (default: true)
-	ForRelationshipCache bool     // Retain full template/Pod facts and skip the large-cluster guard for resource reads
+	ForRelationshipCache bool     // Retain full template/Pod facts and skip the large-cluster guard for internal graph consumers
 	ShowPolicyEffect     bool     // Evaluate NetworkPolicies and annotate edges with allow/block/unprotected
 	SummaryMode          bool     // Collapse the pod tier into per-workload/service counts (set by Build when estimate ≥ SummaryModeThreshold)
 }
@@ -415,9 +419,12 @@ func (opts BuildOptions) MatchesNamespaceFilter(ns string) bool {
 	return MatchesNamespace(opts.Namespaces, ns)
 }
 
-// RelationshipBuildOptions retains the complete cached graph for relationship
-// projection. A root's namespace is not a visibility boundary: controllers may
-// explicitly reference another namespace. Callers must authorize emitted refs.
+// RelationshipBuildOptions retains complete graph facts for graph-based
+// relationship projection. A root's namespace is not a visibility boundary:
+// controllers may explicitly reference another namespace. Authorize emitted refs.
+//
+// Deprecated: Use caller-scoped relation families for resource reads. Display
+// and other graph consumers should choose their own BuildOptions.
 func RelationshipBuildOptions() BuildOptions {
 	opts := DefaultBuildOptions()
 	opts.IncludeReplicaSets = true
@@ -445,7 +452,21 @@ type ResourceRef struct {
 	Namespace string `json:"namespace"`
 	Name      string `json:"name"`
 	Group     string `json:"group,omitempty"` // API group for CRDs (e.g., "cert-manager.io")
+	// State says what Radar knows about a reference the subject's own spec
+	// declares, when that isn't simply that the target is readable:
+	// ResourceStateDenied when the caller may not read it, or
+	// ResourceStateAccessUnverified when Radar couldn't check the caller's
+	// access to it. Only the name
+	// is known then, not whether the target exists or its state. Empty means
+	// no qualifier was recorded, which is not proof the target exists.
+	State string `json:"state,omitempty"`
 }
+
+// The values of ResourceRef.State.
+const (
+	ResourceStateDenied           = "denied"
+	ResourceStateAccessUnverified = "access_unverified"
+)
 
 type ReflectionRelationships struct {
 	Source                *ResourceRef  `json:"source,omitempty"`
@@ -465,15 +486,52 @@ type Relationships struct {
 	// Reflection distinguishes reflection links also retained in ConfigRefs/Consumers.
 	Reflection *ReflectionRelationships `json:"reflection,omitempty"`
 
-	Owner           *ResourceRef  `json:"owner,omitempty"`      // Parent via ownerReference (manages edge)
-	Deployment      *ResourceRef  `json:"deployment,omitempty"` // Grandparent Deployment (for Pods owned by ReplicaSets)
-	Children        []ResourceRef `json:"children,omitempty"`   // Resources this owns (manages edge)
-	Services        []ResourceRef `json:"services,omitempty"`   // Core Services selecting/exposing this
-	Ingresses       []ResourceRef `json:"ingresses,omitempty"`  // Ingresses routing to this
-	Gateways        []ResourceRef `json:"gateways,omitempty"`   // Gateway API Gateways routing to this
-	Routes          []ResourceRef `json:"routes,omitempty"`     // Recognized upstream routes routing to this
-	ConfigRefs      []ResourceRef `json:"configRefs,omitempty"` // ConfigMaps/Secrets used by this
-	Consumers       []ResourceRef `json:"consumers,omitempty"`  // For ConfigMap/Secret: workloads that reference this
+	// Owner is the owner Kubernetes acts through: the controller reference,
+	// else the only reference. Owners are every owner reference that resolves
+	// to an existing owner, Children every object whose owner reference
+	// resolves to this one. With Ownership set they come from owner
+	// references; without it, from the topology's manages edges.
+	Owner      *ResourceRef  `json:"owner,omitempty"`
+	Owners     []ResourceRef `json:"owners,omitempty"`
+	Deployment *ResourceRef  `json:"deployment,omitempty"` // Grandparent Deployment (for Pods owned by ReplicaSets)
+	Children   []ResourceRef `json:"children,omitempty"`
+	// OlderRevisions are Children kept apart because they only keep
+	// history: ReplicaSets that run no Pods and aren't their owner's current
+	// revision. See SplitOlderRevisions.
+	OlderRevisions []ResourceRef `json:"olderRevisions,omitempty"`
+	// Managers and Manages are management without an owner reference: GitOps
+	// member lists, class bindings, spec and status references. They never
+	// mean garbage collection. Set only with Ownership. ApplyOwner instead
+	// fills Managers with residual spec controllers and leaves Manages empty.
+	Managers []ResourceRef `json:"managers,omitempty"`
+	Manages  []ResourceRef `json:"manages,omitempty"`
+	// Ownership says how complete the owner-reference answers are.
+	Ownership *OwnershipCoverage `json:"ownership,omitempty"`
+	// ControllerChain is the resource's controller chain as the caller
+	// reads it, for the resource contexts' top owner. Set only with
+	// Ownership; not on the wire.
+	ControllerChain *ControllerChain `json:"-"`
+	// OtherManagersIncomplete records unavailable spec-management sources;
+	// denied sources are hidden without disclosing that they exist.
+	OtherManagersIncomplete bool `json:"-"`
+	// manageSources and manageTargets are the resources this one's manages
+	// edges come from and go to, which ApplyOwnership sorts into ownership,
+	// management and display shortcuts.
+	manageSources, manageTargets []ResourceRef
+
+	Services  []ResourceRef `json:"services,omitempty"`  // Core Services selecting this, or a Rollout's traffic Services
+	Ingresses []ResourceRef `json:"ingresses,omitempty"` // Ingresses routing to this
+	Gateways  []ResourceRef `json:"gateways,omitempty"`  // Gateway API Gateways routing to this
+	Routes    []ResourceRef `json:"routes,omitempty"`    // Recognized upstream routes routing to this
+	// ConfigRefs are what configures this: ConfigMaps, Secrets and the
+	// ServiceAccount it names, and the templates, classes, issuers, sources
+	// and middlewares a custom resource names. Consumers are the reverse.
+	ConfigRefs []ResourceRef `json:"configRefs,omitempty"`
+	Consumers  []ResourceRef `json:"consumers,omitempty"`
+	// Dependencies are what this needs to reconcile, such as a Flux source,
+	// a cert-manager Issuer or a KEDA TriggerAuthentication; Dependents are
+	// the reverse. A relation can fill these and ConfigRefs/Consumers at
+	// once, so clients that show both drop the overlap.
 	Dependencies    []ResourceRef `json:"dependencies,omitempty"`
 	Dependents      []ResourceRef `json:"dependents,omitempty"`
 	Scalers         []ResourceRef `json:"scalers,omitempty"`         // HPA/ScaledObject/ScaledJob scaling this
@@ -512,39 +570,249 @@ type Relationships struct {
 	// field). Direct claims come from pod.Spec.ResourceClaims; template-generated
 	// claim names resolve via pod.Status.ResourceClaimStatuses.
 	ResourceClaims []ResourceRef `json:"resourceClaims,omitempty"`
-	// ManagedBy walks the owner-ref chain up to the topmost meaningful manager
-	// — ArgoCD Application > Flux Kustomization/HelmRelease > Helm release >
-	// topmost K8s owner (Deployment > ReplicaSet > Pod). Empty when no
-	// meaningful manager is detectable.
+	// ManagedBy is a navigation hint, not the weighed answer (that is
+	// Ownership.Manager): the GitOps or Helm manager the object's own labels
+	// and annotations name, else its topmost readable controller (Deployment
+	// > ReplicaSet > Pod), else its other managers. Empty when none is found.
 	ManagedBy []ResourceRef `json:"managedBy,omitempty"`
 }
 
 // CertificateInfo holds parsed X.509 certificate metadata for a single certificate.
 type CertificateInfo struct {
-	Subject      string   `json:"subject"`
-	SANs         []string `json:"sans,omitempty"`
-	Issuer       string   `json:"issuer"`
-	SelfSigned   bool     `json:"selfSigned,omitempty"`
-	KeyType      string   `json:"keyType"`
-	SerialNumber string   `json:"serialNumber"`
-	NotBefore    string   `json:"notBefore"`
-	NotAfter     string   `json:"notAfter"`
-	DaysLeft     int      `json:"daysLeft"`
-	Expired      bool     `json:"expired,omitempty"`
+	Subject       string   `json:"subject"`
+	Organizations []string `json:"organizations,omitempty"`
+	SANs          []string `json:"sans,omitempty"`
+	Issuer        string   `json:"issuer"`
+	SelfSigned    bool     `json:"selfSigned,omitempty"`
+	KeyType       string   `json:"keyType"`
+	SerialNumber  string   `json:"serialNumber"`
+	NotBefore     string   `json:"notBefore"`
+	NotAfter      string   `json:"notAfter"`
+	DaysLeft      int      `json:"daysLeft"`
+	Expired       bool     `json:"expired,omitempty"`
 }
 
-// SecretCertificateInfo holds parsed certificate data for a TLS secret.
-// Certificates are in PEM order (leaf-first: index 0 is the server cert, subsequent entries are intermediates/root).
+// SecretCertificateInfo preserves the TLS Secret's tls.crt chain in Certificates.
+// AdditionalKeys holds chains found elsewhere, including all keys of other Secret types.
 type SecretCertificateInfo struct {
-	Certificates []CertificateInfo `json:"certificates"`
+	Certificates   []CertificateInfo            `json:"certificates"`
+	AdditionalKeys map[string][]CertificateInfo `json:"additionalKeys,omitempty"`
 }
 
-// CascadeDeletePreview reports graph management relationships that deletion may affect.
-// It does not predict garbage collection or controller-specific pruning.
+// CascadeDeletePreview reports deletion evidence. Basis ownerReferences marks
+// the cache-backed projection; without it Dependents are legacy graph links.
+// Coverage is absent when no ownership projection was possible. NotEnumerated
+// names deletion mechanisms outside the projection, never empty sets of objects.
 type CascadeDeletePreview struct {
-	Root         ResourceRef   `json:"root"`
-	RootResolved bool          `json:"rootResolved"`
-	Dependents   []ResourceRef `json:"dependents"`
+	MayReclaimStorage bool `json:"-"`
+	// Propagation is the normal-delete policy. Dependents project cascading
+	// collection; Orphan preserves them unless force removes the orphan finalizer.
+	Propagation        string              `json:"propagation,omitempty"`
+	Root               ResourceRef         `json:"root"`
+	RootResolved       bool                `json:"rootResolved"`
+	Dependents         []ResourceRef       `json:"dependents"`
+	Basis              string              `json:"basis,omitempty"`
+	PossibleDependents []ResourceRef       `json:"possibleDependents,omitempty"`
+	Coverage           *ChildrenCoverage   `json:"coverage,omitempty"`
+	UnavailableReason  string              `json:"unavailableReason,omitempty"`
+	ControllerTeardown *ControllerTeardown `json:"controllerTeardown,omitempty"`
+	NotEnumerated      []string            `json:"notEnumerated,omitempty"`
+}
+
+// OwnershipCoverage says how complete a resource's owner-reference and
+// recorded-membership answers are. With UnavailableReason set nothing else is
+// answered, so an empty field there says nothing. Otherwise an omitted count
+// or flag is zero, and an omitted Manages or Managers means there was nothing
+// to qualify.
+type OwnershipCoverage struct {
+	// PrimaryOwnerState is the state of the owner reference when Owner is empty:
+	// "gone" or "replaced" when it names a deleted owner, "withheld" when the
+	// caller may not read the owner, "unknown", "unresolvable", "excluded"
+	// when it names an Event, or "several" when there are several references
+	// and none is a controller. Empty when there is no owner reference, or
+	// Owner is set.
+	PrimaryOwnerState string `json:"primaryOwnerState,omitempty"`
+	// OwnerRef is the owner the reference names when it is gone, replaced or
+	// unknown: the object's own metadata names it.
+	OwnerRef *ResourceRef `json:"ownerRef,omitempty"`
+	// OwnerReason is a readreason code saying why an "unknown" owner couldn't
+	// be checked.
+	OwnerReason string `json:"ownerReason,omitempty"`
+	// Children says how complete Children and OlderRevisions are together.
+	Children ChildrenCoverage `json:"children"`
+	// Manages is set for a GitOps manager kind whose status lists its
+	// members, whether or not that list could be read.
+	Manages *MembersCoverage `json:"manages,omitempty"`
+	// Managers is set when the search for the GitOps managers whose status
+	// lists the resource, for Managers, couldn't settle every one the caller
+	// may read.
+	Managers *ManagersCoverage `json:"managers,omitempty"`
+	// Manager is what manages the resource, from the evidence on it or, when
+	// that doesn't settle it, on its nearest controller ancestor. Absent means
+	// no answer (an older Radar, or UnavailableReason), never "none".
+	Manager *ManagerAnswer `json:"manager,omitempty"`
+	// UnavailableReason is a reason code when Radar couldn't answer at all.
+	UnavailableReason string `json:"unavailableReason,omitempty"`
+}
+
+// ChildrenCoverage says how complete a resource's Children and
+// OlderRevisions are, together: OlderRevisions only sets some of them apart.
+type ChildrenCoverage struct {
+	// Complete: Children and OlderRevisions are every child the caller may
+	// read.
+	Complete bool `json:"complete"`
+	// NotChecked are the kinds and namespaces Radar couldn't search, and why.
+	NotChecked []OwnershipGap `json:"notChecked,omitempty"`
+	// Truncated: there were more children than the response lists; the cap
+	// applies before OlderRevisions are set apart.
+	Truncated bool `json:"truncated,omitempty"`
+	// Narrowed: the caller wasn't known to read everywhere children could be,
+	// so Children are the ones it may read.
+	Narrowed bool `json:"narrowed,omitempty"`
+}
+
+// OwnershipGap is a kind that Radar couldn't read, with a readreason code
+// saying why, from Radar's caches or the caller's access: in Namespace, or
+// with no Namespace in several namespaces, every one, or the cluster for a
+// cluster-scoped kind. An empty Kind stands for kinds discovery didn't list;
+// an empty Group is the core group.
+type OwnershipGap struct {
+	Group     string `json:"group,omitempty"`
+	Kind      string `json:"kind,omitempty"`
+	Namespace string `json:"namespace,omitempty"`
+	Reason    string `json:"reason"`
+}
+
+// ManagersCoverage says which GitOps managers the search for the resource's
+// Managers couldn't settle.
+type ManagersCoverage struct {
+	// Unreadable managers have a member list Radar can't read, so any of them
+	// may list the resource.
+	Unreadable int `json:"unreadable,omitempty"`
+	// Remote managers list an object at the resource's coordinates, in a
+	// cluster Radar can't confirm is this one.
+	Remote int `json:"remote,omitempty"`
+	// NotChecked are the manager kinds and namespaces Radar couldn't search,
+	// and why.
+	NotChecked []OwnershipGap `json:"notChecked,omitempty"`
+}
+
+// ManagerAnswer is what manages a resource: the managers whose status lists
+// name it and what its own metadata claims. It names no winner the evidence
+// doesn't support: a disagreement stays one.
+type ManagerAnswer struct {
+	// State sums up the evidence, counting claims as docs/ownership.md says
+	// (never a copied one; a native Helm release's only without other
+	// evidence): "agree" (one list names it and every claim names that
+	// manager), "listed" (one list names it, no claim counts),
+	// "disagree" (one list names it and a claim names another manager),
+	// "shared" (several lists name it), "claimed" (only claims name a
+	// manager), "unknown" (no evidence, and Radar couldn't look everywhere)
+	// or "none" (no evidence in what Radar collects and the caller may read;
+	// not a statement that nothing manages it).
+	State string `json:"state"`
+	// Lead is the manager to show first, never a verdict: the recorder for
+	// "agree" and "listed"; for "shared", the one recorder a claim names, if
+	// exactly one; for "claimed", the manager every claim names, if they
+	// agree; absent otherwise. Its namespace is empty when it comes from a
+	// claim that names none.
+	Lead *ResourceRef `json:"lead,omitempty"`
+	// Direct is the evidence on the resource itself.
+	Direct ManagerEvidence `json:"direct"`
+	// Via is the evidence on the nearest controller ancestor that settles the
+	// question when the resource's own doesn't, or, when nothing on the chain
+	// does and the resource makes no claim that isn't copied, on the nearest
+	// ancestor that makes one; State and Lead then come from it.
+	Via *ManagerEvidence `json:"via,omitempty"`
+	// Between is the evidence of other objects the walk passed that make
+	// claims, in chain order. When Via is a fallback to the nearest claim,
+	// claims farther up the chain stay here.
+	Between []ManagerEvidence `json:"between,omitempty"`
+	// ChainEnd is why a walk that found no settling evidence stopped short:
+	// "unfollowed", "cycle" or "truncated". Absent when evidence settled it
+	// first, whatever lies above, or when the walk reached the chain's top.
+	ChainEnd string `json:"chainEnd,omitempty"`
+	// Stop is the controller reference the walk couldn't follow, when
+	// ChainEnd is "unfollowed".
+	Stop *ManagerChainStop `json:"stop,omitempty"`
+	// Narrowed: the caller's access is restricted, so the evidence is the part
+	// it may read.
+	Narrowed bool `json:"narrowed,omitempty"`
+}
+
+// ManagerChainStop is a controller reference a walk up the chain couldn't
+// follow.
+type ManagerChainStop struct {
+	// At is the last object the walk reached, whose reference it is.
+	At ResourceRef `json:"at"`
+	// State is the reference's: "gone", "replaced", "withheld", "unknown",
+	// "unresolvable" or "excluded", as for primaryOwnerState.
+	State string `json:"state"`
+	// Owner is the owner the reference names when it is gone, replaced or
+	// unknown.
+	Owner *ResourceRef `json:"owner,omitempty"`
+	// Reason is a readreason code saying why an "unknown" owner couldn't be
+	// checked.
+	Reason string `json:"reason,omitempty"`
+}
+
+// ManagerEvidence is what names the managers of one object. Which managers
+// Radar couldn't search is not part of it: State says whether that left the
+// answer unknown, and for the resource itself OwnershipCoverage.Managers says
+// what its own search missed.
+type ManagerEvidence struct {
+	Object ResourceRef `json:"object"`
+	// Recorders are the local managers whose status lists name it.
+	Recorders []ResourceRef `json:"recorders,omitempty"`
+	// Claims are the managers its own metadata names.
+	Claims []ManagerClaim `json:"claims,omitempty"`
+}
+
+// ManagerClaim is a manager an object's metadata names, and what checking it
+// found.
+type ManagerClaim struct {
+	// Manager is the manager named; its namespace is empty when the metadata
+	// doesn't say.
+	Manager ResourceRef `json:"manager"`
+	// Source is the metadata: "flux-helm-labels", "flux-kustomize-labels",
+	// "argo-tracking-id", "argo-instance-label" or "helm-release". Source,
+	// Check and the answer's State and ChainEnd may gain values: a reader
+	// shows an unfamiliar one generically and never treats it as confirming.
+	Source string `json:"source"`
+	// Check is what checking the claim found: "recorded" (its list names
+	// the object), "omitted" (its list, read, doesn't), "unreadable" (its list
+	// can't be read), "remote" (it applies to a cluster Radar can't confirm
+	// is this one), "missing" (no such manager here), "not-recording" (a
+	// native Helm release, which keeps no list), "unresolved" (no namespace,
+	// and no listing manager has its name), "withheld" (the caller may not
+	// read it) or "unchecked" (Radar couldn't establish what its list says).
+	Check string `json:"check"`
+	// Copied: an Argo CD tracking ID naming another object.
+	Copied bool `json:"copied,omitempty"`
+	// Weak: the claim doesn't stop the walk up the controller chain, being
+	// copied, or an instance label or Helm release annotation on an object a
+	// controller owns. One that isn't copied can still answer when nothing
+	// on the chain settles it.
+	Weak bool `json:"weak,omitempty"`
+}
+
+// MembersCoverage says what a GitOps manager's status records of its
+// members beyond those Manages lists.
+type MembersCoverage struct {
+	// Membership is "recorded", "remote" (its destination isn't confirmed to
+	// be this cluster, so its members aren't listed) or "unreadable" (the
+	// status lists none Radar can read).
+	Membership string `json:"membership"`
+	// UnavailableReason is a readreason code when the member list couldn't be read,
+	// as opposed to the status recording none.
+	UnavailableReason string `json:"unavailableReason,omitempty"`
+	// Missing members Radar doesn't hold, Withheld ones the caller may not
+	// read, Unknown ones Radar can't say whether it holds.
+	Missing  int `json:"missing,omitempty"`
+	Withheld int `json:"withheld,omitempty"`
+	Unknown  int `json:"unknown,omitempty"`
+	// Truncated: there were more members than the response lists.
+	Truncated bool `json:"truncated,omitempty"`
 }
 
 // ResourceWithRelationships wraps a K8s resource with computed relationships
@@ -553,6 +821,8 @@ type ResourceWithRelationships struct {
 	Relationships   *Relationships         `json:"relationships,omitempty"`
 	CertificateInfo *SecretCertificateInfo `json:"certificateInfo,omitempty"`
 	HPADiagnosis    *hpadiag.Diagnosis     `json:"hpaDiagnosis,omitempty"`
+	// RelatedFindings does not affect parent health; absence is not an all-clear.
+	RelatedFindings []issuesapi.RelatedFindingsGroup `json:"relatedFindings,omitempty"`
 }
 
 // ResourceStatus holds computed status for a resource.

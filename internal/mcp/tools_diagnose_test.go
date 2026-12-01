@@ -1,7 +1,10 @@
 package mcp
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,9 +15,12 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	aicontext "github.com/skyhook-io/radar/pkg/ai/context"
+	"github.com/skyhook-io/radar/pkg/resourcecontext"
 )
 
 // setupFakeCacheForDiagnoseTests stages a single Deployment with a matching
@@ -120,7 +126,7 @@ func setupFakeCacheForDiagnoseTests(t *testing.T) {
 		k8s.ResetTestState()
 		getPermCache().Invalidate()
 	})
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
 }
 
 func TestNormalizeDiagnoseKind(t *testing.T) {
@@ -190,6 +196,7 @@ func testDiagnoseInput(kind, namespace, name string) diagnoseInput {
 func TestHandleDiagnose_GitOpsKindDispatch(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 	// The GitOps read is gated on a per-kind get SAR; grant it so the test
 	// exercises the dispatch fork (not the RBAC gate, covered separately).
 	getPermCache().Get("admin", nil).SetCanI("get", "argoproj.io", "applications", "alpha", true)
@@ -217,11 +224,9 @@ func TestHandleGitOpsDiagnose_PerKindRBAC(t *testing.T) {
 		t.Fatalf("expected forbidden without get on applications.argoproj.io, got %v", err)
 	}
 
-	// Granting the per-kind get lets the read through (then fails for not-found,
-	// not forbidden) — proving the gate is the only thing blocking it.
 	getPermCache().Get("limited", nil).SetCanI("get", "argoproj.io", "applications", "argocd", true)
 	if _, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("application", "argocd", "guestbook")); err == nil || strings.Contains(err.Error(), "forbidden") {
-		t.Errorf("with get granted, expected a non-forbidden (not-found) error, got %v", err)
+		t.Errorf("with get granted, expected a non-forbidden error, got %v", err)
 	}
 }
 
@@ -243,6 +248,7 @@ func TestHandleGitOpsDiagnose_NamespaceGate(t *testing.T) {
 func TestHandleDiagnose_InvalidKind(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	// configmap is not a workload, not a GitOps reconciler, and not a
 	// network entry kind - diagnose should reject it.
@@ -258,6 +264,7 @@ func TestHandleDiagnose_InvalidKind(t *testing.T) {
 func TestHandleDiagnose_MissingFields(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	if _, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("pod", "", "alpha-pod")); err == nil {
 		t.Errorf("expected error for empty namespace, got nil")
@@ -284,6 +291,7 @@ func TestHandleDiagnose_ForbiddenNamespace(t *testing.T) {
 func TestHandleDiagnose_PodHappyPath(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	result, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("pod", "alpha", "alpha-pod"))
 	if err != nil {
@@ -300,7 +308,50 @@ func TestHandleDiagnose_PodHappyPath(t *testing.T) {
 	}
 }
 
-func TestHandleDiagnose_AttachesPodDNSSignalButRBACGatesCoreDNSFinding(t *testing.T) {
+func TestDiagnoseWorkloadWarnsAboutClippedRelationships(t *testing.T) {
+	selector := map[string]string{"app": "cart"}
+	deployment := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop", UID: "cart"},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: selector},
+			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: selector}},
+		},
+	}
+	objects := []runtime.Object{deployment}
+	for i := range 21 {
+		objects = append(objects, &corev1.Service{
+			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("entry-%02d", i), Namespace: deployment.Namespace},
+			Spec:       corev1.ServiceSpec{Selector: selector},
+		})
+	}
+	if err := k8s.InitTestResourceCache(fake.NewClientset(objects...)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestState)
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	resources := []k8s.APIResource{
+		{Group: "apps", Version: "v1", Name: "deployments", Kind: "Deployment", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}},
+		{Version: "v1", Name: "services", Kind: "Service", Namespaced: true, Verbs: []string{"get", "list", "watch", "delete"}},
+	}
+	if err := k8s.InitTestDynamicResourceCache(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), resources); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(k8s.ResetTestDynamicState)
+
+	resp, err := diagnoseWorkload(t.Context(), testDiagnoseInput("deployment", deployment.Namespace, deployment.Name), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := resp.ResourceContext
+	if rc == nil || len(rc.ExposedBy) != 20 || !slices.Contains(rc.Omitted, resourcecontext.OmittedField{Field: "exposedBy", Reason: resourcecontext.OmittedBudgetExceeded}) {
+		t.Fatalf("expected a clipped exposedBy preview: %+v", rc)
+	}
+	if !slices.Contains(resp.Warnings, "Partial preview of exposedBy. Radar reached its display or access-check limit. The total is unknown. To list up to 200 of one, call get_resource for this resource with relationship=\"exposedBy\".") {
+		t.Fatalf("warnings = %q", resp.Warnings)
+	}
+}
+
+func TestHandleDiagnose_AttachesPodDNSSignalAndRBACGatesCoreDNSRules(t *testing.T) {
 	defer k8s.ResetTestState()
 	fakeClient := fake.NewClientset(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}},
@@ -326,8 +377,9 @@ func TestHandleDiagnose_AttachesPodDNSSignalButRBACGatesCoreDNSFinding(t *testin
 		t.Fatalf("InitTestResourceCache: %v", err)
 	}
 	t.Cleanup(func() { getPermCache().Invalidate() })
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	result, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("pod", "alpha", "frontend"))
 	if err != nil {
@@ -337,20 +389,124 @@ func TestHandleDiagnose_AttachesPodDNSSignalButRBACGatesCoreDNSFinding(t *testin
 	if !strings.Contains(body, `"dnsContext"`) || !strings.Contains(body, "dnsPolicy=None") {
 		t.Fatalf("expected dnsContext with pod DNS signal: %s", body)
 	}
-	if strings.Contains(body, "CoreDNS NXDOMAIN override") {
-		t.Fatalf("expected CoreDNS finding to be RBAC-gated from dnsContext: %s", body)
+	// Without read access to kube-system ConfigMaps the response carries
+	// neither the stored rule nor the fact that a CoreDNS ConfigMap has one.
+	for _, leak := range []string{"coreDNSRules", "coreDNSFindings", "rcode NXDOMAIN", "template ANY", "kube-system", "Corefile"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("CoreDNS config must be RBAC-gated from dnsContext, found %q: %s", leak, body)
+		}
+	}
+
+	getPermCache().Get("admin", nil).SetCanI("list", "", "configmaps", "kube-system", true)
+	result, _, err = handleDiagnose(ctx, nil, testDiagnoseInput("pod", "alpha", "frontend"))
+	if err != nil {
+		t.Fatalf("handleDiagnose with ConfigMap access: %v", err)
+	}
+	body = extractText(t, result)
+	for _, want := range []string{`"coreDNSRules"`, `"namespace":"kube-system"`, `"name":"coredns"`, `"key":"Corefile"`, `"line":2`, "rcode NXDOMAIN"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("expected the stored rule with its source once the caller can read it, missing %q: %s", want, body)
+		}
+	}
+	var parsed struct {
+		DNSContext struct {
+			CoreDNSRules []map[string]any `json:"coreDNSRules"`
+		} `json:"dnsContext"`
+	}
+	if err := json.Unmarshal([]byte(body), &parsed); err != nil || len(parsed.DNSContext.CoreDNSRules) != 1 {
+		t.Fatalf("decode dnsContext: %v: %s", err, body)
+	}
+	// Rules travel as coreDNSRules only. coreDNSFindings is a different shape.
+	if strings.Contains(body, `"coreDNSFindings"`) {
+		t.Fatalf("response must not use the old coreDNSFindings field: %s", body)
+	}
+	// A stored rule is passed on as text. It carries no verdict.
+	for _, field := range []string{"severity", "reason", "message"} {
+		if _, ok := parsed.DNSContext.CoreDNSRules[0][field]; ok {
+			t.Fatalf("stored rule must carry no %q: %+v", field, parsed.DNSContext.CoreDNSRules[0])
+		}
+	}
+}
+
+// A caller limited to some namespaces can hold a ConfigMap read in kube-system
+// and still not have kube-system among them. The stored rules are raw
+// kube-system config, so that caller does not get them.
+func TestHandleDiagnose_CoreDNSRulesNeedKubeSystemInAllowedNamespaces(t *testing.T) {
+	defer k8s.ResetTestState()
+	fakeClient := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "alpha"}, Status: corev1.NamespaceStatus{Phase: corev1.NamespaceActive}},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "frontend", Namespace: "alpha"},
+			Spec: corev1.PodSpec{
+				DNSPolicy:  corev1.DNSNone,
+				DNSConfig:  &corev1.PodDNSConfig{Nameservers: []string{"8.8.8.8"}},
+				Containers: []corev1.Container{{Name: "frontend"}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+		&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Name: "coredns", Namespace: "kube-system"},
+			Data:       map[string]string{"Corefile": ".:53 {\n  rewrite name a.example a.default.svc.cluster.local\n}\n"},
+		},
+	)
+	if err := k8s.InitTestResourceCache(fakeClient); err != nil {
+		t.Fatalf("InitTestResourceCache: %v", err)
+	}
+	t.Cleanup(func() { getPermCache().Invalidate() })
+	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "fake-test"})
+	ctx := withRestrictedUser(t, "scoped", []string{"alpha"})
+	grantDiagnoseRead(t, "scoped")
+	getPermCache().Get("scoped", nil).SetCanI("list", "", "configmaps", "kube-system", true)
+
+	result, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("pod", "alpha", "frontend"))
+	if err != nil {
+		t.Fatalf("handleDiagnose: %v", err)
+	}
+	body := extractText(t, result)
+	if !strings.Contains(body, "dnsPolicy=None") {
+		t.Fatalf("expected the pod's own DNS signal: %s", body)
+	}
+	for _, leak := range []string{"coreDNSRules", "rewrite name", "a.example", "kube-system"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("kube-system config reached a caller without kube-system access, found %q: %s", leak, body)
+		}
+	}
+}
+
+// The signal list is capped. A workload and its pods can fill it with their DNS
+// settings alone, so an observed failure must not be the part that is dropped.
+func TestDiagnoseDNSSignalsKeepFailuresWhenSettingsFillTheCap(t *testing.T) {
+	spec := corev1.PodSpec{
+		DNSPolicy: corev1.DNSNone,
+		DNSConfig: &corev1.PodDNSConfig{
+			Nameservers: []string{"8.8.8.8"},
+			Searches:    []string{"example.com"},
+			Options:     []corev1.PodDNSConfigOption{{Name: "ndots"}},
+		},
+	}
+	pods := []*corev1.Pod{
+		{ObjectMeta: metav1.ObjectMeta{Name: "api-1"}, Spec: spec},
+		{ObjectMeta: metav1.ObjectMeta{Name: "api-2"}, Spec: spec},
+		{ObjectMeta: metav1.ObjectMeta{Name: "api-3"}, Spec: spec},
+	}
+	logs := []podLogEntry{{Logs: aicontext.FilteredLogs{Lines: []string{"dial tcp: lookup payments.shop.svc.cluster.local: no such host"}}}}
+
+	signals := diagnoseDNSSignals(pods[0], pods, logs, nil, nil)
+	if len(signals) == 0 || signals[0] != "pod logs contain DNS resolution failures" {
+		t.Fatalf("signals = %q, want the observed failure first", signals)
 	}
 }
 
 func TestHandleDiagnose_PodNotFound(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	_, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("pod", "alpha", "ghost-pod"))
 	if err == nil {
 		t.Fatalf("expected error for non-existent pod, got nil")
 	}
-	if !strings.Contains(err.Error(), "not found") {
+	if !strings.HasPrefix(err.Error(), "object_not_found:") {
 		t.Errorf("expected 'not found' error, got %v", err)
 	}
 }
@@ -367,6 +523,7 @@ func TestHandleDiagnose_PodNotFound(t *testing.T) {
 func TestHandleDiagnose_DeploymentResolvesPods(t *testing.T) {
 	setupFakeCacheForDiagnoseTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 	// The stale-Secret FYI is attached only when the caller can read the
 	// ConfigMap and Secret the Pod references; builtin kinds resolve without
 	// discovery, so the grant has to be explicit rather than fall open.
@@ -408,6 +565,7 @@ func TestHandleDiagnose_DeploymentResolvesPods(t *testing.T) {
 func TestHandleDiagnose_StaleSecretWriterNeedsSecretAccess(t *testing.T) {
 	setupFakeCacheForDiagnoseTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 	perms := getPermCache().Get("admin", nil)
 	perms.SetCanI("get", "", "configmaps", "alpha", true)
 	perms.SetCanI("get", "", "secrets", "alpha", false)
@@ -428,6 +586,7 @@ func TestHandleDiagnose_StaleSecretWriterNeedsSecretAccess(t *testing.T) {
 func TestHandleDiagnose_DeploymentGroupIsCanonicalAndExact(t *testing.T) {
 	setupFakeCacheForDiagnoseTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	mixedCase := testDiagnoseInput("deployment", "alpha", "cart")
 	mixedCase.Group = "ApPs"
@@ -467,6 +626,7 @@ func TestHandleDiagnose_RolloutGroupDefaultsAndCanonicalizes(t *testing.T) {
 		Name: "rollouts", Namespaced: true, Verbs: []string{"get", "list", "watch"},
 	}, rollout)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	for _, tc := range []struct {
 		name  string
@@ -499,12 +659,13 @@ func TestHandleDiagnose_RolloutGroupDefaultsAndCanonicalizes(t *testing.T) {
 func TestHandleDiagnose_DeploymentNotFound(t *testing.T) {
 	setupFakeCacheForDiagnoseTests(t)
 	ctx := withClusterAdmin(t, "admin")
+	grantDiagnoseRead(t, "admin")
 
 	_, _, err := handleDiagnose(ctx, nil, testDiagnoseInput("deployment", "alpha", "ghost"))
 	if err == nil {
 		t.Fatalf("expected error for non-existent deployment, got nil")
 	}
-	if !strings.Contains(err.Error(), "not found") {
+	if !strings.HasPrefix(err.Error(), "object_not_found:") {
 		t.Errorf("expected 'not found' error, got %v", err)
 	}
 }

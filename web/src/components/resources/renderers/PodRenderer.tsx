@@ -1,12 +1,23 @@
+import { connectionHeaderValue } from '../../../api/connectionBinding'
+import { usePodDetailAccess } from '../PodDebugAction'
+import { getApiBase } from '../../../api/config'
+import { hasPrometheusCharts } from '../../../api/prometheusCharts'
 import { PodRenderer as BasePodRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/PodRenderer'
 import type { CopyHandler } from '@skyhook-io/k8s-ui/components/ui/drawer-components'
+import { getPodNetworks, uniqueNetworkAttachmentRefs } from '@skyhook-io/k8s-ui/utils/multus'
 import type { PodEnvironmentRevealResponse, ResolvedEnvFrom } from '@skyhook-io/k8s-ui'
+import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useOpenTerminal, useOpenLogs } from '../../dock'
 import { useCapabilitiesContext, useNamespacedCapabilities, useIsLocalDeployment } from '../../../contexts/CapabilitiesContext'
-import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useRevealPodEnvironment } from '../../../api/client'
+import { getVisibleLiveMetrics, isLiveMetricsUnavailable, shouldFetchLiveMetrics, usePodEnvironment, usePodMetrics, usePodMetricsHistory, usePrometheusResourceMetrics, usePrometheusStatus, useResourceEvents, useResources, useRevealPodEnvironment } from '../../../api/client'
+import { toSecretsStoreRead } from '../../../api/secretsStore'
+import {
+  SECRETS_STORE_GROUP, SECRET_PROVIDER_CLASSES, SECRET_PROVIDER_CLASS_POD_STATUSES, getSecretsStoreVolumes,
+} from '@skyhook-io/k8s-ui/components/resources/resource-utils-secrets-store'
 import { useRBACSubject } from '../../../api/rbac'
 import { usePolicyResource } from '../../../api/policy'
+import { useNetworkAttachmentLookups } from '../../../api/networkAttachments'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
 import { podAwaitsScheduling } from '../../capacity/podDemandGate'
 import { PortForwardInlineButton } from '../../portforward/PortForwardButton'
@@ -25,6 +36,7 @@ interface PodRendererProps {
 export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, resolvedEnvFrom }: PodRendererProps) {
   const namespace = data.metadata?.namespace
   const podName = data.metadata?.name
+  const isTerminal = data.status?.phase === 'Succeeded' || data.status?.phase === 'Failed'
   const environmentEnabled = [...(data.spec?.initContainers ?? []), ...(data.spec?.containers ?? [])]
     .some((container: any) => container.env?.length > 0 || container.envFrom?.length > 0)
   const environmentQuery = usePodEnvironment(namespace ?? '', podName ?? '', environmentEnabled)
@@ -40,10 +52,9 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
   const awaitsScheduling = podAwaitsScheduling(data)
 
   // Capabilities (namespace-scoped: re-checks RBAC if globally denied)
-  const { canExec, canViewLogs, canPortForward } = useNamespacedCapabilities(namespace)
-  // Show the port-forward affordance for a live forward (local + RBAC) OR when
-  // not local — in-cluster/Cloud surfaces a copy-paste kubectl command instead.
-  // The button itself picks live vs. copy-command based on deployment mode.
+  const nsCaps = useNamespacedCapabilities(namespace)
+  const { canViewLogs, canPortForward } = nsCaps
+  const { canExec, canOpenEphemeralTerminal } = usePodDetailAccess(data, nsCaps)
   const isLocal = useIsLocalDeployment()
   const showPortForward = canPortForward || !isLocal
 
@@ -51,14 +62,14 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
   const metricsHistoryQuery = usePodMetricsHistory(namespace, podName)
   const { data: metricsHistory } = metricsHistoryQuery
   const historyMetricsUnavailable = metricsHistory?.metricsUnavailable === true
-  const liveMetricsEnabled = shouldFetchLiveMetrics(metricsHistoryQuery.isFetched || metricsHistoryQuery.isError, historyMetricsUnavailable)
+  const liveMetricsEnabled = !isTerminal && shouldFetchLiveMetrics(metricsHistoryQuery.isFetched || metricsHistoryQuery.isError, historyMetricsUnavailable)
   const { data: metrics } = usePodMetrics(namespace, podName, { enabled: liveMetricsEnabled })
   const metricsUnavailable = historyMetricsUnavailable || isLiveMetricsUnavailable(liveMetricsEnabled, metrics)
   const visibleMetrics = getVisibleLiveMetrics(liveMetricsEnabled, metricsUnavailable, metrics)
 
   // Hide metrics-server section when Prometheus has CPU data
   const { data: prometheusStatus } = usePrometheusStatus()
-  const prometheusConnected = prometheusStatus?.connected === true
+  const prometheusConnected = hasPrometheusCharts(prometheusStatus)
   const { data: prometheusCPU, isLoading: prometheusCPULoading, error: prometheusCPUError } = usePrometheusResourceMetrics(
     'Pod', namespace ?? '', podName ?? '', 'cpu', '1h', prometheusConnected,
   )
@@ -81,6 +92,16 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
   )
 
   const { data: limitRanges, isSuccess: limitRangesReady } = useNamespaceLimitRanges(namespace ?? '', !!namespace)
+
+  const networkAttachmentRefs = useMemo(() => uniqueNetworkAttachmentRefs(getPodNetworks(data).rows), [data])
+  const networkAttachmentLookups = useNetworkAttachmentLookups(networkAttachmentRefs)
+
+  // Secrets Store CSI: read only for a Pod that mounts such a volume.
+  const usesSecretsStore = !!namespace && getSecretsStoreVolumes(data).length > 0
+  const providerClasses = useResources<any>(SECRET_PROVIDER_CLASSES, namespace, SECRETS_STORE_GROUP, { enabled: usesSecretsStore })
+  const providerStatuses = useResources<any>(SECRET_PROVIDER_CLASS_POD_STATUSES, namespace, SECRETS_STORE_GROUP, { enabled: usesSecretsStore })
+  // The query the detail view's Events section already runs, so it shares that cache.
+  const podEvents = useResourceEvents(usesSecretsStore ? 'pods' : '', namespace ?? '', podName ?? '', '')
 
   return (
     <BasePodRenderer
@@ -114,10 +135,21 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
       policyLoading={policyLoading}
       policyError={policyError as Error | null}
       namespaceLimitRangeNames={limitRangesReady ? podLimitRangeNames(limitRanges) : undefined}
+      networkAttachmentLookups={networkAttachmentLookups}
+
+      secretsStore={usesSecretsStore ? {
+        classes: toSecretsStoreRead({ data: providerClasses.data, coverage: providerClasses.coverage, error: providerClasses.error, isLoading: providerClasses.isLoading }),
+        statuses: toSecretsStoreRead({ data: providerStatuses.data, coverage: providerStatuses.coverage, error: providerStatuses.error, isLoading: providerStatuses.isLoading }),
+        events: podEvents.k8sError ? undefined : podEvents.k8sEvents,
+      } : undefined}
       canExec={canExec}
       canViewLogs={canViewLogs}
       canPortForward={showPortForward}
       onOpenTerminal={(params) => openTerminal(params)}
+      onOpenEphemeralTerminal={canOpenEphemeralTerminal ? (name, image) => openTerminal({
+        namespace, podName, containerName: name, containers: [name],
+        debugSession: { podUID: data.metadata.uid, image, connectionId: connectionHeaderValue(), apiBase: getApiBase() },
+      }) : undefined}
       onOpenLogsPanel={(params) => openLogsPanel(params)}
       renderPortAction={({ namespace: ns, podName: pod, port, protocol, disabled }) => (
         <PortForwardInlineButton
@@ -130,6 +162,8 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
       )}
       metrics={visibleMetrics}
       metricsHistory={metricsHistory}
+      metricsHistoryLoading={metricsHistoryQuery.isLoading}
+      metricsHistoryError={metricsHistoryQuery.error}
       metricsUnavailable={metricsUnavailable}
       hideMetricsServer={hideMetricsServer}
       renderImageBrowser={({ image, namespace: ns, podName: pod, pullSecrets, onClose, onSwitchToPodFiles }) => (
@@ -152,6 +186,7 @@ export function PodRenderer({ data, onCopy, copied, onNavigate, onOpenLogs, reso
           containers={containers}
           initialContainer={initialContainer}
           onSwitchToImageFiles={onSwitchToImageFiles}
+          pod={data}
         />
       )}
     />

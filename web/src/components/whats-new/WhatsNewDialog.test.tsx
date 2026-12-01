@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Megaphone } from 'lucide-react'
 import type { WhatsNewState } from '../../api/client'
 import { openWhatsNew, useWhatsNewStatus, WhatsNew } from './WhatsNew'
-import { RELEASE_NOTES, type ReleaseNotes } from './releaseNotes'
+import { MAX_CARDS, RELEASE_NOTES, releaseLine, type ReleaseNotes } from './releaseNotes'
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -38,6 +38,8 @@ function StatusProbe() {
 }
 
 const SHIPPED = [...RELEASE_NOTES]
+const newestRelease = SHIPPED[0]
+const newestReleaseLine = releaseLine(newestRelease.version)
 
 const card = (id: string, title: string, importance: number) => ({ id, icon: Megaphone, title, description: 'd', importance })
 
@@ -127,6 +129,16 @@ async function clickGotIt() {
 }
 
 describe('WhatsNew', () => {
+  it.each(['v1.18.0', 'v1.18.1'])('opens the shipped notes on Home after upgrading to %s', async version => {
+    setCatalog(...SHIPPED)
+    serverState = { currentVersion: version, storage: 'server', seenVersion: 'v1.17.0', priorInstall: true }
+    await render('/')
+    expect(dialog()?.textContent).toContain("What's new in Radar v1.18")
+    await clickGotIt()
+    expect(seenPosts).toEqual([version])
+    expect(status.current.unread).toBe(false)
+  })
+
   it('auto-opens on Home after an upgrade and records the running version on close', async () => {
     serverState = { currentVersion: 'v1.15.2', storage: 'server', seenVersion: 'v1.14.1', priorInstall: true }
     await render('/')
@@ -265,6 +277,20 @@ describe('WhatsNew', () => {
     expect(status.current.unread).toBe(true)
   })
 
+  it('widens the dialog only for a full set of cards', async () => {
+    serverState = { currentVersion: 'v1.15.0', storage: 'server', seenVersion: 'v1.14.1', priorInstall: true }
+    await render('/')
+    expect(document.querySelector('.w-\\[760px\\]')).not.toBeNull()
+    expect(document.querySelector('.w-\\[840px\\]')).toBeNull()
+  })
+
+  it('gives a full set of cards the wider dialog', async () => {
+    setCatalog({ ...HEADLINE, highlights: Array.from({ length: MAX_CARDS }, (_, i) => card(`card-${i}`, `Card ${i}`, 9)) })
+    serverState = { currentVersion: 'v1.15.0', storage: 'server', seenVersion: 'v1.14.1', priorInstall: true }
+    await render('/')
+    expect(document.querySelector('.w-\\[840px\\]')).not.toBeNull()
+  })
+
   it('composes the releases a user skipped, leading with the strongest', async () => {
     setCatalog(HEADLINE, QUIET)
     serverState = { currentVersion: 'v1.16.0', storage: 'server', seenVersion: 'v1.14.1', priorInstall: true }
@@ -286,6 +312,16 @@ describe('WhatsNew', () => {
     serverState = { currentVersion: 'v1.16.0', storage: 'server', seenVersion: 'v1.16.0', priorInstall: true }
     await render('/?whats-new=v1.16.0&whats-new-from=v1.14.0')
     expect(dialog()?.textContent).toContain("What's new since Radar v1.14")
+    await clickGotIt()
+    expect(seenPosts).toEqual([])
+  })
+
+  it.each(['', `=${newestReleaseLine}`, `=${newestReleaseLine.slice(1)}`, `=${newestRelease.version}`])('previews the latest release on a Git development build with ?whats-new%s', async suffix => {
+    setCatalog(...SHIPPED)
+    serverState = { currentVersion: 'v1.18.0-113-gb49561b78', storage: 'server', seenVersion: 'v1.18.0', priorInstall: true }
+    await render(`/resources/pods?whats-new${suffix}`)
+    expect(dialog()?.textContent).toContain(`What's new in Radar ${newestReleaseLine}`)
+    expect(dialog()?.textContent).toContain(newestRelease.highlights[0].title)
     await clickGotIt()
     expect(seenPosts).toEqual([])
   })

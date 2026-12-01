@@ -25,6 +25,9 @@ const (
 	EndpointKindHost     = pkgtraffic.EndpointKindHost
 	EndpointKindUnknown  = pkgtraffic.EndpointKindUnknown
 	EndpointKindWorkload = pkgtraffic.EndpointKindWorkload
+
+	PortSourceService         = pkgtraffic.PortSourceService
+	PortSourceServiceMultiple = pkgtraffic.PortSourceServiceMultiple
 )
 
 type FlowsResponse = pkgtraffic.FlowsResponse
@@ -42,6 +45,7 @@ const (
 	WarningTransient  = pkgtraffic.WarningTransient
 	WarningPartial    = pkgtraffic.WarningPartial
 	WarningIncomplete = pkgtraffic.WarningIncomplete
+	WarningCluster    = pkgtraffic.WarningCluster
 )
 
 // Re-export functions from pkg/traffic.

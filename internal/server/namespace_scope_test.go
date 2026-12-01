@@ -210,8 +210,8 @@ func TestFinalizePostContextSwitch_ClearsBothCaches(t *testing.T) {
 	// it MUST clear permCache AND every user's namespace pick. A regression
 	// that drops either side leaves stale state attached to the new cluster.
 	s := newTestServer(t)
-	s.permCache = pkgauth.NewPermissionCache()
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"alpha"}})
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"alpha"})
 	s.setActiveNamespaceForUser(reqAs("bob"), []string{"beta", "gamma"})
 
@@ -332,8 +332,8 @@ func TestResolveHelmNamespaces_AuthenticatedClusterWideUserDoesNotUseBackendFall
 	s := newTestServer(t)
 	restoreHelmNamespaceFallbackState(t)
 
-	s.permCache = pkgauth.NewPermissionCache()
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 
 	got, ok := s.resolveHelmNamespaces(reqAs("alice"))
 	if !ok {
@@ -350,8 +350,8 @@ func TestResolveHelmNamespacesForScope_ClusterWideWorkloadReaderUsesPerNamespace
 	perms.SetCanI("list", "", "secrets", "", false)
 	perms.SetCanI("list", "", "secrets", "default", true)
 	perms.SetCanI("list", "", "secrets", "broken", false)
-	s.permCache = pkgauth.NewPermissionCache()
-	s.permCache.Set("alice", nil, perms)
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms("alice", nil, perms)
 
 	got, ok := s.resolveHelmNamespacesForScope(reqAs("alice"), nil)
 	if !ok {
@@ -377,6 +377,8 @@ func restoreHelmNamespaceFallbackState(t *testing.T) {
 		t.Fatalf("creating dummy client: %v", err)
 	}
 	k8s.SetTestClient(dummyClient)
+	// No synced namespace cache to fall back to either.
+	t.Cleanup(k8s.SwapResourceCacheForTest(nil))
 
 	k8s.SetFallbackNamespace("backend-fallback")
 	t.Cleanup(func() { k8s.SetFallbackNamespace("") })
@@ -409,9 +411,9 @@ func TestParseNamespacesForUser_IgnoresSavedPick(t *testing.T) {
 func TestParseNamespacesForUser_IgnoresPickKeepsRBAC(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	s := newTestServer(t)
-	s.permCache = pkgauth.NewPermissionCache()
-	s.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
-	s.permCache.Set("carol", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	s.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+	s.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"default", "broken"}})
+	s.seedUserPerms("carol", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"broken"})
 	s.setActiveNamespaceForUser(reqAs("carol"), []string{"broken"})
 
@@ -483,6 +485,10 @@ func TestNamespaceScope_PrunesStalePickThatDataReadsLeaveAlone(t *testing.T) {
 			}
 			if !slices.Equal(scope.Actives, tt.wantActives) {
 				t.Errorf("actives = %v, want %v", scope.Actives, tt.wantActives)
+			}
+			// The UI keys each tab's own pick by this context.
+			if scope.Context != "test-ctx" {
+				t.Errorf("context = %q, want %q", scope.Context, "test-ctx")
 			}
 			if picks := srv.getActiveNamespaceForUser(reqAs("")); !slices.Equal(picks, tt.wantSaved) {
 				t.Errorf("in-memory pick = %v, want %v", picks, tt.wantSaved)
@@ -879,7 +885,7 @@ func TestLoadSavedNamespacePreference_ExplicitAllBeatsKubeconfigNamespace(t *tes
 	prevNs := k8s.SetTestContextNamespace("default")
 	t.Cleanup(func() { k8s.SetTestContextNamespace(prevNs) })
 
-	if err := persistNamespacePick("test-ctx", nil, true); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, true); err != nil {
 		t.Fatalf("persistNamespacePick: %v", err)
 	}
 
@@ -931,7 +937,7 @@ func TestLoadSavedNamespacePreference_SkipsSeedUnderForceNamespaceScope(t *testi
 func TestPersistNamespacePick_ExplicitAllRoundTrip(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 
-	if err := persistNamespacePick("test-ctx", nil, true); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, true); err != nil {
 		t.Fatalf("persistNamespacePick(explicitAll): %v", err)
 	}
 	saved, ok := settings.Load().ActiveNamespaces["test-ctx"]
@@ -942,7 +948,7 @@ func TestPersistNamespacePick_ExplicitAllRoundTrip(t *testing.T) {
 		t.Fatalf("explicit-all marker holds namespaces: %v", saved)
 	}
 
-	if err := persistNamespacePick("test-ctx", nil, false); err != nil {
+	if _, err := persistNamespacePick("test-ctx", nil, false); err != nil {
 		t.Fatalf("persistNamespacePick(prune): %v", err)
 	}
 	if _, ok := settings.Load().ActiveNamespaces["test-ctx"]; ok {
@@ -1145,7 +1151,7 @@ func TestLoadSavedNamespacePreference_PostBeforeFirstLoadBurnsSeed(t *testing.T)
 // finalizePostContextSwitch takes nsPickMu itself; no caller may hold it.
 // This pins the lock discipline: it must complete promptly when nothing
 // holds the lock, and the rescope path in handleSetActiveNamespace releases
-// the lock before any k8s operation whose callbacks reach finalize.
+// it, keeping the lock free while it waits for the admission that reaches finalize.
 func TestFinalizePostContextSwitch_TakesNsPickMuItself(t *testing.T) {
 	s := newTestServer(t)
 	s.setActiveNamespaceForUser(reqAs("alice"), []string{"alpha"})

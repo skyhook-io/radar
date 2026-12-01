@@ -11,12 +11,15 @@ import (
 	"strconv"
 	"strings"
 
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/errorlog"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/readreason"
 	"helm.sh/helm/v3/pkg/storage/driver"
 )
 
@@ -54,13 +57,10 @@ func isReleaseReadForbidden(err error) bool {
 }
 
 // userCreds pulls the auth user off the request for *AsUser helpers.
-// Returns ("", nil) when no user is attached (auth disabled / local binary),
+// Returns nil when no user is attached (auth disabled / local binary),
 // which the *AsUser methods treat as "use the SA identity".
-func userCreds(r *http.Request) (string, []string) {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		return user.Username, user.Groups
-	}
-	return "", nil
+func userCreds(r *http.Request) *pkgauth.User {
+	return auth.UserFromContext(r.Context())
 }
 
 // decodeApplyValuesRequest parses an apply-values body. Apply always targets
@@ -104,7 +104,51 @@ type Handlers struct {
 	// depend on its per-user RBAC plumbing. May be nil in tests that don't
 	// exercise the list endpoints.
 	resolveNamespaces func(r *http.Request) ([]string, bool)
+	// ObjectScope builds the caller's view of cached objects, for reads that
+	// don't touch Helm's storage and for the live status release health is
+	// computed from. Nil, or a nil result, means the cache isn't available.
+	// Injected for the same reason as resolveNamespaces.
+	ObjectScope func(r *http.Request) *ObjectScope
+	// ResolveStorageNamespaces is resolveNamespaces that also reports whether
+	// every Secrets check behind it was answered, and the namespaces it left
+	// out because the identity can't list Secrets there. The inventory treats
+	// a namespace missing from the result as denied, so it needs to know. Nil
+	// falls back to resolveNamespaces with every check answered.
+	ResolveStorageNamespaces func(r *http.Request) (namespaces []string, ok bool, checked bool, skipped []string)
+	// BindWrite wraps the routes that change the cluster, so they run only on
+	// the connection the caller names. Injected by the server; nil leaves
+	// them unwrapped.
+	BindWrite func(http.HandlerFunc) http.HandlerFunc
+	// BindAction pairs an installed Helm operation with Radar's action registry.
+	BindAction func(string, http.Handler) http.Handler
+	// AdmitWrite is BindWrite's check for a handler that learns from the body
+	// whether it writes to the cluster. It answers the refusal itself.
+	AdmitWrite func(http.ResponseWriter, *http.Request) (k8s.Admission, bool)
 }
+
+// The permission preflight reads capabilities from the serving cluster. Its
+// result can authorize a chart download only if it checked the admitted one.
+func stillAdmitted(w http.ResponseWriter, r *http.Request) bool {
+	if k8s.StillBound(r.Context()) {
+		return true
+	}
+	writeErrorPayload(w, http.StatusConflict, map[string]string{
+		"error":      "Nothing was changed: the cluster changed while this request was being prepared. Check the current cluster and try again.",
+		"error_code": "context_changed",
+	})
+	return false
+}
+
+func (h *Handlers) bind(next http.HandlerFunc) http.HandlerFunc {
+	if h.BindWrite == nil {
+		return next
+	}
+	return h.BindWrite(next)
+}
+
+// ReleaseReadDeniedCode tags a 403 that is Kubernetes refusing the caller's own
+// read of Helm's storage, not any other refusal on the same route.
+const ReleaseReadDeniedCode = "release_read_denied"
 
 // NewHandlers creates a new Handlers instance. resolveNamespaces lets the list
 // endpoints degrade gracefully for namespace-restricted identities (see
@@ -122,13 +166,36 @@ func (h *Handlers) listNamespaces(r *http.Request) ([]string, bool) {
 	return h.resolveNamespaces(r)
 }
 
+func (h *Handlers) storageNamespaces(r *http.Request) ([]string, bool, bool, []string) {
+	if h.ResolveStorageNamespaces != nil {
+		return h.ResolveStorageNamespaces(r)
+	}
+	namespaces, ok := h.listNamespaces(r)
+	return namespaces, ok, true, nil
+}
+
+func (h *Handlers) registerAction(r chi.Router, method, pattern, verb string, handler http.HandlerFunc) {
+	var wrapped http.Handler = h.bind(handler)
+	if h.BindAction != nil {
+		wrapped = h.BindAction(verb, wrapped)
+	}
+	r.Method(method, pattern, wrapped)
+}
+
 // RegisterRoutes registers Helm routes on the given router
 func (h *Handlers) RegisterRoutes(r chi.Router) {
 	r.Route("/helm", func(r chi.Router) {
+		r.Use(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				next.ServeHTTP(w, r.WithContext(k8s.CaptureConnection(r.Context())))
+			})
+		})
 		// Release management
 		r.Get("/releases", h.handleListReleases)
-		r.Post("/releases", h.handleInstall)
-		r.Post("/releases/install-stream", h.handleInstallStream)
+		r.Get("/inventory", h.handleInventory)
+		r.Get("/inventory/{namespace}/{name}", h.handleObservedRelease)
+		h.registerAction(r, http.MethodPost, "/releases", "install", h.handleInstall)
+		h.registerAction(r, http.MethodPost, "/releases/install-stream", "install", h.handleInstallStream)
 		r.Get("/releases/{namespace}/{name}", h.handleGetRelease)
 		r.Get("/releases/{namespace}/{name}/manifest", h.handleGetManifest)
 		r.Get("/releases/{namespace}/{name}/values/diff", h.handleGetValuesDiff)
@@ -142,18 +209,18 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 		r.Get("/releases/{namespace}/{name}/source", h.handleSourceStatus)
 		r.Get("/releases/{namespace}/{name}/source/versions", h.handleSourceVersions)
 		r.Get("/upgrade-check", h.handleBatchUpgradeCheck)
-		// Actions (write operations)
-		r.Post("/releases/{namespace}/{name}/rollback", h.handleRollback)
-		r.Post("/releases/{namespace}/{name}/rollback-stream", h.handleRollbackStream)
-		r.Post("/releases/{namespace}/{name}/upgrade", h.handleUpgrade)
-		r.Post("/releases/{namespace}/{name}/upgrade-stream", h.handleUpgradeStream)
-		r.Post("/releases/{namespace}/{name}/source/upgrade", h.handleUpgrade)
-		r.Post("/releases/{namespace}/{name}/source/upgrade-stream", h.handleUpgradeStream)
+		// Actions (write operations, with streaming and source-upgrade transport aliases)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback", "rollback", h.handleRollback)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/rollback-stream", "rollback", h.handleRollbackStream)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade", "upgrade", h.handleUpgrade)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/upgrade-stream", "upgrade", h.handleUpgradeStream)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade", "upgrade", h.handleUpgrade)
+		h.registerAction(r, http.MethodPost, "/releases/{namespace}/{name}/source/upgrade-stream", "upgrade", h.handleUpgradeStream)
 		r.Post("/releases/{namespace}/{name}/source/preview", h.handlePreviewValues)
 		r.Post("/releases/{namespace}/{name}/values/preview", h.handlePreviewValues)
-		r.Put("/releases/{namespace}/{name}/values", h.handleApplyValues)
-		r.Put("/releases/{namespace}/{name}/source", h.handleSetSource)
-		r.Delete("/releases/{namespace}/{name}", h.handleUninstall)
+		h.registerAction(r, http.MethodPut, "/releases/{namespace}/{name}/values", "apply-values", h.handleApplyValues)
+		h.registerAction(r, http.MethodPut, "/releases/{namespace}/{name}/source", "set-source", h.handleSetSource)
+		h.registerAction(r, http.MethodDelete, "/releases/{namespace}/{name}", "uninstall", h.handleUninstall)
 
 		// Chart browser (local repositories)
 		r.Get("/repositories", h.handleListRepositories)
@@ -177,7 +244,7 @@ func (h *Handlers) RegisterRoutes(r chi.Router) {
 }
 
 func (h *Handlers) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -186,7 +253,7 @@ func (h *Handlers) handleSourceStatus(w http.ResponseWriter, r *http.Request) {
 	var status *ChartSourceStatus
 	var err error
 	if user := auth.UserFromContext(r.Context()); user != nil {
-		status, err = client.SourceStatusAsUser(namespace, name, user.Username, user.Groups)
+		status, err = client.SourceStatusAsUser(namespace, name, user)
 	} else {
 		status, err = client.SourceStatus(namespace, name)
 	}
@@ -206,20 +273,14 @@ func (h *Handlers) handleSetSource(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid request body")
 		return
 	}
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
 	}
 	namespace, name := chi.URLParam(r, "namespace"), chi.URLParam(r, "name")
 	selected := ChartSourceCandidate{Type: req.Type, Reference: req.Reference, URL: req.URL}
-	var err error
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		err = client.SetSourceAsUser(namespace, name, selected, user.Username, user.Groups)
-	} else {
-		err = client.SetSource(namespace, name, selected)
-	}
-	if err != nil {
+	if err := client.setSourceForWrite(r.Context(), namespace, name, selected); err != nil {
 		writeChartSourceOperationError(w, err, "associate-source", namespace, name)
 		return
 	}
@@ -228,12 +289,15 @@ func (h *Handlers) handleSetSource(w http.ResponseWriter, r *http.Request) {
 
 // handleListReleases returns all Helm releases
 func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
 	}
 
+	// The scope comes first, as in handleInventory: its namespace check caches
+	// the caller's answer for the resolver.
+	scope := h.objectScope(r)
 	// Resolve which namespaces to list. An explicit ?namespace= is honored by
 	// the resolver (via the request query); when none is given, a
 	// namespace-restricted identity resolves to its accessible namespaces
@@ -244,8 +308,8 @@ func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, groups := userCreds(r)
-	releases, err := client.ListReleasesAcrossNamespaces(r.Context(), namespaces, username, groups)
+	user := userCreds(r)
+	releases, err := client.ListReleasesAcrossNamespaces(r.Context(), namespaces, user, scope)
 	if err != nil {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			return // the caller left; this is not a Helm failure
@@ -261,9 +325,80 @@ func (h *Handlers) handleListReleases(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, releases)
 }
 
+// handleInventory returns the Helm list as far as the caller's access reaches.
+// Helm's storage is read as the caller, and that is the only Secret read here.
+// Where it is denied, rows come from the stamps on objects the caller can
+// already read, through the same per-user gates as search, so nothing in them
+// exceeds the caller's access. Without authentication the caller is Radar's
+// own identity, and the route shows no more than /api/resources does.
+func (h *Handlers) handleInventory(w http.ResponseWriter, r *http.Request) {
+	client := GetClient(r.Context())
+	if client == nil {
+		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
+		return
+	}
+	// The scope comes first: its namespace check caches the caller's answer, so
+	// the resolver can't get a different one and pass off a failed check as no
+	// access.
+	scope := h.objectScope(r)
+	namespaces, ok, checked, skipped := h.storageNamespaces(r)
+	if !ok {
+		namespaces = []string{}
+	}
+	inventory, err := client.ReadInventory(r.Context(), InventoryRequest{StorageNamespaces: namespaces, StorageSkipped: skipped, StorageCheckFailed: !checked, User: userCreds(r), Scope: scope})
+	if err != nil {
+		writeInventoryError(w, r, err)
+		return
+	}
+	writeJSON(w, inventory)
+}
+
+// handleObservedRelease returns one release built from its stamps, for a caller
+// whose read of Helm's storage was denied. It reads no Secret.
+func (h *Handlers) handleObservedRelease(w http.ResponseWriter, r *http.Request) {
+	scope := h.objectScope(r)
+	if scope == nil {
+		writeInventoryError(w, r, ErrObjectsUnavailable)
+		return
+	}
+	detail, err := GetObservedRelease(r.Context(), scope, chi.URLParam(r, "namespace"), chi.URLParam(r, "name"))
+	if err != nil {
+		writeInventoryError(w, r, err)
+		return
+	}
+	if detail == nil {
+		writeError(w, http.StatusNotFound, "no release found on the objects you can read")
+		return
+	}
+	writeJSON(w, detail)
+}
+
+func (h *Handlers) objectScope(r *http.Request) *ObjectScope {
+	if h.ObjectScope == nil {
+		return nil
+	}
+	return h.ObjectScope(r)
+}
+
+func writeInventoryError(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(r.Context().Err(), context.Canceled):
+		// The caller left; this is not a Helm failure.
+	case errors.Is(err, ErrObjectsUnavailable):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, ErrAccessCheckFailed):
+		writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.UserPermissionCheckFailed), err.Error())
+	case errors.Is(err, ErrConnectionChanged):
+		writeErrorCode(w, http.StatusConflict, string(readreason.ConnectionChanged), err.Error())
+	default:
+		log.Printf("[helm] Failed to read Helm inventory %s: %v", r.URL.Path, err)
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 // handleGetRelease returns details for a specific release
 func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -272,14 +407,10 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	username, groups := userCreds(r)
-	release, err := client.GetReleaseAsUser(namespace, name, username, groups)
+	user := userCreds(r)
+	release, err := client.GetReleaseAsUser(r.Context(), namespace, name, user, h.objectScope(r))
 	if err != nil {
-		if IsForbiddenError(err) {
-			writeError(w, http.StatusForbidden, "insufficient permissions to get Helm release")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeGetReleaseError(w, err)
 		return
 	}
 	EnrichHookDiagnosticsWithClusterEvidence(r.Context(), release, k8s.ClientFromContext(r.Context()))
@@ -287,11 +418,26 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, release)
 }
 
+// writeGetReleaseError tags only the caller's own denial, which is what tells
+// the UI to show the release from its objects instead. Any other 403 is Radar's
+// access failing, and the same fallback would hide that behind a permissions
+// note.
+func writeGetReleaseError(w http.ResponseWriter, err error) {
+	switch {
+	case ReleaseReadDeniedForCaller(err):
+		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, "insufficient permissions to get Helm release")
+	case IsForbiddenError(err):
+		writeError(w, http.StatusForbidden, "insufficient permissions to get Helm release")
+	default:
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
 // handleGetManifest returns the rendered manifest for a release. Read as
 // the caller: Helm stores releases as Secrets, so Kubernetes RBAC on Secrets
 // decides who can see it.
 func (h *Handlers) handleGetManifest(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -308,8 +454,8 @@ func (h *Handlers) handleGetManifest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	username, groups := userCreds(r)
-	manifest, err := client.GetManifestAsUser(namespace, name, revision, username, groups)
+	user := userCreds(r)
+	manifest, err := client.GetManifestAsUser(namespace, name, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -322,7 +468,7 @@ func (h *Handlers) handleGetManifest(w http.ResponseWriter, r *http.Request) {
 
 // handleGetValues returns the values for a release, read as the caller.
 func (h *Handlers) handleGetValues(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -341,8 +487,8 @@ func (h *Handlers) handleGetValues(w http.ResponseWriter, r *http.Request) {
 		revision = rev
 	}
 
-	username, groups := userCreds(r)
-	values, err := client.GetValuesRevisionAsUser(namespace, name, allValues, revision, username, groups)
+	user := userCreds(r)
+	values, err := client.GetValuesRevisionAsUser(namespace, name, allValues, revision, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -353,7 +499,7 @@ func (h *Handlers) handleGetValues(w http.ResponseWriter, r *http.Request) {
 
 // handleGetValuesDiff returns a values diff between two release revisions.
 func (h *Handlers) handleGetValuesDiff(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -367,8 +513,8 @@ func (h *Handlers) handleGetValuesDiff(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 	allValues := r.URL.Query().Get("all") == "true"
-	username, groups := userCreds(r)
-	diff, err := client.GetValuesDiffAsUser(namespace, name, rev1, rev2, allValues, username, groups)
+	user := userCreds(r)
+	diff, err := client.GetValuesDiffAsUser(namespace, name, rev1, rev2, allValues, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -378,7 +524,7 @@ func (h *Handlers) handleGetValuesDiff(w http.ResponseWriter, r *http.Request) {
 
 // handleGetDiff returns the diff between two revisions.
 func (h *Handlers) handleGetDiff(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -392,8 +538,8 @@ func (h *Handlers) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, groups := userCreds(r)
-	diff, err := client.GetManifestDiffAsUser(namespace, name, rev1, rev2, username, groups)
+	user := userCreds(r)
+	diff, err := client.GetManifestDiffAsUser(namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -404,7 +550,7 @@ func (h *Handlers) handleGetDiff(w http.ResponseWriter, r *http.Request) {
 
 // handleGetNotesDiff returns a release notes diff between two revisions.
 func (h *Handlers) handleGetNotesDiff(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -415,8 +561,8 @@ func (h *Handlers) handleGetNotesDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	username, groups := userCreds(r)
-	diff, err := client.GetNotesDiffAsUser(namespace, name, rev1, rev2, username, groups)
+	user := userCreds(r)
+	diff, err := client.GetNotesDiffAsUser(namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -426,7 +572,7 @@ func (h *Handlers) handleGetNotesDiff(w http.ResponseWriter, r *http.Request) {
 
 // handleGetHooksDiff returns a release hook metadata diff between two revisions.
 func (h *Handlers) handleGetHooksDiff(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -437,8 +583,8 @@ func (h *Handlers) handleGetHooksDiff(w http.ResponseWriter, r *http.Request) {
 	}
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	username, groups := userCreds(r)
-	diff, err := client.GetHooksDiffAsUser(namespace, name, rev1, rev2, username, groups)
+	user := userCreds(r)
+	diff, err := client.GetHooksDiffAsUser(namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -448,7 +594,7 @@ func (h *Handlers) handleGetHooksDiff(w http.ResponseWriter, r *http.Request) {
 
 // handleGetResourceDiff returns added/removed rendered resources between revisions.
 func (h *Handlers) handleGetResourceDiff(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -459,8 +605,8 @@ func (h *Handlers) handleGetResourceDiff(w http.ResponseWriter, r *http.Request)
 	}
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
-	username, groups := userCreds(r)
-	diff, err := client.GetResourceDiffAsUser(namespace, name, rev1, rev2, username, groups)
+	user := userCreds(r)
+	diff, err := client.GetResourceDiffAsUser(namespace, name, rev1, rev2, user)
 	if err != nil {
 		writeReleaseReadError(w, err)
 		return
@@ -494,7 +640,7 @@ func parseRevisionPair(w http.ResponseWriter, r *http.Request) (int, int, bool) 
 
 // handleCheckUpgrade checks if a newer version is available
 func (h *Handlers) handleCheckUpgrade(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -503,8 +649,8 @@ func (h *Handlers) handleCheckUpgrade(w http.ResponseWriter, r *http.Request) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	username, groups := userCreds(r)
-	info, err := client.CheckForUpgradeAsUser(namespace, name, username, groups)
+	user := userCreds(r)
+	info, err := client.CheckForUpgradeAsUser(namespace, name, user)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -517,7 +663,7 @@ func (h *Handlers) handleCheckUpgrade(w http.ResponseWriter, r *http.Request) {
 // release could be upgraded/downgraded to, so the upgrade dialog can offer a
 // specific target version. Returns [] when the source can't be resolved.
 func (h *Handlers) handleAvailableVersions(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -526,8 +672,8 @@ func (h *Handlers) handleAvailableVersions(w http.ResponseWriter, r *http.Reques
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
-	username, groups := userCreds(r)
-	versions, err := client.AvailableVersionsAsUser(namespace, name, username, groups)
+	user := userCreds(r)
+	versions, err := client.AvailableVersionsAsUser(namespace, name, user)
 	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to read Helm release")
@@ -545,7 +691,7 @@ func (h *Handlers) handleAvailableVersions(w http.ResponseWriter, r *http.Reques
 
 // handleBatchUpgradeCheck checks all releases for upgrades at once
 func (h *Handlers) handleBatchUpgradeCheck(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -557,8 +703,8 @@ func (h *Handlers) handleBatchUpgradeCheck(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	username, groups := userCreds(r)
-	info, err := client.BatchCheckUpgradesAcrossNamespaces(r.Context(), namespaces, username, groups)
+	user := userCreds(r)
+	info, err := client.BatchCheckUpgradesAcrossNamespaces(r.Context(), namespaces, user)
 	if err != nil {
 		if errors.Is(r.Context().Err(), context.Canceled) {
 			return // the caller left; this is not a Helm failure
@@ -576,7 +722,7 @@ func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -598,13 +744,11 @@ func (h *Handlers) handleRollback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	auth.AuditLog(r, namespace, name)
-	var rollbackErr error
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		rollbackErr = client.RollbackAsUser(namespace, name, revision, user.Username, user.Groups)
-	} else {
-		rollbackErr = client.Rollback(namespace, name, revision)
+	cfg, err := client.actionConfigForWrite(r.Context(), namespace)
+	if err == nil {
+		err = client.rollbackWith(cfg, name, revision)
 	}
-	if err := rollbackErr; err != nil {
+	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to rollback Helm release")
 			return
@@ -622,7 +766,7 @@ func (h *Handlers) handleRollbackStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -655,18 +799,22 @@ func (h *Handlers) handleRollbackStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	progressCh := make(chan InstallProgress, 10)
-	defer close(progressCh)
-
 	auth.AuditLog(r, namespace, name)
-	user := auth.UserFromContext(r.Context())
+	streamRollback(w, r, flusher, func(progressCh chan<- InstallProgress) error {
+		cfg, err := client.actionConfigForWrite(r.Context(), namespace)
+		if err != nil {
+			return err
+		}
+		return client.rollbackWithProgressUsing(cfg, name, revision, progressCh)
+	})
+}
+
+func streamRollback(w http.ResponseWriter, r *http.Request, flusher http.Flusher, rollback func(chan<- InstallProgress) error) {
+	progressCh := make(chan InstallProgress, 10)
+	// The action can outlive a disconnected client; the receiver must not close the producer's channel.
 	resultCh := make(chan error, 1)
 	go func() {
-		if user != nil {
-			resultCh <- client.RollbackWithProgressAsUser(namespace, name, revision, user.Username, user.Groups, progressCh)
-			return
-		}
-		resultCh <- client.RollbackWithProgress(namespace, name, revision, progressCh)
+		resultCh <- rollback(progressCh)
 	}()
 
 	for {
@@ -718,7 +866,7 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -728,13 +876,11 @@ func (h *Handlers) handleUninstall(w http.ResponseWriter, r *http.Request) {
 	name := chi.URLParam(r, "name")
 
 	auth.AuditLog(r, namespace, name)
-	var uninstallErr error
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		uninstallErr = client.UninstallAsUser(namespace, name, user.Username, user.Groups)
-	} else {
-		uninstallErr = client.Uninstall(namespace, name)
+	cfg, err := client.actionConfigForWrite(r.Context(), namespace)
+	if err == nil {
+		err = client.uninstallWith(cfg, name)
 	}
-	if err := uninstallErr; err != nil {
+	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to uninstall Helm release")
 			return
@@ -752,7 +898,7 @@ func (h *Handlers) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -777,8 +923,7 @@ func (h *Handlers) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.AuditLog(r, namespace, name)
-	username, groups := userCreds(r)
-	upgradeErr := client.upgradeRequestAsUser(namespace, name, version, repositoryName, req, username, groups, func(string, string, string) {})
+	upgradeErr := client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, func(string, string, string) {})
 	if err := upgradeErr; err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to upgrade Helm release")
@@ -797,7 +942,7 @@ func (h *Handlers) handleUpgradeStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -840,8 +985,7 @@ func (h *Handlers) handleUpgradeStream(w http.ResponseWriter, r *http.Request) {
 	auth.AuditLog(r, namespace, name)
 	resultCh := make(chan error, 1)
 	go func() {
-		username, groups := userCreds(r)
-		resultCh <- client.upgradeRequestAsUser(namespace, name, version, repositoryName, req, username, groups, progressSender(progressCh))
+		resultCh <- client.upgradeRequest(r.Context(), namespace, name, version, repositoryName, req, progressSender(progressCh))
 	}()
 
 	for {
@@ -896,7 +1040,7 @@ func (h *Handlers) handlePreviewValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -914,18 +1058,18 @@ func (h *Handlers) handlePreviewValues(w http.ResponseWriter, r *http.Request) {
 	if !validSourceUpgradeRoute(w, r, req) {
 		return
 	}
-	username, groups := userCreds(r)
+	user := userCreds(r)
 	var preview *ValuesPreviewResponse
 	var err error
 	if req.SourceUpgrade != nil {
-		cfg, cfgErr := client.getActionConfigForUser(namespace, username, groups)
+		cfg, cfgErr := client.getActionConfigForUser(namespace, user)
 		if cfgErr != nil {
 			writeReleaseReadError(w, cfgErr)
 			return
 		}
 		preview, err = client.sourceUpgradeWith(cfg, name, req.Version, req.Values, *req.SourceUpgrade, true, func(string, string, string) {})
 	} else {
-		preview, err = client.PreviewValuesChangeAsUser(namespace, name, req.Values, req.Version, req.Repository, username, groups)
+		preview, err = client.PreviewValuesChangeAsUser(namespace, name, req.Values, req.Version, req.Repository, user)
 	}
 
 	if err != nil {
@@ -942,7 +1086,7 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -958,13 +1102,11 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 	}
 
 	auth.AuditLog(r, namespace, name)
-	var applyErr error
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		applyErr = client.ApplyValuesAsUser(namespace, name, req.Values, user.Username, user.Groups)
-	} else {
-		applyErr = client.ApplyValues(namespace, name, req.Values)
+	cfg, err := client.actionConfigForWrite(r.Context(), namespace)
+	if err == nil {
+		err = client.applyValuesWith(cfg, name, req.Values)
 	}
-	if err := applyErr; err != nil {
+	if err != nil {
 		if IsForbiddenError(err) {
 			writeError(w, http.StatusForbidden, "insufficient permissions to apply Helm values")
 			return
@@ -982,7 +1124,7 @@ func (h *Handlers) handleApplyValues(w http.ResponseWriter, r *http.Request) {
 
 // handleListRepositories returns all configured Helm repositories
 func (h *Handlers) handleListRepositories(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1010,12 +1152,18 @@ func (h *Handlers) handleAddRepository(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "namespace and releaseName must be supplied together")
 		return
 	}
-	// Before the repository is fetched: see requireHelmWrite. Without a release
-	// this only changes pod-local repository config.
+	// Associating a release writes its storage Secret on the cluster.
+	if req.Namespace != "" && h.AdmitWrite != nil {
+		admitted, ok := h.AdmitWrite(w, r)
+		if !ok {
+			return
+		}
+		r = r.WithContext(admitted.Bind(r.Context()))
+	}
 	if !requireHelmWrite(w, r, req.Namespace) {
 		return
 	}
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1032,12 +1180,7 @@ func (h *Handlers) handleAddRepository(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Namespace != "" {
 		selected := ChartSourceCandidate{Type: "repository", Reference: name, URL: canonicalURL}
-		if user := auth.UserFromContext(r.Context()); user != nil {
-			err = client.SetSourceAsUser(req.Namespace, req.ReleaseName, selected, user.Username, user.Groups)
-		} else {
-			err = client.SetSource(req.Namespace, req.ReleaseName, selected)
-		}
-		if err != nil {
+		if err := client.setSourceForWrite(r.Context(), req.Namespace, req.ReleaseName, selected); err != nil {
 			writeChartSourceOperationError(w, err, "associate-repository", req.Namespace, req.ReleaseName)
 			return
 		}
@@ -1047,6 +1190,8 @@ func (h *Handlers) handleAddRepository(w http.ResponseWriter, r *http.Request) {
 
 func chartSourceErrorStatus(err error) int {
 	switch {
+	case errors.Is(err, errChartDigest):
+		return http.StatusBadGateway
 	case errors.Is(err, errSourceUnavailable):
 		return http.StatusServiceUnavailable
 	case errors.Is(err, driver.ErrReleaseNotFound):
@@ -1082,7 +1227,7 @@ func (h *Handlers) handleUpdateRepository(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1158,7 +1303,7 @@ func (h *Handlers) handleRemoveOCISource(w http.ResponseWriter, r *http.Request)
 
 // handleSearchCharts searches for charts across all repositories
 func (h *Handlers) handleSearchCharts(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1178,7 +1323,7 @@ func (h *Handlers) handleSearchCharts(w http.ResponseWriter, r *http.Request) {
 
 // handleGetChartDetail returns detailed info about a chart (latest version)
 func (h *Handlers) handleGetChartDetail(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1189,7 +1334,7 @@ func (h *Handlers) handleGetChartDetail(w http.ResponseWriter, r *http.Request) 
 
 	detail, err := client.GetChartDetail(repoName, chartName, "")
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeChartSourceOperationError(w, err, "read-chart-detail", repoName, chartName)
 		return
 	}
 
@@ -1198,7 +1343,7 @@ func (h *Handlers) handleGetChartDetail(w http.ResponseWriter, r *http.Request) 
 
 // handleGetChartDetailVersion returns detailed info about a specific chart version
 func (h *Handlers) handleGetChartDetailVersion(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1210,7 +1355,7 @@ func (h *Handlers) handleGetChartDetailVersion(w http.ResponseWriter, r *http.Re
 
 	detail, err := client.GetChartDetail(repoName, chartName, version)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+		writeChartSourceOperationError(w, err, "read-chart-detail", repoName, chartName)
 		return
 	}
 
@@ -1219,7 +1364,7 @@ func (h *Handlers) handleGetChartDetailVersion(w http.ResponseWriter, r *http.Re
 
 // handleInstall installs a new Helm release (non-streaming version)
 func (h *Handlers) handleInstall(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1255,13 +1400,11 @@ func (h *Handlers) handleInstall(w http.ResponseWriter, r *http.Request) {
 
 	auth.AuditLog(r, req.Namespace, req.ReleaseName)
 	var release *HelmRelease
-	var installErr error
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		release, installErr = client.InstallAsUser(&req, user.Username, user.Groups)
-	} else {
-		release, installErr = client.Install(&req)
+	cfg, err := client.actionConfigForWrite(r.Context(), req.Namespace)
+	if err == nil {
+		release, err = client.installWith(cfg, &req)
 	}
-	if err := installErr; err != nil {
+	if err != nil {
 		log.Printf("[helm] install %q/%q (chart=%q repo=%q) failed: %v", req.Namespace, req.ReleaseName, req.ChartName, req.Repository, err)
 		writeInstallError(w, err)
 		return
@@ -1272,7 +1415,7 @@ func (h *Handlers) handleInstall(w http.ResponseWriter, r *http.Request) {
 
 // handleInstallStream installs a Helm release with SSE progress streaming
 func (h *Handlers) handleInstallStream(w http.ResponseWriter, r *http.Request) {
-	client := GetClient()
+	client := GetClient(r.Context())
 	if client == nil {
 		writeError(w, http.StatusServiceUnavailable, "Helm client not initialized")
 		return
@@ -1320,19 +1463,16 @@ func (h *Handlers) handleInstallStream(w http.ResponseWriter, r *http.Request) {
 
 	// Create progress channel
 	progressCh := make(chan InstallProgress, 10)
-	defer close(progressCh)
+	// The action can outlive a disconnected client; the receiver must not close the producer's channel.
 
 	// Start install in goroutine
 	auth.AuditLog(r, req.Namespace, req.ReleaseName)
-	user := auth.UserFromContext(r.Context())
 	resultCh := make(chan installResult, 1)
 	go func() {
 		var release *HelmRelease
-		var err error
-		if user != nil {
-			release, err = client.InstallWithProgressAsUser(&req, progressCh, user.Username, user.Groups)
-		} else {
-			release, err = client.InstallWithProgress(&req, progressCh)
+		cfg, err := client.actionConfigForWrite(r.Context(), req.Namespace)
+		if err == nil {
+			release, err = client.installWithProgressUsing(cfg, &req, progressCh)
 		}
 		resultCh <- installResult{release: release, err: err}
 	}()
@@ -1391,45 +1531,25 @@ type installResult struct {
 // its namespace, so secrets/create there is the check. It runs before any chart
 // is fetched, so a caller who could never install can't make Radar reach out to
 // an arbitrary repository URL either. An empty namespace is a pod-local change
-// (the chart cache, OCI sources) and needs no cluster permission.
+// (the chart cache, repository/OCI sources): signed-in callers skip this gate,
+// while existing configuration ownership/mode checks still apply where required.
 //
-// Without auth Helm runs as the service account, which needs rbac.helm=true;
-// secrets/create is the sentinel for that grant.
+// Without auth Helm runs with Radar's Kubernetes credentials. Release operations
+// check secrets/create in their target namespace; global source/cache operations
+// retain the current-scope capability check. The disable flag refuses both.
 func requireHelmWrite(w http.ResponseWriter, r *http.Request, namespace string) bool {
-	if user := auth.UserFromContext(r.Context()); user != nil {
-		if namespace == "" {
-			return true
-		}
-		caps, err := k8s.CheckNamespaceCapabilitiesForUser(r.Context(), user.Username, user.Groups, namespace)
-		if err != nil {
-			log.Printf("[helm] Failed to check Helm permissions for %s in %q: %v", k8s.SanitizeForLog(user.Username), k8s.SanitizeForLog(namespace), err)
-			writeError(w, http.StatusInternalServerError, "failed to check permissions: "+err.Error())
-			return false
-		}
-		if caps == nil || caps.Errors.HelmWrite {
-			writeError(w, http.StatusServiceUnavailable, "couldn't verify your Kubernetes permissions for Helm; try again")
-			return false
-		}
-		if !caps.HelmWrite {
-			log.Printf("[helm] Denied %s %s for %s: cannot create secrets in %q", r.Method, r.URL.Path, k8s.SanitizeForLog(user.Username), k8s.SanitizeForLog(namespace))
-			writeError(w, http.StatusForbidden, fmt.Sprintf("You don't have permission to manage Helm releases in namespace %q. Helm stores each release as a Secret there, and your Kubernetes RBAC doesn't allow creating Secrets in it.", namespace))
-			return false
-		}
+	status, err := CheckWritePermission(r.Context(), namespace)
+	if err != nil {
+		log.Printf("[helm] Failed to authorize write %q/%q: %v", namespace, r.PathValue("name"), err)
+		writeError(w, status, err.Error())
+		return false
+	}
+	// A signed-in user's repository and source management reads nothing from
+	// the cluster, so a missing or replaced connection doesn't invalidate it.
+	if namespace == "" && pkgauth.UserFromContext(r.Context()) != nil {
 		return true
 	}
-
-	caps, err := k8s.CheckCapabilities(r.Context())
-	if err != nil {
-		log.Printf("[helm] Failed to check capabilities for %s %s: %v", r.Method, r.URL.Path, err)
-		writeError(w, http.StatusInternalServerError, "failed to check capabilities: "+err.Error())
-		return false
-	}
-	if !caps.HelmWrite {
-		log.Printf("[helm] Denied %s %s: helmWrite capability not available", r.Method, r.URL.Path)
-		writeError(w, http.StatusForbidden, "Helm write operations require additional RBAC permissions. Set rbac.helm=true in the Radar Helm chart values.")
-		return false
-	}
-	return true
+	return stillAdmitted(w, r)
 }
 
 func writeJSON(w http.ResponseWriter, data any) {
@@ -1443,7 +1563,11 @@ func writeError(w http.ResponseWriter, status int, message string) {
 
 func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]string) {
 	message := payload["error"]
-	if status >= 500 && k8s.MarkDisconnectedIfClusterUnreachable(message) {
+	if k8s.IsUserTokenRequired(message) {
+		writeUserTokenRequired(w, message)
+		return
+	}
+	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {
@@ -1452,6 +1576,12 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(payload)
+}
+
+func writeUserTokenRequired(w http.ResponseWriter, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusForbidden)
+	json.NewEncoder(w).Encode(map[string]string{"error": message, "reason": pkgauth.UserTokenRequiredReason})
 }
 
 func writeErrorCode(w http.ResponseWriter, status int, code, message string) {

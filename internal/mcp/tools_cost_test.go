@@ -37,7 +37,7 @@ func TestGetCostWorkloadsViewRequiresNamespace(t *testing.T) {
 }
 
 func TestCostGuidanceFlagsPartialNamespaceScope(t *testing.T) {
-	full := strings.Join(costGuidance(nil, ""), " ")
+	full := strings.Join(costGuidance(context.Background(), nil, ""), " ")
 	if !strings.Contains(full, "730") {
 		t.Errorf("guidance should state the monthly projection convention, got: %q", full)
 	}
@@ -45,13 +45,13 @@ func TestCostGuidanceFlagsPartialNamespaceScope(t *testing.T) {
 		t.Errorf("unscoped guidance should not claim a partial view, got: %q", full)
 	}
 
-	partial := strings.Join(costGuidance([]string{"a", "b"}, ""), " ")
+	partial := strings.Join(costGuidance(context.Background(), []string{"a", "b"}, ""), " ")
 	if !strings.Contains(partial, "2 namespace(s)") || !strings.Contains(partial, "not the whole cluster") {
 		t.Errorf("scoped guidance should say totals cover only the readable namespaces, got: %q", partial)
 	}
 
 	// An explicit filter is the caller's own choice, not a permission limit.
-	requested := strings.Join(costGuidance([]string{"prod"}, "prod"), " ")
+	requested := strings.Join(costGuidance(context.Background(), []string{"prod"}, "prod"), " ")
 	if !strings.Contains(requested, "only namespace prod") {
 		t.Errorf("an explicitly requested namespace should be named, got: %q", requested)
 	}
@@ -212,7 +212,7 @@ func TestEfficiencyGuidanceRidesTheViewsThatEmitEfficiency(t *testing.T) {
 	// summary carries efficiencyPercent plus per-namespace efficiency, and
 	// workloads carries per-workload efficiency. nodes and trend carry neither,
 	// so the explainer would be noise there.
-	summary := strings.Join(costGuidance(nil, ""), " ") + " " + costEfficiencyExplainer
+	summary := strings.Join(costGuidance(context.Background(), nil, ""), " ") + " " + costEfficiencyExplainer
 	if !strings.Contains(summary, costRateExplainer) || !strings.Contains(summary, costEfficiencyExplainer) {
 		t.Error("summary guidance must carry both the rate and the efficiency explainer")
 	}
@@ -313,7 +313,7 @@ func TestLabelNodeRowsAddsPoolAndCountsNodesThatAreGone(t *testing.T) {
 }
 
 func TestTrendGuidanceDoesNotNameTheMonthlyProjection(t *testing.T) {
-	if strings.Contains(strings.Join(costTrendGuidance(nil, ""), " "), "projectedMonthlyCost") {
+	if strings.Contains(strings.Join(costTrendGuidance(context.Background(), nil, ""), " "), "projectedMonthlyCost") {
 		t.Error("trend responses carry no totals, so guidance must not explain projectedMonthlyCost")
 	}
 }
@@ -454,7 +454,7 @@ func TestChangePercentIsAbsentFromZero(t *testing.T) {
 func TestCostRemediationNamesThePinRatherThanPermissions(t *testing.T) {
 	// The pin and an RBAC denial produce the same namespace list; telling a
 	// cluster-admin their access is restricted is the wrong answer.
-	got := costRemediation(ReasonOutsideNamespaceScope)
+	got := costRemediation(ReasonOutsideNamespacePin)
 	if !strings.Contains(got, "--namespace") {
 		t.Errorf("remediation should name the flag, got %q", got)
 	}

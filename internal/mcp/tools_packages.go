@@ -7,6 +7,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/skyhook-io/radar/internal/helm"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 )
 
@@ -45,7 +47,11 @@ func normalizeMCPPackageSourceFilter(source string) string {
 }
 
 func handleListPackages(ctx context.Context, req *mcp.CallToolRequest, input listPackagesInput) (*mcp.CallToolResult, any, error) {
-	user, groups := userFromContext(ctx)
+	ctx = k8s.CaptureConnection(ctx)
+	user, groups := "", []string(nil)
+	if u := userFromContext(ctx); u != nil {
+		user, groups = u.Username, u.Groups
+	}
 	var requested []string
 	if input.Namespace != "" {
 		requested = []string{input.Namespace}
@@ -53,12 +59,14 @@ func handleListPackages(ctx context.Context, req *mcp.CallToolRequest, input lis
 	// Intersect the requested namespace(s) with the user's RBAC-allowed set.
 	// nil = all-namespace access; empty = no access (ListPackages returns empty).
 	namespaces := filterNamespacesForUser(ctx, requested)
+	visible, checkFailed := filterNamespacesForUserWithStatus(ctx, nil)
 	resp, err := server.ListPackages(ctx, server.ListPackagesParams{
-		Namespaces: namespaces,
-		Source:     normalizeMCPPackageSourceFilter(input.Source),
-		Chart:      input.Chart,
-		User:       user,
-		Groups:     groups,
+		Namespaces:  namespaces,
+		Source:      normalizeMCPPackageSourceFilter(input.Source),
+		Chart:       input.Chart,
+		User:        user,
+		Groups:      groups,
+		StatusScope: helm.NamespaceStatusScope{Namespaces: visible, Checked: !checkFailed},
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("packages: %w", err)

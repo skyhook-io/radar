@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
+
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 
 	"helm.sh/helm/v3/pkg/action"
@@ -69,12 +71,12 @@ func TestToHelmRelease_StorageNamespace(t *testing.T) {
 		}},
 	}
 
-	same := toHelmRelease(rel, "demo-flux-helm")
+	same := toHelmRelease(rel, "demo-flux-helm", scannedObjects{})
 	if same.StorageNamespace != "" {
 		t.Fatalf("same storage namespace should be omitted, got %q", same.StorageNamespace)
 	}
 
-	different := toHelmRelease(rel, "flux-system")
+	different := toHelmRelease(rel, "flux-system", scannedObjects{})
 	if different.Namespace != "demo-flux-helm" {
 		t.Fatalf("target namespace changed: got %q", different.Namespace)
 	}
@@ -779,8 +781,8 @@ spec:
             port: 8080
 `
 
-	left, _ := parseManifestResourceObjects(oldManifest, "demo")
-	right, _ := parseManifestResourceObjects(newManifest, "demo")
+	left, _ := parseManifestResourceObjects(k8s.Current(), oldManifest, "demo")
+	right, _ := parseManifestResourceObjects(k8s.Current(), newManifest, "demo")
 	removed, added, common := diffResourceRefs(resourceRefsFromRendered(left), resourceRefsFromRendered(right))
 	modified, unchanged := diffRenderedResourceObjects(common, left, right)
 
@@ -848,8 +850,8 @@ spec:
         image: nginx:1.25
 `
 
-	left, _ := parseManifestResourceObjects(oldManifest, "demo")
-	right, _ := parseManifestResourceObjects(newManifest, "demo")
+	left, _ := parseManifestResourceObjects(k8s.Current(), oldManifest, "demo")
+	right, _ := parseManifestResourceObjects(k8s.Current(), newManifest, "demo")
 	_, _, common := diffResourceRefs(resourceRefsFromRendered(left), resourceRefsFromRendered(right))
 	modified, unchanged := diffRenderedResourceObjects(common, left, right)
 
@@ -883,8 +885,8 @@ spec:
   size: medium
 `
 
-	left, _ := parseManifestResourceObjects(oldManifest, "demo")
-	right, _ := parseManifestResourceObjects(newManifest, "demo")
+	left, _ := parseManifestResourceObjects(k8s.Current(), oldManifest, "demo")
+	right, _ := parseManifestResourceObjects(k8s.Current(), newManifest, "demo")
 	_, _, common := diffResourceRefs(resourceRefsFromRendered(left), resourceRefsFromRendered(right))
 	modified, unchanged := diffRenderedResourceObjects(common, left, right)
 
@@ -916,8 +918,8 @@ spec:
   size: medium
 `
 
-	left, _ := parseManifestResourceObjects(oldManifest, "demo")
-	right, _ := parseManifestResourceObjects(newManifest, "demo")
+	left, _ := parseManifestResourceObjects(k8s.Current(), oldManifest, "demo")
+	right, _ := parseManifestResourceObjects(k8s.Current(), newManifest, "demo")
 	_, _, common := diffResourceRefs(resourceRefsFromRendered(left), resourceRefsFromRendered(right))
 	modified, unchanged := diffRenderedResourceObjects(common, left, right)
 
@@ -930,7 +932,7 @@ spec:
 }
 
 func TestParseManifestResourceObjectsUsesMetadataName(t *testing.T) {
-	resources, parseErrors := parseManifestResourceObjects(`apiVersion: apps/v1
+	resources, parseErrors := parseManifestResourceObjects(k8s.Current(), `apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: cart
@@ -955,7 +957,7 @@ spec:
 }
 
 func TestParseManifestResourceObjectsKeepsClusterScopedNamespaceEmpty(t *testing.T) {
-	resources, parseErrors := parseManifestResourceObjects(`apiVersion: rbac.authorization.k8s.io/v1
+	resources, parseErrors := parseManifestResourceObjects(k8s.Current(), `apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: chart-reader
@@ -975,7 +977,7 @@ rules: []
 }
 
 func TestParseManifestResourceObjectsReportsParseErrors(t *testing.T) {
-	resources, parseErrors := parseManifestResourceObjects(`apiVersion: v1
+	resources, parseErrors := parseManifestResourceObjects(k8s.Current(), `apiVersion: v1
 kind: ConfigMap
 metadata:
   name: good
@@ -1066,7 +1068,7 @@ func TestExtractHookDiagnosticsSurfacesFailedHookDeletePolicy(t *testing.T) {
 		},
 	}
 
-	hooks := extractHooks(rel)
+	hooks := extractHooks(k8s.Current(), rel)
 	diagnostics := extractHookDiagnostics(hooks)
 
 	if len(hooks) != 1 {
@@ -1099,7 +1101,7 @@ func TestExtractHooksOmitsZeroTimes(t *testing.T) {
 		},
 	}
 
-	hooks := extractHooks(rel)
+	hooks := extractHooks(k8s.Current(), rel)
 	if len(hooks) != 1 {
 		t.Fatalf("len(hooks) = %d, want 1", len(hooks))
 	}
@@ -1128,7 +1130,7 @@ metadata:
 			},
 		},
 	}
-	hooks := extractHooks(rel)
+	hooks := extractHooks(k8s.Current(), rel)
 	detail := &HelmReleaseDetail{
 		Name:            rel.Name,
 		Namespace:       rel.Namespace,
@@ -1455,7 +1457,7 @@ func secretsToObjects(secrets []*corev1.Secret) []runtime.Object {
 }
 
 func TestListReleasesAcrossNamespacesEmptySerializesAsArray(t *testing.T) {
-	releases, err := (&Client{}).ListReleasesAcrossNamespaces(context.Background(), []string{}, "", nil)
+	releases, err := (&Client{}).ListReleasesAcrossNamespaces(context.Background(), []string{}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1531,10 +1533,10 @@ generated: "2026-10-16T00:00:00Z"
 		t.Fatal(err)
 	}
 
-	client := &Client{settings: &cli.EnvSettings{
+	client := &Client{repositorySettings: &repositorySettings{settings: &cli.EnvSettings{
 		RepositoryConfig: repoFile,
 		RepositoryCache:  cacheDir,
-	}}
+	}}}
 	rel := &release.Release{
 		Name: "monitoring",
 		Chart: &chart.Chart{Metadata: &chart.Metadata{
@@ -1584,7 +1586,7 @@ generated: "2026-10-14T00:00:00Z"
 `), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	client := &Client{settings: &cli.EnvSettings{RepositoryConfig: repoFile, RepositoryCache: cacheDir}}
+	client := &Client{repositorySettings: &repositorySettings{settings: &cli.EnvSettings{RepositoryConfig: repoFile, RepositoryCache: cacheDir}}}
 
 	rel := &release.Release{
 		Name: "cloudnative-pg",
@@ -1651,10 +1653,10 @@ entries:
 		writeIndex(name, versions)
 	}
 
-	return &Client{settings: &cli.EnvSettings{
+	return &Client{repositorySettings: &repositorySettings{settings: &cli.EnvSettings{
 		RepositoryConfig: repoFile,
 		RepositoryCache:  cacheDir,
-	}}
+	}}}
 }
 
 func testHelmClientWithRepoConfigOnly(t *testing.T) *Client {
@@ -1674,10 +1676,10 @@ repositories:
 		t.Fatal(err)
 	}
 
-	return &Client{settings: &cli.EnvSettings{
+	return &Client{repositorySettings: &repositorySettings{settings: &cli.EnvSettings{
 		RepositoryConfig: repoFile,
 		RepositoryCache:  cacheDir,
-	}}
+	}}}
 }
 
 func TestCompareVersions(t *testing.T) {
@@ -1706,7 +1708,7 @@ func TestCompareVersions(t *testing.T) {
 func TestListManifestResourcesAcrossNamespacesHonorsCancellationBetweenNamespaces(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	resources, unavailable, parseErrors, err := (&Client{}).ListManifestResourcesAcrossNamespaces(ctx, []string{"default"}, "", nil)
+	resources, unavailable, parseErrors, err := (&Client{}).ListManifestResourcesAcrossNamespaces(ctx, []string{"default"}, nil)
 	if !errors.Is(err, context.Canceled) || len(resources) != 0 || !equalStringSlices(unavailable, []string{"default"}) || parseErrors != 0 {
 		t.Fatalf("canceled collection = resources=%v unavailable=%v parseErrors=%d err=%v", resources, unavailable, parseErrors, err)
 	}
@@ -1904,7 +1906,6 @@ func TestHelmReleaseUninstallTimestampFromStorage(t *testing.T) {
 		{name: "missing"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			freshUninstallStarts(t)
 			rel := helmTestRelease("deleting", "demo", 2, release.StatusUninstalling, "Deletion in progress")
 			rel.Info.LastDeployed = helmtime.Time{Time: now.Add(-90 * 24 * time.Hour)}
 			rel.Info.Deleted = helmtime.Time{Time: tt.deleted}
@@ -1942,7 +1943,7 @@ func TestHelmReleaseDeploymentTimestampPreserved(t *testing.T) {
 			rel := helmTestRelease("cart", "apps", 2, status, "")
 			rel.Info.LastDeployed = helmtime.Time{Time: deployed}
 			rel.Info.Deleted = helmtime.Time{Time: deployed.Add(time.Hour)}
-			row := toHelmRelease(rel, "apps")
+			row := toHelmRelease(rel, "apps", scannedObjects{})
 			revision, ok := toHelmRevision(rel)
 			if !ok || !row.Updated.Equal(deployed) || !revision.Updated.Equal(deployed) {
 				t.Fatalf("row/revision timestamps = %v/%v, want %v", row.Updated, revision.Updated, deployed)
@@ -1953,9 +1954,15 @@ func TestHelmReleaseDeploymentTimestampPreserved(t *testing.T) {
 
 func helmReleaseRowsForTest(t *testing.T, snapshot *helmReleaseStorageSnapshot) []HelmRelease {
 	t.Helper()
-	rows, err := helmReleaseRowsFromStorageSnapshot(context.Background(), snapshot, nil, "", true)
+	rows, err := NewUninstallMemo().helmReleaseRowsFromStorageSnapshot(context.Background(), snapshot, nil, nil, scannedObjects{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return rows
+}
+
+func toHelmRelease(rel *release.Release, storageNamespace string, access StatusAccess) HelmRelease {
+	rows := []HelmRelease{toHelmReleaseSummary(rel, storageNamespace)}
+	addReleasesHealth(k8s.Current(), rows, []*release.Release{rel}, access)
+	return rows[0]
 }
