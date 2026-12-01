@@ -1,16 +1,19 @@
 // Package customrelations holds the user-declared relationship rules in
-// effect: a local file read at startup and the rules Radar Hub sends, merged by
-// rule name with the local file winning. The compiled rules are published to
-// pkg/relations, which every relationship answer and the topology read.
+// effect: the rule files in a local folder (~/.radar/relations), kept current
+// while Radar runs, and the rules Radar Hub sends, merged by rule name with
+// local rules winning. The compiled rules are published to pkg/relations,
+// which every relationship answer and the topology read.
 package customrelations
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"log"
 	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -18,7 +21,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/relations/custom"
 )
 
-// Origins name where a rule came from, in precedence order.
+// Origins name where a rule came from, in precedence order. A local rule's
+// origin is OriginFile followed by its file's name, as in "file:apps.yaml".
 const (
 	OriginFile = "file"
 	OriginHub  = "hub"
@@ -26,7 +30,7 @@ const (
 
 // Status is what GET /api/custom-relations/status reports.
 type Status struct {
-	File      *SourceStatus     `json:"file,omitempty"`
+	Local     *SourceStatus     `json:"local,omitempty"`
 	Hub       *SourceStatus     `json:"hub,omitempty"`
 	Effective EffectiveStatus   `json:"effective"`
 	Rules     []custom.RuleInfo `json:"rules"`
@@ -37,10 +41,21 @@ type Status struct {
 // document was usable. A rejected document leaves the layer's previous rules
 // in effect.
 type SourceStatus struct {
+	// Path is the local folder Radar reads rule files from.
 	Path      string              `json:"path,omitempty"`
 	Revision  string              `json:"revision,omitempty"`
 	RuleCount int                 `json:"ruleCount"`
 	UpdatedAt time.Time           `json:"updatedAt"`
+	Error     string              `json:"error,omitempty"`
+	Problems  []custom.FieldError `json:"problems,omitempty"`
+	Files     []FileStatus        `json:"files,omitempty"`
+}
+
+// FileStatus is one local rule file. A file Radar can't use is reported here
+// and its last usable version, if any, stays in effect.
+type FileStatus struct {
+	Name      string              `json:"name"`
+	RuleCount int                 `json:"ruleCount"`
 	Error     string              `json:"error,omitempty"`
 	Problems  []custom.FieldError `json:"problems,omitempty"`
 }
@@ -59,13 +74,23 @@ type layer struct {
 	set    bool
 }
 
-// Manager holds both layers and the merged set in effect.
+// localFile is the last usable version of one local rule file.
+type localFile struct {
+	name  string
+	rules []custom.Rule
+}
+
+// Manager holds the local files, the Hub layer and the merged set in effect.
 type Manager struct {
-	mu        sync.Mutex
-	file, hub layer
-	current   *custom.RuleSet
-	mergeErr  error
-	listeners []func()
+	mu          sync.Mutex
+	files       []localFile
+	local       SourceStatus
+	localSet    bool
+	localDigest string
+	hub         layer
+	current     *custom.RuleSet
+	mergeErr    error
+	listeners   []func()
 }
 
 // Default is the process's manager.
@@ -79,27 +104,123 @@ func (m *Manager) OnChange(fn func()) {
 	m.listeners = append(m.listeners, fn)
 }
 
-// LoadFile reads the local rules file. An invalid file is an error, so a
-// startup with a broken file fails instead of running without its rules.
-func (m *Manager) LoadFile(path string) error {
-	raw, err := os.ReadFile(path)
+// ruleFile is one file read from the local folder.
+type ruleFile struct {
+	name string
+	raw  []byte
+	err  error
+}
+
+// readDir reads the rule files in dir: regular files (or links to them)
+// ending in .yaml, .yml or .json, not hidden, in name order. A missing
+// folder has no files.
+func readDir(dir string) []ruleFile {
+	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return fmt.Errorf("read relations file: %w", err)
+		return nil
 	}
-	doc, err := custom.Parse(raw)
-	if err != nil {
-		return fmt.Errorf("relations file %s: %w", path, err)
+	var out []ruleFile
+	for _, e := range entries {
+		name := e.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if strings.HasPrefix(name, ".") || (ext != ".yaml" && ext != ".yml" && ext != ".json") {
+			continue
+		}
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		raw, err := os.ReadFile(path)
+		out = append(out, ruleFile{name: name, raw: raw, err: err})
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
+	return out
+}
+
+func digestOf(files []ruleFile) string {
+	h := sha256.New()
+	for _, f := range files {
+		h.Write([]byte(f.name))
+		h.Write([]byte{0})
+		h.Write(f.raw)
+		h.Write([]byte{0})
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// LoadDir reads the rule files in dir and applies them. Each file is checked
+// on its own: one Radar can't use is reported in Status and keeps its last
+// usable version in effect, so a typo never takes down the other files'
+// rules or stops Radar. Unchanged files are not re-applied.
+func (m *Manager) LoadDir(dir string) {
+	files := readDir(dir)
+	digest := digestOf(files)
 	m.mu.Lock()
-	m.file = layer{set: true, rules: doc.Rules, status: SourceStatus{Path: path, Revision: revisionOf(raw), RuleCount: len(doc.Rules), UpdatedAt: time.Now()}}
-	changed := m.applyLocked()
-	mergeErr := m.mergeErr
-	m.mu.Unlock()
-	if mergeErr != nil {
-		return fmt.Errorf("relations file %s: %w", path, mergeErr)
+	if m.localSet && m.local.Path == dir && m.localDigest == digest {
+		m.mu.Unlock()
+		return
 	}
+	previous := map[string]localFile{}
+	for _, f := range m.files {
+		previous[f.name] = f
+	}
+	var usable []localFile
+	status := SourceStatus{Path: dir, Revision: digest, UpdatedAt: time.Now()}
+	for _, f := range files {
+		fs := FileStatus{Name: f.name}
+		var err error
+		var doc custom.Document
+		if f.err != nil {
+			err = f.err
+		} else if doc, err = custom.Parse(f.raw); err == nil {
+			// Compile on its own, so a bad path is reported against this file.
+			_, err = custom.Build([]custom.Layer{{Origin: OriginFile, Rules: doc.Rules}})
+		}
+		if err != nil {
+			setFileError(&fs, err)
+			if prev, ok := previous[f.name]; ok {
+				usable = append(usable, prev)
+				fs.RuleCount = len(prev.rules)
+				fs.Error += "; its previous version stays in effect"
+			}
+			log.Printf("[custom-relations] %s: %v", filepath.Join(dir, f.name), err)
+		} else {
+			usable = append(usable, localFile{name: f.name, rules: doc.Rules})
+			fs.RuleCount = len(doc.Rules)
+		}
+		status.RuleCount += fs.RuleCount
+		status.Files = append(status.Files, fs)
+	}
+	prevFiles, prevStatus := m.files, m.local
+	m.files, m.local, m.localSet, m.localDigest = usable, status, true, digest
+	changed := m.applyLocked()
+	if m.mergeErr != nil {
+		// Together with Hub's rules the files exceed a limit: keep the rules
+		// in effect and report the problem.
+		m.files = prevFiles
+		m.local.RuleCount = prevStatus.RuleCount
+		setError(&m.local, m.mergeErr)
+	}
+	m.mu.Unlock()
 	m.notify(changed)
-	return nil
+}
+
+// WatchDir loads dir now and again whenever a rule file in it is added,
+// changed or removed, checking every interval until stop is closed.
+func (m *Manager) WatchDir(dir string, interval time.Duration, stop <-chan struct{}) {
+	m.LoadDir(dir)
+	go func() {
+		t := time.NewTicker(interval)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				m.LoadDir(dir)
+			}
+		}
+	}()
 }
 
 func revisionOf(raw []byte) string {
@@ -137,12 +258,15 @@ func (m *Manager) SetHub(revision, yaml string) error {
 	return mergeErr
 }
 
-// applyLocked merges both layers. A merged set over a limit keeps the
-// previous set in effect, so a Hub change can't drop a working local file.
+// applyLocked merges the local files, in name order, and Hub's rules. A
+// merged set over a limit keeps the previous set in effect, so a Hub change
+// can't drop working local rules. Two local files defining the same rule
+// name are not an error: the file first by name wins, and Status lists the
+// other as shadowed.
 func (m *Manager) applyLocked() bool {
 	var layers []custom.Layer
-	if m.file.set {
-		layers = append(layers, custom.Layer{Origin: OriginFile, Rules: m.file.rules})
+	for _, f := range m.files {
+		layers = append(layers, custom.Layer{Origin: OriginFile + ":" + f.name, Rules: f.rules})
 	}
 	if m.hub.set {
 		layers = append(layers, custom.Layer{Origin: OriginHub, Rules: m.hub.rules})
@@ -190,9 +314,9 @@ func (m *Manager) Status() Status {
 	if out.Rules == nil {
 		out.Rules = []custom.RuleInfo{}
 	}
-	if m.file.set || m.file.status.Error != "" {
-		s := m.file.status
-		out.File = &s
+	if m.localSet {
+		s := m.local
+		out.Local = &s
 	}
 	if m.hub.set || m.hub.status.Error != "" {
 		s := m.hub.status
@@ -209,6 +333,16 @@ func (m *Manager) Status() Status {
 		}
 	}
 	return out
+}
+
+func setFileError(s *FileStatus, err error) {
+	var problems custom.Errors
+	if errors.As(err, &problems) {
+		s.Error = "the file was rejected"
+		s.Problems = problems
+		return
+	}
+	s.Error = err.Error()
 }
 
 func setError(s *SourceStatus, err error) {

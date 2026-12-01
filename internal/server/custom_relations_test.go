@@ -29,7 +29,7 @@ func TestCustomRelationsStatusWithNoRules(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("got %d %s", w.Code, w.Body.String())
 	}
-	if got.Rules == nil || len(got.Rules) != 0 || got.File != nil || got.Hub != nil || got.Kinds == nil || len(got.Kinds) != 0 {
+	if got.Rules == nil || len(got.Rules) != 0 || got.Local != nil || got.Hub != nil || got.Kinds == nil || len(got.Kinds) != 0 {
 		t.Fatalf("status %+v", got)
 	}
 }

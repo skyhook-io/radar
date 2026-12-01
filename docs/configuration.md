@@ -15,7 +15,6 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--namespace` | (context namespace) | Initial namespace filter (supports multi-select in the UI; also used as RBAC fallback for namespace-scoped users). Unset, Radar uses your saved pick, then the kubeconfig context's namespace, then all namespaces ([Namespace Picker](#namespace-picker)) |
 | `--namespaces` | (context namespace) | Initial namespace filters as a comma-separated list, e.g. `--namespaces ns1,ns2,ns3`. Use this when your identity can list resources in specific namespaces but cannot list namespaces cluster-wide. |
 | `--namespace-scope` | `false` | Pin namespaced informer caches to a **single** namespace for large clusters (scoping to multiple namespaces is not supported yet). Requires `--namespace`, a kubeconfig context namespace, or a saved local single-namespace pick. Local mode can rebuild the cache when switching namespaces; auth/cloud mode locks the shared cache to the startup namespace. |
-| `--relations-file` | | YAML or JSON file of [custom relationship rules](#custom-relationship-rules), read once at startup. An invalid file stops Radar. Env: `RADAR_RELATIONS_FILE` |
 | `--port` | `9280` | Server port |
 | `--listen-address` | `127.0.0.1` | HTTP listen IP address (IPv4 or IPv6), or `localhost`. Bind a specific local IP or use `0.0.0.0` for all interfaces. Non-loopback access needs authentication and network controls. |
 | `--base-path` | | Serve Radar under a URL prefix such as `/radar`. Use when an ingress forwards a subpath without stripping it — everything, including `/api/health`, moves under the prefix. Not supported with `--cloud-url`. |
@@ -1384,7 +1383,10 @@ events not fully visible**.
 Radar links resources through owner references, label selectors and the
 integrations it knows. A team's own CRDs often name other objects in a field
 Radar can't interpret, such as an `InternalApp` naming its Service in
-`.spec.serviceName`. A rules file says which field names what:
+`.spec.serviceName`. A rules file says which field names what. Put rule files
+in `~/.radar/relations/` (any number of `.yaml`, `.yml` or `.json` files);
+Radar, CLI and Desktop alike, reads them at startup and applies a file within
+a few seconds of it being added, edited or removed:
 
 ```yaml
 version: 1
@@ -1437,13 +1439,17 @@ Radar watches every kind a rule names, so a rule over a very large CRD costs
 the memory of watching it. In-cluster, Radar's ServiceAccount must be able to
 list each kind; add private API groups to the chart's `rbac.additionalCrdGroups`.
 
-Rules come from two places, merged by name: `--relations-file`, and the rules
-an owner saves for the organization in Radar Hub, which a connected Radar
-fetches at start, on reconnect, when Hub announces a change, and every 15
-minutes. A rule in the local file overrides a Hub rule with the same name. A
-Hub document Radar can't use leaves the previous rules in effect.
-`GET /api/custom-relations/status` shows the rules in effect, where each came
-from, overridden rules, any rejected document with its problems, and for each
+Rules come from two places, merged by name: the files in `~/.radar/relations/`,
+and the rules an owner saves for the organization in Radar Hub, which a
+connected Radar fetches at start, on reconnect, when Hub announces a change,
+and every 15 minutes. A local rule overrides a Hub rule with the same name;
+between two local files, the file first by name wins. Each file is checked on
+its own: a file Radar can't use is reported and keeps its last usable version
+in effect (none, if it never had one), and the other files still apply. A Hub
+document Radar can't use leaves the previous rules in effect.
+`GET /api/custom-relations/status` shows the folder and each file in it, the
+rules in effect and where each came from (`file:<name>` or `hub`), overridden
+rules, any rejected file or document with its problems, and for each
 kind the rules read whether Radar holds its objects: `ready`, `syncing`,
 `built_in`, `not_installed` (the cluster doesn't serve it) or `not_watched`
 (usually Radar's ServiceAccount may not list it). A rule over a kind that isn't

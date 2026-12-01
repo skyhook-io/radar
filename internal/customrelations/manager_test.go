@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/skyhook-io/radar/pkg/relations"
 )
@@ -27,6 +28,21 @@ rules:
   ref: {path: .spec.svc, target: {group: "", kind: Service}}
 `
 
+// writeRules writes name in dir, or removes it when doc is empty.
+func writeRules(t *testing.T, dir, name, doc string) {
+	t.Helper()
+	path := filepath.Join(dir, name)
+	if doc == "" {
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if err := os.WriteFile(path, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func newManager(t *testing.T) (*Manager, *int) {
 	t.Helper()
 	t.Cleanup(func() { relations.SetCustomFamilies(nil) })
@@ -38,21 +54,17 @@ func newManager(t *testing.T) (*Manager, *int) {
 
 func TestLocalFileWinsAndHubChangesApply(t *testing.T) {
 	m, changes := newManager(t)
-	path := filepath.Join(t.TempDir(), "relations.yaml")
-	if err := os.WriteFile(path, []byte(fileDoc), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := m.LoadFile(path); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	writeRules(t, dir, "apps.yaml", fileDoc)
+	m.LoadDir(dir)
 	if err := m.SetHub("r1", hubDoc); err != nil {
 		t.Fatal(err)
 	}
 	st := m.Status()
-	if len(st.Rules) != 2 || st.Rules[0].Origin != OriginFile || st.Rules[0].Source != "App.file.io" {
+	if len(st.Rules) != 2 || st.Rules[0].Origin != "file:apps.yaml" || st.Rules[0].Source != "App.file.io" {
 		t.Fatalf("rules %+v", st.Rules)
 	}
-	if len(st.Shadowed) != 1 || st.Shadowed[0].Winner != OriginFile {
+	if len(st.Shadowed) != 1 || st.Shadowed[0].Winner != "file:apps.yaml" {
 		t.Fatalf("shadowed %+v", st.Shadowed)
 	}
 	if got := len(relations.CustomFamilies()); got != 2 {
@@ -70,7 +82,7 @@ func TestLocalFileWinsAndHubChangesApply(t *testing.T) {
 	if err := m.SetHub("empty", ""); err != nil {
 		t.Fatal(err)
 	}
-	if st := m.Status(); len(st.Rules) != 1 || st.Rules[0].Origin != OriginFile || m.HubRevision() != "empty" {
+	if st := m.Status(); len(st.Rules) != 1 || st.Rules[0].Origin != "file:apps.yaml" || m.HubRevision() != "empty" {
 		t.Fatalf("after delete %+v", st)
 	}
 }
@@ -92,20 +104,80 @@ func TestInvalidHubDocumentKeepsPreviousRules(t *testing.T) {
 	}
 }
 
-func TestInvalidFileFailsStartup(t *testing.T) {
-	m, _ := newManager(t)
-	path := filepath.Join(t.TempDir(), "relations.yaml")
-	_ = os.WriteFile(path, []byte("version: 1\nrules:\n- name: x\n  edge: protects\n"), 0o600)
-	if err := m.LoadFile(path); err == nil {
-		t.Fatal("invalid file accepted")
+// Each file stands alone: a file Radar can't use is reported and keeps its
+// last usable version, without affecting the other files or stopping Radar.
+func TestLocalFilesAreCheckedOneByOne(t *testing.T) {
+	m, changes := newManager(t)
+	dir := t.TempDir()
+	writeRules(t, dir, "apps.yaml", fileDoc)
+	writeRules(t, dir, "broken.yaml", "version: 1\nrules:\n- name: x\n  edge: protects\n")
+	writeRules(t, dir, "notes.txt", "not a rule file")
+	writeRules(t, dir, ".apps.yaml.swp", "editor swap file")
+	m.LoadDir(dir)
+	st := m.Status()
+	if st.Local == nil || st.Local.Path != dir || st.Local.RuleCount != 1 || len(st.Local.Files) != 2 {
+		t.Fatalf("local %+v", st.Local)
 	}
-	if err := m.LoadFile(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
-		t.Fatal("missing file accepted")
+	if f := st.Local.Files[1]; f.Name != "broken.yaml" || f.Error == "" || len(f.Problems) == 0 || f.RuleCount != 0 {
+		t.Fatalf("broken file %+v", f)
+	}
+	if len(st.Rules) != 1 || *changes != 1 {
+		t.Fatalf("rules %+v, changes %d", st.Rules, *changes)
+	}
+
+	// Breaking a file that worked keeps its previous rules in effect.
+	writeRules(t, dir, "apps.yaml", "version: 1\nrules: [oops")
+	m.LoadDir(dir)
+	st = m.Status()
+	if f := st.Local.Files[0]; f.Error == "" || f.RuleCount != 1 || len(st.Rules) != 1 || *changes != 1 {
+		t.Fatalf("after breaking apps.yaml: %+v, rules %d, changes %d", f, len(st.Rules), *changes)
+	}
+
+	// Removing it drops its rules; the folder itself may disappear too.
+	writeRules(t, dir, "apps.yaml", "")
+	m.LoadDir(dir)
+	if st := m.Status(); len(st.Rules) != 0 || *changes != 2 {
+		t.Fatalf("after removing apps.yaml: %d rules, changes %d", len(st.Rules), *changes)
+	}
+	m.LoadDir(filepath.Join(dir, "missing"))
+	if st := m.Status(); st.Local == nil || st.Local.RuleCount != 0 || len(st.Local.Files) != 0 {
+		t.Fatalf("missing folder %+v", st.Local)
+	}
+}
+
+// Two files defining the same rule: the first by name wins, the other is
+// listed as shadowed.
+func TestDuplicateRuleAcrossFilesIsShadowed(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	writeRules(t, dir, "a.yaml", fileDoc)
+	writeRules(t, dir, "b.yaml", fileDoc)
+	m.LoadDir(dir)
+	st := m.Status()
+	if len(st.Rules) != 1 || st.Rules[0].Origin != "file:a.yaml" || len(st.Shadowed) != 1 || st.Shadowed[0].Shadowed != "file:b.yaml" {
+		t.Fatalf("rules %+v shadowed %+v", st.Rules, st.Shadowed)
+	}
+}
+
+// WatchDir picks up a file added after startup.
+func TestWatchDirAppliesNewFiles(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	stop := make(chan struct{})
+	defer close(stop)
+	m.WatchDir(dir, 10*time.Millisecond, stop)
+	writeRules(t, dir, "apps.yaml", fileDoc)
+	deadline := time.Now().Add(2 * time.Second)
+	for len(m.Status().Rules) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("new file not applied")
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
 // A Hub document valid on its own but over a limit once merged with the
-// local file leaves the Hub rules that were in effect.
+// local files leaves the Hub rules that were in effect.
 func TestHubDocumentOverMergedLimitKeepsPreviousHubRules(t *testing.T) {
 	m, _ := newManager(t)
 	wide := func(prefix string, n int) string {
@@ -115,11 +187,9 @@ func TestHubDocumentOverMergedLimitKeepsPreviousHubRules(t *testing.T) {
 		}
 		return doc
 	}
-	path := filepath.Join(t.TempDir(), "relations.yaml")
-	_ = os.WriteFile(path, []byte(wide("f", 15)), 0o600)
-	if err := m.LoadFile(path); err != nil {
-		t.Fatal(err)
-	}
+	dir := t.TempDir()
+	writeRules(t, dir, "wide.yaml", wide("f", 15))
+	m.LoadDir(dir)
 	if err := m.SetHub("r1", hubDoc); err != nil {
 		t.Fatal(err)
 	}

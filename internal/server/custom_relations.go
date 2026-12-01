@@ -7,6 +7,9 @@ import (
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/pkg/ownership"
+	"github.com/skyhook-io/radar/pkg/relations"
+	"github.com/skyhook-io/radar/pkg/relations/custom"
 )
 
 // handleCustomRelationsRefresh is Hub's nudge after an owner changed the
@@ -28,15 +31,90 @@ func (s *Server) handleCustomRelationsRefresh(w http.ResponseWriter, r *http.Req
 type customRelationsStatus struct {
 	customrelations.Status
 	Kinds []k8s.CustomRelationKindState `json:"kinds"`
+	// Matches, without authentication only, say what each rule found.
+	Matches []customRelationMatch `json:"matches,omitempty"`
+}
+
+// customRelationMatch is what one rule found in Radar's cache: the objects of
+// its source kinds, the targets they named, and how many of those Radar
+// holds. A rule whose targets are all missing usually reads the wrong field,
+// or a field that holds something other than a name, such as a pattern.
+type customRelationMatch struct {
+	Rule    string `json:"rule"`
+	Sources int    `json:"sources"`
+	Named   int    `json:"named"`
+	Found   int    `json:"found"`
+	Missing int    `json:"missing"`
+	// Unread are named targets Radar couldn't check, as for a kind it
+	// doesn't watch.
+	Unread int `json:"unread,omitempty"`
+	// ExampleMissing is one target that was named but not found.
+	ExampleMissing string `json:"exampleMissing,omitempty"`
 }
 
 // handleCustomRelationsStatus reports the relationship rules in effect, where
 // each came from, any document that was rejected, and the watch state of each
-// kind they read. It names rules and kinds, never objects, so it needs no
-// per-namespace filtering.
+// kind they read. With authentication on it names rules and kinds, never
+// objects, so it needs no per-namespace filtering. Without authentication,
+// where whoever reaches Radar reads every object anyway, it also counts what
+// each rule found, which is how someone writing a rule sees that it links
+// nothing.
 func (s *Server) handleCustomRelationsStatus(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	s.writeJSON(w, customRelationsStatus{Status: customrelations.Default.Status(), Kinds: k8s.CustomRelationKindStates()})
+	out := customRelationsStatus{Status: customrelations.Default.Status(), Kinds: k8s.CustomRelationKindStates()}
+	if !s.authConfig.Enabled() {
+		// Only while serving a cluster; the rest of the status needs none.
+		if admission, _, err := k8s.BoundServingAdmission(r.Context()); err == nil {
+			conn := admission.Connection()
+			out.Matches = customRelationMatches(conn, conn.ResourceCache())
+		}
+	}
+	s.writeJSON(w, out)
+}
+
+// customRelationMatches evaluates each rule against every cached object of
+// its source kinds on conn. It reads Radar's caches only, so it costs a pass
+// over those objects and nothing on the API server.
+func customRelationMatches(conn *k8s.Connection, cache *k8s.ResourceCache) []customRelationMatch {
+	families := relations.CustomFamilies()
+	if len(families) == 0 || cache == nil {
+		return nil
+	}
+	read, err := k8s.BeginOwnershipReadFor(conn, cache)
+	if err != nil {
+		return nil
+	}
+	session, ok := read.(relations.Session)
+	if !ok {
+		return nil
+	}
+	view := relations.NewView(session, ownership.Unrestricted()).WithLimit(0)
+	scope := ownership.SearchScope{AllNamespaces: true, IncludeClusterScoped: true}
+	out := make([]customRelationMatch, 0, len(families))
+	for _, f := range families {
+		m := customRelationMatch{Rule: custom.RuleName(f.Name)}
+		for _, src := range f.Sources {
+			for _, o := range session.Indexed(src.Kind, "", nil, scope).Objects {
+				m.Sources++
+				for _, d := range view.References(f, o.Ref, o.Object).Declared {
+					m.Named++
+					switch d.State {
+					case relations.TargetPresent:
+						m.Found++
+					case relations.TargetAbsent:
+						m.Missing++
+						if m.ExampleMissing == "" {
+							m.ExampleMissing = d.Ref.String()
+						}
+					default:
+						m.Unread++
+					}
+				}
+			}
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // RefreshTopology asks every connected browser for a new topology, after
