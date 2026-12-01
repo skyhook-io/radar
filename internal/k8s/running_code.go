@@ -283,6 +283,8 @@ type runningCodeTracker struct {
 	reconstructPassDone atomic.Bool
 	reconstructQueue    chan string
 	reconstructWG       sync.WaitGroup
+	// reconstructCapLogged is only touched by the reconstruction goroutine.
+	reconstructCapLogged bool
 
 	ctx      context.Context
 	cancel   context.CancelFunc

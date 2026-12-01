@@ -22,7 +22,12 @@ import (
 	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
-var reconstructBase = time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+// The harness clock reads 2026-11-29 10:00; these ReplicaSets are a day older,
+// inside the window a store with no age limit rebuilds.
+var (
+	reconstructNow  = time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	reconstructBase = reconstructNow.Add(-26 * time.Hour)
+)
 
 func reconstructDeployment() *appsv1.Deployment {
 	return &appsv1.Deployment{
@@ -193,7 +198,7 @@ func TestRunningCodeReconstruct_RestartTwiceWritesOnce(t *testing.T) {
 
 	for range 2 {
 		var synced atomic.Bool
-		tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond})
+		tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond, now: func() time.Time { return reconstructNow }})
 		startReconstruction(t, tracker, &synced)
 		tracker.stop()
 		<-tracker.done
@@ -261,7 +266,7 @@ func TestRunningCodeReconstruct_DeploymentSeenAfterStartup(t *testing.T) {
 	}
 	t.Cleanup(core.Stop)
 	var synced atomic.Bool
-	tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond})
+	tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond, now: func() time.Time { return reconstructNow }})
 	t.Cleanup(func() {
 		tracker.stop()
 		<-tracker.done
@@ -345,5 +350,146 @@ func TestReconstructedImageChanges_SkipsWhatReplicaSetsCannotDate(t *testing.T) 
 				t.Fatalf("changes = %+v, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRunningCodeReconstruct_BoundedForAStoreWithoutAgeLimit(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	// Eight finished revisions an hour apart, then the running one; the
+	// first two are older than the 7-day window.
+	start := reconstructNow.Add(-8*24*time.Hour - 30*time.Minute)
+	objects := []runtime.Object{reconstructDeployment()}
+	for i := 1; i <= 9; i++ {
+		created := start.Add(time.Duration(i-1) * time.Hour)
+		if i > 2 {
+			created = reconstructNow.Add(-time.Duration(10-i) * time.Hour)
+		}
+		replicas := int32(0)
+		if i == 9 {
+			replicas = 2
+		}
+		objects = append(objects, reconstructRS("api-"+strconv.Itoa(i), "rs-"+strconv.Itoa(i), i, created, replicas, apiContainer("ghcr.io/acme/api:v"+strconv.Itoa(i))))
+	}
+	tracker, binding, synced, _ := newTestRunningCodeHarness(t, objects...)
+	startReconstruction(t, tracker, synced)
+
+	rows := runningCodeRows(t, binding)
+	if len(rows) != runningCodeReconstructPerDeployment {
+		t.Fatalf("rows = %d, want the newest %d", len(rows), runningCodeReconstructPerDeployment)
+	}
+	for _, row := range rows {
+		if row.Timestamp.Before(reconstructNow.Add(-runningCodeReconstructWindow)) {
+			t.Fatalf("row %s at %s is older than the window", row.ID, row.Timestamp)
+		}
+	}
+	if rows[0].Message != "api: v8 → v9 (from ReplicaSet history)" {
+		t.Fatalf("newest row = %q, want v8 → v9", rows[0].Message)
+	}
+}
+
+func TestRunningCodeReconstruct_CapsRowsToAShareOfTheStore(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 60}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	var objects []runtime.Object
+	controller := true
+	for d := range 4 {
+		uid := types.UID("dep-" + strconv.Itoa(d))
+		name := "api-" + strconv.Itoa(d)
+		objects = append(objects, &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name, UID: uid}})
+		for i := 1; i <= 2; i++ {
+			rs := reconstructRS(name+"-"+strconv.Itoa(i), string(uid)+"-rs-"+strconv.Itoa(i), i, reconstructBase.Add(time.Duration(d*2+i)*time.Minute), int32(i-1), apiContainer("x:"+strconv.Itoa(i)))
+			rs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: name, UID: uid, Controller: &controller}}
+			objects = append(objects, rs)
+		}
+	}
+	cache := newTestRunningCodeCache(t, objects...)
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond, now: func() time.Time { return reconstructNow }})
+	t.Cleanup(func() {
+		tracker.stop()
+		<-tracker.done
+	})
+	startReconstruction(t, tracker, &synced)
+
+	rows := runningCodeRows(t, binding)
+	if want := 60 / runningCodeReconstructCapacityShare; len(rows) != want {
+		t.Fatalf("rows = %d, want %d (a share of a 60-row store)", len(rows), want)
+	}
+	for _, row := range rows {
+		if row.Name == "api-0" {
+			t.Fatalf("the oldest change should be the one left out, got %+v", row)
+		}
+	}
+}
+
+func TestRunningCodeReconstruct_OneIndexCoversEveryDeployment(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	controller := true
+	other := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web", UID: "web-uid"}}
+	webRS := func(name string, rev int, created time.Time, replicas int32, image string) *appsv1.ReplicaSet {
+		rs := reconstructRS(name, "uid-"+name, rev, created, replicas, apiContainer(image))
+		rs.OwnerReferences = []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "web", UID: "web-uid", Controller: &controller}}
+		return rs
+	}
+	tracker, binding, synced, _ := newTestRunningCodeHarness(t,
+		reconstructDeployment(),
+		reconstructRS("api-41", "rs-41", 1, reconstructBase, 0, apiContainer("ghcr.io/acme/api:v41")),
+		reconstructRS("api-42", "rs-42", 2, reconstructBase.Add(time.Hour), 2, apiContainer("ghcr.io/acme/api:v42")),
+		other,
+		webRS("web-1", 1, reconstructBase, 0, "ghcr.io/acme/api:v41"),
+		webRS("web-2", 2, reconstructBase.Add(time.Hour), 1, "ghcr.io/acme/api:v42"),
+	)
+	digestA, digestB := testDigest("a"), testDigest("b")
+	live := buildRunningCodeTimelineEvent(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-uid"},
+		Container:      "api",
+		OldDigests:     []string{digestA},
+		NewDigest:      digestB,
+		Images:         map[string]string{digestA: "ghcr.io/acme/api:v41", digestB: "ghcr.io/acme/api:v42"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     reconstructBase.Add(time.Hour + time.Minute),
+		ClusterContext: "test-ctx",
+	}, nil)
+	if err := binding.Store().Append(context.Background(), live); err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	startReconstruction(t, tracker, synced)
+	rows := runningCodeRows(t, binding)
+	if len(rows) != 2 {
+		t.Fatalf("rows = %d, want the live api row and a rebuilt web row: %+v", len(rows), rows)
+	}
+	for _, row := range rows {
+		if row.Source == timeline.SourceHistorical && row.Name != "web" {
+			t.Fatalf("a live row on api must not credit web's identical change or vice versa: %+v", row)
+		}
+	}
+}
+
+func TestRunningCodeReconstruct_SkipsChangesOlderThanTheWindow(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	old := reconstructNow.Add(-runningCodeReconstructWindow - time.Hour)
+	tracker, binding, synced, _ := newTestRunningCodeHarness(t,
+		reconstructDeployment(),
+		reconstructRS("api-41", "rs-41", 1, old.Add(-time.Hour), 0, apiContainer("ghcr.io/acme/api:v41")),
+		reconstructRS("api-42", "rs-42", 2, old, 2, apiContainer("ghcr.io/acme/api:v42")),
+	)
+	startReconstruction(t, tracker, synced)
+	if rows := runningCodeRows(t, binding); len(rows) != 0 {
+		t.Fatalf("a memory store must not take a change from before the window: %+v", rows)
 	}
 }

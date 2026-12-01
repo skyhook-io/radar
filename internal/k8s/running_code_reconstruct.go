@@ -25,9 +25,16 @@ const (
 	// this only bounds a limit set very high.
 	runningCodeReconstructMaxRevisions = 32
 	runningCodeReconstructQueueSize    = 256
-	runningCodeReconstructRowScan      = 500
-	deploymentRevisionAnnotation       = "deployment.kubernetes.io/revision"
-	runningCodeReconstructedSuffix     = " (from ReplicaSet history)"
+	runningCodeReconstructPageSize     = 1000
+	runningCodeReconstructMaxScan      = 100_000
+	// The timeline's default range; rows older than it would only sit in a
+	// store that keeps no age limit.
+	runningCodeReconstructWindow        = 7 * 24 * time.Hour
+	runningCodeReconstructPerDeployment = 5
+	runningCodeReconstructMaxRows       = 500
+	runningCodeReconstructCapacityShare = 20
+	deploymentRevisionAnnotation        = "deployment.kubernetes.io/revision"
+	runningCodeReconstructedSuffix      = " (from ReplicaSet history)"
 )
 
 // RunningCodeCachedSource answers a pod template's image from source reads
@@ -184,7 +191,6 @@ func (t *runningCodeTracker) reconstructLoop() {
 		t.reconstructPassDone.Store(true)
 		return
 	}
-	cutoff := t.reconstructCutoff()
 	deployments, err := core.Deployments().List(labels.Everything())
 	if err == nil {
 		replicaSets, _ := core.ReplicaSets().List(labels.Everything())
@@ -201,12 +207,7 @@ func (t *runningCodeTracker) reconstructLoop() {
 			log.Printf("[running-code] rebuilding history for the first %d of %d Deployments", t.maxTrackedRoots, len(deployments))
 			deployments = deployments[:t.maxTrackedRoots]
 		}
-		for _, dep := range deployments {
-			if t.ctx.Err() != nil {
-				return
-			}
-			t.reconstructDeployment(dep, byOwner[string(dep.UID)], cutoff)
-		}
+		t.reconstructDeployments(deployments, byOwner, timeline.QueryOptions{})
 	}
 	t.reconstructPassDone.Store(true)
 
@@ -224,107 +225,175 @@ func (t *runningCodeTracker) reconstructLoop() {
 			if err != nil {
 				continue
 			}
-			t.reconstructDeployment(dep, replicaSets, t.reconstructCutoff())
+			t.reconstructDeployments([]*appsv1.Deployment{dep}, map[string][]*appsv1.ReplicaSet{string(dep.UID): replicaSets},
+				timeline.QueryOptions{Namespaces: []string{namespace}, Names: []string{name}})
 		}
 	}
 }
 
-// reconstructCutoff is the oldest time a rebuilt row may carry: a row the
-// store would already have dropped for age would only be written again.
-func (t *runningCodeTracker) reconstructCutoff() time.Time {
-	if t.binding == nil {
-		return time.Time{}
+// reconstructBounds is how far back rebuilt rows may go and how many one run
+// may write. A store that drops rows by age sets the window; one that keeps a
+// fixed number of rows (memory) gets the 7 days the timeline shows by
+// default, and a cap of a small share of its capacity, so old ReplicaSets
+// cannot push recent live rows out of the ring.
+func (t *runningCodeTracker) reconstructBounds(store timeline.EventStore) (since time.Time, maxRows int) {
+	stats := store.Stats()
+	if stats.RetentionAge > 0 {
+		since = t.now().Add(-stats.RetentionAge)
+	} else {
+		since = t.now().Add(-runningCodeReconstructWindow)
 	}
-	store := t.binding.Store()
-	if store == nil {
-		return time.Time{}
+	maxRows = runningCodeReconstructMaxRows
+	if stats.MaxEvents > 0 {
+		maxRows = min(maxRows, max(1, stats.MaxEvents/runningCodeReconstructCapacityShare))
 	}
-	if age := store.Stats().RetentionAge; age > 0 {
-		return t.now().Add(-age)
-	}
-	return time.Time{}
+	return since, maxRows
 }
 
-func (t *runningCodeTracker) reconstructDeployment(dep *appsv1.Deployment, replicaSets []*appsv1.ReplicaSet, cutoff time.Time) {
-	if dep == nil || dep.UID == "" || t.binding == nil || t.binding.Retired() {
-		return
-	}
-	changes := reconstructedImageChanges(deploymentRevisions(dep, replicaSets))
-	if len(changes) == 0 {
+type pendingReconstructedChange struct {
+	dep    *appsv1.Deployment
+	change reconstructedImageChange
+}
+
+// reconstructDeployments writes the rebuilt changes for the Deployments: the
+// newest few per Deployment within the window, minus those the store already
+// holds, and at most the run's cap of them, newest first.
+func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deployment, byOwner map[string][]*appsv1.ReplicaSet, scope timeline.QueryOptions) {
+	if t.binding == nil || t.binding.Retired() {
 		return
 	}
 	store := t.binding.Store()
 	if store == nil {
 		return
 	}
-	recorded, ok := t.recordedImageChanges(store, dep)
+	since, maxRows := t.reconstructBounds(store)
+
+	var pending []pendingReconstructedChange
+	for _, dep := range deployments {
+		if dep == nil || dep.UID == "" {
+			continue
+		}
+		changes := reconstructedImageChanges(deploymentRevisions(dep, byOwner[string(dep.UID)]))
+		changes = slices.DeleteFunc(changes, func(c reconstructedImageChange) bool {
+			at := c.newer.CreationTimestamp.Time
+			return at.IsZero() || at.Before(since)
+		})
+		slices.SortStableFunc(changes, func(a, b reconstructedImageChange) int {
+			return b.newer.CreationTimestamp.Compare(a.newer.CreationTimestamp.Time)
+		})
+		if len(changes) > runningCodeReconstructPerDeployment {
+			changes = changes[:runningCodeReconstructPerDeployment]
+		}
+		for _, change := range changes {
+			pending = append(pending, pendingReconstructedChange{dep: dep, change: change})
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+
+	recorded, ok := t.recordedImageChanges(store, scope, since)
 	if !ok {
 		return
 	}
-	for _, change := range changes {
+	pending = slices.DeleteFunc(pending, func(p pendingReconstructedChange) bool {
+		return recorded[string(p.dep.UID)][reconstructedChangeKey(p.change.container, p.change.oldImage, p.change.newImage)]
+	})
+	slices.SortStableFunc(pending, func(a, b pendingReconstructedChange) int {
+		return b.change.newer.CreationTimestamp.Compare(a.change.newer.CreationTimestamp.Time)
+	})
+	if len(pending) > maxRows {
+		if !t.reconstructCapLogged {
+			t.reconstructCapLogged = true
+			log.Printf("[running-code] rebuilt %d of %d code changes from ReplicaSet history; the rest are older", maxRows, len(pending))
+		}
+		pending = pending[:maxRows]
+	}
+	// Oldest first, so the rows' arrival order follows their time.
+	slices.Reverse(pending)
+	for _, p := range pending {
 		if t.ctx.Err() != nil || t.binding.Retired() {
 			return
 		}
-		at := change.newer.CreationTimestamp.Time
-		if at.IsZero() || (!cutoff.IsZero() && at.Before(cutoff)) {
-			continue
-		}
-		if recorded[reconstructedChangeKey(change.container, change.oldImage, change.newImage)] {
-			continue
-		}
-		event := t.buildReconstructedEvent(dep, change)
+		event := t.buildReconstructedEvent(p.dep, p.change)
 		if err := store.Append(context.Background(), event); err != nil {
 			if !t.binding.Retired() {
-				log.Printf("[running-code] failed to record rebuilt change for Deployment %s/%s: %v", dep.Namespace, dep.Name, err)
+				log.Printf("[running-code] failed to record rebuilt change for Deployment %s/%s: %v", p.dep.Namespace, p.dep.Name, err)
 			}
-			t.binding.RecordDrop("Deployment", dep.Namespace, dep.Name, timeline.DropReasonStoreFailed, "update", t.clusterContext)
+			t.binding.RecordDrop("Deployment", p.dep.Namespace, p.dep.Name, timeline.DropReasonStoreFailed, "update", t.clusterContext)
 			return
 		}
 		t.binding.IncrementRecorded("Deployment")
 	}
 }
 
-// recordedImageChanges lists the image changes the store already holds for
-// the Deployment, live or rebuilt, as container/old image/new image keys.
-func (t *runningCodeTracker) recordedImageChanges(store timeline.EventStore, dep *appsv1.Deployment) (map[string]bool, bool) {
-	events, err := store.Query(context.Background(), timeline.QueryOptions{
-		ClusterContext: t.clusterContext,
-		Kinds:          []string{"Deployment"},
-		Namespaces:     []string{dep.Namespace},
-		Names:          []string{dep.Name},
-		Reasons:        []string{timeline.ReasonRunningCodeChanged},
-		IncludeManaged: true,
-		Limit:          runningCodeReconstructRowScan,
-	})
-	if err != nil {
-		return nil, false
+// recordedImageChanges reads, in arrival-order pages, every RunningCodeChanged
+// Deployment row since the window opened, live or rebuilt, and indexes their
+// changes by workload UID as container/old image/new image keys. A live row is
+// stamped after its ReplicaSet was created, so rows before the window cannot
+// cover a change inside it. It answers false when it could not read them all,
+// so the caller writes nothing rather than risk a duplicate.
+func (t *runningCodeTracker) recordedImageChanges(store timeline.EventStore, scope timeline.QueryOptions, since time.Time) (map[string]map[string]bool, bool) {
+	opts := scope
+	opts.ClusterContext = t.clusterContext
+	opts.Kinds = []string{"Deployment"}
+	opts.Reasons = []string{timeline.ReasonRunningCodeChanged}
+	opts.IncludeManaged = true
+	opts.Since = since
+	opts.SeqPaging = true
+	opts.Limit = runningCodeReconstructPageSize
+
+	out := make(map[string]map[string]bool)
+	for scanned := 0; ; {
+		if t.ctx.Err() != nil {
+			return nil, false
+		}
+		events, err := store.Query(context.Background(), opts)
+		if err != nil {
+			return nil, false
+		}
+		for _, event := range events {
+			opts.SinceSeq = max(opts.SinceSeq, event.Seq)
+			indexRecordedImageChanges(out, event)
+		}
+		scanned += len(events)
+		if len(events) < runningCodeReconstructPageSize {
+			return out, true
+		}
+		if scanned >= runningCodeReconstructMaxScan {
+			log.Printf("[running-code] not rebuilding history: more than %d code-change rows to check against", runningCodeReconstructMaxScan)
+			return nil, false
+		}
 	}
-	out := make(map[string]bool)
-	for _, event := range events {
-		if event.UID != string(dep.UID) || event.Diff == nil {
+}
+
+func indexRecordedImageChanges(out map[string]map[string]bool, event timeline.TimelineEvent) {
+	if event.UID == "" || event.Diff == nil {
+		return
+	}
+	for _, field := range event.Diff.Fields {
+		container, ok := strings.CutPrefix(field.Path, "running.")
+		if !ok {
 			continue
 		}
-		for _, field := range event.Diff.Fields {
-			container, ok := strings.CutPrefix(field.Path, "running.")
-			if !ok {
+		var newSide RunningCodeSide
+		if !remarshal(field.NewValue, &newSide) || newSide.Image == "" {
+			continue
+		}
+		var oldSides []RunningCodeSide
+		if !remarshal(field.OldValue, &oldSides) {
+			continue
+		}
+		for _, old := range oldSides {
+			if old.Image == "" {
 				continue
 			}
-			var newSide RunningCodeSide
-			if !remarshal(field.NewValue, &newSide) || newSide.Image == "" {
-				continue
+			if out[event.UID] == nil {
+				out[event.UID] = make(map[string]bool)
 			}
-			var oldSides []RunningCodeSide
-			if !remarshal(field.OldValue, &oldSides) {
-				continue
-			}
-			for _, old := range oldSides {
-				if old.Image != "" {
-					out[reconstructedChangeKey(container, old.Image, newSide.Image)] = true
-				}
-			}
+			out[event.UID][reconstructedChangeKey(container, old.Image, newSide.Image)] = true
 		}
 	}
-	return out, true
 }
 
 // remarshal reads a diff value the same way whether the store kept the Go
