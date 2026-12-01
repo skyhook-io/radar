@@ -823,11 +823,11 @@ func TestControllerRevisionRollbackPlanPatchAndConfirm(t *testing.T) {
 		if err := json.Unmarshal(merged, &updated.Object); err != nil {
 			t.Fatal(err)
 		}
-		if !ConfirmControllerRevisionRollbackStored(&updated, "db-uid", plan.TargetTemplate) {
-			t.Fatalf("ConfirmControllerRevisionRollbackStored rejected merged template: %s", merged)
+		if !ConfirmRollbackTemplateStored(&updated, "db-uid", plan.TargetTemplate) {
+			t.Fatalf("ConfirmRollbackTemplateStored rejected merged template: %s", merged)
 		}
-		if ConfirmControllerRevisionRollbackStored(&updated, "other-uid", plan.TargetTemplate) {
-			t.Fatal("ConfirmControllerRevisionRollbackStored accepted wrong UID")
+		if ConfirmRollbackTemplateStored(&updated, "other-uid", plan.TargetTemplate) {
+			t.Fatal("ConfirmRollbackTemplateStored accepted wrong UID")
 		}
 	})
 

@@ -254,11 +254,13 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 	}, nil
 }
 
-// ConfirmControllerRevisionRollbackStored verifies that the Kubernetes write
-// response persisted the expected workload UID and pod template (using typed
-// semantic equality for recognized fields and conservative raw JSON equality
-// when either template contains unknown unstructured fields).
-func ConfirmControllerRevisionRollbackStored(updated *unstructured.Unstructured, expectedUID types.UID, expectedTemplate map[string]any) bool {
+// ConfirmRollbackTemplateStored verifies that a template-only rollback write
+// response (shared by StatefulSet/DaemonSet ControllerRevision and inline
+// Rollout rollbacks) persisted the expected workload UID and exact pod template
+// (without ignoring Deployment's pod-template-hash; using typed semantic
+// equality for recognized fields and conservative raw JSON equality when either
+// template contains unknown unstructured fields).
+func ConfirmRollbackTemplateStored(updated *unstructured.Unstructured, expectedUID types.UID, expectedTemplate map[string]any) bool {
 	if updated == nil || updated.GetUID() != expectedUID {
 		return false
 	}

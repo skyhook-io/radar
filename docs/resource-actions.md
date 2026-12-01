@@ -60,7 +60,7 @@ Eight v1 actions populate `preview.detail` (all other v1 actions omit `detail`):
   - Always present: `revision` (integer), `controllerRevisionName` (string), `controllerRevisionUid` (string), `behavior` (`{type, partition?, autoPromote?, gated?}`).
   - Optional (omitted when empty or on no-op): `changedSections` (`string[]`, sorted, capped at 16 items) and `imageChanges` (`Array<{container, before, after}>`, sorted, capped at 16 items).
 - **`argoproj.io/Rollout/rollback`**:
-  - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string), `behavior` (`{type, partition?, autoPromote?, gated?}`).
+  - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string), `behavior` (`{type}` — `canary`, `blueGreen`, `paused`, or `rolling`; omits forward-rollout `gated` and `autoPromote` flags because Argo Rollouts may fast-track rollbacks).
   - Optional (omitted when empty or on no-op): `changedSections` (`string[]`, sorted, capped at 16 items) and `imageChanges` (`Array<{container, before, after}>`, sorted, capped at 16 items).
 - **`apps/Deployment/set-images`, `apps/StatefulSet/set-images`, `apps/DaemonSet/set-images`**:
   - Always present:

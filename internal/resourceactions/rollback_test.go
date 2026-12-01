@@ -426,6 +426,23 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		observedV2 := map[string]any{"currentPodHash": "hash-v2", "observedGeneration": "2"}
 		rs1 := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", nil)
 
+		assertRolloutBehaviorWire := func(name string, resp *pkgactions.PreviewResponse, wantType string) {
+			t.Helper()
+			rawDetail, marshalErr := json.Marshal(resp.Detail)
+			if marshalErr != nil {
+				t.Fatalf("%s marshal detail: %v", name, marshalErr)
+			}
+			var wire struct {
+				Behavior map[string]any `json:"behavior"`
+			}
+			if unmarshalErr := json.Unmarshal(rawDetail, &wire); unmarshalErr != nil {
+				t.Fatalf("%s unmarshal detail: %v", name, unmarshalErr)
+			}
+			if !reflect.DeepEqual(wire.Behavior, map[string]any{"type": wantType}) {
+				t.Fatalf("%s detail.behavior = %#v, want only type=%q (without gated/autoPromote)", name, wire.Behavior, wantType)
+			}
+		}
+
 		base, err := previewRO(makeRO("10", 2, false, canary, "web:v2", observedV2, nil), rs1)
 		if err != nil {
 			t.Fatalf("Preview(canary): %+v", err)
@@ -433,6 +450,7 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		if len(base.Warnings) != 0 {
 			t.Fatalf("canary warnings = %+v, want none (no categorical canary_gated)", base.Warnings)
 		}
+		assertRolloutBehaviorWire("canary", base, "canary")
 		if !strings.Contains(base.Summary, "controller handles rollout according to its policy") || !strings.Contains(base.Summary, "stored ReplicaSet defaults") {
 			t.Fatalf("canary summary = %q, want policy and stored RS defaults copy", base.Summary)
 		}
@@ -455,6 +473,7 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		if len(bgResp.Warnings) != 0 {
 			t.Fatalf("blueGreen warnings = %+v, want none (no categorical bluegreen_manual_promotion)", bgResp.Warnings)
 		}
+		assertRolloutBehaviorWire("blueGreen", bgResp, "blueGreen")
 		if !strings.Contains(bgResp.Summary, "controller handles rollout according to its policy") {
 			t.Fatalf("blueGreen summary = %q, want policy copy", bgResp.Summary)
 		}

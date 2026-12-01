@@ -457,7 +457,11 @@ func buildRolloutRollbackAction(e *Engine) (ActionDefinition, error) {
 			return nil, err
 		}
 
-		behavior := k8score.ClassifyWorkloadUpdateBehavior("Rollout", live)
+		// Argo Rollouts may fast-track rollbacks instead of re-running forward
+		// canary/blueGreen gates, so expose only behavior.type here.
+		behavior := k8score.WorkloadUpdateBehavior{
+			Type: k8score.ClassifyWorkloadUpdateBehavior("Rollout", live).Type,
+		}
 		detail := rolloutRollbackPreviewDetail{
 			Revision:       params.Revision,
 			ReplicaSetName: targetRS.GetName(),
@@ -564,9 +568,7 @@ func dispatchTemplateRollbackPatch(
 	if err != nil {
 		return nil, ClassifyRVGuardedWriteError(err, targetDesc)
 	}
-	// Confirms UID + exact /spec/template without ignoring Deployment's
-	// pod-template-hash, shared by ControllerRevision and inline Rollout rollbacks.
-	if !k8score.ConfirmControllerRevisionRollbackStored(updated, st.targetUID, st.targetTemplate) {
+	if !k8score.ConfirmRollbackTemplateStored(updated, st.targetUID, st.targetTemplate) {
 		return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected pod template", nil)
 	}
 	return &ExecuteResult{
