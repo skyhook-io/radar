@@ -72,16 +72,22 @@ export function originLabel(from: ImageSourceOrigin): string {
   }
 }
 
-const INHERITED_BECAUSE: Record<ImageSourceSuspectBecause, string> = {
-  provenance_differs: 'build provenance names a different commit',
-  label_older_than_image: 'its label was set more than a day before this image was built',
-  names_base_image: "it names the base image's own repository",
+function inheritedBecause(because: ImageSourceSuspectBecause, field: ImageSourceAlternativeField): string | undefined {
+  switch (because) {
+    case 'provenance_differs':
+      return `build provenance names a different ${field === 'repository' ? 'repository' : 'commit'}`
+    case 'label_older_than_image':
+      return 'its label was set more than a day before this image was built'
+    case 'names_base_image':
+      return "it names the base image's own repository"
+  }
+  return undefined
 }
 
 function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField, because?: ImageSourceSuspectBecause): string {
   switch (suspect) {
     case 'may_be_inherited': {
-      const reason = because ? INHERITED_BECAUSE[because] : undefined
+      const reason = because ? inheritedBecause(because, field ?? 'revision') : undefined
       if (!reason) return 'This value may come from the base image'
       return `Probably the base image's ${field === 'repository' ? 'repository' : 'commit'}, not yours: ${reason}`
     }
@@ -536,7 +542,7 @@ function ImageSourceRow({
                   variant={
                     rev.suspect === 'may_be_inherited'
                       ? 'suspect'
-                      : revUnpaired || crossOriginSuspect
+                      : rev.suspect || revUnpaired || crossOriginSuspect
                         ? 'unverified'
                         : 'verified'
                   }

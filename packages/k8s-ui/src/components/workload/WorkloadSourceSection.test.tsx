@@ -206,6 +206,11 @@ describe('WorkloadSourceSection', () => {
     })
     expect(host.textContent).toContain('This value may come from the base image')
     expect(host.textContent).toContain('Built from a modified checkout')
+    // A commit from a modified checkout is not one Radar can vouch for.
+    const dirtyRow = host.querySelector('[data-container-kind] ~ [data-container-kind]') ?? host
+    const dirtyPill = [...dirtyRow.querySelectorAll('[data-commit-pill]')].find((el) => el.textContent?.startsWith('abcdef1'))
+    expect(dirtyPill?.getAttribute('data-commit-pill')).toBe('unverified')
+    expect(dirtyPill?.tagName).not.toBe('A')
   })
 
   it('names the rule that flagged an inherited commit, and offers the fix for it', () => {
@@ -234,6 +239,26 @@ describe('WorkloadSourceSection', () => {
       expect(host.textContent).not.toContain('This value may come from the base image')
       expect(host.querySelector('[data-commit-pill="suspect"]')).not.toBeNull()
     }
+    // The provenance rule names the field it flagged.
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [makeImage({
+                container: 'app',
+                source: {
+                  repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'provenance_differs' },
+                  revision: { value: 'a'.repeat(40), from: 'provenance' },
+                },
+              })],
+            }),
+          }}
+        />,
+      )
+    })
+    expect(host.textContent).toContain("Probably the base image's repository, not yours: build provenance names a different repository")
     // An older Radar names no rule: today's sentence stays.
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: inherited() }} />)
