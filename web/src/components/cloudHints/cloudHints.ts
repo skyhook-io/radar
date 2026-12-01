@@ -65,7 +65,7 @@ export interface CloudFunnelOpenRequest {
 export const OPEN_CLOUD_FUNNEL_EVENT = 'radar:open-cloud-funnel'
 
 // Other OSS surfaces point at Radar Cloud by asking the top-bar button to open
-// its dialog, so there is one pitch and one connect flow. The button is
+// its dialog, so there is one dialog and one connect flow. The button is
 // mounted whenever Radar runs standalone; embedded hosts never mount it, and
 // every hint checks useCloudHintsEnabled before rendering.
 export function openCloudFunnel(entry?: CloudHintEntry, alert?: CloudAlertSubject, view?: CloudFunnelView) {

@@ -61,10 +61,9 @@ const FALLBACK_APP_URL = 'https://app.radarhq.io'
 // copy as the fallback means an unreachable Hub, a self-hosted one, or an
 // offline laptop all render exactly what Radar rendered before this fetch
 // existed — the dialog never waits on the network and never shows a gap.
-// Two lines only: what it costs to start and what it is attested to. The
-// connection model is in "What it costs and how it works", and a line about
-// deleting your data read as a warning. The Hub's live list owns the wording;
-// here it is only the offline fallback.
+// Two lines: what it costs to start and what it is attested to. How the
+// connection works is under "What it costs and how it works". The Hub's live
+// list owns the wording; here it is only the offline fallback.
 const DEFAULT_ASSURANCES = [
   '3 clusters free, no card required',
   'SOC 2 Type II · SSO & SCIM on Enterprise',
@@ -405,8 +404,8 @@ export function CloudFunnelButton() {
               blocked={blocked}
               exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
               tagUrl={tag}
-              // The same Radar Cloud link the footer used to offer, under the
-              // same name, so the Hub's reporting keeps counting it.
+              // The same Radar Cloud link the footer used to offer, keeping its
+              // utm_content.
               selfInstallUrl={tag(buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff))}
               connectedAction={(connected) => intentAction(connected.clusterUrl)}
               where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
@@ -662,9 +661,9 @@ function ModalFooter({
             {lane === 'driver' ? 'Continue in Radar Cloud' : nkp ? 'Connect your NKP workspace' : self?.ownership === 'helm' || gitops ? 'Connect this cluster' : 'Try Cloud free'}
           </a>
         )}
-        {/* Self-Managed, a paid product with its own trial, as a quiet link
-            beside the hosted CTA: offered, never competing with it. The X
-            closes the dialog, so there is no "Maybe later". */}
+        {/* Self-Managed, a paid product with its own trial, as a link beside
+            the hosted button. The X closes the dialog, so there is no "Maybe
+            later". */}
         {!(lane === 'driver' && alreadyConnected) && (
           <button
             type="button"
@@ -837,7 +836,7 @@ function PitchBody({ freeTier }: { freeTier?: string }) {
   )
 }
 
-// Cost first: it is why most people open this.
+// Cost first, then how it connects and what it keeps.
 function CostAndHow({ freeTier }: { freeTier?: string }) {
   const [open, setOpen] = useState(false)
   const id = useId()
