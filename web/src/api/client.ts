@@ -695,6 +695,8 @@ export interface DashboardNetworkPolicyCoverage {
   // Workloads left out of totalWorkloads.
   ignoredNamespaceWorkloads?: number;
   hostNetworkWorkloads?: number;
+  // Kubernetes kind and API group of the counted policies. Older Radars omit it.
+  policyKinds?: { kind: string; group: string }[];
 }
 
 export interface DashboardGitOpsControllers {

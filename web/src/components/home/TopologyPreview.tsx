@@ -1,12 +1,11 @@
-import { useId, useMemo } from 'react'
-import type { Topology } from '../../types'
+import { useId } from 'react'
+import type { DashboardResourceCounts } from '../../api/client'
 import { Network } from 'lucide-react'
 import { useElementSize } from '../../hooks/useElementSize'
 import { HomeDiagramCard } from './HomeDiagramCard'
 
 interface TopologyPreviewProps {
-  topology: Topology | null
-  namespaceSelected: boolean
+  counts: DashboardResourceCounts
   onNavigate: () => void
 }
 
@@ -112,31 +111,23 @@ function TopologySchematic() {
   )
 }
 
-export function TopologyPreview({ topology, namespaceSelected, onNavigate }: TopologyPreviewProps) {
-  // A large cluster with no namespace filter gets an empty graph carrying this
-  // flag instead of a build, and Topology asks for a namespace. The card keeps
-  // its drawing but states no counts, which would read the refusal as zero.
-  //
-  // With a pick already active the same flag means something else entirely: SSE
-  // only learns to filter server-side after a flagged frame arrives, so a
-  // cluster-wide refusal still reaches a viewer whose namespace is on its way
-  // to the server. That resolves on its own, so the header keeps loading.
-  const needsNamespaceFilter = topology?.requiresNamespaceFilter === true && !namespaceSelected
+// What the graph connects, counted from the dashboard's own totals rather than
+// a graph build: it says Radar knows this cluster's services and workloads,
+// not what Topology will draw after its filters. A count the user can't fully
+// list is left out rather than shown short.
+function topologyFact(counts: DashboardResourceCounts): string | undefined {
+  const restricted = new Set(counts.restricted ?? [])
+  const parts: string[] = []
+  if (!restricted.has('services')) parts.push(`${counts.services} ${counts.services === 1 ? 'service' : 'services'}`)
+  if (!['deployments', 'statefulsets', 'daemonsets'].some(kind => restricted.has(kind))) {
+    const workloads = counts.deployments.total + counts.statefulSets.total + counts.daemonSets.total
+    parts.push(`${workloads} ${workloads === 1 ? 'workload' : 'workloads'}`)
+  }
+  return parts.length > 0 ? parts.join(' · ') : undefined
+}
 
-  // Node count is not the test for whether a frame counts — the stream holds
-  // topology at null until one lands and resets it there on reconnect and
-  // context switch, so a delivered graph with no nodes is an empty scope and an
-  // honest zero.
-  const counts = useMemo(() => {
-    if (!topology || topology.requiresNamespaceFilter) return null
-    return { nodeCount: topology.nodes.length, edgeCount: topology.edges.length }
-  }, [topology])
-
-  const fact = counts ? (
-    <>{counts.nodeCount} resources &middot; {counts.edgeCount} relationships</>
-  ) : needsNamespaceFilter ? undefined : (
-    <span data-testid="topology-counts-loading" className="inline-block h-3 w-28 rounded bg-theme-text-tertiary/20 animate-pulse align-middle" />
-  )
+export function TopologyPreview({ counts, onNavigate }: TopologyPreviewProps) {
+  const fact = topologyFact(counts)
 
   return (
     <HomeDiagramCard
