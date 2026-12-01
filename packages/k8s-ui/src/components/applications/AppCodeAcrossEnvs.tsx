@@ -358,16 +358,33 @@ function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload, onSwitch }: {
   const rows = useMemo(() => {
     const out = new Map<string, AppCodeWorkload>();
     for (const w of viewed.workloads) out.set(rowKey(w), w);
-    for (const c of comparisons) for (const w of c.workloads) if (!w.viewed && w.other && !out.has(rowKey(w.other))) out.set(rowKey(w.other), w.other);
+    const pairedOther = new Set<AppCodeWorkload>();
+    for (const c of comparisons) {
+      for (const w of c.workloads) {
+        if (w.viewed && w.other) pairedOther.add(w.other);
+        else if (!w.viewed && w.other && !out.has(rowKey(w.other))) out.set(rowKey(w.other), w.other);
+      }
+    }
+    if (viewed.status === "unreadable") {
+      for (const e of envs) {
+        if (e.appKey === viewed.appKey) continue;
+        for (const w of e.workloads) {
+          if (!pairedOther.has(w) && !out.has(rowKey(w))) out.set(rowKey(w), w);
+        }
+      }
+    }
     return [...out.entries()].sort(([, a], [, b]) => a.workload.name.localeCompare(b.workload.name) || a.workload.kind.localeCompare(b.workload.kind));
-  }, [viewed, comparisons]);
+  }, [envs, viewed, comparisons]);
   const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
     cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
   const cell = (env: AppCodeEnv, key: string, row: AppCodeWorkload): ReactNode => {
     if (env.status === "unreadable") return <MutedOpen text="can't read" where={`${row.workload.name} in ${env.env}`} onOpen={openIn(env, row.workload)} />;
     if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
-    const w = env.appKey === viewed.appKey ? viewed.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
+    const w =
+      env.appKey === viewed.appKey
+        ? viewed.workloads.find((x) => rowKey(x) === key)
+        : pairFor(cmp, key)?.other ?? env.workloads.find((x) => rowKey(x) === key);
     if (!w) return <span className="text-theme-text-tertiary">—</span>;
     if (w.status === "unreadable") return <MutedOpen text="can't read" where={`${w.workload.name} in ${env.env}`} onOpen={openIn(env, w.workload)} />;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;

@@ -249,6 +249,41 @@ describe('AppEnvironmentsPanel', () => {
     expect(html.match(/>can&#x27;t read</g)?.length).toBe(2)
   })
 
+  it('still builds grid rows and shows readable environments when the viewed environment is unreadable', () => {
+    const two = (appKey: string, name: string, apiSha: string, workerSha: string) => {
+      const a = envInput(appKey, name, apiSha)
+      const w = envInput(appKey, name, workerSha)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      return { ...a, workloads: [...a.workloads, ...w.workloads] }
+    }
+    const viewedUnreadable = summarizeEnv({
+      ...two('s', 'staging', SHA_A, SHA_B),
+      workloads: two('s', 'staging', SHA_A, SHA_B).workloads.map((w) => ({ workload: w.workload, status: 'unreadable' as const, denied: true })),
+    })
+    const prod = summarizeEnv(two('p', 'prod', SHA_A, SHA_B))
+    const el = mount(<AppEnvironmentsPanel envs={[viewedUnreadable, prod]} viewedKey="s" envTokens={new Set()} />)
+    const gridRows = [...el.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('td')?.textContent === 'api' || tr.querySelector('td')?.textContent === 'worker')
+    expect(gridRows).toHaveLength(2)
+    const apiRow = gridRows.find((tr) => tr.querySelector('td')?.textContent === 'api')!
+    const workerRow = gridRows.find((tr) => tr.querySelector('td')?.textContent === 'worker')!
+    expect(apiRow.textContent).toContain("can't read")
+    expect(apiRow.textContent).toContain('aaaaaaa')
+    expect(workerRow.textContent).toContain("can't read")
+    expect(workerRow.textContent).toContain('bbbbbbb')
+    act(() => root?.unmount()); host?.remove()
+
+    // Also when the viewed environment has fewer workloads (e.g., an extra workload only in prod).
+    const emptyViewed = summarizeEnv({
+      appKey: 's', env: 'staging',
+      workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'api' }, status: 'unreadable', denied: true }],
+    })
+    const el2 = mount(<AppEnvironmentsPanel envs={[emptyViewed, prod]} viewedKey="s" envTokens={new Set()} />)
+    const gridRows2 = [...el2.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('td')?.textContent === 'api' || tr.querySelector('td')?.textContent === 'worker')
+    expect(gridRows2).toHaveLength(2)
+    expect(gridRows2.find((tr) => tr.querySelector('td')?.textContent === 'worker')?.textContent).toContain('bbbbbbb')
+  })
+
   it('names a workload with no counterpart when environments cannot be compared', () => {
     const staging = envInput('s', 'staging', SHA_A)
     const w = envInput('s', 'staging', SHA_A)
