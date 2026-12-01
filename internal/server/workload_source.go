@@ -14,6 +14,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/images"
@@ -91,6 +92,13 @@ type WorkloadSourceOptions struct {
 	// CacheOnly reads image source evidence without contacting a registry
 	// (see images.SourceRequest.CacheOnly).
 	CacheOnly bool
+	// CanReadReplicaSets gates dating a Deployment's digest by its
+	// ReplicaSet's creation; nil skips that rule.
+	CanReadReplicaSets func(ctx context.Context) bool
+	// UserClient returns the client that reads the workload's managedFields
+	// for imageSetBy: the requesting user's when one is signed in. Nil, or a
+	// nil client, omits imageSetBy.
+	UserClient func(ctx context.Context) kubernetes.Interface
 }
 
 // AssembleWorkloadSource builds WorkloadSourceResponse (container image source
@@ -237,6 +245,15 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 
 	templateContainers, _ := k8s.WorkloadTemplateContainers(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
 
+	annotateRunningSince(ctx, opts, imgSources, pods, workloadRef, workloadUID)
+	var imageSetBy map[string]k8s.RunningCodeSetter
+	if opts.UserClient != nil {
+		imageSetBy = readImageSetBy(ctx, opts.Cache, opts.UserClient(ctx), workloadRef, workloadUID)
+	}
+	if !current() {
+		return nil, ErrWorkloadSourceChanged
+	}
+
 	return &WorkloadSourceResponse{
 		Workload:           workloadRef,
 		ObservedAt:         time.Now().UTC().Format(time.RFC3339),
@@ -244,6 +261,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		Deployment:         deployment,
 		DeploymentUnknown:  deploymentUnknown,
 		TemplateContainers: templateContainers,
+		ImageSetBy:         imageSetBy,
 	}, nil
 }
 
@@ -261,6 +279,11 @@ type WorkloadSourceResponse struct {
 	// injector. Omitted when the template can't be read (Workflows, Rollouts
 	// that reference another workload).
 	TemplateContainers []string `json:"templateContainers,omitempty"`
+	// ImageSetBy names, per container in the template, the field manager that
+	// owns its image on the workload now, read as the requesting user.
+	// Deployments, StatefulSets and DaemonSets only; omitted when the read
+	// fails or is denied.
+	ImageSetBy map[string]k8s.RunningCodeSetter `json:"imageSetBy,omitempty"`
 }
 
 func (s *Server) authorizeWorkloadSourceRead(w http.ResponseWriter, r *http.Request, target workloadReadTarget, namespace string, current func() bool) bool {
@@ -415,6 +438,11 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 		ExactOwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
 			return s.agentOwnershipAccess(readReq, catalog)
 		},
+		CanReadReplicaSets: func(ctx context.Context) bool {
+			allowed, _ := s.canReadDecision(r.WithContext(ctx), "apps", "replicasets", namespace, "get")
+			return allowed
+		},
+		UserClient: k8s.ClientFromContext,
 	})
 	if err != nil {
 		if errors.Is(err, ErrWorkloadSourceChanged) || !current() {

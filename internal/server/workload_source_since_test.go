@@ -1,0 +1,338 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/images"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
+
+const (
+	sinceTestOldRevision = "cccccccccccccccccccccccccccccccccccccccc"
+	sinceTestRevision    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+)
+
+func codeChangeRow(id, uid, container string, at time.Time, newSide k8s.RunningCodeSide, oldSides ...k8s.RunningCodeSide) timeline.TimelineEvent {
+	return timeline.TimelineEvent{
+		ID:             id,
+		Timestamp:      at,
+		Source:         timeline.SourceInformer,
+		ClusterContext: k8s.ActiveClusterContext(),
+		Kind:           "Deployment",
+		APIVersion:     "apps/v1",
+		Namespace:      "prod",
+		Name:           "api",
+		UID:            uid,
+		EventType:      timeline.EventTypeUpdate,
+		Reason:         timeline.ReasonRunningCodeChanged,
+		Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{
+			Path:     "running." + container,
+			OldValue: oldSides,
+			NewValue: newSide,
+		}}},
+	}
+}
+
+func getWorkloadSource(t *testing.T) WorkloadSourceResponse {
+	t.Helper()
+	s := &Server{listenAddress: "127.0.0.1"}
+	rec := httptest.NewRecorder()
+	newUnauthWorkloadSourceRouter(s).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	t.Logf("response: %s", rec.Body.String())
+	return got
+}
+
+func TestWorkloadSource_RunningSinceFromRecordedChange(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api.git",
+		"org.opencontainers.image.revision": sinceTestRevision,
+	})
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+
+	store := useMemoryTimeline(t)
+	changedAt := time.Date(2026, 11, 30, 9, 2, 0, 0, time.UTC)
+	oldSide := k8s.RunningCodeSide{
+		Digest:     host + "/acme/api@sha256:" + strings.Repeat("0", 64),
+		Image:      host + "/acme/api:v1.2.2",
+		Revision:   &imagesource.Fact{Value: sinceTestOldRevision, Origin: imagesource.OriginOCILabel},
+		Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Suspect: "mismatch"},
+	}
+	for _, row := range []timeline.TimelineEvent{
+		// An earlier time this digest ran: the newest change decides.
+		codeChangeRow("older", string(dep.UID), "app", changedAt.Add(-48*time.Hour), k8s.RunningCodeSide{Digest: digestRef}),
+		codeChangeRow("current", string(dep.UID), "app", changedAt, k8s.RunningCodeSide{Digest: digestRef}, oldSide),
+		// A previous Deployment of the same name is a different workload.
+		codeChangeRow("other-incarnation", "old-uid", "app", changedAt.Add(time.Hour), k8s.RunningCodeSide{Digest: digestRef}),
+	} {
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	got := getWorkloadSource(t)
+	if len(got.Images) != 1 {
+		t.Fatalf("images = %+v", got.Images)
+	}
+	img := got.Images[0]
+	if img.RunningSince != "2026-11-30T09:02:00Z" || img.RunningSinceFrom != images.RunningSinceRecorded {
+		t.Fatalf("runningSince = %q from %q, want the newest recorded change", img.RunningSince, img.RunningSinceFrom)
+	}
+	want := images.PreviousImage{Revision: sinceTestOldRevision, Image: oldSide.Image, Digest: oldSide.Digest}
+	if img.Previous == nil || *img.Previous != want {
+		t.Fatalf("previous = %+v, want %+v (no suspect repository)", img.Previous, want)
+	}
+	// No API server here to read managedFields from.
+	if got.ImageSetBy != nil {
+		t.Fatalf("imageSetBy = %+v, want omitted when the read fails", got.ImageSetBy)
+	}
+}
+
+// serveWorkloadGET is an API server that answers GETs of one Deployment and
+// records the identity each GET impersonated. denied users get 403.
+func serveWorkloadGET(t *testing.T, dep *appsv1.Deployment, denied ...string) (*rest.Config, func() []string) {
+	t.Helper()
+	obj := dep.DeepCopy()
+	obj.APIVersion, obj.Kind = "apps/v1", "Deployment"
+	body, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apis/apps/v1/namespaces/"+dep.Namespace+"/deployments/"+dep.Name {
+			http.NotFound(w, r)
+			return
+		}
+		user := r.Header.Get("Impersonate-User")
+		mu.Lock()
+		seen = append(seen, user)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if slices.Contains(denied, user) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	cfg := &rest.Config{Host: srv.URL}
+	prevCfg := k8s.SetTestConfig(cfg)
+	prevClient := k8s.SetTestClient(kubernetes.NewForConfigOrDie(cfg))
+	t.Cleanup(func() {
+		k8s.SetTestClient(prevClient)
+		k8s.SetTestConfig(prevCfg)
+	})
+	return cfg, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(seen)
+	}
+}
+
+func TestWorkloadSource_ImageSetBy(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", nil)
+	setAt := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+
+	newFixture := func(t *testing.T, ns, rv string) *appsv1.Deployment {
+		dep, rs, pod := makeTestDeploymentAndPod(ns, "api", host+"/acme/api:v1.2.3", digestRef, "")
+		dep.ResourceVersion = rv
+		dep.ManagedFields = []metav1.ManagedFieldsEntry{
+			managedEntry("kubectl-client-side-apply", metav1.ManagedFieldsOperationUpdate, setAt.Add(-time.Hour), `{"f:spec":{"f:replicas":{}}}`, ""),
+			managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, setAt, imageFields("app"), ""),
+		}
+		initWorkloadSourceCaches(t, append(testNamespaces(ns), dep, rs, pod), nil)
+		useMemoryTimeline(t)
+		return dep
+	}
+
+	t.Run("without auth the read is Radar's own", func(t *testing.T) {
+		dep := newFixture(t, "prod", "")
+		_, seen := serveWorkloadGET(t, dep)
+		got := getWorkloadSource(t)
+		setter, ok := got.ImageSetBy["app"]
+		if !ok || setter.Manager != "argocd-controller" || setter.Operation != "Update" || setter.Time == nil || !setter.Time.Equal(setAt) {
+			t.Fatalf("imageSetBy = %+v", got.ImageSetBy)
+		}
+		if users := seen(); len(users) != 1 || users[0] != "" {
+			t.Fatalf("GETs impersonated %q, want one unimpersonated GET", users)
+		}
+	})
+
+	t.Run("a signed-in user's read is theirs, and a denied one omits the field", func(t *testing.T) {
+		dep := newFixture(t, "team", "")
+		_, seen := serveWorkloadGET(t, dep, "mallory")
+		env := newAuthTestServer(t)
+		for _, user := range []string{"alice", "mallory"} {
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
+			perms.SetCanI("get", "apps", "deployments", "team", true)
+			perms.SetCanI("list", "", "pods", "team", true)
+			perms.SetCanI("get", "", "pods", "team", true)
+			perms.SetCanI("get", "apps", "replicasets", "team", true)
+			perms.SetCanI("list", "", "nodes", "", false)
+			env.srv.seedUserPerms(user, nil, perms)
+		}
+
+		for user, want := range map[string]bool{"alice": true, "mallory": false} {
+			resp := env.authGet(t, "/api/workloads/deployments/team/api/source", user, "")
+			body := readBody(t, resp)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("%s: status = %d, body = %s", user, resp.StatusCode, body)
+			}
+			var got WorkloadSourceResponse
+			if err := json.Unmarshal([]byte(body), &got); err != nil {
+				t.Fatal(err)
+			}
+			if _, ok := got.ImageSetBy["app"]; ok != want {
+				t.Fatalf("%s: imageSetBy = %+v, want present=%v", user, got.ImageSetBy, want)
+			}
+		}
+		users := seen()
+		slices.Sort(users)
+		if !slices.Equal(users, []string{"alice", "mallory"}) {
+			t.Fatalf("GETs impersonated %q, want alice and mallory", users)
+		}
+	})
+}
+
+func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", nil)
+	created := metav1.NewTime(time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC))
+
+	t.Run("a ReplicaSet created for its revision dates the digest", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = created
+		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "4"}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		useMemoryTimeline(t)
+
+		img := getWorkloadSource(t).Images[0]
+		if img.RunningSince != "2026-11-29T08:00:00Z" || img.RunningSinceFrom != images.RunningSinceReplicaSet || img.Previous != nil {
+			t.Fatalf("row = %+v, want runningSince from the ReplicaSet and no previous", img)
+		}
+	})
+
+	t.Run("a ReplicaSet a rollback reused answers nothing", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = created
+		rs.Annotations = map[string]string{
+			"deployment.kubernetes.io/revision":         "6",
+			"deployment.kubernetes.io/revision-history": "2,4",
+		}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		useMemoryTimeline(t)
+
+		img := getWorkloadSource(t).Images[0]
+		if img.RunningSince != "" || img.RunningSinceFrom != "" {
+			t.Fatalf("row = %+v, want no runningSince", img)
+		}
+	})
+
+	t.Run("a recorded change for another digest leaves the ReplicaSet rule", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = created
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		store := useMemoryTimeline(t)
+		other := host + "/acme/api@sha256:" + strings.Repeat("1", 64)
+		if err := store.Append(context.Background(), codeChangeRow("other", string(dep.UID), "app", created.Add(time.Hour), k8s.RunningCodeSide{Digest: other})); err != nil {
+			t.Fatal(err)
+		}
+		img := getWorkloadSource(t).Images[0]
+		if img.RunningSinceFrom != images.RunningSinceReplicaSet {
+			t.Fatalf("row = %+v, want the ReplicaSet rule", img)
+		}
+	})
+}
+
+func TestReadImageSetBy(t *testing.T) {
+	setAt := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	ref := resourceid.NewRef("apps", "Deployment", "prod", "api")
+	newDep := func(rv, manager string) *appsv1.Deployment {
+		dep, _, _ := makeTestDeploymentAndPod("prod", "api", "ghcr.io/acme/api:v1", "", "")
+		dep.ResourceVersion = rv
+		dep.ManagedFields = []metav1.ManagedFieldsEntry{managedEntry(manager, metav1.ManagedFieldsOperationApply, setAt, imageFields("app"), "")}
+		return dep
+	}
+
+	t.Run("reads as the client it is given and caches by version", func(t *testing.T) {
+		cached := newDep("11", "radar-sees-this")
+		useTestResourceCache(t, fake.NewClientset(cached))
+		user := fake.NewClientset(newDep("11", "user-sees-this"))
+		var gets atomic.Int32
+		user.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			gets.Add(1)
+			return false, nil, nil
+		})
+		for range 2 {
+			got := readImageSetBy(context.Background(), k8s.GetResourceCache(), user, ref, cached.UID)
+			if got["app"].Manager != "user-sees-this" {
+				t.Fatalf("imageSetBy = %+v, want the user client's answer", got)
+			}
+		}
+		if gets.Load() != 1 {
+			t.Fatalf("GETs = %d, want 1 for an unchanged version", gets.Load())
+		}
+	})
+
+	t.Run("a denied read answers nothing", func(t *testing.T) {
+		cached := newDep("12", "argocd-controller")
+		useTestResourceCache(t, fake.NewClientset(cached))
+		user := fake.NewClientset(cached)
+		user.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "api", nil)
+		})
+		if got := readImageSetBy(context.Background(), k8s.GetResourceCache(), user, ref, cached.UID); got != nil {
+			t.Fatalf("imageSetBy = %+v, want nil", got)
+		}
+	})
+
+	t.Run("a replaced workload answers nothing", func(t *testing.T) {
+		cached := newDep("13", "argocd-controller")
+		useTestResourceCache(t, fake.NewClientset(cached))
+		if got := readImageSetBy(context.Background(), k8s.GetResourceCache(), fake.NewClientset(cached), ref, "another-uid"); got != nil {
+			t.Fatalf("imageSetBy = %+v, want nil", got)
+		}
+	})
+
+	t.Run("no client answers nothing", func(t *testing.T) {
+		var client kubernetes.Interface
+		if got := readImageSetBy(context.Background(), nil, client, ref, "uid"); got != nil {
+			t.Fatalf("imageSetBy = %+v, want nil", got)
+		}
+	})
+}

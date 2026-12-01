@@ -112,6 +112,33 @@ type ImageSource struct {
 	Source          imagesource.Evidence `json:"source"`
 	Provenance      string               `json:"provenance"`
 	Unknown         *SourceUnknown       `json:"unknown,omitempty"`
+	// RunningSince is when this digest started running in the workload, as
+	// RFC3339; RunningSinceFrom names the rule that answered it
+	// (RunningSinceRecorded or RunningSinceReplicaSet). Set by the workload
+	// source assembly, never by the reader.
+	RunningSince     string `json:"runningSince,omitempty"`
+	RunningSinceFrom string `json:"runningSinceFrom,omitempty"`
+	// Previous is what the container ran before, from the same recorded change
+	// that answered RunningSince.
+	Previous *PreviousImage `json:"previous,omitempty"`
+}
+
+const (
+	// RunningSinceRecorded dates the digest by the code change Radar recorded
+	// as the workload's Pods started running it.
+	RunningSinceRecorded = "recorded"
+	// RunningSinceReplicaSet dates the digest by the creation of the one
+	// Deployment ReplicaSet whose Pods run it.
+	RunningSinceReplicaSet = "replicaset"
+)
+
+// PreviousImage is the old side of a recorded code change. Revision and
+// Repository are present only when the recorded facts were not suspect.
+type PreviousImage struct {
+	Revision   string `json:"revision,omitempty"`
+	Repository string `json:"repository,omitempty"`
+	Image      string `json:"image,omitempty"`
+	Digest     string `json:"digest,omitempty"`
 }
 
 // SourceUnknown explains why an image's source could not be resolved.

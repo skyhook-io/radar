@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -37,30 +38,8 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 	ctx, cancel := context.WithTimeout(ctx, runningCodeSetterReadTimeout)
 	defer cancel()
 
-	var (
-		obj      metav1.Object
-		template corev1.PodTemplateSpec
-	)
-	switch root.Kind {
-	case "Deployment":
-		d, err := client.AppsV1().Deployments(root.Namespace).Get(ctx, root.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil
-		}
-		obj, template = d, d.Spec.Template
-	case "StatefulSet":
-		s, err := client.AppsV1().StatefulSets(root.Namespace).Get(ctx, root.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil
-		}
-		obj, template = s, s.Spec.Template
-	case "DaemonSet":
-		d, err := client.AppsV1().DaemonSets(root.Namespace).Get(ctx, root.Name, metav1.GetOptions{})
-		if err != nil {
-			return nil
-		}
-		obj, template = d, d.Spec.Template
-	default:
+	obj, template, err := readWorkloadTemplate(ctx, client, root.Kind, root.Namespace, root.Name)
+	if err != nil {
 		return nil
 	}
 	if root.UID != "" && string(obj.GetUID()) != root.UID {
@@ -77,6 +56,48 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 		return nil
 	}
 
+	setter := imageFieldManager(obj, container)
+	if setter == nil || setter.Time == nil || setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) {
+		return nil
+	}
+	return setter
+}
+
+var errUnsupportedSetterKind = errors.New("image setter is read only for Deployments, StatefulSets and DaemonSets")
+
+// readWorkloadTemplate is one direct GET of a Deployment, StatefulSet or
+// DaemonSet through client, returning the object (with its managedFields,
+// which the informer cache drops) and its pod template.
+func readWorkloadTemplate(ctx context.Context, client kubernetes.Interface, kind, namespace, name string) (metav1.Object, corev1.PodTemplateSpec, error) {
+	switch kind {
+	case "Deployment":
+		d, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, corev1.PodTemplateSpec{}, err
+		}
+		return d, d.Spec.Template, nil
+	case "StatefulSet":
+		s, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, corev1.PodTemplateSpec{}, err
+		}
+		return s, s.Spec.Template, nil
+	case "DaemonSet":
+		d, err := client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return nil, corev1.PodTemplateSpec{}, err
+		}
+		return d, d.Spec.Template, nil
+	default:
+		return nil, corev1.PodTemplateSpec{}, errUnsupportedSetterKind
+	}
+}
+
+// imageFieldManager names the field manager that owns the container's image in
+// the object's pod template, from its managedFields. Several managers can
+// share a field a server-side apply set to the same value; the latest write is
+// the one that set it.
+func imageFieldManager(obj metav1.Object, container string) *k8s.RunningCodeSetter {
 	path := []fieldPathSegment{
 		{typ: segKey, key: "spec"},
 		{typ: segKey, key: "template"},
@@ -102,15 +123,10 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 			t := mf.Time.UTC()
 			at = &t
 		}
-		// Several managers can share a field a server-side apply set to the
-		// same value; the latest write is the one that set it.
 		if setter != nil && !laterSetter(at, mf.Manager, setter) {
 			continue
 		}
 		setter = &k8s.RunningCodeSetter{Manager: mf.Manager, Operation: string(mf.Operation), Time: at}
-	}
-	if setter == nil || setter.Time == nil || setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) {
-		return nil
 	}
 	return setter
 }
