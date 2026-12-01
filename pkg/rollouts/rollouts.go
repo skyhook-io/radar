@@ -41,6 +41,7 @@ const (
 	// it compute a different one than the ReplicaSet it's matching against.
 	PodTemplateHashLabel = "rollouts-pod-template-hash"
 
+	AbortField     = "abort"
 	RestartAtField = "restartAt"
 )
 

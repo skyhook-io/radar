@@ -22,7 +22,7 @@ const (
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
 	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
-	FamilyRolloutDelivery   Family = "rollout-delivery"
+	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
 	FamilyArgoWorkflows     Family = "argo-workflows"
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD

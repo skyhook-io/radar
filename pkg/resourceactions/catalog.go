@@ -10,6 +10,7 @@ const (
 	FamilyWorkloadRollback Family = "workload-rollback"
 	FamilyWorkloadImages   Family = "workload-images"
 	FamilyCronJob          Family = "cronjob"
+	FamilyRolloutDelivery  Family = "rollout-delivery"
 	FamilyFluxCD           Family = "fluxcd"
 	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
@@ -28,7 +29,9 @@ const (
 	ActionStatefulSetRestart        ActionID = "apps/StatefulSet/restart"
 	ActionStatefulSetScale          ActionID = "apps/StatefulSet/scale"
 	ActionStatefulSetSetImages      ActionID = "apps/StatefulSet/set-images"
+	ActionRolloutAbort              ActionID = "argoproj.io/Rollout/abort"
 	ActionRolloutRestart            ActionID = "argoproj.io/Rollout/restart"
+	ActionRolloutRetry              ActionID = "argoproj.io/Rollout/retry"
 	ActionRolloutScale              ActionID = "argoproj.io/Rollout/scale"
 	ActionCronJobResume             ActionID = "batch/CronJob/resume"
 	ActionCronJobSuspend            ActionID = "batch/CronJob/suspend"
@@ -97,7 +100,9 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionStatefulSetSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
+	{id: ActionRolloutAbort, actionVersion: 1, family: FamilyRolloutDelivery, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionRolloutRetry, actionVersion: 1, family: FamilyRolloutDelivery, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},

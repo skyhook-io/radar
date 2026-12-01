@@ -139,6 +139,15 @@ entries:
       - "MCP manage_workload kind=rollout action=scale"
       - "MCP manage_workload kind=rollout action=rollback"
   - group: "argoproj.io"
+    resources: ["rollouts"]
+    verbs: ["get"]
+    scope: Namespaced
+    reason: "Reviewed abort and retry read the Rollout to validate state and guard the status write; they do not require patch on the root Rollout."
+    source: "internal/resourceactions/rollout_abort_retry.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry"
+  - group: "argoproj.io"
     resources: ["rollouts/status"]
     verbs: ["patch"]
     scope: Namespaced
@@ -150,6 +159,8 @@ entries:
       - "POST /api/rollouts/{namespace}/{name}/{action} action=promote"
       - "POST /api/rollouts/{namespace}/{name}/{action} action=promote-full"
       - "POST /api/rollouts/{namespace}/{name}/{action} action=skip-step"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry"
       - "MCP manage_rollout action=abort"
       - "MCP manage_rollout action=retry"
       - "MCP manage_rollout action=promote"
