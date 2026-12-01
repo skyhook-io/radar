@@ -1,0 +1,188 @@
+package mcp
+
+import (
+	"context"
+	"strings"
+
+	"k8s.io/apimachinery/pkg/types"
+
+	"github.com/skyhook-io/radar/internal/images"
+	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/server"
+	"github.com/skyhook-io/radar/pkg/gitops"
+	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+)
+
+const (
+	mcpRunningCodeMaxEntries = 10
+
+	runningCodeStateNotRead = "not_read"
+	runningCodeStateUnknown = "unknown"
+	runningCodeTagOnly      = "tag_only"
+	runningCodeMore         = "include=source"
+)
+
+// mcpRunningCode is get_resource's default, cache-only summary of the commits
+// a workload's containers run. include=source carries the full evidence.
+type mcpRunningCode struct {
+	Containers []mcpRunningCodeEntry `json:"containers"`
+	Omitted    int                   `json:"omitted,omitempty"`
+	More       string                `json:"more"`
+}
+
+type mcpRunningCodeEntry struct {
+	Name string `json:"name"`
+	// Repo is present only when the repository fact is not suspect.
+	Repo string `json:"repo,omitempty"`
+	// Commit is present only for a revision with no suspect code.
+	Commit     string               `json:"commit,omitempty"`
+	From       imagesource.Origin   `json:"from,omitempty"`
+	Unverified *mcpUnverifiedCommit `json:"unverified,omitempty"`
+	State      string               `json:"state,omitempty"`
+	Reason     string               `json:"reason,omitempty"`
+	// Pods is set only when one container runs more than one distinct answer,
+	// as mid-rollout.
+	Pods int `json:"pods,omitempty"`
+}
+
+type mcpUnverifiedCommit struct {
+	Value  string `json:"value"`
+	Reason string `json:"reason"`
+}
+
+// mcpConfigRevision is the GitOps manager's last recorded deployment of its
+// config source. It says nothing about the code the containers run.
+type mcpConfigRevision struct {
+	Manager  resourceid.Ref `json:"manager"`
+	Revision string         `json:"revision"`
+}
+
+func compactCommit(rev string) string {
+	if short := shortCommitRevision(rev); short != "" {
+		return short
+	}
+	return rev
+}
+
+func compactRepo(repo string) string {
+	if _, rest, ok := strings.Cut(repo, "://"); ok {
+		return rest
+	}
+	return repo
+}
+
+func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
+	e := mcpRunningCodeEntry{Name: img.Container}
+	ev := img.Source
+	if ev.Repository != nil && ev.Repository.Suspect == "" {
+		e.Repo = compactRepo(ev.Repository.Value)
+	}
+	switch {
+	case ev.Revision != nil && ev.Revision.Suspect == "":
+		e.Commit = compactCommit(ev.Revision.Value)
+		e.From = ev.Revision.Origin
+	case ev.Revision != nil:
+		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.Revision.Value), Reason: ev.Revision.Suspect}
+	case ev.RevisionCandidate != nil:
+		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.RevisionCandidate.Value), Reason: runningCodeTagOnly}
+	case img.Unknown != nil && img.Unknown.Reason == images.SourceUnknownNotRead:
+		e.State = runningCodeStateNotRead
+	default:
+		e.State = runningCodeStateUnknown
+		e.Reason = images.SourceUnknownNoMetadata
+		if img.Unknown != nil {
+			e.Reason = img.Unknown.Reason
+		}
+	}
+	return e
+}
+
+// projectMCPRunningCode keeps the containers that run for the workload's
+// lifetime (regular and sidecar); init and ephemeral containers stay in
+// include=source.
+func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode {
+	type slot struct {
+		entry mcpRunningCodeEntry
+		pods  int
+	}
+	var order []string
+	byName := map[string][]*slot{}
+	for _, img := range resp.Images {
+		if img.Kind != images.ContainerKindContainer && img.Kind != images.ContainerKindSidecar {
+			continue
+		}
+		e := runningCodeEntry(img)
+		slots, seen := byName[e.Name]
+		if !seen {
+			order = append(order, e.Name)
+		}
+		merged := false
+		for _, s := range slots {
+			if s.entry == e {
+				s.pods += img.Pods
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			byName[e.Name] = append(slots, &slot{entry: e, pods: img.Pods})
+		}
+	}
+
+	out := &mcpRunningCode{Containers: []mcpRunningCodeEntry{}, More: runningCodeMore}
+	for _, name := range order {
+		slots := byName[name]
+		for _, s := range slots {
+			if len(out.Containers) >= mcpRunningCodeMaxEntries {
+				out.Omitted++
+				continue
+			}
+			e := s.entry
+			if len(slots) > 1 {
+				e.Pods = s.pods
+			}
+			out.Containers = append(out.Containers, e)
+		}
+	}
+	return out
+}
+
+func projectMCPConfigRevision(dep *gitops.Deployment) *mcpConfigRevision {
+	if dep == nil {
+		return nil
+	}
+	revision := ""
+	for _, src := range dep.Sources {
+		if src.Revision == "" {
+			continue
+		}
+		if revision != "" && revision != src.Revision {
+			return nil
+		}
+		revision = src.Revision
+	}
+	if revision == "" {
+		return nil
+	}
+	return &mcpConfigRevision{Manager: dep.Manager, Revision: compactCommit(revision)}
+}
+
+// attachRunningCode adds runningCode (and configRevision when the workload's
+// GitOps manager recorded one revision) to get_resource's default answer. It
+// runs the include=source gates but reads only cached registry evidence, so a
+// default read never contacts a registry. Any refusal or failure omits both
+// fields: they are a convenience, never a reason to fail the read.
+func attachRunningCode(ctx context.Context, cache *k8s.ResourceCache, result map[string]any, kind, group, namespace, name string, uid types.UID) {
+	if _, _, ok := server.WorkloadSourceTarget(kind, group); !ok {
+		return
+	}
+	resp, errMsg := readWorkloadSource(ctx, cache, kind, group, namespace, name, uid, true)
+	if errMsg != "" || resp == nil {
+		return
+	}
+	result["runningCode"] = projectMCPRunningCode(resp)
+	if cr := projectMCPConfigRevision(resp.Deployment); cr != nil {
+		result["configRevision"] = cr
+	}
+}

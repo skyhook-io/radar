@@ -54,6 +54,9 @@ const (
 	SourceUnknownIdentityUnknown = "image_identity_unknown"
 	SourceUnknownBudgetExhausted = "budget_exhausted"
 	SourceUnknownPlatformUnknown = "platform_unknown"
+	// SourceUnknownNotRead marks an image a CacheOnly read found nothing cached
+	// for; only CacheOnly reads report it.
+	SourceUnknownNotRead = "not_read"
 )
 
 const (
@@ -138,6 +141,10 @@ type SourceRequest struct {
 	// against the reader's default budget). An already-elapsed Deadline skips
 	// uncached network work and reports budget_exhausted for unreached rows.
 	Deadline time.Time
+	// CacheOnly answers from entries cached under the caller's credentials and
+	// from Pod facts, never contacting a registry; images with nothing cached
+	// report not_read.
+	CacheOnly bool
 }
 
 type backoffKey struct {
@@ -359,10 +366,17 @@ func (r *SourceReader) Read(ctx context.Context, req SourceRequest) []ImageSourc
 		access := unionGroupAccess(g.podsList, accessByKey)
 		creds := r.credentials(readCtx, g.ref, access)
 		if cached, hit := r.lookupCachedGroup(g, req.StrictAddressPolicy, creds); hit {
-			if cached.failureReason == "" || readCtx.Err() == nil {
+			if cached.failureReason == "" || readCtx.Err() == nil || req.CacheOnly {
 				results[i] = cached
 				continue
 			}
+		}
+		if req.CacheOnly {
+			results[i] = sourceFetchResult{
+				provenanceStatus: ProvenanceNotChecked,
+				failureReason:    SourceUnknownNotRead,
+			}
+			continue
 		}
 		if readCtx.Err() != nil {
 			results[i] = sourceFetchResult{

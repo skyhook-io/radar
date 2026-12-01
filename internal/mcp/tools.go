@@ -162,6 +162,8 @@ func registerTools(server *mcp.Server, includeWrites, includeExec bool, paramReg
 			"`application_configuration_change: true` marks an application configuration edit; it is a ranking hint, " +
 			"not proof of cause, and unflagged changes may still matter. " +
 			"Failures return {error, error_code, next?, coverage?}; only object_not_found means it is absent. " +
+			"A workload's runningCode gives each container's commit from cached evidence only (not_read: include=source reads registries and gives full evidence); " +
+			"configRevision is its GitOps manager's last recorded config deploy, not the running code. " +
 			"crossplanePause: requested=exact annotation true; acknowledged=that plus stored Synced=False/ReconcilePaused. Neither state establishes readiness, and absence does not rule out other pause mechanisms. " + autoInstrumentationContract,
 		Annotations: readOnly,
 	}, logToolCall("get_resource", stopsWhenCallerLeaves(handleGetResource)))
@@ -1419,6 +1421,16 @@ func readMCPResource(ctx context.Context, input getResourceInput, tier resourcec
 		attachResourceExtras(ctx, cache, result, includes, canonicalKind, canonicalGroup, namespace, name, objectMeta.GetUID(), types.UID(objectMeta.GetAnnotations()[corev1.MirrorPodAnnotationKey]))
 		if !resourceReadCacheIsCurrent(conn, cache) {
 			return nil, nil, errConnectionChanged()
+		}
+	}
+	if resourceCtx != nil && !includes["source"] {
+		gvk := rawObj.GetObjectKind().GroupVersionKind()
+		runningKind := kind
+		if gvk.Kind != "" {
+			runningKind = gvk.Kind
+		}
+		if objectMeta, err := meta.Accessor(rawObj); err == nil {
+			attachRunningCode(ctx, cache, result, runningKind, gvk.Group, namespace, name, objectMeta.GetUID())
 		}
 	}
 	return toJSONResult(result)

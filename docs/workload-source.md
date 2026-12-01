@@ -90,6 +90,32 @@ The endpoint responds with `Cache-Control: private, no-store` (on both success a
 | `manager_unsupported` | The manager kind does not expose cache-only deployment source metadata (including native Helm releases, which also set `tool: "helm"` because Radar's informer cache strips Helm release Secret payloads). |
 | `manager_unavailable` | Radar's ownership read session is unavailable or the permission check on the manager was transiently undecided. |
 
+## MCP: `runningCode` in `get_resource`
+
+MCP `get_resource` with `include=source` returns a compact copy of this response. Without it, a workload read (default `context`, no `include=source`) also carries a short `runningCode` block so an agent sees what each container runs without asking:
+
+```json
+"runningCode": {
+  "containers": [
+    {"name": "app", "repo": "github.com/acme/api", "commit": "8d2a797", "from": "provenance"},
+    {"name": "worker", "repo": "github.com/acme/api", "unverified": {"value": "3bddd44", "reason": "tag_only"}},
+    {"name": "web", "state": "not_read"},
+    {"name": "proxy", "state": "unknown", "reason": "no_source_metadata"}
+  ],
+  "more": "include=source"
+}
+```
+
+- **Cache-only.** `runningCode` never contacts a registry. It uses registry results already cached by an earlier source read (the REST endpoint, the UI, or `include=source`), looked up under the same credentials an `include=source` read by this caller would use, plus what the Pod itself says (`DD_GIT_*` env, commit-like tags).
+- **One entry per regular or sidecar container.** Init and ephemeral containers appear only with `include=source`. A container running more than one distinct answer (mid-rollout) gets one entry each, with `pods`. At most 10 entries; `omitted` counts the rest.
+- **`commit`** (short SHA) and its origin `from` appear only for a revision with no `suspect` code. A suspect revision goes in `unverified: {value, reason}` with the suspect code (`may_be_inherited`, `unpaired`, `dirty_checkout`); a commit-like image tag with no revision gives `reason: "tag_only"`.
+- **`repo`** is the normalized repository without its scheme, present only when the repository fact is not suspect.
+- **`state: "not_read"`**: nothing is cached for that image and the Pod names no commit; `include=source` reads the registry.
+- **`state: "unknown"`** with a `reason` from the table above: Radar read the image and found no commit.
+- **Omitted silently** when any `include=source` gate refuses the caller, the read fails, the kind is not a supported workload, or `context=none` is set. `include=source` returns the full `source` block instead of `runningCode`.
+
+`configRevision: {manager, revision}` sits beside it when the workload's GitOps manager recorded a single deployed revision (the `deployment` block's `sources[].revision`, short when it is a SHA). It is the manager's last recorded deployment of its config source, read from the informer cache, and says nothing about the code the containers run.
+
 ## CI setup for best coverage
 
 To give Radar accurate, tamper-evident commit attribution:

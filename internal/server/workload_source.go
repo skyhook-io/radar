@@ -88,6 +88,9 @@ type WorkloadSourceOptions struct {
 	RegistryAccess       func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess
 	OwnershipAccess      func(catalog *ownership.Catalog) ownership.Access
 	ExactOwnershipAccess func(catalog *ownership.Catalog) ownership.Access
+	// CacheOnly reads image source evidence without contacting a registry
+	// (see images.SourceRequest.CacheOnly).
+	CacheOnly bool
 }
 
 // AssembleWorkloadSource builds WorkloadSourceResponse (container image source
@@ -215,6 +218,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		Budget:              opts.Budget,
 		Deadline:            opts.Deadline,
 		Access:              accessFn,
+		CacheOnly:           opts.CacheOnly,
 	})
 	if !current() {
 		return nil, ErrWorkloadSourceChanged

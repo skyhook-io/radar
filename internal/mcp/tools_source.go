@@ -249,20 +249,30 @@ func mcpRegistryAccess(ctx context.Context, cache *k8s.ResourceCache, pod *corev
 }
 
 func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result map[string]any, kind, group, namespace, name string, uid types.UID) {
-	targetGroup, targetResource, supported := server.WorkloadSourceTarget(kind, group)
-	if !supported {
-		result["sourceError"] = fmt.Sprintf("source is not available for %s (Deployment, ReplicaSet, StatefulSet, DaemonSet, Rollout, Job, CronJob, and Workflow only)", kind)
+	resp, errMsg := readWorkloadSource(ctx, cache, kind, group, namespace, name, uid, false)
+	if errMsg != "" {
+		result["sourceError"] = errMsg
 		return
 	}
+	result["source"] = projectMCPWorkloadSource(resp)
+}
+
+// readWorkloadSource applies the include=source gates and assembles the
+// workload's source evidence. It returns a caller-facing message instead of a
+// response when a gate refuses or the read fails. cacheOnly never contacts a
+// registry.
+func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, uid types.UID, cacheOnly bool) (*server.WorkloadSourceResponse, string) {
+	targetGroup, targetResource, supported := server.WorkloadSourceTarget(kind, group)
+	if !supported {
+		return nil, fmt.Sprintf("source is not available for %s (Deployment, ReplicaSet, StatefulSet, DaemonSet, Rollout, Job, CronJob, and Workflow only)", kind)
+	}
 	if cache == nil {
-		result["sourceError"] = "resource cache not available"
-		return
+		return nil, "resource cache not available"
 	}
 
 	admission, err := k8s.CaptureServingConnection()
 	if err != nil {
-		result["sourceError"] = "cluster connection not serving"
-		return
+		return nil, "cluster connection not serving"
 	}
 	// One deadline covers the entire include=source facet (admission/Pod/Node
 	// SARs, workload discovery, ownership, and registry reads); readCtx tracks
@@ -287,83 +297,70 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 
 	conn := admission.Connection()
 	if conn == nil || conn.ResourceCache() != cache || !resourceReadCacheIsCurrent(conn, cache) {
-		result["sourceError"] = "cluster connection changed during read"
-		return
+		return nil, "cluster connection changed during read"
 	}
 	current := func() bool {
 		return k8s.StillBound(boundCtx) && resourceReadCacheIsCurrent(conn, cache) && conn.ResourceCache() == cache
 	}
-	reportFacetCtxError := func() bool {
+	facetCtxError := func() string {
 		if !current() {
-			result["sourceError"] = "cluster connection changed during read"
-			return true
+			return "cluster connection changed during read"
 		}
 		if readCtx.Err() != nil {
-			result["sourceError"] = "workload source lookup canceled"
-			return true
+			return "workload source lookup canceled"
 		}
 		if facetCtx.Err() != nil {
-			result["sourceError"] = "workload source lookup timed out"
-			return true
+			return "workload source lookup timed out"
 		}
-		return false
+		return ""
 	}
 
 	policy, hasPolicy := server.WorkloadSourcePolicyFromContext(readCtx)
 	userPresent := pkgauth.UserFromContext(readCtx) != nil
 	authEnabled := hasPolicy && policy.AuthEnabled
 	if authEnabled && !userPresent {
-		result["sourceError"] = "authentication required to read workload source"
-		return
+		return nil, "authentication required to read workload source"
 	}
 
 	ns, nsCheckFailed := filterNamespacesForUserWithStatus(facetCtx, []string{namespace})
 	if nsCheckFailed {
-		if reportFacetCtxError() {
-			return
+		if msg := facetCtxError(); msg != "" {
+			return nil, msg
 		}
-		result["sourceError"] = fmt.Sprintf("authorization check unavailable for namespace %s", namespace)
-		return
+		return nil, fmt.Sprintf("authorization check unavailable for namespace %s", namespace)
 	}
 	if readscope.NoNamespaceAccess(ns) {
-		result["sourceError"] = fmt.Sprintf("no access to namespace %s", namespace)
-		return
+		return nil, fmt.Sprintf("no access to namespace %s", namespace)
 	}
 	if allowed, checked := canReadInNamespaceDecision(facetCtx, targetGroup, targetResource, namespace, "get"); !allowed {
 		if !checked {
-			if reportFacetCtxError() {
-				return
+			if msg := facetCtxError(); msg != "" {
+				return nil, msg
 			}
-			result["sourceError"] = fmt.Sprintf("authorization check unavailable for %s read in namespace %s", targetResource, namespace)
-		} else {
-			result["sourceError"] = fmt.Sprintf("no access to %s in namespace %s", targetResource, namespace)
+			return nil, fmt.Sprintf("authorization check unavailable for %s read in namespace %s", targetResource, namespace)
 		}
-		return
+		return nil, fmt.Sprintf("no access to %s in namespace %s", targetResource, namespace)
 	}
 	if allowed, checked := canReadInNamespaceDecision(facetCtx, "", "pods", namespace, "list"); !allowed {
 		if !checked {
-			if reportFacetCtxError() {
-				return
+			if msg := facetCtxError(); msg != "" {
+				return nil, msg
 			}
-			result["sourceError"] = fmt.Sprintf("authorization check unavailable for pods list in namespace %s", namespace)
-		} else {
-			result["sourceError"] = fmt.Sprintf("no access to pods in namespace %s: requires list pods", namespace)
+			return nil, fmt.Sprintf("authorization check unavailable for pods list in namespace %s", namespace)
 		}
-		return
+		return nil, fmt.Sprintf("no access to pods in namespace %s: requires list pods", namespace)
 	}
 	if allowed, checked := mcpImagePodReadDecision(facetCtx, namespace); !allowed {
 		if !checked {
-			if reportFacetCtxError() {
-				return
+			if msg := facetCtxError(); msg != "" {
+				return nil, msg
 			}
-			result["sourceError"] = fmt.Sprintf("authorization check unavailable for pod read in namespace %s", namespace)
-		} else {
-			result["sourceError"] = fmt.Sprintf("no access to pods in namespace %s: requires get pods", namespace)
+			return nil, fmt.Sprintf("authorization check unavailable for pod read in namespace %s", namespace)
 		}
-		return
+		return nil, fmt.Sprintf("no access to pods in namespace %s: requires get pods", namespace)
 	}
-	if reportFacetCtxError() {
-		return
+	if msg := facetCtxError(); msg != "" {
+		return nil, msg
 	}
 
 	local, _ := readCtx.Value(runtimeLocalCallerKey{}).(bool)
@@ -392,6 +389,7 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		RegistryAccess: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
 			return mcpRegistryAccess(reqCtx, cache, pod, authEnabled, sharedListener)
 		},
+		CacheOnly: cacheOnly,
 		OwnershipAccess: func(catalog *ownership.Catalog) ownership.Access {
 			return namespaceOwnershipAccess(facetCtx, catalog)
 		},
@@ -402,23 +400,21 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 	if err != nil {
 		switch {
 		case errors.Is(err, server.ErrWorkloadSourceChanged), !current():
-			result["sourceError"] = "cluster connection or workload changed during read"
+			return nil, "cluster connection or workload changed during read"
 		case errors.Is(err, context.Canceled):
-			result["sourceError"] = "workload source lookup canceled"
+			return nil, "workload source lookup canceled"
 		case errors.Is(err, context.DeadlineExceeded):
-			result["sourceError"] = "workload source lookup timed out"
+			return nil, "workload source lookup timed out"
 		case errors.Is(err, k8s.ErrWorkloadNotFound), errors.Is(err, k8s.ErrUnknownDynamicKind):
-			result["sourceError"] = "workload not found"
+			return nil, "workload not found"
 		case errors.Is(err, k8s.ErrWorkloadCacheWarming):
-			result["sourceError"] = "workload ownership is still loading; try again shortly"
+			return nil, "workload ownership is still loading; try again shortly"
 		case errors.Is(err, k8s.ErrWorkloadAccessDenied):
-			result["sourceError"] = "Radar cannot read the resources that establish workload ownership"
+			return nil, "Radar cannot read the resources that establish workload ownership"
 		default:
 			log.Printf("[mcp] Failed to read workload source for %s/%s/%s: %v", kind, namespace, name, err)
-			result["sourceError"] = "Radar could not read this workload's source"
+			return nil, "Radar could not read this workload's source"
 		}
-		return
 	}
-
-	result["source"] = projectMCPWorkloadSource(resp)
+	return resp, ""
 }
