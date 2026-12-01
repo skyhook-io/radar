@@ -1640,6 +1640,7 @@ export function WorkloadView({
                   : `Changes to this ${displayKindName(apiKind, resource?.kind)}.`}
                 incomplete={historyIncomplete}
                 historyCoverage={historyCoverage}
+                gitopsManaged={Boolean(gitopsOwner) && !helmOwner}
                 historyGaps={historyGaps}
                 error={historyError}
                 onRetry={onRetryHistory}
@@ -1954,6 +1955,7 @@ function EventsTab({
   incomplete,
   historyCoverage,
   historyGaps,
+  gitopsManaged = false,
   error,
   onRetry,
   selectedEventId,
@@ -1973,6 +1975,7 @@ function EventsTab({
   incomplete?: boolean
   historyCoverage?: WorkloadHistoryCoverage | null
   historyGaps?: ReadGap[] | null
+  gitopsManaged?: boolean
   error?: Error | null
   onRetry?: () => void
   selectedEventId: string | null
@@ -2239,6 +2242,7 @@ function EventsTab({
               compact
               events={cleanEvents}
               historyBoundary={historyBoundary ?? undefined}
+              gitopsManaged={gitopsManaged}
               isLoading={false}
               onResourceClick={onResourceClick}
               selectedEventId={selectedEventId}

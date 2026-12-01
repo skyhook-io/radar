@@ -9,9 +9,11 @@ import { CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChang
 interface DiffViewerProps {
   diff: DiffInfo
   compact?: boolean
+  /** The workload is delivered by Argo CD or Flux (see CodeSetterNote). */
+  gitopsManaged?: boolean
 }
 
-export const DiffViewer = memo(function DiffViewer({ diff, compact = false }: DiffViewerProps) {
+export const DiffViewer = memo(function DiffViewer({ diff, compact = false, gitopsManaged = false }: DiffViewerProps) {
   if (!diff || diff.fields.length === 0) {
     return null
   }
@@ -41,7 +43,7 @@ export const DiffViewer = memo(function DiffViewer({ diff, compact = false }: Di
           row.kind === 'keys' ? (
             <KeyListRow key={`${row.field}-${idx}`} row={row} />
           ) : row.kind === 'running' ? (
-            <RunningCodeRow key={`${row.field.path}-${idx}`} change={row.change} />
+            <RunningCodeRow key={`${row.field.path}-${idx}`} change={row.change} gitops={gitopsManaged} />
           ) : (
             <FieldChangeRow key={`${row.field.path}-${idx}`} field={row.field} />
           ),
@@ -244,7 +246,7 @@ function formatValue(value: unknown): string {
 // A recorded change of a container's running code: the same badge the
 // application's Deploys tab shows, who set the image, and why a side names no
 // verified commit.
-function RunningCodeRow({ change }: { change: RunningCodeFieldChange }) {
+function RunningCodeRow({ change, gitops }: { change: RunningCodeFieldChange; gitops: boolean }) {
   // The badge shows the first old side and a count; expanded, every recorded
   // old side is named, with why its commit isn't known.
   const several = change.from.length > 1
@@ -268,7 +270,7 @@ function RunningCodeRow({ change }: { change: RunningCodeFieldChange }) {
         {change.to.repository && (
           <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>
         )}
-        {change.setBy && <CodeSetterNote setBy={change.setBy} />}
+        {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
         {change.reconstructed && <span className="text-xs text-theme-text-tertiary">from ReplicaSet history</span>}
       </div>
       {reasons.length > 0 && (

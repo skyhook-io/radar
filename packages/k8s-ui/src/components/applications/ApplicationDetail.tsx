@@ -1265,6 +1265,7 @@ function ApplicationWorkspace({
           ringTruncated={historyRingTruncated}
           retentionNote={historyRetentionNote}
           workloads={workloads}
+          gitops={(history?.sourceRef ?? deploymentSource)?.type === "gitops"}
           onSelectWorkload={onSelectWorkload}
           onNavigateToResource={onNavigateToResource}
           onRangeChange={onHistoryRangeChange}
@@ -2572,12 +2573,15 @@ function ApplicationHistoryView({
   ringTruncated,
   retentionNote,
   workloads,
+  gitops = false,
   onSelectWorkload,
   onNavigateToResource,
   onRangeChange,
   onOpenTimeline,
   onOpenSource,
 }: {
+  /** The app is delivered by Argo CD or Flux: a kubectl image edit didn't come from Git. */
+  gitops?: boolean;
   history?: AppHistory;
   sourceLoading?: boolean;
   sourceError?: boolean;
@@ -2762,6 +2766,7 @@ function ApplicationHistoryView({
                   <ApplicationHistoryLine
                     key={item.id}
                     item={item}
+                    gitops={gitops}
                     workloads={workloads}
                     onSelectWorkload={onSelectWorkload}
                     onNavigateToResource={onNavigateToResource}
@@ -2818,12 +2823,14 @@ function ApplicationHistoryView({
 
 function ApplicationHistoryLine({
   item,
+  gitops = false,
   workloads,
   onSelectWorkload,
   onNavigateToResource,
   onOpenSource,
 }: {
   item: ApplicationHistoryItem;
+  gitops?: boolean;
   workloads: AppWorkload[];
   onSelectWorkload: (workload: AppWorkload) => void;
   onNavigateToResource?: (resource: ResourceRef) => void;
@@ -2912,7 +2919,7 @@ function ApplicationHistoryLine({
             {item.codeChanges!.length > 1 && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
             <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
             {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
-            {change.setBy && <CodeSetterNote setBy={change.setBy} />}
+            {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
           </div>
         ))}
         {item.detail && (

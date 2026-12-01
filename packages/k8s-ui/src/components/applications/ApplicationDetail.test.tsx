@@ -366,6 +366,42 @@ describe("ApplicationDetail shell", () => {
     expect(html).not.toContain("Current incidents");
   });
 
+  it('flags a kubectl image edit as not from Git in the application timeline of a GitOps app', () => {
+    const codeItem = {
+      id: 'event:code',
+      category: 'change' as const,
+      title: 'Running code changed',
+      timestamp: '2026-07-13T09:00:00.000Z',
+      resource: { kind: 'Deployment', namespace: 'prod', name: 'checkout-api' },
+      codeChanges: [{
+        id: 'code/running.app',
+        timestamp: '2026-07-13T09:00:00.000Z',
+        workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' },
+        container: 'app',
+        from: [{ revision: 'a'.repeat(40) }],
+        omittedFrom: 0,
+        to: { revision: 'b'.repeat(40) },
+        rolledBack: false,
+        setBy: { manager: 'kubectl-set', by: 'kubectl' as const },
+      }],
+    }
+    const props = {
+      selectedView: 'history' as const,
+      onSelectView: () => {},
+      selectedWorkloadKey: null,
+      onSelectWorkload: () => {},
+      historyMode: 'local' as const,
+      historyRange: 'all' as const,
+      historyRangeOptions: [{ value: 'all' as const, label: 'All observed' }],
+      historyItems: [codeItem],
+    }
+    const gitops = renderDetail({ ...props, app: { ...app, sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'checkout' } } })
+    expect(gitops).toContain('image set with kubectl, not from Git')
+    const plain = renderDetail({ ...props, app: { ...app, sourceRef: undefined } })
+    expect(plain).toContain('image set with kubectl')
+    expect(plain).not.toContain('not from Git')
+  })
+
   it('reports retained event limits separately from recording gaps', () => {
     const html = renderDetail({
       selectedView: 'history',
