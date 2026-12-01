@@ -788,7 +788,7 @@ function DeploymentSourceItem({
 }
 
 const DEPLOYED_CONFIG_HINT =
-  "The deployment repository's revision this manager last recorded deploying. It is not the commit the images were built from."
+  "The deployment repository revision this manager last recorded deploying. The running code above is read from the images, and can be a different commit."
 
 function DeploymentSourceLine({
   deployment,
