@@ -13,7 +13,8 @@ import {
 } from "../../utils/app-code";
 import { CHIP, CHIP_TONE, HEALTH_META, healthOf } from "../../utils/applications";
 import { formatRelativeAgeTime } from "../../utils/format";
-import { buildCommitBrowseUrl, shortCommitSha } from "../../utils/git-provider-urls";
+import { shortCommitSha } from "../../utils/git-provider-urls";
+import { CommitPill } from "../code/CommitPill";
 import { shortRevisionForCommit } from "../gitops/git-source-links";
 import { StatusDot, mapHealthToTone } from "../ui/status-tone";
 import { Tooltip } from "../ui/Tooltip";
@@ -68,20 +69,7 @@ function Explained({ text, lines, fallback }: { text: string; lines: ReasonLine[
 }
 
 function CommitLink({ commit }: { commit: AppCommit }) {
-  const href = buildCommitBrowseUrl(commit.repository, commit.revision);
-  const label = shortCommitSha(commit.revision);
-  if (!href) return <span className="font-mono">{label}</span>;
-  return (
-    <a
-      href={href}
-      target="_blank"
-      rel="noopener noreferrer"
-      className="inline-flex items-center gap-0.5 font-mono text-accent-text hover:underline"
-    >
-      {label}
-      <ExternalLink aria-hidden className="h-3 w-3" />
-    </a>
-  );
+  return <CommitPill revision={commit.revision} repository={commit.repository} />;
 }
 
 function Commits({ commits, workloads }: { commits: AppCommit[]; workloads: AppCodeWorkload[] }) {
@@ -92,7 +80,7 @@ function Commits({ commits, workloads }: { commits: AppCommit[]; workloads: AppC
     return <Explained text={text} lines={lines} fallback="Radar couldn't read this image's commit." />;
   }
   return (
-    <span className="inline-flex flex-wrap items-center gap-x-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1">
       {commits.map((c) => (
         <CommitLink key={`${c.repository ?? ""}@${c.revision}`} commit={c} />
       ))}
@@ -383,7 +371,7 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
     const commit = env.commits[0];
     const repo = commitRepoLabel(commit);
     return (
-      <span className="inline-flex min-w-0 items-baseline gap-1.5">
+      <span className="inline-flex min-w-0 items-center gap-1.5">
         <CommitLink commit={commit} />
         {repo && <span className="truncate text-theme-text-tertiary">{repo}</span>}
         {partial}
@@ -396,11 +384,10 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
   if (env.commits.length === 2) {
     // Two commits read better than "2 commits"; the hover still says which is which.
     return (
-      <span className="inline-flex min-w-0 items-baseline gap-1.5">
+      <span className="inline-flex min-w-0 items-center gap-1.5">
         <Tooltip content={<span className="block space-y-0.5">{lines.map((l) => <span key={l} className="block font-mono">{l}</span>)}</span>}>
-          <span className="inline-flex items-baseline gap-1.5">
+          <span className="inline-flex items-center gap-1">
             <CommitLink commit={env.commits[0]} />
-            <span className="text-theme-text-tertiary">·</span>
             <CommitLink commit={env.commits[1]} />
           </span>
         </Tooltip>
@@ -415,7 +402,7 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
       </span>
     </Tooltip>
   );
-  return partial ? <span className="inline-flex min-w-0 items-baseline gap-1.5">{fact}{partial}</span> : fact;
+  return partial ? <span className="inline-flex min-w-0 items-center gap-1.5">{fact}{partial}</span> : fact;
 }
 
 /** A workload's verified commits, for a table cell; empty when none is verified. */

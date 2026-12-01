@@ -27,6 +27,7 @@ import { Disclosure } from '../ui/Disclosure'
 import { RadarUpgradeNote } from '../ui/RadarUpgradeNote'
 import { Tooltip } from '../ui/Tooltip'
 import { Section } from '../ui/drawer-components'
+import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
@@ -317,37 +318,17 @@ function ExternalLinkAnchor({ href, children, className }: { href: string; child
 function CommitValue({
   repoURL,
   revision,
-  unverified = false,
+  variant = 'verified',
+  noLink = false,
   muted = false,
 }: {
   repoURL?: string
   revision: string
-  unverified?: boolean
+  variant?: CommitPillVariant
+  noLink?: boolean
   muted?: boolean
 }) {
-  const short = shortCommitSha(revision)
-  const commitUrl = unverified ? null : buildCommitBrowseUrl(repoURL, revision)
-  const needsTooltip = short !== revision
-
-  const node = commitUrl ? (
-    <ExternalLinkAnchor href={commitUrl} className="font-mono text-xs">
-      {short}
-    </ExternalLinkAnchor>
-  ) : (
-    <span
-      tabIndex={needsTooltip ? 0 : undefined}
-      className={clsx(
-        'font-mono text-xs',
-        unverified || muted ? 'text-theme-text-secondary' : 'text-theme-text-primary',
-        needsTooltip && FOCUSABLE_TOOLTIP_CLASS,
-      )}
-    >
-      {short}
-    </span>
-  )
-
-  if (!needsTooltip) return node
-  return <Tooltip content={revision}>{node}</Tooltip>
+  return <CommitPill revision={revision} repository={repoURL} variant={variant} noLink={noLink} muted={muted} />
 }
 
 const ALTERNATIVE_FIELD_ORDER: ImageSourceAlternativeField[] = ['repository', 'revision']
@@ -530,18 +511,23 @@ function ImageSourceRow({
 
             {rev ? (
               <>
-                {repo && <span className="text-theme-text-tertiary">@</span>}
                 <CommitValue
-                  repoURL={blockCommitLink ? undefined : repo?.value}
+                  repoURL={repo?.value}
                   revision={rev.value}
-                  unverified={revUnpaired || crossOriginSuspect}
+                  variant={
+                    rev.suspect === 'may_be_inherited'
+                      ? 'suspect'
+                      : revUnpaired || crossOriginSuspect
+                        ? 'unverified'
+                        : 'verified'
+                  }
+                  noLink={blockCommitLink}
                   muted={isSecondary}
                 />
               </>
             ) : candidate ? (
               <>
-                {repo && <span className="text-theme-text-tertiary">@</span>}
-                <CommitValue revision={candidate.value} unverified muted={isSecondary} />
+                <CommitValue revision={candidate.value} variant="unverified" muted={isSecondary} />
               </>
             ) : repo ? (
               <span className="text-theme-text-tertiary">commit unknown</span>

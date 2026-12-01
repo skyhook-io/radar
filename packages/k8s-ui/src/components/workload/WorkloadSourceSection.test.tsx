@@ -1152,9 +1152,13 @@ describe('WorkloadSourceSection', () => {
       expect(managerEl).toBeDefined()
       expect(focusAndReadTooltip(managerEl!)).toContain('argocd-prod')
 
-      // Truncated non-link SHAs: CommitValue, AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.
+      // The unverified commit pill carries its suffix in text and tooltip.
+      const pillEl = host.querySelector<HTMLElement>('[data-commit-pill="unverified"]')
+      expect(pillEl?.textContent).toBe('abcdef0unverified')
+      expect(focusAndReadTooltip(pillEl!)).toBe(`${fullUnverifiedSha} (unverified)`)
+
+      // Truncated non-link SHAs: AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.
       for (const [short, full] of [
-        ['abcdef0', fullUnverifiedSha],
         ['9999999', fullAltSha],
         ['8888888', fullDeploySha],
         ['7777777', fullComparedSha],
