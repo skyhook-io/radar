@@ -61,6 +61,19 @@ export function recordContextSwitch(from: string | undefined, to: string, now = 
   window.dispatchEvent(new CustomEvent(CONTEXT_SWITCHED_EVENT))
 }
 
+// Follows the cluster a tab shows and records each move to another one. Every
+// path to a new cluster (a tracked switch, a stream frame, a status poll) tells
+// the tab its context; reconnects repeat the same one and the first report is
+// where the tab started, so neither counts.
+export function createContextSwitchRecorder(record = recordContextSwitch) {
+  let shown: string | null = null
+  return (context: string) => {
+    const previous = shown
+    shown = context
+    if (previous && previous !== context) record(previous, context)
+  }
+}
+
 // The pair the last threshold-crossing switch found in this tab, if any.
 export function readTriggeredPair(): [string, string] | null {
   try {

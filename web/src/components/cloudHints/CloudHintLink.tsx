@@ -1,9 +1,10 @@
 import type { ReactNode } from 'react'
 import { openCloudFunnel, type CloudHintEntry } from './cloudHints'
 
-// The text link every in-context hint uses: Radar's standard inline link
-// (accent text), so it reads as clickable inside a muted sentence. Opens the
-// one Cloud dialog. Callers gate on useCloudHintsEnabled.
+// The "Radar Cloud" words in a hint sentence, as a faint link: the sentence's
+// own colour with a quiet underline, so the hint stays a remark rather than a
+// call to action. Opens the one Cloud dialog. Hints whose action is a button
+// name Radar Cloud as plain text instead. Callers gate on useCloudHintsEnabled.
 export function CloudHintLink({
   entry,
   children = 'Radar Cloud',
@@ -20,7 +21,7 @@ export function CloudHintLink({
     <button
       type="button"
       onClick={() => (onBeforeOpen ? onBeforeOpen(open) : open())}
-      className="font-medium text-accent-text underline-offset-2 hover:underline"
+      className="underline decoration-theme-border underline-offset-2 hover:text-theme-text-primary"
     >
       {children}
     </button>

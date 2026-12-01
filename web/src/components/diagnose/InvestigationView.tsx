@@ -1229,6 +1229,7 @@ export function InvestigationView({
   // switch would otherwise pair its resource with the other cluster.
   const showFindingsCloud =
     cloudHints &&
+    !example &&
     !findingsCloudHidden &&
     !!clusterContext &&
     run.context === clusterContext &&
@@ -2744,29 +2745,7 @@ export function InvestigationView({
                             storyShape ? undefined : assessmentSourcesNode
                           }
                           assessmentAction={
-                            currentAssessment.diagnosis ? (
-                              // Wraps rather than squeezes: in the side panel
-                              // the Radar Cloud group drops to its own line.
-                              <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1">
-                                <CopyForTeamButton
-                                  text={assessmentCopyText(
-                                    currentAssessment.diagnosis,
-                                    {
-                                      ...assessmentCopy,
-                                      limits: storyShape
-                                        ? assessmentLimits
-                                        : undefined,
-                                      routineLimits: storyShape
-                                        ? assessmentRoutineLimits
-                                        : undefined,
-                                      ...(storyShape
-                                        ? healthSignalCopy(healthSignals)
-                                        : {}),
-                                      full: true,
-                                    },
-                                  )}
-                                />
-                                {hasNextSteps ? (
+                            hasNextSteps ? (
                               <NextStepJump
                                 label={
                                   earlierPlan
@@ -2785,7 +2764,31 @@ export function InvestigationView({
                                   );
                                 }}
                               />
-                                ) : null}
+                            ) : null
+                          }
+                          assessmentFooter={
+                            // The example is read-only: nothing on it copies or
+                            // leaves Radar.
+                            currentAssessment.diagnosis && !example ? (
+                              <>
+                                <CopyForTeamButton
+                                  text={assessmentCopyText(
+                                    currentAssessment.diagnosis,
+                                    {
+                                      ...assessmentCopy,
+                                      limits: storyShape
+                                        ? assessmentLimits
+                                        : undefined,
+                                      routineLimits: storyShape
+                                        ? assessmentRoutineLimits
+                                        : undefined,
+                                      ...(storyShape
+                                        ? healthSignalCopy(healthSignals)
+                                        : {}),
+                                      full: true,
+                                    },
+                                  )}
+                                />
                                 {showFindingsCloud ? (
                                   <FindingsCloudActions
                                     onDismiss={() => setFindingsCloudHidden(true)}
@@ -2799,7 +2802,7 @@ export function InvestigationView({
                                     }}
                                   />
                                 ) : null}
-                              </div>
+                              </>
                             ) : null
                           }
                           explanation={explanationFor(currentAssessment)}

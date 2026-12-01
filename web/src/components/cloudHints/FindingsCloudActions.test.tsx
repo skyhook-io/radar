@@ -14,4 +14,13 @@ describe('FindingsCloudActions', () => {
     expect(bare).not.toContain('Alert me')
     expect(bare).toContain('Investigate with team')
   })
+
+  it('leads its own line with "With Radar Cloud", never between the actions', () => {
+    const text = renderToStaticMarkup(
+      <FindingsCloudActions subject={{ ...subject, issueId: '0123456789abcdef' }} onDismiss={() => {}} />,
+    ).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
+    expect(text.indexOf('With Radar Cloud')).toBe(0)
+    expect(text.indexOf('Alert me')).toBeGreaterThan(text.indexOf('With Radar Cloud'))
+    expect(text.match(/Radar Cloud/g)).toHaveLength(1)
+  })
 })

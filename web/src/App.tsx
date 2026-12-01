@@ -43,7 +43,7 @@ import { useContextSwitchFlow, useContextSwitchOutcome } from './components/useC
 import { NamespaceSwitcher, type NamespaceSwitcherHandle } from './components/NamespaceSwitcher'
 import { CloudFunnelButton } from './components/CloudFunnelButton'
 import { CONTEXT_SWITCH_ROW_HEIGHT, ContextSwitchCloudRow, useContextSwitchCloudRow } from './components/cloudHints/ContextSwitchCloudRow'
-import { recordContextSwitch } from './components/cloudHints/contextSwitchLog'
+import { createContextSwitchRecorder } from './components/cloudHints/contextSwitchLog'
 import { useNavCustomization } from './context/NavCustomization'
 import { PrimaryNavRail } from './components/nav/PrimaryNavRail'
 import { resourceExpandedPath, resourceKindListNamespaceFilterTooltip, resourceKindListTitle, useResourceHostFeatures } from './integrations/resourceHosts'
@@ -1330,18 +1330,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  // The context the Radar Cloud switch log last saw this tab on.
-  const switchLogContextRef = useRef<string | null>(null)
+  const [noteContextForCloudHint] = useState(createContextSwitchRecorder)
   const { topology, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {
       shownContextRef.current = context
-      // Every path to a new cluster (tracked switch, stream frame, status
-      // poll) lands here; reconnects repeat the same context and don't count.
-      const previous = switchLogContextRef.current
-      switchLogContextRef.current = context
-      if (previous && previous !== context) recordContextSwitch(previous, context)
+      noteContextForCloudHint(context)
       resetNavigationMap()
 
       // Reconnects also emit context_changed. Preserve only this context's drain record.

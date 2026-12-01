@@ -65,6 +65,7 @@ export function ResultCard({
   evidenceConflictExplainedBy,
   compactActions = false,
   assessmentAction,
+  assessmentFooter,
   assessmentSources,
   actionNotice,
   storyInline = false,
@@ -104,6 +105,8 @@ export function ResultCard({
   animate?: boolean;
   /** Additional navigation placed in the assessment action row. */
   assessmentAction?: ReactNode;
+  /** A full-width row closing the assessment: the host's own actions on it. */
+  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   /** Hide the repeated disclaimer when the enclosing surface provides context. */
   showDisclaimer?: boolean;
@@ -155,6 +158,7 @@ export function ResultCard({
         evidenceConflict={evidenceConflict}
         evidenceConflictExplainedBy={evidenceConflictExplainedBy}
         assessmentAction={assessmentAction}
+        assessmentFooter={assessmentFooter}
         assessmentSources={assessmentSources}
         storyInline={storyInline}
         revisedAfter={revisedAfter}
@@ -189,6 +193,7 @@ export function ResultCard({
           explanation={explanation}
           assessmentSources={assessmentSources}
           assessmentAction={assessmentAction}
+          assessmentFooter={assessmentFooter}
           animate={animate}
           storyInline={storyInline}
           revisedAfter={revisedAfter}
@@ -226,6 +231,9 @@ export function ResultCard({
         {assessmentAction && (
           <div className="mt-2 flex justify-end">{assessmentAction}</div>
         )}
+        {assessmentFooter && (
+          <AssessmentFooter>{assessmentFooter}</AssessmentFooter>
+        )}
       </>
     );
 
@@ -239,6 +247,7 @@ export function ResultCard({
       showDisclaimer={showDisclaimer}
       compactActions={compactActions}
       assessmentAction={assessmentAction}
+      assessmentFooter={assessmentFooter}
       assessmentSources={assessmentSources}
       actionNotice={actionNotice}
       storyInline={storyInline}
@@ -760,6 +769,7 @@ function AssessmentDetails({
   diagnosis,
   explanation,
   assessmentAction,
+  assessmentFooter,
   assessmentSources,
   showAnalysisDisclosure = false,
   showConfidence = false,
@@ -768,6 +778,7 @@ function AssessmentDetails({
   diagnosis: Diagnosis;
   explanation?: AssessmentExplanation;
   assessmentAction?: ReactNode;
+  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   showAnalysisDisclosure?: boolean;
   showConfidence?: boolean;
@@ -810,6 +821,7 @@ function AssessmentDetails({
         (showAnalysisDisclosure && diagnosis.confidence != null) ||
         explanation ||
         assessmentAction ||
+        assessmentFooter ||
         assessmentSources) && (
         <div>
           <div
@@ -948,9 +960,25 @@ function AssessmentDetails({
               </Collapse>
             </div>
           </div>
+          {assessmentFooter && (
+            <AssessmentFooter>{assessmentFooter}</AssessmentFooter>
+          )}
         </div>
       )}
     </>
+  );
+}
+
+// The host's actions on the whole assessment, closing the card under a rule so
+// they read as one row apart from the agent's own controls above.
+function AssessmentFooter({ children }: { children: ReactNode }) {
+  return (
+    <div
+      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-theme-border/60 pt-2"
+      data-assessment-footer
+    >
+      {children}
+    </div>
   );
 }
 
@@ -963,6 +991,7 @@ function DiagnosisResult({
   showDisclaimer,
   compactActions,
   assessmentAction,
+  assessmentFooter,
   assessmentSources,
   actionNotice,
   storyInline = false,
@@ -980,6 +1009,7 @@ function DiagnosisResult({
   showDisclaimer: boolean;
   compactActions: boolean;
   assessmentAction?: ReactNode;
+  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   actionNotice?: string;
   storyInline?: boolean;
@@ -1299,6 +1329,7 @@ function DiagnosisResult({
           diagnosis={diagnosis}
           explanation={explanation}
           assessmentAction={assessmentAction}
+          assessmentFooter={assessmentFooter}
           assessmentSources={assessmentSources}
           showAnalysisDisclosure={showAnalysisDisclosure}
           showConfidence
@@ -1368,6 +1399,7 @@ export function AllClearCard({
   evidenceConflict,
   evidenceConflictExplainedBy,
   assessmentAction,
+  assessmentFooter,
   assessmentSources,
   storyInline = false,
   revisedAfter,
@@ -1385,6 +1417,7 @@ export function AllClearCard({
   evidenceConflict: boolean;
   evidenceConflictExplainedBy?: string[];
   assessmentAction?: ReactNode;
+  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   storyInline?: boolean;
   revisedAfter?: string;
@@ -1443,6 +1476,7 @@ export function AllClearCard({
         diagnosis={diagnosis}
         explanation={explanation}
         assessmentAction={assessmentAction}
+        assessmentFooter={assessmentFooter}
         assessmentSources={assessmentSources}
         showAnalysisDisclosure={detailed}
         analysisText={report}
@@ -1573,6 +1607,7 @@ export function InconclusiveCard({
   explanation,
   assessmentSources,
   assessmentAction,
+  assessmentFooter,
   animate,
   storyInline = false,
   revisedAfter,
@@ -1587,6 +1622,7 @@ export function InconclusiveCard({
   revisedAfter?: string;
   assessmentSources?: ReactNode;
   assessmentAction?: ReactNode;
+  assessmentFooter?: ReactNode;
   /** Reads Radar could not complete for this assessment; listed under Still open. */
   assessmentLimits?: string[];
   /** Sampling caps and history bounds Radar hit; folded beneath Still open. */
@@ -1636,6 +1672,7 @@ export function InconclusiveCard({
         explanation={explanation}
         assessmentSources={assessmentSources}
         assessmentAction={assessmentAction}
+        assessmentFooter={assessmentFooter}
       />
     </div>
   );
