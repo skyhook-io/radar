@@ -38,17 +38,40 @@ func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.Run
 	})
 }
 
+// imageStringChanged reports whether the template's image string changed
+// between every old side and the new side. A moved tag re-pulled during an
+// unrelated sync keeps the same image string and must not be credited to that
+// sync's field manager.
+func imageStringChanged(job k8s.RunningCodeJob) bool {
+	newImage := job.Images[job.NewDigest]
+	if newImage == "" || len(job.OldDigests) == 0 {
+		return false
+	}
+	for _, oldDigest := range job.OldDigests {
+		if oldImage := job.Images[oldDigest]; oldImage == "" || oldImage == newImage {
+			return false
+		}
+	}
+	return true
+}
+
 // newRunningCodeResolverWithClient takes the client that reads the workload
 // for who set the image, so tests can supply a fake one.
 func newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener bool, clientFor func(k8s.RunningCodeJob) kubernetes.Interface) k8s.RunningCodeResolver {
 	resolveSources := newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener)
 	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
-		setBy := make(chan *k8s.RunningCodeSetter, 1)
-		go func() {
-			setBy <- readImageSetter(ctx, clientFor(job), job.Root, job.Container, job.Images[job.NewDigest], job.ObservedAt)
-		}()
+		var setBy chan *k8s.RunningCodeSetter
+		if imageStringChanged(job) {
+			setBy = make(chan *k8s.RunningCodeSetter, 1)
+			go func() {
+				setBy <- readImageSetter(ctx, clientFor(job), job.Root, job.Container, job.Images[job.NewDigest], job.ObservedAt)
+			}()
+		}
 		sides, err := resolveSources(ctx, job)
-		setter := <-setBy
+		var setter *k8s.RunningCodeSetter
+		if setBy != nil {
+			setter = <-setBy
+		}
 		if err != nil || setter == nil {
 			return sides, err
 		}

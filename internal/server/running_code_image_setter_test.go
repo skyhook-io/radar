@@ -158,7 +158,10 @@ func TestRunningCodeResolver_RecordsImageSetterOnNewSide(t *testing.T) {
 		Container:  "api",
 		OldDigests: []string{"ghcr.io/acme/api@sha256:a1"},
 		NewDigest:  newDigest,
-		Images:     map[string]string{newDigest: "ghcr.io/acme/api:v42"},
+		Images: map[string]string{
+			"ghcr.io/acme/api@sha256:a1": "ghcr.io/acme/api:v41",
+			newDigest:                    "ghcr.io/acme/api:v42",
+		},
 		Transition: k8s.RunningCodeTransitionStarted,
 		ObservedAt: at.Add(2 * time.Minute),
 	}
@@ -187,5 +190,60 @@ func TestRunningCodeResolver_RecordsImageSetterOnNewSide(t *testing.T) {
 	sides, err = denied(context.Background(), job)
 	if err != nil || len(sides) != 0 {
 		t.Fatalf("without a client the resolver must answer as before, got %+v, %v", sides, err)
+	}
+}
+
+func TestRunningCodeResolver_SkipsSetterWhenImageTagUnchanged(t *testing.T) {
+	at := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:latest",
+		managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, at, imageFields("api"), "")))
+	oldDigest := "ghcr.io/acme/api@sha256:a1"
+	newDigest := "ghcr.io/acme/api@sha256:b1"
+
+	called := 0
+	resolver := newRunningCodeResolverWithClient(false, false, false, func(k8s.RunningCodeJob) kubernetes.Interface {
+		called++
+		return client
+	})
+
+	// Moved tag re-pulled during an unrelated sync: same template image string on
+	// old and new digests, so setBy must not credit the unrelated sync.
+	sides, err := resolver(context.Background(), k8s.RunningCodeJob{
+		Root:       setterRoot,
+		Container:  "api",
+		OldDigests: []string{oldDigest},
+		NewDigest:  newDigest,
+		Images: map[string]string{
+			oldDigest: "ghcr.io/acme/api:latest",
+			newDigest: "ghcr.io/acme/api:latest",
+		},
+		Transition: k8s.RunningCodeTransitionStarted,
+		ObservedAt: at.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if sides[newDigest].SetBy != nil {
+		t.Fatalf("unchanged image tag must not record setBy, got %+v", sides[newDigest].SetBy)
+	}
+	if called != 0 {
+		t.Fatalf("clientFor called %d times, want 0 when image string did not change", called)
+	}
+
+	// Unknown old image string also skips setBy rather than guessing.
+	sides, err = resolver(context.Background(), k8s.RunningCodeJob{
+		Root:       setterRoot,
+		Container:  "api",
+		OldDigests: []string{oldDigest},
+		NewDigest:  newDigest,
+		Images:     map[string]string{newDigest: "ghcr.io/acme/api:latest"},
+		Transition: k8s.RunningCodeTransitionStarted,
+		ObservedAt: at.Add(2 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("resolve missing old image: %v", err)
+	}
+	if sides[newDigest].SetBy != nil {
+		t.Fatalf("missing old image string must not record setBy, got %+v", sides[newDigest].SetBy)
 	}
 }
