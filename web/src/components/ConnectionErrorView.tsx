@@ -12,6 +12,7 @@ import { allShellSafe, awsProfileFlag } from '../utils/shell-safe'
 import { apiUrl } from '../api/config'
 import { useCapabilitiesContext } from '../contexts/CapabilitiesContext'
 import { outageSinceLabel } from './outageSince'
+import { useNavCustomization } from '../context/NavCustomization'
 
 interface ConnectionErrorViewProps {
   connection: ConnectionState
@@ -375,6 +376,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const openLocalTerminal = useOpenLocalTerminal()
   const { data: authMe } = useAuthMe()
   const { localTerminal } = useCapabilitiesContext()
+  const headerHidden = useNavCustomization().embedded === true
   const rawErrorDefaultOpen = !connection.errorType || connection.errorType === 'unknown'
   const [showRawError, setShowRawError] = useState(rawErrorDefaultOpen)
 
@@ -518,8 +520,9 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
 
           <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
             {actions}
-            {/* With a way back on screen, the header picker covers switching elsewhere. */}
-            {connection.context && !back && <ContextSwitcher triggerName="Switch context" />}
+            {/* With a way back on screen, the header picker covers switching
+                elsewhere, unless an embedding host hides the header. */}
+            {connection.context && (!back || headerHidden) && <ContextSwitcher triggerName="Switch context" />}
           </div>
 
           {isAuthError && variant === 'connection' && (

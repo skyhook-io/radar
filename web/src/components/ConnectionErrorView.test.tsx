@@ -30,6 +30,7 @@ vi.mock('./ui/Tooltip', () => ({
   Tooltip: ({ children }: { children: ReactNode }) => children,
 }))
 
+import { NavCustomizationProvider } from '../context/NavCustomization'
 import {
   ConnectionErrorView,
   CopyableCommand,
@@ -264,6 +265,22 @@ describe('ConnectionErrorView next step', () => {
     expect(buttonClass(markup, 'Retry Connection')).toContain('btn-secondary')
     expect(markup.indexOf('Back to prod-us')).toBeLessThan(markup.indexOf('What to check'))
     expect(markup).not.toContain('Switch context')
+  })
+
+  it('keeps Switch context beside Back when the host hides the header picker', () => {
+    const markup = renderToStaticMarkup(
+      <NavCustomizationProvider value={{ embedded: true }}>
+        <ConnectionErrorView
+          connection={{ state: 'disconnected', context: 'staging-eu', errorType: 'timeout', error: 'safe error' }}
+          onRetry={() => {}}
+          isRetrying={false}
+          back={{ label: 'prod-us', onBack: () => {} }}
+          variant="switch"
+        />
+      </NavCustomizationProvider>,
+    )
+    expect(markup).toContain('Back to prod-us')
+    expect(markup).toContain('Switch context')
   })
 
   it('leads expired credentials with the login, before the details, as the only primary button', () => {
