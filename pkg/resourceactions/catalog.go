@@ -8,6 +8,7 @@ const (
 	FamilyScale            Family = "scale"
 	FamilyDeploymentPause  Family = "deployment-pause"
 	FamilyWorkloadRollback Family = "workload-rollback"
+	FamilyWorkloadImages   Family = "workload-images"
 	FamilyCronJob          Family = "cronjob"
 	FamilyFluxCD           Family = "fluxcd"
 	FamilyNode             Family = "node"
@@ -17,13 +18,16 @@ const (
 // Stable v1 reviewable resource-action identifiers.
 const (
 	ActionDaemonSetRestart          ActionID = "apps/DaemonSet/restart"
+	ActionDaemonSetSetImages        ActionID = "apps/DaemonSet/set-images"
 	ActionDeploymentPause           ActionID = "apps/Deployment/pause"
 	ActionDeploymentRestart         ActionID = "apps/Deployment/restart"
 	ActionDeploymentResume          ActionID = "apps/Deployment/resume"
 	ActionDeploymentRollback        ActionID = "apps/Deployment/rollback"
 	ActionDeploymentScale           ActionID = "apps/Deployment/scale"
+	ActionDeploymentSetImages       ActionID = "apps/Deployment/set-images"
 	ActionStatefulSetRestart        ActionID = "apps/StatefulSet/restart"
 	ActionStatefulSetScale          ActionID = "apps/StatefulSet/scale"
+	ActionStatefulSetSetImages      ActionID = "apps/StatefulSet/set-images"
 	ActionRolloutRestart            ActionID = "argoproj.io/Rollout/restart"
 	ActionRolloutScale              ActionID = "argoproj.io/Rollout/scale"
 	ActionCronJobResume             ActionID = "batch/CronJob/resume"
@@ -56,6 +60,7 @@ const (
 	paramSchemaEmpty parameterSchemaKind = iota
 	paramSchemaScale
 	paramSchemaRollback
+	paramSchemaSetImages
 )
 
 type catalogSpec struct {
@@ -82,13 +87,16 @@ func (s catalogSpec) entry() CatalogEntry {
 
 var v1CatalogSpecs = []catalogSpec{
 	{id: ActionDaemonSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionDaemonSetSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionDeploymentPause, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionDeploymentRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionDeploymentResume, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionDeploymentRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionDeploymentSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionStatefulSetSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
@@ -183,6 +191,43 @@ func buildParametersSchema(kind parameterSchemaKind) map[string]any {
 				},
 			},
 			"required":             []string{"revision"},
+			"additionalProperties": false,
+		}
+	case paramSchemaSetImages:
+		return map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"updates": map[string]any{
+					"type":     "array",
+					"minItems": minSetImageUpdates,
+					"maxItems": maxSetImageUpdates,
+					"items": map[string]any{
+						"type": "object",
+						"properties": map[string]any{
+							"type": map[string]any{
+								"type": "string",
+								"enum": []string{
+									WorkloadContainerTypeRegular,
+									WorkloadContainerTypeInit,
+								},
+							},
+							"name": map[string]any{
+								"type":      "string",
+								"minLength": 1,
+								"maxLength": maxSetImageContainerNameLen,
+							},
+							"image": map[string]any{
+								"type":      "string",
+								"minLength": 1,
+								"maxLength": maxSetImageRefLen,
+							},
+						},
+						"required":             []string{"type", "name", "image"},
+						"additionalProperties": false,
+					},
+				},
+			},
+			"required":             []string{"updates"},
 			"additionalProperties": false,
 		}
 	default:

@@ -11,13 +11,16 @@ import (
 func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	wantIDs := []ActionID{
 		ActionDaemonSetRestart,
+		ActionDaemonSetSetImages,
 		ActionDeploymentPause,
 		ActionDeploymentRestart,
 		ActionDeploymentResume,
 		ActionDeploymentRollback,
 		ActionDeploymentScale,
+		ActionDeploymentSetImages,
 		ActionStatefulSetRestart,
 		ActionStatefulSetScale,
+		ActionStatefulSetSetImages,
 		ActionRolloutRestart,
 		ActionRolloutScale,
 		ActionCronJobResume,
@@ -43,13 +46,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 32 {
-		t.Fatalf("wantIDs count = %d, want 32", len(wantIDs))
+	if len(wantIDs) != 35 {
+		t.Fatalf("wantIDs count = %d, want 35", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 32 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/32", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 35 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/35", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -85,6 +88,15 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 	scaleEntry.ParametersSchema["required"].([]string)[0] = "tampered"
 	scaleEntry.ParametersSchema["properties"].(map[string]any)["replicas"].(map[string]any)["maximum"] = int64(999999)
+	setImagesEntry, ok := LookupCatalogEntry(ActionDeploymentSetImages)
+	if !ok {
+		t.Fatal("LookupCatalogEntry(ActionDeploymentSetImages) returned false")
+	}
+	updatesSchema := setImagesEntry.ParametersSchema["properties"].(map[string]any)["updates"].(map[string]any)
+	updatesSchema["maxItems"] = 999
+	itemsSchema := updatesSchema["items"].(map[string]any)
+	itemsSchema["required"].([]string)[0] = "tampered"
+	itemsSchema["properties"].(map[string]any)["type"].(map[string]any)["enum"].([]string)[0] = "tampered"
 
 	after := Catalog()
 	if !reflect.DeepEqual(after, baseline) {
@@ -92,6 +104,9 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 	if _, ok := LookupCatalogEntry("apps/Deployment/nonexistent"); ok {
 		t.Fatal("LookupCatalogEntry returned true for unknown action")
+	}
+	if _, ok := LookupCatalogEntry("argoproj.io/Rollout/set-images"); ok {
+		t.Fatal("LookupCatalogEntry unexpectedly returned Rollout set-images")
 	}
 }
 
@@ -126,6 +141,40 @@ func TestValidateParametersAllActions(t *testing.T) {
 					`{"revision":0}`, `{"revision":-0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":1e-1}`, `{"revision":9007199254740992}`, `{"revision":9007199254740993}`, `{"revision":9007199254740990.5}`, `{"revision":"2"}`,
 					`{"revision":+1}`, `{"Revision":2}`,
 					`{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`, `{"revision":1} trailing`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			case ActionDeploymentSetImages, ActionStatefulSetSetImages, ActionDaemonSetSetImages:
+				for _, valid := range []string{
+					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"initContainer","name":"migrate","image":"ghcr.io/org/migrate:v2@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"},{"type":"container","name":"app","image":"repo/app:v2"}]}`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{
+					``, `null`, `[]`, `{}`,
+					`{"updates":null}`, `{"updates":{}}`, `{"updates":[]}`,
+					`{"updates":[null]}`, `{"updates":["app"]}`, `{"updates":[{}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2"}],"extra":1}`,
+					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2"}],"updates":[]}`,
+					`{"updates":[{"type":"container","name":"app","previousImage":"repo/app:v1","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"ephemeralContainer","name":"debug","image":"busybox:1.36"}]}`,
+					`{"updates":[{"type":1,"name":"app","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"container","name":"","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"container","name":" app","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"container","name":"app\n","image":"repo/app:v2"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":""}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"repo/app: v2"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2\t"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"repo/app:v2","name":"app"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"a:1"},{"type":"container","name":"app","image":"a:2"}]}`,
+					`{"updates":[{"type":"container","name":"` + strings.Repeat("a", 64) + `","image":"a:1"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"` + strings.Repeat("a", 513) + `"}]}`,
+					`{"updates":[{"type":"container","name":"app","image":"a:1"}]} trailing`,
 				} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
 						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
@@ -293,4 +342,110 @@ func TestParameterIntegerRangeSchemaParityAndBoundedWork(t *testing.T) {
 func formatInt64(n int64) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestSetImagesParametersOrderingSchemaParityAndWireCap(t *testing.T) {
+	// 1. Deterministic ordering by (type, name): container before initContainer, then name ascending.
+	raw := json.RawMessage(`{"updates":[
+		{"type":"initContainer","name":"z-init","image":"init:v2"},
+		{"type":"container","name":"sidecar","image":"sidecar:v2"},
+		{"type":"initContainer","name":"a-init","image":"init:v1"},
+		{"type":"container","name":"app","image":"app:v2"}
+	]}`)
+	decoded, err := DecodeParameters(ActionDeploymentSetImages, raw)
+	if err != nil {
+		t.Fatalf("DecodeParameters(set-images): %v", err)
+	}
+	got := decoded.(SetImagesParams)
+	want := SetImagesParams{Updates: []SetImageUpdate{
+		{Type: WorkloadContainerTypeRegular, Name: "app", Image: "app:v2"},
+		{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "sidecar:v2"},
+		{Type: WorkloadContainerTypeInit, Name: "a-init", Image: "init:v1"},
+		{Type: WorkloadContainerTypeInit, Name: "z-init", Image: "init:v2"},
+	}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("DecodeParameters sorted updates = %#v, want %#v", got, want)
+	}
+
+	// 2. Schema bounds match parser bounds and max-size ExecuteRequest fits inside 16 KiB wire cap.
+	for _, id := range []ActionID{ActionDeploymentSetImages, ActionStatefulSetSetImages, ActionDaemonSetSetImages} {
+		entry, ok := LookupCatalogEntry(id)
+		if !ok {
+			t.Fatalf("missing catalog entry %s", id)
+		}
+		if entry.Observe || entry.Family != FamilyWorkloadImages || entry.Verb != "set-images" {
+			t.Fatalf("%s catalog entry = %+v", id, entry)
+		}
+		updatesSchema := entry.ParametersSchema["properties"].(map[string]any)["updates"].(map[string]any)
+		if updatesSchema["minItems"] != minSetImageUpdates || updatesSchema["maxItems"] != maxSetImageUpdates {
+			t.Fatalf("%s updates bounds = (%v, %v)", id, updatesSchema["minItems"], updatesSchema["maxItems"])
+		}
+		itemProps := updatesSchema["items"].(map[string]any)["properties"].(map[string]any)
+		if itemProps["name"].(map[string]any)["maxLength"] != maxSetImageContainerNameLen ||
+			itemProps["image"].(map[string]any)["maxLength"] != maxSetImageRefLen {
+			t.Fatalf("%s item maxLength = %#v", id, itemProps)
+		}
+	}
+
+	maxUpdates := make([]SetImageUpdate, maxSetImageUpdates)
+	for i := range maxUpdates {
+		prefix := "c" + string(rune('a'+i)) + "-"
+		maxUpdates[i] = SetImageUpdate{
+			Type:  WorkloadContainerTypeInit,
+			Name:  prefix + strings.Repeat("n", maxSetImageContainerNameLen-len(prefix)),
+			Image: strings.Repeat("r", maxSetImageRefLen),
+		}
+	}
+	maxParamsBytes, err := json.Marshal(SetImagesParams{Updates: maxUpdates})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := DecodeParameters(ActionDeploymentSetImages, maxParamsBytes); err != nil {
+		t.Fatalf("max-bounds SetImagesParams rejected: %v", err)
+	}
+
+	// Worst-case ExecuteRequest carrying max-bounds parameters, target, executionId, and FromPreview must fit inside 16 KiB.
+	longNS := strings.Repeat("n", 63)
+	longName := strings.Repeat("w", 253)
+	preBytes, _ := json.Marshal(map[string]any{
+		"object": map[string]any{
+			"apiVersion": "apps/v1",
+			"kind":       "StatefulSet",
+			"namespace":  longNS,
+			"name":       longName,
+			"uid":        "12345678-1234-1234-1234-1234567890ab",
+		},
+		"strategy":        "resource_version",
+		"uid":             "12345678-1234-1234-1234-1234567890ab",
+		"resourceVersion": strings.Repeat("9", 32),
+	})
+	execReqBytes, err := json.Marshal(ExecuteRequest{
+		Target:      TargetRef{Namespace: longNS, Name: longName},
+		Parameters:  maxParamsBytes,
+		ExecutionID: strings.Repeat("e", maxExecutionIDLen),
+		FromPreview: &FromPreview{
+			Digest:        DigestPrefix + strings.Repeat("a", 64),
+			ActionVersion: 1,
+			APIVersion:    "apps/v1",
+			Preconditions: []json.RawMessage{preBytes},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const maxWireBodyBytes = 16 << 10
+	if len(execReqBytes) > maxWireBodyBytes {
+		t.Fatalf("max-bounds ExecuteRequest size = %d bytes, exceeds 16 KiB wire cap (%d)", len(execReqBytes), maxWireBodyBytes)
+	}
+
+	// Exceeding maxItems (17) fails validation.
+	tooMany := append(slices.Clone(maxUpdates), SetImageUpdate{
+		Type:  WorkloadContainerTypeRegular,
+		Name:  "extra",
+		Image: "repo/extra:v1",
+	})
+	tooManyBytes, _ := json.Marshal(SetImagesParams{Updates: tooMany})
+	if err := ValidateParameters(ActionDeploymentSetImages, tooManyBytes); err == nil {
+		t.Fatal("ValidateParameters accepted 17 updates (exceeding maxItems 16)")
+	}
 }
