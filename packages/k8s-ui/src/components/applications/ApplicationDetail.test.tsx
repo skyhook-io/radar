@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToString } from 'react-dom/server'
+import { summarizeEnv } from '../../utils/app-code'
 import { ApplicationDetail, type ApplicationDetailProps } from './ApplicationDetail'
 import type { AppHistory, AppRow, AppSourceRef } from '../../utils/applications'
 import { workloadKey } from '../../utils/topology-neighborhood'
@@ -400,6 +401,18 @@ describe("ApplicationDetail shell", () => {
     const plain = renderDetail({ ...props, app: { ...app, sourceRef: undefined } })
     expect(plain).toContain('image set with kubectl')
     expect(plain).not.toContain('not from Git')
+  })
+
+  it('holds back a SHA-like Version while the viewed environment\'s code is loading', () => {
+    const loading = summarizeEnv({ appKey: app.key, env: 'prod', workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' }, status: 'loading' }] })
+    const versionFact = (html: string) => html.includes('3bddd44') || html.includes('v2.4.0')
+    const shaTags = renderDetail({ app: { ...app, appVersion: undefined, versions: ['3bddd44'] }, environmentCode: [loading] })
+    expect(versionFact(shaTags)).toBe(false)
+    const named = renderDetail({ app: { ...app, appVersion: undefined, versions: ['v2.4.0'] }, environmentCode: [loading] })
+    expect(versionFact(named)).toBe(true)
+    // Resolved and not one of the commits: shown.
+    const resolved = summarizeEnv({ appKey: app.key, env: 'prod', workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' }, status: 'unreadable' }] })
+    expect(versionFact(renderDetail({ app: { ...app, appVersion: undefined, versions: ['3bddd44'] }, environmentCode: [resolved] }))).toBe(true)
   })
 
   it('reports retained event limits separately from recording gaps', () => {

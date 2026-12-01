@@ -488,6 +488,16 @@ export function tagsAreCommits(tags: string[], env: AppCodeEnv | undefined): boo
   return !!env && env.commits.length > 0 && tags.length > 0 && tags.every((t) => tagIsCommit(t, env.commits))
 }
 
+/** Whether the Version fact should show the image tags: not when every tag is
+ *  one of the environment's verified commits, and not yet while that
+ *  environment's code is still loading and every tag looks like a SHA (it
+ *  would show, then vanish). */
+export function showTagsAsVersion(tags: string[], env: AppCodeEnv | undefined): boolean {
+  if (tags.length === 0) return false
+  if (env?.status === 'loading' && tags.every((t) => SHORT_SHA.test(t.trim().toLowerCase()))) return false
+  return !tagsAreCommits(tags, env)
+}
+
 export function envCommitLabel(env: AppCodeEnv | undefined): string | null {
   if (env?.status === 'unreadable') return '—'
   if (!env || env.commits.length === 0) return null

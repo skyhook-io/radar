@@ -106,7 +106,7 @@ import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcr
 import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { versionListLabel } from "./AppChips";
-import { commitRepoLabel, envCommitLabel, tagIsCommit, tagsAreCommits, type AppCodeEnv, type AppCodeWorkloadRef } from "../../utils/app-code";
+import { commitRepoLabel, envCommitLabel, tagIsCommit, showTagsAsVersion, type AppCodeEnv, type AppCodeWorkloadRef } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -979,7 +979,7 @@ export function ApplicationDetail({
             </Tooltip>
           </ContextFact>
         ) : null}
-        {unavailable == null && (app.appVersion || (versions.length > 0 && !tagsAreCommits(versions, viewedCode))) && (
+        {unavailable == null && (app.appVersion || showTagsAsVersion(versions, viewedCode)) && (
           <ContextFact label="Version">
             <VersionInfo app={app} variant="fact" />
           </ContextFact>
@@ -1554,7 +1554,7 @@ function ApplicationOverview({
                   value={String(workloads.length)}
                   detail={composition || "No workloads"}
                 />
-                {(app.appVersion || !tagsAreCommits(versions, viewedCode)) && (
+                {(app.appVersion || versions.length === 0 || showTagsAsVersion(versions, viewedCode)) && (
                   <ApplicationFact
                     label="Version"
                     value={

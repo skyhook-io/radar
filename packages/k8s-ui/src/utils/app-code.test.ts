@@ -3,6 +3,7 @@ import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workl
 import {
   appCodeChangesFromEvents,
   codeSideUnknownText,
+  showTagsAsVersion,
   tagIsCommit,
   tagsAreCommits,
   codeChipLabel,
@@ -307,5 +308,15 @@ describe('codeSideUnknownText', () => {
     expect(codeSideUnknownText({ unknown: 'rate_limited', unverified: { value: '3bddd44', suspect: 'tag_only' } })).toBe('registry rate-limited')
     expect(codeSideUnknownText({ unknown: 'no_source_metadata', unverified: { value: '3bddd44', suspect: 'tag_only' } })).toBe('only a tag, unverified')
     expect(codeSideUnknownText({ revision: 'a'.repeat(40) })).toBeNull()
+  })
+})
+
+describe('showTagsAsVersion', () => {
+  const loading = summarizeEnv({ appKey: 'a', env: 'prod', workloads: [{ workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, status: 'loading' }] })
+  it('waits for the code while every tag looks like a SHA, and shows other tags at once', () => {
+    expect(showTagsAsVersion(['3bddd44'], loading)).toBe(false)
+    expect(showTagsAsVersion(['v1.2.0', '3bddd44'], loading)).toBe(true)
+    expect(showTagsAsVersion(['3bddd44'], undefined)).toBe(true)
+    expect(showTagsAsVersion([], loading)).toBe(false)
   })
 })
