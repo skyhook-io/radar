@@ -155,6 +155,15 @@ describe("DiffViewer", () => {
     expect(html).not.toContain("(commit unknown)");
   });
 
+  it("shows digests when a tag was re-pushed to a different image", () => {
+    const side = (hex: string) => ({ digest: "r@sha256:" + hex.repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" } });
+    const html = renderToStaticMarkup(
+      <DiffViewer diff={{ summary: "", fields: [{ path: "running.app", oldValue: [side("a")], newValue: side("b") }] }} />,
+    );
+    expect(html).toContain("tag 3bddd44 (unverified) (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("tag 3bddd44 (unverified) (sha256:bbbbbbbbbbbb)");
+  });
+
   it("includes short digests when old and new running-code sides share repo and commit", () => {
     const html = renderToStaticMarkup(
       <DiffViewer

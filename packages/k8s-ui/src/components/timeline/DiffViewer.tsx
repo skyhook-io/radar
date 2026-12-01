@@ -168,8 +168,14 @@ function FieldChangeRow({ field }: FieldChangeRowProps) {
   const isAdded = field.oldValue === null || field.oldValue === undefined
   const isRemoved = field.newValue === null || field.newValue === undefined
   const isModified = !isAdded && !isRemoved
-  const includeDigest = isModified && runningCodeSameRepoAndCommit(field)
+  // Two sides that would read the same (a rebuild, or a tag re-pushed to a new
+  // image) show their digests so the change stays visible.
   const includeForge = isModified && runningCodeForgeCollision(field)
+  const includeDigest = isModified && (
+    runningCodeSameRepoAndCommit(field)
+    || (field.path.startsWith('running.')
+      && formatValue(field.oldValue, field.path, false, includeForge) === formatValue(field.newValue, field.path, false, includeForge))
+  )
 
   return (
     <div className="rounded bg-theme-surface/50 border border-theme-border px-3 py-2">
