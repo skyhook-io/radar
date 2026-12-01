@@ -6,6 +6,14 @@ import { AlertBanner } from "../ui/drawer-components";
 import type { AppCodeChange, AppCodeSetter } from "../../utils/app-code";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { Tooltip } from "../ui/Tooltip";
+
+/** Where recorded code history starts; a divider is drawn there when older rows are listed. */
+export interface DeploysHistoryBoundary {
+  atMs: number;
+  label: string;
+  tooltip: string;
+}
 
 export interface ApplicationDeploysProps {
   records: AppHistoryAnchor[];
@@ -21,6 +29,7 @@ export interface ApplicationDeploysProps {
   multiWorkload?: boolean;
   /** How far the recorded code changes reach, from the host's timeline. */
   codeChangesNote?: ReactNode;
+  historyBoundary?: DeploysHistoryBoundary | null;
 }
 
 export interface ArgoSyncDetailsProps {
@@ -163,7 +172,7 @@ type DeployItem =
   | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
   | { type: "code"; key: string; time: number; change: AppCodeChange };
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote }: ApplicationDeploysProps) {
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
@@ -196,14 +205,30 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         {!unavailable && !!partialSources?.length && <AlertBanner variant="warning" title="Some delivery records are unavailable" items={partialSources} />}
         {loading && <p role="status" className="p-4 text-sm text-theme-text-secondary">Loading delivery records…</p>}
         {!unavailable && !loading && !items.length && !partialSources?.length && <p className="p-4 text-sm text-theme-text-secondary">This source has no recorded deliveries.</p>}
-        {groupBySync(items, managerOf(source)).map((group) => group.record ? (
+        {groupBySync(items, managerOf(source)).map((group, i, groups) => {
+          const time = group.record ? group.record.time : group.code!.time;
+          // One divider, above the first row older than the boundary, and only
+          // when such a row exists: a recent-only list says nothing.
+          const firstOlder = historyBoundary != null && time < historyBoundary.atMs &&
+            groups.findIndex((g) => (g.record ? g.record.time : g.code!.time) < historyBoundary.atMs) === i;
+          const row = group.record ? (
           <div key={group.record.key}>
             <DeliveryRecord record={group.record.record} source={source} onOpenSource={onOpenSource} />
             {group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops nested />)}
           </div>
         ) : (
           <CodeChangeRow key={group.code!.key} change={group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops={source.type === "gitops"} />
-        ))}
+        );
+          if (!firstOlder) return row;
+          return [
+            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip}>
+              <div role="separator" aria-label={historyBoundary!.label} className="flex items-center gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
+                {historyBoundary!.label}
+              </div>
+            </Tooltip>,
+            row,
+          ];
+        })}
         {codeChangesNote && <div className="border-t border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{codeChangesNote}</div>}
       </section>
     </div>

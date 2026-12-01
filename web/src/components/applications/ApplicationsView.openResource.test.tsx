@@ -18,6 +18,7 @@ vi.mock('../../api/client', () => ({
   useHelmRelease: () => idle,
   useIssues: () => idle,
   useRadarFeature: () => ({ support: 'supported' }),
+  useWorkloadHistory: () => ({ data: undefined }),
   useTopology: () => idle,
 }))
 vi.mock('../../api/workloadSource', () => ({

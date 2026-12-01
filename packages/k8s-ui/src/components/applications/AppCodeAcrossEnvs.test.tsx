@@ -329,6 +329,17 @@ describe('ApplicationDeploys code rows', () => {
     expect(renderToStaticMarkup(<ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]} codeChanges={[change]} />)).not.toContain('· app')
   })
 
+  it('marks where recorded history starts only when older rows are listed', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const boundary = { atMs: Date.parse('2026-11-23T12:00:00Z'), label: 'Radar started recording code changes at 12:00', tooltip: 'kept in memory' }
+    const older = { type: 'gitops' as const, title: 'Argo CD sync', revision: 'd'.repeat(40), timestamp: '2026-11-23T10:00:00Z' }
+    const html = renderToStaticMarkup(<ApplicationDeploys source={src} records={[older]} codeChanges={[{ ...change, timestamp: '2026-11-23T13:00:00Z' }]} historyBoundary={boundary} />)
+    expect(html).toContain('Radar started recording code changes at 12:00')
+    expect(html.indexOf('Radar started recording')).toBeLessThan(html.indexOf('ddddddd'))
+    const recentOnly = renderToStaticMarkup(<ApplicationDeploys source={src} records={[]} codeChanges={[{ ...change, timestamp: '2026-11-23T13:00:00Z' }]} historyBoundary={boundary} />)
+    expect(recentOnly).not.toContain('Radar started recording')
+  })
+
   it('still shows code changes when delivery records fail to load', () => {
     const html = renderToStaticMarkup(
       <ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]} unavailable codeChanges={[change]} />,

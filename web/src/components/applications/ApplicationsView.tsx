@@ -60,8 +60,10 @@ import {
   useIssues,
   useRadarFeature,
   useTopology,
+  useWorkloadHistory,
   type IssuesResponse,
 } from "../../api/client";
+import { formatBoundaryTime, workloadHistoryBoundary } from "@skyhook-io/k8s-ui/utils/workload-history-notes";
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
@@ -761,21 +763,34 @@ function AppDetailRoute({
     () => appCodeChangesFromEvents(historyTimelineQuery.data ?? [], app.workloads ?? []),
     [app.workloads, historyTimelineQuery.data],
   );
+  // When recording started is process-wide, so any one workload's history
+  // coverage answers it for the whole app.
+  const boundaryWorkload = requestedDeploys ? appWorkloads[0] : undefined;
+  const boundaryHistory = useWorkloadHistory(
+    boundaryWorkload?.kind ?? "",
+    boundaryWorkload?.namespace ?? "",
+    boundaryWorkload?.name ?? "",
+    boundaryWorkload?.group,
+    Boolean(boundaryWorkload),
+  );
+  const deploysBoundary = useMemo(() => {
+    const coverage = boundaryHistory.data?.historyCoverage;
+    const boundary = workloadHistoryBoundary(coverage);
+    if (!boundary || !coverage?.reasons.includes("observation_started_late")) return boundary;
+    return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · earlier ones come only from ReplicaSet history` };
+  }, [boundaryHistory.data?.historyCoverage]);
   const codeChangesNote = historyTimelineQuery.isError
     ? "Recorded code changes could not be loaded."
     : historyTimelineQuery.isLoading
       ? ""
       : [
-        codeChanges.length > 0
-          ? "Code rows are changes to the running code this Radar recorded while it was running; deliveries from before then may have changed code too."
-          : "No code changes recorded in this period while this Radar was running.",
         historyTimelineQuery.truncated ? "Older events are not loaded, so earlier code changes may be missing." : null,
         timelineSource.capabilities.mode === "retained" && (historyTimelineQuery.coverage?.length ?? 0) > 0
           ? "Recording coverage is incomplete for part of this range."
           : null,
       ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;
