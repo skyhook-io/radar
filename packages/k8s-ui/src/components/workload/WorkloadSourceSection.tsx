@@ -29,6 +29,8 @@ import { RadarUpgradeNote } from '../ui/RadarUpgradeNote'
 import { Tooltip } from '../ui/Tooltip'
 import { Section } from '../ui/drawer-components'
 import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
+import { CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
+import { codeSetter, type AppCodeSetter } from '../../utils/app-code'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
@@ -437,16 +439,63 @@ function RowDetailsTooltip({ row }: { row: WorkloadImageSource }) {
   )
 }
 
+const SINCE_FROM: Record<string, string> = {
+  recorded: 'from a running-code change Radar recorded',
+  replicaset: "from when the ReplicaSet running this image was created",
+}
+
+// What runs now, since when, what ran before, and who set the image. Each
+// piece shows only when the server sent it (an older Radar sends none).
+function RunningSinceLine({ row, setBy, gitops }: { row: WorkloadImageSource; setBy?: AppCodeSetter; gitops: boolean }) {
+  const since = row.runningSince && Number.isFinite(Date.parse(row.runningSince)) ? row.runningSince : undefined
+  const prev = row.previous
+  const prevText = prev && !prev.revision ? codeSideText({ image: prev.image, digest: prev.digest }).text : undefined
+  const pieces: ReactNode[] = []
+  if (since) {
+    const from = row.runningSinceFrom ? SINCE_FROM[row.runningSinceFrom] : undefined
+    pieces.push(
+      <Tooltip key="since" content={<span>{new Date(since).toLocaleString()}{from ? <span className="block text-theme-text-tertiary">{from}</span> : null}</span>}>
+        <span tabIndex={0} className={clsx('underline decoration-dotted underline-offset-2', FOCUSABLE_TOOLTIP_CLASS)}>
+          running since {formatRelativeAgeTime(since)}
+        </span>
+      </Tooltip>,
+    )
+  }
+  if (prev?.revision) {
+    pieces.push(<span key="was" className="inline-flex items-center gap-1">was <CommitPill revision={prev.revision} repository={prev.repository} muted /></span>)
+  } else if (prevText && prevText !== 'image') {
+    pieces.push(<span key="was">was <span className="font-mono">{prevText}</span></span>)
+  }
+  if (setBy) pieces.push(<CodeSetterNote key="set" setBy={setBy} gitops={gitops} />)
+  if (pieces.length === 0) return null
+  return (
+    <div data-running-since="" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary">
+      {pieces.map((piece, i) => (
+        <span key={i} className="inline-flex items-center gap-x-1.5">
+          {i > 0 && <span aria-hidden>·</span>}
+          {piece}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function ImageSourceRow({
   row,
   showPodCount,
   showPlatform,
   showLatestRun,
+  setBy,
+  gitops = false,
 }: {
   row: WorkloadImageSource
   showPodCount: boolean
   showPlatform: boolean
   showLatestRun: boolean
+  /** Who set this container's image, on its first row only. */
+  setBy?: AppCodeSetter
+  /** The workload has an Argo CD or Flux manager. */
+  gitops?: boolean
 }) {
   const isSecondary = row.kind !== 'container'
   const kindBadge = CONTAINER_KIND_BADGE[row.kind]
@@ -581,6 +630,8 @@ function ImageSourceRow({
           <span>{text}</span>
         </div>
       ))}
+
+      <RunningSinceLine row={row} setBy={setBy} gitops={gitops} />
 
       {unpairedMessage && (
         <div className="text-xs text-theme-text-tertiary">
@@ -1052,6 +1103,7 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
   const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
   const hasDeployment = Boolean(state.data.deployment)
+  const gitopsManaged = state.data.deployment?.tool === 'argocd' || state.data.deployment?.tool === 'fluxcd'
 
   return (
     <div className="space-y-2.5">
@@ -1060,13 +1112,15 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
           {hasDeployment && (
             <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">Running code</div>
           )}
-          {orderedImages.map((row) => (
+          {orderedImages.map((row, index) => (
             <ImageSourceRow
               key={`${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`}
               row={row}
               showPodCount={(containerCounts.get(row.container) ?? 0) > 1}
               showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
               showLatestRun={isBatchWorkload}
+              setBy={orderedImages.findIndex((r) => r.container === row.container) === index ? codeSetter(state.data.imageSetBy?.[row.container]?.manager) : undefined}
+              gitops={gitopsManaged}
             />
           ))}
           <CommitHowTo rows={orderedImages} />

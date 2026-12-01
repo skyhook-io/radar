@@ -56,6 +56,9 @@ export interface AppCodeEnvInput {
 export interface AppCommit {
   repository?: string
   revision: string
+  /** When every running image with this commit had started (the latest
+   *  runningSince among them); absent when any of them doesn't say. */
+  since?: string
 }
 
 export interface AppCodeContainer {
@@ -188,7 +191,13 @@ function runningRow(row: WorkloadImageSource, template: ReadonlySet<string> | nu
   return {
     revision: revision.value.trim().toLowerCase(),
     repository: repo && !repo.suspect && repo.value ? repo.value : undefined,
+    ...(row.runningSince ? { since: row.runningSince } : {}),
   }
+}
+
+function laterSince(a: string | undefined, b: string | undefined): string | undefined {
+  if (!a || !b) return undefined
+  return Date.parse(a) >= Date.parse(b) ? a : b
 }
 
 /** A repository's identity for equality: the forge URL when known. */
@@ -219,9 +228,14 @@ function addDistinct(list: AppCommit[], commit: AppCommit) {
   const existing = list.findIndex((c) => sameCommit(c, commit) || (c.revision === commit.revision && repoIdentity(c.repository) === repoIdentity(commit.repository)))
   if (existing === -1) {
     list.push(commit)
-  } else if (commit.revision.length > list[existing].revision.length) {
-    list[existing] = { ...commit, repository: commit.repository ?? list[existing].repository }
+    return
   }
+  const prev = list[existing]
+  const since = laterSince(prev.since, commit.since)
+  const merged = commit.revision.length > prev.revision.length ? { ...commit, repository: commit.repository ?? prev.repository } : { ...prev }
+  if (since) merged.since = since
+  else delete merged.since
+  list[existing] = merged
 }
 
 export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
@@ -558,6 +572,9 @@ export interface AppCodeChange {
   setBy?: AppCodeSetter
   /** Rebuilt from the workload's ReplicaSets after Radar restarted, not seen live. */
   reconstructed?: boolean
+  /** The rebuilt row's time is only the earliest the change could have
+   *  happened, not when it did. */
+  approximateTime?: boolean
 }
 
 export const RUNNING_CODE_CHANGED_REASON = 'RunningCodeChanged'
@@ -573,6 +590,7 @@ interface RecordedSide {
   unknown?: string
   transition?: string
   omittedOld?: number
+  approximateTime?: boolean
 }
 
 export interface RunningCodeEvent {
@@ -625,6 +643,7 @@ export function parseRunningCodeField(field: { path: string; oldValue: unknown; 
     rolledBack: to.transition === 'rolled_back',
     ...(codeSetter(to.setBy?.manager) ? { setBy: codeSetter(to.setBy?.manager) } : {}),
     ...(to.reconstructed ? { reconstructed: true } : {}),
+    ...(to.approximateTime ? { approximateTime: true } : {}),
   }
 }
 

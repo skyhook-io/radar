@@ -20,7 +20,7 @@ import { rowOffset } from './timeline-row-offset'
 import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { DURATION_DISCLOSURE, prefersReducedMotion } from '../../utils/animation'
 import { DiffViewer, DiffBadge } from './DiffViewer'
-import { CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
 import { codeChangesOfEvent, type AppCodeChange } from '../../utils/app-code'
 import { formatRepoDisplayName } from '../../utils/git-provider-urls'
 import { TimelineToolbar } from './TimelineToolbar'
@@ -1110,6 +1110,7 @@ function RunningCodeChips({ changes, gitops }: { changes: AppCodeChange[]; gitop
           <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
           {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
           {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+          {change.approximateTime && <ApproximateTimeMarker />}
         </span>
       ))}
     </>
@@ -1121,7 +1122,8 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
   const isChange = isChangeEvent(item)
   const isHistorical = isHistoricalEvent(item)
   const isWarning = item.eventType === 'Warning'
-  const time = formatTime(item.timestamp, compact)
+  // A rebuilt change's time is a lower bound.
+  const time = `${codeChanges.some((c) => c.approximateTime) ? 'after ' : ''}${formatTime(item.timestamp, compact)}`
 
   // Only expandable if there's a diff to show
   const hasExpandableContent = isChange && !!item.diff

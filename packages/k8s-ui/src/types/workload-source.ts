@@ -70,6 +70,22 @@ export interface WorkloadImageSource {
   source: ImageSourceEvidence
   provenance: ImageProvenanceStatus
   unknown?: ImageSourceUnknown
+  /** When this digest started running in the workload (RFC3339). Absent when
+   *  not known, and from an older Radar. */
+  runningSince?: string
+  /** Where runningSince came from: a recorded running-code change, or the
+   *  creation of the ReplicaSet that runs this digest. */
+  runningSinceFrom?: 'recorded' | 'replicaset' | (string & {})
+  /** What the container ran before, from that same recorded change.
+   *  revision and repository are present only when verified. */
+  previous?: { revision?: string; repository?: string; image?: string; digest?: string }
+}
+
+/** The field manager that owns a container's image in the workload's template. */
+export interface ImageSetBy {
+  manager: string
+  operation?: string
+  time?: string
 }
 
 export interface WorkloadSourceRef {
@@ -128,6 +144,9 @@ export interface WorkloadSourceResponse {
    *  template. Image rows for other containers were added to the Pods by
    *  something else (a service-mesh injector). Absent when unreadable. */
   templateContainers?: string[]
+  /** Who owns each container's image in the workload's template now, keyed
+   *  by container. Absent when unreadable, and from an older Radar. */
+  imageSetBy?: Record<string, ImageSetBy>
 }
 
 export type WorkloadSourceState =

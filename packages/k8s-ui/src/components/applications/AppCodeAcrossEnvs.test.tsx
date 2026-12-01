@@ -294,6 +294,26 @@ describe('AppEnvironmentsPanel', () => {
   })
 })
 
+describe('running since', () => {
+  it('says since when an environment runs its single commit, and nothing without the field', () => {
+    const since = new Date(Date.now() - 2 * 3600_000).toISOString()
+    const dated = (appKey: string, name: string, revision: string) => {
+      const input = envInput(appKey, name, revision)
+      input.workloads[0].source.images[0] = { ...input.workloads[0].source.images[0], runningSince: since }
+      return summarizeEnv(input)
+    }
+    const el = mount(<AppEnvironmentsPanel envs={[dated('s', 'staging', SHA_A), env('p', 'prod', SHA_B)]} viewedKey="s" envTokens={new Set()} />)
+    const rows = [...el.querySelectorAll('tbody tr')]
+    expect(rows[0].textContent).toContain('since 2h ago')
+    expect(rows[1].textContent).not.toContain('since')
+    act(() => root?.unmount()); host?.remove()
+
+    const fact = renderToStaticMarkup(<AppCodeFact env={dated('s', 'staging', SHA_A)} />)
+    expect(fact).toContain('running since 2h ago')
+    expect(renderToStaticMarkup(<AppCodeFact env={env('s', 'staging', SHA_A)} />)).not.toContain('since')
+  })
+})
+
 describe('ApplicationDeploys code rows', () => {
   const change: AppCodeChange = {
     id: 'c1',
@@ -466,6 +486,16 @@ describe('ApplicationDeploys code rows', () => {
     // The other revision stays its own row.
     expect(el.textContent).toContain('fffffff')
     expect(el.querySelectorAll('[data-delivery-run]')).toHaveLength(1)
+  })
+
+  it('marks an approximate rebuilt row: after its time, and "time approximate"', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]}
+        codeChanges={[{ ...change, reconstructed: true, approximateTime: true }, { ...change, id: 'c2', timestamp: '2026-11-21T10:00:00Z' }]} />,
+    )
+    expect(html.match(/time approximate/g)).toHaveLength(1)
+    expect(html).toContain(`after ${new Date(change.timestamp).toLocaleString()}`)
+    expect(html).not.toContain(`after ${new Date('2026-11-21T10:00:00Z').toLocaleString()}`)
   })
 
   it('still shows code changes when delivery records fail to load', () => {

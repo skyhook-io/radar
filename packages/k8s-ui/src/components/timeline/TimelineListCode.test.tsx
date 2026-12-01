@@ -135,3 +135,22 @@ it('flags a kubectl image edit as not from Git on a GitOps-managed workload, col
   await act(async () => toggle.click())
   expect(container.textContent?.match(/not from Git/g)?.length).toBe(2)
 })
+
+it('marks an approximate rebuilt code change in the Timeline', async () => {
+  const approx: TimelineEvent = {
+    ...codeRow,
+    id: 'approx',
+    diff: { summary: '', fields: [{ path: 'running.app', oldValue: [{ image: 'r/api:v41' }], newValue: { image: 'r/api:v42', reconstructed: true, approximateTime: true } }] },
+  }
+  await act(async () => root.render(
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+      <TimelineList compact events={[approx]} isLoading={false} />
+    </VirtuosoMockContext.Provider>,
+  ))
+  const card = container.querySelector('[data-event-id="approx"]')!
+  expect(card.querySelector('[data-time-approximate]')).not.toBeNull()
+  expect(card.textContent).toMatch(/after /)
+  const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Expand changes"]')!
+  await act(async () => toggle.click())
+  expect(container.querySelectorAll('[data-time-approximate]')).toHaveLength(2)
+})

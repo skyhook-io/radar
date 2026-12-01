@@ -4,7 +4,7 @@ import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
 import { codeSideUnknownText, parseRunningCodeField, type RunningCodeFieldChange } from '../../utils/app-code'
 import { formatRepoDisplayName } from '../../utils/git-provider-urls'
-import { CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 
 interface DiffViewerProps {
   diff: DiffInfo
@@ -272,6 +272,7 @@ function RunningCodeRow({ change, gitops }: { change: RunningCodeFieldChange; gi
         )}
         {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
         {change.reconstructed && <span className="text-xs text-theme-text-tertiary">from ReplicaSet history</span>}
+        {change.approximateTime && <ApproximateTimeMarker />}
       </div>
       {reasons.length > 0 && (
         <ul className="mt-1 space-y-0.5 text-xs text-theme-text-tertiary">

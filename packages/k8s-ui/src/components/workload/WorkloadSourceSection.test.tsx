@@ -371,6 +371,52 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('This value may come from the base image')
   })
 
+  it('says since when each image runs, what ran before, and who set the image', () => {
+    const since = new Date(Date.now() - 3 * 3600_000).toISOString()
+    const data = makeResponse({
+      deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
+      deploymentUnknown: undefined,
+      imageSetBy: { web: { manager: 'kubectl-client-side-apply', operation: 'Update' }, proxy: { manager: 'my-operator' } },
+      images: [
+        makeImage({
+          container: 'web',
+          runningSince: since,
+          runningSinceFrom: 'recorded',
+          previous: { revision: '8d2a797' + '0'.repeat(33), repository: 'https://github.com/acme/web', digest: 'r@sha256:1' },
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' }, revision: { value: '3bddd44' + '0'.repeat(33), from: 'provenance' } },
+        }),
+        makeImage({ container: 'proxy', kind: 'sidecar', previous: { image: 'ghcr.io/acme/proxy:v41' } }),
+      ],
+    })
+    vi.useFakeTimers()
+    try {
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+      })
+      const lines = [...host.querySelectorAll('[data-running-since]')]
+      expect(lines).toHaveLength(2)
+      expect(lines[0].textContent).toContain('running since 3h ago')
+      expect(lines[0].textContent).toContain('was 8d2a797')
+      expect(lines[0].textContent).toContain('image set with kubectl, not from Git')
+      expect(lines[1].textContent).toBe('was v41·image set by my-operator')
+      const sinceEl = [...lines[0].querySelectorAll<HTMLElement>('span[tabindex="0"]')].find((el) => el.textContent?.startsWith('running since'))!
+      act(() => sinceEl.focus())
+      act(() => { vi.advanceTimersByTime(350) })
+      const tip = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+      expect(tip).toContain(new Date(since).toLocaleString())
+      expect(tip).toContain('from a running-code change Radar recorded')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('shows no since line when an older Radar sends none of those fields', () => {
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ images: [makeImage({ source: { revision: { value: 'a'.repeat(40), from: 'provenance' } } })] }) }} />)
+    })
+    expect(host.querySelector('[data-running-since]')).toBeNull()
+  })
+
   it('shows a muted note when provenance is unreadable and image metadata evidence is shown', () => {
     const withEvidence = makeResponse({
       images: [

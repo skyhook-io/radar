@@ -320,3 +320,23 @@ describe('showTagsAsVersion', () => {
     expect(showTagsAsVersion([], loading)).toBe(false)
   })
 })
+
+describe('running since', () => {
+  const row = (container: string, since?: string) => ({
+    container, kind: 'container' as const, image: 'r/api:1', digest: `sha256:${container}`, platform: 'linux/amd64', pods: 1, provenance: 'read' as const,
+    source: { revision: { value: 'a'.repeat(40), from: 'provenance' as const } }, ...(since ? { runningSince: since } : {}),
+  })
+  const env = (rows: ReturnType<typeof row>[]) => summarizeEnv({ appKey: 'a', env: 'prod', workloads: [{ workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, status: 'ready', source: { workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, observedAt: '', images: rows } }] })
+  it('dates a commit from when its last image started, and not at all when one image does not say', () => {
+    expect(env([row('a', '2026-11-20T10:00:00Z'), row('b', '2026-11-21T10:00:00Z')]).commits[0].since).toBe('2026-11-21T10:00:00Z')
+    expect(env([row('a', '2026-11-20T10:00:00Z'), row('b')]).commits[0].since).toBeUndefined()
+  })
+  it('reads an approximate rebuilt time from the new side', () => {
+    const changes = appCodeChangesFromEvents([{
+      id: 'e', timestamp: '2026-11-20T10:00:00Z', kind: 'Deployment', apiVersion: 'apps/v1', namespace: 'p', name: 'api', reason: 'RunningCodeChanged',
+      diff: { fields: [{ path: 'running.app', oldValue: [{ image: 'r/api:v1' }], newValue: { image: 'r/api:v2', reconstructed: true, approximateTime: true } }] },
+    }], [{ kind: 'Deployment', group: 'apps', namespace: 'p', name: 'api' }])
+    expect(changes[0].approximateTime).toBe(true)
+    expect(changes[0].reconstructed).toBe(true)
+  })
+})

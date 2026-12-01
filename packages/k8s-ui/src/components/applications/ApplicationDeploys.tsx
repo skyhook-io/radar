@@ -5,7 +5,7 @@ import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../..
 import { AlertBanner } from "../ui/drawer-components";
 import type { AppCodeChange, AppCodeSetter } from "../../utils/app-code";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
-import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { Tooltip } from "../ui/Tooltip";
 
 // Tooltip's wrapper is inline-flex; a full-width row needs its display overridden inline.
@@ -145,7 +145,10 @@ export function CodeChangeRow({ change, multiWorkload, showContainer = false, gi
       {change.rolledBack && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>Rolled back</span>}
       {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
       {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
-      <time dateTime={change.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(change.timestamp).toLocaleString()}</time>
+      {change.approximateTime && <ApproximateTimeMarker />}
+      <time dateTime={change.timestamp} className="ml-auto text-xs text-theme-text-tertiary">
+        {change.approximateTime ? "after " : ""}{new Date(change.timestamp).toLocaleString()}
+      </time>
     </div>
   );
 }
@@ -170,7 +173,9 @@ function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefin
   const attachedTo = new Map<number, number>();
   if (manager) {
     items.forEach((item, ci) => {
-      if (item.type !== "code" || item.change.setBy?.by !== manager) return;
+      // A rebuilt row's time is only a lower bound: it can't place the change
+      // next to a delivery.
+      if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.approximateTime) return;
       let best = -1;
       let bestGap = Infinity;
       items.forEach((other, ri) => {

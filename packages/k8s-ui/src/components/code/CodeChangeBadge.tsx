@@ -3,6 +3,7 @@ import { ExternalLink, GitCommitHorizontal } from 'lucide-react'
 import { buildCommitCompareUrl, repoIdentity, type AppCodeSetter, type AppCodeSide } from '../../utils/app-code'
 import { buildCommitBrowseUrl, shortCommitSha } from '../../utils/git-provider-urls'
 import { CHIP, CHIP_TONE } from '../../utils/applications'
+import { Tooltip } from '../ui/Tooltip'
 
 export interface CodeChangeBadgeProps {
   /** The sides the workload ran before; empty when the container just started. */
@@ -138,6 +139,17 @@ export function CodeChangeBadge({ from, omittedFrom = 0, to, rolledBack = false,
         </a>
       )}
     </span>
+  )
+}
+
+/** A rebuilt row's time is only the earliest the change could have happened. */
+export function ApproximateTimeMarker() {
+  return (
+    <Tooltip content="Rebuilt from ReplicaSet history: the change happened at this time or later.">
+      <span data-time-approximate="" tabIndex={0} className="cursor-help text-xs text-theme-text-tertiary rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
+        time approximate
+      </span>
+    </Tooltip>
   )
 }
 

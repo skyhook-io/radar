@@ -1,2 +1,2 @@
 export { CommitPill, type CommitPillProps, type CommitPillVariant } from './CommitPill'
-export { CodeChangeBadge, CodeSetterNote, codeChangeCompareUrl, codeSideText, type CodeChangeBadgeProps } from './CodeChangeBadge'
+export { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote, codeChangeCompareUrl, codeSideText, type CodeChangeBadgeProps } from './CodeChangeBadge'

@@ -103,7 +103,7 @@ import { DeliveryRecord, historyStatusTone, sourceObjectLabel } from "./Applicat
 import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
 import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
-import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { versionListLabel } from "./AppChips";
 import { commitRepoLabel, envCommitLabel, tagIsCommit, showTagsAsVersion, type AppCodeEnv, type AppCodeWorkloadRef } from "../../utils/app-code";
@@ -2920,6 +2920,7 @@ function ApplicationHistoryLine({
             <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
             {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
             {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+            {change.approximateTime && <ApproximateTimeMarker />}
           </div>
         ))}
         {item.detail && (
@@ -2946,7 +2947,7 @@ function ApplicationHistoryLine({
         )}
       </div>
       <div className="text-right text-xs text-theme-text-tertiary">
-        <div>{applicationHistoryTimeLabel(item.timestamp)}</div>
+        <div>{item.codeChanges?.some((c) => c.approximateTime) ? "after " : ""}{applicationHistoryTimeLabel(item.timestamp)}</div>
         {item.initiatedBy && (
           <div className="mt-1 max-w-40 truncate">{item.initiatedBy}</div>
         )}

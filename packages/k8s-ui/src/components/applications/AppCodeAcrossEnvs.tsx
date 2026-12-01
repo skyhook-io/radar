@@ -103,6 +103,20 @@ function MutedOpen({ text, where, onOpen }: { text: string; where: string; onOpe
   );
 }
 
+/** "since 3h ago" for an environment's single commit, when the server said. */
+function sinceOf(commits: AppCommit[]): string | undefined {
+  const since = commits.length === 1 ? commits[0].since : undefined
+  return since && Number.isFinite(Date.parse(since)) ? since : undefined
+}
+
+function SinceNote({ since }: { since: string }) {
+  return (
+    <Tooltip content={`Running since ${new Date(since).toLocaleString()}`}>
+      <span tabIndex={0} className="cursor-help text-theme-text-tertiary">since {formatRelativeAgeTime(since)}</span>
+    </Tooltip>
+  );
+}
+
 function CommitLink({ commit }: { commit: AppCommit }) {
   return <CommitPill revision={commit.revision} repository={commit.repository} />;
 }
@@ -185,6 +199,7 @@ function WorkloadsSummary({ env }: { env: AppCodeEnv }) {
     <span className="text-theme-text-secondary">
       {total} workloads ·{" "}
       {env.commits.length === 1 ? <CommitLink commit={env.commits[0]} /> : envCommitLabel(env)}
+      {sinceOf(env.commits) && <>{" "}<SinceNote since={sinceOf(env.commits)!} /></>}
       {partly ? (
         <>
           {" · "}
@@ -241,7 +256,10 @@ function EnvRow({
         ) : multiWorkload ? (
           <WorkloadsSummary env={env} />
         ) : (
-          <Commits commits={env.commits} workloads={env.workloads} />
+          <span className="inline-flex flex-wrap items-center gap-x-1.5">
+            <Commits commits={env.commits} workloads={env.workloads} />
+            {sinceOf(env.commits) && <SinceNote since={sinceOf(env.commits)!} />}
+          </span>
         )}
         {env.rolloutNote && (
           <span className="mt-1 block">
@@ -478,10 +496,18 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
   if (env.commits.length === 1) {
     const commit = env.commits[0];
     const repo = commitRepoLabel(commit);
+    const since = sinceOf(env.commits);
+    const repoNode = repo ? <span className="truncate text-theme-text-tertiary">{repo}</span> : null;
     return (
       <span className="inline-flex min-w-0 items-center gap-1.5">
         <CommitLink commit={commit} />
-        {repo && <span className="truncate text-theme-text-tertiary">{repo}</span>}
+        {since ? (
+          <Tooltip content={`since ${formatRelativeAgeTime(since)} (${new Date(since).toLocaleString()})`}>
+            <span tabIndex={0} aria-label={`${repo ? `${repo}, ` : ""}running since ${formatRelativeAgeTime(since)}`} className="min-w-0 cursor-help truncate text-theme-text-tertiary">
+              {repo || `since ${formatRelativeAgeTime(since)}`}
+            </span>
+          </Tooltip>
+        ) : repoNode}
         {partial}
       </span>
     );
