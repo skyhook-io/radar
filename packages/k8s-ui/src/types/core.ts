@@ -1,6 +1,7 @@
 import type { Issue, IssueResourceRef } from '../components/issues/types'
 import type { CapacityIntegrationState } from './capacity'
 import type { ReadGap, ReadGapSet, ReadKindRef, SearchCoverage } from './read-coverage'
+import type { ReviewedActionsCapability } from './resource-actions'
 
 // Topology types matching the Go backend
 
@@ -159,6 +160,8 @@ export interface Capabilities {
   // Optional because Radar Hub can embed a newer frontend against an older
   // in-cluster Radar agent. Features require an explicit server advertisement.
   features?: FeatureCapabilities
+  /** Live review-capable action IDs and contract version advertised by Radar. Absent from older Radars. */
+  reviewedActions?: ReviewedActionsCapability
   resources?: ResourcePermissions // Per-resource-type permissions
   authEnabled?: boolean   // Auth is enabled on the backend
   username?: string       // Authenticated user's username (when auth enabled)
@@ -208,8 +211,10 @@ export interface FeatureCapabilities {
   podEnvironment?: boolean
   policyResource?: boolean
   workloadHistory?: boolean
+  workloadSource?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
+  cnpgPostureChecks?: boolean
   veleroWorkspace?: boolean
   /** POST /api/velero/schedules/{namespace}/{name}/backup */
   veleroBackupNow?: boolean
@@ -225,6 +230,8 @@ export interface FeatureCapabilities {
   resourceDeletePreconditions?: boolean
   /** POST /api/workloads/{kind}/{ns}/{name}/restart accepts {uid, resourceVersion}; an older Radar ignores the body and restarts unconditionally. */
   workloadRestartPreconditions?: boolean
+  /** /api/resource-actions/{group}/{kind}/{verb}/{access,preview,execute,observe} */
+  resourceActions?: boolean
   gitopsWriteEvidence?: boolean
   agentSigninCheck?: boolean
   serviceEndpointSlices?: boolean
@@ -1748,6 +1755,9 @@ export interface TrafficFlow {
   /** The conversation's initiator could not be established, so source and
    *  destination are ordered arbitrarily rather than describing a caller. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   /** 5xx responses per second. How a rate-based source reports failures: it
    *  measures a rate rather than observing individual responses, so it has a
    *  status code for no single flow. */
@@ -1799,6 +1809,9 @@ export interface AggregatedFlow {
   /** The conversation's initiator could not be established, so the endpoints are
    *  ordered arbitrarily and the edge is drawn without an arrowhead. */
   directionUnknown?: boolean
+  /** Node-to-node UDP, likely CNI overlay carrying pod traffic already on the
+   *  map. A guess unless the source reports the overlay port. */
+  likelyOverlay?: boolean
   l7Protocol?: string // HTTP, gRPC, DNS
   requestCount?: number
   errorCount?: number

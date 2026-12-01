@@ -36,7 +36,7 @@ func TestCrossplaneScanReadsCachedObjectsInPlace(t *testing.T) {
 	if err != nil || len(cached) != 1 {
 		t.Fatalf("cached buckets: %v %v", cached, err)
 	}
-	mrs, xrs := listCrossplaneDynamic(nil, nil)
+	mrs, xrs := listCrossplaneDynamic(k8s.GetDynamicResourceCache(), nil, nil)
 	if len(mrs) != 1 || len(xrs) != 0 {
 		t.Fatalf("got %d managed and %d composite resources; want 1 and 0", len(mrs), len(xrs))
 	}

@@ -17,7 +17,7 @@ func accessReviewServer(t *testing.T, decide func(authv1.ResourceAttributes) boo
 	t.Helper()
 	s := newAuthServer(auth.Config{Mode: "proxy"})
 	user := &auth.User{Username: "reader", Groups: []string{"viewers"}}
-	s.permCache.Set(user.Username, user.Groups, &auth.UserPermissions{})
+	s.seedUserPerms(user.Username, user.Groups, &auth.UserPermissions{})
 	return s, user, fakeSARServer(t, decide)
 }
 
@@ -134,7 +134,7 @@ func TestCanReadUserDecision_NewEntryNeverJoinsAnOldReview(t *testing.T) {
 
 	revoked.Store(true)
 	s.permCache.Invalidate()
-	s.permCache.Set(user.Username, user.Groups, &auth.UserPermissions{})
+	s.seedUserPerms(user.Username, user.Groups, &auth.UserPermissions{})
 	after := make(chan [2]bool, 1)
 	go func() {
 		allowed, decided := s.canReadUserDecision(context.Background(), user, "", "secrets", "team", "get")
@@ -246,7 +246,7 @@ func TestCanReadUserDecision_ReconnectStartsANewReview(t *testing.T) {
 	newClient, newReviews := fakeSARClient(t, func(authv1.ResourceAttributes) bool { return false })
 	t.Cleanup(k8s.ReconnectTestClient(newClient))
 	s.permCache.Invalidate()
-	s.permCache.Set(user.Username, user.Groups, &auth.UserPermissions{})
+	s.seedUserPerms(user.Username, user.Groups, &auth.UserPermissions{})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()

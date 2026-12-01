@@ -75,10 +75,11 @@ func (r dynamicList) coverage(ctx context.Context, clusterScoped bool) resourcea
 // it reads the cached objects in place, for callers that want only what the
 // read covered.
 func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group string, target readTarget, namespaces []string, gaps gapSet, clusterScoped bool, rows bool) (dynamicList, error) {
-	dynamicCache := k8s.GetDynamicResourceCache()
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(ctx)
+	dynamicCache := conn.DynamicResourceCache()
+	discovery := conn.Discovery()
 	current := func() bool {
-		return cache == k8s.GetResourceCache() && dynamicCache == k8s.GetDynamicResourceCache() && discovery == k8s.GetResourceDiscovery()
+		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && discovery == conn.Discovery()
 	}
 	if !current() {
 		return dynamicList{}, errConnectionChanged()
@@ -86,7 +87,7 @@ func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group 
 	if clusterScoped {
 		namespaces = nil
 	}
-	gvr, found := discoveredGVR(kind, group)
+	gvr, found := discoveredGVR(conn, kind, group)
 	// No namespaces means an unrestricted caller and no --namespace-scope pin
 	// (the pin and explicit requests always arrive as namespaces): the
 	// readable scope is whatever the collector covers.
@@ -108,11 +109,11 @@ func readDynamicList(ctx context.Context, cache *k8s.ResourceCache, kind, group 
 			return cache.ListDynamicWithGroup(ctx, kind, ns, group)
 		}
 	}
-	collector := dynamicCollectorTarget(kind, group, "list")
+	collector := dynamicCollectorTarget(conn, kind, group, "list")
 
 	var rawItems []*unstructured.Unstructured
 	listed := false
-	if directGVR, ok := dynamicReadGVR(kind, group); unrestrictedAll && ok && k8s.ShouldBypassDynamicInformer(directGVR) {
+	if directGVR, ok := dynamicReadGVR(conn, kind, group); unrestrictedAll && ok && k8s.ShouldBypassDynamicInformer(directGVR) {
 		// A direct kind has no informer to establish its coverage. When the
 		// collector is refused cluster-wide, it reads the namespaces custom
 		// resource informers fall back to, which narrows the read.

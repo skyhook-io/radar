@@ -307,6 +307,8 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
 	namespaces, accessUnknown := s.parseNamespacesForUserWithStatus(r)
 	resp, err := listApplicationsForRequest(r.Context(), namespaces, s.canRead(r, "argoproj.io", "clusterworkflowtemplates", "", "list"))
 	if err != nil {
@@ -319,7 +321,7 @@ func (s *Server) handleListApplications(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	out := *s.filterApplicationsForUser(r, resp)
-	if perms := k8s.GetCachedPermissionResult(); !accessUnknown && perms != nil {
+	if perms := conn.CachedPermissionResult(); !accessUnknown && perms != nil {
 		out.Access = &applicationsAccess{Restricted: applicationsViewRestricted(parseNamespaces(r.URL.Query()), namespaces, perms.ReadsApplicationsInEvery)}
 	}
 	s.writeJSON(w, &out)
@@ -434,7 +436,7 @@ func (s *Server) gitOpsHistoryAnchors(r *http.Request, source *appSourceRef) ([]
 			return nil, []string{fmt.Sprintf("No access to source namespace %q.", source.Namespace)}
 		}
 	}
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		return nil, []string{"Resource cache is not available."}
 	}
@@ -598,12 +600,12 @@ func ListApplications(ctx context.Context, namespaces []string) (*applicationsRe
 }
 
 func listApplicationsForRequest(ctx context.Context, namespaces []string, canListClusterWorkflowTemplates bool) (*applicationsResponse, error) {
-	cache := k8s.GetResourceCache()
+	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
 	if cache == nil {
 		return nil, errResourceCacheUnavailable
 	}
 	applicationsCacheMu.Lock()
-	cacheKey := fmt.Sprintf("%d|%s", applicationsCacheGeneration, applicationsCacheKeyFor(namespaces, canListClusterWorkflowTemplates))
+	cacheKey := fmt.Sprintf("%d|%d|%s", applicationsCacheGeneration, cache.Generation(), applicationsCacheKeyFor(namespaces, canListClusterWorkflowTemplates))
 	entry, hit := applicationsCache[cacheKey]
 	applicationsCacheMu.Unlock()
 	if hit && time.Since(entry.at) < applicationsCacheTTL {
@@ -624,6 +626,8 @@ func listApplicationsForRequest(ctx context.Context, namespaces []string, canLis
 		defer stopWaiting()
 		select {
 		case applicationsBuildSlot <- struct{}{}:
+		case <-cache.Done():
+			return nil, fmt.Errorf("%w: cluster cache retired while waiting for Applications build", errResourceCacheUnavailable)
 		case <-queued.Done():
 			return nil, fmt.Errorf("%w: waiting for another Applications build: %v", errResourceCacheUnavailable, queued.Err())
 		}

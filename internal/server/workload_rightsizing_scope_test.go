@@ -299,7 +299,7 @@ func TestSizingInjectedSidecarWithSharedLimit(t *testing.T) {
 
 func TestSizingInventoryExplicitNamespaceRechecksAccess(t *testing.T) {
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"old"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"old"}})
 	r := requestWithUser("GET", "/api/agent/workload-rightsizing-inventory?namespace=team", &auth.User{Username: "alice"})
 	scheme := runtime.NewScheme()
 	if err := appsv1.AddToScheme(scheme); err != nil {
@@ -334,7 +334,7 @@ func TestSizingInventoryWithoutNamespaceDiscovery(t *testing.T) {
 	previous := k8s.SetTestClient(nil)
 	t.Cleanup(func() { k8s.SetTestClient(previous) })
 	s := newAuthServer(auth.Config{Mode: "proxy"})
-	s.permCache.Set("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"seed"}})
+	s.seedUserPerms("alice", nil, &auth.UserPermissions{AllowedNamespaces: []string{"seed"}})
 	r := requestWithUser("GET", "/api/agent/workload-rightsizing-inventory", &auth.User{Username: "alice"})
 	scheme := runtime.NewScheme()
 	if err := appsv1.AddToScheme(scheme); err != nil {

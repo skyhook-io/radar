@@ -143,7 +143,7 @@ func TestResolveMutationGVRAcceptsBuiltinAliasesWithoutGroup(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.kind, func(t *testing.T) {
-			got, namespaced, err := resolveMutationGVR(tc.kind, "")
+			got, namespaced, err := resolveMutationGVR(context.Background(), tc.kind, "")
 			if err != nil {
 				t.Fatalf("resolveMutationGVR(%q): %v", tc.kind, err)
 			}

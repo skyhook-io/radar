@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -20,10 +19,8 @@ import (
 	"github.com/skyhook-io/radar/internal/ai"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/internal/opencost"
-	prometheuspkg "github.com/skyhook-io/radar/internal/prometheus"
-	"github.com/skyhook-io/radar/internal/traffic"
 	"github.com/skyhook-io/radar/internal/usagedata"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/packages"
@@ -176,12 +173,13 @@ func (s *Server) usageShared() bool {
 // kube-system namespace UID (stable per cluster, meaningless outside it); the
 // collector hashes it before storing and never sends it.
 func clusterSample() (string, usagedata.ClusterShape, bool) {
-	cache := k8s.GetResourceCache()
+	ctx, cancel := context.WithTimeout(k8s.CaptureConnection(context.Background()), 10*time.Second)
+	defer cancel()
+	conn := k8s.ConnectionFrom(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return "", usagedata.ClusterShape{}, false
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	info, err := k8s.GetClusterInfo(ctx)
 	if err != nil {
 		return "", usagedata.ClusterShape{}, false
@@ -193,7 +191,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		}
 	}
 	if key == "" {
-		if cfg := k8s.GetConfig(); cfg != nil {
+		if cfg := conn.Config(); cfg != nil {
 			key = cfg.Host
 		}
 	}
@@ -204,7 +202,7 @@ func clusterSample() (string, usagedata.ClusterShape, bool) {
 		KubernetesVersion: usagedata.MinorVersion(info.KubernetesVersion),
 		Platform:          platformName(info.Platform),
 		Nodes:             usagedata.Bucket(info.NodeCount),
-		Integrations:      servedIntegrations(),
+		Integrations:      servedIntegrations(conn.Discovery()),
 	}, true
 }
 
@@ -226,14 +224,15 @@ func (s *Server) usageSetup() usagedata.Setup {
 	if s.effectiveConfig != nil && s.effectiveConfig.TimelineStorage != "" {
 		timeline = s.effectiveConfig.TimelineStorage
 	}
+	set := connectionruntime.Capture(context.Background())
 	return usagedata.Setup{
 		AuthMode:        authMode,
 		TimelineStorage: timeline,
 		MCPEnabled:      s.mcpEnabled(),
-		Prometheus:      prometheuspkg.ConnectionSource(),
-		CostSource:      string(opencost.ConfigSnapshot().Source),
+		Prometheus:      set.Metrics.ConnectionSource(),
+		CostSource:      string(set.Cost.ConfigSnapshot().Source),
 		AIConfigured:    s.aiConfigured(),
-		TrafficSource:   usageTrafficSource(),
+		TrafficSource:   usagedata.TrafficSource(set.Traffic.SourceSnapshot()),
 	}
 }
 
@@ -263,24 +262,6 @@ func anyAgentSetUp(agents []ai.AgentInfo, consentGiven func(surface string) bool
 		}
 	}
 	return false
-}
-
-// lastUsageTrafficSource is the traffic source last read, reported while
-// detection holds the traffic manager.
-var lastUsageTrafficSource atomic.Value
-
-func usageTrafficSource() string {
-	m := traffic.GetManager()
-	if m == nil {
-		return "none"
-	}
-	name, ok := m.ActiveSourceNameIfIdle()
-	if ok {
-		lastUsageTrafficSource.Store(name)
-	} else {
-		name, _ = lastUsageTrafficSource.Load().(string)
-	}
-	return usagedata.TrafficSource(name)
 }
 
 // Replaced in tests, which can't turn the process-wide collector on.
@@ -331,8 +312,7 @@ func (s *Server) usageMiddleware(next http.Handler) http.Handler {
 // servedIntegrations names the known integrations whose API groups the
 // cluster serves. Only groups in the curated map are reported; an unknown
 // group can be a customer's own API and its name must never leave.
-func servedIntegrations() []string {
-	d := k8s.GetResourceDiscovery()
+func servedIntegrations(d *k8s.ResourceDiscovery) []string {
 	if d == nil {
 		return nil
 	}

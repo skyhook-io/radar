@@ -19,7 +19,7 @@ func TestRedactPolicyRefsPerCaller(t *testing.T) {
 	perms.SetCanI("list", "networking.k8s.io", "networkpolicies", "shop", true)
 	perms.SetCanI("list", "cilium.io", "ciliumnetworkpolicies", "shop", false)
 	perms.SetCanI("list", "cilium.io", "ciliumclusterwidenetworkpolicies", "", false)
-	env.srv.permCache.Set("reader", nil, perms)
+	env.srv.seedUserPerms("reader", nil, perms)
 
 	req, _ := http.NewRequest("GET", "/", nil)
 	user := &auth.User{Username: "reader"}

@@ -36,7 +36,7 @@ func (c *Connection) initMetricsHistory() {
 	if c.metricsClosed || c.metricsHistory.Load() != nil {
 		return
 	}
-	store := k8score.NewMetricsHistoryStoreWithResolver(c.Dynamic(), c.resolveMetricsGVR)
+	store := k8score.NewMetricsHistoryStoreWithResolver(c.Dynamic(), c.ResolveMetricsGVR)
 	store.Namespaces = RBACNamespaces
 	store.OnError = errorlog.Record
 	store.Start()

@@ -23,10 +23,15 @@ import (
 func TestNodeCertificateResourceSurfacesAndPermissions(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
 	timeline.ResetStore()
-	t.Cleanup(timeline.ResetStore)
 	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		timeline.ResetStore()
+		if err := timeline.InitStore(timeline.DefaultStoreConfig()); err != nil {
+			t.Errorf("restore timeline store: %v", err)
+		}
+	})
 	timeline.SetObservationStartForTest(now.Add(-24 * time.Hour))
 	var objects []runtime.Object
 	for _, tc := range []struct {
@@ -45,7 +50,7 @@ func TestNodeCertificateResourceSurfacesAndPermissions(t *testing.T) {
 	permissions.SetCanI("list", "", "nodes", "", true)
 	// Normalized Node history follows list-nodes, independently of raw Event access.
 	permissions.SetCanI("list", "", "events", "default", false)
-	s.permCache.Set("pg-user", nil, permissions)
+	s.seedUserPerms("pg-user", nil, permissions)
 	for _, tc := range []struct {
 		name, state string
 		severity    issuesapi.Severity

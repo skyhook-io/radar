@@ -83,8 +83,9 @@ func (m *capacityIssueMemo) clear() {
 }
 
 func (s *Server) capacityIssuesForRequest(r *http.Request) capacityIssueProjection {
-	contextName := k8s.GetContextName()
-	provider := issues.NewCacheProvider()
+	conn := k8s.BoundOrCurrent(r.Context())
+	contextName := conn.ContextName()
+	provider := issues.NewCacheProviderFor(conn)
 	if provider == nil {
 		return newCapacityIssueProjection(nil, false)
 	}
@@ -104,11 +105,9 @@ func (s *Server) capacityIssuesForRequest(r *http.Request) capacityIssueProjecti
 		}
 		return capacity
 	}, func() bool {
-		conn := k8s.Current()
-		return contextName == conn.ContextName() &&
-			resource == k8s.GetResourceCache() &&
-			dynamic == k8s.GetDynamicResourceCache() &&
-			discovery == conn.Discovery()
+		return k8s.StillBound(r.Context()) &&
+			resource == conn.ResourceCache() &&
+			dynamic == conn.DynamicResourceCache()
 	})
 	if !available {
 		return newCapacityIssueProjection(nil, false)

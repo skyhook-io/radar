@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"net/http"
@@ -106,8 +107,7 @@ type WhoamiResponse struct {
 // buildRBACIndex builds (or returns a cached) RBAC index from the four
 // cached lister snapshots. Returns nil if any required lister is unavailable
 // (informers not started, kind disabled). Callers must check.
-func (s *Server) buildRBACIndex() *rbac.Index {
-	cache := k8s.GetResourceCache()
+func (s *Server) buildRBACIndex(ctx context.Context, cache *k8s.ResourceCache) *rbac.Index {
 	if cache == nil {
 		return nil
 	}
@@ -131,7 +131,7 @@ func (s *Server) buildRBACIndex() *rbac.Index {
 		return rbac.BuildIndex(roles, clusterRoles, roleBindings, clusterRoleBindings)
 	}
 
-	if s.rbacMemo != nil {
+	if s.rbacMemo != nil && k8s.StillBound(ctx) {
 		return s.rbacMemo.Get(build)
 	}
 	return build()
@@ -201,7 +201,8 @@ func (s *Server) handleRBACSubject(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	idx := s.buildRBACIndex()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
+	idx := s.buildRBACIndex(r.Context(), cache)
 	if idx == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "RBAC cache not available (informers not synced or RBAC reads disabled for the Radar SA)")
 		return
@@ -222,7 +223,7 @@ func (s *Server) handleRBACSubject(w http.ResponseWriter, r *http.Request) {
 	// with list-rolebindings but no list-pods in (e.g.) kube-system could
 	// enumerate pod names by querying SAs there.
 	if subj.Kind == "ServiceAccount" && s.canRead(r, "", "pods", subj.Namespace, "list") {
-		resp.UsedByPods = podsUsingServiceAccount(subj)
+		resp.UsedByPods = podsUsingServiceAccount(cache, subj)
 	}
 	// Group bindings: directs are returned flat; inherited ones bucket
 	// by InheritedFromGroup so the UI can render a single collapsible
@@ -312,7 +313,8 @@ func (s *Server) handleRBACRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	idx := s.buildRBACIndex()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
+	idx := s.buildRBACIndex(r.Context(), cache)
 	if idx == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "RBAC cache not available")
 		return
@@ -325,7 +327,6 @@ func (s *Server) handleRBACRole(w http.ResponseWriter, r *http.Request) {
 	// back up in the lister cache. The index only stores BindingRef
 	// (kind/ns/name/roleRef), not subjects, because most callers don't
 	// need them and we want the index lean.
-	cache := k8s.GetResourceCache()
 	out := RoleResponse{Role: ref, Bindings: []BindingWithSubjects{}}
 	for _, b := range bindings {
 		out.Bindings = append(out.Bindings, withSubjects(cache, b))
@@ -342,12 +343,8 @@ func (s *Server) handleRBACRole(w http.ResponseWriter, r *http.Request) {
 // because Pods churn faster than RBAC. If this turns into a hot path we can
 // build a per-SA inverted index, but for typical SAs (a handful of pods) the
 // linear walk is well under a millisecond.
-func podsUsingServiceAccount(subj rbac.Subject) []PodRef {
-	if subj.Kind != "ServiceAccount" {
-		return nil
-	}
-	cache := k8s.GetResourceCache()
-	if cache == nil {
+func podsUsingServiceAccount(cache *k8s.ResourceCache, subj rbac.Subject) []PodRef {
+	if subj.Kind != "ServiceAccount" || cache == nil {
 		return nil
 	}
 	pods := cache.Pods()
@@ -401,7 +398,8 @@ func (s *Server) handleRBACNamespace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	idx := s.buildRBACIndex()
+	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
+	idx := s.buildRBACIndex(r.Context(), cache)
 	if idx == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "RBAC cache not available")
 		return
@@ -415,7 +413,6 @@ func (s *Server) handleRBACNamespace(w http.ResponseWriter, r *http.Request) {
 		ClusterRoleBindingsWithLocalSubject: []BindingWithSubjects{},
 	}
 
-	cache := k8s.GetResourceCache()
 	for _, b := range nb.RoleBindings {
 		resp.RoleBindings = append(resp.RoleBindings, withSubjects(cache, b))
 	}

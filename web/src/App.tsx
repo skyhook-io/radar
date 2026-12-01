@@ -9,6 +9,7 @@ import { HomeView } from './components/home/HomeView'
 import { DebugOverlay } from './components/DebugOverlay'
 import { GlobalDiagnoseButton } from './components/diagnose/LocalDiagnoseAction'
 import { switchInProgress } from './api/contextSwitch'
+import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
@@ -56,6 +57,7 @@ import { ConnectionProvider, useConnection, refreshQueriesAfterReconnect } from 
 import { DisconnectedView, FailedSwitchView } from './components/SwitchAwareConnectionError'
 import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
+import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
 import { RadarUpgradeProvider } from './context/RadarUpgrade'
 import { UserMenu } from './components/UserMenu'
@@ -147,7 +149,7 @@ type ExtendedMainView = MainView | 'traffic' | 'cost' | 'capacity' | 'cnpg' | 'v
 // Views that have been laid out for phone width (640px and below). The rest
 // keep their desktop width on a phone and scroll sideways; add a view here in
 // the PR that gives it a phone layout.
-const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity'])
+const PHONE_READY_VIEWS: ReadonlySet<ExtendedMainView> = new Set<ExtendedMainView>(['issues', 'resources', 'helm', 'home', 'topology', 'capacity', 'investigations'])
 
 // Extract view from URL path
 function getViewFromPath(pathname: string): ExtendedMainView {
@@ -382,6 +384,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     dismissForNavigation: dismissDiagnoseForNavigation,
     contentGutter,
     maximized: diagnoseMaximized,
+    fullWidthForced: diagnoseFillsViewport,
   } = useDiagnoseLayout()
   // Hand off to a host-owned URL. The host's `onHostNavigate` (Radar Cloud's
   // cross-tree swap) navigates same-document so the chrome morphs instead of
@@ -716,6 +719,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // Views with a deliberate phone layout. On a phone every other view keeps
   // its desktop width and scrolls sideways rather than squeezing.
   const phoneScroll = isMobile && !PHONE_READY_VIEWS.has(mainView)
+  // Investigations own their responsive panes. A narrow embedded window can
+  // have a fine pointer (or a tablet keyboard); the host width is the boundary.
+  const investigationFillsHost = embedded && (
+    mainView === 'investigations' || (diagnoseOpen && (diagnoseMaximized || diagnoseFillsViewport))
+  )
 
   // On a history Pop (back/forward) the URL is authoritative. The URL-write
   // effect, running with not-yet-synced state, would otherwise write the stale
@@ -1441,9 +1449,11 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const syncProgressLabel = connection.syncStatus
     ? `Loading cluster data — ${connection.syncStatus.criticalSynced + connection.syncStatus.deferredSynced} of ${connection.syncStatus.criticalTotal + connection.syncStatus.deferredTotal} ready`
     : 'Connecting'
+  const apiUnreachable = clusterConnected && Boolean(connection.apiUnreachableSince)
   const headerConnectionLabel =
     clusterConnectionState === 'disconnected' ? 'Disconnected' :
     clusterConnectionState === 'connecting' ? syncProgressLabel :
+    apiUnreachable ? "Can't reach the API server" :
     liveUpdatesDisconnected ? 'Live updates disconnected' :
     clusterLoadState.loading ? `Connected — ${clusterLoadState.message}` :
     crdDiscoveryStatus === 'discovering' ? 'Connected — discovering Custom Resources...' :
@@ -1451,6 +1461,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const headerConnectionDisplayLabel =
     clusterConnectionState === 'disconnected' ? 'Disconnected' :
     clusterConnectionState === 'connecting' ? syncProgressLabel :
+    apiUnreachable ? 'API server unreachable' :
     liveUpdatesDisconnected ? 'Live updates disconnected' :
     showClusterWarmupLabel ? clusterLoadState.message :
     crdDiscoveryStatus === 'discovering' ? 'Discovering Custom Resources…' :
@@ -1938,8 +1949,8 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         scroll sideways at desktop width instead (see PHONE_READY_VIEWS). */}
     <div
       className={`relative flex bg-theme-base ${navCustomization.embedded ? 'h-full min-h-0' : 'h-screen'}`}
-      style={{ minWidth: isMobile && mainView === 'issues'
-        ? 0 // Issue rows adapt to the space beside the rail, even on a 360px phone.
+      style={{ minWidth: investigationFillsHost || (isMobile && mainView === 'issues')
+        ? 0 // Embedded investigations fill the host; mobile issue rows adapt beside the rail.
         : (isMobile ? 360 : 800) + (showNavRail ? (navRailEffectivePinned ? 176 : 56) : 0) }}
     >
       {showNavRail && (
@@ -2003,7 +2014,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                   className={`block w-2.5 h-2.5 shrink-0 rounded-full ${
                     clusterConnectionState === 'disconnected' || liveUpdatesDisconnected
                       ? 'bg-red-500'
-                      : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
+                      : apiUnreachable
+                        ? 'bg-amber-400'
+                        : clusterConnectionState === 'connecting' || crdDiscoveryStatus === 'discovering' || clusterLoadState.loading
                         ? 'bg-amber-400 animate-pulse'
                         : 'bg-green-500'
                   }`}
@@ -2213,6 +2226,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
       {dismissed && <p className="m-auto text-sm text-theme-text-secondary">{contextSwitch?.phase === 'stopping' ? 'Stopping the switch…' : 'The switch is still running. Resources will appear when the cluster is ready.'}</p>}
       {contentReady && <NoClusterAccessBanner />}
+      {contentReady && connection.apiUnreachableSince && <APIUnreachableBanner since={connection.apiUnreachableSince} />}
       {/* Main content - only show when connected and authenticated */}
       {/* inert while a fullscreen detail overlay covers the views — keeps the
           retained background list out of the focus order + a11y tree (the visual
@@ -2787,7 +2801,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
       <CapabilitiesProvider>
         <RadarUpgradeProvider>
           <ContextSwitchProvider>
-            <DockProvider>
+            <DockProvider connectionId={connectionHeaderValue}>
               <KeyboardShortcutProvider>
                 <AppInner
                   manageDocumentTitle={manageDocumentTitle}

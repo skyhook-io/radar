@@ -201,15 +201,17 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 		Namespace: r.URL.Query().Get("namespace"),
 		PodName:   r.URL.Query().Get("pod"),
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	if auth.UserFromContext(r.Context()) == nil {
 		if pullSecrets := r.URL.Query().Get("pullSecrets"); pullSecrets != "" {
 			req.PullSecretNames = strings.Split(pullSecrets, ",")
 		}
-		if pod := cachedPod(req.Namespace, req.PodName); pod != nil {
+		cache := conn.ResourceCache()
+		if pod := cachedPod(cache, req.Namespace, req.PodName); pod != nil {
 			if len(req.PullSecretNames) == 0 {
-				req.PullSecretNames = podPullSecrets(pod)
+				req.PullSecretNames = podPullSecrets(r.Context(), cache, pod)
 			}
-			if c, ok := findContainerImage(pod, image); ok {
+			if c, ok := findContainerImage(cache, pod, image); ok {
 				req.nodeOnly = c.nodeOnly
 				req = pinToPulledDigest(req, c.pinned)
 			}
@@ -237,7 +239,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 		writeError(w, http.StatusForbidden, "rbac_denied: requires get pods in namespace "+req.Namespace)
 		return req, false
 	}
-	cache, readiness := k8s.ReadableCacheForKind("pods")
+	cache, readiness := conn.ReadableCacheForKind("pods")
 	if cache == nil {
 		writeError(w, http.StatusServiceUnavailable, "Pod cache is unavailable")
 		return req, false
@@ -262,7 +264,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 		}
 		return req, false
 	}
-	c, ok := findContainerImage(pod, image)
+	c, ok := findContainerImage(cache, pod, image)
 	if !ok {
 		writeError(w, http.StatusForbidden, "image is not used by pod "+req.Namespace+"/"+req.PodName)
 		return req, false
@@ -276,7 +278,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 		allowed, authoritative := h.authorizeSecret(r, req.Namespace, secretName)
 		return allowed && authoritative
 	}
-	req.keychain = getPodKeychain(req.Namespace, pod, false, canUseSecret)
+	req.keychain = getPodKeychain(cache, req.Namespace, pod, false, canUseSecret)
 	// Exec holders may also use Radar's own registry credentials, but only for
 	// the digest the kubelet already pulled for this container: a tag can move,
 	// and a Pod that never pulled its image proves nothing. The tag fallback
@@ -284,7 +286,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	if c.pinned != "" && h.authorizeExec != nil {
 		if allowed, authoritative := h.authorizeExec(r, req.Namespace); allowed && authoritative {
 			req = pinToPulledDigest(req, c.pinned)
-			req.keychain = getPodKeychain(req.Namespace, pod, true, canUseSecret)
+			req.keychain = getPodKeychain(cache, req.Namespace, pod, true, canUseSecret)
 		}
 	}
 	return req, true
@@ -358,7 +360,7 @@ type containerImage struct {
 
 // findContainerImage finds the containers running image, named by their spec
 // image or the reference the kubelet recorded.
-func findContainerImage(pod *corev1.Pod, image string) (containerImage, bool) {
+func findContainerImage(cache *k8s.ResourceCache, pod *corev1.Pod, image string) (containerImage, bool) {
 	specImages := map[string]string{}
 	for _, containers := range [][]corev1.Container{pod.Spec.InitContainers, pod.Spec.Containers} {
 		for _, container := range containers {
@@ -384,7 +386,7 @@ func findContainerImage(pod *corev1.Pod, image string) (containerImage, bool) {
 			if spec != image && !(recorded && imageID == image) {
 				continue
 			}
-			match := containerImage{nodeOnly: strings.HasPrefix(imageID, "sha256:") && nodeRecordsPulledDigests(pod.Spec.NodeName)}
+			match := containerImage{nodeOnly: strings.HasPrefix(imageID, "sha256:") && nodeRecordsPulledDigests(cache, pod.Spec.NodeName)}
 			if recorded && sameRepository(spec, imageID) {
 				match.pinned = imageID
 			}
@@ -432,8 +434,7 @@ func sameRepository(spec, recorded string) bool {
 // repository digest for an image it pulls, so an image without one was put
 // on the node some other way. CRI-O reports a bare image ID even for pulled
 // images, so it doesn't qualify.
-func nodeRecordsPulledDigests(nodeName string) bool {
-	cache := k8s.GetResourceCache()
+func nodeRecordsPulledDigests(cache *k8s.ResourceCache, nodeName string) bool {
 	if cache == nil || nodeName == "" {
 		return false
 	}

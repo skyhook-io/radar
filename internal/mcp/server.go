@@ -10,6 +10,7 @@ import (
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/skyhook-io/radar/internal/investigationrefs"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/version"
 	"github.com/skyhook-io/radar/pkg/investigation"
 )
@@ -38,11 +39,21 @@ func newServer(includeWrites, includeExec bool, instructions string) *mcpsdk.Ser
 	// name is an unrecoverable dead end for an agent. See toolparams.go.
 	server.AddReceivingMiddleware(paramRepairMiddlewareFor(paramRegistry))
 	server.AddReceivingMiddleware(hideVulnerabilitiesWithoutTrivy)
+	// Each call wraps the handler built so far, so this one runs first and every
+	// middleware above it, the vulnerability filter included, reads the same
+	// connection as the tool.
+	server.AddReceivingMiddleware(bindConnectionMiddleware)
 
 	registerTools(server, includeWrites, includeExec, paramRegistry)
 	registerResources(server)
 
 	return server
+}
+
+func bindConnectionMiddleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
+	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+		return next(k8s.CaptureConnection(ctx), method, req)
+	}
 }
 
 // privateCacheScope marks every cacheable result (server/discover, the list

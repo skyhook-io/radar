@@ -122,7 +122,7 @@ func TestOwnershipSummariesUseCanonicalAnswers(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			owners := k8s.NewAgentOwnership(func(*ownership.Catalog) ownership.Access { return tc.access })
+			owners := k8s.NewAgentOwnership(k8s.Current(), func(*ownership.Catalog) ownership.Access { return tc.access })
 			build := BuilderFromIndexes(ctx, nil, nil, nil, owners)
 			meta := tc.obj.(metav1.Object)
 			group := ""
@@ -164,7 +164,7 @@ func TestOwnershipSummariesUseCanonicalAnswers(t *testing.T) {
 		stopStuck()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
-		owners := k8s.NewAgentOwnership(func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() })
+		owners := k8s.NewAgentOwnership(k8s.Current(), func(*ownership.Catalog) ownership.Access { return ownership.Unrestricted() })
 		got := BuilderFromIndexes(ctx, nil, nil, nil, owners)(secret, nil, "", "Secret", "shop", "tls")
 		if got == nil || got.ManagedBy == nil || got.ManagedBy.Kind != "Certificate" || len(got.Omitted) != 0 {
 			t.Fatalf("waited on another caller's lookup: %+v", got)

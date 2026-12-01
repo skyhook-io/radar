@@ -72,7 +72,7 @@ func TestProxyAuth_PlainReadsIgnoreSavedPick(t *testing.T) {
 		for _, ns := range perms.AllowedNamespaces {
 			perms.SetCanI("list", "apps", "deployments", ns, true)
 		}
-		env.srv.permCache.Set(user, nil, perms)
+		env.srv.seedUserPerms(user, nil, perms)
 		// The pick goes through the UI's own POST, so this is the state a
 		// browser session leaves behind.
 		resp := env.authPost(t, "/api/cluster/namespace", user, "", `{"namespaces":["broken"]}`)
@@ -201,8 +201,8 @@ func TestProxyAuth_ConfiguredNamespacesDoNotNarrowSystemReads(t *testing.T) {
 
 	env := newAuthTestServer(t)
 	const system = "radar:system:alerts:test"
-	env.srv.permCache.Set(system, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
-	env.srv.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	env.srv.seedUserPerms(system, nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	env.srv.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 
 	issues := func(body []byte) []string {
 		var out []string
@@ -268,7 +268,7 @@ func TestProxyAuth_PlainReadsKeepForcedCacheScope(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("root", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	env.srv.seedUserPerms("root", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 
 	hits := func(path string) []string {
 		t.Helper()
@@ -360,7 +360,7 @@ func TestProxyAuth_PinIsNotRevealedToGuesses(t *testing.T) {
 		for _, ns := range namespaces {
 			perms.SetCanI("list", "apps", "deployments", ns, true)
 		}
-		env.srv.permCache.Set(user, nil, perms)
+		env.srv.seedUserPerms(user, nil, perms)
 	}
 	code := func(user, ns string) (int, string) {
 		t.Helper()
@@ -394,7 +394,7 @@ func TestProxyAuth_MissingNamespaceIsNotFound(t *testing.T) {
 	prevCtx := k8s.SetTestContextName("test-ctx")
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("root", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
+	env.srv.seedUserPerms("root", nil, &pkgauth.UserPermissions{AllowedNamespaces: nil})
 	type body struct {
 		Error     string `json:"error"`
 		ErrorCode string `json:"error_code"`
@@ -456,7 +456,7 @@ func TestProxyAuth_MissingNamespaceIsOneGapForExactKinds(t *testing.T) {
 	perms.SetCanI("list", "", "secrets", "", false)
 	perms.SetCanI("list", "", "secrets", "default", true)
 	perms.SetCanI("list", "", "secrets", "ghost", false)
-	env.srv.permCache.Set("root", nil, perms)
+	env.srv.seedUserPerms("root", nil, perms)
 	resp := env.authGet(t, "/api/resources/secrets?namespaces=default,ghost", "root", "")
 	defer func() { _ = resp.Body.Close() }()
 	var list testResourceListEnvelope

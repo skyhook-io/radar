@@ -199,11 +199,17 @@ export function apiFetch(
       }
 
       let authMode: string | undefined;
+      let errorCode: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      if (!authMode && errorCode === "identity_required") {
+        return response;
       }
 
       if (authMode === "oidc") {
@@ -254,6 +260,10 @@ export class ApiError extends Error {
     this.data = data;
     this.unknownRoute = options?.unknownRoute ?? false;
   }
+}
+
+export function shouldRetryReplacedMember(failureCount: number, error: unknown): boolean {
+  return failureCount < 1 && error instanceof ApiError && (error.status === 409 || error.status === 503);
 }
 
 export function isForbiddenError(error: unknown): boolean {
@@ -4739,6 +4749,8 @@ export function useRightsizingScan(namespaces: string[], context = "") {
     if (inaccessible) {
       previous.current = null;
       queryClient.setQueryData(cache.queryKey, null);
+    } else if (current === null) {
+      previous.current = null;
     } else if (current && current.coverage.workloadsEvaluated > 0) {
       previous.current = { scope, result: current };
     }

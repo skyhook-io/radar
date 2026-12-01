@@ -315,3 +315,47 @@ func TestCNPGPDBInventoryMustCoverTheNamespace(t *testing.T) {
 		t.Fatal("no cache is not complete")
 	}
 }
+
+func setCacheOwnerForTest(cache *ResourceCache, conn *Connection) {
+	cache.owner = conn
+}
+
+func TestDetectCNPGPrimaryPDBReadsOwnerConnectionDynamicCache(t *testing.T) {
+	t.Cleanup(ResetTestState)
+	t.Cleanup(ResetTestDynamicState)
+
+	// Connection A has a healthy 2-instance CNPG Cluster, so its primary PDB is
+	// classified as expected.
+	if err := NewCNPGPDBTestFixture(2).Install(""); err != nil {
+		t.Fatal(err)
+	}
+	connA := Current()
+	cacheA := GetResourceCache()
+	setCacheOwnerForTest(cacheA, connA)
+	t.Cleanup(func() {
+		connA.closeDynamicResourceCache()
+		connA.closeResourceCache()
+	})
+
+	// Install connection B as Current() with a single-instance Cluster of the
+	// same name so a detector reading the installed dynamic cache would
+	// misclassify A's HA budget as single-instance.
+	clientMu.Lock()
+	installedConn.Store(&Connection{contextName: "cluster-b"})
+	clientMu.Unlock()
+	if err := NewCNPGPDBTestFixture(1).Install(""); err != nil {
+		t.Fatal(err)
+	}
+	if Current() == connA {
+		t.Fatal("connection B was not installed")
+	}
+
+	problems := DetectProblemsInScope(cacheA, cnpgTestNS, nil)
+	got, ok := lookupProblem(problems, "PodDisruptionBudget", "pg-primary", "Voluntary evictions blocked")
+	if !ok {
+		t.Fatalf("PDB warning missing: %+v", problems)
+	}
+	if !got.ExpectedWhenVerified {
+		t.Fatalf("detector on connection A's cache did not read A's dynamic cache while B is installed: %+v", got)
+	}
+}

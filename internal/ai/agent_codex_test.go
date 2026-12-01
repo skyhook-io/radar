@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"slices"
 	"strings"
 	"testing"
 
@@ -260,6 +261,52 @@ func TestCodexPromptGoesOverStdin(t *testing.T) {
 		b, _ := io.ReadAll(cmd.Stdin)
 		if got, want := string(b), "framing\n\n"+prompt; got != want {
 			t.Errorf("session %q: stdin = %q, want %q", session, got, want)
+		}
+	}
+}
+
+// codex exec never asks for approval, so it refuses MCP tools marked
+// destructive unless each is approved up front. Only an apply turn may approve
+// them, and only the write tools Diagnose applies with.
+func TestCodexApprovesWriteToolsOnlyOnApplyTurns(t *testing.T) {
+	a := &codexAgent{bin: "codex"}
+	for _, tc := range []struct {
+		name  string
+		spec  turnSpec
+		apply bool
+	}{
+		{"apply", turnSpec{mcpURL: "http://localhost:1/mcp-apply", apply: true}, true},
+		{"fresh read", turnSpec{mcpURL: "http://localhost:1/mcp-investigation?scope=x"}, false},
+		{"resumed read", turnSpec{mcpURL: "http://localhost:1/mcp-investigation?scope=x", sessionID: "s1"}, false},
+	} {
+		for _, profile := range []ExecutionProfile{ExecutionProfileSafeguarded, ExecutionProfileFullLocal} {
+			t.Run(tc.name+"/"+string(profile), func(t *testing.T) {
+				spec := tc.spec
+				spec.prompt, spec.profile = "go", profile
+				cmd, cleanup, err := a.command(context.Background(), spec)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer cleanup()
+				var approved []string
+				for i := 0; i+1 < len(cmd.Args); i++ {
+					if cmd.Args[i] == "-c" && strings.Contains(cmd.Args[i+1], "approval_mode") {
+						approved = append(approved, cmd.Args[i+1])
+					}
+				}
+				var want []string
+				if tc.apply {
+					for _, tool := range investigation.WriteTools {
+						want = append(want, `mcp_servers.radar.tools.`+tool+`.approval_mode="approve"`)
+					}
+				}
+				if !slices.Equal(approved, want) {
+					t.Fatalf("approvals = %q, want %q", approved, want)
+				}
+				if tc.apply && !slices.Contains(approved, `mcp_servers.radar.tools.patch_resource.approval_mode="approve"`) {
+					t.Fatalf("apply turn must approve patch_resource: %q", approved)
+				}
+			})
 		}
 	}
 }

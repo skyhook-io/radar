@@ -92,7 +92,7 @@ func (s *Server) handleSealedSecretsCert(w http.ResponseWriter, r *http.Request)
 		s.writeError(w, http.StatusBadRequest, "invalid namespace")
 		return
 	}
-	conn := k8s.Current()
+	conn := k8s.BoundOrCurrent(r.Context())
 	cache, discovery, dynamic := conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
 	if cache == nil || discovery == nil {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), "Sealed Secrets discovery is not ready; retry shortly")
@@ -168,7 +168,7 @@ func (s *Server) handleSealedSecretsCert(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	certPEM, fingerprint, fetchErr := fetchSealedSecretsCert(r.Context(), client, url)
-	if operation.Err() != nil || k8s.Current() != conn || !k8s.IsConnected() {
+	if operation.Err() != nil || !k8s.StillBound(r.Context()) || !k8s.IsConnected() {
 		s.writeErrorCode(w, http.StatusConflict, string(readreason.ConnectionChanged), "Cluster connection changed; retry")
 		return
 	}

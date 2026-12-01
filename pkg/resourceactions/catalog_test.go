@@ -1,0 +1,271 @@
+package resourceactions
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
+	wantIDs := []ActionID{
+		ActionDaemonSetRestart,
+		ActionDeploymentPause,
+		ActionDeploymentRestart,
+		ActionDeploymentResume,
+		ActionDeploymentRollback,
+		ActionDeploymentScale,
+		ActionStatefulSetRestart,
+		ActionStatefulSetScale,
+		ActionRolloutRestart,
+		ActionRolloutScale,
+		ActionCronJobResume,
+		ActionCronJobSuspend,
+		ActionCronJobTrigger,
+		ActionPodEvict,
+	}
+	if len(wantIDs) != 14 {
+		t.Fatalf("wantIDs count = %d, want 14", len(wantIDs))
+	}
+
+	baseline := Catalog()
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 14 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/14", baseline.ContractVersion, len(baseline.Actions))
+	}
+	gotIDs := make([]ActionID, len(baseline.Actions))
+	for i, entry := range baseline.Actions {
+		gotIDs[i] = entry.ID
+		key, ok := ParseActionID(entry.ID)
+		if !ok || entry.Verb != key.Verb {
+			t.Errorf("catalog entry %q verb = %q, want %q", entry.ID, entry.Verb, key.Verb)
+		}
+	}
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("Catalog().Actions IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	// Mutating every mutable layer of returned catalog values must not affect future calls.
+	mutated := Catalog()
+	mutated.Actions[0].ID = "mutated/Kind/verb"
+	mutated.Actions[0].Verb = "tampered"
+	mutated.Actions[0].ParametersSchema["additionalProperties"] = true
+	mutated.Actions[0].ParametersSchema["injected"] = "bad"
+	if props, ok := mutated.Actions[0].ParametersSchema["properties"].(map[string]any); ok {
+		props["injected"] = map[string]any{"type": "string"}
+	}
+	scaleEntry, ok := LookupCatalogEntry(ActionDeploymentScale)
+	if !ok {
+		t.Fatal("LookupCatalogEntry(ActionDeploymentScale) returned false")
+	}
+	scaleEntry.ParametersSchema["required"].([]string)[0] = "tampered"
+	scaleEntry.ParametersSchema["properties"].(map[string]any)["replicas"].(map[string]any)["maximum"] = int64(999999)
+
+	after := Catalog()
+	if !reflect.DeepEqual(after, baseline) {
+		t.Fatalf("catalog mutated by caller:\nafter:    %#v\nbaseline: %#v", after, baseline)
+	}
+	if _, ok := LookupCatalogEntry("apps/Deployment/nonexistent"); ok {
+		t.Fatal("LookupCatalogEntry returned true for unknown action")
+	}
+}
+
+func TestValidateParametersAll14Actions(t *testing.T) {
+	for _, entry := range Catalog().Actions {
+		t.Run(string(entry.ID), func(t *testing.T) {
+			switch entry.ID {
+			case ActionDeploymentScale, ActionStatefulSetScale, ActionRolloutScale:
+				for _, valid := range []string{`{"replicas":0}`, `{"replicas":-0.0}`, `{"replicas":1.0}`, `{"replicas":1e0}`, `{"replicas":1.0e1}`, `{"replicas":1e2}`, `{"replicas":100e-2}`, `{"replicas":10000}`, `{"replicas":1e4}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{
+					``, `null`, `[]`, `{}`,
+					`{"replicas":-1}`, `{"replicas":10001}`, `{"replicas":2.5}`, `{"replicas":1e-1}`, `{"replicas":1.00000000000000001}`, `{"replicas":"2"}`,
+					`{"replicas":+2}`, `{"Replicas":2}`,
+					`{"replicas":2,"extra":1}`, `{"replicas":2,"replicas":3}`, `{"replicas":2}{"x":1}`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			case ActionDeploymentRollback:
+				for _, valid := range []string{`{"revision":1}`, `{"revision":1.0}`, `{"revision":1e0}`, `{"revision":1.0e1}`, `{"revision":1e1}`, `{"revision":42}`, `{"revision":9007199254740991}`, `{"revision":9.007199254740991e15}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{
+					``, `null`, `[]`, `{}`,
+					`{"revision":0}`, `{"revision":-0}`, `{"revision":-1}`, `{"revision":1.5}`, `{"revision":1e-1}`, `{"revision":9007199254740992}`, `{"revision":9007199254740993}`, `{"revision":9007199254740990.5}`, `{"revision":"2"}`,
+					`{"revision":+1}`, `{"Revision":2}`,
+					`{"revision":2,"extra":true}`, `{"revision":1,"revision":2}`, `{"revision":1} trailing`,
+				} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			default:
+				for _, valid := range []string{``, `   `, `{}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
+						t.Errorf("ValidateParameters(%s, %q) failed: %v", entry.ID, valid, err)
+					}
+				}
+				for _, invalid := range []string{`null`, `[]`, `"x"`, `{"a":1}`, `{}{}`} {
+					if err := ValidateParameters(entry.ID, json.RawMessage(invalid)); err == nil {
+						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
+					}
+				}
+			}
+		})
+	}
+
+	if err := ValidateParameters("apps/Deployment/unknown", json.RawMessage(`{}`)); err == nil {
+		t.Fatal("ValidateParameters accepted unknown ActionID")
+	}
+}
+
+func TestValidateTargetRefAndExecutionID(t *testing.T) {
+	if err := ValidateTargetRef(TargetRef{Namespace: "shop", Name: "web"}, ScopeNamespaced); err != nil {
+		t.Fatalf("valid namespaced target failed: %v", err)
+	}
+	// Path-segment validation must not broaden to strict DNS-label rules.
+	if err := ValidateTargetRef(TargetRef{Namespace: "shop", Name: "system:App_1.v2"}, ScopeNamespaced); err != nil {
+		t.Fatalf("legitimate non-DNS path segment target failed: %v", err)
+	}
+	if err := ValidateTargetRef(TargetRef{Name: "node-1"}, ScopeCluster); err != nil {
+		t.Fatalf("valid cluster target failed: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		target TargetRef
+		scope  TargetScope
+	}{
+		{"empty_name", TargetRef{Namespace: "shop"}, ScopeNamespaced},
+		{"padded_name", TargetRef{Namespace: "shop", Name: " web"}, ScopeNamespaced},
+		{"dot_name", TargetRef{Namespace: "shop", Name: "."}, ScopeNamespaced},
+		{"dotdot_name", TargetRef{Namespace: "shop", Name: ".."}, ScopeNamespaced},
+		{"slash_name", TargetRef{Namespace: "shop", Name: "web/scale"}, ScopeNamespaced},
+		{"percent_name", TargetRef{Namespace: "shop", Name: "web%2fscale"}, ScopeNamespaced},
+		{"missing_namespace", TargetRef{Name: "web"}, ScopeNamespaced},
+		{"padded_namespace", TargetRef{Namespace: "shop ", Name: "web"}, ScopeNamespaced},
+		{"dotdot_namespace", TargetRef{Namespace: "..", Name: "web"}, ScopeNamespaced},
+		{"slash_namespace", TargetRef{Namespace: "shop/other", Name: "web"}, ScopeNamespaced},
+		{"percent_namespace", TargetRef{Namespace: "shop%20ns", Name: "web"}, ScopeNamespaced},
+		{"cluster_with_namespace", TargetRef{Namespace: "default", Name: "node-1"}, ScopeCluster},
+		{"cluster_slash_name", TargetRef{Name: "node/1"}, ScopeCluster},
+		{"bad_scope", TargetRef{Name: "web"}, TargetScope("unknown")},
+	} {
+		if err := ValidateTargetRef(tc.target, tc.scope); err == nil {
+			t.Errorf("ValidateTargetRef(%s) unexpectedly succeeded", tc.name)
+		}
+	}
+
+	for _, valid := range []string{"exec-1", "aZ09_.:-", strings.Repeat("a", 128)} {
+		if err := ValidateExecutionID(valid); err != nil {
+			t.Errorf("ValidateExecutionID(%q) failed: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{"", strings.Repeat("a", 129), "exec 1", "exec/1", "exec\n1"} {
+		if err := ValidateExecutionID(invalid); err == nil {
+			t.Errorf("ValidateExecutionID(%q) unexpectedly succeeded", invalid)
+		}
+	}
+}
+
+func TestParameterIntegerRangeSchemaParityAndBoundedWork(t *testing.T) {
+	// Published JSON Schema bounds must match parser min/max exactly.
+	for _, tc := range []struct {
+		id      ActionID
+		field   string
+		wantMin int64
+		wantMax int64
+	}{
+		{ActionDeploymentScale, "replicas", 0, 10000},
+		{ActionStatefulSetScale, "replicas", 0, 10000},
+		{ActionRolloutScale, "replicas", 0, 10000},
+		{ActionDeploymentRollback, "revision", 1, 9007199254740991},
+	} {
+		entry, ok := LookupCatalogEntry(tc.id)
+		if !ok {
+			t.Fatalf("missing catalog entry %s", tc.id)
+		}
+		prop := entry.ParametersSchema["properties"].(map[string]any)[tc.field].(map[string]any)
+		if prop["type"] != "integer" || prop["minimum"] != tc.wantMin || prop["maximum"] != tc.wantMax {
+			t.Fatalf("%s schema.%s = %#v, want integer [%d, %d]", tc.id, tc.field, prop, tc.wantMin, tc.wantMax)
+		}
+		if err := ValidateParameters(tc.id, json.RawMessage(`{"`+tc.field+`":`+formatInt64(tc.wantMin)+`}`)); err != nil {
+			t.Fatalf("%s rejected schema minimum %d: %v", tc.id, tc.wantMin, err)
+		}
+		if err := ValidateParameters(tc.id, json.RawMessage(`{"`+tc.field+`":`+formatInt64(tc.wantMax)+`}`)); err != nil {
+			t.Fatalf("%s rejected schema maximum %d: %v", tc.id, tc.wantMax, err)
+		}
+		if err := ValidateParameters(tc.id, json.RawMessage(`{"`+tc.field+`":`+formatInt64(tc.wantMin-1)+`}`)); err == nil {
+			t.Fatalf("%s accepted below minimum %d", tc.id, tc.wantMin-1)
+		}
+		if err := ValidateParameters(tc.id, json.RawMessage(`{"`+tc.field+`":`+formatInt64(tc.wantMax+1)+`}`)); err == nil {
+			t.Fatalf("%s accepted above maximum %d", tc.id, tc.wantMax+1)
+		}
+	}
+
+	// Extreme exponents and huge digit counts stay bounded and exact without float64 rounding.
+	v, err := DecodeParameters(ActionDeploymentScale, json.RawMessage(`{"replicas":0e999999999999999999999999}`))
+	if err != nil || v.(ScaleParams).Replicas != 0 {
+		t.Fatalf("0e<huge> scale = (%v, %v), want 0", v, err)
+	}
+	v, err = DecodeParameters(ActionDeploymentScale, json.RawMessage(`{"replicas":-0e-999999999999999999999999}`))
+	if err != nil || v.(ScaleParams).Replicas != 0 {
+		t.Fatalf("-0e<-huge> scale = (%v, %v), want 0", v, err)
+	}
+	v, err = DecodeParameters(ActionDeploymentRollback, json.RawMessage(`{"revision":1e+000000000000000000001}`))
+	if err != nil || v.(RollbackParams).Revision != 10 {
+		t.Fatalf("leading-zero exponent rollback = (%v, %v), want 10", v, err)
+	}
+	v, err = DecodeParameters(ActionDeploymentRollback, json.RawMessage(`{"revision":0.`+strings.Repeat("0", 5000)+`1e5001}`))
+	if err != nil || v.(RollbackParams).Revision != 1 {
+		t.Fatalf("high-precision 1 rollback = (%v, %v), want 1", v, err)
+	}
+	v, err = DecodeParameters(ActionDeploymentRollback, json.RawMessage(`{"revision":1`+strings.Repeat("0", 5000)+`e-5000}`))
+	if err != nil || v.(RollbackParams).Revision != 1 {
+		t.Fatalf("cancelling-exponent 1 rollback = (%v, %v), want 1", v, err)
+	}
+	for _, bad := range []string{
+		`{"revision":1e999999999999999999999999}`,
+		`{"revision":1e+999999999999999999999999}`,
+		`{"revision":1e-999999999999999999999999}`,
+		`{"revision":1e9223372036854775807}`,
+		`{"revision":10e-9223372036854775808}`,
+		`{"revision":1.5e999999999999999999999999}`,
+		`{"revision":1` + strings.Repeat("0", 5000) + `}`,
+		`{"revision":9007199254740991.5}`,
+		`{"revision":9007199254740990.5}`,
+		`{"revision":1.00000000000000001}`,
+		`{"revision":9223372036854775807}`,
+		`{"revision":9223372036854775808}`,
+		`{"revision":9999999999999999999}`,
+	} {
+		if err := ValidateParameters(ActionDeploymentRollback, json.RawMessage(bad)); err == nil {
+			t.Errorf("ValidateParameters(rollback) accepted invalid/overflow input of len %d", len(bad))
+		}
+	}
+
+	// Direct int64 range boundaries for parseExactJSONInt64.
+	if got, err := parseExactJSONInt64("9223372036854775807"); err != nil || got != 9223372036854775807 {
+		t.Fatalf("parseExactJSONInt64(MaxInt64) = (%d, %v)", got, err)
+	}
+	if got, err := parseExactJSONInt64("-9223372036854775808"); err != nil || got != -9223372036854775808 {
+		t.Fatalf("parseExactJSONInt64(MinInt64) = (%d, %v)", got, err)
+	}
+	if _, err := parseExactJSONInt64("9223372036854775808"); err != errIntOutOfRange {
+		t.Fatalf("parseExactJSONInt64(MaxInt64+1) err = %v, want errIntOutOfRange", err)
+	}
+	if _, err := parseExactJSONInt64("-9223372036854775809"); err != errIntOutOfRange {
+		t.Fatalf("parseExactJSONInt64(MinInt64-1) err = %v, want errIntOutOfRange", err)
+	}
+}
+
+func formatInt64(n int64) string {
+	b, _ := json.Marshal(n)
+	return string(b)
+}

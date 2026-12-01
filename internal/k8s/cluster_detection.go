@@ -16,19 +16,19 @@ import (
 
 var nkpLookupTimeout = 2 * time.Second
 
-var (
-	nkpAPIMu         sync.Mutex
-	nkpAPIChecked    bool
-	nkpAPIAnswer     bool
-	nkpAPIGeneration uint64
-)
+type nkpAPIMemo struct {
+	mu         sync.Mutex
+	checked    bool
+	answer     bool
+	generation uint64
+}
 
-var (
-	serverVersionMu       sync.Mutex
-	cachedServerVersion   string
-	serverVersionInFlight *serverVersionRead
-	serverVersionFailedAt time.Time
-)
+type serverVersionMemo struct {
+	mu       sync.Mutex
+	cached   string
+	inFlight *serverVersionRead
+	failedAt time.Time
+}
 
 // serverVersionRetryAfter answers "" without a new read for a while after a
 // failure, so callers during an outage don't each wait out the client timeout.
@@ -37,76 +37,101 @@ const serverVersionRetryAfter = 5 * time.Second
 type serverVersionRead struct {
 	done        chan struct{}
 	version     string
-	invalidated bool // guarded by serverVersionMu
+	invalidated bool // guarded by serverVersionMemo.mu
 }
 
-// GetServerVersion returns the Kubernetes server version, read once per
-// context. A failed read is not kept: a call after serverVersionRetryAfter asks
-// again, while callers that arrive during a read wait for it instead of
-// starting their own.
+// GetServerVersion returns the installed connection's Kubernetes server
+// version, read once per connection. If a context switch replaces the installed
+// connection while the read is in flight, it asks the new connection instead of
+// returning the previous cluster's version.
 func GetServerVersion() string {
-	serverVersionMu.Lock()
-	if cachedServerVersion != "" {
-		defer serverVersionMu.Unlock()
-		return cachedServerVersion
+	for {
+		conn := Current()
+		if conn == nil {
+			return ""
+		}
+		v := conn.serverVersion()
+		if Current() == conn {
+			return v
+		}
 	}
-	if time.Since(serverVersionFailedAt) < serverVersionRetryAfter {
-		serverVersionMu.Unlock()
+}
+
+func (c *Connection) serverVersion() string {
+	if c == nil {
 		return ""
 	}
-	if read := serverVersionInFlight; read != nil {
-		serverVersionMu.Unlock()
+	m := &c.serverVersionMemo
+	m.mu.Lock()
+	if m.cached != "" {
+		v := m.cached
+		m.mu.Unlock()
+		return v
+	}
+	if time.Since(m.failedAt) < serverVersionRetryAfter {
+		m.mu.Unlock()
+		return ""
+	}
+	if read := m.inFlight; read != nil {
+		m.mu.Unlock()
 		<-read.done
-		return serverVersionOrRetry(read)
+		return c.serverVersionOrRetry(read)
 	}
 	read := &serverVersionRead{done: make(chan struct{})}
-	serverVersionInFlight = read
-	serverVersionMu.Unlock()
+	m.inFlight = read
+	m.mu.Unlock()
 
-	if client := GetClient(); client != nil {
+	if client := c.Client(); client != nil && client.DiscoveryClient != nil {
 		if v, err := client.Discovery().ServerVersion(); err == nil {
 			read.version = v.GitVersion
 		}
 	}
 
-	serverVersionMu.Lock()
-	// A context switch during the read invalidated it; don't cache the
-	// previous cluster's version.
-	if serverVersionInFlight == read {
-		serverVersionInFlight = nil
-		cachedServerVersion = read.version
+	m.mu.Lock()
+	// An invalidation during the read retired it; don't cache the stale version.
+	if m.inFlight == read {
+		m.inFlight = nil
+		m.cached = read.version
 		if read.version == "" {
-			serverVersionFailedAt = time.Now()
+			m.failedAt = time.Now()
 		}
 	}
-	serverVersionMu.Unlock()
+	m.mu.Unlock()
 	close(read.done)
-	return serverVersionOrRetry(read)
+	return c.serverVersionOrRetry(read)
 }
 
-// serverVersionOrRetry asks again when a context switch invalidated the read,
-// so no caller gets the previous cluster's version.
-func serverVersionOrRetry(read *serverVersionRead) string {
-	serverVersionMu.Lock()
+// serverVersionOrRetry asks again on the same connection when an invalidation
+// retired the read (e.g. Retry/rescope re-admitting the connection).
+func (c *Connection) serverVersionOrRetry(read *serverVersionRead) string {
+	c.serverVersionMemo.mu.Lock()
 	invalidated := read.invalidated
-	serverVersionMu.Unlock()
+	c.serverVersionMemo.mu.Unlock()
 	if invalidated {
-		return GetServerVersion()
+		return c.serverVersion()
 	}
 	return read.version
 }
 
-// InvalidateServerVersionCache resets the cached server version.
-// Called during context switch so the next call re-fetches.
-func InvalidateServerVersionCache() {
-	serverVersionMu.Lock()
-	defer serverVersionMu.Unlock()
-	cachedServerVersion = ""
-	if serverVersionInFlight != nil {
-		serverVersionInFlight.invalidated = true
+func (c *Connection) invalidateServerVersion() {
+	if c == nil {
+		return
 	}
-	serverVersionInFlight = nil
-	serverVersionFailedAt = time.Time{}
+	m := &c.serverVersionMemo
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cached = ""
+	if m.inFlight != nil {
+		m.inFlight.invalidated = true
+	}
+	m.inFlight = nil
+	m.failedAt = time.Time{}
+}
+
+// InvalidateServerVersionCache resets the installed connection's cached server
+// version so the next call re-fetches.
+func InvalidateServerVersionCache() {
+	Current().invalidateServerVersion()
 }
 
 // ClusterInfo contains detected cluster information
@@ -155,24 +180,32 @@ func (cache *ResourceCache) LastClusterInfo() (ClusterInfo, time.Time) {
 	return ClusterInfo{}, time.Time{}
 }
 
+// ServerVersionFor returns the Kubernetes server version for conn, read once
+// per connection. A failed read is not kept: a call after
+// serverVersionRetryAfter asks again, while callers that arrive during a read
+// wait for it instead of starting their own.
+func ServerVersionFor(conn *Connection) string {
+	return conn.serverVersion()
+}
+
 // GetClusterInfo returns detected cluster information
 func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
-	conn := Current()
+	conn := BoundOrCurrent(ctx)
 	initialCache := conn.ResourceCache()
-	platform, _ := GetClusterPlatform(ctx)
+	platform, _ := getClusterPlatform(ctx, conn)
 
 	info := &ClusterInfo{
-		Context:   GetContextName(),
-		Cluster:   GetClusterName(),
+		Context:   conn.ContextName(),
+		Cluster:   conn.ClusterName(),
 		Platform:  platform,
 		InCluster: IsInCluster(),
 	}
 
 	// Get version info (cached — only fetched once per context)
-	info.KubernetesVersion = GetServerVersion()
+	info.KubernetesVersion = ServerVersionFor(conn)
 
 	// Get counts from cache (listers may be nil when RBAC restricts access)
-	cache := GetResourceCache()
+	cache := initialCache
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			if nodes, err := nodeLister.List(labels.Everything()); err == nil {
@@ -192,10 +225,10 @@ func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 	}
 
 	// Get CRD discovery status
-	dynamicCache := GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache != nil {
 		info.CRDDiscoveryStatus = string(dynamicCache.GetDiscoveryStatus())
-	} else if cache.CustomResourcesPending() {
+	} else if cache.customResourcesPending(dynamicCache) {
 		info.CRDDiscoveryStatus = string(k8score.CRDDiscoveryInProgress)
 	}
 
@@ -211,12 +244,16 @@ func GetClusterInfo(ctx context.Context) (*ClusterInfo, error) {
 
 // GetClusterPlatform attempts to detect the Kubernetes platform/provider
 func GetClusterPlatform(ctx context.Context) (string, error) {
-	if IsNKP(ctx) {
+	return getClusterPlatform(ctx, BoundOrCurrent(ctx))
+}
+
+func getClusterPlatform(ctx context.Context, conn *Connection) (string, error) {
+	if isNKP(ctx, conn) {
 		return "nkp", nil
 	}
 
 	var node *corev1.Node
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, err := nodeLister.List(labels.Everything())
@@ -233,22 +270,22 @@ func GetClusterPlatform(ctx context.Context) (string, error) {
 	}
 
 	// Fallback to direct API if cache unavailable
-	if client := GetClient(); node == nil && client != nil {
+	if client := conn.Client(); node == nil && client != nil {
 		nodeList, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1})
 		if err != nil || len(nodeList.Items) == 0 {
-			return detectPlatformFallback(ctx)
+			return detectPlatformFallback(ctx, conn)
 		}
 		node = &nodeList.Items[0]
 	}
 
 	if node == nil {
-		return detectPlatformFallback(ctx)
+		return detectPlatformFallback(ctx, conn)
 	}
 
 	platform := k8score.DetectNodePlatform(*node)
 	if platform != "unknown" {
 		if platform == "gke" {
-			if isAutopilot, _ := IsGKEAutopilot(ctx); isAutopilot {
+			if isAutopilot, _ := isGKEAutopilot(ctx, conn); isAutopilot {
 				return "gke-autopilot", nil
 			}
 		}
@@ -265,7 +302,14 @@ func GetClusterPlatform(ctx context.Context) (string, error) {
 // cluster, with a short limit so cluster info never waits on a slow
 // namespace read.
 func IsNKP(ctx context.Context) bool {
-	if cache := GetResourceCache(); cache != nil {
+	return isNKP(ctx, BoundOrCurrent(ctx))
+}
+
+func isNKP(ctx context.Context, conn *Connection) bool {
+	if conn == nil {
+		return false
+	}
+	if cache := conn.ResourceCache(); cache != nil {
 		if nsLister := cache.Namespaces(); nsLister != nil {
 			if nsList, err := nsLister.List(labels.Everything()); err == nil && len(nsList) > 0 {
 				for _, ns := range nsList {
@@ -277,15 +321,17 @@ func IsNKP(ctx context.Context) bool {
 			}
 		}
 	}
-	nkpAPIMu.Lock()
-	if nkpAPIChecked {
-		answer := nkpAPIAnswer
-		nkpAPIMu.Unlock()
+	m := &conn.nkpAPIMemo
+	m.mu.Lock()
+	if m.checked {
+		answer := m.answer
+		m.mu.Unlock()
 		return answer
 	}
-	generation := nkpAPIGeneration
-	nkpAPIMu.Unlock()
-	client := GetClient()
+	generation := m.generation
+	m.mu.Unlock()
+
+	client := conn.Client()
 	if client == nil {
 		return false
 	}
@@ -295,28 +341,40 @@ func IsNKP(ctx context.Context) bool {
 	if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) {
 		return false
 	}
-	nkpAPIMu.Lock()
-	defer nkpAPIMu.Unlock()
-	if nkpAPIGeneration != generation {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.generation != generation {
 		return false
 	}
-	nkpAPIChecked, nkpAPIAnswer = true, err == nil
-	return nkpAPIAnswer
+	m.checked, m.answer = true, err == nil
+	return m.answer
 }
 
-// InvalidatePlatformCache forgets the NKP answer read from the API.
-// Called during context switch so the next call asks the new cluster.
+func (c *Connection) invalidatePlatformCache() {
+	if c == nil {
+		return
+	}
+	m := &c.nkpAPIMemo
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.generation++
+	m.checked, m.answer = false, false
+}
+
+// InvalidatePlatformCache forgets the installed connection's NKP answer read
+// from the API so the next call asks the cluster again.
 func InvalidatePlatformCache() {
-	nkpAPIMu.Lock()
-	defer nkpAPIMu.Unlock()
-	nkpAPIGeneration++
-	nkpAPIChecked, nkpAPIAnswer = false, false
+	Current().invalidatePlatformCache()
 }
 
 // IsGKEAutopilot detects if the cluster is GKE Autopilot
 func IsGKEAutopilot(ctx context.Context) (bool, error) {
+	return isGKEAutopilot(ctx, BoundOrCurrent(ctx))
+}
+
+func isGKEAutopilot(ctx context.Context, conn *Connection) (bool, error) {
 	var nodes []corev1.Node
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if nodeLister := cache.Nodes(); nodeLister != nil {
 			nodeList, err := nodeLister.List(labels.Everything())
@@ -328,7 +386,7 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 		}
 	}
 
-	if client := GetClient(); len(nodes) == 0 && client != nil {
+	if client := conn.Client(); len(nodes) == 0 && client != nil {
 		nodeList, err := client.CoreV1().Nodes().List(ctx, metav1.ListOptions{Limit: 1})
 		if err == nil && len(nodeList.Items) > 0 {
 			nodes = nodeList.Items
@@ -346,7 +404,7 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 	}
 
 	// Check pod annotations for Autopilot
-	isAutopilot, found := checkAutopilotViaAnnotations(ctx)
+	isAutopilot, found := checkAutopilotViaAnnotations(ctx, conn)
 	if found {
 		return isAutopilot, nil
 	}
@@ -354,9 +412,9 @@ func IsGKEAutopilot(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
+func checkAutopilotViaAnnotations(ctx context.Context, conn *Connection) (bool, bool) {
 	var pods []corev1.Pod
-	cache := GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache != nil {
 		if podLister := cache.Pods(); podLister != nil {
 			podList, err := podLister.Pods("kube-system").List(labels.Everything())
@@ -371,7 +429,7 @@ func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
 		}
 	}
 
-	if client := GetClient(); len(pods) == 0 && client != nil {
+	if client := conn.Client(); len(pods) == 0 && client != nil {
 		podList, err := client.CoreV1().Pods("kube-system").List(ctx, metav1.ListOptions{Limit: 10})
 		if err == nil {
 			pods = podList.Items
@@ -389,12 +447,12 @@ func checkAutopilotViaAnnotations(ctx context.Context) (bool, bool) {
 	return false, len(pods) > 0
 }
 
-func detectPlatformFallback(ctx context.Context) (string, error) {
-	isAutopilot, found := checkAutopilotViaAnnotations(ctx)
+func detectPlatformFallback(ctx context.Context, conn *Connection) (string, error) {
+	isAutopilot, found := checkAutopilotViaAnnotations(ctx, conn)
 	if found && isAutopilot {
 		return "gke-autopilot", nil
 	}
-	if platform := k8score.DetectPlatformFromVersion(GetServerVersion()); platform != "unknown" {
+	if platform := k8score.DetectPlatformFromVersion(ServerVersionFor(conn)); platform != "unknown" {
 		return platform, nil
 	}
 	return "unknown", nil

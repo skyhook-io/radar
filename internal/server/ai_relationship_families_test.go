@@ -40,7 +40,7 @@ func TestAIContextFamiliesExactGetAndHiddenExistence(t *testing.T) {
 		}
 		perms.SetCanI("get", "", "services", "app", false)
 		perms.SetCanI("get", "", "secrets", "app", false)
-		env.srv.permCache.Set("reader", nil, perms)
+		env.srv.seedUserPerms("reader", nil, perms)
 		req := httptest.NewRequest("GET", "/api/ai/resources/deployments/app/web", nil)
 		req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "reader"}))
 		rc := env.srv.buildAIResourceContext(req, dep, "Deployment", "app", "web")

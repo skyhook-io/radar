@@ -83,30 +83,15 @@ func (s *Server) handleTriggerCronJob(w http.ResponseWriter, r *http.Request) {
 
 // handleSuspendCronJob suspends a CronJob
 func (s *Server) handleSuspendCronJob(w http.ResponseWriter, r *http.Request) {
-	namespace := chi.URLParam(r, "namespace")
-	name := chi.URLParam(r, "name")
-
-	auth.AuditLog(r, namespace, name)
-	client := s.getDynamicClientForRequest(r)
-	if client == nil {
-		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
-		return
-	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, true, client)
-	if err != nil {
-		if strings.Contains(err.Error(), "not found") {
-			s.writeError(w, http.StatusNotFound, err.Error())
-			return
-		}
-		s.writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-
-	s.writeJSON(w, map[string]string{"message": "CronJob suspended"})
+	s.setCronJobSuspended(w, r, true, "CronJob suspended")
 }
 
 // handleResumeCronJob resumes a suspended CronJob
 func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
+	s.setCronJobSuspended(w, r, false, "CronJob resumed")
+}
+
+func (s *Server) setCronJobSuspended(w http.ResponseWriter, r *http.Request, suspend bool, message string) {
 	namespace := chi.URLParam(r, "namespace")
 	name := chi.URLParam(r, "name")
 
@@ -116,7 +101,7 @@ func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available — check cluster connection")
 		return
 	}
-	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, false, client)
+	err := k8s.SetCronJobSuspendWithClient(r.Context(), namespace, name, suspend, client)
 	if err != nil {
 		if strings.Contains(err.Error(), "not found") {
 			s.writeError(w, http.StatusNotFound, err.Error())
@@ -126,7 +111,7 @@ func (s *Server) handleResumeCronJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.writeJSON(w, map[string]string{"message": "CronJob resumed"})
+	s.writeJSON(w, map[string]string{"message": message})
 }
 
 // handlePauseDeployment holds a Deployment's pod template changes without rolling them out.
@@ -239,13 +224,6 @@ func (s *Server) handleScaleWorkload(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-var rollbackableWorkloadKinds = map[string]bool{
-	"deployments":  true,
-	"statefulsets": true,
-	"daemonsets":   true,
-	"rollouts":     true,
-}
-
 // handleWorkloadRevisions returns the revision history for a Deployment, StatefulSet, DaemonSet, or Rollout
 func (s *Server) handleWorkloadRevisions(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
@@ -257,7 +235,7 @@ func (s *Server) handleWorkloadRevisions(w http.ResponseWriter, r *http.Request)
 	name := chi.URLParam(r, "name")
 
 	// Validate that this is a rollbackable workload type
-	if !rollbackableWorkloadKinds[k8score.NormalizeWorkloadKind(strings.ToLower(kind))] {
+	if !k8score.SupportsWorkloadRollback(k8score.NormalizeWorkloadKind(strings.ToLower(kind))) {
 		s.writeError(w, http.StatusBadRequest, "revision history only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
 		return
 	}
@@ -313,7 +291,7 @@ func (s *Server) handleRollbackWorkload(w http.ResponseWriter, r *http.Request) 
 
 	// Validate that this is a rollbackable workload type
 	normalizedKind := k8score.NormalizeWorkloadKind(strings.ToLower(kind))
-	if !rollbackableWorkloadKinds[normalizedKind] {
+	if !k8score.SupportsWorkloadRollback(normalizedKind) {
 		s.writeError(w, http.StatusBadRequest, "rollback only available for Deployments, StatefulSets, DaemonSets, and Rollouts")
 		return
 	}

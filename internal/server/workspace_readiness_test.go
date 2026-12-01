@@ -62,7 +62,7 @@ func TestWorkspaceTypedSourcesRequireInitialSync(t *testing.T) {
 	permissions.SetCanI("list", "", "pods", "pg", false)
 	permissions.SetCanI("list", "apps", "deployments", "", false)
 	permissions.SetCanI("list", "apps", "deployments", "pg", false)
-	deniedServer.permCache.Set("denied", nil, permissions)
+	deniedServer.seedUserPerms("denied", nil, permissions)
 	deniedRequest := requestWithUser(http.MethodGet, "/api/capacity?namespace=pg", &auth.User{Username: "denied"})
 
 	k8s.ResetResourceCache()

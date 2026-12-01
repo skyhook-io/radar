@@ -445,7 +445,7 @@ func TestVeleroArtifactsGates(t *testing.T) {
 		perms := &auth.UserPermissions{AllowedNamespaces: []string{"velero"}}
 		perms.SetCanI("get", veleroGroup, "backups", "velero", true)
 		perms.SetCanI("get", veleroGroup, "restores", "velero", false)
-		env.srv.permCache.Set("reader", nil, perms)
+		env.srv.seedUserPerms("reader", nil, perms)
 		for kind, want := range map[string]int{"restores": 403, "schedules": 400} {
 			resp := env.authPost(t, "/api/velero/"+kind+"/velero/nightly/"+artifact, "reader", "", "")
 			resp.Body.Close()

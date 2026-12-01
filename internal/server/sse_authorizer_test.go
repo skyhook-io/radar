@@ -1,8 +1,13 @@
 package server
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/k8s"
+	authv1 "k8s.io/api/authorization/v1"
 )
 
 // The SSE change authorizer must not re-issue a SAR for a repeated (verb, group,
@@ -187,5 +192,65 @@ func TestNewSSEChangeAuthorizer_AuthOff(t *testing.T) {
 	authz := s.newSSEChangeAuthorizer(nil, nil)
 	if !authz("", "secrets", "team-a", "list") {
 		t.Fatal("auth-off authorizer must allow everything")
+	}
+}
+
+func TestSSEChangeAuthorizerScopesDecisionsToServingAdmission(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	clientA, reviewsA := fakeSARClient(t, func(authv1.ResourceAttributes) bool { return true })
+	clientB, reviewsB := fakeSARClient(t, func(authv1.ResourceAttributes) bool { return false })
+	const contextName = "same-context"
+
+	k8s.InstallTestConnection(contextName, nil, clientA, nil)
+	admA := admitTestConnection(t, contextName)
+	t.Cleanup(k8s.RetireServingConnection)
+
+	s := newAuthServer(auth.Config{Mode: "proxy"})
+	user := &auth.User{Username: "viewer"}
+	authorize := s.newSSEChangeAuthorizer(context.Background(), user)
+	for range 2 {
+		if !authorize("", "secrets", "team-a", "list") {
+			t.Fatal("admission A should allow the change")
+		}
+	}
+	if len(*reviewsA) != 1 {
+		t.Fatalf("reviews on A = %d, want one memoized decision", len(*reviewsA))
+	}
+
+	k8s.RetireServingConnection()
+	k8s.InstallTestConnection(contextName, nil, clientB, nil)
+	if authorize("", "secrets", "team-a", "list") {
+		t.Fatal("an installed client should not authorize changes while nothing serves")
+	}
+	if allowed, authoritative := s.canReadUserSAR(context.Background(), user, "", "secrets", "team-a", "list"); allowed || authoritative {
+		t.Fatalf("SAR during admission gap = (%v, %v), want non-authoritative denial", allowed, authoritative)
+	}
+	if len(*reviewsA) != 1 || len(*reviewsB) != 0 {
+		t.Fatal("a SAR ran while nothing was serving")
+	}
+
+	admB := admitTestConnection(t, contextName)
+	if idB := admB.ID(); idB == "" || idB == admA.ID() {
+		t.Fatalf("admission B ID = %q, want a fresh ID", idB)
+	}
+	if authorize("", "secrets", "team-a", "list") || len(*reviewsB) != 1 {
+		t.Fatalf("admission B should deny after a fresh SAR, reviews = %d", len(*reviewsB))
+	}
+}
+
+func TestMemoizedAuthorizerSkipsReviewWithoutAdmission(t *testing.T) {
+	id := ""
+	calls := 0
+	base := func(_, _, _, _ string) (bool, bool) {
+		calls++
+		return true, true
+	}
+	authorize := memoizedAuthorizer(base, time.Minute, time.Second, 0, func() string { return id }, time.Now)
+	if authorize("", "secrets", "team-a", "list") || calls != 0 {
+		t.Fatalf("empty admission ID should deny without running a memoizable review, calls = %d", calls)
+	}
+	id = "first-admission"
+	if !authorize("", "secrets", "team-a", "list") || calls != 1 {
+		t.Fatalf("first admission should allow after a fresh review, calls = %d", calls)
 	}
 }
