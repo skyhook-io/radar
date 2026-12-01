@@ -636,6 +636,58 @@ describe('ApplicationDeploys code rows', () => {
     expect(el.querySelector('[data-code-note]')?.closest('details')?.textContent).toContain('eeeeeee')
   })
 
+  it('bounds an approximate rebuilt row by the recording boundary or a newer exact code row', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const NOW = Date.parse('2026-11-23T18:00:00Z')
+    const sync = (iso: string, rev: string) => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status: 'Succeeded' })
+    const notesByRev = (el: HTMLElement) =>
+      [...el.querySelectorAll('details')].map((d) => {
+        const rev = d.querySelector('summary [title]')?.getAttribute('title')?.slice(0, 7)
+        const note = d.querySelector('[data-code-note]')?.getAttribute('data-code-note') ?? null
+        return [rev, note]
+      })
+
+    // Approximate rebuilt row before the recording boundary (including within 30m of a post-boundary delivery)
+    // does not block settled deliveries after the boundary; deliveries before the boundary read "code not recorded".
+    const boundary = { atMs: Date.parse('2026-11-23T12:00:00Z'), label: 'Radar started recording code changes at 12:00', tooltip: 'kept in memory' }
+    const preBoundaryApprox: AppCodeChange = { ...change, id: 'approx-pre', timestamp: '2026-11-23T11:50:00Z', reconstructed: true, approximateTime: true }
+    const bounded = mount(
+      <ApplicationDeploys
+        source={src}
+        now={NOW}
+        codeRecordedFrom={boundary.atMs}
+        historyBoundary={boundary}
+        records={[
+          sync('2026-11-23T14:00:00Z', 'a'),
+          sync('2026-11-23T12:10:00Z', 'b'),
+          sync('2026-11-23T11:55:00Z', 'c'),
+        ]}
+        codeChanges={[preBoundaryApprox]}
+      />,
+    )
+    expect(notesByRev(bounded)).toEqual([['aaaaaaa', 'unchanged'], ['bbbbbbb', 'unchanged'], ['ccccccc', 'not_recorded']])
+    act(() => root?.unmount()); host?.remove()
+
+    // With no boundary after the approximate row, a newer exact code row ends its blocking window:
+    // a delivery between them stays blocked, while a settled delivery well after the exact row reads "unchanged".
+    const approxMid: AppCodeChange = { ...change, id: 'approx-mid', timestamp: '2026-11-23T13:00:00Z', reconstructed: true, approximateTime: true }
+    const laterExact: AppCodeChange = { ...change, id: 'exact-after', timestamp: '2026-11-23T15:00:00Z', reconstructed: false, approximateTime: false }
+    const exactBounded = mount(
+      <ApplicationDeploys
+        source={src}
+        now={NOW}
+        codeRecordedFrom={Date.parse('2026-11-23T00:00:00Z')}
+        records={[
+          sync('2026-11-23T16:30:00Z', 'a'),
+          sync('2026-11-23T14:00:00Z', 'b'),
+          sync('2026-11-23T11:00:00Z', 'c'),
+        ]}
+        codeChanges={[laterExact, approxMid]}
+      />,
+    )
+    expect(notesByRev(exactBounded)).toEqual([['aaaaaaa', 'unchanged'], ['bbbbbbb', null], ['ccccccc', 'unchanged']])
+  })
+
   it('collapses consecutive deliveries of one revision that shipped no code into one expandable row', () => {
     const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
     const NOW = Date.parse('2026-11-23T18:00:00Z')

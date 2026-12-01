@@ -261,26 +261,42 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   const manager = managerOf(source);
-  const codeTimes = items.filter((x) => x.type === "code").map((x) => x.time);
-  // A rebuilt change with an approximate time happened at its time or any time
-  // after it, so no delivery from then on can say nothing changed.
-  const approximateFrom = Math.min(...(codeChanges ?? []).filter((c) => c.approximateTime).map((c) => Date.parse(c.timestamp)).filter(Number.isFinite));
+  const exactCodeTimes = items
+    .filter((x) => x.type === "code" && !x.change.approximateTime && Number.isFinite(x.time))
+    .map((x) => x.time);
   const recordedFrom = codeRecordedFrom != null && Number.isFinite(codeRecordedFrom) ? codeRecordedFrom : undefined;
+  const boundaryAt = historyBoundary && Number.isFinite(historyBoundary.atMs) ? historyBoundary.atMs : undefined;
+  const recordingStart = Math.max(boundaryAt ?? -Infinity, recordedFrom ?? -Infinity);
+  const recordingBoundary = Number.isFinite(recordingStart) ? recordingStart : undefined;
+  // A rebuilt change with an approximate time happened between its lower-bound
+  // time and when recording began (or a newer exact code row), so it only
+  // blocks "unchanged" within that window.
+  const approximateWindows = (codeChanges ?? [])
+    .filter((c) => c.approximateTime)
+    .map((c) => Date.parse(c.timestamp))
+    .filter(Number.isFinite)
+    .map((start) => {
+      let end = Infinity;
+      if (recordingBoundary !== undefined && recordingBoundary > start) end = recordingBoundary;
+      for (const ct of exactCodeTimes) {
+        if (ct > start && ct < end) end = ct;
+      }
+      return [start, end] as const;
+    });
   const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
     if (!manager || !group.record) return undefined;
     if (group.nested.length > 0) return "shipped";
     const t = group.record.time;
     if (!Number.isFinite(t)) return undefined;
-    if ((historyBoundary && t < historyBoundary.atMs) || (recordedFrom !== undefined && t < recordedFrom)) return "not_recorded";
+    if ((boundaryAt !== undefined && t < boundaryAt) || (recordedFrom !== undefined && t < recordedFrom)) return "not_recorded";
     if (recordedFrom === undefined || now - t < SETTLE_MS) return undefined;
-    if (t >= approximateFrom) return undefined;
+    if (approximateWindows.some(([start, end]) => t >= start && t < end)) return undefined;
     // A change this delivery may have caused can stand alone (another change
     // came between them): then it isn't a delivery that changed nothing.
-    if (codeTimes.some((ct) => Math.abs(ct - t) <= NEST_WINDOW_MS)) return undefined;
+    if (exactCodeTimes.some((ct) => Math.abs(ct - t) <= NEST_WINDOW_MS)) return undefined;
     return "unchanged";
   };
-  const recordingStart = Math.max(historyBoundary?.atMs ?? -Infinity, recordedFrom ?? -Infinity);
-  const rows = collapseRuns(groupBySync(items, manager), noteFor, Number.isFinite(recordingStart) ? recordingStart : undefined);
+  const rows = collapseRuns(groupBySync(items, manager), noteFor, recordingBoundary);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
