@@ -165,11 +165,28 @@ type DeployGroup =
 
 const NEST_WINDOW_MS = 30 * 60 * 1000;
 
+// Only terminal successful delivery records can own a code change; in-progress
+// or failed states (Running, Terminating, Reconciling, Suspended, Failed,
+// Error) are excluded. Empty status covers Argo CD status.history entries.
+const QUALIFYING_DELIVERY_STATUSES = new Set([
+  "",
+  "succeeded",
+  "healthy",
+  "recorded",
+  "deployed",
+  "superseded",
+]);
+
+function isQualifyingDelivery(record: AppHistoryAnchor): boolean {
+  return QUALIFYING_DELIVERY_STATUSES.has((record.status ?? "").trim().toLowerCase());
+}
+
 // A code change the app's own GitOps manager set sits under the delivery that
-// shipped it: the nearest successful delivery within NEST_WINDOW_MS on either
-// side (Argo CD and Flux stamp a delivery when it finishes, often after its
-// Pods started), with no other delivery or outside change between them. Everything else
-// stands alone, so the list stays in time order.
+// shipped it: the closest earlier qualifying delivery within NEST_WINDOW_MS,
+// falling back to a later one only if none earlier qualifies (Argo CD and Flux
+// sometimes stamp a delivery when it finishes, after its Pods started), with
+// no other delivery or outside change between them. Everything else stands
+// alone, so the list stays in time order.
 function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefined): DeployGroup[] {
   const attachedTo = new Map<number, number>();
   if (manager) {
@@ -177,20 +194,31 @@ function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefin
       // A rebuilt row's time is only a lower bound: it can't place the change
       // next to a delivery.
       if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.approximateTime) return;
-      let best = -1;
-      let bestGap = Infinity;
+      let bestEarlier = -1;
+      let bestEarlierGap = Infinity;
+      let bestLater = -1;
+      let bestLaterGap = Infinity;
       items.forEach((other, ri) => {
-        if (other.type !== "record" || !Number.isFinite(other.time) || /fail|error/i.test(other.record.status ?? "")) return;
+        if (other.type !== "record" || !Number.isFinite(other.time) || !isQualifyingDelivery(other.record)) return;
         const gap = Math.abs(item.time - other.time);
-        if (gap > NEST_WINDOW_MS || gap >= bestGap) return;
+        if (gap > NEST_WINDOW_MS) return;
         const [lo, hi] = ci < ri ? [ci, ri] : [ri, ci];
-        // Another delivery (failed ones too) or a change someone else made in
-        // between means this delivery isn't the one that shipped it; the same
-        // manager's other changes from one sync are not a barrier.
+        // Another delivery (failed or in-progress ones too) or a change
+        // someone else made in between means this delivery isn't the one that
+        // shipped it; the same manager's other changes from one sync are not a
+        // barrier.
         if (items.slice(lo + 1, hi).some((x) => x.type === "record" || x.change.setBy?.by !== manager)) return;
-        best = ri;
-        bestGap = gap;
+        if (other.time <= item.time) {
+          if (gap < bestEarlierGap) {
+            bestEarlier = ri;
+            bestEarlierGap = gap;
+          }
+        } else if (gap < bestLaterGap) {
+          bestLater = ri;
+          bestLaterGap = gap;
+        }
       });
+      const best = bestEarlier >= 0 ? bestEarlier : bestLater;
       if (best >= 0) attachedTo.set(ci, best);
     });
   }

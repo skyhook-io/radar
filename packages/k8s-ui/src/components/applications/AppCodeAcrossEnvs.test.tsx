@@ -403,11 +403,38 @@ describe('ApplicationDeploys code rows', () => {
     const sync = (iso: string, status = 'Succeeded') => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: 'd'.repeat(40), timestamp: iso, status })
     const nestedUnder = (el: HTMLElement) => [...el.querySelectorAll('div.ml-8')].map((d) => d.textContent ?? '')
     const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
-    // A delivery stamped when it finished, after its Pods started, still owns its change.
-    let early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:10:00Z'), sync('2026-11-23T10:00:00Z')]} codeChanges={[at('c2', '2026-11-23T10:09:45Z', 'argocd')]} />)
+    // A delivery stamped when it finished, after its Pods started, still owns its change when no earlier delivery qualifies.
+    let early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:10:00Z'), sync('2026-11-23T09:00:00Z')]} codeChanges={[at('c2', '2026-11-23T10:09:45Z', 'argocd')]} />)
     const groups = [...early.querySelectorAll('section > div')].map((d) => d.textContent ?? '')
     expect(groups.findIndex((t) => t.includes('image set by Argo CD'))).toBe(0)
     act(() => root?.unmount()); host?.remove()
+    // Slow bad deploy then quick rollback: each code row nests under its own earlier delivery, not the closer later rollback.
+    const syncRev = (iso: string, rev: string, status = 'Succeeded') => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status })
+    const slowBadDeploy = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[syncRev('2026-11-23T10:10:00Z', 'b'), syncRev('2026-11-23T10:00:00Z', 'a')]}
+        codeChanges={[
+          { ...at('c-rollback', '2026-11-23T10:10:15Z', 'argocd'), to: { revision: SHA_A, repository: REPO, digest: 'r@sha256:3' }, rolledBack: true },
+          { ...at('c-bad', '2026-11-23T10:09:45Z', 'argocd'), to: { revision: SHA_B, repository: REPO, digest: 'r@sha256:2' } },
+        ]}
+      />,
+    )
+    const deployGroups = [...slowBadDeploy.querySelectorAll('section > div')]
+    expect(deployGroups).toHaveLength(2)
+    expect(deployGroups[0].textContent).toContain('bbbbbbb')
+    expect(deployGroups[0].querySelectorAll('div.ml-8')).toHaveLength(1)
+    expect(deployGroups[0].querySelector('div.ml-8')?.textContent).toContain('Rolled back')
+    expect(deployGroups[1].textContent).toContain('aaaaaaa')
+    expect(deployGroups[1].querySelectorAll('div.ml-8')).toHaveLength(1)
+    expect(deployGroups[1].querySelector('div.ml-8')?.textContent).not.toContain('Rolled back')
+    act(() => root?.unmount()); host?.remove()
+    // An in-progress or non-terminal row (Running, Terminating, Reconciling, Suspended) is not a qualifying delivery.
+    for (const status of ['Running', 'Terminating', 'Reconciling', 'Suspended']) {
+      const inProgress = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z', status)]} codeChanges={[at('c-prog', '2026-11-23T10:01:00Z', 'argocd')]} />)
+      expect(nestedUnder(inProgress)).toHaveLength(0)
+      act(() => root?.unmount()); host?.remove()
+    }
     // A failed delivery in between blocks a match with an earlier one.
     early = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:05:00Z', 'Failed'), sync('2026-11-23T10:00:00Z')]} codeChanges={[at('c2', '2026-11-23T10:05:05Z', 'argocd')]} />)
     expect(nestedUnder(early)).toHaveLength(0)
