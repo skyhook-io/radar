@@ -177,11 +177,12 @@ func TestWorkloadSource_ImageSetBy(t *testing.T) {
 		}
 		initWorkloadSourceCaches(t, append(testNamespaces(ns), dep, rs, pod), nil)
 		useMemoryTimeline(t)
+		resetImageSetByCache(t)
 		return dep
 	}
 
 	t.Run("without auth the read is Radar's own", func(t *testing.T) {
-		dep := newFixture(t, "prod", "")
+		dep := newFixture(t, "prod", "5")
 		_, seen := serveWorkloadGET(t, dep)
 		got := getWorkloadSource(t)
 		setter, ok := got.ImageSetBy["app"]
@@ -194,7 +195,8 @@ func TestWorkloadSource_ImageSetBy(t *testing.T) {
 	})
 
 	t.Run("a signed-in user's read is theirs, and a denied one omits the field", func(t *testing.T) {
-		dep := newFixture(t, "team", "")
+		// A real version, so alice's answer is cached when mallory asks.
+		dep := newFixture(t, "team", "7")
 		_, seen := serveWorkloadGET(t, dep, "mallory")
 		env := newAuthTestServer(t)
 		for _, user := range []string{"alice", "mallory"} {
@@ -298,6 +300,18 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 	})
 }
 
+func resetImageSetByCache(t *testing.T) {
+	t.Helper()
+	reset := func() {
+		workloadImageSetBy.mu.Lock()
+		workloadImageSetBy.entries = map[imageSetByKey]map[string]k8s.RunningCodeSetter{}
+		workloadImageSetBy.order = nil
+		workloadImageSetBy.mu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+}
+
 func TestReadImageSetBy(t *testing.T) {
 	setAt := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	ref := resourceid.NewRef("apps", "Deployment", "prod", "api")
@@ -325,6 +339,29 @@ func TestReadImageSetBy(t *testing.T) {
 		}
 		if gets.Load() != 1 {
 			t.Fatalf("GETs = %d, want 1 for an unchanged version", gets.Load())
+		}
+	})
+
+	t.Run("one user's cached answer never reaches another user", func(t *testing.T) {
+		resetImageSetByCache(t)
+		cached := newDep("21", "argocd-controller")
+		useTestResourceCache(t, fake.NewClientset(cached))
+		alice := auth.ContextWithUser(context.Background(), &auth.User{Username: "alice", Groups: []string{"dev"}})
+		if got := readImageSetBy(alice, k8s.GetResourceCache(), fake.NewClientset(cached), ref, cached.UID); got["app"].Manager != "argocd-controller" {
+			t.Fatalf("alice: imageSetBy = %+v", got)
+		}
+		denied := fake.NewClientset(cached)
+		denied.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "api", nil)
+		})
+		mallory := auth.ContextWithUser(context.Background(), &auth.User{Username: "mallory", Groups: []string{"dev"}})
+		if got := readImageSetBy(mallory, k8s.GetResourceCache(), denied, ref, cached.UID); got != nil {
+			t.Fatalf("mallory: imageSetBy = %+v, want nil", got)
+		}
+		// The same user with other groups is another identity too.
+		aliceOps := auth.ContextWithUser(context.Background(), &auth.User{Username: "alice", Groups: []string{"ops"}})
+		if got := readImageSetBy(aliceOps, k8s.GetResourceCache(), denied, ref, cached.UID); got != nil {
+			t.Fatalf("alice in ops: imageSetBy = %+v, want nil", got)
 		}
 	})
 

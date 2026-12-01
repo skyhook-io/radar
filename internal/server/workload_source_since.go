@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,6 +15,7 @@ import (
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
@@ -93,8 +96,23 @@ func previousImage(side k8s.RunningCodeSide) *images.PreviousImage {
 }
 
 type imageSetByKey struct {
+	// The requesting identity: an entry is the answer to one user's GET, so
+	// another user (who may be denied that GET) never reads it.
+	identity        string
 	uid             types.UID
 	resourceVersion string
+}
+
+// imageSetByIdentity names who the read is made as; empty without a user
+// (auth off), where every read is Radar's own.
+func imageSetByIdentity(ctx context.Context) string {
+	user := pkgauth.UserFromContext(ctx)
+	if user == nil {
+		return ""
+	}
+	groups := slices.Clone(user.Groups)
+	slices.Sort(groups)
+	return strings.Join([]string{"u", user.Username, user.UID, strings.Join(groups, "\x01")}, "\x00")
 }
 
 // imageSetByCache holds the image field managers of recently read workload
@@ -145,9 +163,10 @@ func readImageSetBy(ctx context.Context, cache *k8s.ResourceCache, client kubern
 	default:
 		return nil
 	}
+	identity := imageSetByIdentity(ctx)
 	if cached, err := k8s.FetchResource(cache, workload.Kind, workload.Namespace, workload.Name); err == nil && cached != nil {
 		if m, err := meta.Accessor(cached); err == nil && m.GetUID() == workloadUID && m.GetResourceVersion() != "" {
-			if v, ok := workloadImageSetBy.get(imageSetByKey{m.GetUID(), m.GetResourceVersion()}); ok {
+			if v, ok := workloadImageSetBy.get(imageSetByKey{identity, m.GetUID(), m.GetResourceVersion()}); ok {
 				return nonEmptySetters(v)
 			}
 		}
@@ -166,7 +185,7 @@ func readImageSetBy(ctx context.Context, cache *k8s.ResourceCache, client kubern
 		}
 	}
 	if obj.GetResourceVersion() != "" {
-		workloadImageSetBy.put(imageSetByKey{obj.GetUID(), obj.GetResourceVersion()}, out)
+		workloadImageSetBy.put(imageSetByKey{identity, obj.GetUID(), obj.GetResourceVersion()}, out)
 	}
 	return nonEmptySetters(out)
 }
