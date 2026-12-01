@@ -24,14 +24,30 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobSuspend,
 		ActionCronJobTrigger,
 		ActionPodEvict,
+		ActionFluxHelmReleaseResume,
+		ActionFluxHelmReleaseSuspend,
+		ActionFluxKustomizationResume,
+		ActionFluxKustomizationSuspend,
+		ActionFluxAlertResume,
+		ActionFluxAlertSuspend,
+		ActionFluxBucketResume,
+		ActionFluxBucketSuspend,
+		ActionFluxGitRepositoryResume,
+		ActionFluxGitRepositorySuspend,
+		ActionFluxHelmChartResume,
+		ActionFluxHelmChartSuspend,
+		ActionFluxHelmRepositoryResume,
+		ActionFluxHelmRepositorySuspend,
+		ActionFluxOCIRepositoryResume,
+		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 14 {
-		t.Fatalf("wantIDs count = %d, want 14", len(wantIDs))
+	if len(wantIDs) != 30 {
+		t.Fatalf("wantIDs count = %d, want 30", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 14 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/14", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 30 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/30", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -70,7 +86,7 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	}
 }
 
-func TestValidateParametersAll14Actions(t *testing.T) {
+func TestValidateParametersAllActions(t *testing.T) {
 	for _, entry := range Catalog().Actions {
 		t.Run(string(entry.ID), func(t *testing.T) {
 			switch entry.ID {

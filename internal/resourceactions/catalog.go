@@ -25,7 +25,7 @@ const (
 	FamilyRolloutDelivery   Family = "rollout-delivery"
 	FamilyArgoWorkflows     Family = "argo-workflows"
 	FamilyArgoCD            Family = "argocd"
-	FamilyFluxCD            Family = "fluxcd"
+	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
 	FamilyNode              Family = "node"
