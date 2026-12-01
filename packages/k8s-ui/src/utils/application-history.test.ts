@@ -224,6 +224,18 @@ describe('buildApplicationHistoryItems', () => {
     expect(items.find((i) => i.id === 'event:edit')?.detail ?? '').not.toContain('after the image edit')
   })
 
+  it('does not link an approximate rebuilt code change to an image edit', () => {
+    const items = buildApplicationHistoryItems(undefined, [
+      event({ id: 'edit', timestamp: '2026-07-13T09:28:00.000Z' }),
+      event({
+        id: 'code', reason: 'RunningCodeChanged', timestamp: '2026-07-13T09:29:00.000Z',
+        diff: { summary: '', fields: [{ path: 'running.app', oldValue: [{ image: 'r/app:v1' }], newValue: { image: 'r/app:v2', reconstructed: true, approximateTime: true } }] },
+      }),
+    ])
+    // Its time is only a lower bound, so it can't be said to follow that edit.
+    expect(items.find((i) => i.id === 'event:code')?.detail ?? '').not.toMatch(/image edit/i)
+  })
+
   it('does not link a code change to an image edit folded into a sync', () => {
     const items = buildApplicationHistoryItems(history, [
       event({ id: 'edit', timestamp: '2026-07-13T10:00:30.000Z' }),

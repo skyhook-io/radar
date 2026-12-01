@@ -264,6 +264,8 @@ function linkCodeChangesToImageEdits(items: ApplicationHistoryItem[], events: Ti
   for (const item of items) {
     const event = codeEvents.get(item.id)
     if (!event) continue
+    // A rebuilt change's time is only a lower bound: it can't be placed after an edit.
+    if (item.codeChanges?.some((c) => c.approximateTime)) continue
     const at = new Date(item.timestamp).getTime()
     const key = `${event.kind}/${event.namespace}/${event.name}`
     const edit = edits
