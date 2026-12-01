@@ -128,6 +128,14 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 			NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v42", Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
 		}},
 	}
+	churn := base
+	churn.ID = "status-churn"
+	churn.Source = timeline.SourceInformer
+	churn.Timestamp = now
+	churn.Diff = &timeline.DiffInfo{Summary: "status.readyReplicas: 1 → 2", Fields: []timeline.FieldChange{{Path: "status.readyReplicas", OldValue: 1, NewValue: 2}}}
+	if err := store.Append(context.Background(), churn); err != nil {
+		t.Fatalf("append churn: %v", err)
+	}
 	other := base
 	other.ID = "historical-other"
 	other.Timestamp = now.Add(-time.Hour)
@@ -142,10 +150,10 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Recent: %v", err)
 	}
-	if len(res.Changes) != 1 {
-		t.Fatalf("want only the rebuilt code change, got %+v", res.Changes)
+	if len(res.Changes) != 2 {
+		t.Fatalf("want the rebuilt code change and the status churn, got %+v", res.Changes)
 	}
-	got := res.Changes[0]
+	got := res.Changes[0] // ranked above newer status churn, like a live code change
 	if got.Source != "replicaset_history" || got.RankReason != rebuiltCodeRankReason || got.Summary != "api: v41 → v42 (from ReplicaSet history)" {
 		t.Fatalf("rebuilt change = %+v", got)
 	}

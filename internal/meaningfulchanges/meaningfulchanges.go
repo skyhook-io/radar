@@ -1445,7 +1445,7 @@ func score(c issuesapi.RecentChange) int {
 	}
 	// Running-code transitions report an actual container digest change rather
 	// than routine status counter churn, so rank them above generic status rows.
-	if c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus && c.RankReason == runningCodeRankReason {
+	if c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus && (c.RankReason == runningCodeRankReason || c.RankReason == rebuiltCodeRankReason) {
 		return 90
 	}
 	switch c.ChangeCategory {
