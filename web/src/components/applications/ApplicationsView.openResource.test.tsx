@@ -11,6 +11,7 @@ let apps: AppRow[] = []
 const idle = { data: undefined, isLoading: false, isFetching: false, isPending: false, isSuccess: false, isError: false, error: null }
 let history: Omit<typeof idle, 'data'> & { data?: AppHistory }
 let timelineMode: 'local' | 'retained' = 'local'
+let sourceSupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
 const historyReads: Array<{ kind: string; name: string }> = []
 
 vi.mock('../../api/client', () => ({
@@ -19,7 +20,7 @@ vi.mock('../../api/client', () => ({
   useGitOpsTree: () => idle,
   useHelmRelease: () => idle,
   useIssues: () => idle,
-  useRadarFeature: () => ({ support: 'supported' }),
+  useRadarFeature: () => ({ support: sourceSupport }),
   useWorkloadHistory: (kind: string, _ns: string, name: string, _group?: string, enabled?: boolean) => {
     if (enabled) historyReads.push({ kind, name })
     return { data: undefined }
@@ -75,6 +76,7 @@ function LocationProbe() {
 beforeEach(() => {
   history = idle
   timelineMode = 'local'
+  sourceSupport = 'supported'
   historyReads.length = 0
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   container = document.createElement('div')
@@ -270,6 +272,19 @@ it('keeps the Environments panel past the code read limit and says why code is n
   const text = container.textContent ?? ''
   expect(text).toContain('13 workloads')
   expect(text).toContain("Code isn't compared for apps with more than 24 workloads across environments.")
+})
+
+it('says nothing about the read limit while workload source support is not yet known', async () => {
+  sourceSupport = 'unknown'
+  const names = Array.from({ length: 13 }, (_, i) => `svc-${i}`)
+  const env = (envName: string): AppRow => ({
+    ...app(`shop-${envName}/shop`, names),
+    name: `shop-${envName}`,
+    identity: { key: 'shop', env: envName, confidence: 'high', evidence: 'test' },
+  })
+  apps = [env('staging'), env('prod')]
+  await renderAt('/applications?app=shop-staging%2Fshop')
+  expect(container.textContent).not.toContain("Code isn't compared")
 })
 
 it('dates the Deploys history start from a Deployment, StatefulSet or DaemonSet, and not on a retained store', async () => {

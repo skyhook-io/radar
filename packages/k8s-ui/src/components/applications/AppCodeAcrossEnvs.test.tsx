@@ -103,7 +103,7 @@ describe('AppEnvironmentsPanel', () => {
     expect(names).toEqual(['api', 'worker'])
   })
 
-  it('opens a workload from the grid: its name in the viewed environment, a muted cell in that cell\'s environment', () => {
+  it('opens a workload of the viewed environment from the grid, and offers only a switch for another environment', () => {
     const two = (appKey: string, name: string, workerKnown: boolean) => {
       const a = envInput(appKey, name, SHA_A)
       const w = envInput(appKey, name, workerKnown ? SHA_A : undefined)
@@ -113,20 +113,46 @@ describe('AppEnvironmentsPanel', () => {
       return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
     }
     const opened: string[] = []
+    const switched: string[] = []
+    const envs = [two('s', 'staging', true), two('p', 'prod', false)]
     const el = mount(
       <AppEnvironmentsPanel
-        envs={[two('s', 'staging', true), two('p', 'prod', false)]}
+        envs={envs}
         viewedKey="s"
         envTokens={new Set()}
+        onSwitch={(key) => switched.push(key)}
         onOpenWorkload={(env, ref) => opened.push(`${env.env}/${ref.name}`)}
       />,
     )
     const name = [...el.querySelectorAll('tbody button')].find((b) => b.textContent === 'worker') as HTMLButtonElement
     act(() => name.click())
     const muted = [...el.querySelectorAll('tbody button')].find((b) => b.textContent?.startsWith('commit not known')) as HTMLButtonElement
-    expect(muted.getAttribute('aria-label')).toContain('Open worker in prod')
+    expect(muted.getAttribute('aria-label')).toContain('needs registry access')
+    expect(muted.getAttribute('aria-label')).toContain('Switch to prod')
+    expect(muted.getAttribute('aria-label')).not.toContain('Open worker')
     act(() => muted.click())
-    expect(opened).toEqual(['staging/worker', 'prod/worker'])
+    expect(opened).toEqual(['staging/worker'])
+    expect(switched).toEqual(['p'])
+    act(() => root?.unmount()); host?.remove()
+
+    // Without a switch, another environment's cell is plain muted text.
+    const plain = mount(<AppEnvironmentsPanel envs={envs} viewedKey="s" envTokens={new Set()} onOpenWorkload={() => {}} />)
+    expect([...plain.querySelectorAll('tbody button')].some((b) => b.textContent?.startsWith('commit not known'))).toBe(false)
+    expect(plain.textContent).toContain('commit not known')
+  })
+
+  it('names the workload and environment of an unreadable cell for a screen reader', () => {
+    const unreadable = summarizeEnv({ appKey: 'p', env: 'prod', workloads: [
+      { workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' }, status: 'unreadable' },
+      { workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'worker' }, status: 'ready', source: envInput('p', 'prod', SHA_A).workloads[0].source },
+    ] })
+    const viewedTwo = summarizeEnv({ ...envInput('s', 'staging', SHA_A), workloads: [
+      ...envInput('s', 'staging', SHA_A).workloads,
+      { ...envInput('s', 'staging', SHA_A).workloads[0], workload: { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'worker' } },
+    ] })
+    const el = mount(<AppEnvironmentsPanel envs={[viewedTwo, unreadable]} viewedKey="s" envTokens={new Set()} onSwitch={() => {}} />)
+    const cant = [...el.querySelectorAll('tbody button')].find((b) => b.textContent === "can't read")
+    expect(cant?.getAttribute('aria-label')).toBe("can't read: api in prod. Switch to prod")
   })
 
   it('keeps each environment\'s state and says why code is not compared past the read limit', () => {

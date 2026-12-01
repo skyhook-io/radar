@@ -643,20 +643,17 @@ export function ApplicationDetail({
     () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
     [identityInstances],
   );
-  // Another environment's workload: the switch keeps a selected workload's
-  // counterpart, but can't name one, so it lands on that environment.
+  // The panel offers this only for the viewed environment; other
+  // environments' cells switch with onSwitchInstance.
   const openEnvWorkload = useCallback(
     (env: AppCodeEnv, ref: AppCodeWorkloadRef) => {
-      if (env.appKey !== (activeInstanceKey ?? app.key)) {
-        onSwitchInstance?.(env.appKey);
-        return;
-      }
+      if (env.appKey !== (activeInstanceKey ?? app.key)) return;
       const target = workloads.find((w) =>
         w.kind === ref.kind && w.namespace === ref.namespace && w.name === ref.name &&
         canonicalResourceGroup(w.kind, w.group) === canonicalResourceGroup(ref.kind, ref.group));
       if (target) setSelected(workloadKey(target), { tab: "overview" });
     },
-    [activeInstanceKey, app.key, onSwitchInstance, setSelected, workloads],
+    [activeInstanceKey, app.key, setSelected, workloads],
   );
   const environmentsPanel =
     unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (

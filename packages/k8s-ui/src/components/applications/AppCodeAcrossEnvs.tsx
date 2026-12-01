@@ -58,7 +58,8 @@ function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string
 }
 
 /** A muted cell value whose reason is on hover. With `onOpen`, it opens the
- *  workload, whose Source block has the full reason and fix. */
+ *  workload (whose Source block has the full reason and fix) or switches to
+ *  its environment, as the hint says. */
 function Explained({ text, lines, fallback, onOpen }: { text: string; lines: ReasonLine[]; fallback: string; onOpen?: OpenTarget }) {
   const spoken = lines.length > 0 ? lines.map((l) => `${l.where}: ${l.reason}`).join("; ") : fallback;
   const tip = <ReasonList lines={lines} fallback={fallback} />;
@@ -85,15 +86,16 @@ function Explained({ text, lines, fallback, onOpen }: { text: string; lines: Rea
   );
 }
 
-/** Opens one environment's workload: the hint says where it lands. */
+/** What clicking a cell does, in words: "Open worker" or "Switch to prod". */
 type OpenTarget = { run: () => void; hint: string };
 
-/** A muted cell that opens the workload when the host can. */
-function MutedOpen({ text, onOpen }: { text: string; onOpen?: OpenTarget }) {
+/** A muted cell that acts when the host can; `where` names its workload and
+ *  environment for a screen reader. */
+function MutedOpen({ text, where, onOpen }: { text: string; where: string; onOpen?: OpenTarget }) {
   if (!onOpen) return <span className="text-theme-text-tertiary">{text}</span>;
   return (
     <Tooltip content={onOpen.hint}>
-      <button type="button" onClick={onOpen.run} className="text-theme-text-tertiary underline decoration-dotted underline-offset-2 hover:text-theme-text-secondary">
+      <button type="button" onClick={onOpen.run} aria-label={`${text}: ${where}. ${onOpen.hint}`} className="text-theme-text-tertiary underline decoration-dotted underline-offset-2 hover:text-theme-text-secondary">
         {text}
       </button>
     </Tooltip>
@@ -262,14 +264,15 @@ function EnvRow({
 
 export type OpenEnvWorkload = (env: AppCodeEnv, workload: AppCodeWorkloadRef) => void;
 
-function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[]; onOpenWorkload?: OpenEnvWorkload }) {
-  const openIn = (env: AppCodeEnv, ref: AppCodeWorkloadRef): OpenTarget | undefined =>
-    onOpenWorkload
-      ? {
-          run: () => onOpenWorkload(env, ref),
-          hint: env.appKey === viewed.appKey ? `Open ${ref.name}` : `Open ${ref.name} in ${env.env}`,
-        }
-      : undefined;
+function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload, onSwitch }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[]; onOpenWorkload?: OpenEnvWorkload; onSwitch?: (appKey: string) => void }) {
+  // In the viewed environment a cell opens its workload; in another, the host
+  // can only switch environments, so that is what the cell offers.
+  const openIn = (env: AppCodeEnv, ref: AppCodeWorkloadRef): OpenTarget | undefined => {
+    if (env.appKey === viewed.appKey) {
+      return onOpenWorkload ? { run: () => onOpenWorkload(env, ref), hint: `Open ${ref.name}` } : undefined;
+    }
+    return onSwitch ? { run: () => onSwitch(env.appKey), hint: `Switch to ${env.env}` } : undefined;
+  };
   const rowKey = (w: AppCodeWorkload) => `${w.workload.namespace}/${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
   const rows = useMemo(() => {
     const out = new Map<string, AppCodeWorkload>();
@@ -280,12 +283,12 @@ function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload }: { envs: App
   const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
     cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
   const cell = (env: AppCodeEnv, key: string, row: AppCodeWorkload): ReactNode => {
-    if (env.status === "unreadable") return <MutedOpen text="can't read" onOpen={openIn(env, row.workload)} />;
+    if (env.status === "unreadable") return <MutedOpen text="can't read" where={`${row.workload.name} in ${env.env}`} onOpen={openIn(env, row.workload)} />;
     if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
     const w = env.appKey === viewed.appKey ? viewed.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
     if (!w) return <span className="text-theme-text-tertiary">—</span>;
-    if (w.status === "unreadable") return <MutedOpen text="can't read" onOpen={openIn(env, w.workload)} />;
+    if (w.status === "unreadable") return <MutedOpen text="can't read" where={`${w.workload.name} in ${env.env}`} onOpen={openIn(env, w.workload)} />;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     return <Commits commits={w.containers.flatMap((c) => c.commits)} workloads={[w]} onOpen={openIn(env, w.workload)} />;
   };
@@ -356,8 +359,8 @@ export function AppEnvironmentsPanel({
   viewedKey: string;
   envTokens: ReadonlySet<string>;
   onSwitch?: (appKey: string) => void;
-  /** Open a workload of an environment (the grid's workload names and its
-   *  muted cells). */
+  /** Open a workload of the viewed environment (the grid's workload names
+   *  and its muted cells). Another environment's cells use `onSwitch`. */
   onOpenWorkload?: OpenEnvWorkload;
   /** Set to the host's read limit when the app has more workloads than it:
    *  no code was read, so each environment keeps its state and the panel says
@@ -411,7 +414,7 @@ export function AppEnvironmentsPanel({
           </tbody>
         </table>
       </div>
-      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} onOpenWorkload={onOpenWorkload} />}
+      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} onOpenWorkload={onOpenWorkload} onSwitch={onSwitch} />}
       {notCompared && (
         <p className="mt-3 text-xs text-theme-text-tertiary">
           Code isn&apos;t compared for apps with more than {notComparedOver} workloads across environments. Open a workload to see its commit.

@@ -653,7 +653,7 @@ function AppDetailRoute({
   const { support: sourceSupport } = useRadarFeature("workloadSource");
   // Past the read limit no code is read; the Environments panel still shows
   // each environment's state and says why code isn't compared.
-  const tooManyForCode = sourceSupport !== "unsupported" && codeTargets.length > WORKLOAD_SOURCES_MAX;
+  const tooManyForCode = sourceSupport === "supported" && codeTargets.length > WORKLOAD_SOURCES_MAX;
   const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
     if (tooManyForCode) {
       return codeApps.map((a) => {
