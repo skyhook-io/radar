@@ -854,7 +854,7 @@ func (r *SourceReader) CachedSource(ctx context.Context, specImage string, acces
 			ConfigCreated: res.configCreated,
 			Provenance:    res.provenance,
 		})
-		if i > 0 && (factValue(ev.Repository) != factValue(row.Source.Repository) || factValue(ev.Revision) != factValue(row.Source.Revision)) {
+		if i > 0 && (!sameFact(ev.Repository, row.Source.Repository) || !sameFact(ev.Revision, row.Source.Revision)) {
 			return ImageSource{}, false
 		}
 		if i == 0 {
@@ -871,11 +871,13 @@ func (r *SourceReader) CachedSource(ctx context.Context, specImage string, acces
 	return row, true
 }
 
-func factValue(f *imagesource.Fact) string {
-	if f == nil {
-		return ""
+// sameFact compares what a reader would be told: one platform's verified
+// commit and another's possibly inherited one with the same value disagree.
+func sameFact(a, b *imagesource.Fact) bool {
+	if a == nil || b == nil {
+		return a == b
 	}
-	return f.Value
+	return a.Value == b.Value && a.Suspect == b.Suspect
 }
 
 // credentials orders lookup credentials the same way Java4Shell does:

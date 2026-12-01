@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -58,5 +59,34 @@ func TestSourceReader_CachedSourceNeverFetches(t *testing.T) {
 	reader.storeCached(sourceCacheKey(ref, arm64, false, false, credential{}), sourceFetchResult{labels: other}, sourceAnonSuccessTTL)
 	if _, ok := reader.CachedSource(context.Background(), pinned, RegistryAccess{}, false); ok {
 		t.Fatal("platforms that disagree on the commit must answer false")
+	}
+}
+
+func TestSourceReader_CachedSourceRequiresPlatformsToAgreeOnSuspicion(t *testing.T) {
+	reader := newSourceReader(newGuardedTransport(false), clusterKeychain)
+	pinned := "ghcr.io/acme/api@sha256:" + strings.Repeat("d", 64)
+	ref, err := name.NewDigest(pinned)
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api",
+		"org.opencontainers.image.revision": "9e01d7a" + strings.Repeat("0", 33),
+	}
+	built := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	reader.storeCached(sourceCacheKey(ref, v1.Platform{OS: "linux", Architecture: "amd64"}, false, false, credential{}),
+		sourceFetchResult{labels: labels, configCreated: built}, sourceAnonSuccessTTL)
+
+	// The arm64 image carries the same labels, but its config was created
+	// long after them, so they may come from its base image.
+	stale := map[string]string{"org.opencontainers.image.created": built.Add(-30 * 24 * time.Hour).Format(time.RFC3339)}
+	for k, v := range labels {
+		stale[k] = v
+	}
+	reader.storeCached(sourceCacheKey(ref, v1.Platform{OS: "linux", Architecture: "arm64"}, false, false, credential{}),
+		sourceFetchResult{labels: stale, configCreated: built}, sourceAnonSuccessTTL)
+
+	if row, ok := reader.CachedSource(context.Background(), pinned, RegistryAccess{}, false); ok {
+		t.Fatalf("a verified commit on one platform and a suspect one on another must not answer: %+v", row.Source.Revision)
 	}
 }
