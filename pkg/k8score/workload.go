@@ -1509,7 +1509,7 @@ func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normal
 		return err
 	}
 
-	targetCR := selectOwnedControllerRevision(crList.Items, workload.GetUID(), revision)
+	targetCR, _ := selectOwnedControllerRevision(crList.Items, workload, revision, false)
 	if targetCR == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}

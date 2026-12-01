@@ -18,6 +18,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
@@ -26,6 +27,7 @@ const maxRollbackDiffItems = 16
 var (
 	ErrInvalidRollbackRevision         = errors.New("rollback revision must be a positive integer")
 	ErrRollbackRevisionNotFound        = errors.New("rollback revision not found")
+	ErrRollbackRevisionAmbiguous       = errors.New("multiple controller-owned ControllerRevisions match the requested rollback revision")
 	ErrMalformedControllerRevisionData = errors.New("controller revision data is malformed or unsupported")
 )
 
@@ -91,21 +93,32 @@ func (m *WorkloadManager) listNamespaceControllerRevisions(ctx context.Context, 
 	return crList, nil
 }
 
-func selectOwnedControllerRevision(crList []unstructured.Unstructured, ownerUID types.UID, revision int64) *unstructured.Unstructured {
-	if ownerUID == "" {
-		return nil
+func selectOwnedControllerRevision(crList []unstructured.Unstructured, owner *unstructured.Unstructured, revision int64, strict bool) (*unstructured.Unstructured, error) {
+	if owner == nil || owner.GetUID() == "" {
+		return nil, nil
 	}
+	var match *unstructured.Unstructured
 	for i := range crList {
 		cr := &crList[i]
-		if !ownedBy(cr, ownerUID) {
+		if strict {
+			if !ownership.HasControllerOwner(cr, owner) {
+				continue
+			}
+		} else if !ownedBy(cr, owner.GetUID()) {
 			continue
 		}
 		revNum, found, err := unstructured.NestedInt64(cr.Object, "revision")
 		if err == nil && found && revNum == revision {
-			return cr
+			if !strict {
+				return cr, nil
+			}
+			if match != nil {
+				return nil, fmt.Errorf("%w: revision %d of %s %s/%s", ErrRollbackRevisionAmbiguous, revision, owner.GetKind(), owner.GetNamespace(), owner.GetName())
+			}
+			match = cr
 		}
 	}
-	return nil
+	return match, nil
 }
 
 func hasNestedSMPDirective(v any) bool {
@@ -224,7 +237,10 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	targetCR := selectOwnedControllerRevision(crList.Items, workload.GetUID(), revision)
+	targetCR, err := selectOwnedControllerRevision(crList.Items, workload, revision, true)
+	if err != nil {
+		return nil, err
+	}
 	if targetCR == nil {
 		return nil, fmt.Errorf("%w: revision %d of %s %s/%s", ErrRollbackRevisionNotFound, revision, kind, namespace, name)
 	}

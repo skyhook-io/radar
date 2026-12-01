@@ -18,6 +18,8 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
+
+	"github.com/skyhook-io/radar/pkg/ownership"
 )
 
 // Revision is one entry in a Rollout's history, derived from an owned ReplicaSet.
@@ -119,13 +121,22 @@ type ownedRevision struct {
 }
 
 // ownedRevisions returns ro's ReplicaSets that carry a revision number, newest first.
-func ownedRevisions(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured) []ownedRevision {
+// When strict is true, only ReplicaSets with a matching controller ownerReference
+// (controller=true, matching UID, name, kind, and API group) are included.
+func ownedRevisions(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, strict bool) []ownedRevision {
+	if ro == nil {
+		return nil
+	}
 	uid := string(ro.GetUID())
 
 	var owned []ownedRevision
 	for i := range replicaSets {
 		rs := &replicaSets[i]
-		if !ownedBy(rs, uid) {
+		if strict {
+			if !ownership.HasControllerOwner(rs, ro) {
+				continue
+			}
+		} else if !ownedBy(rs, uid) {
 			continue
 		}
 		if number, ok := revisionNumber(rs); ok {
@@ -143,7 +154,7 @@ func BuildRevisions(replicaSets []unstructured.Unstructured, ro *unstructured.Un
 	activeSelector, _, _ := unstructured.NestedString(ro.Object, "status", "blueGreen", "activeSelector")
 
 	var revisions []Revision
-	for _, owned := range ownedRevisions(replicaSets, ro) {
+	for _, owned := range ownedRevisions(replicaSets, ro, false) {
 		rs, number := owned.rs, owned.number
 
 		podHash := rs.GetLabels()[PodTemplateHashLabel]
@@ -192,7 +203,7 @@ func Undo(ctx context.Context, client dynamic.Interface, namespace, name string,
 		return OperationResult{}, fmt.Errorf("failed to list ReplicaSets in %s: %w", namespace, err)
 	}
 
-	target, targetRevision, err := SelectRevisionReplicaSet(rsList.Items, ro, revision)
+	target, targetRevision, err := selectRevisionReplicaSet(rsList.Items, ro, revision, false)
 	if err != nil {
 		return OperationResult{}, fmt.Errorf("%w (Rollout %s/%s)", err, namespace, name)
 	}
@@ -265,20 +276,38 @@ func BuildUndoJSONPatch(resourceVersion string, pinUID types.UID, templatePath [
 	return patch, nil
 }
 
-// SelectRevisionReplicaSet finds the ReplicaSet owned by ro for the requested
-// revision, or the second-newest when revision <= 0.
+// SelectRevisionReplicaSet finds the unique ReplicaSet controlled by ro for the
+// requested positive revision. A missing or ambiguous match returns an error.
 func SelectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64) (*unstructured.Unstructured, int64, error) {
-	owned := ownedRevisions(replicaSets, ro)
+	return selectRevisionReplicaSet(replicaSets, ro, revision, true)
+}
+
+func selectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64, strict bool) (*unstructured.Unstructured, int64, error) {
+	owned := ownedRevisions(replicaSets, ro, strict)
 
 	if revision > 0 {
+		var match *unstructured.Unstructured
 		for _, c := range owned {
-			if c.number == revision {
+			if c.number != revision {
+				continue
+			}
+			if !strict {
 				return c.rs, c.number, nil
 			}
+			if match != nil {
+				return nil, 0, fmt.Errorf("%w: revision %d", ErrRevisionAmbiguous, revision)
+			}
+			match = c.rs
+		}
+		if match != nil {
+			return match, revision, nil
 		}
 		return nil, 0, fmt.Errorf("revision %d: %w", revision, ErrRevisionNotFound)
 	}
 
+	if strict {
+		return nil, 0, fmt.Errorf("revision %d: %w", revision, ErrRevisionNotFound)
+	}
 	if len(owned) < 2 {
 		return nil, 0, fmt.Errorf("no previous revision to roll back to: %w", ErrRevisionNotFound)
 	}

@@ -293,8 +293,8 @@ func buildControllerRevisionRollbackAction(e *Engine, id ActionID, resource stri
 			case errors.Is(err, k8score.ErrInvalidRollbackRevision):
 				return nil, ErrInvalidRequest(err.Error())
 			case errors.Is(err, k8score.ErrRollbackRevisionNotFound):
-				return nil, ErrTargetNotFound(fmt.Sprintf("revision %d of %s was not found", params.Revision, targetDesc), err)
-			case errors.Is(err, k8score.ErrMalformedControllerRevisionData):
+				return nil, ErrTargetNotFound(fmt.Sprintf("no controller-owned ControllerRevision for revision %d of %s was found", params.Revision, targetDesc), err)
+			case errors.Is(err, k8score.ErrRollbackRevisionAmbiguous), errors.Is(err, k8score.ErrMalformedControllerRevisionData):
 				return nil, ErrActionNotApplicable(err.Error(), err)
 			default:
 				return nil, ClassifyReadError(err, "ControllerRevisions for "+targetDesc)
@@ -403,10 +403,14 @@ func buildRolloutRollbackAction(e *Engine) (ActionDefinition, error) {
 		}
 		targetRS, _, err := rollouts.SelectRevisionReplicaSet(rsList.Items, live, params.Revision)
 		if err != nil {
-			if errors.Is(err, rollouts.ErrRevisionNotFound) {
-				return nil, ErrTargetNotFound(fmt.Sprintf("revision %d of %s was not found", params.Revision, targetDesc), err)
+			switch {
+			case errors.Is(err, rollouts.ErrRevisionNotFound):
+				return nil, ErrTargetNotFound(fmt.Sprintf("no controller-owned ReplicaSet for revision %d of %s was found", params.Revision, targetDesc), err)
+			case errors.Is(err, rollouts.ErrRevisionAmbiguous):
+				return nil, ErrActionNotApplicable(fmt.Sprintf("multiple controller-owned ReplicaSets match revision %d of %s", params.Revision, targetDesc), err)
+			default:
+				return nil, ErrActionNotApplicable(err.Error(), err)
 			}
-			return nil, ErrActionNotApplicable(err.Error(), err)
 		}
 
 		rawTargetTemplate, found, err := unstructured.NestedMap(targetRS.Object, "spec", "template")

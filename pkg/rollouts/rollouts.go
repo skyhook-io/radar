@@ -50,7 +50,8 @@ const (
 )
 
 var (
-	ErrRevisionNotFound = errors.New("revision not found")
+	ErrRevisionNotFound  = errors.New("revision not found")
+	ErrRevisionAmbiguous = errors.New("multiple controller-owned ReplicaSets match the requested revision")
 
 	// Undo target already matches the live template; the write would be a no-op.
 	ErrTemplateUnchanged = errors.New("pod template already matches the requested revision")

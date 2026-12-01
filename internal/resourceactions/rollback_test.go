@@ -632,3 +632,133 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		}
 	})
 }
+
+func TestRollbackStrictSelectionErrorMapping(t *testing.T) {
+	eng := DefaultEngine()
+	podTpl := func(img string) map[string]any {
+		return map[string]any{
+			"metadata": map[string]any{"labels": map[string]any{"app": "svc"}},
+			"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": img}}},
+		}
+	}
+	makeCR := func(name, uid, ownerKind, ownerName, ownerUID string, controller bool) *unstructured.Unstructured {
+		tpl := podTpl("svc:v1")
+		tpl["$patch"] = "replace"
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ControllerRevision",
+			"metadata": map[string]any{
+				"namespace": "shop", "name": name, "uid": uid,
+				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": ownerKind, "name": ownerName, "uid": ownerUID, "controller": controller}},
+			},
+			"revision": int64(1),
+			"data":     map[string]any{"spec": map[string]any{"template": tpl}},
+		}}
+	}
+	makeRS := func(name, uid string, controller bool) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ReplicaSet",
+			"metadata": map[string]any{
+				"namespace": "shop", "name": name, "uid": uid,
+				"labels":          map[string]any{"app": "svc", rollouts.PodTemplateHashLabel: "hash-v1"},
+				"annotations":     map[string]any{rollouts.RevisionAnnotation: "1"},
+				"ownerReferences": []any{map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "canary", "uid": "uid-ro-1", "controller": controller}},
+			},
+			"spec": map[string]any{"template": podTpl("svc:v1")},
+		}}
+	}
+
+	sts := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"namespace": "shop", "name": "db", "uid": "uid-sts-1", "resourceVersion": "10"},
+		"spec":     map[string]any{"replicas": int64(1), "template": podTpl("svc:v2")},
+	}}
+	ro := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-1", "resourceVersion": "10"},
+		"spec":     map[string]any{"replicas": int64(1), "template": podTpl("svc:v2")},
+	}}
+
+	wrongRolloutGroup := makeRS("canary-wrong-owner", "rs-wrong-owner", true)
+	controller := wrongRolloutGroup.GetOwnerReferences()
+	controller[0].APIVersion = "example.com/v1"
+	wrongRolloutGroup.SetOwnerReferences(controller)
+
+	cases := []struct {
+		name         string
+		actionID     ActionID
+		targetName   string
+		resolveGVR   GVRResolver
+		objs         []runtime.Object
+		wantStatus   int
+		wantCode     pkgactions.ErrorCode
+		wantContains string
+	}{
+		{
+			name:         "statefulset_non_controller_returns_404",
+			actionID:     pkgactions.ActionStatefulSetRollback,
+			targetName:   "db",
+			objs:         []runtime.Object{sts, makeCR("db-1", "cr-1", "StatefulSet", "db", "uid-sts-1", false)},
+			wantStatus:   http.StatusNotFound,
+			wantCode:     pkgactions.ErrCodeTargetNotFound,
+			wantContains: "controller-owned",
+		},
+		{
+			name:       "statefulset_ambiguous_returns_422",
+			actionID:   pkgactions.ActionStatefulSetRollback,
+			targetName: "db",
+			objs: []runtime.Object{
+				sts,
+				makeCR("db-1a", "cr-1a", "StatefulSet", "db", "uid-sts-1", true),
+				makeCR("db-1b", "cr-1b", "StatefulSet", "db", "uid-sts-1", true),
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   pkgactions.ErrCodeActionNotApplicable,
+		},
+		{
+			name:         "rollout_wrong_owner_group_returns_404",
+			actionID:     pkgactions.ActionRolloutRollback,
+			targetName:   "canary",
+			resolveGVR:   testResolveRolloutGVR,
+			objs:         []runtime.Object{ro, wrongRolloutGroup},
+			wantStatus:   http.StatusNotFound,
+			wantCode:     pkgactions.ErrCodeTargetNotFound,
+			wantContains: "controller-owned",
+		},
+		{
+			name:       "rollout_ambiguous_returns_422",
+			actionID:   pkgactions.ActionRolloutRollback,
+			targetName: "canary",
+			resolveGVR: testResolveRolloutGVR,
+			objs: []runtime.Object{
+				ro,
+				makeRS("canary-1a", "rs-1a", true),
+				makeRS("canary-1b", "rs-1b", true),
+			},
+			wantStatus: http.StatusUnprocessableEntity,
+			wantCode:   pkgactions.ErrCodeActionNotApplicable,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def, ok := eng.Lookup(tc.actionID)
+			if !ok {
+				t.Fatalf("missing action %s", tc.actionID)
+			}
+			_, actErr := eng.Preview(context.Background(), def, ActionCall{
+				Client:     newRollbackFakeClient(tc.objs...),
+				Caller:     pkgactions.CallerIdentity{User: "alice"},
+				ResolveGVR: tc.resolveGVR,
+			}, pkgactions.PreviewRequest{
+				Target:     pkgactions.TargetRef{Namespace: "shop", Name: tc.targetName},
+				Parameters: json.RawMessage(`{"revision":1}`),
+			})
+			if actErr == nil || actErr.Status != tc.wantStatus || actErr.Code != tc.wantCode || actErr.Retry != pkgactions.RetryNone || actErr.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("Preview err = %+v, want status=%d code=%s retry=none dispatch=not_dispatched", actErr, tc.wantStatus, tc.wantCode)
+			}
+			if tc.wantContains != "" && !strings.Contains(actErr.Message, tc.wantContains) {
+				t.Fatalf("Preview err message = %q, want substring %q", actErr.Message, tc.wantContains)
+			}
+		})
+	}
+}
