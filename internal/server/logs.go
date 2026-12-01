@@ -234,6 +234,10 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	follow := followUntilRetired(r)
+	defer follow.stop()
+	ctx := follow.ctx
+
 	client := s.getClientForRequest(r)
 	if client == nil {
 		sendSSEError(w, flusher, "cluster client not available — check cluster connection")
@@ -242,7 +246,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 
 	// If no container specified, get the first one
 	if container == "" {
-		if pod := cachedPod(r.Context(), namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
+		if pod := cachedPod(ctx, namespace, podName); pod != nil && len(pod.Spec.Containers) > 0 {
 			container = pod.Spec.Containers[0].Name
 		}
 	}
@@ -266,8 +270,11 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	var waitingNotice string
 	var stream io.ReadCloser
 	lastWrite := time.Now()
+	// Read once: tests shorten these and restore them while a stream may still
+	// be finishing.
+	pollInterval, keepaliveInterval := containerStartPollInterval, waitingKeepaliveInterval
 	for {
-		pod := cachedPod(r.Context(), namespace, podName)
+		pod := cachedPod(ctx, namespace, podName)
 		if podlogs.PodStopped(pod) && podlogs.ContainerNotStartedYet(pod, container) {
 			// The pod finished without starting this container, so waiting would
 			// promise logs that never come. Answer and end, like the snapshot.
@@ -283,7 +290,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			var err error
-			stream, err = k8score.GetContainerLogs(r.Context(), client, namespace, podName, container, k8score.LogOptions{
+			stream, err = k8score.GetContainerLogs(ctx, client, namespace, podName, container, k8score.LogOptions{
 				TailLines:    &tailLines,
 				SinceSeconds: sinceSeconds,
 				Previous:     previous,
@@ -293,7 +300,8 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				break
 			}
-			if r.Context().Err() != nil {
+			if ctx.Err() != nil {
+				follow.endIfRetired(w, flusher)
 				return
 			}
 			if !podlogs.IsContainerNotStarted(err) {
@@ -308,7 +316,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 				lastWrite = time.Now()
 			}
 		}
-		if time.Since(lastWrite) >= waitingKeepaliveInterval {
+		if time.Since(lastWrite) >= keepaliveInterval {
 			// An unchanged notice sends nothing, and a proxy in front of Radar
 			// may close a connection that stays idle through a long image pull.
 			// An SSE comment keeps it open without reaching the viewer.
@@ -317,9 +325,10 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 			lastWrite = time.Now()
 		}
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
+			follow.endIfRetired(w, flusher)
 			return
-		case <-time.After(containerStartPollInterval):
+		case <-time.After(pollInterval):
 		}
 	}
 	if waitingNotice != "" {
@@ -331,10 +340,14 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 	reader := bufio.NewReader(stream)
 	for {
 		select {
-		case <-r.Context().Done():
+		case <-ctx.Done():
+			follow.endIfRetired(w, flusher)
 			return
 		default:
 			line, err := reader.ReadString('\n')
+			if err != nil && follow.endIfRetired(w, flusher) {
+				return
+			}
 			// Checked before the EOF branch: the notice is the whole body with
 			// no trailing newline, so it arrives together with EOF.
 			if followErr := k8score.LogFollowError(line); followErr != nil {
@@ -363,7 +376,7 @@ func (s *Server) handlePodLogsStream(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				// Check if context was cancelled
-				if r.Context().Err() != nil {
+				if ctx.Err() != nil {
 					return
 				}
 				sendSSEError(w, flusher, fmt.Sprintf("Read error: %v", err))
@@ -433,4 +446,46 @@ func sendSSEEvent(w http.ResponseWriter, flusher http.Flusher, event string, dat
 // sendSSEError sends an error event
 func sendSSEError(w http.ResponseWriter, flusher http.Flusher, message string) {
 	sendSSEEvent(w, flusher, "error", map[string]string{"error": message})
+}
+
+// logFollow ends a following log stream when the cluster connection serving at
+// its start closes. Following on would show the next cluster's pod of the same
+// name under that cluster's header; exec and port-forward end the same way.
+type logFollow struct {
+	ctx     context.Context
+	stop    context.CancelFunc
+	retired atomic.Bool
+}
+
+// followUntilRetired is called before the stream captures its client, so a
+// switch in between ends the stream at once rather than following the next
+// cluster.
+func followUntilRetired(r *http.Request) *logFollow {
+	ctx, cancel := context.WithCancel(r.Context())
+	f := &logFollow{ctx: ctx, stop: cancel}
+	if admission, ok := k8s.ServingAdmission(); ok {
+		done := admission.Done()
+		go func() {
+			select {
+			case <-done:
+				f.retired.Store(true)
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+	return f
+}
+
+const logStreamConnectionClosedNotice = "This log stream ended because the cluster connection it ran on closed (a cluster switch, a retry or a sign-in refresh). The lines above came from that connection. Start streaming again to follow the current cluster."
+
+// endIfRetired tells the viewer why the stream stopped and ends it cleanly, so
+// the browser neither reports a failure nor reconnects.
+func (f *logFollow) endIfRetired(w http.ResponseWriter, flusher http.Flusher) bool {
+	if !f.retired.Load() {
+		return false
+	}
+	sendSSEEvent(w, flusher, "notice", map[string]string{"notice": logStreamConnectionClosedNotice, "notice_code": "connection_closed"})
+	sendSSEEvent(w, flusher, "end", map[string]string{"reason": "connection_closed"})
+	return true
 }

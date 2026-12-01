@@ -415,6 +415,9 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	follow := followUntilRetired(r)
+	defer follow.stop()
+
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		sendSSEError(w, flusher, "resource cache not available")
@@ -461,7 +464,7 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 	}
 
 	// Context for managing goroutines
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(follow.ctx)
 	defer cancel()
 
 	// Channel for aggregated log lines
@@ -550,6 +553,9 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 	for {
 		select {
 		case <-ctx.Done():
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
 			sendSSEEvent(w, flusher, "end", map[string]string{"reason": "client disconnected"})
 			return
 
