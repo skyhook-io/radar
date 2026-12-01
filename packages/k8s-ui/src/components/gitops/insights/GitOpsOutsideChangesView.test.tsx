@@ -72,7 +72,7 @@ describe('GitOpsOutsideChangesView', () => {
       { manager: 'kubectl-edit', tool: 'kubectl edit', operation: 'Update', paths: ['spec.paused'], morePaths: 0, outcome: 'stays', harmless: false },
       { manager: 'k9s', tool: 'k9s', operation: 'Update', paths: ['spec.minReadySeconds'], morePaths: 0, outcome: 'excluded', harmless: false },
     ] }] })
-    expect(html).toContain('Flux reverts this on its next run if the chart sets this field')
+    expect(html).toContain('Flux reverts this on its next run only if the chart sets this field')
     expect(html).toContain('Stays until a Helm upgrade or rollback, which resets it if the chart sets this field')
     expect(html).toContain('This object is excluded from drift detection; a Helm upgrade or rollback resets this field if the chart sets it')
   })
