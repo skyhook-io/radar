@@ -13,7 +13,7 @@ import { connectionHeaderValue } from './api/connectionBinding'
 import { ContextSwitchActions } from './components/ContextSwitchActions'
 import { investigationWorkspaceSearch, isInvestigationWorkspacePath, useDiagnoseLayout } from './components/diagnose/DiagnoseContext'
 import { DiagnoseSurface } from './components/diagnose/DiagnoseSurface'
-import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY } from '@skyhook-io/k8s-ui'
+import { type IssueTimelineEventTarget, TopologyGraph, TopologySearch, TopologyBreadcrumb, TopologyFilterSidebar, TopologyControls, FreshnessControl, gitOpsRouteForKind, gitOpsRouteForResource, ScopePill, PaneLoader, usePhoneLayout, PHONE_MEDIA_QUERY, passesKindFilter, isStandaloneReplicaSet } from '@skyhook-io/k8s-ui'
 import { resetNavigationMap } from '@skyhook-io/k8s-ui/utils/navigation'
 import { topologyNodeResourceKind } from '@skyhook-io/k8s-ui/utils/topology-neighborhood'
 import { useAPIResources, findAPIResourceForRoute } from './api/apiResources'
@@ -640,6 +640,10 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const [showPolicyEffect, setShowPolicyEffect] = useState(false)
   // Topology filter state
   const [visibleKinds, setVisibleKinds] = useState<Set<NodeKind>>(() => new Set(DEFAULT_VISIBLE_KINDS))
+  // Whether the user has chosen for ReplicaSets (their toggle, Show all, Hide
+  // all). Until then the kind stays off, hiding the ReplicaSets that collapse
+  // into a Deployment or Rollout, but standalone ones show.
+  const [replicaSetsChosen, setReplicaSetsChosen] = useState(false)
   // Phones start with the filters collapsed to their icon rail: expanded, the
   // panel took two thirds of the width from the graph.
   const [filterSidebarCollapsed, setFilterSidebarCollapsed] = useState(
@@ -1859,7 +1863,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     // Filter by namespace (client-side) and by visible kinds
     const nsSet = namespaces.length > 0 ? new Set(namespaces) : null
     const filteredNodes = displayedTopology.nodes.filter(node =>
-      effectiveKinds.has(node.kind) && isInNamespaceScope(node, nsSet)
+      (topologyMode === 'fleet' ? effectiveKinds.has(node.kind) : passesKindFilter(node, effectiveKinds, !replicaSetsChosen)) && isInNamespaceScope(node, nsSet)
     )
     const filteredNodeIds = new Set(filteredNodes.map(n => n.id))
 
@@ -1882,7 +1886,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       nodes: filteredNodes,
       edges: filteredEdges,
     }
-  }, [displayedTopology, visibleKinds, namespaces, topologyMode])
+  }, [displayedTopology, visibleKinds, namespaces, topologyMode, replicaSetsChosen])
 
   // Namespace-scoped but NOT kind-filtered: the sidebar derives its kind list
   // and visible/hidden footer counts from this prop, so handing it the
@@ -1893,6 +1897,21 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!displayedTopology) return []
     return scopeNodesToNamespaces(displayedTopology.nodes, namespaces)
   }, [displayedTopology, namespaces])
+
+  // ReplicaSets are on screen when the kind is on, or by default when some
+  // are standalone. The sidebar's toggle shows that: it reads "on" when every
+  // ReplicaSet in view is standalone and so shown, keeping Show all available
+  // while any other ReplicaSet (a Rollout's during a transition) is hidden.
+  const replicaSetsShown = useMemo(() => {
+    if (visibleKinds.has('ReplicaSet')) return true
+    if (replicaSetsChosen || topologyMode === 'fleet') return false
+    const inView = filterSidebarNodes.filter(n => n.kind === 'ReplicaSet')
+    return inView.length > 0 && inView.every(isStandaloneReplicaSet)
+  }, [visibleKinds, replicaSetsChosen, topologyMode, filterSidebarNodes])
+  const sidebarKinds = useMemo(
+    () => (replicaSetsShown && !visibleKinds.has('ReplicaSet') ? new Set<NodeKind>([...visibleKinds, 'ReplicaSet']) : visibleKinds),
+    [replicaSetsShown, visibleKinds],
+  )
 
   // Cluster Audit findings, joined onto topology nodes by the audit key the
   // backend stamps on each node (data.auditKey). Only badge-worthy findings
@@ -1931,6 +1950,18 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
 
   // Filter handlers
   const handleToggleKind = useCallback((kind: NodeKind) => {
+    if (kind === 'ReplicaSet') {
+      // The toggle shows what's on screen: on while standalone ReplicaSets
+      // show by default, so the first click hides them.
+      setReplicaSetsChosen(true)
+      setVisibleKinds(prev => {
+        const next = new Set(prev)
+        if (replicaSetsShown) next.delete(kind)
+        else next.add(kind)
+        return next
+      })
+      return
+    }
     setVisibleKinds(prev => {
       const next = new Set(prev)
       if (next.has(kind)) {
@@ -1940,7 +1971,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       }
       return next
     })
-  }, [])
+  }, [replicaSetsShown])
 
   const handleShowAllKinds = useCallback(() => {
     // Include all static kinds plus any dynamic CRD kinds from the topology
@@ -1950,10 +1981,12 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         allKinds.add(node.kind)
       }
     }
+    setReplicaSetsChosen(true)
     setVisibleKinds(allKinds)
   }, [displayedTopology])
 
   const handleHideAllKinds = useCallback(() => {
+    setReplicaSetsChosen(true)
     setVisibleKinds(new Set())
   }, [])
 
@@ -2374,7 +2407,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                 <div className={isMobile && !filterSidebarCollapsed ? 'absolute inset-y-0 left-0 z-20 flex shadow-theme-lg' : 'contents'}>
                 <TopologyFilterSidebar
                   nodes={filterSidebarNodes}
-                  visibleKinds={visibleKinds}
+                  visibleKinds={sidebarKinds}
                   onToggleKind={handleToggleKind}
                   onShowAll={handleShowAllKinds}
                   onHideAll={handleHideAllKinds}

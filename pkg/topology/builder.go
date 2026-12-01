@@ -387,6 +387,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 	statefulSetIDs := make(map[string]string)
 	replicaSetIDs := make(map[string]string)
 	replicaSetToDeployment := make(map[string]string) // rsKey -> deploymentID (for shortcut edges)
+	standaloneReplicaSets := make(map[string]bool)    // rsKey -> no Deployment or Rollout owns it (always drawn)
 	replicaSetToRollout := make(map[string]string)    // rsKey -> rolloutID (for shortcut edges)
 	rolloutTrafficByID := make(map[string]rolloutTrafficInfo)
 	// rolloutDataByID keeps a live reference to each Rollout node's Data map so
@@ -3112,8 +3113,19 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 			continue
 		}
 
-		// Skip inactive ReplicaSets (old rollouts)
-		if rs.Spec.Replicas != nil && *rs.Spec.Replicas == 0 {
+		// A ReplicaSet no Deployment or Rollout owns has nothing to collapse
+		// into: hiding it would leave its pods unattached and anything that
+		// points at it (an HPA, a custom relationship) with no node to point
+		// at. It stays, marked standalone so the UI's ReplicaSet filter,
+		// which hides the intermediate ones by default, shows it. Ownership is
+		// read from the ReplicaSet itself, not from which owners are drawn, so
+		// a partial graph never marks a Deployment's ReplicaSet standalone.
+		standalone := !ownedByWorkload(rs.OwnerReferences)
+
+		// Skip inactive revisions of a Deployment or Rollout. A standalone
+		// ReplicaSet scaled to zero is still the workload, and its pods may
+		// still be terminating.
+		if rs.Spec.Replicas != nil && *rs.Spec.Replicas == 0 && !standalone {
 			continue
 		}
 
@@ -3130,9 +3142,11 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 		rolloutOwnedRSID, isRolloutOwnedRS := replicaSetToRollout[rs.Namespace+"/"+rs.Name]
 		rolloutSettled := isRolloutOwnedRS && rolloutTrafficByID[rolloutOwnedRSID].settled
 		bypassCollapse := isRolloutOwnedRS && !rolloutSettled
+		if standalone {
+			standaloneReplicaSets[rs.Namespace+"/"+rs.Name] = true
+		}
 
-		// Only add node and edges if ReplicaSets are enabled
-		if opts.IncludeReplicaSets || bypassCollapse {
+		if opts.IncludeReplicaSets || bypassCollapse || standalone {
 			ready := rs.Status.ReadyReplicas
 			total := int32(1) // K8s defaults to 1 when unset
 			if rs.Spec.Replicas != nil {
@@ -3145,6 +3159,9 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"readyReplicas": ready,
 				"totalReplicas": total,
 				"labels":        rs.Labels,
+			}
+			if standalone {
+				rsData["standalone"] = true
 			}
 			// Hoisted out of the trafficRole-setting block below so the
 			// Rollout->ReplicaSet edge (built right after) can reuse it for
@@ -3311,7 +3328,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					nodes = append(nodes, podNode)
 
 					// Connect to owner (resources view specific)
-					edges = append(edges, b.createPodOwnerEdges(pod, podID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow)...)
+					edges = append(edges, b.createPodOwnerEdges(pod, podID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow)...)
 				}
 			} else {
 				// Large group - create PodGroup
@@ -3365,7 +3382,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				// below and pod_grouping.go's "ownerKey" on each pod.
 				ownerKeyToSourceIDs := map[string][]string{}
 				for ownerKey, p := range ownerReps {
-					for _, e := range b.createPodOwnerEdges(p, podGroupID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow) {
+					for _, e := range b.createPodOwnerEdges(p, podGroupID, opts, replicaSetIDs, replicaSetToDeployment, replicaSetToRollout, standaloneReplicaSets, rolloutTrafficByID, jobIDs, jobToCronJob, jobToScaledJob, jobIncarnation, workflowIDs, workflowToCronWorkflow) {
 						ownerKeyToSourceIDs[ownerKey] = append(ownerKeyToSourceIDs[ownerKey], e.Source)
 						if !seenEdgeID[e.ID] {
 							seenEdgeID[e.ID] = true
@@ -6084,9 +6101,10 @@ func (b *Builder) buildTrafficTopology(opts BuildOptions) (*Topology, error) {
 // resolvePodWorkloadID returns the node ID of the top-level workload that owns
 // the pod and that actually exists as a node in the current build — used by
 // summary mode to attribute pod health counts. Returns "" when the pod has no
-// resolvable workload node (standalone pods, bare ReplicaSets with no Deployment
-// parent); those callers fall back to a collapsed PodGroup so the pods stay
-// visible without flooding the graph.
+// resolvable workload node (standalone pods, or an owner whose node wasn't
+// drawn); those callers fall back to a collapsed PodGroup so the pods stay
+// visible without flooding the graph. A ReplicaSet with no Deployment or
+// Rollout above it is drawn and is its pods' workload.
 //
 // Mirrors the owner resolution in createPodOwnerEdges, but resolves through
 // ReplicaSet → Deployment/Rollout (ReplicaSets are noisy intermediates hidden
@@ -6126,7 +6144,12 @@ func (b *Builder) resolvePodWorkloadID(
 			if rolloutID, ok := replicaSetToRollout[ownerKey]; ok {
 				return rolloutID
 			}
-			return "" // bare ReplicaSet — no workload node to attribute to
+			// A ReplicaSet with nothing above it is drawn itself and is the
+			// workload its pods belong to.
+			if id := fmt.Sprintf("replicaset/%s/%s", pod.Namespace, ownerRef.Name); existingNodeIDs[id] {
+				return id
+			}
+			return ""
 		case "DaemonSet":
 			// Unlike the map-backed cases, the DaemonSet/StatefulSet node ID is
 			// synthesized from the owner ref — so it may name a node that was
@@ -6206,6 +6229,7 @@ func (b *Builder) createPodOwnerEdges(
 	replicaSetIDs map[string]string,
 	replicaSetToDeployment map[string]string,
 	replicaSetToRollout map[string]string,
+	standaloneReplicaSets map[string]bool,
 	rolloutTrafficByID map[string]rolloutTrafficInfo,
 	jobIDs map[string]string,
 	jobToCronJob map[string]string,
@@ -6255,7 +6279,8 @@ func (b *Builder) createPodOwnerEdges(
 			// its pods take the ordinary hidden-ReplicaSet shortcut path too.
 			rolloutOwnerID := replicaSetToRollout[ownerKey]
 			isLiveRolloutRS := rolloutOwnerID != "" && !rolloutTrafficByID[rolloutOwnerID].settled
-			if opts.IncludeReplicaSets || isLiveRolloutRS {
+			// A standalone ReplicaSet is always drawn (see the node gate above).
+			if opts.IncludeReplicaSets || isLiveRolloutRS || standaloneReplicaSets[ownerKey] {
 				// ReplicaSets visible: connect to ReplicaSet
 				if ownerID, ok := replicaSetIDs[ownerKey]; ok {
 					var label string
@@ -7557,4 +7582,15 @@ func knativeServiceIsClusterLocal(ksvc *unstructured.Unstructured, statusURL str
 		return false
 	}
 	return published.Hostname() == address.Hostname()
+}
+
+// ownedByWorkload reports whether a ReplicaSet's owner references name a
+// Deployment or an Argo Rollout, the workloads its node collapses into.
+func ownedByWorkload(refs []metav1.OwnerReference) bool {
+	for _, ref := range refs {
+		if (ref.Kind == "Deployment" || ref.Kind == "Rollout") && ownerGroupMatches(ref.Kind, ref.APIVersion) {
+			return true
+		}
+	}
+	return false
 }
