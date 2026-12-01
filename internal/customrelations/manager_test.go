@@ -234,6 +234,9 @@ func TestNewerHubDocumentDropsAHeldOne(t *testing.T) {
 	if err := m.SetHub("c", "version: 1\nrules:\n- name: Bad\n"); err == nil {
 		t.Fatal("invalid document accepted")
 	}
+	if st := m.Status(); st.Effective.Error != "" {
+		t.Fatalf("the dropped document's merge error is still reported: %+v", st.Effective)
+	}
 	writeRules(t, dir, "wide.yaml", wideRules("f", 5))
 	m.LoadDir(dir)
 	if st := m.Status(); m.HubRevision() != "c" || st.Hub.Error == "" || len(st.Rules) != 5 {

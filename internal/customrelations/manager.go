@@ -187,6 +187,7 @@ func (m *Manager) LoadDir(dir string) {
 		}
 		m.local.Path, m.localSet, m.localDigest = displayPath(dir), true, ""
 		m.local.Error = "the folder couldn't be read; the rules in effect stay: " + describeFSError(err)
+		m.local.Problems = nil
 		m.mu.Unlock()
 		return
 	}
@@ -285,8 +286,12 @@ func (m *Manager) SetHub(revision, yaml string) error {
 	doc, err := custom.Parse([]byte(yaml))
 	m.mu.Lock()
 	if err != nil {
-		// A newer document supersedes any held one, usable or not.
-		m.hubPending = nil
+		// A newer document supersedes any held one, usable or not, and so
+		// does its merge error: recompute what is in effect.
+		if m.hubPending != nil {
+			m.hubPending = nil
+			m.applyLocked()
+		}
 		m.hub.status.Revision = revision
 		m.hub.status.UpdatedAt = time.Now()
 		setError(&m.hub.status, err)
