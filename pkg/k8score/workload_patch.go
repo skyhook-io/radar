@@ -22,6 +22,9 @@ func DeploymentPausedPatchPath() []string { return []string{"spec", "paused"} }
 // CronJobSuspendPatchPath returns the canonical field path for CronJob suspend/resume.
 func CronJobSuspendPatchPath() []string { return []string{"spec", "suspend"} }
 
+// NodeUnschedulablePatchPath returns the canonical field path for Node cordon/uncordon.
+func NodeUnschedulablePatchPath() []string { return []string{"spec", "unschedulable"} }
+
 // ScalarPatchPrecondition specifies the atomic API-server guard for a scalar
 // field write. A nil pointer builds an unconditional merge patch (used by
 // frozen legacy PATCH-only callers).
@@ -49,6 +52,10 @@ func JSONPointer(path ...string) string {
 // unconditional legacy writes (pre == nil) and preconditioned writes carrying
 // metadata.uid and metadata.resourceVersion.
 func BuildScalarFieldPatch(pre *ScalarPatchPrecondition, value any, path ...string) (types.PatchType, []byte, error) {
+	return buildScalarFieldPatch(types.MergePatchType, pre, value, path...)
+}
+
+func buildScalarFieldPatch(patchType types.PatchType, pre *ScalarPatchPrecondition, value any, path ...string) (types.PatchType, []byte, error) {
 	if len(path) == 0 {
 		return "", nil, fmt.Errorf("scalar patch path is required")
 	}
@@ -70,7 +77,7 @@ func BuildScalarFieldPatch(pre *ScalarPatchPrecondition, value any, path ...stri
 	if err != nil {
 		return "", nil, err
 	}
-	return types.MergePatchType, body, nil
+	return patchType, body, nil
 }
 
 // ApplyScalarFieldPatch builds and dispatches one scalar field patch through
@@ -92,5 +99,9 @@ func ApplyScalarFieldPatch(
 	if err != nil {
 		return nil, err
 	}
-	return client.Resource(gvr).Namespace(namespace).Patch(ctx, name, patchType, body, metav1.PatchOptions{})
+	var ri dynamic.ResourceInterface = client.Resource(gvr)
+	if namespace != "" {
+		ri = client.Resource(gvr).Namespace(namespace)
+	}
+	return ri.Patch(ctx, name, patchType, body, metav1.PatchOptions{})
 }

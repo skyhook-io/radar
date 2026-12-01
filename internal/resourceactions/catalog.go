@@ -28,7 +28,7 @@ const (
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
-	FamilyNode              Family = "node"
+	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
 	FamilyGenericResource   Family = "generic-resource"
@@ -80,8 +80,8 @@ const (
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
 
 	// Node operations.
-	ActionNodeCordon       ActionID = "core/Node/cordon"
-	ActionNodeUncordon     ActionID = "core/Node/uncordon"
+	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
+	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
 	ActionNodeDrain        ActionID = "core/Node/drain"
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"

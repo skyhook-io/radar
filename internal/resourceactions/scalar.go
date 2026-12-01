@@ -45,6 +45,8 @@ func registerScalarActions(e *Engine) error {
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
+		{id: pkgactions.ActionNodeCordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: true},
+		{id: pkgactions.ActionNodeUncordon, resource: "nodes", fieldPath: k8score.NodeUnschedulablePatchPath(), boolTarget: false},
 	}
 
 	for _, fk := range gitops.FluxKinds() {
@@ -132,7 +134,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 		if err != nil {
 			return nil, err
 		}
-		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
+		targetDesc := formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		if !live.GetDeletionTimestamp().IsZero() {
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
 		}
@@ -218,7 +220,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 			ResourceVersion: pre.ResourceVersion,
 		}
 
-		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
+		targetDesc := formatTargetDesc(def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		updated, err := k8score.ApplyScalarFieldPatch(ctx, call.Client, st.gvr, call.Target.Namespace, call.Target.Name, patchPre, st.after, st.path...)
 		if err != nil {
 			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
@@ -291,6 +293,7 @@ func scalarScaleSummary(kind, namespace, name string, before, after int64) strin
 }
 
 func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool) string {
+	targetDesc := formatTargetDesc(key.Kind, namespace, name)
 	if before == after {
 		switch key.ID() {
 		case pkgactions.ActionFluxAlertSuspend:
@@ -298,18 +301,22 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 		case pkgactions.ActionFluxAlertResume:
 			return fmt.Sprintf("Notification delivery for Alert %s/%s is already active", namespace, name)
 		default:
-			return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Verb)
+			return fmt.Sprintf("%s is already in the requested state (%s)", targetDesc, key.Verb)
 		}
 	}
 	switch key.ID() {
 	case ActionDeploymentPause:
-		return fmt.Sprintf("Pause rollouts for Deployment %s/%s", namespace, name)
+		return fmt.Sprintf("Pause rollouts for %s", targetDesc)
 	case ActionDeploymentResume:
-		return fmt.Sprintf("Resume rollouts for Deployment %s/%s", namespace, name)
+		return fmt.Sprintf("Resume rollouts for %s", targetDesc)
 	case ActionCronJobSuspend:
-		return fmt.Sprintf("Suspend CronJob %s/%s", namespace, name)
+		return fmt.Sprintf("Suspend %s", targetDesc)
 	case ActionCronJobResume:
-		return fmt.Sprintf("Resume CronJob %s/%s", namespace, name)
+		return fmt.Sprintf("Resume %s", targetDesc)
+	case ActionNodeCordon:
+		return fmt.Sprintf("Cordon %s to mark it unschedulable for new pods", targetDesc)
+	case ActionNodeUncordon:
+		return fmt.Sprintf("Uncordon %s to mark it schedulable for new pods", targetDesc)
 	case pkgactions.ActionFluxAlertSuspend:
 		return fmt.Sprintf("Pause notification delivery for Alert %s/%s", namespace, name)
 	case pkgactions.ActionFluxAlertResume:
@@ -317,11 +324,11 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 	default:
 		switch key.Verb {
 		case "suspend":
-			return fmt.Sprintf("Suspend %s %s/%s", key.Kind, namespace, name)
+			return fmt.Sprintf("Suspend %s", targetDesc)
 		case "resume":
-			return fmt.Sprintf("Resume %s %s/%s", key.Kind, namespace, name)
+			return fmt.Sprintf("Resume %s", targetDesc)
 		default:
-			return fmt.Sprintf("%s %s %s/%s", key.Verb, key.Kind, namespace, name)
+			return fmt.Sprintf("%s %s", key.Verb, targetDesc)
 		}
 	}
 }

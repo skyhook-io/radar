@@ -122,6 +122,18 @@ func testCronJobObj() map[string]any {
 	}
 }
 
+func testNodeObj(rv string, unschedulable bool) map[string]any {
+	spec := map[string]any{}
+	if unschedulable {
+		spec["unschedulable"] = true
+	}
+	return map[string]any{
+		"apiVersion": "v1", "kind": "Node",
+		"metadata": map[string]any{"name": "worker-1", "uid": "node-uid-1", "resourceVersion": rv},
+		"spec":     spec,
+	}
+}
+
 func testEvictablePodObj() corev1.Pod {
 	isCtrl := true
 	return corev1.Pod{
@@ -200,6 +212,7 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 		faults          []writeFault
 	}{
 		{"merge_patch_scale", pkgactions.ActionDeploymentScale, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"replicas":5}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.MergePatchType), rewriteFaults},
+		{"merge_patch_node_cordon", pkgactions.ActionNodeCordon, pkgactions.TargetRef{Name: "worker-1"}, nil, http.MethodPatch, "/api/v1/nodes/worker-1", string(types.MergePatchType), rewriteFaults},
 		{"json_patch_rollback", pkgactions.ActionDeploymentRollback, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"revision":1}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.JSONPatchType), baseFaults},
 		{"cronjob_create_post", pkgactions.ActionCronJobTrigger, pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, nil, http.MethodPost, "/apis/batch/v1/namespaces/ops/jobs", "", rewriteFaults},
 		{"pod_eviction_post", pkgactions.ActionPodEvict, pkgactions.TargetRef{Namespace: "shop", Name: "web-1"}, nil, http.MethodPost, "/api/v1/namespaces/shop/pods/web-1/eviction", "", evictFaults},
@@ -231,6 +244,8 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 							writeJSONResponse(w, http.StatusOK, nil, testCronJobObj())
 						case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/apis/batch/v1/namespaces/ops/jobs/"):
 							writeJSONResponse(w, http.StatusNotFound, nil, statusBody(404, metav1.StatusReasonNotFound, "not found", nil))
+						case r.Method == http.MethodGet && r.URL.Path == "/api/v1/nodes/worker-1":
+							writeJSONResponse(w, http.StatusOK, nil, testNodeObj("31", false))
 						case r.Method == http.MethodGet && r.URL.Path == "/api/v1/namespaces/shop/pods/web-1":
 							writeJSONResponse(w, http.StatusOK, nil, testEvictablePodObj())
 						case r.Method == http.MethodGet && r.URL.Path == "/apis/policy/v1/namespaces/shop/poddisruptionbudgets":

@@ -53,4 +53,35 @@ func TestBuildScalarFieldPatchModes(t *testing.T) {
 			t.Fatalf("expected error for incomplete precondition %+v", bad)
 		}
 	}
+
+	// 4. Node unschedulable path + reviewed merge patch (true/false) + legacy strategic merge patch (true/null).
+	if ptr := JSONPointer(NodeUnschedulablePatchPath()...); ptr != "/spec/unschedulable" {
+		t.Fatalf("NodeUnschedulablePatchPath pointer = %q, want /spec/unschedulable", ptr)
+	}
+	for _, wantVal := range []bool{true, false} {
+		pt, body, err = BuildScalarFieldPatch(&ScalarPatchPrecondition{
+			UID:             "node-uid-1",
+			ResourceVersion: "7",
+		}, wantVal, NodeUnschedulablePatchPath()...)
+		if err != nil || pt != types.MergePatchType {
+			t.Fatalf("BuildScalarFieldPatch(node, %v) = (%q, %s, %v)", wantVal, pt, body, err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(body, &m); err != nil {
+			t.Fatalf("unmarshal node merge patch: %v", err)
+		}
+		meta := m["metadata"].(map[string]any)
+		spec := m["spec"].(map[string]any)
+		if meta["uid"] != "node-uid-1" || meta["resourceVersion"] != "7" || spec["unschedulable"] != wantVal {
+			t.Fatalf("node merge patch = %s, want uid/rv + unschedulable=%v", body, wantVal)
+		}
+	}
+	pt, body, err = buildScalarFieldPatch(types.StrategicMergePatchType, nil, true, NodeUnschedulablePatchPath()...)
+	if err != nil || pt != types.StrategicMergePatchType || string(body) != `{"spec":{"unschedulable":true}}` {
+		t.Fatalf("strategic cordon patch = (%q, %s, %v)", pt, body, err)
+	}
+	pt, body, err = buildScalarFieldPatch(types.StrategicMergePatchType, nil, nil, NodeUnschedulablePatchPath()...)
+	if err != nil || pt != types.StrategicMergePatchType || string(body) != `{"spec":{"unschedulable":null}}` {
+		t.Fatalf("strategic uncordon patch = (%q, %s, %v)", pt, body, err)
+	}
 }

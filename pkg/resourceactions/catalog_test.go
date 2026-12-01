@@ -23,6 +23,8 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionCronJobResume,
 		ActionCronJobSuspend,
 		ActionCronJobTrigger,
+		ActionNodeCordon,
+		ActionNodeUncordon,
 		ActionPodEvict,
 		ActionFluxHelmReleaseResume,
 		ActionFluxHelmReleaseSuspend,
@@ -41,13 +43,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 30 {
-		t.Fatalf("wantIDs count = %d, want 30", len(wantIDs))
+	if len(wantIDs) != 32 {
+		t.Fatalf("wantIDs count = %d, want 32", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 30 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/30", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 32 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/32", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -55,6 +57,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		key, ok := ParseActionID(entry.ID)
 		if !ok || entry.Verb != key.Verb {
 			t.Errorf("catalog entry %q verb = %q, want %q", entry.ID, entry.Verb, key.Verb)
+		}
+		wantScope := ScopeNamespaced
+		if entry.ID == ActionNodeCordon || entry.ID == ActionNodeUncordon {
+			wantScope = ScopeCluster
+		}
+		if entry.Scope != wantScope {
+			t.Errorf("catalog entry %q scope = %q, want %q", entry.ID, entry.Scope, wantScope)
 		}
 	}
 	if !slices.Equal(gotIDs, wantIDs) {
