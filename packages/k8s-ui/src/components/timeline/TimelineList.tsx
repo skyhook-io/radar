@@ -1109,6 +1109,7 @@ function RunningCodeChips({ changes, gitops }: { changes: AppCodeChange[]; gitop
           {several && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
           <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
           {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+          {change.reconstructed && <span className="badge-sm bg-theme-elevated text-theme-text-secondary">From ReplicaSet history</span>}
           {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
           {change.approximateTime && <ApproximateTimeMarker />}
         </span>
@@ -1231,7 +1232,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
               {isChange ? (
                 <>
                   <span className="text-sm font-medium text-theme-text-primary">
-                    {isHistorical && item.reason ? item.reason : item.eventType}
+                    {isHistorical && item.reason && codeChanges.length === 0 ? item.reason : item.eventType}
                   </span>
                   {item.diff && (codeChanges.length > 0 ? <RunningCodeChips changes={codeChanges} gitops={gitopsManaged} /> : <DiffBadge diff={item.diff} />)}
                   {item.healthState && item.healthState !== 'unknown' && (
@@ -1239,7 +1240,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
                       {item.healthState}
                     </span>
                   )}
-                  {isHistorical && item.message && (
+                  {isHistorical && item.message && codeChanges.length === 0 && (
                     <span className="min-w-0 flex-1 break-words text-sm text-theme-text-secondary">
                       {item.message}
                     </span>

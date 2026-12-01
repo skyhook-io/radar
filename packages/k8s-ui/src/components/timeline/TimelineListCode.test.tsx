@@ -136,21 +136,68 @@ it('flags a kubectl image edit as not from Git on a GitOps-managed workload, col
   expect(container.textContent?.match(/not from Git/g)?.length).toBe(2)
 })
 
-it('marks an approximate rebuilt code change in the Timeline', async () => {
+it('marks an approximate rebuilt code change in the Timeline without raw reason or duplicated message', async () => {
+  const message = 'app: latest → 3bddd44 (from ReplicaSet history, time approximate)'
   const approx: TimelineEvent = {
     ...codeRow,
     id: 'approx',
-    diff: { summary: '', fields: [{ path: 'running.app', oldValue: [{ image: 'r/api:v41' }], newValue: { image: 'r/api:v42', reconstructed: true, approximateTime: true } }] },
+    source: 'historical',
+    message,
+    diff: {
+      summary: message,
+      fields: [{ path: 'running.app', oldValue: [{ image: 'r/api:latest' }], newValue: { image: 'r/api:3bddd44', reconstructed: true, approximateTime: true } }],
+    },
+  }
+  const exactRebuilt: TimelineEvent = {
+    ...codeRow,
+    id: 'rebuilt-exact',
+    source: 'historical',
+    timestamp: new Date(NOW - 120_000).toISOString(),
+    message: 'app: v41 → v42 (from ReplicaSet history)',
+    diff: {
+      summary: 'app: v41 → v42 (from ReplicaSet history)',
+      fields: [{ path: 'running.app', oldValue: [{ image: 'r/api:v41' }], newValue: { image: 'r/api:v42', reconstructed: true } }],
+    },
+  }
+  const otherHistorical: TimelineEvent = {
+    id: 'hist-other',
+    timestamp: new Date(NOW - 180_000).toISOString(),
+    source: 'historical',
+    kind: 'Deployment',
+    apiVersion: 'apps/v1',
+    namespace: 'shop',
+    name: 'api',
+    eventType: 'add',
+    reason: 'Created',
+    message: 'Deployment created before Radar started',
   }
   await act(async () => root.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
-      <TimelineList compact events={[approx]} isLoading={false} />
+      <TimelineList compact events={[approx, exactRebuilt, otherHistorical]} isLoading={false} />
     </VirtuosoMockContext.Provider>,
   ))
+
   const card = container.querySelector('[data-event-id="approx"]')!
+  expect(card.querySelector('[data-code-change-badge]')).not.toBeNull()
   expect(card.querySelector('[data-time-approximate]')).not.toBeNull()
+  expect(card.textContent).toContain('From ReplicaSet history')
   expect(card.textContent).toMatch(/after /)
-  const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Expand changes"]')!
+  expect(card.textContent).not.toContain('RunningCodeChanged')
+  expect(card.textContent).not.toContain(message)
+
+  const exactCard = container.querySelector('[data-event-id="rebuilt-exact"]')!
+  expect(exactCard.querySelector('[data-code-change-badge]')).not.toBeNull()
+  expect(exactCard.textContent).toContain('From ReplicaSet history')
+  expect(exactCard.querySelector('[data-time-approximate]')).toBeNull()
+  expect(exactCard.textContent).not.toContain('RunningCodeChanged')
+  expect(exactCard.textContent).not.toContain('app: v41 → v42 (from ReplicaSet history)')
+
+  // Non-code historical rows keep their reason and message.
+  const otherCard = container.querySelector('[data-event-id="hist-other"]')!
+  expect(otherCard.textContent).toContain('Created')
+  expect(otherCard.textContent).toContain('Deployment created before Radar started')
+
+  const toggle = card.querySelector<HTMLButtonElement>('button[aria-label="Expand changes"]')!
   await act(async () => toggle.click())
-  expect(container.querySelectorAll('[data-time-approximate]')).toHaveLength(2)
+  expect(card.querySelectorAll('[data-time-approximate]')).toHaveLength(2)
 })
