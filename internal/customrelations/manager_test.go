@@ -145,6 +145,62 @@ func TestLocalFilesAreCheckedOneByOne(t *testing.T) {
 	}
 }
 
+// A folder or file Radar can't read keeps the rules in effect: a passing
+// permission problem or a broken link is not a removal.
+func TestUnreadableFolderOrFileKeepsRules(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	writeRules(t, dir, "apps.yaml", fileDoc)
+	m.LoadDir(dir)
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	m.LoadDir(dir)
+	if st := m.Status(); len(st.Rules) != 1 || st.Local.Error == "" {
+		t.Fatalf("unreadable folder: %d rules, local %+v", len(st.Rules), st.Local)
+	}
+	_ = os.Chmod(dir, 0o700)
+	writeRules(t, dir, "apps.yaml", "")
+	if err := os.Symlink(filepath.Join(dir, "gone.yaml"), filepath.Join(dir, "apps.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	m.LoadDir(dir)
+	st := m.Status()
+	if len(st.Rules) != 1 || st.Local.Error != "" || len(st.Local.Files) != 1 || st.Local.Files[0].Error == "" {
+		t.Fatalf("broken link: %d rules, local %+v", len(st.Rules), st.Local)
+	}
+}
+
+// Local files rejected because, with Hub's rules, they exceed a limit apply
+// once Hub's rules shrink.
+func TestRejectedLocalFilesApplyWhenHubShrinks(t *testing.T) {
+	m, _ := newManager(t)
+	wide := func(prefix string, n int) string {
+		doc := "version: 1\nrules:\n"
+		for i := range n {
+			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
+		}
+		return doc
+	}
+	dir := t.TempDir()
+	if err := m.SetHub("r1", wide("h", 15)); err != nil {
+		t.Fatal(err)
+	}
+	writeRules(t, dir, "wide.yaml", wide("f", 10))
+	m.LoadDir(dir)
+	if st := m.Status(); len(st.Rules) != 15 || st.Local.Error == "" {
+		t.Fatalf("over the limit: %d rules, local %+v", len(st.Rules), st.Local)
+	}
+	if err := m.SetHub("r2", ""); err != nil {
+		t.Fatal(err)
+	}
+	m.LoadDir(dir)
+	if st := m.Status(); len(st.Rules) != 10 || st.Local.Error != "" {
+		t.Fatalf("after Hub shrank: %d rules, local %+v", len(st.Rules), st.Local)
+	}
+}
+
 // Two files defining the same rule: the first by name wins, the other is
 // listed as shadowed.
 func TestDuplicateRuleAcrossFilesIsShadowed(t *testing.T) {

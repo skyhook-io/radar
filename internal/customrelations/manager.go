@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -113,11 +114,15 @@ type ruleFile struct {
 
 // readDir reads the rule files in dir: regular files (or links to them)
 // ending in .yaml, .yml or .json, not hidden, in name order. A missing
-// folder has no files.
-func readDir(dir string) []ruleFile {
+// folder has no files; a folder Radar can't read is an error, so a passing
+// permission or I/O problem doesn't read as every file being removed.
+func readDir(dir string) ([]ruleFile, error) {
 	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	var out []ruleFile
 	for _, e := range entries {
@@ -127,14 +132,20 @@ func readDir(dir string) []ruleFile {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		info, err := os.Stat(path)
+		if err == nil && !info.Mode().IsRegular() {
 			continue
 		}
-		raw, err := os.ReadFile(path)
+		var raw []byte
+		if err == nil {
+			raw, err = os.ReadFile(path)
+		}
+		// A file that can't be read (a broken link, no permission) is reported
+		// and keeps its last usable version, like a file with bad content.
 		out = append(out, ruleFile{name: name, raw: raw, err: err})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].name < out[j].name })
-	return out
+	return out, nil
 }
 
 func digestOf(files []ruleFile) string {
@@ -143,6 +154,9 @@ func digestOf(files []ruleFile) string {
 		h.Write([]byte(f.name))
 		h.Write([]byte{0})
 		h.Write(f.raw)
+		if f.err != nil {
+			h.Write([]byte(f.err.Error()))
+		}
 		h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
@@ -153,7 +167,17 @@ func digestOf(files []ruleFile) string {
 // usable version in effect, so a typo never takes down the other files'
 // rules or stops Radar. Unchanged files are not re-applied.
 func (m *Manager) LoadDir(dir string) {
-	files := readDir(dir)
+	files, err := readDir(dir)
+	if err != nil {
+		m.mu.Lock()
+		if m.local.Error == "" || m.local.Path != dir {
+			log.Printf("[custom-relations] can't read %s; keeping the rules in effect: %v", dir, err)
+		}
+		m.local.Path, m.localSet, m.localDigest = dir, true, ""
+		m.local.Error = "the folder couldn't be read; the rules in effect stay: " + err.Error()
+		m.mu.Unlock()
+		return
+	}
 	digest := digestOf(files)
 	m.mu.Lock()
 	if m.localSet && m.local.Path == dir && m.localDigest == digest {
@@ -246,6 +270,11 @@ func (m *Manager) SetHub(revision, yaml string) error {
 	m.hub = layer{set: true, rules: doc.Rules, status: SourceStatus{Revision: revision, RuleCount: len(doc.Rules), UpdatedAt: time.Now()}}
 	changed := m.applyLocked()
 	mergeErr := m.mergeErr
+	if mergeErr == nil && m.local.Error != "" {
+		// Local files rejected alongside the previous Hub rules may fit now:
+		// the next read of the folder tries them again.
+		m.localDigest = ""
+	}
 	if mergeErr != nil {
 		// Keep the rules still in effect, reporting the rejected revision.
 		rejected := m.hub.status

@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
@@ -50,6 +51,9 @@ type customRelationMatch struct {
 	Unread int `json:"unread,omitempty"`
 	// ExampleMissing is one target that was named but not found.
 	ExampleMissing string `json:"exampleMissing,omitempty"`
+	// Incomplete lists why the counts may be short, such as a kind still
+	// syncing or a field Radar couldn't read; empty when they are exact.
+	Incomplete []string `json:"incomplete,omitempty"`
 }
 
 // handleCustomRelationsStatus reports the relationship rules in effect, where
@@ -93,10 +97,23 @@ func customRelationMatches(conn *k8s.Connection, cache *k8s.ResourceCache) []cus
 	out := make([]customRelationMatch, 0, len(families))
 	for _, f := range families {
 		m := customRelationMatch{Rule: custom.RuleName(f.Name)}
+		reasons := map[string]bool{}
+		noteGaps := func(gaps []ownership.Gap) {
+			for _, g := range gaps {
+				reasons[string(g.Reason)] = true
+			}
+		}
 		for _, src := range f.Sources {
-			for _, o := range session.Indexed(src.Kind, "", nil, scope).Objects {
+			read := session.Indexed(src.Kind, "", nil, scope)
+			noteGaps(read.Gaps)
+			for _, o := range read.Objects {
 				m.Sources++
-				for _, d := range view.References(f, o.Ref, o.Object).Declared {
+				answer := view.References(f, o.Ref, o.Object)
+				noteGaps(answer.Coverage.NotChecked)
+				if answer.Coverage.Truncated {
+					reasons["truncated"] = true
+				}
+				for _, d := range answer.Declared {
 					m.Named++
 					switch d.State {
 					case relations.TargetPresent:
@@ -112,7 +129,16 @@ func customRelationMatches(conn *k8s.Connection, cache *k8s.ResourceCache) []cus
 				}
 			}
 		}
+		for r := range reasons {
+			m.Incomplete = append(m.Incomplete, r)
+		}
+		slices.Sort(m.Incomplete)
 		out = append(out, m)
+	}
+	// Counts read across a context switch or cache rebuild describe no one
+	// cluster: leave them out.
+	if session.ValidateCaches() != nil {
+		return nil
 	}
 	return out
 }
