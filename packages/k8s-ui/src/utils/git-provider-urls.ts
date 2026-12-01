@@ -1,9 +1,19 @@
+import { stripTrailingSlashes } from './url-path'
+
 type ParsedRepo =
   | { provider: 'github' | 'gitlab' | 'bitbucket'; owner: string; repo: string }
   | { provider: 'azure-devops'; org: string; project: string; repo: string }
   | { provider: 'unknown' }
 
 const SHA_RE = /^[0-9a-f]{40}$/i
+const COMMIT_REVISION_RE = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i
+
+type KnownForge = {
+  provider: 'github' | 'gitlab' | 'bitbucket'
+  hostname: string
+  owner: string
+  repo: string
+}
 
 function stripDotGit(s: string): string {
   return s.replace(/\.git$/i, '')
@@ -42,7 +52,7 @@ function parseHttpRepoUrl(repoURL: string | undefined | null): URL | null {
 
 function detectProvider(url: URL): ParsedRepo {
   const hostname = url.hostname.toLowerCase()
-  const pathParts = url.pathname.replace(/^\/+/, '').replace(/\/+$/, '').split('/')
+  const pathParts = stripTrailingSlashes(url.pathname.replace(/^\/+/, '')).split('/')
 
   if (hostname === 'github.com' || hostname === 'bitbucket.org') {
     if (pathParts.length < 2) return { provider: 'unknown' }
@@ -139,4 +149,114 @@ export function buildPathBrowseUrl(
       return `https://dev.azure.com/${parsed.org}/${parsed.project}/_git/${parsed.repo}?path=/${encodedPath}${versionParam}`
     }
   }
+}
+
+function parseKnownForge(repoURL: string | undefined | null): KnownForge | null {
+  const url = parseHttpRepoUrl(repoURL)
+  if (!url || url.port) return null
+  const hostname = url.hostname.toLowerCase()
+  if (hostname !== 'github.com' && hostname !== 'gitlab.com' && hostname !== 'bitbucket.org') {
+    return null
+  }
+  const rawParts = stripTrailingSlashes(url.pathname.replace(/^\/+/, '')).split('/')
+  if (rawParts.some((seg) => !seg || seg === '.' || seg === '..')) return null
+
+  const last = stripDotGit(rawParts[rawParts.length - 1])
+  if (!last || last === '.' || last === '..') return null
+
+  if (hostname === 'github.com' || hostname === 'bitbucket.org') {
+    if (rawParts.length !== 2) return null
+    return {
+      provider: hostname === 'github.com' ? 'github' : 'bitbucket',
+      hostname,
+      owner: rawParts[0],
+      repo: last,
+    }
+  }
+
+  if (rawParts.length < 2 || rawParts.includes('-')) return null
+  return {
+    provider: 'gitlab',
+    hostname,
+    owner: rawParts.slice(0, -1).join('/'),
+    repo: last,
+  }
+}
+
+// Canonical https browse URL for GitHub, GitLab, and Bitbucket only.
+// Refuses SCP/SSH forms, Azure DevOps, and unknown hosts.
+export function buildForgeRepoBrowseUrl(repoURL: string | undefined | null): string | null {
+  const forge = parseKnownForge(repoURL)
+  if (!forge) return null
+  return `https://${forge.hostname}/${forge.owner}/${forge.repo}`
+}
+
+// Path browse URL for GitHub, GitLab, and Bitbucket only.
+// Refuses SCP/SSH forms, Azure DevOps, unknown hosts, and malformed paths.
+export function buildForgePathBrowseUrl(
+  repoURL: string | undefined | null,
+  path: string | undefined | null,
+  revision?: string | undefined | null,
+): string | null {
+  const forge = parseKnownForge(repoURL)
+  if (!forge || !path) return null
+  const cleaned = stripTrailingSlashes(path.trim().replace(/^\.\/+/, '').replace(/^\/+/, ''))
+  if (!cleaned || cleaned === '.') return null
+  const segments = cleaned.split('/').filter((seg) => seg.length > 0 && seg !== '.')
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) return null
+  const encodedPath = segments.map(encodeURIComponent).join('/')
+
+  const rawRef = (revision ?? '').trim()
+  const hasExplicitRef = rawRef !== '' && rawRef.toUpperCase() !== 'HEAD'
+  const ref = hasExplicitRef ? rawRef : 'HEAD'
+  const base = `https://${forge.hostname}/${forge.owner}/${forge.repo}`
+
+  switch (forge.provider) {
+    case 'github':
+      return `${base}/tree/${encodeRef(ref)}/${encodedPath}`
+    case 'gitlab':
+      return `${base}/-/tree/${encodeRef(ref)}/${encodedPath}`
+    case 'bitbucket':
+      if (!hasExplicitRef) return null
+      return `${base}/src/${encodeRef(ref)}/${encodedPath}`
+  }
+}
+
+// Commit browse URL for GitHub, GitLab, and Bitbucket only.
+// Refuses SCP/SSH forms, Azure DevOps, unknown hosts, and non-commit revisions.
+export function buildCommitBrowseUrl(
+  repoURL: string | undefined | null,
+  revision: string | undefined | null,
+): string | null {
+  const forge = parseKnownForge(repoURL)
+  if (!forge || !revision) return null
+  const sha = revision.trim().toLowerCase()
+  if (!COMMIT_REVISION_RE.test(sha)) return null
+  const base = `https://${forge.hostname}/${forge.owner}/${forge.repo}`
+  switch (forge.provider) {
+    case 'github':
+      return `${base}/commit/${sha}`
+    case 'gitlab':
+      return `${base}/-/commit/${sha}`
+    case 'bitbucket':
+      return `${base}/commits/${sha}`
+  }
+}
+
+export function formatRepoDisplayName(repoURL: string | undefined | null): string {
+  if (!repoURL) return ''
+  const forge = parseKnownForge(repoURL)
+  if (forge) return `${forge.owner}/${forge.repo}`
+  const url = parseHttpRepoUrl(repoURL)
+  if (!url) return repoURL.trim()
+  const path = stripDotGit(stripTrailingSlashes(url.pathname.replace(/^\/+/, '')))
+  const host = url.port ? `${url.hostname}:${url.port}` : url.hostname
+  return path ? `${host}/${path}` : host
+}
+
+export function shortCommitSha(revision: string | undefined | null): string {
+  if (!revision) return ''
+  const trimmed = revision.trim()
+  if (COMMIT_REVISION_RE.test(trimmed)) return trimmed.slice(0, 7)
+  return trimmed
 }

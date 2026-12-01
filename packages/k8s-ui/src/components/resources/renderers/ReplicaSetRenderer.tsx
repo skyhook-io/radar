@@ -1,8 +1,10 @@
+import type { ReactNode } from 'react'
 import { Server } from 'lucide-react'
 import { Section, PropertyList, Property, LabelSelectorDisplay, ConditionsSection, AlertBanner } from '../../ui/drawer-components'
 
 interface ReplicaSetRendererProps {
   data: any
+  sourceSection?: ReactNode
 }
 
 // Extract problems from ReplicaSet status
@@ -38,7 +40,7 @@ function getReplicaSetProblems(data: any): string[] {
   return problems
 }
 
-export function ReplicaSetRenderer({ data }: ReplicaSetRendererProps) {
+export function ReplicaSetRenderer({ data, sourceSection }: ReplicaSetRendererProps) {
   const ownerRef = data.metadata?.ownerReferences?.[0]
   const problems = getReplicaSetProblems(data)
   const hasProblems = problems.length > 0
@@ -60,6 +62,8 @@ export function ReplicaSetRenderer({ data }: ReplicaSetRendererProps) {
           <Property label="Revision" value={data.metadata?.annotations?.['deployment.kubernetes.io/revision']} />
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       <Section title="Selector">
         <LabelSelectorDisplay selector={data.spec?.selector} />
