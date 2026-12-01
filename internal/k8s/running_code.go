@@ -1371,7 +1371,15 @@ func shortCandidateLabel(side RunningCodeSide) string {
 	if len(cand) > 7 {
 		cand = cand[:7]
 	}
-	return "tag " + cand + "?"
+	return "tag " + cand + " (unverified)"
+}
+
+// A tag-only label already reads "(unverified)", so it needs no second caveat.
+func commitUnknownSuffix(side RunningCodeSide) string {
+	if shortCandidateLabel(side) != "" {
+		return ""
+	}
+	return " (commit unknown)"
 }
 
 func runningCodeSideLabel(side RunningCodeSide) string {
@@ -1459,7 +1467,7 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 			}
 			return fmt.Sprintf("%s: rolled back to %s", container, newCommit)
 		}
-		return fmt.Sprintf("%s: rolled back to %s (commit unknown)", container, newLabel)
+		return fmt.Sprintf("%s: rolled back to %s%s", container, newLabel, commitUnknownSuffix(newSide))
 	}
 
 	if len(oldSides) > 1 || newSide.OmittedOld > 0 {
@@ -1471,7 +1479,7 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 			versionCount = fmt.Sprintf("%s (+%d more)", versionCount, newSide.OmittedOld)
 		}
 		if newCommit == "" {
-			return fmt.Sprintf("%s: %s → %s (commit unknown)", container, versionCount, newLabel)
+			return fmt.Sprintf("%s: %s → %s%s", container, versionCount, newLabel, commitUnknownSuffix(newSide))
 		}
 		if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
 			return sameRunningCodeRepoAndRevision(old, newSide)
@@ -1486,7 +1494,7 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 		oldCommit := shortCommit(oldSide)
 		oldLabel := runningCodeSideLabel(oldSide)
 		if oldCommit == "" && newCommit == "" {
-			return fmt.Sprintf("%s: %s → %s (commit unknown)", container, oldLabel, newLabel)
+			return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, commitUnknownSuffix(newSide))
 		}
 		oldRepo := shortRepoLabel(oldSide)
 		newRepo := shortRepoLabel(newSide)
@@ -1513,7 +1521,7 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 	}
 
 	if newCommit == "" {
-		return fmt.Sprintf("%s: %s (commit unknown)", container, newLabel)
+		return fmt.Sprintf("%s: %s%s", container, newLabel, commitUnknownSuffix(newSide))
 	}
 	return fmt.Sprintf("%s: %s", container, newLabel)
 }

@@ -850,7 +850,7 @@ func TestFormatRunningCodeSummary(t *testing.T) {
 				RevisionCandidate: &imagesource.Fact{Value: "9e01d7a", Origin: imagesource.OriginImageTag},
 				Unknown:           "registry_auth_required",
 			},
-			want: "api: tag 3f2a1bc? → tag 9e01d7a? (commit unknown)",
+			want: "api: tag 3f2a1bc (unverified) → tag 9e01d7a (unverified)",
 		},
 		{
 			name:       "rollback to candidate with registry_auth_required",
@@ -861,7 +861,7 @@ func TestFormatRunningCodeSummary(t *testing.T) {
 				RevisionCandidate: &imagesource.Fact{Value: "3f2a1bc", Origin: imagesource.OriginImageTag},
 				Unknown:           "registry_auth_required",
 			},
-			want: "api: rolled back to tag 3f2a1bc? (commit unknown)",
+			want: "api: rolled back to tag 3f2a1bc (unverified)",
 		},
 		{
 			name:       "rebuild from same commit shows digests",

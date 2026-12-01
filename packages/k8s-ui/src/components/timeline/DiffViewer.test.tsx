@@ -135,6 +135,26 @@ describe("DiffViewer", () => {
     expect(html).not.toContain("{&quot;digest");
   });
 
+  it("shows a tag-only side as an unverified tag, not as an unknown commit", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "api: 8d2a797 → tag 3bddd44 (unverified)",
+          fields: [
+            {
+              path: "running.api",
+              oldValue: { digest: "ghcr.io/acme/api@sha256:" + "a".repeat(64), revision: { value: "8d2a797" + "0".repeat(33), from: "provenance" } },
+              newValue: { digest: "ghcr.io/acme/api@sha256:" + "b".repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" }, unknown: "rate_limited" },
+            },
+          ],
+        }}
+      />,
+    );
+
+    expect(html).toContain("tag 3bddd44 (unverified)");
+    expect(html).not.toContain("(commit unknown)");
+  });
+
   it("includes short digests when old and new running-code sides share repo and commit", () => {
     const html = renderToStaticMarkup(
       <DiffViewer

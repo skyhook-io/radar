@@ -242,6 +242,7 @@ interface RunningCodeSide {
   digest?: string
   repository?: RunningCodeFact
   revision?: RunningCodeFact
+  revisionCandidate?: RunningCodeFact
   unknown?: string
 }
 
@@ -309,6 +310,11 @@ function formatRunningCodeSide(side: RunningCodeSide, includeDigest = false, inc
   const digest = runningCodeShortDigest(side)
   if (commit) {
     const base = repo ? `${repo} ${commit}` : commit
+    return includeDigest && digest ? `${base} (${digest})` : base
+  }
+  const candidate = side.revisionCandidate?.value?.slice(0, 7)
+  if (candidate) {
+    const base = `${repo ? `${repo} ` : ''}tag ${candidate} (unverified)`
     return includeDigest && digest ? `${base} (${digest})` : base
   }
   const label = repo ? `${repo} ${digest ?? ''}`.trim() : digest ?? 'unknown image'
