@@ -6,6 +6,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
@@ -28,6 +29,42 @@ func backgroundRegistryAccess(authEnabled, inCluster, sharedListener bool, cache
 }
 
 func newRunningCodeResolver(authEnabled, inCluster, sharedListener bool) k8s.RunningCodeResolver {
+	return newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener, func(job k8s.RunningCodeJob) kubernetes.Interface {
+		if job.Cache == nil {
+			return nil
+		}
+		return job.Cache.ClientInterface()
+	})
+}
+
+// newRunningCodeResolverWithClient takes the client that reads the workload
+// for who set the image, so tests can supply a fake one.
+func newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener bool, clientFor func(k8s.RunningCodeJob) kubernetes.Interface) k8s.RunningCodeResolver {
+	resolveSources := newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener)
+	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
+		setBy := make(chan *k8s.RunningCodeSetter, 1)
+		go func() {
+			setBy <- readImageSetter(ctx, clientFor(job), job.Root, job.Container, job.Images[job.NewDigest])
+		}()
+		sides, err := resolveSources(ctx, job)
+		setter := <-setBy
+		if err != nil || setter == nil {
+			return sides, err
+		}
+		if sides == nil {
+			sides = k8s.RunningCodeSides{}
+		}
+		side, ok := sides[job.NewDigest]
+		if !ok {
+			side = k8s.RunningCodeSide{Digest: job.NewDigest, Unknown: k8s.RunningCodeUnknownNotResolved}
+		}
+		side.SetBy = setter
+		sides[job.NewDigest] = side
+		return sides, nil
+	}
+}
+
+func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) k8s.RunningCodeResolver {
 	strictPolicy := inCluster || authEnabled || sharedListener
 	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
 		pods := collectJobSnapshots(job)

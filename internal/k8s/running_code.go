@@ -32,7 +32,6 @@ const (
 	runningCodeMaxJobAge          = 5 * time.Minute
 	runningCodeResolveBudget      = 45 * time.Second
 	runningCodeBaselineSkewMargin = 30 * time.Second
-	runningCodeUnknownNotResolved = "not_resolved"
 
 	defaultMaxTrackedPods        = 100_000
 	defaultMaxTrackedRoots       = 20_000
@@ -46,6 +45,9 @@ const (
 	envDDGitRepoURL   = "DD_GIT_REPOSITORY_URL"
 	envDDGitCommitSHA = "DD_GIT_COMMIT_SHA"
 )
+
+// RunningCodeUnknownNotResolved marks a side whose source was never read.
+const RunningCodeUnknownNotResolved = "not_resolved"
 
 // RunningCodeTransition describes how a container's running digest set moved.
 type RunningCodeTransition string
@@ -69,16 +71,26 @@ type RunningCodeRoot struct {
 // RunningCodeSide is the recorded image and source identity for one digest on
 // a RunningCodeChanged timeline row.
 type RunningCodeSide struct {
-	Digest            string            `json:"digest"`
-	Image             string            `json:"image,omitempty"`
-	Platform          string            `json:"platform,omitempty"`
-	Repository        *imagesource.Fact `json:"repository,omitempty"`
-	Revision          *imagesource.Fact `json:"revision,omitempty"`
-	RevisionCandidate *imagesource.Fact `json:"revisionCandidate,omitempty"`
-	Provenance        string            `json:"provenance,omitempty"`
-	Unknown           string            `json:"unknown,omitempty"`
-	Transition        string            `json:"transition,omitempty"`
-	OmittedOld        int               `json:"omittedOld,omitempty"`
+	Digest            string             `json:"digest"`
+	Image             string             `json:"image,omitempty"`
+	Platform          string             `json:"platform,omitempty"`
+	Repository        *imagesource.Fact  `json:"repository,omitempty"`
+	Revision          *imagesource.Fact  `json:"revision,omitempty"`
+	RevisionCandidate *imagesource.Fact  `json:"revisionCandidate,omitempty"`
+	Provenance        string             `json:"provenance,omitempty"`
+	Unknown           string             `json:"unknown,omitempty"`
+	Transition        string             `json:"transition,omitempty"`
+	OmittedOld        int                `json:"omittedOld,omitempty"`
+	SetBy             *RunningCodeSetter `json:"setBy,omitempty"`
+}
+
+// RunningCodeSetter is the field manager that last wrote the container's image
+// in the workload's pod template, as the API server recorded it. The manager
+// name is recorded as is; naming the tool behind it is the reader's job.
+type RunningCodeSetter struct {
+	Manager   string     `json:"manager"`
+	Operation string     `json:"operation,omitempty"`
+	Time      *time.Time `json:"time,omitempty"`
 }
 
 // RunningCodeSides maps normalized image digests (repo@sha256:...) to resolved
@@ -1274,7 +1286,7 @@ func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeSides
 		return RunningCodeSide{
 			Digest:  digest,
 			Image:   job.Images[digest],
-			Unknown: runningCodeUnknownNotResolved,
+			Unknown: RunningCodeUnknownNotResolved,
 		}
 	}
 
@@ -1540,6 +1552,12 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 		return fmt.Sprintf("%s: %s%s", container, newLabel, commitUnknownSuffix(newSide))
 	}
 	return fmt.Sprintf("%s: %s", container, newLabel)
+}
+
+// ClientInterface is the clientset of the connection that built c, with
+// Radar's own identity, or nil when there is none.
+func (c *ResourceCache) ClientInterface() kubernetes.Interface {
+	return c.connection().ClientInterface()
 }
 
 func cachedRootObject(cache *ResourceCache, root RunningCodeRoot) any {

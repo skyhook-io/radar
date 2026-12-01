@@ -1026,6 +1026,7 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 		ObservedAt:     time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
 		ClusterContext: "ctx-1",
 	}
+	setAt := time.Date(2026, 11, 29, 9, 58, 0, 0, time.UTC)
 	resolved := RunningCodeSides{
 		digestA: {
 			Digest:     digestA,
@@ -1038,6 +1039,7 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
 			Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
 			Provenance: "none",
+			SetBy:      &RunningCodeSetter{Manager: "argocd-controller", Operation: "Update", Time: &setAt},
 		},
 	}
 
@@ -1052,6 +1054,9 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 	path, oldSides, newSide := decodeFieldSides(t, *got)
 	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Revision.Value != "3f2a1bc000000000000000000000000000000000" || newSide.Revision.Value != "9e01d7a000000000000000000000000000000000" {
 		t.Fatalf("round-trip mismatch: path=%q old=%+v new=%+v", path, oldSides, newSide)
+	}
+	if newSide.SetBy == nil || newSide.SetBy.Manager != "argocd-controller" || newSide.SetBy.Time == nil || !newSide.SetBy.Time.Equal(setAt) || oldSides[0].SetBy != nil {
+		t.Fatalf("setBy round-trip mismatch: old=%+v new=%+v", oldSides[0].SetBy, newSide.SetBy)
 	}
 }
 
@@ -1559,7 +1564,7 @@ func TestRunningCodeTracker_BurstOverflowNoDrops(t *testing.T) {
 	var digestOnlyCount, resolvedCount int
 	for _, ev := range events {
 		_, _, newSide := decodeFieldSides(t, ev)
-		if newSide.Unknown == runningCodeUnknownNotResolved {
+		if newSide.Unknown == RunningCodeUnknownNotResolved {
 			digestOnlyCount++
 		} else if newSide.Revision != nil {
 			resolvedCount++

@@ -251,6 +251,8 @@ interface RunningCodeSide {
   revision?: RunningCodeFact
   revisionCandidate?: RunningCodeFact
   unknown?: string
+  // The field manager that last wrote the container's image, as recorded.
+  setBy?: { manager: string; operation?: string; time?: string }
 }
 
 function normalizedRunningCodeRepo(side: RunningCodeSide): string {
