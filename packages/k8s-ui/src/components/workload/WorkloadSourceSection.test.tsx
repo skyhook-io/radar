@@ -527,13 +527,34 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
     expect(host.textContent).toContain("Commit not known: the image doesn't record it.")
-    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('How to add it'))
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('How to add commits'))
     expect(toggle).toBeDefined()
     act(() => {
       toggle!.click()
     })
     expect(host.textContent).toContain('org.opencontainers.image.source')
     expect(host.querySelector('a')?.getAttribute('href')).toContain('docs/workload-source.md')
+  })
+
+  it('shows the CI fix once per workload, also for a tag-only commit', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({ container: 'api', unknown: { reason: 'no_source_metadata' } }),
+        makeImage({ container: 'worker', digest: 'sha256:' + 'c'.repeat(64), unknown: { reason: 'no_source_metadata' } }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect([...host.querySelectorAll('button')].filter((b) => b.textContent?.includes('How to add commits'))).toHaveLength(1)
+
+    const tagOnly = makeResponse({
+      images: [makeImage({ source: { revisionCandidate: { value: '3bddd44', from: 'image-tag' } } })],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: tagOnly }} />)
+    })
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(true)
   })
 
   it('gives sidecar and init images no CI instructions', () => {
@@ -544,7 +565,7 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
     expect(host.textContent).toContain('Commit not known')
-    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add it'))).toBe(false)
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(false)
   })
 
   it.each([
@@ -585,7 +606,7 @@ describe('WorkloadSourceSection', () => {
     }
   })
 
-  it('renders GitOps manager line for Argo CD and Flux (Kustomization + HelmRelease) with Last recorded deployment and targetRevision', () => {
+  it('renders GitOps manager line for Argo CD and Flux (Kustomization + HelmRelease) with config and targetRevision', () => {
     const argoSha = '0123456789abcdef0123456789abcdef01234567'
     const argoData = makeResponse({
       deployment: {
@@ -611,7 +632,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Argo CD Application payments')
     expect(host.textContent).toContain('acme/gitops/apps/payments')
     expect(host.textContent).toContain('target main')
-    expect(host.textContent).toContain('Last recorded deployment 0123456')
+    expect(host.textContent).toContain('config 0123456')
     expect(host.textContent).not.toContain('Deployed by')
     expect(host.textContent).not.toContain('OutOfSync')
     expect(
@@ -642,7 +663,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('main')
     expect(host.textContent).toContain('acme/fleet/clusters/prod')
-    expect(host.textContent).toContain('Last recorded deployment fedcba9')
+    expect(host.textContent).toContain('config fedcba9')
     expect(
       host.querySelector('a[href="https://gitlab.com/acme/fleet/-/tree/fedcba9876543210/clusters/prod"]'),
     ).not.toBeNull()
@@ -713,7 +734,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Flux HelmRelease redis')
     expect(host.textContent).toContain('redis')
     expect(host.textContent).toContain('target 18.x')
-    expect(host.textContent).toContain('Last recorded deployment 2026112')
+    expect(host.textContent).toContain('config 2026112')
     expect(host.querySelector('a')).toBeNull()
   })
 
@@ -743,13 +764,13 @@ describe('WorkloadSourceSection', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: outOfSyncData }} />)
     })
-    expect(host.textContent).toContain('Last recorded deployment abc1234')
+    expect(host.textContent).toContain('config abc1234')
     expect(host.textContent).toContain('Compared revision d55b1e0 (OutOfSync)')
     const nowrapGroup = [...host.querySelectorAll<HTMLElement>('.whitespace-nowrap')].find((el) =>
-      el.textContent?.includes('Last recorded deployment abc1234'),
+      el.textContent?.includes('config abc1234'),
     )
     expect(nowrapGroup).toBeDefined()
-    expect(nowrapGroup!.textContent).toMatch(/Last recorded deployment abc1234 · \d+d ago/)
+    expect(nowrapGroup!.textContent).toMatch(/config abc1234 · \d+d ago/)
 
     const syncedDifferentCompared = makeResponse({
       deployment: {
@@ -811,7 +832,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Flux Kustomization cluster')
     expect(host.textContent).toContain('main')
     expect(host.textContent).toContain('clusters/prod')
-    expect(host.textContent).toContain('Last recorded deployment fedcba9')
+    expect(host.textContent).toContain('config fedcba9')
     expect(host.textContent).toMatch(/· \d+d ago/)
     expect(host.textContent).toContain('Source may have changed since this was applied.')
     expect(host.querySelector('a')).toBeNull()
@@ -845,7 +866,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('main')
     expect(host.textContent).toContain('acme/fleet/apps/payments')
     expect(host.textContent).toContain('target main')
-    expect(host.textContent).toContain('Last recorded deployment abc1234')
+    expect(host.textContent).toContain('config abc1234')
     expect(host.textContent).toContain('Source has changed since this was applied.')
     expect(host.textContent).toContain('Last attempted d55b1e0 (Reconciling)')
     expect(host.textContent).not.toContain('Compared revision')
@@ -924,7 +945,7 @@ describe('WorkloadSourceSection', () => {
       <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager' } }) }} />,
     )
     expect(noManagerHtml).not.toContain('GitOps manager:')
-    expect(noManagerHtml).not.toContain('Last recorded deployment')
+    expect(noManagerHtml).not.toContain('Running code')
 
     const noManagerFoundHtml = renderToStaticMarkup(
       <WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ deploymentUnknown: { reason: 'no_manager_found' } }) }} />,
@@ -961,7 +982,7 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).not.toContain("doesn't expose a synced revision")
   })
 
-  it('shows observed age, refresh error alongside cached data, and batch sample note when applicable', () => {
+  it('shows no observed age; refresh error alongside cached data, and batch sample note when applicable', () => {
     const twoMinutesAgo = new Date(Date.now() - 2 * 60 * 1000).toISOString()
     const onRetry = vi.fn()
     const deployData = makeResponse({
@@ -983,7 +1004,7 @@ describe('WorkloadSourceSection', () => {
       )
     })
     expect(host.textContent).toContain('acme/web')
-    expect(host.textContent).toContain('observed 2m ago')
+    expect(host.textContent).not.toContain('observed')
     expect(host.textContent).toContain("couldn't refresh (timeout)")
     expect(host.textContent).not.toContain('based on the most recent Pods')
     const retry = [...host.querySelectorAll('button')].find((b) => b.textContent === 'Retry')

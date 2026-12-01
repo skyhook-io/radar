@@ -123,8 +123,8 @@ function unreadableProvenanceCopy(reason: string | undefined): UnknownCopy {
 function unknownReasonCopy(reason: string): UnknownCopy {
   switch (reason) {
     case 'no_source_metadata':
-      // Common for third-party and sidecar images, so the fix stays one click away
-      // instead of repeating on every row.
+      // Common for third-party and sidecar images, so the fix is shown once per
+      // workload (CommitHowTo) instead of on every row.
       return {
         content: 'Commit not known: the image doesn\'t record it.',
         howTo: (
@@ -585,33 +585,10 @@ function ImageSourceRow({
         </div>
       )}
 
-      {unknown && unknown.howTo ? (
+      {unknown ? (
         <div className="text-xs text-theme-text-tertiary">
           <span>{unknown.content}</span>
-          {!isSecondary && (
-            <Disclosure
-              summary="How to add it"
-              summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
-              chevronClassName="h-3 w-3"
-            >
-              <div className="mt-1 pl-4">
-                {unknown.howTo}
-                {unknown.docsUrl && (
-                  <>
-                    {' '}
-                    <ExternalLinkAnchor href={unknown.docsUrl} className="text-xs font-medium">
-                      Learn more
-                    </ExternalLinkAnchor>
-                  </>
-                )}
-              </div>
-            </Disclosure>
-          )}
-        </div>
-      ) : unknown ? (
-        <div className="text-xs text-theme-text-tertiary">
-          <span>{unknown.content}</span>
-          {unknown.docsUrl && (
+          {!unknown.howTo && unknown.docsUrl && (
             <>
               {' '}
               <ExternalLinkAnchor href={unknown.docsUrl} className="text-xs font-medium">
@@ -810,6 +787,9 @@ function DeploymentSourceItem({
   )
 }
 
+const DEPLOYED_CONFIG_HINT =
+  "The deployment repository's revision this manager last recorded deploying. It is not the commit the images were built from."
+
 function DeploymentSourceLine({
   deployment,
   deploymentUnknown,
@@ -891,7 +871,9 @@ function DeploymentSourceLine({
                 <>
                   <span className="text-theme-text-tertiary">·</span>
                   <span className="whitespace-nowrap">
-                    <span className="text-theme-text-tertiary">Last recorded deployment</span>{' '}
+                    <Tooltip content={DEPLOYED_CONFIG_HINT}>
+                      <span tabIndex={0} className={clsx('text-theme-text-tertiary', FOCUSABLE_TOOLTIP_CLASS)}>config</span>
+                    </Tooltip>{' '}
                     <DeploymentRevisionValue entry={singleSource} />
                     {deployment.syncedAt && (
                       <span className="text-theme-text-tertiary">
@@ -904,7 +886,7 @@ function DeploymentSourceLine({
                 <>
                   <span className="text-theme-text-tertiary">·</span>
                   <span className="whitespace-nowrap text-theme-text-tertiary">
-                    Last recorded deployment · {formatRelativeAgeTime(deployment.syncedAt)}
+                    deployed {formatRelativeAgeTime(deployment.syncedAt)}
                   </span>
                 </>
               ) : null}
@@ -925,7 +907,7 @@ function DeploymentSourceLine({
                 </span>
               ))}
               <span className="whitespace-nowrap text-theme-text-tertiary">
-                (Last recorded deployment
+                (config last deployed
                 {deployment.syncedAt ? ` · ${formatRelativeAgeTime(deployment.syncedAt)}` : ''})
               </span>
             </>
@@ -970,6 +952,39 @@ function DeploymentSourceLine({
   return null
 }
 
+// One CI hint per workload: shown when an app container (not a sidecar or init
+// image, which teams usually don't build) has no verified commit.
+function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
+  const copy = unknownReasonCopy('no_source_metadata')
+  const needed = rows.some(
+    (row) =>
+      row.kind === 'container' &&
+      !row.source.revision &&
+      (Boolean(row.source.revisionCandidate) ||
+        (row.unknown?.reason === 'no_source_metadata' && row.provenance !== 'unreadable')),
+  )
+  if (!needed || !copy.howTo) return null
+  return (
+    <Disclosure
+      summary="How to add commits to your images"
+      summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
+      chevronClassName="h-3 w-3"
+    >
+      <div className="mt-1 pl-4 text-xs text-theme-text-tertiary">
+        {copy.howTo}
+        {copy.docsUrl && (
+          <>
+            {' '}
+            <ExternalLinkAnchor href={copy.docsUrl} className="text-xs font-medium">
+              Learn more
+            </ExternalLinkAnchor>
+          </>
+        )}
+      </div>
+    </Disclosure>
+  )
+}
+
 function SourceBody({ state }: { state: WorkloadSourceState }) {
   if (state.status === 'loading') {
     return <SourceSkeleton />
@@ -1012,17 +1027,15 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
   }
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
   const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
-  const observedAt = state.data.observedAt?.trim() || ''
-  const observedText = observedAt ? formatRelativeAgeTime(observedAt, '') : ''
-  const observedExact =
-    observedAt && Number.isFinite(Date.parse(observedAt))
-      ? new Date(observedAt).toLocaleString()
-      : observedAt
+  const hasDeployment = Boolean(state.data.deployment)
 
   return (
     <div className="space-y-2.5">
       {orderedImages.length > 0 ? (
         <div className="space-y-2">
+          {hasDeployment && (
+            <div className="text-[11px] font-medium uppercase tracking-wide text-theme-text-tertiary">Running code</div>
+          )}
           {orderedImages.map((row) => (
             <ImageSourceRow
               key={`${row.kind}:${row.container}:${row.digest || row.image}:${row.platform ?? ''}`}
@@ -1032,6 +1045,7 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
               showLatestRun={isBatchWorkload}
             />
           ))}
+          <CommitHowTo rows={orderedImages} />
         </div>
       ) : (
         <div className="text-xs text-theme-text-tertiary">
@@ -1046,24 +1060,12 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
         deploymentUnknown={state.data.deploymentUnknown}
       />
 
-      {(observedText || showBatchSampleNote || state.refreshError) && (
+      {(showBatchSampleNote || state.refreshError) && (
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-theme-text-tertiary">
-          {observedText && (
-            <Tooltip content={observedExact}>
-              <span tabIndex={0} className={FOCUSABLE_TOOLTIP_CLASS}>
-                observed {observedText}
-              </span>
-            </Tooltip>
-          )}
-          {showBatchSampleNote && (
-            <>
-              {observedText && <span aria-hidden>·</span>}
-              <span>based on the most recent Pods</span>
-            </>
-          )}
+          {showBatchSampleNote && <span>based on the most recent Pods</span>}
           {state.refreshError && (
             <>
-              {(observedText || showBatchSampleNote) && <span aria-hidden>·</span>}
+              {showBatchSampleNote && <span aria-hidden>·</span>}
               <span>couldn&apos;t refresh ({state.refreshError})</span>
               {state.onRetry && (
                 <button
