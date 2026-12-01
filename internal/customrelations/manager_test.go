@@ -221,6 +221,25 @@ func TestRejectedHubDocumentAppliesWhenLocalShrinks(t *testing.T) {
 	}
 }
 
+// A newer Hub document, even an invalid one, supersedes a held one.
+func TestNewerHubDocumentDropsAHeldOne(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	writeRules(t, dir, "wide.yaml", wideRules("f", 15))
+	m.LoadDir(dir)
+	if err := m.SetHub("b", wideRules("h", 10)); err == nil {
+		t.Fatal("25 wide rules accepted")
+	}
+	if err := m.SetHub("c", "version: 1\nrules:\n- name: Bad\n"); err == nil {
+		t.Fatal("invalid document accepted")
+	}
+	writeRules(t, dir, "wide.yaml", wideRules("f", 5))
+	m.LoadDir(dir)
+	if st := m.Status(); m.HubRevision() != "c" || st.Hub.Error == "" || len(st.Rules) != 5 {
+		t.Fatalf("revision %q, hub %+v, %d rules", m.HubRevision(), st.Hub, len(st.Rules))
+	}
+}
+
 // The rejected Hub document is tried with the new local files, not merged
 // against the Hub rules it replaced: removing local overrides of the old
 // Hub rules can be what makes room.

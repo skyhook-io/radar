@@ -278,6 +278,8 @@ func (m *Manager) SetHub(revision, yaml string) error {
 	doc, err := custom.Parse([]byte(yaml))
 	m.mu.Lock()
 	if err != nil {
+		// A newer document supersedes any held one, usable or not.
+		m.hubPending = nil
 		m.hub.status.Revision = revision
 		m.hub.status.UpdatedAt = time.Now()
 		setError(&m.hub.status, err)
