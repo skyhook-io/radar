@@ -94,8 +94,8 @@ func TestContractFixturesValidateAgainstWireTypes(t *testing.T) {
 		t.Fatalf("unmarshal contract_fixtures.json: %v", err)
 	}
 	catalog := assertRoundTripExact[CatalogResponse](t, "catalog", fx.Catalog)
-	if fx.ContractVersion != ContractVersion || len(catalog.Actions) != 38 {
-		t.Fatalf("contractVersion=%d actions=%d, want 1/38", fx.ContractVersion, len(catalog.Actions))
+	if fx.ContractVersion != ContractVersion || len(catalog.Actions) != 45 {
+		t.Fatalf("contractVersion=%d actions=%d, want 1/45", fx.ContractVersion, len(catalog.Actions))
 	}
 
 	assertRoundTripExact[AccessRequest](t, "access.request", fx.Access.Request)
