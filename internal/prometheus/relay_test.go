@@ -612,3 +612,58 @@ func (f deadlineTransport) Do(ctx context.Context, _, _ string, _ url.Values) ([
 	f(ctx)
 	return []byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`), nil
 }
+
+// A check that arrives while another is still waiting on OpenObserve waits for
+// the same answer instead of reading the health from before it. A request that
+// leaves early doesn't stop the query, so its answer is still recorded.
+func TestRelayCheckJoinsTheCheckInFlight(t *testing.T) {
+	c, _, _ := withRelayTestClient(t)
+	var mu sync.Mutex
+	message, queries := "", 0
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	cfg := testRelayConfig(&fakeRelayTransport{}, func() (bool, string) {
+		mu.Lock()
+		defer mu.Unlock()
+		return message != "", message
+	})
+	cfg.NewTransport = func(time.Duration, int64) prom.Transport {
+		return probeTransport(func(url.Values) error {
+			mu.Lock()
+			queries++
+			mu.Unlock()
+			entered <- struct{}{}
+			<-release
+			mu.Lock()
+			defer mu.Unlock()
+			message = "OpenObserve unavailable: connection refused"
+			return errors.New(message)
+		})
+	}
+	if err := c.EnableRelay(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	leaving, leave := context.WithCancel(context.Background())
+	first := make(chan prom.Status, 1)
+	go func() { first <- c.CheckStatus(leaving) }()
+	<-entered
+	leave()
+	<-first
+
+	second := make(chan prom.Status, 1)
+	go func() { second <- c.CheckStatus(context.Background()) }()
+	select {
+	case st := <-second:
+		t.Fatalf("second check answered before the query did: %+v", st)
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if st := <-second; st.Source == nil || !st.Source.Unavailable {
+		t.Fatalf("second check = %+v", st)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if queries != 1 {
+		t.Fatalf("%d queries sent", queries)
+	}
+}

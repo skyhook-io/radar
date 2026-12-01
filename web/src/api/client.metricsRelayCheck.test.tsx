@@ -21,13 +21,15 @@ async function settle() {
 
 it('checks the relay once each time Settings opens and keeps the answer', async () => {
   const checks: string[] = []
+  let server = relay
   vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
     const url = String(input)
     if (url.includes('check=true')) {
       checks.push(url)
+      server = down
       return new Response(JSON.stringify(down))
     }
-    return new Response(JSON.stringify(client.getQueryData(['prometheus-status'])))
+    return new Response(JSON.stringify(server))
   }))
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchInterval: false } } })
   client.setQueryData(['prometheus-status'], relay)
@@ -62,6 +64,71 @@ it('never checks when metrics do not come through a relay', async () => {
   await act(async () => root.render(<QueryClientProvider client={client}><Settings open /></QueryClientProvider>))
   await settle()
   expect(fetchMock.mock.calls.some(([u]) => String(u).includes('check=true'))).toBe(false)
+  act(() => root.unmount())
+  vi.unstubAllGlobals()
+})
+
+function deferred() {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => { resolve = r })
+  return { promise, resolve }
+}
+
+// The check only changes what Radar knows; the status shown is read after it,
+// so a newer status (here, saved settings that dropped OpenObserve) is never
+// replaced by the check's older reply.
+it('reads the status after the check instead of keeping its reply', async () => {
+  const answer = deferred()
+  const saved: PrometheusStatus = { available: false, connected: false }
+  let server = relay
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input) => {
+    if (String(input).includes('check=true')) {
+      await answer.promise
+      return new Response(JSON.stringify(down))
+    }
+    return new Response(JSON.stringify(server))
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchInterval: false } } })
+  client.setQueryData(['prometheus-status'], relay)
+  const root = createRoot(document.createElement('div'))
+  await act(async () => root.render(<QueryClientProvider client={client}><Settings open /></QueryClientProvider>))
+  await settle()
+
+  server = saved
+  client.setQueryData(['prometheus-status'], saved)
+  answer.resolve()
+  await settle()
+  expect(client.getQueryData(['prometheus-status'])).toEqual(saved)
+  act(() => root.unmount())
+  vi.unstubAllGlobals()
+})
+
+it('closing Settings stops its check, and reopening starts a new one', async () => {
+  const signals: AbortSignal[] = []
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+    if (String(input).includes('check=true')) {
+      const signal = init?.signal as AbortSignal
+      signals.push(signal)
+      if (signals.length === 1) {
+        await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError'))))
+      }
+      return new Response(JSON.stringify(down))
+    }
+    return new Response(JSON.stringify(relay))
+  }))
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchInterval: false } } })
+  client.setQueryData(['prometheus-status'], relay)
+  const root = createRoot(document.createElement('div'))
+  const render = (open: boolean) => act(async () => root.render(<QueryClientProvider client={client}><Settings open={open} /></QueryClientProvider>))
+
+  await render(true)
+  await settle()
+  await render(false)
+  await settle()
+  expect(signals[0]?.aborted).toBe(true)
+  await render(true)
+  await settle()
+  expect(signals).toHaveLength(2)
   act(() => root.unmount())
   vi.unstubAllGlobals()
 })

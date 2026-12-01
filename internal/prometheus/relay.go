@@ -47,6 +47,9 @@ type relayState struct {
 	lastProbe time.Time
 	// lastCheck is when a status read last asked for a check; guarded by mu.
 	lastCheck time.Time
+	// checking is closed when the running check's probe answers; nil when no
+	// check runs. Guarded by mu.
+	checking chan struct{}
 }
 
 // relayHealthProbeInterval spaces the health probes status sends while the
@@ -330,18 +333,34 @@ func (st *relayState) probeHealth(lifetime context.Context) {
 }
 
 // check sends one probe and waits for it, so the status that follows says
-// what the backend answers now. A check within relayCheckMinGap of the last
-// one answers from it.
+// what the backend answers now. A check while one is running waits for that
+// one; a check within relayCheckMinGap of the last answers from it. The probe
+// doesn't belong to the request that started it, so its answer is recorded
+// even when that request leaves first.
 func (st *relayState) check(ctx, lifetime context.Context) {
 	now := time.Now()
 	st.mu.Lock()
-	if !st.lastCheck.IsZero() && now.Sub(st.lastCheck) < relayCheckMinGap {
-		st.mu.Unlock()
+	done := st.checking
+	if done == nil && (st.lastCheck.IsZero() || now.Sub(st.lastCheck) >= relayCheckMinGap) {
+		done = make(chan struct{})
+		st.checking = done
+		st.lastCheck, st.lastProbe = now, now
+		go func() {
+			st.sendProbe(context.Background(), lifetime)
+			st.mu.Lock()
+			st.checking = nil
+			st.mu.Unlock()
+			close(done)
+		}()
+	}
+	st.mu.Unlock()
+	if done == nil {
 		return
 	}
-	st.lastCheck, st.lastProbe = now, now
-	st.mu.Unlock()
-	st.sendProbe(ctx, lifetime)
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 func (st *relayState) sendProbe(ctx, lifetime context.Context) {

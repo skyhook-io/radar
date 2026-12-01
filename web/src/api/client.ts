@@ -4409,6 +4409,7 @@ export function useMetricsRelayCheck(open: boolean) {
   useEffect(() => {
     if (!open) {
       checked.current = false;
+      void queryClient.cancelQueries({ queryKey: PROM_STATUS_CHECK_KEY });
       return;
     }
     if (checked.current || !relay) return;
@@ -4416,10 +4417,16 @@ export function useMetricsRelayCheck(open: boolean) {
     queryClient
       .fetchQuery({
         queryKey: PROM_STATUS_CHECK_KEY,
-        queryFn: () => fetchJSON<PrometheusStatus>("/prometheus/status?check=true"),
+        // The check only updates what Radar knows. The status is read after
+        // it rather than taken from its reply, so a newer status this tab
+        // received meanwhile is never replaced by an older one.
+        queryFn: async ({ signal }) => {
+          await fetchJSON("/prometheus/status?check=true", signal);
+          await queryClient.refetchQueries({ queryKey: ["prometheus-status"], exact: true });
+          return true;
+        },
         staleTime: 0,
       })
-      .then((next) => queryClient.setQueryData(["prometheus-status"], next))
       .catch(() => {});
   }, [open, relay, queryClient]);
 }
