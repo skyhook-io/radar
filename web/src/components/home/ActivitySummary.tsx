@@ -4,14 +4,12 @@ import { Clock, ArrowRight, Shield } from 'lucide-react'
 import { useChanges } from '../../api/client'
 import { isChangeEvent } from '../../types'
 import type { TimelineEvent } from '../../types'
-import type { Topology } from '../../types'
 import { useHasLimitedAccess } from '../../contexts/CapabilitiesContext'
 import { buildResourceHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { buildHealthSpans, timeToX } from '../timeline/shared'
 
 interface ActivitySummaryProps {
   namespaces: string[]
-  topology?: Topology | null
   onNavigate: () => void
 }
 
@@ -73,7 +71,7 @@ const KIND_SHORT: Record<string, string> = {
   TLSRoute: 'TLS',
 }
 
-export function ActivitySummary({ namespaces, topology, onNavigate }: ActivitySummaryProps) {
+export function ActivitySummary({ namespaces, onNavigate }: ActivitySummaryProps) {
   const hasLimitedAccess = useHasLimitedAccess()
   const { data: events, isLoading, error } = useChanges({
     namespaces,
@@ -100,14 +98,11 @@ export function ActivitySummary({ namespaces, topology, onNavigate }: ActivitySu
     })
     if (windowEvents.length === 0) return []
 
-    const hierarchy = buildResourceHierarchy({
-      events: windowEvents,
-      topology: topology || undefined,
-    })
+    const hierarchy = buildResourceHierarchy({ events: windowEvents })
     return hierarchy
       .sort((a, b) => scoreLane(b) - scoreLane(a))
       .slice(0, MAX_LANES)
-  }, [events, startTime, now, topology])
+  }, [events, startTime, now])
 
   const hasActivity = lanes.length > 0
 

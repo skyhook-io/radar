@@ -224,7 +224,7 @@ func TestTriggerConsumedWhileClusterViewIsDownIsRetried(t *testing.T) {
 	// The retry is skipped when nobody is watching, so register a client.
 	go b.run()
 	t.Cleanup(b.Stop)
-	ch := b.Subscribe(nil, "resources", nil, nil)
+	ch := b.Subscribe(nil, "resources", nil, nil, false, true)
 	t.Cleanup(func() { b.Unsubscribe(ch) })
 	waitFor(t, 2*time.Second, func() bool { return b.ClientCount() > 0 })
 
@@ -258,7 +258,7 @@ func TestBroadcastFromThePreviousClusterIsNotPublished(t *testing.T) {
 
 	b := NewSSEBroadcaster()
 	ch := make(chan SSEEvent, 1)
-	b.clients[ch] = ClientInfo{}
+	b.clients[ch] = ClientInfo{Topology: true}
 
 	// Control: with no switch, this same cycle does publish. Without it the
 	// assertion below would hold for a broadcaster that never publishes at all.
@@ -302,7 +302,7 @@ func TestSSETopologyBroadcastDuringAndAfterWarmup(t *testing.T) {
 	b := NewSSEBroadcaster()
 	t.Cleanup(b.Stop)
 	ch := make(chan SSEEvent, 2)
-	b.clients[ch] = ClientInfo{}
+	b.clients[ch] = ClientInfo{Topology: true}
 	warmupDone := b.watchDeferredSync(adm)
 
 	if !b.topoBuild() || !drainForTopologyFrame(ch) {

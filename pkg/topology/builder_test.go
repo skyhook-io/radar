@@ -879,6 +879,51 @@ func TestLargeClusterRequiresNamespaceFilter(t *testing.T) {
 	}
 }
 
+// Live-update tabs that don't draw the graph read Status instead of a build,
+// so it must say what Build would for every scope.
+func TestStatusAgreesWithBuild(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		provider   *mockProvider
+		namespaces []string
+		relCache   bool
+		want       bool
+	}{
+		{"small cluster", smallProvider(), nil, false, false},
+		{"large cluster, all namespaces", largeProvider(), nil, false, true},
+		{"large cluster, one namespace", largeProvider(), []string{"default"}, false, false},
+		{"large cluster, relationship cache", largeProvider(), nil, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := DefaultBuildOptions()
+			opts.Namespaces = tc.namespaces
+			opts.ForRelationshipCache = tc.relCache
+			b := NewBuilder(tc.provider)
+			status, err := b.Status(opts)
+			if err != nil {
+				t.Fatalf("Status() error: %v", err)
+			}
+			topo, err := b.Build(opts)
+			if err != nil {
+				t.Fatalf("Build() error: %v", err)
+			}
+			if status.RequiresNamespaceFilter != tc.want || topo.RequiresNamespaceFilter != tc.want {
+				t.Errorf("RequiresNamespaceFilter: Status %v, Build %v, want %v", status.RequiresNamespaceFilter, topo.RequiresNamespaceFilter, tc.want)
+			}
+			wantEstimate := 0
+			if len(tc.namespaces) == 0 && !tc.relCache {
+				wantEstimate = topo.EstimatedNodes
+			}
+			if status.EstimatedNodes != wantEstimate {
+				t.Errorf("EstimatedNodes: Status %d, want %d (Build %d)", status.EstimatedNodes, wantEstimate, topo.EstimatedNodes)
+			}
+			if status.CRDDiscoveryStatus != topo.CRDDiscoveryStatus {
+				t.Errorf("CRDDiscoveryStatus: Status %q, Build %q", status.CRDDiscoveryStatus, topo.CRDDiscoveryStatus)
+			}
+		})
+	}
+}
+
 func TestLargeClusterForRelationshipCache(t *testing.T) {
 	b := NewBuilder(largeProvider())
 	opts := DefaultBuildOptions()

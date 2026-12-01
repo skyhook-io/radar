@@ -64,6 +64,10 @@ type ClientInfo struct {
 	Namespaces       []string // Filter to specific namespaces (empty = all)
 	ViewMode         string   // "full" or "traffic"
 	ShowPolicyEffect bool     // Evaluate NetworkPolicies on edges
+	// Topology is set for a tab that draws the graph (?topology=1). Only those
+	// clients get topology frames and cost a build; every other client gets a
+	// topology_status frame in the same cycle instead.
+	Topology bool
 	// DeniedKinds are cluster-scoped topology kinds (Nodes, PV, StorageClass,
 	// NodePool, …) this user can't list, stripped from every topology frame.
 	// Resolved once at subscribe time (the request is available there) so the
@@ -86,6 +90,7 @@ type clientRegistration struct {
 	namespaces       []string
 	viewMode         string
 	showPolicyEffect bool
+	topology         bool
 	deniedKinds      map[topology.NodeKind]bool
 	authorize        func(group, resource, namespace, verb string) bool
 }
@@ -363,9 +368,9 @@ func (b *SSEBroadcaster) run() {
 				close(reg.ch) // Signal rejection by closing the channel
 				continue
 			}
-			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize}
+			b.clients[reg.ch] = ClientInfo{Namespaces: reg.namespaces, ViewMode: reg.viewMode, ShowPolicyEffect: reg.showPolicyEffect, Topology: reg.topology, DeniedKinds: reg.deniedKinds, Authorize: reg.authorize}
 			b.mu.Unlock()
-			log.Printf("SSE client connected (namespaces=%v, view=%s), total clients: %d", reg.namespaces, reg.viewMode, len(b.clients))
+			log.Printf("SSE client connected (namespaces=%v, view=%s, topology=%t), total clients: %d", reg.namespaces, reg.viewMode, reg.topology, len(b.clients))
 
 		case ch := <-b.unregister:
 			b.mu.Lock()
@@ -544,6 +549,27 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 
 	builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(cache)).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
 
+	graphClients := make(map[chan SSEEvent]ClientInfo, len(clients))
+	statusClients := make(map[chan SSEEvent]ClientInfo, len(clients))
+	for ch, info := range clients {
+		if info.Topology {
+			graphClients[ch] = info
+		} else {
+			statusClients[ch] = info
+		}
+	}
+	statusEstimated, statusSent := b.publishTopologyStatus(adm, builder, statusClients)
+	if len(graphClients) == 0 {
+		if statusSent {
+			perfstats.IncSSEBroadcast()
+		}
+		// 0 when every tab filters: the ladder falls back to the resource-count
+		// proxy, a pace no faster than those tabs' graphs had.
+		b.lastBroadcastMaxEstimated.Store(statusEstimated)
+		return true
+	}
+	clients = graphClients
+
 	// Group clients by namespace filter + viewMode
 	// Use comma-separated namespaces string as map key since slices aren't comparable
 	// Note: namespaces are pre-sorted at subscription time for consistent grouping
@@ -578,7 +604,9 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	// Also gives us a single point to record payload bytes and the max
 	// estimated node count across active groups — the latter drives the
 	// next cycle's debounce ladder.
-	var maxEstimated int64
+	// Status tabs count too: the debounce paces the whole cycle by graph size,
+	// so a cycle keeps its pace whichever tabs draw the graph.
+	maxEstimated := statusEstimated
 	published := false
 	for key, group := range clientGroups {
 		// Re-checked per group, not just once: a cycle with many groups is
@@ -657,7 +685,7 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	// the way out rather than on entry so a cycle abandoned for the previous
 	// cluster, or one where every group's build errored, isn't reported as a
 	// broadcast that happened.
-	if published {
+	if published || statusSent {
 		perfstats.IncSSEBroadcast()
 	}
 
@@ -666,6 +694,52 @@ func (b *SSEBroadcaster) broadcastTopologyUpdate(build func(*topology.Builder, t
 	// falls through to the bootstrap proxy in topologyDebounceFor.
 	b.lastBroadcastMaxEstimated.Store(maxEstimated)
 	return true
+}
+
+// publishTopologyStatus sends topology_status to the clients that don't draw
+// the graph, in the cycle that would otherwise have built theirs. Those tabs
+// read it for the large-cluster prompt and CRD discovery state, and treat its
+// arrival after context_changed as the new cluster being ready, as a topology
+// frame was. Only an all-namespace scope can require a namespace filter, so
+// all filtered tabs share one frame and cost no size scan. Returns the
+// all-namespace size estimate, 0 when every such tab filters, and whether any
+// frame was sent.
+func (b *SSEBroadcaster) publishTopologyStatus(adm k8s.Admission, builder *topology.Builder, clients map[chan SSEEvent]ClientInfo) (int64, bool) {
+	var frames [2]*SSEEvent
+	var estimated int64
+	sent := false
+	for ch, info := range clients {
+		i := 0
+		if len(info.Namespaces) > 0 {
+			i = 1
+		}
+		if frames[i] == nil {
+			frame, n, err := topologyStatusFrame(builder, info.Namespaces)
+			if err != nil {
+				log.Printf("Error computing topology status for broadcast: %v", err)
+				return estimated, sent
+			}
+			frames[i] = &SSEEvent{Event: "topology_status", Data: frame}
+			estimated = max(estimated, int64(n))
+		}
+		if admissionRetired(adm) {
+			return estimated, sent
+		}
+		safeSend(ch, *frames[i])
+		sent = true
+	}
+	return estimated, sent
+}
+
+func topologyStatusFrame(builder *topology.Builder, namespaces []string) (json.RawMessage, int, error) {
+	opts := topology.DefaultBuildOptions()
+	opts.Namespaces = namespaces
+	status, err := builder.Status(opts)
+	if err != nil {
+		return nil, 0, err
+	}
+	frame, err := json.Marshal(status)
+	return frame, status.EstimatedNodes, err
 }
 
 func admissionRetired(adm k8s.Admission) bool {
@@ -905,7 +979,7 @@ func clientCanSeeChange(info ClientInfo, namespace, group, resource, kind string
 // Subscribe adds a new SSE client. Returns nil if max clients reached.
 // authorize gates per-kind change frames for the client's user (may be nil in
 // tests / when no authorizer is wired).
-func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool, showPolicyEffect ...bool) chan SSEEvent {
+func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedKinds map[topology.NodeKind]bool, authorize func(group, resource, namespace, verb string) bool, showPolicyEffect, wantsTopology bool) chan SSEEvent {
 	// Check client count before creating the channel to fail fast
 	b.mu.RLock()
 	clientCount := len(b.clients)
@@ -925,9 +999,8 @@ func (b *SSEBroadcaster) Subscribe(namespaces []string, viewMode string, deniedK
 		sort.Strings(sortedNs)
 	}
 
-	policyEffect := len(showPolicyEffect) > 0 && showPolicyEffect[0]
 	ch := make(chan SSEEvent, 10)
-	b.register <- clientRegistration{ch: ch, namespaces: sortedNs, viewMode: viewMode, showPolicyEffect: policyEffect, deniedKinds: deniedKinds, authorize: authorize}
+	b.register <- clientRegistration{ch: ch, namespaces: sortedNs, viewMode: viewMode, showPolicyEffect: showPolicyEffect, topology: wantsTopology, deniedKinds: deniedKinds, authorize: authorize}
 	return ch
 }
 
@@ -958,6 +1031,10 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		viewMode = "full"
 	}
 	policyEffect := r.URL.Query().Get("policyEffect") == "true"
+	// Only a tab that draws the graph asks for topology frames; the rest get
+	// topology_status. An older UI never talks to this server (the UI ships
+	// with it, and Radar Hub embeds the newest UI), so absent means no frames.
+	wantsTopology := r.URL.Query().Get("topology") == "1"
 
 	// Ensure we can flush
 	flusher, ok := w.(http.Flusher)
@@ -967,7 +1044,7 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 	}
 
 	// Subscribe to events
-	eventCh := b.Subscribe(namespaces, viewMode, deniedKinds, authorize, policyEffect)
+	eventCh := b.Subscribe(namespaces, viewMode, deniedKinds, authorize, policyEffect, wantsTopology)
 	if eventCh == nil {
 		http.Error(w, "Too many SSE connections", http.StatusServiceUnavailable)
 		return
@@ -990,28 +1067,38 @@ func (b *SSEBroadcaster) HandleSSE(w http.ResponseWriter, r *http.Request, denie
 		flusher.Flush()
 	}
 
-	// Send initial topology immediately (only if connected)
+	// Send the initial topology, or for a tab that doesn't draw the graph its
+	// status, immediately (only if connected)
 	if adm, ok := k8s.ServingAdmission(); status.State == k8s.StateConnected && ok {
 		conn := adm.Connection()
 		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(conn.ResourceCache())).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
-		opts := topology.DefaultBuildOptions()
-		opts.Namespaces = namespaces
-		if viewMode == "traffic" {
-			opts.ViewMode = topology.ViewModeTraffic
-		}
-		opts.ShowPolicyEffect = policyEffect
-		if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
-			topo.StripNodeKinds(deniedKinds)
-			topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authorize)))
-			topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
-			topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
-			topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
-			data, marshalErr := json.Marshal(topo)
-			if marshalErr != nil {
-				log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
-			} else {
-				fmt.Fprintf(w, "event: topology\ndata: %s\n\n", data)
+		if !wantsTopology {
+			if frame, _, err := topologyStatusFrame(builder, namespaces); err != nil {
+				log.Printf("SSE: failed to compute initial topology status: %v", err)
+			} else if !admissionRetired(adm) {
+				fmt.Fprintf(w, "event: topology_status\ndata: %s\n\n", frame)
 				flusher.Flush()
+			}
+		} else {
+			opts := topology.DefaultBuildOptions()
+			opts.Namespaces = namespaces
+			if viewMode == "traffic" {
+				opts.ViewMode = topology.ViewModeTraffic
+			}
+			opts.ShowPolicyEffect = policyEffect
+			if topo, err := builder.Build(opts); err == nil && !admissionRetired(adm) {
+				topo.StripNodeKinds(deniedKinds)
+				topo.StripNodeClassesExcept(authorizedNodeClassTuples(topo, nodeClassAuthorizer(authorize)))
+				topo.StripClusterScopedDynamicExcept(authorizedClusterScopedDynamicTuples(topo, nodeClassAuthorizer(authorize)))
+				topo.StripCalicoPoliciesExcept(authorizedCalicoPolicyTuples(topo, authorize))
+				topo.StripSecretsExcept(authorizedSecretTuples(topo, authorize))
+				data, marshalErr := json.Marshal(topo)
+				if marshalErr != nil {
+					log.Printf("SSE: failed to marshal initial topology: %v", marshalErr)
+				} else {
+					fmt.Fprintf(w, "event: topology\ndata: %s\n\n", data)
+					flusher.Flush()
+				}
 			}
 		}
 	}

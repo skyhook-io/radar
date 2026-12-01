@@ -190,6 +190,32 @@ func (b *Builder) Build(opts BuildOptions) (*Topology, error) {
 	return topo, nil
 }
 
+// Status is what a live-update client that doesn't draw the graph needs from
+// a topology cycle: whether this scope is too large to draw without a
+// namespace filter, and whether CRD discovery is still running. Both match
+// what Build would put in the same fields.
+type Status struct {
+	RequiresNamespaceFilter bool   `json:"requiresNamespaceFilter"`
+	CRDDiscoveryStatus      string `json:"crdDiscoveryStatus,omitempty"`
+	// EstimatedNodes is Build's size estimate, for callers that pace their work
+	// by graph size. Only the all-namespace scope is estimated (that is the
+	// scope the check decides); it is 0 for a namespace filter. Not sent.
+	EstimatedNodes int `json:"-"`
+}
+
+// Status answers Status without building: it runs Build's size check only
+// when the answer depends on it (an all-namespace, non-relationship scope).
+func (b *Builder) Status(opts BuildOptions) (Status, error) {
+	if b.provider == nil {
+		return Status{}, fmt.Errorf("resource provider not initialized")
+	}
+	status := Status{CRDDiscoveryStatus: b.crdDiscoveryStatus()}
+	if len(opts.Namespaces) == 0 && !opts.ForRelationshipCache {
+		status.RequiresNamespaceFilter, _, status.EstimatedNodes = b.detectLargeClusterAndOptimize(&opts)
+	}
+	return status, nil
+}
+
 // detectLargeClusterAndOptimize checks if cluster is large and applies optimizations.
 // Returns: large-cluster flag, hidden kinds, and the estimated node count itself
 // (exposed so callers — eg. the SSE broadcaster — can drive debounce / render-mode

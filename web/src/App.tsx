@@ -1333,7 +1333,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const sseMode = topologyMode === 'fleet' ? 'resources' : topologyMode
   // The context this tab's views were last reset for.
   const shownContextRef = useRef<string | null>(null)
-  const { topology, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
+  const { topology, topologyStatus, connected: eventStreamConnected, connecting: eventStreamConnecting, reconnect: reconnectEventStream, applyContextChange } = useEventSource(namespaces, sseMode as 'resources' | 'traffic', {
     onContextSwitchComplete: endSwitch,
     onContextSwitchProgress: updateProgress,
     onContextChanged: (context) => {
@@ -1396,11 +1396,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     onConnectionStateChange: updateConnectionFromSSE,
     onDeferredReady: () => {
       // Deferred informers (secrets, events, configmaps, etc.) have finished syncing.
-      // Refetch dashboard so counts, warning events, and cert health fill in.
+      // Refetch dashboard so counts, warning events, and cert health fill in, and
+      // fetched graphs, which only the Topology screen gets streamed.
       queryClient.invalidateQueries({ queryKey: ['dashboard'] })
+      queryClient.invalidateQueries({ queryKey: ['topology'] })
     },
     onK8sEvent: handleK8sEvent,
-  }, forceNamespaceFilter, showPolicyEffect)
+  }, forceNamespaceFilter, showPolicyEffect, mainView === 'topology')
 
   useContextSwitchOutcome(applyContextChange)
   useResetViewsOnContextChange(connection.state, connection.context, shownContextRef, applyContextChange)
@@ -1411,7 +1413,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // to a stale namespace while sidebar/topology show a different one. Small
   // clusters never set forceNamespaceFilter and skip this path entirely.
   useEffect(() => {
-    const isLarge = forceNamespaceFilter !== undefined || topology?.requiresNamespaceFilter === true
+    const isLarge = forceNamespaceFilter !== undefined || topologyStatus?.requiresNamespaceFilter === true
     if (!isLarge) return
     if (namespaces.length === 0) {
       setForceNamespaceFilter(prev => (prev === undefined ? prev : undefined))
@@ -1423,14 +1425,15 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
       if (cur.length === next.length && cur.every((ns, i) => ns === next[i])) return prev
       return [...namespaces]
     })
-  }, [namespaces, forceNamespaceFilter, topology?.requiresNamespaceFilter])
+  }, [namespaces, forceNamespaceFilter, topologyStatus?.requiresNamespaceFilter])
 
   // Apply live topology updates only when not paused. While paused, buffer the
-  // latest snapshot so we can apply it instantly when the user resumes.
+  // latest snapshot so we can apply it instantly when the user resumes. Leaving
+  // the Topology screen clears the stream's graph; a paused one keeps its buffer.
   useEffect(() => {
     if (!topologyPaused) {
       setDisplayedTopology(topology)
-    } else {
+    } else if (topology) {
       pendingTopologyRef.current = topology
     }
   }, [topology, topologyPaused])
@@ -1446,9 +1449,20 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     })
   }, [])
 
-  // Track CRD discovery status from topology (more direct than cluster-info)
-  // When discovery completes, topology will auto-update via SSE with new CRD nodes
-  const crdDiscoveryStatus = topology?.crdDiscoveryStatus
+  // CRD discovery status arrives with every topology cycle, as topology_status
+  // on screens that don't draw the graph.
+  const crdDiscoveryStatus = topologyStatus?.crdDiscoveryStatus
+  // Finished discovery adds custom resources to fetched graphs (Timeline,
+  // Applications, a workload's page); only the Topology screen gets its graph
+  // pushed.
+  const previousDiscoveryRef = useRef(crdDiscoveryStatus)
+  useEffect(() => {
+    // Starting discovery isn't broadcast, so a tab may see idle go straight to ready.
+    if ((previousDiscoveryRef.current === 'idle' || previousDiscoveryRef.current === 'discovering') && crdDiscoveryStatus === 'ready') {
+      queryClient.invalidateQueries({ queryKey: ['topology'] })
+    }
+    previousDiscoveryRef.current = crdDiscoveryStatus
+  }, [crdDiscoveryStatus, queryClient])
   const clusterConnectionState = connection.state
   const clusterConnected = clusterConnectionState === 'connected'
   const liveUpdatesDisconnected = clusterConnected && !eventStreamConnected && !eventStreamConnecting
@@ -1911,9 +1925,9 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   // collisions — rebuilding the string can't match those reliably.
   const selectedNodeId = useMemo(() => {
     if (!selectedResource) return undefined
-    const match = findSelectedTopologyNode(topology, selectedResource)
+    const match = findSelectedTopologyNode(displayedTopology, selectedResource)
     return match?.id
-  }, [selectedResource, topology])
+  }, [selectedResource, displayedTopology])
 
   // Filter handlers
   const handleToggleKind = useCallback((kind: NodeKind) => {
@@ -1931,13 +1945,13 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
   const handleShowAllKinds = useCallback(() => {
     // Include all static kinds plus any dynamic CRD kinds from the topology
     const allKinds = new Set<NodeKind>(ALL_NODE_KINDS)
-    if (topology?.nodes) {
-      for (const node of topology.nodes) {
+    if (displayedTopology?.nodes) {
+      for (const node of displayedTopology.nodes) {
         allKinds.add(node.kind)
       }
     }
     setVisibleKinds(allKinds)
-  }, [topology])
+  }, [displayedTopology])
 
   const handleHideAllKinds = useCallback(() => {
     setVisibleKinds(new Set())
@@ -2263,7 +2277,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {!viewsSyncGated && mainView === 'home' && (
           <HomeView
             namespaces={namespaces}
-            topology={topology}
             fallbackClusterLoadState={showHomeClusterLoadFallback ? clusterLoadState : undefined}
             onNavigateToView={setMainView}
             onNavigateToIssue={takeover.issues ? undefined : (id) => setMainView('issues', { issue: id })}
@@ -2322,7 +2335,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
         {/* Topology view */}
         {!viewsSyncGated && mainView === 'topology' && (
           <>
-            {topology?.requiresNamespaceFilter && namespaces.length === 0 ? (
+            {topologyStatus?.requiresNamespaceFilter && namespaces.length === 0 ? (
               /* Large cluster: prompt user to select a namespace */
               <div className="flex-1 flex items-center justify-center">
                 <div className="max-w-md w-full mx-4 text-center">
@@ -2406,7 +2419,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
                         )}
                         <TopologySearch
                           nodes={filteredTopology?.nodes ?? []}
-                          allNodes={topology?.nodes}
+                          allNodes={displayedTopology?.nodes}
                           viewModeLabel={topologyMode === 'fleet' ? 'Fleet' : topologyMode === 'traffic' ? 'Network Flow' : 'Resources'}
                           onNodeSelect={handleNodeClick}
                           onZoomToNode={(id) => setTopologyFocus((prev) => ({ id, nonce: (prev?.nonce ?? 0) + 1 }))}
@@ -2471,7 +2484,7 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
             initialViewMode={(searchParams.get('view') as 'list' | 'swimlane') || undefined}
             initialFilter={(searchParams.get('filter') as 'all' | 'changes' | 'k8s_events' | 'warnings' | 'unhealthy') || undefined}
             initialTimeRange={(searchParams.get('time') as '5m' | '30m' | '1h' | '6h' | '24h' | 'all') || undefined}
-            requiresNamespaceFilter={topology?.requiresNamespaceFilter && namespaces.length === 0}
+            requiresNamespaceFilter={topologyStatus?.requiresNamespaceFilter && namespaces.length === 0}
             availableNamespaces={availableNamespaces}
             availableNamespacesError={availableNamespacesError?.message}
             onNamespaceSelect={(ns) => {
