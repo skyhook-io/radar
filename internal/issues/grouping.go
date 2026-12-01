@@ -83,11 +83,15 @@ func SummarySubject(i Issue, group, kind, namespace, name string) *resourceconte
 
 // Concerns reports whether an issue is about the resource: its own subject,
 // or the owner a member row folds into (a Pod row under its Deployment). The
-// group is compared the way RelatedIssuesFrom compares it.
+// group is compared the way RelatedIssuesFrom compares it, and so is a run of
+// a Job series (the series issue names one run).
 func Concerns(i Issue, group, kind, namespace, name string) bool {
 	wantGroup := resolveGroup(group, kind)
+	queryJob := strings.EqualFold(kind, "Job")
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
 	same := func(g, k, ns, n string) bool {
-		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup
+		return strings.EqualFold(k, kind) && ns == namespace && n == name && resolveGroup(g, k) == wantGroup ||
+			queryJob && identityKey(Ref{Group: g, Kind: k, Namespace: ns, Name: n}) == queryKey
 	}
 	return same(i.Group, i.Kind, i.Namespace, i.Name) ||
 		(i.Owner.Kind != "" && same(i.Owner.Group, i.Owner.Kind, i.Owner.Namespace, i.Owner.Name))

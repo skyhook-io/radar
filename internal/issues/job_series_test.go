@@ -178,8 +178,16 @@ func TestJobSeries_EveryRunFindsTheIssue(t *testing.T) {
 	}
 	grouped := GroupIssues(flat)
 	for _, j := range []Ref{jobA, jobB} {
-		if got := RelatedIssuesFrom(flat, grouped, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", j.Name); len(got) != 1 {
+		got := RelatedIssuesFrom(flat, grouped, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", j.Name)
+		if len(got) != 1 {
 			t.Errorf("Job %s: got %d issues, want the series issue", j.Name, len(got))
+			continue
+		}
+		if !Concerns(got[0], "batch", "Job", "velero", j.Name) {
+			t.Errorf("Job %s: the series issue should concern every run", j.Name)
+		}
+		if ref := OtherSubject(got[0], "batch", "Job", "velero", j.Name); ref != nil {
+			t.Errorf("Job %s: series issue attributed to another subject %v", j.Name, *ref)
 		}
 	}
 }
