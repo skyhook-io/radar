@@ -463,7 +463,13 @@ type logFollow struct {
 func followUntilRetired(r *http.Request) *logFollow {
 	ctx, cancel := context.WithCancel(r.Context())
 	f := &logFollow{ctx: ctx, stop: cancel}
-	if admission, ok := k8s.ServingAdmission(); ok {
+	// The connection the request is bound to supplies the stream's client and
+	// cache, so its retirement is the one that counts.
+	admission, ok := k8s.AdmissionFrom(k8s.CaptureConnection(r.Context()))
+	if !ok || admission.Done() == nil {
+		admission, ok = k8s.ServingAdmission()
+	}
+	if ok && admission.Done() != nil {
 		done := admission.Done()
 		go func() {
 			select {
