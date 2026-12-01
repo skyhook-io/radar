@@ -46,6 +46,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--auth-mode` | `none` | Authentication mode: `none`, `proxy`, or `oidc` ([details](authentication.md)) |
 | `--no-mcp` | `false` | Disable all MCP endpoints |
 | `--mcp-read-only` | `false` | Expose only read-only MCP tools; disable `/mcp` (env: `RADAR_MCP_READ_ONLY`) |
+| `--mcp-oauth` | `false` | Let remote MCP clients sign in through Radar's OIDC login with OAuth (Helm: `mcp.oauth.enabled`). Requires standalone `--auth-mode=oidc` (not Radar Cloud), MCP enabled and a single replica ([authentication](authentication.md), [MCP](mcp.md)) |
 | `--mcp-catalog-stdio` | `false` | Start only the MCP catalog over stdio for registry introspection |
 | `--version` | | Show version and exit |
 
@@ -325,7 +326,7 @@ For a private Amazon ECR image, the auth hint includes the registry hostname tha
 
 ```bash
 AWS_PROFILE=your-profile \
-  RADAR_JAVA4SHELL_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
+  RADAR_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
   radar check java4shell -A
 ```
 
@@ -635,6 +636,8 @@ choose **Save changes**. **Discard** resets the form without changing saved sett
 Switching A → B → A restores A's settings. A context with no saved settings uses
 discovery. Local CLI and Desktop share `~/.radar/clusters.json`.
 
+Saving replaces the affected integration on the current connection and cancels its in-flight requests and automatic port-forwards. Open views cancel affected fetches and refetch. Metrics saves also refresh cost, traffic and charts that use the metrics backend, including when Settings reports that the saved backend is unreachable.
+
 Local Prometheus discovery can fall back to port-forwarding. If access is denied,
 the error names the missing permission when available, such as `list pods` or
 `create pods/portforward`. Grant it in the Prometheus Service’s namespace, or
@@ -734,8 +737,7 @@ file-edited, not editable in Settings. Radar rejects unknown fields and
 validates accepted cluster targets, URLs, HTTP headers and integration-specific
 rules when it reads the file; an invalid connection pauses only that integration.
 
-CLI and Desktop reread bounded file contents on the next integration operation,
-including background consumers, not only when Settings opens. A content hash
+CLI and Desktop reread bounded file contents at HTTP and MCP operation entry. Background work uses the settings captured by its integration member. A content hash
 avoids reparsing unchanged data. Concurrent saves use a file lock and revision
 checks. Draft revisions cover the selected context and integration, including
 redacted credentials: saving Argo CD or another cluster does not invalidate an
@@ -776,6 +778,10 @@ tab identifies its kubeconfig entry. In-cluster installations show operator
 configuration guidance instead of local-file information. Discovery-only credentials may require
 reentry. An unavailable kubeconfig is distinguished from a context confirmed
 removed from a readable file.
+
+If you save a Kubecost URL while disconnected and Radar cannot resolve the
+cluster ID, Settings reports that it saved the URL without checking it. Cost
+checks the saved connection once Kubernetes is available.
 
 CAPI profiles use management-source/namespace/name identity, not temporary
 kubeconfig paths. Changes to the Kubernetes server, CA trust, TLS settings, proxy
@@ -1226,7 +1232,7 @@ The picker's list comes from a live namespace LIST. When that LIST fails for a r
 
 The picker shows your own filter. Radar itself can collect some kinds in only some namespaces, for example when its credentials can list Pods only in `team-a`. When it does, a **Partial** button appears beside the picker, unless you picked only namespaces where Radar collects every kind. Click or tap it (or focus it and press Enter or Space) to open a panel that lists which built-in kinds Radar collects in which namespaces, the same limit lists, counts and search report for the kinds they show; Esc, a click elsewhere or moving focus away closes it. A group of more than three kinds shows a count that expands into the full list. On a phone there is no room beside the picker, so the same list is at the bottom of the namespace dropdown instead. Only namespaces you can see are named. When Radar can't list every namespace it collects in (its namespace LIST is denied, or the namespaces it checked at startup were capped), the panel adds that it may collect in more than it lists. It covers the built-in kinds Radar watches through its dynamic cache too, such as DRA ResourceClaims; custom resources aren't covered yet. Under `--namespace-scope` the picker already says Radar watches one namespace, so it adds nothing.
 
-When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter, so it is one setting for every tab and every user. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace, which rebuilds the cache in place. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
+When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter, so it is one setting for every tab and every user. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace by opening a fresh connection on the same clients. If opening fails, Radar goes disconnected and Retry opens the previous namespace pin. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
 
 **Single namespace only.** `--namespace-scope` pins the cache to exactly one namespace; scoping to several namespaces at once is not supported yet. Passing more than one (e.g. `--namespace=a,b`) fails at startup with a clear error rather than silently caching nothing. When scoped, the namespace picker becomes single-select, and a switch re-points the whole cache to the new namespace rather than adding to it.
 

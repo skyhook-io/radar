@@ -2406,8 +2406,9 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	// best-effort via the dynamic cache. A matching Rollout can be active (vetoes
 	// dormancy), dormant, or unresolvable (a spec.workloadRef we can't follow -
 	// unknown). The dynamic List is a cache read, so a background context suffices.
+	conn := cache.connection()
 	rolloutListOutcome := rolloutLookupConclusive
-	rolloutList, err := cache.ListDynamicWithGroup(context.Background(), "Rollout", svc.Namespace, "argoproj.io")
+	rolloutList, err := cache.ListDynamicWithGroup(WithConnection(context.Background(), conn), "Rollout", svc.Namespace, "argoproj.io")
 	switch {
 	case err == nil:
 		for _, r := range rolloutList {
@@ -2420,7 +2421,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 				sawUnknownMatching = true
 			}
 		}
-	case errors.Is(err, ErrDynamicNotReady) && cache.CustomResourcesPending():
+	case errors.Is(err, ErrDynamicNotReady) && cache.CustomResourcesPendingWith(conn.DynamicResourceCache()):
 		rolloutListOutcome = rolloutLookupTransient
 	case errors.Is(err, ErrUnknownDynamicKind) || errors.Is(err, ErrDynamicNotReady):
 		// Absent CRD or dynamic support not wired = a clean no-match (Rollouts
@@ -2453,7 +2454,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 	case sawDormantTyped:
 		return true, rolloutLookupConclusive
 	case sawDormantRollout:
-		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(svc.Namespace) {
+		if rolloutListOutcome == rolloutLookupConclusive && rolloutNamespaceSynced(conn, svc.Namespace) {
 			return true, rolloutLookupConclusive
 		}
 		// An incomplete Rollout scan could be hiding an active sibling, so don't
@@ -2466,7 +2467,7 @@ func scaledToZeroBackingWorkload(cache *ResourceCache, svc *corev1.Service) (sca
 		if rolloutListOutcome != rolloutLookupConclusive {
 			return false, rolloutListOutcome
 		}
-		if !rolloutNamespaceSynced(svc.Namespace) {
+		if !rolloutNamespaceSynced(conn, svc.Namespace) {
 			return false, rolloutLookupTransient
 		}
 		return false, rolloutLookupConclusive
@@ -2575,8 +2576,8 @@ func rolloutDesiredReplicas(r *unstructured.Unstructured) (int64, bool) {
 // forces the caller to stay transient; when sync state is indeterminate (no
 // discovery or dynamic cache wired) we trust the read rather than flap every
 // no-match into "re-check shortly".
-func rolloutNamespaceSynced(namespace string) bool {
-	disc := GetResourceDiscovery()
+func rolloutNamespaceSynced(conn *Connection, namespace string) bool {
+	disc := conn.Discovery()
 	if disc == nil {
 		return true
 	}
@@ -2584,7 +2585,7 @@ func rolloutNamespaceSynced(namespace string) bool {
 	if !ok {
 		return true
 	}
-	dc := GetDynamicResourceCache()
+	dc := conn.DynamicResourceCache()
 	if dc == nil {
 		return true
 	}

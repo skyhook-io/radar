@@ -175,7 +175,7 @@ func TestGitopsRequestHasNamespaceAccess(t *testing.T) {
 
 func TestFilterGitOpsTreeForUserAppliesNamespaceAndClusterScope(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("gitops-tree-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
+	s.seedUserPerms("gitops-tree-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team-a"}})
 	s.permCache.Get("gitops-tree-user", nil).SetCanI("get", "apps", "deployments", "team-a", true)
 	req := &gitopsRequest{AllowedNamespaces: []string{"team-a"}}
 	tree := &gitopstree.ResourceTree{
@@ -272,7 +272,7 @@ func TestGitOpsFinalizerOwnerMayRunOffCluster(t *testing.T) {
 
 func TestGitOpsTreeDeniesUnreadableKindInsideAllowedNamespace(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("source-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("source-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	s.permCache.Get("source-user", nil).SetCanI("get", "", "secrets", "team", false)
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
 	tree := &gitopstree.ResourceTree{
@@ -293,7 +293,7 @@ func TestGitOpsTreeDeniesUnreadableKindInsideAllowedNamespace(t *testing.T) {
 
 func TestGitOpsUnknownNamespacedDeclarationIsNotReadDenied(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("declaration-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("declaration-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "declaration-user"}))
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
@@ -312,7 +312,7 @@ func TestSyntheticPodGroupReadsPodsInsteadOfPodGroupAPIs(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	permissions.SetCanI("get", "", "pods", "team", true)
-	s.permCache.Set("group-user", nil, permissions)
+	s.seedUserPerms("group-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "group-user"}))
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
@@ -327,7 +327,7 @@ func TestSyntheticPodGroupReadsPodsInsteadOfPodGroupAPIs(t *testing.T) {
 
 func TestRemoteDeclaredTreeNodePreservesRootInventory(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
+	s.seedUserPerms("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
 	root := gitopstree.Node{ID: "root", Role: gitopstree.RoleRoot}
 	remote := gitopstree.Node{ID: "remote", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Kind: "Secret", Namespace: "remote", Name: "declared"}, Sync: "Synced"}
 	tree := &gitopstree.ResourceTree{Root: root, Nodes: []gitopstree.Node{root, remote}, Edges: []gitopstree.Edge{{Source: "root", Target: "remote", Type: gitopstree.EdgeOwns}}}
@@ -341,7 +341,7 @@ func TestRemoteDeclaredTreeNodePreservesRootInventory(t *testing.T) {
 
 func TestRemoteInsightPreservesOnlyRemoteInventoryDeclarations(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
+	s.seedUserPerms("fleet-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"argocd"}})
 	remote := gitopstree.Node{ID: "remote", Role: gitopstree.RoleDeclared, Remote: true, Ref: gitopstree.ResourceRef{Kind: "Secret", Namespace: "destination", Name: "declared"}}
 	tree := &gitopstree.ResourceTree{Nodes: []gitopstree.Node{remote}}
 	ref := gitopsinsights.Ref{Kind: "Secret", Namespace: "destination", Name: "declared"}
@@ -358,7 +358,7 @@ func TestRemoteInsightPreservesOnlyRemoteInventoryDeclarations(t *testing.T) {
 func TestFluxSourceInsightDropsDeniedStatusText(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team", "shared"}}
-	s.permCache.Set("source-user", nil, permissions)
+	s.seedUserPerms("source-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/insights", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "source-user"}))
 	source := gitopsinsights.Ref{Group: "source.toolkit.fluxcd.io", Kind: "GitRepository", Namespace: "shared", Name: "private"}
@@ -381,7 +381,7 @@ func TestFluxTreeResummarizesDependenciesAfterFiltering(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
 	permissions := &auth.UserPermissions{AllowedNamespaces: []string{"team"}}
 	permissions.SetCanI("get", "apps", "deployments", "team", true)
-	s.permCache.Set("tree-user", nil, permissions)
+	s.seedUserPerms("tree-user", nil, permissions)
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/tree", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "tree-user"}))
 	root := gitopstree.Node{ID: "root", Role: gitopstree.RoleRoot}
@@ -395,7 +395,7 @@ func TestFluxTreeResummarizesDependenciesAfterFiltering(t *testing.T) {
 
 func TestFluxBlockerConditionSurvivesDeniedSource(t *testing.T) {
 	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
-	s.permCache.Set("blocker-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s.seedUserPerms("blocker-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	r := httptest.NewRequest(http.MethodGet, "/api/gitops/insights", nil)
 	r = r.WithContext(auth.ContextWithUser(r.Context(), &auth.User{Username: "blocker-user"}))
 	source := gitopsinsights.Ref{Group: "source.toolkit.fluxcd.io", Kind: "GitRepository", Namespace: "shared", Name: "private"}
@@ -441,8 +441,8 @@ func TestFluxChainHidesUnreadableSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(restore)
-	s := &Server{permCache: auth.NewPermissionCache()}
-	s.permCache.Set("chain-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
+	s := &Server{permCache: auth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)}
+	s.seedUserPerms("chain-user", nil, &auth.UserPermissions{AllowedNamespaces: []string{"team"}})
 	s.permCache.Get("chain-user", nil).SetCanI("get", "source.toolkit.fluxcd.io", "gitrepositories", "team", false)
 	req := &gitopsRequest{AllowedNamespaces: []string{"team"}}
 	root := &unstructured.Unstructured{Object: map[string]any{

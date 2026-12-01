@@ -38,22 +38,18 @@ func (s *Server) handleMetricsPodSample(w http.ResponseWriter, r *http.Request) 
 	if !s.requireConnected(w) {
 		return
 	}
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if cache == nil || cache.Pods() == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Pods are not available yet")
 		return
 	}
-	generation := k8s.Current().ClientGeneration()
 	pods, err := cache.Pods().List(labels.Everything())
 	if err != nil {
 		s.writeError(w, http.StatusServiceUnavailable, "Pods are not available yet")
 		return
 	}
 	sample, ok := s.samplePods(r, pods)
-	if k8s.Current().ClientGeneration() != generation {
-		s.writeError(w, http.StatusConflict, "Kubernetes connection changed. Retry the request")
-		return
-	}
 	if !ok {
 		s.writeError(w, http.StatusForbidden, "Listing Pods is not permitted in any namespace with running Pods")
 		return
@@ -65,9 +61,10 @@ func (s *Server) samplePods(r *http.Request, pods []*corev1.Pod) (metricsPodSamp
 	if s.permCache == nil {
 		return metricsPodSample{}, false
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	byNamespace := map[string][]*corev1.Pod{}
 	for _, p := range pods {
-		if p.Status.Phase != corev1.PodRunning || p.DeletionTimestamp != nil || outsideNamespacePin(p.Namespace) != nil {
+		if p.Status.Phase != corev1.PodRunning || p.DeletionTimestamp != nil || outsideNamespacePin(conn, p.Namespace) != nil {
 			continue
 		}
 		byNamespace[p.Namespace] = append(byNamespace[p.Namespace], p)
@@ -147,20 +144,17 @@ func (s *Server) handleOpenObserveCollectorPresence(w http.ResponseWriter, r *ht
 		return
 	}
 	detected := false
-	generation := k8s.Current().ClientGeneration()
-	cache := k8s.GetResourceCache()
+	conn := k8s.BoundOrCurrent(r.Context())
+	cache := conn.ResourceCache()
 	if (local || s.permCache != nil) && cache != nil && cache.Pods() != nil {
 		if pods, err := cache.Pods().List(labels.Everything()); err == nil {
 			for _, p := range pods {
-				if runningOpenObserveCollector(p) && outsideNamespacePin(p.Namespace) == nil && s.prometheusAuthGate(r, "", "pods", p.Namespace, "list") {
+				if runningOpenObserveCollector(p) && outsideNamespacePin(conn, p.Namespace) == nil && s.prometheusAuthGate(r, "", "pods", p.Namespace, "list") {
 					detected = true
 					break
 				}
 			}
 		}
-	}
-	if k8s.Current().ClientGeneration() != generation {
-		detected = false
 	}
 	s.writeJSON(w, struct {
 		Detected bool `json:"detected"`

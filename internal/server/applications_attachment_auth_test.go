@@ -93,7 +93,7 @@ func TestApplicationsAttachmentAccessInBothCacheFillOrders(t *testing.T) {
 		p.SetCanI("get", "keda.sh", "triggerauthentications", "team", allowed)
 		p.SetCanI("get", "keda.sh", "clustertriggerauthentications", "", allowed)
 		p.SetCanI("list", "keda.sh", "clustertriggerauthentications", "", allowed)
-		s.permCache.Set(name, nil, p)
+		s.seedUserPerms(name, nil, p)
 	}
 	want := map[string][]byte{}
 	for _, order := range [][]string{{"reader", "restricted", "reader"}, {"restricted", "reader", "restricted"}} {

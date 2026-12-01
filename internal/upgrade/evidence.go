@@ -110,7 +110,7 @@ func ResolveHelmNamespacesChecked(ctx context.Context, authz EvidenceAuthorizer,
 	return namespaces, true, true, nil
 }
 
-func resolveCachedEvidenceNamespaces(authz EvidenceAuthorizer, group, resource string, namespaces []string) []string {
+func resolveCachedEvidenceNamespaces(conn *k8s.Connection, authz EvidenceAuthorizer, group, resource string, namespaces []string) []string {
 	if readscope.NoNamespaceAccess(namespaces) {
 		return []string{}
 	}
@@ -119,7 +119,7 @@ func resolveCachedEvidenceNamespaces(authz EvidenceAuthorizer, group, resource s
 	}
 	candidates := namespaces
 	if candidates == nil {
-		candidates = k8s.AllNamespaceNames()
+		candidates = conn.AllNamespaceNames()
 	}
 	allowed, _ := authz.FilterNamespacesByCanList(group, resource, candidates)
 	if allowed == nil {
@@ -133,7 +133,8 @@ func resolveCachedEvidenceNamespaces(authz EvidenceAuthorizer, group, resource s
 // evidence-collection block of handleUpgradeReadiness; behavior must stay
 // byte-for-byte identical for the HTTP surface.
 func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, namespaces []string, currentVersion, targetVersion string) (*upgradereadiness.ScanResults, error) {
-	cache := k8s.BoundOrCurrent(ctx).ResourceCache()
+	conn := k8s.BoundOrCurrent(ctx)
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return nil, ErrScanNotReady
 	}
@@ -212,13 +213,13 @@ func runUpgradeReadinessScan(ctx context.Context, authz EvidenceAuthorizer, name
 		if collect137Evidence {
 			csiDrivers = collectUpgradeCSIDrivers(ctx, authz)
 			schedulingV1Alpha2Objects, schedulingV1Alpha2Installed, schedulingV1Alpha2DiscoveryAvailable, schedulingV1Alpha2UnavailableKinds = collectSchedulingV1Alpha2Evidence(ctx, authz, namespaces)
-			persistentVolumeClaimNamespaces = resolveCachedEvidenceNamespaces(authz, "", "persistentvolumeclaims", namespaces)
+			persistentVolumeClaimNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "persistentvolumeclaims", namespaces)
 		}
 		if collect137Evidence || collectKubeProxyModeEvidence {
-			configMapNamespaces = resolveCachedEvidenceNamespaces(authz, "", "configmaps", namespaces)
+			configMapNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "configmaps", namespaces)
 		}
 		if collect135Evidence || collect137Evidence {
-			eventNamespaces = resolveCachedEvidenceNamespaces(authz, "", "events", namespaces)
+			eventNamespaces = resolveCachedEvidenceNamespaces(conn, authz, "", "events", namespaces)
 		}
 		if canReadNodes && canGetNodeProxy && cache.Nodes() != nil {
 			nodes, _ := cache.Nodes().List(labels.Everything())

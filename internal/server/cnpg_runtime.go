@@ -91,7 +91,7 @@ func (s *Server) handleCNPGPoolerRuntime(w http.ResponseWriter, r *http.Request)
 }
 
 func cnpgRuntimeIdentity(r *http.Request) string {
-	id := k8s.GetContextName()
+	id := k8s.BoundOrCurrent(r.Context()).ContextName()
 	if user := auth.UserFromContext(r.Context()); user != nil {
 		groups := append([]string(nil), user.Groups...)
 		sort.Strings(groups)

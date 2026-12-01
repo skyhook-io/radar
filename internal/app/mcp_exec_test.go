@@ -13,6 +13,8 @@ import (
 
 func TestMCPExecFlagGating(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	previousDisable := k8s.ForceDisableExec
 	t.Cleanup(func() { SetGlobals(AppConfig{DisableExec: previousDisable}) })
 	for _, tc := range []struct {
@@ -97,6 +99,8 @@ func TestMCPExecFlagGating(t *testing.T) {
 
 func TestMCPHTTPFlagGating(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
+	t.Cleanup(k8s.SnapshotTestConnection())
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected, Context: "test"})
 	previousDisable := k8s.ForceDisableExec
 	t.Cleanup(func() { SetGlobals(AppConfig{DisableExec: previousDisable}) })
 	for _, tc := range []struct {

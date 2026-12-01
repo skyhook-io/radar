@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -208,7 +209,7 @@ func correlationUser(env *authTestEnv, name string, namespaces []string, denied 
 			perms.SetCanI(verb, group, resource, "shop", allowed)
 		}
 	}
-	env.srv.permCache.Set(name, nil, perms)
+	env.srv.seedUserPerms(name, nil, perms)
 }
 
 func getResourceIssues(t *testing.T, env *authTestEnv, user, path string) (int, ResourceIssuesResponse) {
@@ -708,10 +709,10 @@ func TestProxyAuth_IssueCorrelationHelmReadAsCaller(t *testing.T) {
 // A switch of the timeline store or cluster during the read fails it.
 func TestCorrelationTimelineIdentityCheck(t *testing.T) {
 	useMemoryTimeline(t)
-	if err := withTimelineIdentity(func() {}); err != nil {
+	if err := withTimelineIdentity(context.Background(), func() {}); err != nil {
 		t.Fatalf("unchanged identity: %v", err)
 	}
-	err := withTimelineIdentity(func() {
+	err := withTimelineIdentity(context.Background(), func() {
 		timeline.ResetStore()
 		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 10}); err != nil {
 			t.Fatal(err)
@@ -727,7 +728,7 @@ func TestCorrelationTimelineIdentityCheck(t *testing.T) {
 	// Same store, another cluster.
 	previous := k8s.SetTestContextName("before-switch")
 	t.Cleanup(func() { k8s.SetTestContextName(previous) })
-	if err := withTimelineIdentity(func() { k8s.SetTestContextName("after-switch") }); err != errReadHandlesChanged {
+	if err := withTimelineIdentity(context.Background(), func() { k8s.SetTestContextName("after-switch") }); err != errReadHandlesChanged {
 		t.Fatalf("cluster switch: %v, want errReadHandlesChanged", err)
 	}
 }

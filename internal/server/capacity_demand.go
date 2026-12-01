@@ -15,7 +15,7 @@ import (
 const capacityDemandPageLimit = 25
 
 func (s *Server) handleCapacityDemand(w http.ResponseWriter, r *http.Request) {
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}

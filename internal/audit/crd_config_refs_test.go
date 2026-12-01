@@ -413,7 +413,7 @@ func TestListDynamicConfigObjectRefsFiltersByTargetNamespace(t *testing.T) {
 		t.Fatalf("expected Gateway in dynamic cache, got none")
 	}
 
-	got := listDynamicConfigObjectRefs([]string{"infra"}, dynamicConfigRefOptions{})
+	got := listDynamicConfigObjectRefs(dynCache, []string{"infra"}, dynamicConfigRefOptions{})
 	assertRefSet(t, got, refs(secret("infra", "shared-cert")))
 }
 
@@ -448,7 +448,7 @@ func TestListDynamicConfigObjectRefsFindsDelegatedContourSecret(t *testing.T) {
 	}
 
 	// Auditing only the delegating namespace must still see the proxy that uses its Secret.
-	got := listDynamicConfigObjectRefs([]string{"certs"}, dynamicConfigRefOptions{})
+	got := listDynamicConfigObjectRefs(dynCache, []string{"certs"}, dynamicConfigRefOptions{})
 	assertRefSet(t, got, refs(secret("certs", "wildcard")))
 }
 
@@ -485,7 +485,7 @@ func TestListDynamicConfigObjectRefsAddsServiceAccountImagePullSecretsForPodTemp
 		t.Fatal("dynamic Rollout cache did not sync")
 	}
 
-	got := listDynamicConfigObjectRefs([]string{"app"}, dynamicConfigRefOptions{
+	got := listDynamicConfigObjectRefs(dynCache, []string{"app"}, dynamicConfigRefOptions{
 		ServiceAccounts: []*corev1.ServiceAccount{{
 			ObjectMeta: metav1.ObjectMeta{Name: "builder", Namespace: "app"},
 			ImagePullSecrets: []corev1.LocalObjectReference{
@@ -528,7 +528,7 @@ func TestListDynamicConfigObjectRefsUsesCertManagerClusterResourceNamespace(t *t
 		t.Fatal("dynamic ClusterIssuer cache did not sync")
 	}
 
-	got := listDynamicConfigObjectRefs([]string{"certs-system"}, dynamicConfigRefOptions{
+	got := listDynamicConfigObjectRefs(dynCache, []string{"certs-system"}, dynamicConfigRefOptions{
 		Deployments: []*appsv1.Deployment{{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      "cert-manager",

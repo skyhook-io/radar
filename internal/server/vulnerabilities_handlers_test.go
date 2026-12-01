@@ -109,13 +109,13 @@ func TestVulnerabilitiesFollowReportRBAC(t *testing.T) {
 	alice.SetCanI("list", g, res, "", false)
 	alice.SetCanI("list", g, res, "legacy", true)
 	alice.SetCanI("list", g, res, "other", true)
-	env.srv.permCache.Set("alice", nil, alice)
+	env.srv.seedUserPerms("alice", nil, alice)
 
 	bob := &auth.UserPermissions{AllowedNamespaces: []string{"legacy", "other"}}
 	bob.SetCanI("list", g, res, "", false)
 	bob.SetCanI("list", g, res, "legacy", true)
 	bob.SetCanI("list", g, res, "other", false)
-	env.srv.permCache.Set("bob", nil, bob)
+	env.srv.seedUserPerms("bob", nil, bob)
 
 	status, got := getVulnerabilities(t, env, "/api/vulnerabilities", "alice")
 	if status != http.StatusOK || len(got.Images) != 2 || !got.Coverage.Complete || got.Summary.ImagesWithCritical != 2 {
@@ -156,7 +156,7 @@ func TestVulnerabilitiesExport(t *testing.T) {
 	bob.SetCanI("list", g, res, "", false)
 	bob.SetCanI("list", g, res, "legacy", true)
 	bob.SetCanI("list", g, res, "other", false)
-	env.srv.permCache.Set("bob", nil, bob)
+	env.srv.seedUserPerms("bob", nil, bob)
 
 	resp := env.authGet(t, "/api/vulnerabilities/export?view=cve", "bob", "")
 	body := readBody(t, resp)
@@ -185,7 +185,7 @@ func TestVulnerabilitiesExport(t *testing.T) {
 
 	// With no namespace to read, the file is the one row saying so.
 	carol := &auth.UserPermissions{AllowedNamespaces: []string{}}
-	env.srv.permCache.Set("carol", nil, carol)
+	env.srv.seedUserPerms("carol", nil, carol)
 	resp = env.authGet(t, "/api/vulnerabilities/export?view=workload", "carol", "")
 	body = readBody(t, resp)
 	if resp.StatusCode != http.StatusOK || body != "cluster,scanned,status,kind,namespace,workload,critical,high,medium,low,unrated,with_a_fix,containers,exposed_workloads\r\n"+k8s.GetClusterName()+",,no access,,*,,,,,,,,,\r\n" {
@@ -264,7 +264,7 @@ func TestVulnerabilitiesExportStalledReader(t *testing.T) {
 	g, res := vulnerabilityReportGVR.Group, vulnerabilityReportGVR.Resource
 	alice := &auth.UserPermissions{AllowedNamespaces: []string{"legacy", "other"}}
 	alice.SetCanI("list", g, res, "", true)
-	env.srv.permCache.Set("alice", nil, alice)
+	env.srv.seedUserPerms("alice", nil, alice)
 	saved := vulnerabilityExportDeadline
 	vulnerabilityExportDeadline = 200 * time.Millisecond
 	t.Cleanup(func() { vulnerabilityExportDeadline = saved })
@@ -294,7 +294,7 @@ func TestVulnerabilitiesExportPrepareTimeout(t *testing.T) {
 	g, res := vulnerabilityReportGVR.Group, vulnerabilityReportGVR.Resource
 	alice := &auth.UserPermissions{AllowedNamespaces: []string{"legacy", "other"}}
 	alice.SetCanI("list", g, res, "", true)
-	env.srv.permCache.Set("alice", nil, alice)
+	env.srv.seedUserPerms("alice", nil, alice)
 	saved := vulnerabilityExportPrepareTimeout
 	vulnerabilityExportPrepareTimeout = time.Nanosecond
 	resp := env.authGet(t, "/api/vulnerabilities/export?view=cve", "alice", "")

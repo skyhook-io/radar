@@ -1,6 +1,7 @@
 import { WorkloadRenderer as BaseWorkloadRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { useNavigate } from 'react-router-dom'
 import { useScaleWorkload, fetchJSON } from '../../../api/client'
+import { useResourceActionAdapter } from '../../../api/resourceActions'
 import { useRBACSubject } from '../../../api/rbac'
 import { usePolicyResource } from '../../../api/policy'
 import { podLimitRangeNames, useNamespaceLimitRanges } from '../../../api/quotas'
@@ -39,6 +40,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const scaleMutation = useScaleWorkload()
+  const resourceActionAdapter = useResourceActionAdapter()
 
   const metadata = data.metadata || {}
   const viewPodsUrl = `/resources/pods?ownerKind=${encodeURIComponent(getOwnerKind(kind))}&ownerName=${encodeURIComponent(metadata.name || '')}&namespace=${encodeURIComponent(metadata.namespace || '')}`
@@ -119,6 +121,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
         })
       }}
       isScalePending={scaleMutation.isPending}
+      resourceActionAdapter={resourceActionAdapter}
       onRequestRefresh={() => {
         queryClient.invalidateQueries({ queryKey: ['resource', kind, metadata.namespace, metadata.name] })
       }}

@@ -55,8 +55,8 @@ func fakeNamespaceAPIServer(t *testing.T, listStatus, sarStatus int, namespaces 
 	prevClient := k8s.SetTestClient(client)
 	t.Cleanup(func() { k8s.SetTestClient(prevClient) })
 	prevConn := k8s.GetConnectionStatus()
-	k8s.SetConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
-	t.Cleanup(func() { k8s.SetConnectionStatus(prevConn) })
+	k8s.PublishTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected})
+	t.Cleanup(func() { k8s.PublishTestConnectionStatus(prevConn) })
 }
 
 func TestGetAccessibleNamespacesWithSource(t *testing.T) {
@@ -251,7 +251,7 @@ func TestNamespaceScope_RevokedAccessDropsPick(t *testing.T) {
 	t.Cleanup(func() { k8s.SetTestContextName(prevCtx) })
 	fakeNamespaceAPIServer(t, http.StatusOK, http.StatusForbidden, "default", "broken")
 	env := newAuthTestServer(t)
-	env.srv.permCache.Set("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
+	env.srv.seedUserPerms("alice", nil, &pkgauth.UserPermissions{AllowedNamespaces: []string{"broken"}})
 	aliceReq := requestWithUser("GET", "/api/cluster/namespace-scope", &auth.User{Username: "alice"})
 	env.srv.setActiveNamespaceForUser(aliceReq, []string{"default"})
 

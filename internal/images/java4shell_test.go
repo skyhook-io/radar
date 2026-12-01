@@ -434,11 +434,11 @@ func TestJava4ShellScopesAndRevalidatesPrivateRegistryAccess(t *testing.T) {
 	workloadFor := func(_ context.Context, p *corev1.Pod) resourceid.Ref {
 		return resourceid.NewRef("", "Pod", p.Namespace, p.Name)
 	}
-	accessFor := func(p *corev1.Pod) Java4ShellRegistryAccess {
+	accessFor := func(p *corev1.Pod) RegistryAccess {
 		if p == allowed {
-			return Java4ShellRegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+			return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
 		}
-		return Java4ShellRegistryAccess{}
+		return RegistryAccess{}
 	}
 	got, err := inventory.CheckJava4Shell(context.Background(), pods, workloadFor, accessFor)
 	if err != nil || got.Matches != 1 || got.Unassessed[StatusAuthRequired] != 1 ||
@@ -454,7 +454,7 @@ func TestJava4ShellScopesAndRevalidatesPrivateRegistryAccess(t *testing.T) {
 		t.Fatalf("private evidence reached a later unprivileged check: %+v, %v", got, err)
 	}
 
-	got, err = inventory.CheckJava4Shell(context.Background(), pods, workloadFor, func(p *corev1.Pod) Java4ShellRegistryAccess {
+	got, err = inventory.CheckJava4Shell(context.Background(), pods, workloadFor, func(p *corev1.Pod) RegistryAccess {
 		access := accessFor(p)
 		access.TimedOut = true
 		return access

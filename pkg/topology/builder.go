@@ -453,6 +453,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
+		annotateRollout(nodes[len(nodes)-1].Data, deploy)
 
 		// Track ConfigMap/Secret/PVC references
 		refs := extractWorkloadReferences(deploy.Spec.Template.Spec, opts.ForRelationshipCache)
@@ -603,6 +604,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				Status: getDeploymentStatus(int32(ready), int32(total)),
 				Data:   rolloutData,
 			})
+			annotateRollout(rolloutData, rollout)
 
 			for _, run := range activeAnalysisRuns(status) {
 				runID := fmt.Sprintf("analysisrun/%s/%s", ns, run.name)
@@ -730,6 +732,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					"apiVersion":    app.GetAPIVersion(),
 				},
 			})
+			annotateGitOpsActivity(nodes[len(nodes)-1].Data, app)
 
 			// Store for second pass edge creation
 			applicationResources = append(applicationResources, app)
@@ -803,6 +806,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					"apiVersion":    ks.GetAPIVersion(),
 				},
 			})
+			annotateGitOpsActivity(nodes[len(nodes)-1].Data, ks)
 
 			// Store for second pass edge creation
 			kustomizationResources = append(kustomizationResources, ks)
@@ -870,6 +874,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					"apiVersion": repo.GetAPIVersion(),
 				},
 			})
+			annotateGitOpsActivity(nodes[len(nodes)-1].Data, repo)
 		}
 	}
 
@@ -947,6 +952,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 					"apiVersion":   hr.GetAPIVersion(),
 				},
 			})
+			annotateGitOpsActivity(nodes[len(nodes)-1].Data, hr)
 		}
 	}
 
@@ -2596,6 +2602,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
+		annotateRollout(nodes[len(nodes)-1].Data, ds)
 
 		refs := extractWorkloadReferences(ds.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(dsID, ds.Namespace, refs)
@@ -2648,6 +2655,7 @@ func (b *Builder) buildResourcesTopology(opts BuildOptions) (*Topology, error) {
 				"statusIssue":   statusIssue,
 			},
 		})
+		annotateRollout(nodes[len(nodes)-1].Data, sts)
 
 		refs := extractWorkloadReferences(sts.Spec.Template.Spec, opts.ForRelationshipCache)
 		trackWorkloadRefs(stsID, sts.Namespace, refs)
@@ -7309,6 +7317,12 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 			if len(ownerResources) == 0 {
 				continue
 			}
+			data := map[string]any{
+				"namespace":  ns,
+				"labels":     resource.GetLabels(),
+				"apiVersion": resource.GetAPIVersion(),
+			}
+			annotateFlaggerAwaiting(data, resource)
 			candidates = append(candidates, candidate{
 				nodeID: nodeID,
 				node: Node{
@@ -7316,11 +7330,7 @@ func (b *Builder) enrollGenericCRDNodes(nodes []Node, edges []Edge, opts BuildOp
 					Kind:   NodeKind(kind),
 					Name:   name,
 					Status: extractGenericStatus(resource),
-					Data: map[string]any{
-						"namespace":  ns,
-						"labels":     resource.GetLabels(),
-						"apiVersion": resource.GetAPIVersion(),
-					},
+					Data:   data,
 				},
 				ownerRefs:   ownerResources,
 				ownerUIDs:   ownerResourceUIDs,

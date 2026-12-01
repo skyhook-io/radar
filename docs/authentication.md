@@ -97,6 +97,8 @@ credential discovery and network behavior.
 
 ### Java4Shell registry access
 
+[Workload source](workload-source.md) lookups (`GET /api/workloads/{kind}/{namespace}/{name}/source`) use Radar's guarded registry transport with always-blocked metadata/NAT64/`0.0.0.0/8` addresses and allow a second private token or blob host only when authenticated against a private named registry (public registries cannot pivot into private/CGNAT space). Java4Shell reads only the image manifest and config and keeps its existing credential rule unchanged. Because workload source lookups return only repository and commit values, their credential rule is looser for signed-in users: anyone who can `get` the Pod may use Radar's own credentials and the Pod's cached pull Secrets for it, without `get` on the Secret or `create pods/exec`. Upgrading an installation that already configures `RADAR_ECR_REGISTRIES` (or `RADAR_JAVA4SHELL_ECR_REGISTRIES`) or GKE Workload Identity ADC therefore extends that ambient metadata access to signed-in Pod readers for workload source lookups.
+
 A running Pod tells Radar which image the node pulled. To check its Java version,
 Radar makes a separate request to the registry for the manifest and image config.
 A node can pull an image with its own IAM role even when Radar has no access to
@@ -124,9 +126,15 @@ To run the check in a signed-in Radar UI, configure the installation once.
 
    ```yaml
    env:
-     - name: RADAR_JAVA4SHELL_ECR_REGISTRIES
+     - name: RADAR_ECR_REGISTRIES
        value: "123456789012.dkr.ecr.us-east-1.amazonaws.com"
    ```
+
+   Radar also reads this setting's earlier name, `RADAR_JAVA4SHELL_ECR_REGISTRIES`,
+   when `RADAR_ECR_REGISTRIES` is unset (setting `RADAR_ECR_REGISTRIES=""`
+   explicitly overrides the earlier name). The same hosts also let Radar read
+   private ECR images for a workload's [Source](workload-source.md) (for any
+   signed-in Pod reader).
 
 3. Once the updated Radar Pod is running, rerun the check as a signed-in user
    with the Pod read and exec permissions above.

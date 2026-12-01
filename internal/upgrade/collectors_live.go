@@ -287,7 +287,8 @@ func metricValue(metricType dto.MetricType, metric *dto.Metric) float64 {
 }
 
 func collectUpgradePrometheusRules(ctx context.Context, authz EvidenceAuthorizer, namespaces []string) (rules []*unstructured.Unstructured, installed, discoveryAvailable bool, unavailableNamespaces []string) {
-	discovery := k8s.GetResourceDiscovery()
+	conn := k8s.BoundOrCurrent(ctx)
+	discovery := conn.Discovery()
 	gvr, installed, discoveryAvailable := discoverUpgradePrometheusRule(discovery)
 	if !discoveryAvailable {
 		return nil, false, false, nil
@@ -313,7 +314,7 @@ func collectUpgradePrometheusRules(ctx context.Context, authz EvidenceAuthorizer
 		}
 		namespaces = readable
 	}
-	dynamicCache := k8s.GetDynamicResourceCache()
+	dynamicCache := conn.DynamicResourceCache()
 	if dynamicCache == nil {
 		return nil, true, true, unavailableNamespaces
 	}

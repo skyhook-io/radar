@@ -45,7 +45,7 @@ func TestNodeCertificateResourceSurfacesAndPermissions(t *testing.T) {
 	permissions.SetCanI("list", "", "nodes", "", true)
 	// Normalized Node history follows list-nodes, independently of raw Event access.
 	permissions.SetCanI("list", "", "events", "default", false)
-	s.permCache.Set("pg-user", nil, permissions)
+	s.seedUserPerms("pg-user", nil, permissions)
 	for _, tc := range []struct {
 		name, state string
 		severity    issuesapi.Severity

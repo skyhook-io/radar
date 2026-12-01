@@ -20,21 +20,16 @@ import (
 
 // CacheProvider adapts radar's in-process cache to the search Provider interface.
 //
-// Use NewCacheProvider to capture the live cache handles and collector probe
-// results for one search request.
+// Use NewCacheProviderFor to capture a connection's cache handles and collector
+// probe results for one search request.
 type CacheProvider struct {
+	conn             *k8s.Connection
 	cache            *k8s.ResourceCache
 	dynamic          *k8s.DynamicResourceCache
 	discovery        *k8s.ResourceDiscovery
 	permissions      *k8s.PermissionCheckResult
 	observations     *k8score.DynamicObservationView
 	catalogResources []k8score.APIResource
-}
-
-// NewCacheProvider returns a Provider over the live radar caches.
-// Returns nil when the typed cache is unavailable.
-func NewCacheProvider() *CacheProvider {
-	return NewCacheProviderFor(k8s.Current())
 }
 
 // NewCacheProviderFor captures the connection's caches. It returns nil for a
@@ -45,7 +40,7 @@ func NewCacheProviderFor(conn *k8s.Connection) *CacheProvider {
 		return nil
 	}
 	return &CacheProvider{
-		cache: cache, dynamic: conn.DynamicResourceCache(),
+		conn: conn, cache: cache, dynamic: conn.DynamicResourceCache(),
 		discovery: conn.Discovery(), permissions: cache.PermissionResult(),
 	}
 }
@@ -191,11 +186,10 @@ func (p *CacheProvider) PlanDynamic(gvr schema.GroupVersionResource, namespaces 
 	return plan
 }
 
-// Current reports whether the provider still reads the connection Radar is
-// on: a search whose caches were replaced mid-read mixes two clusters.
+// Current reports whether the provider's connection still holds the caches
+// captured when the search began.
 func (p *CacheProvider) Current() bool {
-	conn := k8s.Current()
-	return p.cache == conn.ResourceCache() && p.dynamic == conn.DynamicResourceCache() && p.discovery == conn.Discovery()
+	return p.cache == p.conn.ResourceCache() && p.dynamic == p.conn.DynamicResourceCache() && p.discovery == p.conn.Discovery()
 }
 
 func (p *CacheProvider) DynamicCacheStopped() bool {

@@ -32,8 +32,7 @@ type dynamicConfigRefContext struct {
 	certManagerClusterResourceNSNames []string
 }
 
-func listDynamicConfigObjectRefs(namespaces []string, opts dynamicConfigRefOptions) []bp.ConfigObjectRef {
-	cache := k8s.GetDynamicResourceCache()
+func listDynamicConfigObjectRefs(cache *k8s.DynamicResourceCache, namespaces []string, opts dynamicConfigRefOptions) []bp.ConfigObjectRef {
 	if cache == nil {
 		return nil
 	}

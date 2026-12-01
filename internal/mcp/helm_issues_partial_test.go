@@ -65,14 +65,14 @@ func TestIssuesToolSaysWhichNamespacesHelmWasNotCheckedIn(t *testing.T) {
 	helm.ResetTestClient()
 	previousConfig := k8s.SetTestConfig(&rest.Config{Host: storage.URL})
 	t.Cleanup(func() { k8s.SetTestConfig(previousConfig) })
-	helm.Initialize()
+	helm.Initialize(nil)
 	t.Cleanup(helm.ResetTestClient)
 
 	perms := &pkgauth.UserPermissions{AllowedNamespaces: nil}
 	perms.SetCanI("list", "", "secrets", "", false)
 	perms.SetCanI("list", "", "secrets", "team-a", true)
 	perms.SetCanI("list", "", "secrets", "team-b", false)
-	getPermCache().Set("mixed", nil, perms)
+	seedTestPermCache("mixed", nil, perms)
 	k8s.PermissionCacheFor(k8s.CaptureConnection(t.Context()), getPermCache()).Set("mixed", nil, perms)
 	t.Cleanup(getPermCache().Invalidate)
 

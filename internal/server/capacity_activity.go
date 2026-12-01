@@ -52,11 +52,11 @@ func (s *Server) handleCapacityActivity(w http.ResponseWriter, r *http.Request) 
 	// authorization to a cluster the response never describes. Activity builds
 	// its own result rather than using the shared loader, but it takes the
 	// same snapshot and the same gate.
-	identity := currentCapacityClusterIdentity()
+	identity := currentCapacityClusterIdentity(r.Context())
 	if !s.requireConnected(w) {
 		return
 	}
-	result := capacityLoadResult{identity: identity}
+	result := capacityLoadResult{ctx: r.Context(), identity: identity}
 	request, err := parseCapacityActivityRequest(r.URL.Query(), identity.activeClusterContext)
 	if err != nil {
 		s.writeCapacityPageError(w, err)

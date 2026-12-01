@@ -113,7 +113,7 @@ function buildConfigLine(cfg: {
 //   run           nothing to take a resource or question from.
 //   running/stopping human starts reuse the live run. Automatic investigations
 //                 are immutable, so they retain a separate fresh human start.
-//   stale         the original session is closed after a cluster switch;
+//   stale         the cluster connection it ran on has closed;
 //                 the resource may not exist in the active context. Do not
 //                 silently start a different-cluster investigation from here.
 //   needsConsent  the consent card owns the surface until it's answered.
@@ -662,10 +662,11 @@ export function DiagnoseSurface({
   ) : (
     <InvestigationHome
       agentLabel={d.agentLabel}
-      questions={d.questions}
+      questions={d.targetQuestions}
+      requireResource={d.targetQuestions && !d.questions}
       onOpenExample={openExample}
       onBrowseIssues={
-        d.questions || (d.runsLoaded && d.runs.length === 0)
+        d.targetQuestions || (d.runsLoaded && d.runs.length === 0)
           ? onBrowseIssues
           : undefined
       }
@@ -881,7 +882,7 @@ export function DiagnoseSurface({
               loaded={d.runsLoaded}
               loadFailed={d.runsLoadFailed}
               onRetry={d.refreshRuns}
-              questions={d.questions}
+              questions={d.targetQuestions}
               // Beside Home on the full page, Home already offers it.
               onOpenExample={
                 persistentHistory || exampleOpen || !openExample
