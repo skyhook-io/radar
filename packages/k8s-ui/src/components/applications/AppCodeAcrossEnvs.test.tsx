@@ -165,6 +165,17 @@ describe('AppEnvironmentsPanel', () => {
     expect(renderToStaticMarkup(<AppCodeFact env={loading} />)).toBe('')
   })
 
+  it('names every environment that differs in the workload grid', () => {
+    const two = (appKey: string, name: string, sha: string) => {
+      const a = envInput(appKey, name, sha)
+      const w = envInput(appKey, name, SHA_A)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    const html = renderToStaticMarkup(<AppEnvironmentsPanel envs={[two('s', 'staging', SHA_A), two('q', 'qa', SHA_B), two('p', 'prod', SHA_B)]} viewedKey="s" envTokens={new Set()} />)
+    expect(html).toContain('qa, prod differ')
+  })
+
   it('renders nothing for a single environment', () => {
     expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A)]} viewedKey="s" envTokens={new Set()} />)).toBe('')
   })
@@ -261,6 +272,15 @@ describe('ApplicationDeploys code rows', () => {
     act(() => root?.unmount()); host?.remove()
     el = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z', 'Failed')]} codeChanges={[at('roll', '2026-11-23T10:01:00Z', 'argocd')]} />)
     expect(nestedUnder(el)).toHaveLength(0)
+  })
+
+  it('names the container when one workload changes several', () => {
+    const html = renderToStaticMarkup(
+      <ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]}
+        codeChanges={[change, { ...change, id: 'c2', container: 'sidecar' }]} />,
+    )
+    expect(html).toContain('· sidecar')
+    expect(renderToStaticMarkup(<ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]} codeChanges={[change]} />)).not.toContain('· app')
   })
 
   it('still shows code changes when delivery records fail to load', () => {

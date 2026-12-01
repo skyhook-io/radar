@@ -2377,7 +2377,7 @@ function WorkloadsMatrix({
                 </td>
                 {showCode && (
                   <td className="truncate px-2 py-2 text-xs">
-                    <WorkloadCommits workload={code!.workloads.find((c) => c.workload.kind === w.kind && c.workload.namespace === w.namespace && c.workload.name === w.name)} />
+                    <WorkloadCommits workload={code!.workloads.find((c) => c.workload.kind === w.kind && (c.workload.group ?? "") === (w.group ?? "") && c.workload.namespace === w.namespace && c.workload.name === w.name)} />
                   </td>
                 )}
               </tr>

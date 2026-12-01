@@ -259,7 +259,8 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
     const i = vs.findIndex((v) => v?.verdict === "differs");
     if (i >= 0) {
       const withUrl = vs.findIndex((v) => v?.verdict === "differs" && v.compareUrl);
-      const label = comparisons.length > 1 ? `${comparisons[withUrl >= 0 ? withUrl : i].env.env} differs` : "differs";
+      const differing = comparisons.filter((_, k) => vs[k]?.verdict === "differs").map((c) => c.env.env);
+      const label = comparisons.length > 1 ? `${differing.join(", ")} ${differing.length === 1 ? "differs" : "differ"}` : "differs";
       return withUrl >= 0 ? (
         <a href={vs[withUrl]!.compareUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
           {label} · compare
@@ -404,12 +405,13 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
 
 /** A workload's verified commits, for a table cell; empty when none is verified. */
 export function WorkloadCommits({ workload }: { workload: AppCodeWorkload | undefined }) {
+  if (!workload || workload.status === "loading") return <span className="text-theme-text-tertiary">{workload ? "Reading…" : "—"}</span>;
+  if (workload.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
   const commits: AppCommit[] = [];
   for (const c of workload?.containers ?? []) {
     for (const commit of c.commits) {
       if (!commits.some((x) => x.revision === commit.revision && x.repository === commit.repository)) commits.push(commit);
     }
   }
-  if (commits.length === 0) return null;
-  return <Commits commits={commits} workloads={[workload!]} />;
+  return <Commits commits={commits} workloads={[workload]} />;
 }

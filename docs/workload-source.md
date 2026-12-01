@@ -155,7 +155,8 @@ The application page reads this endpoint for every workload of every environment
 
 - **Environments panel on Overview:** one row per environment with its health and readiness, the commit it runs, what deployed it, a stuck rollout, and whether its code matches the environment being viewed ("same code", or "differs" with a compare link between two full commits in one GitHub or GitLab repository). Multi-workload apps add a workload × environment grid. Single-workload apps, which open the workload page directly, show it at the top of the workload's Overview. Each environment is compared with the one being viewed; no environment order (dev → prod) is assumed.
 - **Environment pills:** unchanged, except that each pill's tooltip names its commit.
-- **One environment:** the header's Version fact becomes Code when every workload agrees on one commit; the image tag moves to its tooltip.
+- **Header:** Version (the image tags, or the app's declared version) and, beside it, Code (the verified commits of the environment on screen). Code is left out when no commit is verified and names what is missing when only part is known. The Workloads table has a Code column.
+- **Third-party sidecars:** a container whose image records no commit at all, next to one that does, neither blocks "Same" nor is named as unknown.
 
 What counts, so that "Same" is never claimed without proof:
 
@@ -164,7 +165,7 @@ What counts, so that "Same" is never claimed without proof:
 - Workloads pair one-to-one across environments (same kind and name, else the name without its environment affix). An unpaired workload, an unreadable environment, a workload kind this endpoint doesn't cover, or a container whose commit is known on one side only rules out "Same"; a confident difference still reads "Differs".
 - Commits are equal as full SHAs, or as a 7+ character prefix within the same repository. A container with no commit on either side counts as the same only when both run the same image digests.
 
-The Deploys tab places the `RunningCodeChanged` rows described below between the app's GitOps deliveries by time, without claiming which delivery caused which change, and says that changes are recorded only while Radar runs.
+The Deploys tab shows the `RunningCodeChanged` rows described below among the app's GitOps deliveries. Each says who set the image (from `setBy`): "image set by Argo CD", or "image set with kubectl, not from Git" on a GitOps app. A change set by the app's own GitOps manager is shown under the delivery that shipped it: the nearest successful delivery within 30 minutes on either side, with no other delivery or outside change in between; any other change stands alone by time. The application Timeline shows the same rows and names the image edit each one followed.
 
 ## History
 

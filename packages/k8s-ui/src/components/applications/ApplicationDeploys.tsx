@@ -116,7 +116,7 @@ function SetterNote({ setBy, gitops }: { setBy: AppCodeSetter; gitops: boolean }
   return <span className="text-xs text-theme-text-tertiary">image set by {SETTER_NAME[setBy.by] ?? setBy.manager}</span>;
 }
 
-export function CodeChangeRow({ change, multiWorkload, gitops = false, nested = false }: { change: AppCodeChange; multiWorkload?: boolean; gitops?: boolean; nested?: boolean }) {
+export function CodeChangeRow({ change, multiWorkload, showContainer = false, gitops = false, nested = false }: { change: AppCodeChange; multiWorkload?: boolean; showContainer?: boolean; gitops?: boolean; nested?: boolean }) {
   const to = change.to;
   const single = change.from.length === 1 ? change.from[0] : undefined;
   const compare = single?.revision && to.revision && single.repository && to.repository &&
@@ -143,7 +143,7 @@ export function CodeChangeRow({ change, multiWorkload, gitops = false, nested = 
         <span aria-hidden>→</span>
         <CodeSideLabel side={to} />
         {repo && <span className="text-theme-text-tertiary">{repo}</span>}
-        {change.container && multiWorkload && <span className="text-theme-text-tertiary">· {change.container}</span>}
+        {change.container && (multiWorkload || showContainer) && <span className="text-theme-text-tertiary">· {change.container}</span>}
       </span>
       {change.rolledBack && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>Rolled back</span>}
       {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
@@ -212,6 +212,9 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
+  // Name the container when one workload's changes span several containers.
+  const showContainer = new Set((codeChanges ?? []).map((c) => `${c.workload.namespace}/${c.workload.name}/${c.container}`)).size >
+    new Set((codeChanges ?? []).map((c) => `${c.workload.namespace}/${c.workload.name}`)).size;
   const seen = new Map<string, number>();
   const items: DeployItem[] = [
     ...(unavailable ? [] : records).map((record): DeployItem => {
@@ -241,10 +244,10 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         {groupBySync(items, managerOf(source)).map((group) => group.record ? (
           <div key={group.record.key}>
             <DeliveryRecord record={group.record.record} source={source} onOpenSource={onOpenSource} />
-            {group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} gitops nested />)}
+            {group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops nested />)}
           </div>
         ) : (
-          <CodeChangeRow key={group.code!.key} change={group.code!.change} multiWorkload={multiWorkload} gitops={source.type === "gitops"} />
+          <CodeChangeRow key={group.code!.key} change={group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops={source.type === "gitops"} />
         ))}
         {codeChangesNote && <div className="border-t border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{codeChangesNote}</div>}
       </section>
