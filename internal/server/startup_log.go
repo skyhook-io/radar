@@ -242,6 +242,8 @@ func startupAIStatus(summary startupLogSummary) string {
 		return "disabled (not available when Radar runs inside the cluster)"
 	case summary.configManagement == "operator":
 		return "disabled (not available in a shared installation)"
+	case !cloud.IsLoopbackHostname(summary.listenAddress):
+		return "disabled (Radar listens beyond this machine; restart it without a shared --listen-address)"
 	case summary.aiCLIOverride != "":
 		// The override wins over detection, so when it names something this
 		// Radar can't run, nothing else was tried. Saying "no agent CLI found"

@@ -63,8 +63,8 @@ func TestDiagnoseExplanationRejectsMixedIntent(t *testing.T) {
 		`{"explainAssessment":-1}`,
 	} {
 		t.Run(body, func(t *testing.T) {
-			s := &Server{aiDiagnoser: &ai.Diagnoser{}, aiRuns: &ai.RunManager{}}
-			req := httptest.NewRequest(http.MethodPost, "/api/diagnose/runs/run-1/turns", strings.NewReader(body))
+			s := &Server{listenAddress: DefaultListenAddress, aiDiagnoser: &ai.Diagnoser{}, aiRuns: &ai.RunManager{}}
+			req := httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs/run-1/turns", strings.NewReader(body))
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("id", "run-1")
 			req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -80,9 +80,9 @@ func TestDiagnoseExplanationRejectsMixedIntent(t *testing.T) {
 func TestHandleDiagnoseTurnRejectsApplyAndVerify(t *testing.T) {
 	m := ai.NewRunManager(nil, func() string { return "localhost:9280" }, "", func() string { return "fake-test" }, nil)
 	t.Cleanup(m.Shutdown)
-	s := &Server{aiRuns: m}
+	s := &Server{listenAddress: DefaultListenAddress, aiRuns: m}
 	body := bytes.NewBufferString(`{"apply":true,"verify":true,"fix":"scale to 2"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/diagnose/runs/run-1/turns", body)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs/run-1/turns", body)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "run-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -101,9 +101,9 @@ func TestHandleDiagnoseTurnRejectsApplyAndVerify(t *testing.T) {
 func TestHandleDiagnoseTurnRejectsBlankVerification(t *testing.T) {
 	m := ai.NewRunManager(nil, func() string { return "localhost:9280" }, "", func() string { return "fake-test" }, nil)
 	t.Cleanup(m.Shutdown)
-	s := &Server{aiRuns: m}
+	s := &Server{listenAddress: DefaultListenAddress, aiRuns: m}
 	body := bytes.NewBufferString(`{"question":"  ","verify":true}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/diagnose/runs/run-1/turns", body)
+	req := httptest.NewRequest(http.MethodPost, "http://localhost/api/diagnose/runs/run-1/turns", body)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", "run-1")
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
@@ -138,13 +138,14 @@ func TestListAgents_Eligible(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			s := &Server{
+				listenAddress:           DefaultListenAddress,
 				authConfig:              auth.Config{Mode: c.mode},
 				mcpHandler:              c.mcp,
 				mcpInvestigationHandler: c.mcp,
 				aiInvestigationRefs:     investigationrefs.NewRegistry(),
 			}
 			rec := httptest.NewRecorder()
-			s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+			s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents", nil))
 			var resp struct {
 				Eligible bool `json:"eligible"`
 			}
@@ -166,6 +167,7 @@ func TestListAgents_NoneInstalledIsAnEmptyList(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", "")
 	mcp := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	s := &Server{
+		listenAddress:           DefaultListenAddress,
 		authConfig:              auth.Config{Mode: "none"},
 		mcpHandler:              mcp,
 		mcpInvestigationHandler: mcp,
@@ -177,7 +179,7 @@ func TestListAgents_NoneInstalledIsAnEmptyList(t *testing.T) {
 		}
 	})
 	rec := httptest.NewRecorder()
-	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+	s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents", nil))
 	var resp struct {
 		Agents json.RawMessage `json:"agents"`
 	}
@@ -196,9 +198,9 @@ func TestListAgents_NoneInstalledIsAnEmptyList(t *testing.T) {
 func TestListAgents_ReportsTheCLIOverride(t *testing.T) {
 	for _, value := range []string{"", "/opt/typo/claude"} {
 		t.Setenv("RADAR_AI_CLI_BIN", value)
-		s := &Server{authConfig: auth.Config{Mode: "proxy"}}
+		s := &Server{listenAddress: DefaultListenAddress, authConfig: auth.Config{Mode: "proxy"}}
 		rec := httptest.NewRecorder()
-		s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "/api/agents", nil))
+		s.handleListAgents(rec, httptest.NewRequest(http.MethodGet, "http://localhost/api/agents", nil))
 		var resp struct {
 			CLIOverride bool `json:"cliOverride"`
 		}

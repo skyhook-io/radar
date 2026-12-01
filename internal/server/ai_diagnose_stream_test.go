@@ -82,8 +82,8 @@ func TestHandleDiagnoseRunStreamReturnsRetryableSSEWhenHydrationFails(t *testing
 	}
 	store.Close() // fail the first lazy transcript hydration
 
-	server := &Server{aiRuns: manager}
-	request := httptest.NewRequest(http.MethodGet, "/api/diagnose/runs/run-1/stream", nil)
+	server := &Server{listenAddress: DefaultListenAddress, aiRuns: manager}
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/diagnose/runs/run-1/stream", nil)
 	routeContext := chi.NewRouteContext()
 	routeContext.URLParams.Add("id", "run-1")
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
@@ -161,8 +161,8 @@ func TestHandleDiagnoseRunStreamClosesNonRetryableCorruptHistory(t *testing.T) {
 		t.Fatalf("insert corrupt transcript: %v", err)
 	}
 
-	server := &Server{aiRuns: manager}
-	request := httptest.NewRequest(http.MethodGet, "/api/diagnose/runs/run-1/stream", nil)
+	server := &Server{listenAddress: DefaultListenAddress, aiRuns: manager}
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/diagnose/runs/run-1/stream", nil)
 	routeContext := chi.NewRouteContext()
 	routeContext.URLParams.Add("id", "run-1")
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
@@ -220,7 +220,7 @@ func TestHandleDiagnoseRunStreamRepeatsClosedAfterDurableCursor(t *testing.T) {
 	if manager.Get(summary.ID) == nil {
 		t.Fatal("persisted finalized run was not loaded")
 	}
-	server := &Server{aiRuns: manager}
+	server := &Server{listenAddress: DefaultListenAddress, aiRuns: manager}
 
 	for _, test := range []struct {
 		name        string
@@ -230,7 +230,7 @@ func TestHandleDiagnoseRunStreamRepeatsClosedAfterDurableCursor(t *testing.T) {
 		{name: "cursor is beyond closed sequence", lastEventID: "4"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/api/diagnose/runs/run-finalized/stream", nil)
+			request := httptest.NewRequest(http.MethodGet, "http://localhost/api/diagnose/runs/run-finalized/stream", nil)
 			request.Header.Set("Last-Event-ID", test.lastEventID)
 			routeContext := chi.NewRouteContext()
 			routeContext.URLParams.Add("id", summary.ID)
@@ -300,8 +300,8 @@ func TestHandleDiagnoseRunStreamReplaysPersistedEvidenceProvenance(t *testing.T)
 	if manager.Get(summary.ID) == nil {
 		t.Fatal("persisted evidence run was not loaded")
 	}
-	server := &Server{aiRuns: manager}
-	request := httptest.NewRequest(http.MethodGet, "/api/diagnose/runs/run-evidence/stream", nil)
+	server := &Server{listenAddress: DefaultListenAddress, aiRuns: manager}
+	request := httptest.NewRequest(http.MethodGet, "http://localhost/api/diagnose/runs/run-evidence/stream", nil)
 	routeContext := chi.NewRouteContext()
 	routeContext.URLParams.Add("id", summary.ID)
 	request = request.WithContext(context.WithValue(request.Context(), chi.RouteCtxKey, routeContext))
