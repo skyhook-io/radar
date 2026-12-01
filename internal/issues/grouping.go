@@ -158,8 +158,11 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 			}
 		}
 	}
-	for _, f := range flat { // as ANY evidence row (uncapped)
-		if match(f.Group, f.Kind, f.Namespace, f.Name) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
+	for _, f := range flat { // as ANY evidence row (uncapped), or its owner
+		// The owner match covers a Job series: its pod rows are owned by
+		// Jobs other than the one the grouped issue names.
+		ownerMatch := f.Owner.Kind != "" && match(f.Owner.Group, f.Owner.Kind, f.Owner.Namespace, f.Owner.Name)
+		if (match(f.Group, f.Kind, f.Namespace, f.Name) || ownerMatch) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
 			matched[f.ID] = true
 		}
 	}

@@ -85,15 +85,19 @@ func jobSeriesName(name string) (string, bool) {
 // (k8s.io/apimachinery/pkg/util/rand), which has no vowels.
 const k8sRandAlphabet = "bcdfghjklmnpqrstvwxz2456789"
 
-// generatedSegment reports whether a name segment looks machine-generated: it
-// has a digit, and is either 8+ lowercase hex characters (timestamps, CronJob
-// run numbers and hashes; all digits is hex too) or 5+ characters of the
-// Kubernetes random alphabet.
+// generatedSegment reports whether a name segment looks machine-generated:
+// exactly 5 characters of the Kubernetes random alphabet (a generateName
+// suffix, which may have no digit), or a digit plus either 8+ lowercase hex
+// characters (timestamps, CronJob run numbers and hashes; all digits is hex
+// too) or 5+ characters of the random alphabet.
 func generatedSegment(s string) bool {
+	isRand := strings.Trim(s, k8sRandAlphabet) == ""
+	if len(s) == 5 && isRand {
+		return true
+	}
 	if !strings.ContainsAny(s, "0123456789") {
 		return false
 	}
 	isHex := strings.Trim(s, "0123456789abcdef") == ""
-	isRand := strings.Trim(s, k8sRandAlphabet) == ""
 	return len(s) >= 8 && isHex || len(s) >= 5 && isRand
 }

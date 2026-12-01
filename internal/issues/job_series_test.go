@@ -23,17 +23,20 @@ func TestJobSeries_OneIssuePerSeries(t *testing.T) {
 		"radar-pr-vol-default-kopia-maintain-job-1796082623462",
 		"radar-pr-vol-default-kopia-maintain-job-1796082923462",
 	}
+	// Production stamps every row with the same compose time, so the
+	// representative falls to name order: the oldest run still present. It
+	// changes only when that run is deleted, not on every new run.
 	var flat []Issue
-	for i, n := range names {
-		flat = append(flat, failedJob("velero", n, now.Add(time.Duration(i)*time.Minute)))
+	for _, n := range names {
+		flat = append(flat, failedJob("velero", n, now))
 	}
 	grouped := GroupIssues(flat)
 	if len(grouped) != 1 {
 		t.Fatalf("got %d issues, want 1", len(grouped))
 	}
 	g := grouped[0]
-	if g.Kind != "Job" || g.Name != names[2] {
-		t.Errorf("subject = %s/%s, want the newest real Job %s", g.Kind, g.Name, names[2])
+	if g.Kind != "Job" || g.Name != names[0] {
+		t.Errorf("subject = %s/%s, want the oldest real Job %s", g.Kind, g.Name, names[0])
 	}
 	if len(g.Members) != 2 {
 		t.Errorf("members = %v, want the two other Jobs", g.Members)
@@ -101,6 +104,7 @@ func TestJobSeries_GeneratedSegment(t *testing.T) {
 		"29012345":      true,  // CronJob run number
 		"84cfd45c44":    true,  // hex hash
 		"x7k2b":         true,  // generateName suffix
+		"bcdfg":         true,  // generateName suffix with no digit
 		"1234567":       false, // too short for digits/hex, has 0/1/3
 		"abcdefab":      false, // hex without a digit
 		"tenant12345":   false,
@@ -136,5 +140,35 @@ func TestJobSeries_PodsAndOtherOwners(t *testing.T) {
 	depPod := classifiedIssue(Issue{Source: SourceProblem, Kind: "Pod", Namespace: "ns", Name: "web-x", Reason: "CrashLoopBackOff", Owner: deploy})
 	if want := subject.StableID(subject.ScopeForKind("Deployment"), resourceKey("apps", "Deployment", "ns", "web-84cfd45c44"), string(issuesapi.CategoryCrashLoop)); depPod.ID != want {
 		t.Errorf("Deployment-owned ID = %q, want %q", depPod.ID, want)
+	}
+}
+
+// Dedup keys on the series too: a run whose pods crashloop and a run that only
+// reports BackoffLimitExceeded are one incident, the crashloop, not two issues.
+func TestJobSeries_DedupAcrossRuns(t *testing.T) {
+	now := time.Now()
+	jobA := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082323462"}
+	pod := classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobA.Name + "-x7k2b", Reason: "CrashLoopBackOff", Owner: jobA, LastSeen: now})
+	otherRun := failedJob("velero", "repo-maintain-job-1796082623462", now)
+	got := GroupIssues(dedupeWorkloadDegradedOverChild([]Issue{pod, otherRun}))
+	if len(got) != 1 || got[0].Category != issuesapi.CategoryCrashLoop {
+		t.Fatalf("got %d issues %+v, want one crashloop issue", len(got), got)
+	}
+}
+
+// Every run in a series finds the series issue, not only the run it names.
+func TestJobSeries_EveryRunFindsTheIssue(t *testing.T) {
+	now := time.Now()
+	jobA := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082323462"}
+	jobB := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082623462"}
+	flat := []Issue{
+		classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobA.Name + "-x7k2b", Reason: "CrashLoopBackOff", Owner: jobA, LastSeen: now}),
+		classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobB.Name + "-q9z4d", Reason: "CrashLoopBackOff", Owner: jobB, LastSeen: now}),
+	}
+	grouped := GroupIssues(flat)
+	for _, j := range []Ref{jobA, jobB} {
+		if got := RelatedIssuesFrom(flat, grouped, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", j.Name); len(got) != 1 {
+			t.Errorf("Job %s: got %d issues, want the series issue", j.Name, len(got))
+		}
 	}
 }
