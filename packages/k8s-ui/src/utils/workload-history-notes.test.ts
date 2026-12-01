@@ -106,3 +106,20 @@ describe('workloadHistoryBoundary', () => {
     ])
   })
 })
+
+describe('formatBoundaryTime', () => {
+  it('names the date when the boundary is on another day, and only the time today', () => {
+    const at = new Date(2026, 10, 29, 20, 6).getTime()
+    const time = new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    const day = new Date(at).toLocaleDateString([], { month: 'short', day: 'numeric' })
+    expect(formatBoundaryTime(at, new Date(2026, 10, 29, 23, 0).getTime())).toBe(time)
+    expect(formatBoundaryTime(at, new Date(2026, 11, 1, 9, 0).getTime())).toBe(`${day}, ${time}`)
+  })
+
+  it('dates a boundary from an earlier day in the divider label', () => {
+    const since = new Date(2026, 10, 29, 20, 6).toISOString()
+    const b = workloadHistoryBoundary({ incomplete: true, complete_since: since, reasons: ['observation_started_late'] }, new Date(2026, 11, 1, 9, 0).getTime())
+    const day = new Date(since).toLocaleDateString([], { month: 'short', day: 'numeric' })
+    expect(b?.label).toContain(`Recording started at ${day}, `)
+  })
+})
