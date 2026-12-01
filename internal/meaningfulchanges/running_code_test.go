@@ -96,3 +96,66 @@ func TestRecentClassifiesRunningCodeChangedAsRuntimeChange(t *testing.T) {
 		t.Fatalf("unexpected running-code change payload: %+v", first)
 	}
 }
+
+func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) {
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	store := timeline.GetStore()
+	now := time.Now().UTC()
+	base := timeline.TimelineEvent{
+		Source:         timeline.SourceHistorical,
+		ClusterContext: k8s.ActiveClusterContext(),
+		Kind:           "Deployment",
+		APIVersion:     "apps/v1",
+		Namespace:      "shop",
+		Name:           "api",
+		UID:            "dep-api",
+		EventType:      timeline.EventTypeUpdate,
+	}
+	rebuilt := base
+	rebuilt.ID = "running-code/replicaset/dep-api/api/rs-42"
+	rebuilt.Timestamp = now.Add(-2 * time.Hour)
+	rebuilt.Reason = timeline.ReasonRunningCodeChanged
+	rebuilt.Message = "api: v41 → v42 (from ReplicaSet history)"
+	rebuilt.Diff = &timeline.DiffInfo{
+		Summary: rebuilt.Message,
+		Fields: []timeline.FieldChange{{
+			Path:     "running.api",
+			OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:v41"}},
+			NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v42", Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+		}},
+	}
+	other := base
+	other.ID = "historical-other"
+	other.Timestamp = now.Add(-time.Hour)
+	other.Diff = &timeline.DiffInfo{Summary: "spec changed", Fields: []timeline.FieldChange{{Path: "spec.replicas", OldValue: 1, NewValue: 2}}}
+	for _, e := range []timeline.TimelineEvent{rebuilt, other} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append %s: %v", e.ID, err)
+		}
+	}
+
+	res, err := Recent(context.Background(), Query{Namespaces: []string{"shop"}, Kinds: []string{"Deployment"}, Name: "api", Since: 24 * time.Hour, Limit: 10})
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	if len(res.Changes) != 1 {
+		t.Fatalf("want only the rebuilt code change, got %+v", res.Changes)
+	}
+	got := res.Changes[0]
+	if got.Source != "replicaset_history" || got.RankReason != rebuiltCodeRankReason || got.Summary != "api: v41 → v42 (from ReplicaSet history)" {
+		t.Fatalf("rebuilt change = %+v", got)
+	}
+
+	// A query for another kind doesn't read rebuilt Deployment rows.
+	cm, err := Recent(context.Background(), Query{Namespaces: []string{"shop"}, Kinds: []string{"ConfigMap"}, Since: 24 * time.Hour, Limit: 10})
+	if err != nil {
+		t.Fatalf("Recent ConfigMap: %v", err)
+	}
+	if len(cm.Changes) != 0 {
+		t.Fatalf("ConfigMap query returned %+v", cm.Changes)
+	}
+}
