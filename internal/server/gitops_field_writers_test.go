@@ -21,7 +21,7 @@ func TestFieldWritersNoFluxManager(t *testing.T) {
 	obj := evidenceTarget(t, nil, []metav1.ManagedFieldsEntry{
 		fieldsEntry(t, "kubectl-patch", metav1.ManagedFieldsOperationUpdate, map[string]any{"f:spec": map[string]any{"f:replicas": map[string]any{}}}),
 	})
-	if changes := fieldWritersFor(context.Background(), nil, obj, nil); changes == nil || len(changes) != 0 {
+	if changes := fieldWritersFor(context.Background(), k8s.Current(), nil, obj, nil); changes == nil || len(changes) != 0 {
 		t.Fatalf("changes = %#v, want an empty list", changes)
 	}
 }
@@ -69,11 +69,11 @@ func TestFieldWritersReadsTheRootPolicy(t *testing.T) {
 		fieldsEntry(t, "kubectl-patch", metav1.ManagedFieldsOperationUpdate, map[string]any{"f:spec": map[string]any{"f:replicas": map[string]any{}}}),
 	})
 	withRoot := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{helmGVR: "HelmReleaseList"}, fluxHelmOwner(map[string]any{"mode": "warn"}))
-	if changes := fieldWritersFor(context.Background(), withRoot, obj, helmOwner); len(changes) != 1 || changes[0].Outcome != "reported" {
+	if changes := fieldWritersFor(context.Background(), k8s.Current(), withRoot, obj, helmOwner); len(changes) != 1 || changes[0].Outcome != "reported" {
 		t.Fatalf("changes = %+v", changes)
 	}
 	noRoot := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{helmGVR: "HelmReleaseList"})
-	if changes := fieldWritersFor(context.Background(), noRoot, obj, helmOwner); len(changes) != 1 || changes[0].Outcome != "unknown" {
+	if changes := fieldWritersFor(context.Background(), k8s.Current(), noRoot, obj, helmOwner); len(changes) != 1 || changes[0].Outcome != "unknown" {
 		t.Fatalf("changes = %+v", changes)
 	}
 }

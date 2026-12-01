@@ -55,10 +55,10 @@ func fluxLead(manager *topology.ManagerAnswer) *topology.ResourceRef {
 
 // fieldWritersFor reads the Flux root as the caller for its policy; without
 // it the outcome is unknown, and the changes say so.
-func fieldWritersFor(ctx context.Context, dyn dynamic.Interface, target *unstructured.Unstructured, lead *topology.ResourceRef) []outsideChange {
+func fieldWritersFor(ctx context.Context, conn *k8s.Connection, dyn dynamic.Interface, target *unstructured.Unstructured, lead *topology.ResourceRef) []outsideChange {
 	var ownerObj *unstructured.Unstructured
 	if lead != nil {
-		if ownerGVR, ok := gitOpsOwnerGVR(lead); ok {
+		if ownerGVR, ok := gitOpsOwnerGVR(conn.ServedGVR, lead); ok {
 			obj, err := dyn.Resource(ownerGVR).Namespace(lead.Namespace).Get(ctx, lead.Name, metav1.GetOptions{})
 			switch {
 			case err == nil:
@@ -98,7 +98,9 @@ func (s *Server) handleGitOpsFieldWriters(w http.ResponseWriter, r *http.Request
 	if !s.requireConnected(w) {
 		return
 	}
-	discovery := k8s.GetResourceDiscovery()
+	r = r.WithContext(k8s.CaptureConnection(r.Context()))
+	conn := k8s.BoundOrCurrent(r.Context())
+	discovery := conn.Discovery()
 	if discovery == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "resource discovery not available")
 		return
@@ -133,7 +135,7 @@ func (s *Server) handleGitOpsFieldWriters(w http.ResponseWriter, r *http.Request
 
 	var manager *topology.ManagerAnswer
 	if fetched, ok := k8s.OwnershipObservation(target); ok {
-		manager, _ = k8s.AnswerLiveManager(fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
+		manager, _ = k8s.AnswerLiveManager(conn, fetched, func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
 	}
-	s.writeJSON(w, fieldWritersResponse{Changes: fieldWritersFor(r.Context(), dyn, target, fluxLead(manager))})
+	s.writeJSON(w, fieldWritersResponse{Changes: fieldWritersFor(r.Context(), conn, dyn, target, fluxLead(manager))})
 }
