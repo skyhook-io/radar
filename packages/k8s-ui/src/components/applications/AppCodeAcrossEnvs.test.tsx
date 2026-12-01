@@ -379,6 +379,30 @@ describe('AppEnvironmentsPanel', () => {
     expect(html).toContain('qa, prod differ')
   })
 
+  it('dedupes identical repo@revision commit pills in workload grid cells without duplicate React keys', () => {
+    const two = (appKey: string, name: string) => {
+      const a = envInput(appKey, name, SHA_A)
+      // Two containers in the same workload running the same repo@revision.
+      a.workloads[0].source.images.push({ ...a.workloads[0].source.images[0], container: 'sidecar' })
+      const w = envInput(appKey, name, SHA_B)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const el = mount(<AppEnvironmentsPanel envs={[two('s', 'staging'), two('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+      const apiRow = [...el.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td')?.textContent === 'api')!
+      const cells = [...apiRow.querySelectorAll('td')]
+      // staging cell (index 1) and prod cell (index 2) each render one pill, not two.
+      expect(cells[1].querySelectorAll('a')).toHaveLength(1)
+      expect(cells[2].querySelectorAll('a')).toHaveLength(1)
+      expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
+    } finally {
+      errSpy.mockRestore()
+    }
+  })
+
   it('renders nothing for a single environment', () => {
     expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A)]} viewedKey="s" envTokens={new Set()} />)).toBe('')
   })

@@ -129,8 +129,21 @@ function CommitLink({ commit }: { commit: AppCommit }) {
   return <CommitPill revision={commit.revision} repository={commit.repository} />;
 }
 
+function uniqueCommits(commits: AppCommit[]): Array<{ key: string; commit: AppCommit }> {
+  const seen = new Set<string>();
+  const out: Array<{ key: string; commit: AppCommit }> = [];
+  for (const commit of commits) {
+    const key = `${commit.repository ?? ""}@${commit.revision}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ key, commit });
+  }
+  return out;
+}
+
 function Commits({ commits, workloads, onOpen }: { commits: AppCommit[]; workloads: AppCodeWorkload[]; onOpen?: OpenTarget }) {
-  if (commits.length === 0) {
+  const distinct = uniqueCommits(commits);
+  if (distinct.length === 0) {
     const lines = reasonLines(workloads);
     const reasons = [...new Set(lines.map((l) => l.reason))];
     const text = reasons.length === 1 ? `commit not known · ${reasons[0]}` : "commit not known";
@@ -138,8 +151,8 @@ function Commits({ commits, workloads, onOpen }: { commits: AppCommit[]; workloa
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
-      {commits.map((c) => (
-        <CommitLink key={`${c.repository ?? ""}@${c.revision}`} commit={c} />
+      {distinct.map(({ key, commit }) => (
+        <CommitLink key={key} commit={commit} />
       ))}
     </span>
   );
@@ -618,11 +631,5 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
 export function WorkloadCommits({ workload }: { workload: AppCodeWorkload | undefined }) {
   if (!workload || workload.status === "loading") return <span className="text-theme-text-tertiary">{workload ? "Reading…" : "—"}</span>;
   if (workload.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
-  const commits: AppCommit[] = [];
-  for (const c of workload?.containers ?? []) {
-    for (const commit of c.commits) {
-      if (!commits.some((x) => x.revision === commit.revision && x.repository === commit.repository)) commits.push(commit);
-    }
-  }
-  return <Commits commits={commits} workloads={[workload]} />;
+  return <Commits commits={workload.containers.flatMap((c) => c.commits)} workloads={[workload]} />;
 }
