@@ -409,6 +409,8 @@ type WorkloadViewBaseProps = {
   specTab?: { label?: string; icon?: ReactNode; lead?: ReactNode; render?: () => ReactNode }
   /** Domain actions rendered in the header (drawer and expanded). */
   renderHeaderActions?: (props: { resource: any; context: 'drawer' | 'expanded'; onNavigate?: NavigateToResource }) => ReactNode
+  /** A control that copies a link to this resource, beside Refresh (drawer and expanded). */
+  renderShareAction?: (props: { context: 'drawer' | 'expanded' }) => ReactNode
   /** Render a full replacement for the expanded Overview tab. */
   renderExpandedOverview?: (props: {
     kind: string
@@ -595,6 +597,7 @@ export function WorkloadView({
   specTab,
   subheader,
   renderHeaderActions,
+  renderShareAction,
   renderRelatedYaml,
   renderMetricsTab,
   renderCostTab,
@@ -1041,6 +1044,7 @@ export function WorkloadView({
     | ((ctx: { kind: string; group?: string; namespace: string; name: string; health?: DiagnoseHealthHint; createdAt?: string }) => ReactNode)
     | undefined
   const headerActions = resource && !resourceGone && renderHeaderActions?.({ resource, context: expanded ? 'expanded' : 'drawer', onNavigate: onNavigateToResource })
+  const shareAction = resourceGone ? null : renderShareAction?.({ context: expanded ? 'expanded' : 'drawer' })
   const diagnoseAction = resourceGone ? null : renderDiagnose?.({
     kind: resource?.kind ?? knownKindForPluralWithGroup(apiKind, group ?? '') ?? apiKind,
     group,
@@ -1150,6 +1154,7 @@ export function WorkloadView({
             </div>
             <div className="flex shrink-0 flex-nowrap items-center justify-end gap-1.5">
               {diagnoseAction}
+              {shareAction}
               {onExpand && (
                 <Tooltip content="Open full view" delay={150} position="bottom">
                   <button
@@ -1474,6 +1479,7 @@ export function WorkloadView({
         <>
           {headerActions}
           {diagnoseAction}
+          {shareAction}
           <Tooltip content="Refresh" delay={150} position="bottom">
             <button
               onClick={() => refetch()}
