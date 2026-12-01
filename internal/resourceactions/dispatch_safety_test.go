@@ -568,6 +568,11 @@ func TestExecuteDispatchUntypedErrorClassification(t *testing.T) {
 
 		failPrepare = false
 		failReplay = true
+		_, _, replayAudit, replayErr := eng.Execute(context.Background(), def, ActionCall{}, pkgactions.ExecuteRequest{
+			ExecutionID: "exec-replay-err", Target: target, FromPreview: &fp,
+		})
+		assertActionErr(t, replayAudit, replayErr, http.StatusServiceUnavailable, pkgactions.ErrCodeTemporarilyUnavailable, pkgactions.RetryLater, pkgactions.DispatchNotDispatched, "no-write")
+
 		_, obsErr := eng.Observe(context.Background(), def, ActionCall{}, pkgactions.ObserveRequest{
 			ExecutionID: "exec-obs-err", Target: target, FromPreview: &fp,
 		})

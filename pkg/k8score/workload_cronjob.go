@@ -79,10 +79,22 @@ func cronJobAPIVersionKind(cronJob *unstructured.Unstructured) (string, string) 
 	return apiVersion, kind
 }
 
+// CronJobJobOptions configures optional Job metadata when building a manual
+// Job from a CronJob.
+type CronJobJobOptions struct {
+	ExtraAnnotations map[string]string
+	// OmitBlockOwnerDeletion omits ownerReferences[].blockOwnerDeletion so
+	// least-privilege callers with only cronjobs get + jobs create pass
+	// Kubernetes OwnerReferencesPermissionEnforcement (matching kubectl create
+	// job --from). Legacy callers leave this false to preserve existing behavior.
+	OmitBlockOwnerDeletion bool
+}
+
 // BuildCronJobJob constructs the batch/v1 Job payload for both legacy
-// TriggerCronJobNamed (extraAnnotations == nil, optional jobName or generateName)
-// and D4 batch/CronJob/trigger (deterministic jobName + provenance annotations).
-func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName, jobName string, extraAnnotations map[string]string) (*unstructured.Unstructured, error) {
+// TriggerCronJobNamed (optional jobName or generateName) and D4
+// batch/CronJob/trigger (deterministic jobName, provenance annotations, and
+// non-blocking controller ownerReference).
+func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName, jobName string, opts CronJobJobOptions) (*unstructured.Unstructured, error) {
 	if cronJob == nil {
 		return nil, fmt.Errorf("cronjob is required")
 	}
@@ -119,8 +131,19 @@ func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 	annotations := map[string]any{
 		"cronjob.kubernetes.io/instantiate": "manual",
 	}
-	for k, v := range extraAnnotations {
+	for k, v := range opts.ExtraAnnotations {
 		annotations[k] = v
+	}
+
+	ownerRef := map[string]any{
+		"apiVersion": apiVersion,
+		"kind":       kind,
+		"name":       cronJob.GetName(),
+		"uid":        string(cronJob.GetUID()),
+		"controller": true,
+	}
+	if !opts.OmitBlockOwnerDeletion {
+		ownerRef["blockOwnerDeletion"] = true
 	}
 
 	job := &unstructured.Unstructured{
@@ -128,18 +151,9 @@ func BuildCronJobJob(cronJob *unstructured.Unstructured, namespace, cronJobName,
 			"apiVersion": "batch/v1",
 			"kind":       "Job",
 			"metadata": map[string]any{
-				"namespace":   namespace,
-				"annotations": annotations,
-				"ownerReferences": []any{
-					map[string]any{
-						"apiVersion":         apiVersion,
-						"kind":               kind,
-						"name":               cronJob.GetName(),
-						"uid":                string(cronJob.GetUID()),
-						"controller":         true,
-						"blockOwnerDeletion": true,
-					},
-				},
+				"namespace":       namespace,
+				"annotations":     annotations,
+				"ownerReferences": []any{ownerRef},
 			},
 		},
 	}

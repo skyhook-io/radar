@@ -91,6 +91,7 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 	rv             string
 	replicas       int64
 	notApplicable  bool
+	replayErr      *resourceactions.Error
 	dispatchErr    *resourceactions.Error
 	dispatchCount  int
 	lastDispatchRV string
@@ -104,6 +105,7 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 		rv             string
 		replicas       int64
 		notApplicable  bool
+		replayErr      *resourceactions.Error
 		dispatchErr    *resourceactions.Error
 		dispatchCount  int
 		lastDispatchRV string
@@ -171,6 +173,9 @@ func newContractTestEngine(t *testing.T) (*resourceactions.Engine, *struct {
 			}, nil
 		},
 		Replay: func(_ context.Context, _ resourceactions.ActionCall, digest string, pres []resourceactions.Precondition, executionID string) (resourceactions.EvidenceLookup, error) {
+			if state.replayErr != nil {
+				return resourceactions.EvidenceLookup{}, state.replayErr
+			}
 			if state.landedID == "" || state.landedID != executionID {
 				return resourceactions.EvidenceLookup{}, nil
 			}
@@ -1032,7 +1037,7 @@ func TestMountedD4GuardDowngradeRejectedAndFactsSeamReusesPreparedObject(t *test
 }
 
 func TestMountedD4EarlyExecutionIDValidationInErrorsAndAudit(t *testing.T) {
-	eng, _ := newContractTestEngine(t)
+	eng, state := newContractTestEngine(t)
 	s := setupMountedD4TestServer(t, Config{
 		CloudConnect: CloudConnectConfig{CloudTunnelConfigured: true},
 	}, eng, nil, nil)
@@ -1146,5 +1151,57 @@ func TestMountedD4EarlyExecutionIDValidationInErrorsAndAudit(t *testing.T) {
 	}
 	if logged := auditBuf.String(); !strings.Contains(logged, `invocationID="valid-exec_1:2.3"`) {
 		t.Fatalf("valid executionId missing from audit log: %s", logged)
+	}
+
+	// 2b. Transient replay lookup failure records typed outcome="no-write" in audit log instead of "rejected".
+	prevRec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
+		`{"target":{"namespace":"shop","name":"web"},"parameters":{"replicas":5}}`, humanUser)
+	if prevRec.Code != http.StatusOK {
+		t.Fatalf("preview for replay audit = %d: %s", prevRec.Code, prevRec.Body.String())
+	}
+	var auditPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(prevRec.Body.Bytes(), &auditPrev)
+	state.replayErr = resourceactions.ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "replay read hiccup", nil)
+	auditBuf.Reset()
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "shop", Name: "web"},
+		Parameters:  json.RawMessage(`{"replicas":5}`),
+		ExecutionID: "transient-replay-1",
+		FromPreview: &auditPrev.FromPreview,
+	}, humanUser)
+	state.replayErr = nil
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("transient replay status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTemporarilyUnavailable || e.Retry != pkgactions.RetryLater || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("transient replay error = %+v", e)
+	}
+	if logged := auditBuf.String(); !strings.Contains(logged, `outcome="no-write"`) || !strings.Contains(logged, `invocationID="transient-replay-1"`) {
+		t.Fatalf("transient replay audit log = %q, want outcome=\"no-write\" and invocationID", logged)
+	}
+
+	// 3. Invalid client-go path segments return 400 invalid_request across all four stages without touching Kubernetes.
+	dummyFP := &pkgactions.FromPreview{
+		Digest:        "v1:sha256:" + strings.Repeat("a", 64),
+		ActionVersion: 1,
+		APIVersion:    "apps/v1",
+		Preconditions: []json.RawMessage{json.RawMessage(`{"object":{"apiVersion":"apps/v1","kind":"Deployment","namespace":"shop","name":"web/scale","uid":"u1"},"strategy":"resource_version","uid":"u1","resourceVersion":"1"}`)},
+	}
+	for _, tc := range []struct {
+		stage string
+		body  any
+	}{
+		{"access", pkgactions.AccessRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "web/scale"}}},
+		{"preview", pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "web/scale"}, Parameters: json.RawMessage(`{"replicas":2}`)}},
+		{"execute", pkgactions.ExecuteRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "web/scale"}, Parameters: json.RawMessage(`{"replicas":2}`), ExecutionID: "bad-path-1", FromPreview: dummyFP}},
+		{"observe", pkgactions.ObserveRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "web/scale"}, ExecutionID: "bad-path-1", FromPreview: dummyFP}},
+	} {
+		rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/"+tc.stage, tc.body, humanUser)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad path segment on %s: status=%d body=%s", tc.stage, rec.Code, rec.Body.String())
+		}
+		if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeInvalidRequest || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+			t.Fatalf("bad path segment on %s: error = %+v", tc.stage, e)
+		}
 	}
 }

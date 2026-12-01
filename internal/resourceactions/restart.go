@@ -287,6 +287,9 @@ func inspectNativeRestartEvidence(ctx context.Context, def ActionDefinition, cal
 	targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 	live, err := call.Client.Resource(gvr).Namespace(call.Target.Namespace).Get(ctx, call.Target.Name, metav1.GetOptions{})
 	if err != nil {
+		if apierrors.IsUnexpectedServerError(err) {
+			return EvidenceLookup{}, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to read "+targetDesc+" from Kubernetes", err)
+		}
 		if apierrors.IsNotFound(err) {
 			// The workload carrying the only restart marker is gone; /observe
 			// stops polling with terminal unknown (without claiming the write failed).

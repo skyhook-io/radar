@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, type ReactNode } from 'react'
+import { useState, useEffect, useId, useRef, type ReactNode } from 'react'
 import { Server, ExternalLink, Scale, Minus, Plus, Shield } from 'lucide-react'
 import { clsx } from 'clsx'
 import { PolicySection } from './PolicySection'
@@ -8,6 +8,7 @@ import { DialogPortal } from '../../ui/DialogPortal'
 import { Tooltip } from '../../ui/Tooltip'
 import { Badge } from '../../ui/Badge'
 import type { RBACSubjectResponse, RBACPolicyRule, ResourceRef, HPADiagnosis, WorkloadPodInfo } from '../../../types'
+import type { ResourceActionClientAdapter } from '../../../types/resource-actions'
 import { detectBlastRadius, rulePermissivenessScore } from '../../../utils/rbac-blast-radius'
 import { RBACErrorSection, isRBACUnavailable } from './RBACErrorSection'
 import { NamespaceLimitRangeLink } from './LimitRangeRenderer'
@@ -21,6 +22,10 @@ import {
 import { getWorkloadRolloutActivity } from '../../../utils/workload-rollout'
 import { useProgressiveRefresh } from '../../../hooks/useProgressiveRefresh'
 import { WorkloadRolloutNotice } from '../../workload/WorkloadRolloutNotice'
+import { ReviewedActionDialog, useReviewedActionSession } from '../../shared/ReviewedActionDialog'
+import { apiVersionToGroup } from '../../../utils/navigation'
+import { deriveResourceActionId, resolveReviewedActionMode } from '../../../utils/resource-actions'
+import { resourceKey } from '../../../utils/resource-refs'
 
 export interface ScalerDiagnosis {
   ref: ResourceRef
@@ -36,6 +41,7 @@ interface WorkloadRendererProps {
   onViewPods?: () => void
   onScale?: (replicas: number) => Promise<void>
   isScalePending?: boolean
+  resourceActionAdapter?: ResourceActionClientAdapter
   scaleBlockedBy?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
   workloadPods?: WorkloadPodInfo[]
@@ -133,7 +139,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -143,14 +149,35 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
   const isStatefulSet = kind === 'statefulsets'
   const isScalableKind = kind === 'deployments' || kind === 'statefulsets'
   const isScaleBlocked = !!scaleBlockedBy?.length
-  const isScalable = isScalableKind && !!onScale && !isScaleBlocked
+  const scaleActionId = deriveResourceActionId({ kind, apiVersion: data?.apiVersion, verb: 'scale' })
+  const scaleMode = resolveReviewedActionMode(resourceActionAdapter, scaleActionId)
+  const scaleUnknown = scaleMode === 'unknown'
+  const hasScaleAction = scaleMode !== 'legacy' || !!onScale
   const scaleBlockedLabel = scaleBlockedBy?.map(formatScalerLabel).join(', ')
   const scaleBlockedReason = `Manual scaling is disabled because replicas are controlled by ${scaleBlockedLabel}. Manage scaling there instead.`
+  const scaleDisabledReason = isScaleBlocked
+    ? scaleBlockedReason
+    : scaleUnknown
+      ? (resourceActionAdapter?.blockedReason ?? "Checking this cluster's Radar…")
+      : undefined
+  const isScalable = isScalableKind && hasScaleAction && !scaleDisabledReason
 
   // Scale dialog state
-  const [showScaleDialog, setShowScaleDialog] = useState(false)
-  const [targetReplicas, setTargetReplicas] = useState(spec.replicas ?? 1)
+  const currentReplicas: number = spec.replicas ?? 1
+  const targetLocator = resourceKey(apiVersionToGroup(data?.apiVersion), kind, metadata.namespace ?? '', metadata.name ?? '')
+  const targetIdentity = `${targetLocator}/${metadata.uid ?? ''}`
+  const scaleSession = useReviewedActionSession(
+    resourceActionAdapter,
+    isScaleBlocked ? null : targetIdentity,
+    isScaleBlocked ? null : targetLocator,
+  )
+  const [legacyScaleTarget, setLegacyScaleTarget] = useState<string | null>(null)
+  const [targetReplicas, setTargetReplicas] = useState(currentReplicas)
+  const [scaleBaseline, setScaleBaseline] = useState(currentReplicas)
+  const targetReplicasRef = useRef(currentReplicas)
   const [scaledTo, setScaledTo] = useState<number | null>(null)
+
+  const showLegacyScaleDialog = legacyScaleTarget === targetIdentity && !isScaleBlocked
 
   // Clear scaledTo once the backend data catches up
   useEffect(() => {
@@ -173,27 +200,100 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
 
   useProgressiveRefresh(scaledTo !== null, onRequestRefresh)
 
-  useEffect(() => {
-    if (isScaleBlocked) {
-      setShowScaleDialog(false)
+  const updateTargetReplicas = (next: number) => {
+    const clamped = Math.min(10000, Math.max(0, next))
+    targetReplicasRef.current = clamped
+    setTargetReplicas(clamped)
+    if (scaleSession.draft) {
+      if (clamped === scaleBaseline) {
+        scaleSession.clearPreview({ replicas: clamped })
+      } else {
+        scaleSession.repreview({ replicas: clamped })
+      }
     }
-  }, [isScaleBlocked])
+  }
 
-  const handleScale = async () => {
-    if (!onScale || isScaleBlocked) return
+  const handleLegacyScale = async () => {
+    if (isScaleBlocked || !onScale) return
     try {
       await onScale(targetReplicas)
       setScaledTo(targetReplicas)
-      setShowScaleDialog(false)
+      setLegacyScaleTarget(null)
     } catch {
       // Stay on the dialog if scale failed
     }
   }
 
   const openScaleDialog = () => {
-    setTargetReplicas(spec.replicas ?? 1)
-    setShowScaleDialog(true)
+    if (scaleDisabledReason) return
+    setScaleBaseline(currentReplicas)
+    targetReplicasRef.current = currentReplicas
+    setTargetReplicas(currentReplicas)
+    if (scaleMode === 'd4' && scaleActionId) {
+      scaleSession.start({
+        identity: targetIdentity,
+        actionId: scaleActionId,
+        kind,
+        subjectKind: isStatefulSet ? 'StatefulSet' : 'Deployment',
+        namespace: metadata.namespace ?? '',
+        name: metadata.name ?? '',
+        uid: metadata.uid,
+        parameters: { replicas: currentReplicas },
+        title: `Scale ${metadata.name ?? ''}`,
+        fallbackEffect: `Set desired replicas from ${currentReplicas} to ${currentReplicas}.`,
+        confirmLabel: 'Apply',
+        pendingLabel: 'Scaling...',
+        deferPreview: true,
+        onCompleted: () => setScaledTo(targetReplicasRef.current),
+      })
+      return
+    }
+    setLegacyScaleTarget(targetIdentity)
   }
+
+  const renderReplicaStepper = (disabled: boolean) => (
+    <>
+      <div className="flex items-center justify-center gap-4">
+        <button
+          type="button"
+          aria-label="Decrease replicas"
+          onClick={() => updateTargetReplicas(targetReplicas - 1)}
+          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50"
+          disabled={disabled || targetReplicas <= 0}
+        >
+          <Minus className="w-5 h-5" />
+        </button>
+        <input
+          type="number"
+          min="0"
+          max="10000"
+          value={targetReplicas}
+          aria-label="Replicas"
+          disabled={disabled}
+          onChange={(e) => updateTargetReplicas(parseInt(e.target.value, 10) || 0)}
+          className="w-20 text-center text-2xl font-semibold bg-theme-elevated border border-theme-border rounded-lg py-2 text-theme-text-primary focus:outline-none focus:border-blue-500"
+          autoFocus
+        />
+        <button
+          type="button"
+          aria-label="Increase replicas"
+          onClick={() => updateTargetReplicas(targetReplicas + 1)}
+          disabled={disabled || targetReplicas >= 10000}
+          className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+        >
+          <Plus className="w-5 h-5" />
+        </button>
+      </div>
+      <div className="text-xs text-theme-text-tertiary text-center">
+        Current: {currentReplicas} replicas
+        {targetReplicas !== currentReplicas && (
+          <span className="text-theme-text-secondary">
+            {' '}→ {targetReplicas}
+          </span>
+        )}
+      </div>
+    </>
+  )
 
   return (
     <>
@@ -275,12 +375,12 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
               <Scale className="w-3 h-3" />
               Scale
             </button>
-          ) : isScalableKind && !!onScale && isScaleBlocked ? (
-            <Tooltip content={scaleBlockedReason}>
+          ) : isScalableKind && hasScaleAction && scaleDisabledReason ? (
+            <Tooltip content={scaleDisabledReason}>
               <button
                 type="button"
                 disabled
-                aria-label={scaleBlockedReason}
+                aria-label={scaleDisabledReason}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded cursor-not-allowed"
               >
                 <Scale className="w-3 h-3" />
@@ -292,61 +392,31 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
       </Section>
 
       {/* Scale Dialog */}
-      <DialogPortal ariaLabelledBy={titleId} open={showScaleDialog} onClose={() => setShowScaleDialog(false)} className="w-80 p-4">
+      <ReviewedActionDialog
+        session={scaleSession}
+        adapter={resourceActionAdapter}
+        fallbackEffect={`Set desired replicas from ${currentReplicas} to ${targetReplicas}.`}
+        disruptive={targetReplicas === 0}
+        incompleteReason={targetReplicas === scaleBaseline ? 'Choose a different replica count' : undefined}
+      >
+        <div className="space-y-2">{renderReplicaStepper(scaleSession.isExecuting)}</div>
+      </ReviewedActionDialog>
+
+      <DialogPortal ariaLabelledBy={titleId} open={showLegacyScaleDialog} onClose={() => setLegacyScaleTarget(null)} className="w-80 p-4">
         <h3 id={titleId} className="text-sm font-medium text-theme-text-primary mb-4">
           Scale {metadata.name}
         </h3>
-
-        <div className="flex items-center justify-center gap-4 mb-4">
-          <button
-            aria-label="Decrease replicas"
-            onClick={() => setTargetReplicas(Math.max(0, targetReplicas - 1))}
-            className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors"
-            disabled={targetReplicas <= 0}
-          >
-            <Minus className="w-5 h-5" />
-          </button>
-
-          <input
-            type="number"
-            min="0"
-            max="10000"
-            value={targetReplicas}
-            aria-label="Replicas"
-            onChange={(e) => setTargetReplicas(Math.min(10000, Math.max(0, parseInt(e.target.value) || 0)))}
-            className="w-20 text-center text-2xl font-semibold bg-theme-elevated border border-theme-border rounded-lg py-2 text-theme-text-primary focus:outline-none focus:border-blue-500"
-            autoFocus
-          />
-
-          <button
-            aria-label="Increase replicas"
-            onClick={() => setTargetReplicas(Math.min(10000, targetReplicas + 1))}
-            disabled={targetReplicas >= 10000}
-            className="p-2 rounded-lg bg-theme-elevated hover:bg-theme-hover text-theme-text-secondary hover:text-theme-text-primary transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Plus className="w-5 h-5" />
-          </button>
-        </div>
-
-        <div className="text-xs text-theme-text-tertiary text-center mb-4">
-          Current: {spec.replicas ?? 1} replicas
-          {targetReplicas !== (spec.replicas ?? 1) && (
-            <span className="text-theme-text-secondary">
-              {' '}→ {targetReplicas}
-            </span>
-          )}
-        </div>
-
+        <div className="space-y-4 mb-4">{renderReplicaStepper(false)}</div>
         <div className="flex gap-2">
           <button
-            onClick={() => setShowScaleDialog(false)}
+            onClick={() => setLegacyScaleTarget(null)}
             className="flex-1 px-3 py-2 text-sm text-theme-text-secondary hover:text-theme-text-primary bg-theme-elevated hover:bg-theme-hover border border-theme-border rounded-lg transition-colors"
           >
             Cancel
           </button>
           <button
-            onClick={handleScale}
-            disabled={isScalePending || targetReplicas === (spec.replicas ?? 1)}
+            onClick={handleLegacyScale}
+            disabled={isScalePending || targetReplicas === currentReplicas}
             className="flex-1 px-3 py-2 text-sm btn-brand disabled:cursor-not-allowed rounded-lg"
           >
             {isScalePending ? 'Scaling...' : 'Apply'}

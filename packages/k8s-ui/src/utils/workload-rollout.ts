@@ -7,7 +7,7 @@ export function canaryStepLabel(step: any): string {
   if (step.setWeight !== undefined) return `Set weight: ${step.setWeight}%`
 
   if (step.pause !== undefined) {
-    return step.pause?.duration ? `Pause: ${step.pause.duration}` : 'Pause: until promoted'
+    return pauseHasDuration(step.pause) ? `Pause: ${step.pause.duration}` : 'Pause: until promoted'
   }
 
   if (step.analysis) {
@@ -244,8 +244,12 @@ function argoRolloutActivity(resource: any): WorkloadRolloutActivity {
     case 'failed':
     case 'aborted':
       return merge(base, 'stalled', false, 'Rollout stalled', status.message || 'The Rollout controller reported a failed revision')
-    case 'paused':
-      return merge(base, 'paused', true, 'Rollout paused', detail)
+    case 'paused': {
+      const awaited = argoAwaitedAction(resource)
+      return awaited
+        ? mergeManual(base, 'paused', true, awaited, detail)
+        : merge(base, 'paused', true, 'Rollout paused', detail)
+    }
     case 'progressing':
       return updated === 0
         ? merge(base, 'waiting', true, 'Waiting for new revision', detail)
@@ -257,6 +261,36 @@ function argoRolloutActivity(resource: any): WorkloadRolloutActivity {
         ? merge(base, 'applying', true, 'Applying change', detail)
         : merge(base, 'idle', false, 'Stable', status.message || '')
   }
+}
+
+// Mirrors pkg/health/workload_rollout.go's argoAwaitedAction exactly; both are
+// checked against the same golden fixture.
+function argoAwaitedAction(resource: any): string {
+  if (resource?.spec?.paused === true) return ''
+  const recorded = resource?.status?.pauseConditions
+  const reasons = new Set<string>(
+    (Array.isArray(recorded) ? recorded : []).map((pause: any) => pause?.reason).filter(Boolean),
+  )
+  if (reasons.has('InconclusiveAnalysisRun')) return 'Analysis inconclusive'
+  if (reasons.has('InconclusiveExperiment')) return 'Experiment inconclusive'
+  const blueGreen = resource?.spec?.strategy?.blueGreen
+  if (blueGreen && typeof blueGreen === 'object') {
+    return reasons.has('BlueGreenPause') && blueGreen.autoPromotionEnabled === false ? 'Waiting for promotion' : ''
+  }
+  if (!reasons.has('CanaryPauseStep')) return ''
+  const steps = resource?.spec?.strategy?.canary?.steps || []
+  const index = resource?.status?.currentStepIndex
+  if (typeof index !== 'number' || index < 0 || index >= steps.length) return ''
+  const step = steps[index]
+  if (!step || typeof step !== 'object' || !('pause' in step)) return ''
+  return pauseHasDuration(step.pause) ? '' : 'Waiting for promotion'
+}
+
+// Argo Rollouts reads a missing or empty duration as "until promoted"; any
+// other value, 0 included, ends the pause by itself.
+function pauseHasDuration(pause: any): boolean {
+  const duration = pause?.duration
+  return duration !== undefined && duration !== null && duration !== ''
 }
 
 function withUpdatedRevisionFailure(

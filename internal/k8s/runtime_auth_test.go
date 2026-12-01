@@ -1301,7 +1301,7 @@ func TestResetTestStateWaitsForRecoveryWorker(t *testing.T) {
 	}
 }
 
-func TestMarkDisconnectedAuthShapedMessageRoutesThroughDemotionPipeline(t *testing.T) {
+func TestFlagIfClusterUnreachableRoutesAuthShapedMessagesToDemotionPipeline(t *testing.T) {
 	for _, tt := range []struct {
 		name    string
 		message string
@@ -1326,8 +1326,8 @@ func TestMarkDisconnectedAuthShapedMessageRoutesThroughDemotionPipeline(t *testi
 				return errors.New("dial tcp: connection refused")
 			})
 
-			if MarkDisconnectedIfClusterUnreachable(tt.message) {
-				t.Fatal("auth-shaped message must not mark disconnected directly — the pipeline decides")
+			if FlagIfClusterUnreachable(tt.message) {
+				t.Fatal("auth-shaped message must not be flagged directly — the pipeline decides")
 			}
 			select {
 			case <-probeReturned:
