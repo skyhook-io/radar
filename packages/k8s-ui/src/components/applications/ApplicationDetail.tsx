@@ -106,7 +106,7 @@ import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcr
 import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { versionListLabel } from "./AppChips";
-import { commitRepoLabel, envCommitLabel, tagIsCommit, tagsAreCommits, type AppCodeEnv } from "../../utils/app-code";
+import { commitRepoLabel, envCommitLabel, tagIsCommit, tagsAreCommits, type AppCodeEnv, type AppCodeWorkloadRef } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -322,6 +322,11 @@ type ApplicationDetailBaseProps = {
    *  fact replaces Version.
    *  Omit when the host can't read workload source. */
   environmentCode?: AppCodeEnv[] | null;
+  /** Set to the host's workload-source read limit when the app's environments
+   *  have more workloads than it. `environmentCode` then carries each
+   *  environment's state without code, and the Environments panel says why
+   *  code isn't compared. */
+  environmentCodeLimit?: number;
   /** Env tokens the cluster proved (the list derives the same set) — keeps a
    *  ungrouped app's Environment fact consistent between list and detail. */
   discoveredEnvs?: ReadonlySet<string>;
@@ -461,6 +466,7 @@ export function ApplicationDetail({
   onSelectWorkloadRun,
   identityInstances,
   environmentCode,
+  environmentCodeLimit,
   onSwitchInstance,
   discoveredEnvs,
   activeInstanceKey,
@@ -637,6 +643,21 @@ export function ApplicationDetail({
     () => new Set((identityInstances ?? []).filter((i) => !i.aggregate).map((i) => i.env)),
     [identityInstances],
   );
+  // Another environment's workload: the switch keeps a selected workload's
+  // counterpart, but can't name one, so it lands on that environment.
+  const openEnvWorkload = useCallback(
+    (env: AppCodeEnv, ref: AppCodeWorkloadRef) => {
+      if (env.appKey !== (activeInstanceKey ?? app.key)) {
+        onSwitchInstance?.(env.appKey);
+        return;
+      }
+      const target = workloads.find((w) =>
+        w.kind === ref.kind && w.namespace === ref.namespace && w.name === ref.name &&
+        canonicalResourceGroup(w.kind, w.group) === canonicalResourceGroup(ref.kind, ref.group));
+      if (target) setSelected(workloadKey(target), { tab: "overview" });
+    },
+    [activeInstanceKey, app.key, onSwitchInstance, setSelected, workloads],
+  );
   const environmentsPanel =
     unavailable == null && identityInstances && identityInstances.length > 1 && environmentCode && environmentCode.length > 1 ? (
       <AppEnvironmentsPanel
@@ -644,6 +665,8 @@ export function ApplicationDetail({
         viewedKey={activeInstanceKey ?? app.key}
         envTokens={envTokens}
         onSwitch={onSwitchInstance}
+        onOpenWorkload={openEnvWorkload}
+        notComparedOver={environmentCodeLimit}
       />
     ) : null;
   const workloadContext = useMemo<AppWorkloadRenderContext>(() => {

@@ -9,6 +9,7 @@ import {
   type AppCodeEnv,
   type AppCodeEnvComparison,
   type AppCodeWorkload,
+  type AppCodeWorkloadRef,
   type AppCommit,
 } from "../../utils/app-code";
 import { CHIP, CHIP_TONE, HEALTH_META, healthOf } from "../../utils/applications";
@@ -56,14 +57,45 @@ function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string
   );
 }
 
-/** A muted cell value whose reason is on hover. */
-function Explained({ text, lines, fallback }: { text: string; lines: ReasonLine[]; fallback: string }) {
+/** A muted cell value whose reason is on hover. With `onOpen`, it opens the
+ *  workload, whose Source block has the full reason and fix. */
+function Explained({ text, lines, fallback, onOpen }: { text: string; lines: ReasonLine[]; fallback: string; onOpen?: OpenTarget }) {
   const spoken = lines.length > 0 ? lines.map((l) => `${l.where}: ${l.reason}`).join("; ") : fallback;
+  const tip = <ReasonList lines={lines} fallback={fallback} />;
+  if (onOpen) {
+    return (
+      <Tooltip content={<span className="block space-y-1">{tip}<span className="block text-theme-text-tertiary">{onOpen.hint}</span></span>}>
+        <button
+          type="button"
+          onClick={onOpen.run}
+          aria-label={`${text}. ${spoken}. ${onOpen.hint}`}
+          className="text-left text-theme-text-tertiary underline decoration-dotted underline-offset-2 hover:text-theme-text-secondary"
+        >
+          {text}
+        </button>
+      </Tooltip>
+    );
+  }
   return (
-    <Tooltip content={<ReasonList lines={lines} fallback={fallback} />}>
+    <Tooltip content={tip}>
       <span tabIndex={0} aria-label={`${text}. ${spoken}`} className="cursor-help text-theme-text-tertiary underline decoration-dotted underline-offset-2">
         {text}
       </span>
+    </Tooltip>
+  );
+}
+
+/** Opens one environment's workload: the hint says where it lands. */
+type OpenTarget = { run: () => void; hint: string };
+
+/** A muted cell that opens the workload when the host can. */
+function MutedOpen({ text, onOpen }: { text: string; onOpen?: OpenTarget }) {
+  if (!onOpen) return <span className="text-theme-text-tertiary">{text}</span>;
+  return (
+    <Tooltip content={onOpen.hint}>
+      <button type="button" onClick={onOpen.run} className="text-theme-text-tertiary underline decoration-dotted underline-offset-2 hover:text-theme-text-secondary">
+        {text}
+      </button>
     </Tooltip>
   );
 }
@@ -72,12 +104,12 @@ function CommitLink({ commit }: { commit: AppCommit }) {
   return <CommitPill revision={commit.revision} repository={commit.repository} />;
 }
 
-function Commits({ commits, workloads }: { commits: AppCommit[]; workloads: AppCodeWorkload[] }) {
+function Commits({ commits, workloads, onOpen }: { commits: AppCommit[]; workloads: AppCodeWorkload[]; onOpen?: OpenTarget }) {
   if (commits.length === 0) {
     const lines = reasonLines(workloads);
     const reasons = [...new Set(lines.map((l) => l.reason))];
     const text = reasons.length === 1 ? `commit not known · ${reasons[0]}` : "commit not known";
-    return <Explained text={text} lines={lines} fallback="Radar couldn't read this image's commit." />;
+    return <Explained text={text} lines={lines} fallback="Radar couldn't read this image's commit." onOpen={onOpen} />;
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-1">
@@ -164,12 +196,14 @@ function EnvRow({
   comparison,
   multiWorkload,
   onSwitch,
+  notCompared = false,
 }: {
   env: AppCodeEnv;
   viewed: AppCodeEnv;
   comparison?: AppCodeEnvComparison;
   multiWorkload: boolean;
   onSwitch?: (appKey: string) => void;
+  notCompared?: boolean;
 }) {
   const isViewed = env.appKey === viewed.appKey;
   const by = deployedBy(env);
@@ -187,7 +221,11 @@ function EnvRow({
         </span>
       </td>
       <td className="py-2.5 pr-4 text-xs">
-        {env.status === "unreadable" ? (
+        {notCompared ? (
+          <span className="text-theme-text-secondary">
+            {env.workloadCount !== undefined ? `${env.workloadCount} ${env.workloadCount === 1 ? "workload" : "workloads"}` : null}
+          </span>
+        ) : env.status === "unreadable" ? (
           <span className="text-theme-text-tertiary">
             {env.denied ? "You can't read this environment's Pods" : "Couldn't read right now"}
           </span>
@@ -209,7 +247,7 @@ function EnvRow({
       <td className="whitespace-nowrap py-2.5 text-right text-xs text-theme-text-tertiary">
         {!isViewed && (
           <span className="inline-flex items-baseline gap-3">
-            {verdictText(comparison, viewed)}
+            {!notCompared && verdictText(comparison, viewed)}
             {onSwitch && (
               <button type="button" onClick={() => onSwitch(env.appKey)} className="text-accent-text hover:underline">
                 Open
@@ -222,7 +260,16 @@ function EnvRow({
   );
 }
 
-function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[] }) {
+export type OpenEnvWorkload = (env: AppCodeEnv, workload: AppCodeWorkloadRef) => void;
+
+function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload }: { envs: AppCodeEnv[]; viewed: AppCodeEnv; comparisons: AppCodeEnvComparison[]; onOpenWorkload?: OpenEnvWorkload }) {
+  const openIn = (env: AppCodeEnv, ref: AppCodeWorkloadRef): OpenTarget | undefined =>
+    onOpenWorkload
+      ? {
+          run: () => onOpenWorkload(env, ref),
+          hint: env.appKey === viewed.appKey ? `Open ${ref.name}` : `Open ${ref.name} in ${env.env}`,
+        }
+      : undefined;
   const rowKey = (w: AppCodeWorkload) => `${w.workload.namespace}/${w.workload.group ?? ""}/${w.workload.kind}/${w.workload.name}`;
   const rows = useMemo(() => {
     const out = new Map<string, AppCodeWorkload>();
@@ -232,15 +279,15 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
   }, [viewed, comparisons]);
   const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
     cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
-  const cell = (env: AppCodeEnv, key: string): ReactNode => {
-    if (env.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
+  const cell = (env: AppCodeEnv, key: string, row: AppCodeWorkload): ReactNode => {
+    if (env.status === "unreadable") return <MutedOpen text="can't read" onOpen={openIn(env, row.workload)} />;
     if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
     const w = env.appKey === viewed.appKey ? viewed.workloads.find((x) => rowKey(x) === key) : pairFor(cmp, key)?.other;
     if (!w) return <span className="text-theme-text-tertiary">—</span>;
-    if (w.status === "unreadable") return <span className="text-theme-text-tertiary">can&apos;t read</span>;
+    if (w.status === "unreadable") return <MutedOpen text="can't read" onOpen={openIn(env, w.workload)} />;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
-    return <Commits commits={w.containers.flatMap((c) => c.commits)} workloads={[w]} />;
+    return <Commits commits={w.containers.flatMap((c) => c.commits)} workloads={[w]} onOpen={openIn(env, w.workload)} />;
   };
   const verdictFor = (key: string): ReactNode => {
     const vs = comparisons.map((c) => pairFor(c, key));
@@ -274,9 +321,17 @@ function WorkloadGrid({ envs, viewed, comparisons }: { envs: AppCodeEnv[]; viewe
         <tbody>
           {rows.map(([key, w]) => (
             <tr key={key} className="border-t border-theme-border">
-              <td className="px-3 py-1.5 font-medium text-theme-text-primary">{w.workload.name}</td>
+              <td className="px-3 py-1.5 font-medium text-theme-text-primary">
+                {onOpenWorkload && viewed.workloads.some((x) => rowKey(x) === key) ? (
+                  <button type="button" onClick={() => onOpenWorkload(viewed, w.workload)} className="text-left font-medium text-accent-text hover:underline">
+                    {w.workload.name}
+                  </button>
+                ) : (
+                  w.workload.name
+                )}
+              </td>
               {envs.map((e) => (
-                <td key={e.appKey} className="px-3 py-1.5">{cell(e, key)}</td>
+                <td key={e.appKey} className="px-3 py-1.5">{cell(e, key, w)}</td>
               ))}
               <td className="px-3 py-1.5 text-theme-text-tertiary">{verdictFor(key)}</td>
             </tr>
@@ -294,16 +349,26 @@ export function AppEnvironmentsPanel({
   viewedKey,
   envTokens,
   onSwitch,
+  onOpenWorkload,
+  notComparedOver,
 }: {
   envs: AppCodeEnv[];
   viewedKey: string;
   envTokens: ReadonlySet<string>;
   onSwitch?: (appKey: string) => void;
+  /** Open a workload of an environment (the grid's workload names and its
+   *  muted cells). */
+  onOpenWorkload?: OpenEnvWorkload;
+  /** Set to the host's read limit when the app has more workloads than it:
+   *  no code was read, so each environment keeps its state and the panel says
+   *  why code isn't compared. */
+  notComparedOver?: number;
 }) {
+  const notCompared = notComparedOver !== undefined;
   const viewed = envs.find((e) => e.appKey === viewedKey);
-  const comparisons = useMemo(() => compareEnvironments(envs, viewedKey, envTokens), [envs, viewedKey, envTokens]);
+  const comparisons = useMemo(() => (notCompared ? [] : compareEnvironments(envs, viewedKey, envTokens)), [envs, viewedKey, envTokens, notCompared]);
   if (!viewed || envs.length < 2) return null;
-  const multiWorkload = envs.some((e) => e.workloads.length > 1);
+  const multiWorkload = !notCompared && envs.some((e) => e.workloads.length > 1);
   const repos = new Set(envs.flatMap((e) => e.commits.map(commitRepoLabel)).filter(Boolean));
   const differing = comparisons.filter((c) => c.verdict === "differs");
   const allSame = comparisons.length > 0 && comparisons.every((c) => c.verdict === "same");
@@ -340,12 +405,18 @@ export function AppEnvironmentsPanel({
                 comparison={comparisons.find((c) => c.env.appKey === env.appKey)}
                 multiWorkload={multiWorkload}
                 onSwitch={onSwitch}
+                notCompared={notCompared}
               />
             ))}
           </tbody>
         </table>
       </div>
-      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} />}
+      {multiWorkload && <WorkloadGrid envs={envs} viewed={viewed} comparisons={comparisons} onOpenWorkload={onOpenWorkload} />}
+      {notCompared && (
+        <p className="mt-3 text-xs text-theme-text-tertiary">
+          Code isn&apos;t compared for apps with more than {notComparedOver} workloads across environments. Open a workload to see its commit.
+        </p>
+      )}
     </section>
   );
 }

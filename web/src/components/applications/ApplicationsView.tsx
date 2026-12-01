@@ -58,13 +58,14 @@ import {
   useGitOpsTree,
   useHelmRelease,
   useIssues,
+  useRadarFeature,
   useTopology,
   type IssuesResponse,
 } from "../../api/client";
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
-import { supportsWorkloadSource, useWorkloadSources, workloadSourceTargetKey } from "../../api/workloadSource";
+import { supportsWorkloadSource, useWorkloadSources, WORKLOAD_SOURCES_MAX, workloadSourceTargetKey } from "../../api/workloadSource";
 import { WorkloadView } from "../workload/WorkloadView";
 import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
@@ -645,7 +646,26 @@ function AppDetailRoute({
     [codeApps, sourceWorkloads],
   );
   const sourceReads = useWorkloadSources(codeTargets);
+  const { support: sourceSupport } = useRadarFeature("workloadSource");
+  // Past the read limit no code is read; the Environments panel still shows
+  // each environment's state and says why code isn't compared.
+  const tooManyForCode = sourceSupport !== "unsupported" && codeTargets.length > WORKLOAD_SOURCES_MAX;
   const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
+    if (tooManyForCode) {
+      return codeApps.map((a) => {
+        const { ready, desired } = servingReadiness(a.workloads);
+        return summarizeEnv({
+          appKey: a.key,
+          env: a.identity?.env ?? a.name,
+          health: a.health,
+          ready,
+          desired,
+          complete: false,
+          workloads: [],
+          workloadCount: a.workloads.length,
+        });
+      });
+    }
     if (!sourceReads) return null;
     return codeApps.map((a) => {
       const supported = sourceWorkloads(a);
@@ -670,7 +690,7 @@ function AppDetailRoute({
         }),
       });
     });
-  }, [codeApps, sourceReads, sourceWorkloads]);
+  }, [codeApps, sourceReads, sourceWorkloads, tooManyForCode]);
 
   // Position-preserving env switch: carry the selected workload + tab into the
   // sibling when a matching workload exists there (exact kind+name, else the
@@ -775,6 +795,7 @@ function AppDetailRoute({
         deploymentInventory={deploymentInventory}
         identityInstances={identityInstances}
         environmentCode={environmentCode}
+        environmentCodeLimit={tooManyForCode ? WORKLOAD_SOURCES_MAX : undefined}
         onSwitchInstance={switchInstance}
         discoveredEnvs={discoveredEnvs}
         onNavigateToResource={onOpenResource}

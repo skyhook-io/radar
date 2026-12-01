@@ -49,6 +49,8 @@ export interface AppCodeEnvInput {
   health?: string
   ready?: number
   desired?: number
+  /** How many workloads the environment has, when the host read none of them. */
+  workloadCount?: number
 }
 
 export interface AppCommit {
@@ -145,6 +147,7 @@ export interface AppCodeEnv {
   health?: string
   ready?: number
   desired?: number
+  workloadCount?: number
 }
 
 export type AppCodeVerdict = 'same' | 'differs' | 'unknown'
@@ -314,6 +317,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     health: input.health,
     ready: input.ready,
     desired: input.desired,
+    ...(input.workloadCount !== undefined ? { workloadCount: input.workloadCount } : {}),
     denied: status === 'unreadable' && input.workloads.every((w) => w.status !== 'unreadable' || w.denied === true),
   }
 }

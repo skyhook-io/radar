@@ -17,11 +17,13 @@ vi.mock('../../api/client', () => ({
   useGitOpsTree: () => idle,
   useHelmRelease: () => idle,
   useIssues: () => idle,
+  useRadarFeature: () => ({ support: 'supported' }),
   useTopology: () => idle,
 }))
 vi.mock('../../api/workloadSource', () => ({
   supportsWorkloadSource: () => true,
   useWorkloadSources: () => null,
+  WORKLOAD_SOURCES_MAX: 24,
   workloadSourceTargetKey: () => '',
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
@@ -246,4 +248,18 @@ it('keeps Deploys and explains a partial source lookup until a complete response
   await renderAt(url)
   expect(new URLSearchParams(location.split('?')[1]).has('view')).toBe(false)
   expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Overview')
+})
+
+it('keeps the Environments panel past the code read limit and says why code is not compared', async () => {
+  const names = Array.from({ length: 13 }, (_, i) => `svc-${i}`)
+  const env = (envName: string): AppRow => ({
+    ...app(`shop-${envName}/shop`, names),
+    name: `shop-${envName}`,
+    identity: { key: 'shop', env: envName, confidence: 'high', evidence: 'test' },
+  })
+  apps = [env('staging'), env('prod')]
+  await renderAt('/applications?app=shop-staging%2Fshop')
+  const text = container.textContent ?? ''
+  expect(text).toContain('13 workloads')
+  expect(text).toContain("Code isn't compared for apps with more than 24 workloads across environments.")
 })

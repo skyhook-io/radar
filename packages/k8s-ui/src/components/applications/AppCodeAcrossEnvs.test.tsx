@@ -103,6 +103,45 @@ describe('AppEnvironmentsPanel', () => {
     expect(names).toEqual(['api', 'worker'])
   })
 
+  it('opens a workload from the grid: its name in the viewed environment, a muted cell in that cell\'s environment', () => {
+    const two = (appKey: string, name: string, workerKnown: boolean) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, workerKnown ? SHA_A : undefined)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      if (!workerKnown) w.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    const opened: string[] = []
+    const el = mount(
+      <AppEnvironmentsPanel
+        envs={[two('s', 'staging', true), two('p', 'prod', false)]}
+        viewedKey="s"
+        envTokens={new Set()}
+        onOpenWorkload={(env, ref) => opened.push(`${env.env}/${ref.name}`)}
+      />,
+    )
+    const name = [...el.querySelectorAll('tbody button')].find((b) => b.textContent === 'worker') as HTMLButtonElement
+    act(() => name.click())
+    const muted = [...el.querySelectorAll('tbody button')].find((b) => b.textContent?.startsWith('commit not known')) as HTMLButtonElement
+    expect(muted.getAttribute('aria-label')).toContain('Open worker in prod')
+    act(() => muted.click())
+    expect(opened).toEqual(['staging/worker', 'prod/worker'])
+  })
+
+  it('keeps each environment\'s state and says why code is not compared past the read limit', () => {
+    const big = (appKey: string, name: string) => summarizeEnv({ appKey, env: name, health: 'healthy', ready: 31, desired: 31, complete: false, workloads: [], workloadCount: 31 })
+    const html = renderToStaticMarkup(
+      <AppEnvironmentsPanel envs={[big('s', 'staging'), big('p', 'prod')]} viewedKey="s" envTokens={new Set()} onSwitch={() => {}} notComparedOver={24} />,
+    )
+    expect(html).toContain('31 workloads')
+    expect(html).toContain('31/31 ready')
+    expect(html).toContain('>Open<')
+    expect(html).toContain('Code isn&#x27;t compared for apps with more than 24 workloads across environments. Open a workload to see its commit.')
+    expect(html).not.toContain('commit not known')
+    expect(html).not.toContain('can&#x27;t compare')
+  })
+
   it('names a registry failure over a commit-shaped tag, and says when an environment cannot be read', () => {
     const tag = envInput('p', 'prod')
     tag.workloads[0].source.images[0].source = { revisionCandidate: { value: '3bddd44', from: 'image-tag' } }
