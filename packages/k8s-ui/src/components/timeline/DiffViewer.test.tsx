@@ -155,6 +155,46 @@ describe("DiffViewer", () => {
     expect(html).not.toContain("(commit unknown)");
   });
 
+  it("shows a suspect commit as unverified and drops a suspect repository", () => {
+    const html = renderToStaticMarkup(
+      <DiffViewer
+        diff={{
+          summary: "",
+          fields: [
+            {
+              path: "running.app",
+              oldValue: [{
+                digest: "r@sha256:" + "a".repeat(64),
+                repository: { value: "https://github.com/base/img", from: "oci-label", suspect: "may_be_inherited" },
+                revision: { value: "abcdef1" + "0".repeat(33), from: "oci-label", suspect: "may_be_inherited" },
+              }],
+              newValue: {
+                digest: "r@sha256:" + "b".repeat(64),
+                repository: { value: "https://github.com/acme/api", from: "provenance" },
+                revision: { value: "9e01d7a" + "0".repeat(33), from: "provenance" },
+              },
+            },
+          ],
+        }}
+      />,
+    );
+    expect(html).toContain("abcdef1 (unverified)");
+    expect(html).not.toContain("base/img");
+    expect(html).toContain("acme/api 9e01d7a");
+  });
+
+  it("shows an unpaired commit as unverified on both sides, with digests", () => {
+    const side = (hex: string) => ({
+      digest: "r@sha256:" + hex.repeat(64),
+      revision: { value: "abcdef1" + "0".repeat(33), from: "oci-label", suspect: "unpaired" },
+    });
+    const html = renderToStaticMarkup(
+      <DiffViewer diff={{ summary: "", fields: [{ path: "running.app", oldValue: [side("a")], newValue: side("b") }] }} />,
+    );
+    expect(html).toContain("abcdef1 (unverified) (sha256:aaaaaaaaaaaa)");
+    expect(html).toContain("abcdef1 (unverified) (sha256:bbbbbbbbbbbb)");
+  });
+
   it("shows digests when a tag was re-pushed to a different image", () => {
     const side = (hex: string) => ({ digest: "r@sha256:" + hex.repeat(64), revisionCandidate: { value: "3bddd44", from: "image-tag" } });
     const html = renderToStaticMarkup(

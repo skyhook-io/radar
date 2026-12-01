@@ -242,6 +242,7 @@ function formatValue(value: unknown, path?: string, includeDigest = false, inclu
 
 interface RunningCodeFact {
   value?: string
+  suspect?: string
 }
 
 interface RunningCodeSide {
@@ -257,7 +258,14 @@ function normalizedRunningCodeRepo(side: RunningCodeSide): string {
   return stripTrailingSlashes(stripTrailingSlashes(withoutScheme).toLowerCase().replace(/\.git$/, ''))
 }
 
+// A suspect commit (one a base image may have set, or one missing its
+// repository) reads as unverified, and a suspect repository is not named.
+function verifiedCommit(side: RunningCodeSide): string | undefined {
+  return side.revision?.suspect ? undefined : side.revision?.value || undefined
+}
+
 function runningCodeRepo(side: RunningCodeSide, includeForge = false): string {
+  if (side.repository?.suspect) return ''
   const withoutScheme = (side.repository?.value ?? '').trim().replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, '')
   const stripped = stripTrailingSlashes(stripTrailingSlashes(withoutScheme).replace(/\.git$/i, ''))
   if (includeForge) return stripped
@@ -279,11 +287,11 @@ function runningCodeSameRepoAndCommit(field: FieldChange): boolean {
   const newSides = runningCodeSides(field.newValue)
   if (oldSides.length === 0 || newSides.length !== 1) return false
   const newSide = newSides[0]
-  const newRev = newSide.revision?.value?.toLowerCase()
+  const newRev = verifiedCommit(newSide)?.toLowerCase()
   if (!newRev) return false
   const newRepo = normalizedRunningCodeRepo(newSide)
   return oldSides.some((oldSide) => {
-    const oldRev = oldSide.revision?.value?.toLowerCase()
+    const oldRev = verifiedCommit(oldSide)?.toLowerCase()
     if (!oldRev) return false
     const sameRev = oldRev === newRev || oldRev.startsWith(newRev) || newRev.startsWith(oldRev)
     return sameRev && normalizedRunningCodeRepo(oldSide) === newRepo
@@ -312,15 +320,17 @@ function runningCodeForgeCollision(field: FieldChange): boolean {
 // repo and commit (a rebuild), include the short digest so both sides differ.
 function formatRunningCodeSide(side: RunningCodeSide, includeDigest = false, includeForge = false): string {
   const repo = runningCodeRepo(side, includeForge)
-  const commit = side.revision?.value?.slice(0, 7)
+  const commit = verifiedCommit(side)?.slice(0, 7)
   const digest = runningCodeShortDigest(side)
   if (commit) {
     const base = repo ? `${repo} ${commit}` : commit
     return includeDigest && digest ? `${base} (${digest})` : base
   }
+  const suspectCommit = side.revision?.value?.slice(0, 7)
   const candidate = side.revisionCandidate?.value?.slice(0, 7)
-  if (candidate) {
-    const base = `${repo ? `${repo} ` : ''}tag ${candidate} (unverified)`
+  if (suspectCommit || candidate) {
+    const unverified = suspectCommit ? `${suspectCommit} (unverified)` : `tag ${candidate} (unverified)`
+    const base = `${repo ? `${repo} ` : ''}${unverified}`
     return includeDigest && digest ? `${base} (${digest})` : base
   }
   const label = repo ? `${repo} ${digest ?? ''}`.trim() : digest ?? 'unknown image'

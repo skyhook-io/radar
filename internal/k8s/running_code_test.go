@@ -939,6 +939,63 @@ func TestFormatRunningCodeSummary(t *testing.T) {
 			},
 			want: "api: acme/api 3f2a1bc rebuilt (sha256:aaaaaaaaaaaa → sha256:bbbbbbbbbbbb)",
 		},
+		{
+			name:       "inherited commit and repository read as unverified and unnamed",
+			transition: RunningCodeTransitionStarted,
+			oldSides: []RunningCodeSide{{
+				Digest:     digestA,
+				Repository: &imagesource.Fact{Value: "https://github.com/base/img", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+				Revision:   &imagesource.Fact{Value: "abcdef1999999999999999999999999999999999", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+			}},
+			newSide: sideV2,
+			want:    "api: acme/api abcdef1 (unverified) → 9e01d7a",
+		},
+		{
+			name:       "suspect new commit is unverified and its repository dropped",
+			transition: RunningCodeTransitionStarted,
+			oldSides:   []RunningCodeSide{sideUnkA},
+			newSide: RunningCodeSide{
+				Digest:     digestB,
+				Repository: &imagesource.Fact{Value: "https://github.com/base/img", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+				Revision:   &imagesource.Fact{Value: "9e01d7a888888888888888888888888888888888", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+			},
+			want: "api: sha256:aaaaaaaaaaaa → 9e01d7a (unverified)",
+		},
+		{
+			name:       "unpaired commit is unverified",
+			transition: RunningCodeTransitionStarted,
+			oldSides:   []RunningCodeSide{sideV1},
+			newSide: RunningCodeSide{
+				Digest:   digestB,
+				Revision: &imagesource.Fact{Value: "9e01d7a888888888888888888888888888888888", Origin: imagesource.OriginLabelSchema, Suspect: imagesource.SuspectUnpaired},
+			},
+			want: "api: acme/api 3f2a1bc → 9e01d7a (unverified)",
+		},
+		{
+			name:       "the same inherited commit on both sides is not called a rebuild",
+			transition: RunningCodeTransitionStarted,
+			oldSides: []RunningCodeSide{{
+				Digest:     digestA,
+				Repository: &imagesource.Fact{Value: "https://github.com/base/img", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+				Revision:   &imagesource.Fact{Value: "abcdef1999999999999999999999999999999999", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+			}},
+			newSide: RunningCodeSide{
+				Digest:     digestB,
+				Repository: &imagesource.Fact{Value: "https://github.com/base/img", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+				Revision:   &imagesource.Fact{Value: "abcdef1999999999999999999999999999999999", Origin: imagesource.OriginOCILabel, Suspect: imagesource.SuspectMayBeInherited},
+			},
+			want: "api: abcdef1 (unverified) (" + shortDigestLabel(digestA) + ") → abcdef1 (unverified) (" + shortDigestLabel(digestB) + ")",
+		},
+		{
+			name:       "rollback to a dirty-checkout commit is unverified",
+			transition: RunningCodeTransitionRolledBack,
+			oldSides:   []RunningCodeSide{sideV2},
+			newSide: RunningCodeSide{
+				Digest:   digestA,
+				Revision: &imagesource.Fact{Value: "3f2a1bc999999999999999999999999999999999", Origin: imagesource.OriginProvenance, Suspect: imagesource.SuspectDirtyCheckout},
+			},
+			want: "api: rolled back to 3f2a1bc (unverified)",
+		},
 	}
 
 	for _, tc := range cases {

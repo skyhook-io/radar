@@ -1352,31 +1352,40 @@ func shortDigestLabel(digest string) string {
 	return "sha256:" + digestHex12(digest)
 }
 
-func shortCommit(side RunningCodeSide) string {
-	if side.Revision == nil || side.Revision.Value == "" {
-		return ""
+func short7(v string) string {
+	if len(v) > 7 {
+		return v[:7]
 	}
-	rev := side.Revision.Value
-	if len(rev) > 7 {
-		return rev[:7]
-	}
-	return rev
+	return v
 }
 
-func shortCandidateLabel(side RunningCodeSide) string {
+func verifiedRevision(side RunningCodeSide) bool {
+	return side.Revision != nil && side.Revision.Value != "" && side.Revision.Suspect == ""
+}
+
+// shortCommit is the side's commit only when nothing marks it suspect; a
+// suspect commit (one a base image may have set, or one missing its
+// repository) reads as unverified instead.
+func shortCommit(side RunningCodeSide) string {
+	if !verifiedRevision(side) {
+		return ""
+	}
+	return short7(side.Revision.Value)
+}
+
+func unverifiedCommitLabel(side RunningCodeSide) string {
+	if side.Revision != nil && side.Revision.Value != "" && side.Revision.Suspect != "" {
+		return short7(side.Revision.Value) + " (unverified)"
+	}
 	if side.RevisionCandidate == nil || side.RevisionCandidate.Value == "" {
 		return ""
 	}
-	cand := side.RevisionCandidate.Value
-	if len(cand) > 7 {
-		cand = cand[:7]
-	}
-	return "tag " + cand + " (unverified)"
+	return "tag " + short7(side.RevisionCandidate.Value) + " (unverified)"
 }
 
-// A tag-only label already reads "(unverified)", so it needs no second caveat.
+// An unverified label already says so, so it needs no second caveat.
 func commitUnknownSuffix(side RunningCodeSide) string {
-	if shortCandidateLabel(side) != "" {
+	if unverifiedCommitLabel(side) != "" {
 		return ""
 	}
 	return " (commit unknown)"
@@ -1386,14 +1395,14 @@ func runningCodeSideLabel(side RunningCodeSide) string {
 	if commit := shortCommit(side); commit != "" {
 		return commit
 	}
-	if cand := shortCandidateLabel(side); cand != "" {
-		return cand
+	if label := unverifiedCommitLabel(side); label != "" {
+		return label
 	}
 	return shortDigestLabel(side.Digest)
 }
 
 func sameRunningCodeRevision(a, b RunningCodeSide) bool {
-	if a.Revision == nil || b.Revision == nil || a.Revision.Value == "" || b.Revision.Value == "" {
+	if !verifiedRevision(a) || !verifiedRevision(b) {
 		return false
 	}
 	av := strings.ToLower(a.Revision.Value)
@@ -1424,8 +1433,10 @@ func sameRunningCodeRepoAndRevision(a, b RunningCodeSide) bool {
 	return sameRunningCodeRevision(a, b) && sameRunningCodeRepo(a, b)
 }
 
+// shortRepoLabel names no repository a base image may have set: naming it
+// beside the commit would read as this workload's source.
 func shortRepoLabel(side RunningCodeSide) string {
-	if side.Repository == nil || side.Repository.Value == "" {
+	if side.Repository == nil || side.Repository.Value == "" || side.Repository.Suspect != "" {
 		return ""
 	}
 	u, err := url.Parse(side.Repository.Value)
