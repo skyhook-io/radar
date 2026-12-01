@@ -419,10 +419,13 @@ describe('WorkloadSourceSection', () => {
   })
 
   it('adds the private-registry fix only when the host knows how Radar reaches registries', () => {
+    const ecr = '123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/web'
     const data = makeResponse({
       images: [
-        makeImage({ container: 'private', unknown: { reason: 'registry_auth_required' } }),
+        makeImage({ container: 'private', image: `${ecr}:v1`, digest: `${ecr}@sha256:1`, unknown: { reason: 'registry_auth_required' } }),
         makeImage({ container: 'limited', digest: 'sha256:2', unknown: { reason: 'rate_limited' } }),
+        // Needs access too, but on GHCR: the EKS fix doesn't apply to it.
+        makeImage({ container: 'ghcr', image: 'ghcr.io/acme/web:v1', digest: 'sha256:3', unknown: { reason: 'registry_auth_required' } }),
       ],
     })
     act(() => {

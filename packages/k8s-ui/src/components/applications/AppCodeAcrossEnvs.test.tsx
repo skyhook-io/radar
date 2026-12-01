@@ -205,7 +205,7 @@ describe('AppEnvironmentsPanel', () => {
     auth.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
     vi.useFakeTimers()
     try {
-      const tip = (mode: 'local' | null) => {
+      const tip = (mode: 'local' | 'eks' | null) => {
         const el = mount(
           <RegistryAccessModeContext.Provider value={mode}>
             <AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), summarizeEnv(auth)]} viewedKey="s" envTokens={new Set()} />
@@ -220,6 +220,11 @@ describe('AppEnvironmentsPanel', () => {
       }
       expect(tip('local')).toContain('Log in to the registry (docker login / cloud CLI) on the machine running Radar.')
       expect(tip(null)).not.toContain('Log in to the registry')
+      // The fixture's image is on GHCR: EKS advice doesn't fit it.
+      expect(tip('eks')).not.toContain('ECR read')
+      const ecrImage = '123456789012.dkr.ecr.us-east-1.amazonaws.com/acme/api:1'
+      auth.workloads[0].source.images[0].image = ecrImage
+      expect(tip('eks')).toContain("Give Radar's ServiceAccount ECR read (IRSA) and set RADAR_ECR_REGISTRIES.")
     } finally {
       vi.useRealTimers()
     }

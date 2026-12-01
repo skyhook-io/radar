@@ -22,7 +22,7 @@ import { shortRevisionForCommit } from "../gitops/git-source-links";
 import { StatusDot, mapHealthToTone } from "../ui/status-tone";
 import { Tooltip } from "../ui/Tooltip";
 
-type ReasonLine = { where: string; reason: string };
+type ReasonLine = { where: string; reason: string; images?: string[] };
 
 function reasonLines(workloads: AppCodeWorkload[], prefix = "", skip?: (w: AppCodeWorkload, container: string) => boolean): ReasonLine[] {
   const multi = workloads.length > 1;
@@ -34,6 +34,7 @@ function reasonLines(workloads: AppCodeWorkload[], prefix = "", skip?: (w: AppCo
           .map((r) => ({
             where: `${prefix}${multi || prefix ? `${w.workload.name} › ` : ""}${r.container}`,
             reason: unknownReasonLabel(r.reason),
+            ...(r.images ? { images: r.images } : {}),
           })),
   );
 }
@@ -47,9 +48,12 @@ function sameUnknownImages(a: AppCodeWorkload, b: AppCodeWorkload, container: st
 }
 
 function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string }) {
-  const howTo = useRegistryAccessHowTo();
+  const howToFor = useRegistryAccessHowTo();
   if (lines.length === 0) return <span>{fallback}</span>;
-  const registry = howTo && lines.some((l) => l.reason === unknownReasonLabel("registry_auth_required"));
+  // Only when every image that needs access is served by the same fix.
+  const needsAccess = lines.filter((l) => l.reason === unknownReasonLabel("registry_auth_required"));
+  const howTo = needsAccess.length > 0 && needsAccess.every((l) => l.images?.length) ? howToFor(needsAccess.flatMap((l) => l.images!)) : null;
+  const registry = !!howTo;
   return (
     <span className="block space-y-0.5">
       {lines.map((l) => (

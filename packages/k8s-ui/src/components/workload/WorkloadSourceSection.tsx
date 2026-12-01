@@ -520,8 +520,8 @@ function ImageSourceRow({
       ? new Date(newestPodAt).toLocaleString()
       : newestPodAt
   const warningSuspects = collectWarningSuspects(row)
-  const registryHowTo = useRegistryAccessHowTo()
-  const needsRegistryAccess = row.unknown?.reason === 'registry_auth_required'
+  const registryHowToFor = useRegistryAccessHowTo()
+  const registryHowTo = row.unknown?.reason === 'registry_auth_required' ? registryHowToFor([row.image]) : null
   const unpairedMessage = unpairedNote(row)
   const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
   const alternatives = row.source.alternatives ?? []
@@ -651,7 +651,7 @@ function ImageSourceRow({
       {unknown ? (
         <div className="text-xs text-theme-text-tertiary">
           <span>{unknown.content}</span>
-          {registryHowTo && needsRegistryAccess && (
+          {registryHowTo && (
             <span data-registry-howto="">{' '}{registryHowTo}</span>
           )}
           {!unknown.howTo && unknown.docsUrl && (

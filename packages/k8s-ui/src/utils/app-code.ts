@@ -84,7 +84,9 @@ export interface AppCodeWorkload {
   unknownContainers: Array<{ container: string; digests: string[] }>
   /** Why a counted container's commit isn't known, one entry per container
    *  that has a running image without a usable commit. */
-  unknownReasons: Array<{ container: string; reason: AppCodeUnknownReason }>
+  /** `images` (the image references) is set for registry_auth_required, so
+   *  the fix can be matched to the registry. */
+  unknownReasons: Array<{ container: string; reason: AppCodeUnknownReason; images?: string[] }>
   deployment?: WorkloadDeploymentSource
 }
 
@@ -249,6 +251,7 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
   const unresolved = new Set<string>()
   const pending = new Set<string>()
   const reasons = new Map<string, AppCodeUnknownReason>()
+  const reasonImages = new Map<string, Set<string>>()
   const otherUnknown = new Set<string>()
   for (const row of source.images) {
     if (!counted(row, template)) continue
@@ -265,6 +268,7 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
       if (reason !== 'no_source_metadata') otherUnknown.add(row.container)
       const prev = reasons.get(row.container)
       if (!prev || (prev === 'no_source_metadata' && reason !== 'no_source_metadata')) reasons.set(row.container, reason)
+      if (reason === 'registry_auth_required') reasonImages.set(row.container, (reasonImages.get(row.container) ?? new Set()).add(row.image))
       if (!row.digest) pending.add(row.container)
       else {
         unresolved.add(row.container)
@@ -299,7 +303,9 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
     unknownContainers,
     unknownReasons: [...reasons.entries()]
       .filter(([container]) => !quiet(container))
-      .map(([container, reason]) => ({ container, reason }))
+      .map(([container, reason]) => (reason === 'registry_auth_required' && reasonImages.has(container)
+        ? { container, reason, images: [...reasonImages.get(container)!].sort() }
+        : { container, reason }))
       .sort((a, b) => a.container.localeCompare(b.container)),
     deployment: source.deployment,
   }
