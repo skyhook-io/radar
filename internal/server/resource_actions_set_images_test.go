@@ -281,9 +281,9 @@ func TestMountedD4SetImagesKindsNarrowPatchNoopAndObserve(t *testing.T) {
 	}
 }
 
-func TestMountedD4SetImagesNamesakeReplacementDriftConflictRetryAndStoredRewrite(t *testing.T) {
+func TestMountedD4SetImagesDriftConflictRetryAndStoredRewrite(t *testing.T) {
 	var mu sync.Mutex
-	uid := "uid-dep-1"
+	const uid = "uid-dep-1"
 	rv := "10"
 	appImage := "repo/app:v1"
 	sidecarImage := "repo/sidecar:v1"
@@ -364,59 +364,7 @@ func TestMountedD4SetImagesNamesakeReplacementDriftConflictRetryAndStoredRewrite
 		"reason":  "Conflict", "code": 409,
 	}
 
-	// 1. Namesake replacement before execute -> 409 target_replaced, retry: none, 0 patches.
-	mu.Lock()
-	uid = "uid-dep-replacement"
-	patchRVs = nil
-	onPatch = nil
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/set-images/execute", pkgactions.ExecuteRequest{
-		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: params,
-		ExecutionID: "exec-replaced-pre", FromPreview: &prev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("namesake pre-dispatch status=%d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("namesake pre-dispatch error = %+v", e)
-	}
-	if len(patchRVs) != 0 {
-		t.Fatalf("namesake pre-dispatch issued patches: %v", patchRVs)
-	}
-
-	// 2. Namesake replacement mid-flight (immutable UID 422 on PATCH) -> 409 target_replaced, retry: none, 1 patch (no retry).
-	mu.Lock()
-	uid = "uid-dep-1"
-	rv = "10"
-	patchRVs = nil
-	onPatch = func(string) (int, map[string]any, func(string, string, string) string) {
-		return http.StatusUnprocessableEntity, map[string]any{
-			"kind": "Status", "apiVersion": "v1", "status": "Failure",
-			"message": `Deployment.apps "web" is invalid: metadata.uid: Invalid value: "uid-dep-1": field is immutable`,
-			"reason":  "Invalid", "code": 422,
-			"details": map[string]any{"causes": []any{map[string]any{
-				"reason":  "FieldValueInvalid",
-				"field":   "metadata.uid",
-				"message": `Invalid value: "uid-dep-1": field is immutable`,
-			}}},
-		}, nil
-	}
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/set-images/execute", pkgactions.ExecuteRequest{
-		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: params,
-		ExecutionID: "exec-replaced-patch", FromPreview: &prev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusConflict {
-		t.Fatalf("namesake patch status=%d, want 409: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTargetReplaced || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("namesake patch error = %+v", e)
-	}
-	if len(patchRVs) != 1 {
-		t.Fatalf("namesake patch must not retry: %v", patchRVs)
-	}
-
-	// 3. Changed live image, changed strategy, changed paused, and live container reorder -> 409 preview_mismatch (retry: reapprove), 0 patches.
+	// 1. Changed live image, changed strategy, changed paused, and live container reorder -> 409 preview_mismatch (retry: reapprove), 0 patches.
 	for _, tc := range []struct {
 		name  string
 		setup func()
@@ -429,7 +377,6 @@ func TestMountedD4SetImagesNamesakeReplacementDriftConflictRetryAndStoredRewrite
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mu.Lock()
-			uid = "uid-dep-1"
 			rv = "15"
 			patchRVs = nil
 			onPatch = nil
@@ -457,9 +404,9 @@ func TestMountedD4SetImagesNamesakeReplacementDriftConflictRetryAndStoredRewrite
 		})
 	}
 
-	// 4. Status-only 409 conflict: preview RV was 10, execute prepares at 11, first PATCH gets 409 after status bump to 12, single guarded retry with RV 12 succeeds.
+	// 2. Status-only 409 conflict: preview RV was 10, execute prepares at 11, first PATCH gets 409 after status bump to 12, single guarded retry with RV 12 succeeds.
+	// The shared engine's mounted tests cover persistent conflicts and replaced targets.
 	mu.Lock()
-	uid = "uid-dep-1"
 	rv = "11"
 	patchRVs = nil
 	attempt := 0
@@ -483,30 +430,7 @@ func TestMountedD4SetImagesNamesakeReplacementDriftConflictRetryAndStoredRewrite
 		t.Fatalf("status-only conflict patchRVs = %v, want [11 12]", patchRVs)
 	}
 
-	// 5. Persistent 409 conflict -> 503 temporarily_unavailable (retry: later), exactly 2 patches.
-	mu.Lock()
-	rv = "20"
-	patchRVs = nil
-	onPatch = func(sent string) (int, map[string]any, func(string, string, string) string) {
-		rv = sent + "-next"
-		return http.StatusConflict, conflictStatus, nil
-	}
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/set-images/execute", pkgactions.ExecuteRequest{
-		Target: pkgactions.TargetRef{Namespace: "shop", Name: "web"}, Parameters: params,
-		ExecutionID: "exec-persistent-409", FromPreview: &prev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("persistent 409 status=%d, want 503: %s", rec.Code, rec.Body.String())
-	}
-	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeTemporarilyUnavailable || e.Retry != pkgactions.RetryLater || e.Dispatch != pkgactions.DispatchNotDispatched {
-		t.Fatalf("persistent 409 error = %+v", e)
-	}
-	if len(patchRVs) != 2 {
-		t.Fatalf("persistent 409 patch count = %d, want 2", len(patchRVs))
-	}
-
-	// 6. Stored rewrite by mutating admission webhook -> 503 dispatch_unknown, dispatch: unknown, retry: none (no retry).
+	// 3. Stored rewrite by mutating admission webhook -> 503 dispatch_unknown, dispatch: unknown, retry: none (no retry).
 	mu.Lock()
 	rv = "30"
 	patchRVs = nil
@@ -594,32 +518,14 @@ func TestMountedD4SetImagesRequestBoundsAndWireCap(t *testing.T) {
 		t.Fatalf("max-bounds execute status=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// 2. Strict schema & bound rejections -> 400 invalid_request.
-	tooMany := append(append([]pkgactions.SetImageUpdate(nil), maxUpdates...), pkgactions.SetImageUpdate{
-		Type: pkgactions.WorkloadContainerTypeRegular, Name: "extra", Image: "repo/extra:v2",
-	})
-	tooManyParams, _ := json.Marshal(pkgactions.SetImagesParams{Updates: tooMany})
-	for _, tc := range []struct {
-		name string
-		body string
-	}{
-		{"previousImage_forbidden", `{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"container","name":"c00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","previousImage":"repo/base:v1","image":"repo/base:v2"}]}}`},
-		{"empty_updates", `{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[]}}`},
-		{"too_many_updates_17", fmt.Sprintf(`{"target":{"namespace":"shop","name":"wide"},"parameters":%s}`, tooManyParams)},
-		{"name_over_63", fmt.Sprintf(`{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"container","name":%q,"image":"a:1"}]}}`, strings.Repeat("a", 64))},
-		{"image_over_512", fmt.Sprintf(`{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"container","name":"app","image":%q}]}}`, strings.Repeat("b", 513))},
-		{"duplicate_container", `{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"container","name":"app","image":"a:1"},{"type":"container","name":"app","image":"a:2"}]}}`},
-		{"invalid_type", `{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"ephemeralContainer","name":"debug","image":"a:1"}]}}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/set-images/preview", tc.body, nil)
-			if rec.Code != http.StatusBadRequest {
-				t.Fatalf("%s status=%d, want 400: %s", tc.name, rec.Code, rec.Body.String())
-			}
-			if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeInvalidRequest || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-				t.Fatalf("%s error = %+v", tc.name, e)
-			}
-		})
+	// 2. The mounted route reports parser rejections as 400 invalid_request. The validation table lives in pkg/resourceactions.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/set-images/preview",
+		`{"target":{"namespace":"shop","name":"wide"},"parameters":{"updates":[{"type":"container","name":"c00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","previousImage":"repo/base:v1","image":"repo/base:v2"}]}}`, nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("schema rejection status=%d, want 400: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodeInvalidRequest || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("schema rejection error = %+v", e)
 	}
 
 	// 3. Request body exceeding 16 KiB wire cap -> 413 invalid_request.
