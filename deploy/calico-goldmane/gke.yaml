@@ -52,7 +52,7 @@ spec:
     spec:
       containers:
         - name: goldmane
-          image: quay.io/calico/goldmane:v3.30.4
+          image: quay.io/calico/goldmane:v3.30.4@sha256:e2532b809d90ecd57271ba720ec71b91e0bb4aa4ea67623412d98f380e8102d3
           env:
             - name: PORT
               value: "7443"
@@ -190,7 +190,7 @@ spec:
         runAsUser: 65534
       containers:
         - name: point-calico-at-goldmane
-          image: alpine/kubectl:1.36.4
+          image: alpine/kubectl:1.36.4@sha256:a2cd8ee034cbe04d651e565b3373299b31921de5c2af86490559e21b3e197808
           command:
             - /bin/sh
             - -c
@@ -204,6 +204,7 @@ spec:
               want=${want%%-gke.*}
               have=$(kubectl -n calico-goldmane get deployment goldmane \
                 -o jsonpath='{.spec.template.spec.containers[?(@.name=="goldmane")].image}' || true)
+              have=${have%%@*}
               have=${have##*:}
               case "$want" in
                 v[0-9]*.[0-9]*)

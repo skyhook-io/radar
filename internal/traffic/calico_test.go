@@ -427,6 +427,20 @@ func TestCalicoConvert_PartialDenyMovesItsBytes(t *testing.T) {
 	}
 }
 
+func TestCalicoConvert_PartialDenyBytesTooFewToSplitAreNotCountedTwice(t *testing.T) {
+	flows := NewCalicoSource(nil).convertGoldmaneFlows([]*goldmanepb.Flow{
+		record(key(goldmanepb.Reporter_Src, goldmanepb.Action_Allow), 5, 1, 2),
+		record(key(goldmanepb.Reporter_Dst, goldmanepb.Action_Deny), 1, 0, 3),
+	})
+	sent := map[string]int64{}
+	for _, f := range flows {
+		sent[f.Verdict] += f.BytesSent
+	}
+	if sent["forwarded"] != 0 || sent["dropped"] != 1 {
+		t.Errorf("bytes sent by verdict = %v, want forwarded 0, dropped 1", sent)
+	}
+}
+
 func TestCalicoConvert_DestinationPoliciesKeptWhenItsRecordIsADuplicate(t *testing.T) {
 	noService := func(k *goldmanepb.FlowKey) { k.DestServiceName, k.DestServiceNamespace = "-", "-" }
 	egress := &goldmanepb.PolicyHit{Kind: goldmanepb.PolicyKind_NetworkPolicy, Namespace: "demo", Name: "allow-client", Action: goldmanepb.Action_Allow}

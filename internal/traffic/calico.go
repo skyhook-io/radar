@@ -806,7 +806,9 @@ func (c *CalicoSource) convertGoldmaneFlows(records []*goldmanepb.Flow) []Flow {
 				continue
 			}
 			taken := min(d.connections, t.src.connections)
-			takenBytes := d.bytes * taken / d.connections
+			// Rounded up, so bytes too few to split across the taken
+			// connections still leave the allowed side rather than show on both.
+			takenBytes := min(d.bytes, (d.bytes*taken+d.connections-1)/d.connections)
 			d.connections -= taken
 			d.bytes -= takenBytes
 			t.src.connections -= taken
