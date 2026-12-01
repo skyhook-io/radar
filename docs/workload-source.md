@@ -178,8 +178,9 @@ When a workload's running container image digest changes while Radar is running,
   - **Auth enabled:** Radar's ambient credentials plus the Pod's cached pull Secrets.
   - **Auth disabled, in-cluster or shared listener:** the Pod's cached pull Secrets only (no ambient Radar credentials).
   - **Auth disabled, local loopback (not in-cluster):** Radar's ambient credentials plus the Pod's cached pull Secrets.
-- **Access and visibility:** `RunningCodeChanged` rows live in the workload's normal timeline and appear in workload history (`/api/workloads/{kind}/{namespace}/{name}/history`) and MCP `get_changes`. Anyone authorized to read the workload's history can read these rows.
+- **Who set the image:** the new side carries `setBy: {manager, operation, time}`, the field manager that last wrote that container's image in the workload's template (read once from the object's managedFields), recorded only when that write is no more than 30 minutes older than the change.
+- **Access and visibility:** `RunningCodeChanged` rows live in the workload's normal timeline and appear in workload history (`/api/workloads/{kind}/{namespace}/{name}/history`) and MCP `get_changes`, rebuilt rows included (marked `source: "replicaset_history"` there). Anyone authorized to read the workload's history can read these rows.
 - **Limits:**
-  - Only transitions observed while Radar is running are recorded; Radar does not reconstruct historical digests from before startup or during downtime.
+  - Rows are recorded live while Radar is running. After a restart, Radar rebuilds a Deployment's recent image changes from its ReplicaSets (each keeps its template's images and creation time): consecutive revisions only, skipping reused ReplicaSets and unfinished rollouts, within the store's retention or 7 days, the newest 5 per Deployment and at most 500 rows per run. Rebuilt rows have `source: "historical"` and `reconstructed: true`, name images by tag, and carry a commit only for a digest-pinned image Radar had already read. Config changes and StatefulSet or DaemonSet changes made while Radar was down are not rebuilt.
   - Rows follow the configured timeline store's retention and capacity limits.
   - Scoped to `Deployment`, `StatefulSet`, and `DaemonSet` roots (Argo Rollouts, Workflows, Jobs, and CronJobs are not tracked yet).
