@@ -130,9 +130,11 @@ export function GitOpsOutsideChangesView({
                       <span>{change.tool}</span>
                     </Tooltip>
                     {change.time && (
-                      <Tooltip content={`When ${change.tool} last wrote to this object, not necessarily to this field`} delay={300}>
-                        <div className="text-theme-text-tertiary">{formatRelativeAgeTime(change.time)}</div>
-                      </Tooltip>
+                      <div className="text-theme-text-tertiary">
+                        <Tooltip content={`When ${change.tool} last wrote to this object, not necessarily to this field`} delay={300}>
+                          <span>{formatRelativeAgeTime(change.time)}</span>
+                        </Tooltip>
+                      </div>
                     )}
                   </td>
                   <td className="py-1.5 text-theme-text-secondary">{outsideOutcomeText(change.outcome)}</td>
