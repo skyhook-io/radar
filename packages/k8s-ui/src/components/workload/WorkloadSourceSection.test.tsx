@@ -208,6 +208,64 @@ describe('WorkloadSourceSection', () => {
     expect(host.textContent).toContain('Built from a modified checkout')
   })
 
+  it('names the rule that flagged an inherited commit, and offers the fix for it', () => {
+    const inherited = (because?: 'provenance_differs' | 'label_older_than_image' | 'names_base_image') =>
+      makeResponse({
+        images: [
+          makeImage({
+            container: 'app',
+            source: {
+              repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: because },
+              revision: { value: '6b7aab8' + '0'.repeat(33), from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: because },
+            },
+          }),
+        ],
+      })
+    const cases = [
+      ['label_older_than_image', "Probably the base image's commit, not yours: its label was set more than a day before this image was built"],
+      ['provenance_differs', "Probably the base image's commit, not yours: build provenance names a different commit"],
+      ['names_base_image', "Probably the base image's commit, not yours: it names the base image's own repository"],
+    ] as const
+    for (const [because, text] of cases) {
+      act(() => {
+        root.render(<WorkloadSourceSection state={{ status: 'ready', data: inherited(because) }} />)
+      })
+      expect(host.textContent).toContain(text)
+      expect(host.textContent).not.toContain('This value may come from the base image')
+      expect(host.querySelector('[data-commit-pill="suspect"]')).not.toBeNull()
+    }
+    // An older Radar names no rule: today's sentence stays.
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: inherited() }} />)
+    })
+    expect(host.textContent).toContain('This value may come from the base image')
+
+    const toggle = [...host.querySelectorAll('button')].find((b) => b.textContent?.includes('How to record your own commit'))
+    expect(toggle).toBeDefined()
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(false)
+    act(() => toggle!.click())
+    expect(host.textContent).toContain('on your final build stage (docker/metadata-action does), or keep BuildKit provenance on.')
+  })
+
+  it('offers no commit fix for an inherited commit on a sidecar', () => {
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({ container: 'app', source: { repository: { value: 'https://github.com/acme/app', from: 'provenance' }, revision: { value: 'a'.repeat(40), from: 'provenance' } } }),
+                makeImage({ container: 'proxy', kind: 'sidecar', source: { revision: { value: 'b'.repeat(40), from: 'oci-label', suspect: 'may_be_inherited' } } }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    expect([...host.querySelectorAll('button')].some((b) => /How to (record|add)/.test(b.textContent ?? ''))).toBe(false)
+  })
+
   it('refuses cross-origin commit links when either fact is may_be_inherited', () => {
     const appSha = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
     const baseSha = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'

@@ -8,6 +8,7 @@ import type {
   ImageSourceContainerKind,
   ImageSourceOrigin,
   ImageSourceSuspect,
+  ImageSourceSuspectBecause,
   WorkloadDeploymentSource,
   WorkloadDeploymentUnknown,
   WorkloadImageSource,
@@ -71,10 +72,19 @@ export function originLabel(from: ImageSourceOrigin): string {
   }
 }
 
-function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField): string {
+const INHERITED_BECAUSE: Record<ImageSourceSuspectBecause, string> = {
+  provenance_differs: 'build provenance names a different commit',
+  label_older_than_image: 'its label was set more than a day before this image was built',
+  names_base_image: "it names the base image's own repository",
+}
+
+function suspectText(suspect: ImageSourceSuspect, field?: ImageSourceAlternativeField, because?: ImageSourceSuspectBecause): string {
   switch (suspect) {
-    case 'may_be_inherited':
-      return 'This value may come from the base image'
+    case 'may_be_inherited': {
+      const reason = because ? INHERITED_BECAUSE[because] : undefined
+      if (!reason) return 'This value may come from the base image'
+      return `Probably the base image's ${field === 'repository' ? 'repository' : 'commit'}, not yours: ${reason}`
+    }
     case 'dirty_checkout':
       return 'Built from a modified checkout'
     case 'unpaired':
@@ -256,12 +266,21 @@ function rowOriginSummary(row: WorkloadImageSource): string | null {
   return null
 }
 
-function collectWarningSuspects(row: WorkloadImageSource): Array<Exclude<ImageSourceSuspect, 'unpaired'>> {
-  const seen = new Set<Exclude<ImageSourceSuspect, 'unpaired'>>()
-  for (const fact of [row.source.repository, row.source.revision]) {
-    if (fact?.suspect && fact.suspect !== 'unpaired') seen.add(fact.suspect)
+// One warning line per suspect code. A commit's rule wins over the
+// repository's: the commit is what a reader acts on.
+function collectWarningSuspects(row: WorkloadImageSource): string[] {
+  const lines: string[] = []
+  const seen = new Set<ImageSourceSuspect>()
+  const facts = [
+    { fact: row.source.revision, field: 'revision' as const },
+    { fact: row.source.repository, field: 'repository' as const },
+  ]
+  for (const { fact, field } of facts) {
+    if (!fact?.suspect || fact.suspect === 'unpaired' || seen.has(fact.suspect)) continue
+    seen.add(fact.suspect)
+    lines.push(suspectText(fact.suspect, field, fact.suspectBecause))
   }
-  return Array.from(seen)
+  return lines
 }
 
 function crossOriginPairingState(row: WorkloadImageSource): {
@@ -380,7 +399,7 @@ function AlternativeRow({ alt }: { alt: ImageSourceAlternative }) {
       <span className="text-theme-text-tertiary">({originLabel(alt.from)})</span>
       {alt.suspect && (
         <span className={alt.suspect === 'unpaired' ? 'text-theme-text-tertiary' : 'text-warning-text'}>
-          · {suspectText(alt.suspect, alt.field)}
+          · {suspectText(alt.suspect, alt.field, alt.suspectBecause)}
         </span>
       )}
     </li>
@@ -552,10 +571,10 @@ function ImageSourceRow({
       </div>
 
       {/* Inline per-row qualifier for a fact (e.g. modified checkout or inherited), not a problem banner. */}
-      {warningSuspects.map((s) => (
-        <div key={s} className="flex items-start gap-1.5 text-xs text-warning-text">
+      {warningSuspects.map((text) => (
+        <div key={text} className="flex items-start gap-1.5 text-xs text-warning-text">
           <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-          <span>{suspectText(s)}</span>
+          <span>{text}</span>
         </div>
       ))}
 
@@ -939,10 +958,11 @@ function DeploymentSourceLine({
 }
 
 // One CI hint per workload: shown when an app container (not a sidecar or init
-// image, which teams usually don't build) has no verified commit.
+// image, which teams usually don't build) has no verified commit, or reports a
+// commit its base image may have set.
 function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
   const copy = unknownReasonCopy('no_source_metadata')
-  const needed = rows.some(
+  const missing = rows.some(
     (row) =>
       row.kind === 'container' &&
       !row.source.revision &&
@@ -950,15 +970,28 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
       // A registry failure means Radar didn't see the labels, not that they're missing.
       (row.unknown ? row.unknown.reason === 'no_source_metadata' : Boolean(row.source.revisionCandidate)),
   )
-  if (!needed || !copy.howTo) return null
+  const inherited = !missing && rows.some(
+    (row) => row.kind === 'container' && row.source.revision?.suspect === 'may_be_inherited',
+  )
+  if ((!missing && !inherited) || !copy.howTo) return null
   return (
     <Disclosure
-      summary="How to add commits to your images"
+      summary={inherited ? 'How to record your own commit' : 'How to add commits to your images'}
       summaryClassName="text-xs text-theme-text-tertiary hover:text-theme-text-secondary"
       chevronClassName="h-3 w-3"
     >
       <div className="mt-1 pl-4 text-xs text-theme-text-tertiary">
-        {copy.howTo}
+        {inherited ? (
+          <>
+            Set{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">org.opencontainers.image.source</code>{' '}
+            and{' '}
+            <code className="font-mono text-[11px] text-theme-text-secondary">.revision</code>{' '}
+            on your final build stage (docker/metadata-action does), or keep BuildKit provenance on.
+          </>
+        ) : (
+          copy.howTo
+        )}
         {copy.docsUrl && (
           <>
             {' '}

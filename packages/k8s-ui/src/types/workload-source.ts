@@ -10,10 +10,15 @@ export type ImageSourceOrigin =
 
 export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired'
 
+/** Which rule flagged a fact as may_be_inherited. */
+export type ImageSourceSuspectBecause = 'provenance_differs' | 'label_older_than_image' | 'names_base_image'
+
 export interface ImageSourceFact {
   value: string
   from: ImageSourceOrigin
   suspect?: ImageSourceSuspect
+  /** Set with suspect "may_be_inherited" by a Radar that names the rule. */
+  suspectBecause?: ImageSourceSuspectBecause
 }
 
 export type ImageSourceAlternativeField = 'repository' | 'revision'
