@@ -1844,3 +1844,63 @@ func TestRunningCodeTracker_BoundedJobMetadataForLargeCohort(t *testing.T) {
 		t.Fatalf("expected summary to mention omitted count (+12 more), got %q", events[0].Diff.Summary)
 	}
 }
+
+func TestRunningCodeTracker_BlockedResolverDoesNotDelayTicker(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var enterOnce sync.Once
+	prevResolver := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+		enterOnce.Do(func() { close(entered) })
+		select {
+		case <-release:
+			return RunningCodeSides{}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	})
+	t.Cleanup(func() {
+		select {
+		case <-release:
+		default:
+			close(release)
+		}
+		SetRunningCodeResolver(prevResolver)
+	})
+
+	tracker, binding, synced, clock := newTestRunningCodeHarness(t)
+	// Queue a job directly so run() blocks inside the resolver before synced becomes true.
+	tracker.enqueueJob(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:      "api",
+		OldDigests:     []string{testDigest("a")},
+		NewDigest:      testDigest("b"),
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     clock.Now(),
+		Binding:        binding,
+		ClusterContext: "test-ctx",
+	})
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("resolver did not start")
+	}
+
+	// While the resolver is still blocked, marking the cache synced must let the
+	// ticker goroutine trigger reconstruction without waiting for the job.
+	synced.Store(true)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for !tracker.reconstructPassDone.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("ticker was blocked by an in-flight resolver job")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	// Shutdown stops both goroutines cleanly even while a job is in flight.
+	tracker.stop()
+	select {
+	case <-tracker.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tracker did not shut down cleanly")
+	}
+}

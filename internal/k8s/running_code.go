@@ -1110,9 +1110,12 @@ func (t *runningCodeTracker) popUnresolved() (RunningCodeJob, bool) {
 
 func (t *runningCodeTracker) run() {
 	defer close(t.done)
+	// Wait for the ticker goroutine before waiting for reconstruction, because
+	// the ticker is what calls maybeStartReconstruction (reconstructWG.Go).
 	defer t.reconstructWG.Wait()
-	ticker := time.NewTicker(t.rollbackCheckInterval)
-	defer ticker.Stop()
+	var tickerWG sync.WaitGroup
+	tickerWG.Go(t.runTicker)
+	defer tickerWG.Wait()
 	for {
 		for {
 			if t.ctx.Err() != nil {
@@ -1134,6 +1137,17 @@ func (t *runningCodeTracker) run() {
 			}
 			t.handleJob(job)
 		case <-t.unresolvedNotify:
+		}
+	}
+}
+
+func (t *runningCodeTracker) runTicker() {
+	ticker := time.NewTicker(t.rollbackCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-t.ctx.Done():
+			return
 		case <-ticker.C:
 			t.flushPendingReplicaSets()
 			t.flushPendingRollbacks()
