@@ -9,25 +9,42 @@ const (
 	FamilyDeploymentPause  Family = "deployment-pause"
 	FamilyWorkloadRollback Family = "workload-rollback"
 	FamilyCronJob          Family = "cronjob"
+	FamilyFluxCD           Family = "fluxcd"
 	FamilyPodEvict         Family = "pod-evict"
 )
 
 // Stable v1 reviewable resource-action identifiers.
 const (
-	ActionDaemonSetRestart   ActionID = "apps/DaemonSet/restart"
-	ActionDeploymentPause    ActionID = "apps/Deployment/pause"
-	ActionDeploymentRestart  ActionID = "apps/Deployment/restart"
-	ActionDeploymentResume   ActionID = "apps/Deployment/resume"
-	ActionDeploymentRollback ActionID = "apps/Deployment/rollback"
-	ActionDeploymentScale    ActionID = "apps/Deployment/scale"
-	ActionStatefulSetRestart ActionID = "apps/StatefulSet/restart"
-	ActionStatefulSetScale   ActionID = "apps/StatefulSet/scale"
-	ActionRolloutRestart     ActionID = "argoproj.io/Rollout/restart"
-	ActionRolloutScale       ActionID = "argoproj.io/Rollout/scale"
-	ActionCronJobResume      ActionID = "batch/CronJob/resume"
-	ActionCronJobSuspend     ActionID = "batch/CronJob/suspend"
-	ActionCronJobTrigger     ActionID = "batch/CronJob/trigger"
-	ActionPodEvict           ActionID = "core/Pod/evict"
+	ActionDaemonSetRestart          ActionID = "apps/DaemonSet/restart"
+	ActionDeploymentPause           ActionID = "apps/Deployment/pause"
+	ActionDeploymentRestart         ActionID = "apps/Deployment/restart"
+	ActionDeploymentResume          ActionID = "apps/Deployment/resume"
+	ActionDeploymentRollback        ActionID = "apps/Deployment/rollback"
+	ActionDeploymentScale           ActionID = "apps/Deployment/scale"
+	ActionStatefulSetRestart        ActionID = "apps/StatefulSet/restart"
+	ActionStatefulSetScale          ActionID = "apps/StatefulSet/scale"
+	ActionRolloutRestart            ActionID = "argoproj.io/Rollout/restart"
+	ActionRolloutScale              ActionID = "argoproj.io/Rollout/scale"
+	ActionCronJobResume             ActionID = "batch/CronJob/resume"
+	ActionCronJobSuspend            ActionID = "batch/CronJob/suspend"
+	ActionCronJobTrigger            ActionID = "batch/CronJob/trigger"
+	ActionPodEvict                  ActionID = "core/Pod/evict"
+	ActionFluxHelmReleaseResume     ActionID = "helm.toolkit.fluxcd.io/HelmRelease/resume"
+	ActionFluxHelmReleaseSuspend    ActionID = "helm.toolkit.fluxcd.io/HelmRelease/suspend"
+	ActionFluxKustomizationResume   ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/resume"
+	ActionFluxKustomizationSuspend  ActionID = "kustomize.toolkit.fluxcd.io/Kustomization/suspend"
+	ActionFluxAlertResume           ActionID = "notification.toolkit.fluxcd.io/Alert/resume"
+	ActionFluxAlertSuspend          ActionID = "notification.toolkit.fluxcd.io/Alert/suspend"
+	ActionFluxBucketResume          ActionID = "source.toolkit.fluxcd.io/Bucket/resume"
+	ActionFluxBucketSuspend         ActionID = "source.toolkit.fluxcd.io/Bucket/suspend"
+	ActionFluxGitRepositoryResume   ActionID = "source.toolkit.fluxcd.io/GitRepository/resume"
+	ActionFluxGitRepositorySuspend  ActionID = "source.toolkit.fluxcd.io/GitRepository/suspend"
+	ActionFluxHelmChartResume       ActionID = "source.toolkit.fluxcd.io/HelmChart/resume"
+	ActionFluxHelmChartSuspend      ActionID = "source.toolkit.fluxcd.io/HelmChart/suspend"
+	ActionFluxHelmRepositoryResume  ActionID = "source.toolkit.fluxcd.io/HelmRepository/resume"
+	ActionFluxHelmRepositorySuspend ActionID = "source.toolkit.fluxcd.io/HelmRepository/suspend"
+	ActionFluxOCIRepositoryResume   ActionID = "source.toolkit.fluxcd.io/OCIRepository/resume"
+	ActionFluxOCIRepositorySuspend  ActionID = "source.toolkit.fluxcd.io/OCIRepository/suspend"
 )
 
 type parameterSchemaKind uint8
@@ -75,6 +92,22 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
 	{id: ActionPodEvict, actionVersion: 1, family: FamilyPodEvict, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmReleaseResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmReleaseSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxKustomizationResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxKustomizationSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxAlertResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxAlertSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxBucketResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxBucketSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxGitRepositoryResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxGitRepositorySuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmChartResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmChartSuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmRepositoryResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxHelmRepositorySuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxOCIRepositoryResume, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionFluxOCIRepositorySuspend, actionVersion: 1, family: FamilyFluxCD, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 }
 
 var catalogByID map[ActionID]catalogSpec

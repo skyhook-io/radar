@@ -3,10 +3,12 @@ package resourceactions
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -17,12 +19,13 @@ func init() {
 }
 
 type scalarActionSpec struct {
-	id         ActionID
-	resource   string
-	fieldPath  []string
-	rolloutCRD bool
-	scale      bool
-	boolTarget bool
+	id          ActionID
+	resource    string
+	fieldPath   []string
+	discoverCRD bool
+	scale       bool
+	boolTarget  bool
+	checkTarget func(live *unstructured.Unstructured, targetDesc string) error
 }
 
 type preparedScalarState struct {
@@ -37,11 +40,34 @@ func registerScalarActions(e *Engine) error {
 	specs := []scalarActionSpec{
 		{id: pkgactions.ActionDeploymentScale, resource: "deployments", fieldPath: k8score.ScalePatchPath(), scale: true},
 		{id: pkgactions.ActionStatefulSetScale, resource: "statefulsets", fieldPath: k8score.ScalePatchPath(), scale: true},
-		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), rolloutCRD: true, scale: true},
+		{id: pkgactions.ActionRolloutScale, resource: rollouts.GVR.Resource, fieldPath: k8score.ScalePatchPath(), discoverCRD: true, scale: true},
 		{id: pkgactions.ActionDeploymentPause, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionDeploymentResume, resource: "deployments", fieldPath: k8score.DeploymentPausedPatchPath(), boolTarget: false},
 		{id: pkgactions.ActionCronJobSuspend, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: true},
 		{id: pkgactions.ActionCronJobResume, resource: "cronjobs", fieldPath: k8score.CronJobSuspendPatchPath(), boolTarget: false},
+	}
+
+	for _, fk := range gitops.FluxKinds() {
+		var check func(live *unstructured.Unstructured, targetDesc string) error
+		if fk.GVR.Group == "source.toolkit.fluxcd.io" && fk.Kind == "HelmRepository" {
+			check = rejectOCIHelmRepository
+		}
+		for _, tc := range []struct {
+			verb       string
+			boolTarget bool
+		}{
+			{verb: "suspend", boolTarget: true},
+			{verb: "resume", boolTarget: false},
+		} {
+			specs = append(specs, scalarActionSpec{
+				id:          ActionKey{Group: fk.GVR.Group, Kind: fk.Kind, Verb: tc.verb}.ID(),
+				resource:    fk.GVR.Resource,
+				fieldPath:   k8score.CronJobSuspendPatchPath(),
+				discoverCRD: true,
+				boolTarget:  tc.boolTarget,
+				checkTarget: check,
+			})
+		}
 	}
 
 	for _, sp := range specs {
@@ -56,13 +82,37 @@ func registerScalarActions(e *Engine) error {
 	return nil
 }
 
-func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, string, error) {
-	if resolver != nil {
-		if gvr, ok := resolver(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource); ok && gvr.Group == rollouts.GVR.Group && gvr.Version != "" && gvr.Resource != "" {
-			return gvr, gvr.GroupVersion().String(), nil
+func resolveServedGVR(group, kind, resource string) func(GVRResolver) (schema.GroupVersionResource, string, error) {
+	return func(resolver GVRResolver) (schema.GroupVersionResource, string, error) {
+		if resolver != nil {
+			if gvr, ok := resolver(group, kind, resource); ok && gvr.Group == group && gvr.Version != "" && gvr.Resource == resource {
+				return gvr, gvr.GroupVersion().String(), nil
+			}
 		}
+		return schema.GroupVersionResource{}, "", ErrAPIVersionUnavailable(fmt.Sprintf("%s/%s API is not available in this cluster", group, kind))
 	}
-	return schema.GroupVersionResource{}, "", ErrAPIVersionUnavailable("argoproj.io/Rollout API is not available in this cluster")
+}
+
+func resolveRolloutGVR(resolver GVRResolver) (schema.GroupVersionResource, string, error) {
+	return resolveServedGVR(rollouts.GVR.Group, "Rollout", rollouts.GVR.Resource)(resolver)
+}
+
+func rejectOCIHelmRepository(live *unstructured.Unstructured, targetDesc string) error {
+	val, found, err := unstructured.NestedFieldNoCopy(live.Object, "spec", "type")
+	if err != nil {
+		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", err)
+	}
+	if !found || val == nil {
+		return nil
+	}
+	repoType, ok := val.(string)
+	if !ok {
+		return ErrActionNotApplicable(targetDesc+" has an unreadable /spec/type field", fmt.Errorf("expected string, got %T", val))
+	}
+	if strings.EqualFold(strings.TrimSpace(repoType), "oci") {
+		return ErrActionNotApplicable(targetDesc+" uses spec.type=oci, where spec.suspend is ignored by Flux", nil)
+	}
+	return nil
 }
 
 func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefinition, error) {
@@ -73,8 +123,8 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 	ptr := k8score.JSONPointer(sp.fieldPath...)
 	def.Permissions = targetGetPatchPermissions(def.Key.Group, sp.resource)
 	def.ValidateGuard = requireStrategyGuard(def.ID, PreconditionResourceVersion)
-	if sp.rolloutCRD {
-		def.ResolveGVR = resolveRolloutGVR
+	if sp.discoverCRD {
+		def.ResolveGVR = resolveServedGVR(def.Key.Group, def.Key.Kind, sp.resource)
 	}
 
 	def.Prepare = func(ctx context.Context, call ActionCall, rawParams any) (*PreparedAction, error) {
@@ -85,6 +135,11 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
 		if !live.GetDeletionTimestamp().IsZero() {
 			return nil, ErrActionNotApplicable(targetDesc+" is terminating", nil)
+		}
+		if sp.checkTarget != nil {
+			if err := sp.checkTarget(live, targetDesc); err != nil {
+				return nil, err
+			}
 		}
 
 		var (
@@ -237,7 +292,14 @@ func scalarScaleSummary(kind, namespace, name string, before, after int64) strin
 
 func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool) string {
 	if before == after {
-		return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Verb)
+		switch key.ID() {
+		case pkgactions.ActionFluxAlertSuspend:
+			return fmt.Sprintf("Notification delivery for Alert %s/%s is already paused", namespace, name)
+		case pkgactions.ActionFluxAlertResume:
+			return fmt.Sprintf("Notification delivery for Alert %s/%s is already active", namespace, name)
+		default:
+			return fmt.Sprintf("%s %s/%s is already in the requested state (%s)", key.Kind, namespace, name, key.Verb)
+		}
 	}
 	switch key.ID() {
 	case ActionDeploymentPause:
@@ -248,7 +310,18 @@ func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool
 		return fmt.Sprintf("Suspend CronJob %s/%s", namespace, name)
 	case ActionCronJobResume:
 		return fmt.Sprintf("Resume CronJob %s/%s", namespace, name)
+	case pkgactions.ActionFluxAlertSuspend:
+		return fmt.Sprintf("Pause notification delivery for Alert %s/%s", namespace, name)
+	case pkgactions.ActionFluxAlertResume:
+		return fmt.Sprintf("Resume notification delivery for Alert %s/%s", namespace, name)
 	default:
-		return fmt.Sprintf("%s %s %s/%s", key.Verb, key.Kind, namespace, name)
+		switch key.Verb {
+		case "suspend":
+			return fmt.Sprintf("Suspend %s %s/%s", key.Kind, namespace, name)
+		case "resume":
+			return fmt.Sprintf("Resume %s %s/%s", key.Kind, namespace, name)
+		default:
+			return fmt.Sprintf("%s %s %s/%s", key.Verb, key.Kind, namespace, name)
+		}
 	}
 }

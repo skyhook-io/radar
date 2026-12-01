@@ -54,7 +54,7 @@ func setupTypedAndDynamicK8sRoundTripStub(t *testing.T, rt roundTripFunc) *Serve
 	return New(Config{DevMode: true})
 }
 
-func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
+func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 	s := setupMountedD4TestServer(t, Config{}, nil, nil, nil)
 
 	rec := doD4Request(t, s.router, http.MethodGet, "/api/resource-actions", nil, nil)
@@ -67,20 +67,36 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 	}
 
 	wantObserve := map[pkgactions.ActionID]bool{
-		"apps/Deployment/scale":       false,
-		"apps/StatefulSet/scale":      false,
-		"argoproj.io/Rollout/scale":   false,
-		"apps/Deployment/pause":       false,
-		"apps/Deployment/resume":      false,
-		"batch/CronJob/suspend":       false,
-		"batch/CronJob/resume":        false,
-		"apps/Deployment/restart":     true,
-		"apps/StatefulSet/restart":    true,
-		"apps/DaemonSet/restart":      true,
-		"argoproj.io/Rollout/restart": false,
-		"apps/Deployment/rollback":    false,
-		"batch/CronJob/trigger":       true,
-		"core/Pod/evict":              false,
+		"apps/Deployment/scale":                             false,
+		"apps/StatefulSet/scale":                            false,
+		"argoproj.io/Rollout/scale":                         false,
+		"apps/Deployment/pause":                             false,
+		"apps/Deployment/resume":                            false,
+		"batch/CronJob/suspend":                             false,
+		"batch/CronJob/resume":                              false,
+		"apps/Deployment/restart":                           true,
+		"apps/StatefulSet/restart":                          true,
+		"apps/DaemonSet/restart":                            true,
+		"argoproj.io/Rollout/restart":                       false,
+		"apps/Deployment/rollback":                          false,
+		"batch/CronJob/trigger":                             true,
+		"core/Pod/evict":                                    false,
+		"helm.toolkit.fluxcd.io/HelmRelease/resume":         false,
+		"helm.toolkit.fluxcd.io/HelmRelease/suspend":        false,
+		"kustomize.toolkit.fluxcd.io/Kustomization/resume":  false,
+		"kustomize.toolkit.fluxcd.io/Kustomization/suspend": false,
+		"notification.toolkit.fluxcd.io/Alert/resume":       false,
+		"notification.toolkit.fluxcd.io/Alert/suspend":      false,
+		"source.toolkit.fluxcd.io/Bucket/resume":            false,
+		"source.toolkit.fluxcd.io/Bucket/suspend":           false,
+		"source.toolkit.fluxcd.io/GitRepository/resume":     false,
+		"source.toolkit.fluxcd.io/GitRepository/suspend":    false,
+		"source.toolkit.fluxcd.io/HelmChart/resume":         false,
+		"source.toolkit.fluxcd.io/HelmChart/suspend":        false,
+		"source.toolkit.fluxcd.io/HelmRepository/resume":    false,
+		"source.toolkit.fluxcd.io/HelmRepository/suspend":   false,
+		"source.toolkit.fluxcd.io/OCIRepository/resume":     false,
+		"source.toolkit.fluxcd.io/OCIRepository/suspend":    false,
 	}
 	if len(cat.Actions) != len(wantObserve) {
 		t.Fatalf("catalog count = %d, want %d (%+v)", len(cat.Actions), len(wantObserve), cat.Actions)
@@ -105,7 +121,7 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 		t.Fatalf("catalog JSON must omit removed reviewable/effectClasses fields: %s", rec.Body.String())
 	}
 
-	// GET /api/capabilities also advertises resourceActions:true and contractVersion:1 with the same 14 IDs.
+	// GET /api/capabilities also advertises resourceActions:true and contractVersion:1 with the same 30 IDs.
 	capRec := doD4Request(t, s.router, http.MethodGet, "/api/capabilities", nil, nil)
 	if capRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/capabilities = %d: %s", capRec.Code, capRec.Body.String())
@@ -119,7 +135,7 @@ func TestMountedD4CatalogContainsExact14ApprovedActions(t *testing.T) {
 	if err := json.Unmarshal(capRec.Body.Bytes(), &caps); err != nil {
 		t.Fatal(err)
 	}
-	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != 1 || len(caps.ReviewedActions.Actions) != 14 {
+	if !caps.Features.ResourceActions || caps.ReviewedActions == nil || caps.ReviewedActions.ContractVersion != 1 || len(caps.ReviewedActions.Actions) != len(wantObserve) {
 		t.Fatalf("capabilities = %+v", caps)
 	}
 	wantIDs := make([]pkgactions.ActionID, 0, len(wantObserve))

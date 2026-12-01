@@ -5,8 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/skyhook-io/radar/pkg/gitops"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
@@ -107,5 +109,71 @@ func TestDefaultEngineCatalogMatchesSharedFixtureAndRegistry(t *testing.T) {
 		if regEntry.Key.Verb != entry.Verb {
 			t.Errorf("D4 action %q verb = %q, internal Registry verb = %q", entry.ID, entry.Verb, regEntry.Key.Verb)
 		}
+	}
+}
+
+func TestPublicCatalogFluxSuspendResumeBidirectionalParity(t *testing.T) {
+	// Derive the authoritative Flux suspend/resume action set from pkg/gitops's
+	// single provider kind table via the internal provider helpers.
+	wantFluxIDs := append(FluxActionIDs("suspend"), FluxActionIDs("resume")...)
+	slices.Sort(wantFluxIDs)
+	if wantCount := len(gitops.FluxKinds()) * 2; len(wantFluxIDs) != wantCount || wantCount != 16 {
+		t.Fatalf("provider Flux suspend/resume IDs = %d (want %d from %d kinds)", len(wantFluxIDs), wantCount, len(gitops.FluxKinds()))
+	}
+
+	// Collect every Flux entry in the dependency-light public catalog, checking
+	// both FamilyFluxCD membership and any *.toolkit.fluxcd.io API group.
+	pub := pkgactions.Catalog()
+	var gotFluxIDs []ActionID
+	for _, entry := range pub.Actions {
+		key, ok := pkgactions.ParseActionID(entry.ID)
+		if !ok {
+			t.Fatalf("invalid public catalog ID %q", entry.ID)
+		}
+		isFluxGroup := strings.HasSuffix(key.Group, ".toolkit.fluxcd.io")
+		if entry.Family == pkgactions.FamilyFluxCD || isFluxGroup {
+			if entry.Family != pkgactions.FamilyFluxCD || !isFluxGroup {
+				t.Errorf("public catalog action %q has inconsistent Flux family=%q group=%q", entry.ID, entry.Family, key.Group)
+			}
+			if entry.ActionVersion != 1 || entry.Scope != pkgactions.ScopeNamespaced || entry.Observe {
+				t.Errorf("public Flux action %q metadata = (ver=%d scope=%q observe=%v), want 1/namespaced/false", entry.ID, entry.ActionVersion, entry.Scope, entry.Observe)
+			}
+			gotFluxIDs = append(gotFluxIDs, entry.ID)
+		}
+	}
+	slices.Sort(gotFluxIDs)
+
+	// Exact bidirectional parity: public Flux entries == provider-derived suspend/resume IDs.
+	if !slices.Equal(gotFluxIDs, wantFluxIDs) {
+		t.Fatalf("public Flux catalog IDs drifted from provider-derived suspend/resume IDs:\npublic:   %v\nprovider: %v", gotFluxIDs, wantFluxIDs)
+	}
+
+	// Internal registry Flux suspend/resume entries must match identically, while
+	// reconcile and sync-with-source stay out of the public catalog and DefaultEngine.
+	reg := Default()
+	eng := DefaultEngine()
+	var regSuspendResume []ActionID
+	for _, id := range reg.FamilyActionIDs(FamilyFluxCD) {
+		entry, ok := reg.LookupByID(id)
+		if !ok {
+			t.Fatalf("missing registry entry %q", id)
+		}
+		switch entry.Key.Verb {
+		case "suspend", "resume":
+			regSuspendResume = append(regSuspendResume, id)
+		case "reconcile", "sync-with-source":
+			if _, ok := pkgactions.LookupCatalogEntry(id); ok {
+				t.Errorf("non-suspend Flux action %q must not be in public catalog", id)
+			}
+			if _, ok := eng.Lookup(id); ok {
+				t.Errorf("non-suspend Flux action %q must not be in DefaultEngine", id)
+			}
+		default:
+			t.Errorf("unexpected Flux verb %q for %q", entry.Key.Verb, id)
+		}
+	}
+	slices.Sort(regSuspendResume)
+	if !slices.Equal(regSuspendResume, gotFluxIDs) {
+		t.Fatalf("registry Flux suspend/resume IDs = %v, want %v", regSuspendResume, gotFluxIDs)
 	}
 }

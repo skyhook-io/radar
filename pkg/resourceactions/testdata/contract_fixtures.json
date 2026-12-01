@@ -220,6 +220,214 @@
           "type": "object"
         },
         "observe": false
+      },
+      {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "helm.toolkit.fluxcd.io/HelmRelease/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "kustomize.toolkit.fluxcd.io/Kustomization/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "notification.toolkit.fluxcd.io/Alert/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "notification.toolkit.fluxcd.io/Alert/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/Bucket/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/Bucket/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/GitRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmChart/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmChart/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/HelmRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/resume",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "resume",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "source.toolkit.fluxcd.io/OCIRepository/suspend",
+        "actionVersion": 1,
+        "family": "fluxcd",
+        "verb": "suspend",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
       }
     ]
   },
