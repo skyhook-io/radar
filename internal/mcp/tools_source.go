@@ -64,16 +64,18 @@ type mcpImageSource struct {
 }
 
 type mcpSourceFact struct {
-	Value   string             `json:"value"`
-	From    imagesource.Origin `json:"from"`
-	Suspect string             `json:"suspect,omitempty"`
+	Value          string             `json:"value"`
+	From           imagesource.Origin `json:"from"`
+	Suspect        string             `json:"suspect,omitempty"`
+	SuspectBecause string             `json:"suspectBecause,omitempty"`
 }
 
 type mcpRevisionFact struct {
-	Short   string             `json:"short,omitempty"`
-	Value   string             `json:"value"`
-	From    imagesource.Origin `json:"from"`
-	Suspect string             `json:"suspect,omitempty"`
+	Short          string             `json:"short,omitempty"`
+	Value          string             `json:"value"`
+	From           imagesource.Origin `json:"from"`
+	Suspect        string             `json:"suspect,omitempty"`
+	SuspectBecause string             `json:"suspectBecause,omitempty"`
 }
 
 type mcpDeployment struct {
@@ -106,9 +108,10 @@ func projectMCPFact(f *imagesource.Fact) *mcpSourceFact {
 		return nil
 	}
 	return &mcpSourceFact{
-		Value:   f.Value,
-		From:    f.Origin,
-		Suspect: f.Suspect,
+		Value:          f.Value,
+		From:           f.Origin,
+		Suspect:        f.Suspect,
+		SuspectBecause: f.SuspectBecause,
 	}
 }
 
@@ -117,10 +120,11 @@ func projectMCPRevision(f *imagesource.Fact) *mcpRevisionFact {
 		return nil
 	}
 	return &mcpRevisionFact{
-		Short:   shortCommitRevision(f.Value),
-		Value:   f.Value,
-		From:    f.Origin,
-		Suspect: f.Suspect,
+		Short:          shortCommitRevision(f.Value),
+		Value:          f.Value,
+		From:           f.Origin,
+		Suspect:        f.Suspect,
+		SuspectBecause: f.SuspectBecause,
 	}
 }
 

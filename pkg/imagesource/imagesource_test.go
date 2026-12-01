@@ -57,8 +57,8 @@ func TestResolve(t *testing.T) {
 				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginProvenance},
 				Revision:   &Fact{Value: shaB, Origin: OriginProvenance},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
 				},
 			},
 		},
@@ -90,8 +90,8 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -121,7 +121,7 @@ func TestResolve(t *testing.T) {
 			},
 			want: Evidence{
 				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel},
-				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -136,8 +136,8 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -151,7 +151,7 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -170,7 +170,7 @@ func TestResolve(t *testing.T) {
 			want: Evidence{
 				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginProvenance},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/argoproj/other-repo", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/argoproj/other-repo", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
 				},
 			},
 		},
@@ -186,7 +186,7 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/argoproj/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/argoproj/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage},
 			},
 		},
 		{
@@ -214,7 +214,7 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/argoproj/argo-cd", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -259,8 +259,8 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
-				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage},
+				Revision:   &Fact{Value: "abcdef1", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage},
 			},
 		},
 		{
@@ -272,7 +272,7 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://gitlab.com/org/sub/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://gitlab.com/org/sub/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage},
 			},
 		},
 		{
@@ -546,10 +546,10 @@ func TestResolve(t *testing.T) {
 				Repository: &Fact{Value: "https://github.com/acme/prov", Origin: OriginProvenance},
 				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/oci", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/schema", Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaC, Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/oci", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/schema", Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
+					{Field: FieldRevision, Fact: Fact{Value: shaC, Origin: OriginLabelSchema, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
 				},
 			},
 		},
@@ -571,8 +571,8 @@ func TestResolve(t *testing.T) {
 				Repository: &Fact{Value: "https://github.com/acme/api", Origin: OriginPodEnv},
 				Revision:   &Fact{Value: shaB, Origin: OriginPodEnv},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/chainguard-images/images", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage}},
 				},
 			},
 		},
@@ -593,8 +593,8 @@ func TestResolve(t *testing.T) {
 				Repository: &Fact{Value: "https://github.com/acme/app", Origin: OriginPodEnv},
 				Revision:   &Fact{Value: shaB, Origin: OriginPodEnv},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/go-base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage}},
+					{Field: FieldRevision, Fact: Fact{Value: shaA, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedNamesBaseImage}},
 				},
 			},
 		},
@@ -635,7 +635,7 @@ func TestResolve(t *testing.T) {
 				},
 			},
 			want: Evidence{
-				Repository: &Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited},
+				Repository: &Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedLabelOlderThanImage},
 			},
 		},
 		{
@@ -675,8 +675,8 @@ func TestResolve(t *testing.T) {
 				Repository: &Fact{Value: "https://github.com/acme/prov", Origin: OriginProvenance},
 				Revision:   &Fact{Value: shaA, Origin: OriginProvenance},
 				Alternatives: []Alternative{
-					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
-					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited}},
+					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/base", Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
+					{Field: FieldRevision, Fact: Fact{Value: shaB, Origin: OriginOCILabel, Suspect: SuspectMayBeInherited, SuspectBecause: InheritedProvenanceDiffers}},
 					{Field: FieldRepository, Fact: Fact{Value: "https://github.com/acme/podenv", Origin: OriginPodEnv}},
 					{Field: FieldRevision, Fact: Fact{Value: shaC, Origin: OriginPodEnv}},
 				},
@@ -766,18 +766,141 @@ func TestAlternativeJSON(t *testing.T) {
 	alt := Alternative{
 		Field: FieldRepository,
 		Fact: Fact{
-			Value:   "https://github.com/chainguard-images/images",
-			Origin:  OriginOCILabel,
-			Suspect: SuspectMayBeInherited,
+			Value:          "https://github.com/chainguard-images/images",
+			Origin:         OriginOCILabel,
+			Suspect:        SuspectMayBeInherited,
+			SuspectBecause: InheritedNamesBaseImage,
 		},
 	}
 	b, err := json.Marshal(alt)
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
 	}
-	want := `{"field":"repository","value":"https://github.com/chainguard-images/images","from":"oci-label","suspect":"may_be_inherited"}`
+	want := `{"field":"repository","value":"https://github.com/chainguard-images/images","from":"oci-label","suspect":"may_be_inherited","suspectBecause":"names_base_image"}`
 	if string(b) != want {
 		t.Fatalf("json = %s, want %s", b, want)
+	}
+}
+
+func TestResolveInheritedReasonPrecedence(t *testing.T) {
+	baseTime := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	shaB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	allThree := map[string]string{
+		"org.opencontainers.image.base.name": "ghcr.io/acme/go-base:1.22",
+		"org.opencontainers.image.source":    "https://github.com/acme/go-base",
+		"org.opencontainers.image.revision":  shaA,
+		"org.opencontainers.image.created":   baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+	}
+
+	tests := []struct {
+		name     string
+		in       Inputs
+		repoWant string
+		revWant  string
+	}{
+		{
+			name: "provenance differs, names base image and label older all hold",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels:        allThree,
+				Provenance:    &Provenance{Source: "https://github.com/acme/api", Revision: shaB},
+			},
+			repoWant: InheritedProvenanceDiffers,
+			revWant:  InheritedProvenanceDiffers,
+		},
+		{
+			name:     "names base image and label older hold",
+			in:       Inputs{ConfigCreated: baseTime, Labels: allThree},
+			repoWant: InheritedNamesBaseImage,
+			revWant:  InheritedNamesBaseImage,
+		},
+		{
+			name: "provenance names a different commit only, label older",
+			in: Inputs{
+				ConfigCreated: baseTime,
+				Labels: map[string]string{
+					"org.opencontainers.image.source":   "https://github.com/acme/api",
+					"org.opencontainers.image.revision": shaA,
+					"org.opencontainers.image.created":  baseTime.Add(-48 * time.Hour).Format(time.RFC3339),
+				},
+				Provenance: &Provenance{Source: "https://github.com/acme/api", Revision: shaB},
+			},
+			revWant: InheritedProvenanceDiffers,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := Resolve(tc.in)
+			facts := map[string]*Fact{}
+			for i := range ev.Alternatives {
+				alt := ev.Alternatives[i]
+				if alt.Origin == OriginOCILabel {
+					facts[alt.Field] = &alt.Fact
+				}
+			}
+			for _, f := range []struct {
+				field string
+				fact  *Fact
+			}{{FieldRepository, ev.Repository}, {FieldRevision, ev.Revision}} {
+				if f.fact != nil && f.fact.Origin == OriginOCILabel {
+					facts[f.field] = f.fact
+				}
+			}
+			for field, want := range map[string]string{FieldRepository: tc.repoWant, FieldRevision: tc.revWant} {
+				if want == "" {
+					continue
+				}
+				got := facts[field]
+				if got == nil {
+					t.Fatalf("%s: no oci-label fact in %+v", field, ev)
+				}
+				if got.Suspect != SuspectMayBeInherited || got.SuspectBecause != want {
+					t.Errorf("%s: suspect=%q because=%q, want %q %q", field, got.Suspect, got.SuspectBecause, SuspectMayBeInherited, want)
+				}
+			}
+		})
+	}
+}
+
+func TestResolveSuspectBecauseOnlyWithMayBeInherited(t *testing.T) {
+	shaA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	tests := []struct {
+		name string
+		in   Inputs
+		want string
+	}{
+		{
+			name: "dirty checkout",
+			in:   Inputs{Provenance: &Provenance{Source: "https://github.com/acme/api", Revision: shaA, Dirty: true}},
+			want: SuspectDirtyCheckout,
+		},
+		{
+			name: "unpaired",
+			in: Inputs{
+				Labels:     map[string]string{"org.opencontainers.image.revision": shaA},
+				Provenance: &Provenance{Source: "https://github.com/acme/api"},
+			},
+			want: SuspectUnpaired,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ev := Resolve(tc.in)
+			if ev.Revision == nil || ev.Revision.Suspect != tc.want {
+				t.Fatalf("revision = %+v, want suspect %q", ev.Revision, tc.want)
+			}
+			if ev.Revision.SuspectBecause != "" {
+				t.Errorf("suspectBecause = %q, want empty for %q", ev.Revision.SuspectBecause, tc.want)
+			}
+			b, err := json.Marshal(ev.Revision)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(b), "suspectBecause") {
+				t.Errorf("json = %s, want no suspectBecause key", b)
+			}
+		})
 	}
 }
 

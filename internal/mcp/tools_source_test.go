@@ -1761,3 +1761,18 @@ func TestGetResourceIncludeSource_HTTPServerPolicyIntegration(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectMCPFactsKeepSuspectBecause(t *testing.T) {
+	f := &imagesource.Fact{
+		Value:          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Origin:         imagesource.OriginOCILabel,
+		Suspect:        imagesource.SuspectMayBeInherited,
+		SuspectBecause: imagesource.InheritedNamesBaseImage,
+	}
+	if got := projectMCPFact(f).SuspectBecause; got != imagesource.InheritedNamesBaseImage {
+		t.Errorf("projectMCPFact suspectBecause = %q", got)
+	}
+	if got := projectMCPRevision(f).SuspectBecause; got != imagesource.InheritedNamesBaseImage {
+		t.Errorf("projectMCPRevision suspectBecause = %q", got)
+	}
+}

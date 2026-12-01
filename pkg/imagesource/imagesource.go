@@ -30,6 +30,14 @@ const (
 	SuspectUnpaired       = "unpaired"
 )
 
+// Reasons a fact is SuspectMayBeInherited, most specific first: when several
+// hold, the fact carries the first.
+const (
+	InheritedProvenanceDiffers   = "provenance_differs"
+	InheritedNamesBaseImage      = "names_base_image"
+	InheritedLabelOlderThanImage = "label_older_than_image"
+)
+
 const (
 	maxValueBytes   = 512
 	maxAlternatives = 4
@@ -51,6 +59,8 @@ type Fact struct {
 	Value   string `json:"value"`
 	Origin  Origin `json:"from"`
 	Suspect string `json:"suspect,omitempty"`
+	// SuspectBecause is set only with SuspectMayBeInherited.
+	SuspectBecause string `json:"suspectBecause,omitempty"`
 }
 
 // Alternative is a lower-precedence value that disagreed with the selected Fact
@@ -168,27 +178,29 @@ func Resolve(in Inputs) Evidence {
 		baseMatch := canInherit && c.repo != "" && repoMatchesBaseImage(c.repo, baseName)
 
 		if c.repo != "" {
-			suspect := ""
+			suspect, because := "", ""
 			if canInherit {
 				repoStale := createdStale && !repoOwnerMatchesImageRef(c.repo, in.ImageRef)
-				if (provRepo != "" && !reposEqual(c.repo, provRepo)) || repoStale || baseMatch {
+				because = inheritedReason(provRepo != "" && !reposEqual(c.repo, provRepo), baseMatch, repoStale)
+				if because != "" {
 					suspect = SuspectMayBeInherited
 				}
 			}
-			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect}
+			f := Fact{Value: c.repo, Origin: c.origin, Suspect: suspect, SuspectBecause: because}
 			ev.applyFact(FieldRepository, f, reposEqual)
 		}
 
 		if c.rev != "" {
-			suspect := ""
+			suspect, because := "", ""
 			if c.origin == OriginProvenance && c.dirty {
 				suspect = SuspectDirtyCheckout
 			} else if canInherit {
-				if (provRev != "" && !revisionsAgree(c.rev, provRev)) || createdStale || baseMatch {
+				because = inheritedReason(provRev != "" && !revisionsAgree(c.rev, provRev), baseMatch, createdStale)
+				if because != "" {
 					suspect = SuspectMayBeInherited
 				}
 			}
-			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect}
+			f := Fact{Value: c.rev, Origin: c.origin, Suspect: suspect, SuspectBecause: because}
 			ev.applyFact(FieldRevision, f, revisionsAgree)
 		}
 
@@ -241,6 +253,18 @@ func Resolve(in Inputs) Evidence {
 	}
 
 	return ev
+}
+
+func inheritedReason(provenanceDiffers, namesBaseImage, labelOlderThanImage bool) string {
+	switch {
+	case provenanceDiffers:
+		return InheritedProvenanceDiffers
+	case namesBaseImage:
+		return InheritedNamesBaseImage
+	case labelOlderThanImage:
+		return InheritedLabelOlderThanImage
+	}
+	return ""
 }
 
 func isInheritableOrigin(o Origin) bool {
