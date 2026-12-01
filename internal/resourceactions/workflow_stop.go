@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
@@ -46,11 +48,11 @@ func registerWorkflowStopAction(e *Engine) error {
 
 		// Check terminal phase before shutdown/no-op so finished Workflows
 		// always refuse with 422 action_not_applicable, including on 409 retry.
-		phase, _, err := readOptionalStringField(live.Object, "status", "phase")
+		phase, _, err := readWorkflowString(live.Object, "status", "phase")
 		if err != nil {
 			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable /status/phase field", err)
 		}
-		if k8score.IsWorkflowTerminal(live.Object) {
+		if k8s.IsWorkflowTerminal(live.Object) {
 			return nil, ErrActionNotApplicable(fmt.Sprintf("%s has already finished (%s)", targetDesc, phase), nil)
 		}
 
@@ -58,7 +60,7 @@ func registerWorkflowStopAction(e *Engine) error {
 		if err != nil {
 			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable /spec field", err)
 		}
-		shutdown, _, err := readOptionalStringField(live.Object, shutdownPath...)
+		shutdown, _, err := readWorkflowString(live.Object, shutdownPath...)
 		if err != nil {
 			return nil, ErrActionNotApplicable(fmt.Sprintf("%s has an unreadable %s field", targetDesc, ptr), err)
 		}
@@ -88,6 +90,9 @@ func registerWorkflowStopAction(e *Engine) error {
 			before = shutdown
 			summary = fmt.Sprintf("%s already has a stop requested (spec.shutdown=Stop)", targetDesc)
 		}
+		if caveats := workflowStopSummaryCaveats(spec, phase); len(caveats) > 0 {
+			summary += ". " + strings.Join(caveats, " ")
+		}
 
 		target := pkgactions.ResolvedTarget{
 			Namespace:  call.Target.Namespace,
@@ -103,7 +108,6 @@ func registerWorkflowStopAction(e *Engine) error {
 		}}
 		inputs := map[string]any{
 			"specHash": specHash,
-			"shutdown": shutdown,
 		}
 
 		return &PreparedAction{
@@ -161,7 +165,19 @@ func registerWorkflowStopAction(e *Engine) error {
 	return e.Register(def)
 }
 
-func readOptionalStringField(obj map[string]any, path ...string) (string, bool, error) {
+func workflowStopSummaryCaveats(spec map[string]any, phase string) []string {
+	var caveats []string
+	if suspended, _ := spec["suspend"].(bool); suspended {
+		caveats = append(caveats, "Because spec.suspend is true, exit handlers can be delayed until the workflow is resumed.")
+	}
+	synchronization, _ := spec["synchronization"].(map[string]any)
+	if (phase == "" || phase == "Pending") && len(synchronization) > 0 {
+		caveats = append(caveats, "Because this workflow is pending with a workflow-level lock configured, stopping can wait if it is still queued.")
+	}
+	return caveats
+}
+
+func readWorkflowString(obj map[string]any, path ...string) (string, bool, error) {
 	v, found, err := unstructured.NestedFieldNoCopy(obj, path...)
 	if err != nil || !found || v == nil {
 		return "", false, err
@@ -177,6 +193,6 @@ func confirmWorkflowStopStored(updated *unstructured.Unstructured, expectedUID s
 	if updated == nil || string(updated.GetUID()) != expectedUID {
 		return false
 	}
-	got, found, err := readOptionalStringField(updated.Object, k8score.WorkflowShutdownPatchPath()...)
+	got, found, err := readWorkflowString(updated.Object, k8score.WorkflowShutdownPatchPath()...)
 	return err == nil && found && got == k8score.WorkflowShutdownStop
 }

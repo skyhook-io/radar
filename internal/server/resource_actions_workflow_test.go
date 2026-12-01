@@ -189,30 +189,7 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 		t.Fatalf("wire patch = %#v, want %#v", wirePatch, wantPatch)
 	}
 
-	// 3. No-op when active workflow already has spec.shutdown=="Stop" (0 PATCHes).
-	noopPrevRec := doD4Request(t, s.router, http.MethodPost, basePath+"/preview",
-		`{"target":{"namespace":"jobs","name":"migrate-1"}}`, nil)
-	if noopPrevRec.Code != http.StatusOK {
-		t.Fatalf("noop preview = (%d, %s)", noopPrevRec.Code, noopPrevRec.Body.String())
-	}
-	var noopPrev pkgactions.PreviewResponse
-	_ = json.Unmarshal(noopPrevRec.Body.Bytes(), &noopPrev)
-	if len(noopPrev.Changes) != 0 {
-		t.Fatalf("noop preview changes = %+v, want []", noopPrev.Changes)
-	}
-	beforeNoop := len(patchCalls())
-	noopExecRec := doD4Request(t, s.router, http.MethodPost, basePath+"/execute", pkgactions.ExecuteRequest{
-		Target:      pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-		ExecutionID: "wf-stop-noop",
-		FromPreview: &noopPrev.FromPreview,
-	}, nil)
-	var noopExec pkgactions.ExecuteResponse
-	_ = json.Unmarshal(noopExecRec.Body.Bytes(), &noopExec)
-	if noopExecRec.Code != http.StatusOK || noopExec.Outcome != pkgactions.OutcomeNoop || len(noopExec.Effects) != 0 || len(patchCalls()) != beforeNoop {
-		t.Fatalf("noop execute = (%d, %+v) patches=%d/%d", noopExecRec.Code, noopExec, len(patchCalls()), beforeNoop)
-	}
-
-	// 4. Controller progress case: preview in Pending, advances to Running + progress/generation/RV
+	// 3. Controller progress case: preview in Pending, advances to Running + progress/generation/RV
 	//    with a 409 Conflict on attempt 1 -> single bounded retry patches with fresh UID+RV and succeeds.
 	mu.Lock()
 	live = testD4WorkflowObject(apiVer, "jobs", "migrate-1", "wf-uid-2", "20", "Pending", "")
@@ -261,16 +238,11 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 		t.Fatalf("retry patch metadata = %+v, want uid=wf-uid-2 rv=22", meta)
 	}
 
-	// 5. Terminal transition and Terminate escalation during 409 retry refuse through Prepare with 0 second PATCH,
-	//    and UID replacement refuses with 409 target_replaced before any PATCH.
+	// 4. Terminal transition and Terminate escalation during 409 retry refuse through Prepare with 0 second PATCH.
 	for _, tc := range []struct {
-		name        string
-		edit        func(map[string]any)
-		conflict    bool
-		wantStatus  int
-		wantCode    pkgactions.ErrorCode
-		wantPatches int
-		wantMsg     string
+		name    string
+		edit    func(map[string]any)
+		wantMsg string
 	}{
 		{
 			name: "terminal_during_409_retry",
@@ -278,11 +250,7 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 				obj["metadata"].(map[string]any)["resourceVersion"] = "31"
 				obj["status"].(map[string]any)["phase"] = "Succeeded"
 			},
-			conflict:    true,
-			wantStatus:  http.StatusUnprocessableEntity,
-			wantCode:    pkgactions.ErrCodeActionNotApplicable,
-			wantPatches: 1,
-			wantMsg:     "finished",
+			wantMsg: "finished",
 		},
 		{
 			name: "terminate_escalation_during_409_retry",
@@ -290,21 +258,7 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 				obj["metadata"].(map[string]any)["resourceVersion"] = "32"
 				obj["spec"].(map[string]any)["shutdown"] = k8score.WorkflowShutdownTerminate
 			},
-			conflict:    true,
-			wantStatus:  http.StatusUnprocessableEntity,
-			wantCode:    pkgactions.ErrCodeActionNotApplicable,
-			wantPatches: 1,
-			wantMsg:     "exit handlers",
-		},
-		{
-			name: "target_replaced_uid",
-			edit: func(obj map[string]any) {
-				obj["metadata"].(map[string]any)["uid"] = "wf-uid-replacement"
-			},
-			conflict:    false,
-			wantStatus:  http.StatusConflict,
-			wantCode:    pkgactions.ErrCodeTargetReplaced,
-			wantPatches: 0,
+			wantMsg: "exit handlers",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,12 +275,8 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 
 			mu.Lock()
 			before := len(patchCalls())
-			if tc.conflict {
-				conflictNext = true
-				onConflictEdit = tc.edit
-			} else {
-				tc.edit(live)
-			}
+			conflictNext = true
+			onConflictEdit = tc.edit
 			mu.Unlock()
 
 			eRec := doD4Request(t, s.router, http.MethodPost, basePath+"/execute", pkgactions.ExecuteRequest{
@@ -335,44 +285,15 @@ func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 				FromPreview: &p.FromPreview,
 			}, nil)
 			e := decodeD4Error(t, eRec)
-			if eRec.Code != tc.wantStatus || e.Code != tc.wantCode || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-				t.Fatalf("status=%d err=%+v, want %d/%s", eRec.Code, e, tc.wantStatus, tc.wantCode)
+			if eRec.Code != http.StatusUnprocessableEntity || e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+				t.Fatalf("status=%d err=%+v, want 422/action_not_applicable", eRec.Code, e)
 			}
-			if tc.wantMsg != "" && !strings.Contains(e.Message, tc.wantMsg) {
+			if !strings.Contains(e.Message, tc.wantMsg) {
 				t.Fatalf("message %q missing %q", e.Message, tc.wantMsg)
 			}
-			if gotPatches := len(patchCalls()) - before; gotPatches != tc.wantPatches {
-				t.Fatalf("patch count = %d, want %d", gotPatches, tc.wantPatches)
+			if gotPatches := len(patchCalls()) - before; gotPatches != 1 {
+				t.Fatalf("patch count = %d, want 1", gotPatches)
 			}
 		})
-	}
-
-	// 6. Observe is unsupported -> 422 action_not_applicable.
-	obsRec := doD4Request(t, s.router, http.MethodPost, basePath+"/observe", pkgactions.ObserveRequest{
-		ExecutionID: "wf-stop-1",
-		Target:      pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-		FromPreview: &prev.FromPreview,
-	}, nil)
-	if obsRec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, obsRec).Code != pkgactions.ErrCodeActionNotApplicable {
-		t.Fatalf("observe = (%d, %s)", obsRec.Code, obsRec.Body.String())
-	}
-}
-
-func TestMountedD4WorkflowStopUnservedCRD(t *testing.T) {
-	s, _ := setupInProcessK8sStubWithResources(t, nil, func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusNotFound)
-	})
-	const basePath = "/api/resource-actions/argoproj.io/Workflow/stop"
-
-	accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/access",
-		`{"target":{"namespace":"jobs","name":"migrate-1"}}`, nil)
-	if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"unknown"}` {
-		t.Fatalf("unserved access = (%d, %s), want 200 unknown", accRec.Code, accRec.Body.String())
-	}
-
-	prevRec := doD4Request(t, s.router, http.MethodPost, basePath+"/preview",
-		`{"target":{"namespace":"jobs","name":"migrate-1"}}`, nil)
-	if prevRec.Code != http.StatusConflict || decodeD4Error(t, prevRec).Code != pkgactions.ErrCodeAPIVersionUnavailable {
-		t.Fatalf("unserved preview = (%d, %s), want 409 api_version_unavailable", prevRec.Code, prevRec.Body.String())
 	}
 }

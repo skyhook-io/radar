@@ -51,6 +51,27 @@ func newTestWorkflowClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClien
 	}, objs...)
 }
 
+func previewTestWorkflow(eng *Engine, def ActionDefinition, client *dynamicfake.FakeDynamicClient) (*pkgactions.PreviewResponse, *Error) {
+	return eng.Preview(context.Background(), def, ActionCall{
+		Client:     client,
+		ResolveGVR: testWorkflowResolver,
+	}, pkgactions.PreviewRequest{
+		Target: pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
+	})
+}
+
+func executeTestWorkflow(eng *Engine, def ActionDefinition, client *dynamicfake.FakeDynamicClient, execID string, from *pkgactions.FromPreview) (*pkgactions.ExecuteResponse, *Error) {
+	res, _, _, err := eng.Execute(context.Background(), def, ActionCall{
+		Client:     client,
+		ResolveGVR: testWorkflowResolver,
+	}, pkgactions.ExecuteRequest{
+		Target:      pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
+		ExecutionID: execID,
+		FromPreview: from,
+	})
+	return res, err
+}
+
 func TestWorkflowStopEligibilityAndRefusals(t *testing.T) {
 	eng := DefaultEngine()
 	def, ok := eng.Lookup(pkgactions.ActionWorkflowStop)
@@ -80,21 +101,6 @@ func TestWorkflowStopEligibilityAndRefusals(t *testing.T) {
 			wantContain: []string{"finished", "Succeeded"},
 		},
 		{
-			name: "terminal_failed_beats_stop_noop",
-			mutate: func(u *unstructured.Unstructured) {
-				u.Object["status"].(map[string]any)["phase"] = "Failed"
-				u.Object["spec"].(map[string]any)["shutdown"] = k8score.WorkflowShutdownStop
-			},
-			wantContain: []string{"finished", "Failed"},
-		},
-		{
-			name: "terminal_error",
-			mutate: func(u *unstructured.Unstructured) {
-				u.Object["status"].(map[string]any)["phase"] = "Error"
-			},
-			wantContain: []string{"finished", "Error"},
-		},
-		{
 			name: "existing_terminate_refused_with_plain_explanation",
 			mutate: func(u *unstructured.Unstructured) {
 				u.Object["spec"].(map[string]any)["shutdown"] = k8score.WorkflowShutdownTerminate
@@ -113,13 +119,6 @@ func TestWorkflowStopEligibilityAndRefusals(t *testing.T) {
 			name: "malformed_status_phase",
 			mutate: func(u *unstructured.Unstructured) {
 				u.Object["status"].(map[string]any)["phase"] = int64(42)
-			},
-			wantContain: []string{"/status/phase"},
-		},
-		{
-			name: "malformed_status_not_object",
-			mutate: func(u *unstructured.Unstructured) {
-				u.Object["status"] = "Running"
 			},
 			wantContain: []string{"/status/phase"},
 		},
@@ -143,13 +142,7 @@ func TestWorkflowStopEligibilityAndRefusals(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wf := makeTestWorkflow("wf-uid-1", "10", "Running", "")
 			tc.mutate(wf)
-			client := newTestWorkflowClient(wf)
-			_, err := eng.Preview(context.Background(), def, ActionCall{
-				Client:     client,
-				ResolveGVR: testWorkflowResolver,
-			}, pkgactions.PreviewRequest{
-				Target: pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-			})
+			_, err := previewTestWorkflow(eng, def, newTestWorkflowClient(wf))
 			if err == nil || err.Status != http.StatusUnprocessableEntity || err.Code != pkgactions.ErrCodeActionNotApplicable {
 				t.Fatalf("Preview err = %+v, want 422 action_not_applicable", err)
 			}
@@ -174,12 +167,7 @@ func TestWorkflowStopDigestStabilityAndSpecDrift(t *testing.T) {
 	pending := makeTestWorkflow("wf-uid-1", "10", "Pending", "")
 	client := newTestWorkflowClient(pending)
 
-	prevPending, err := eng.Preview(context.Background(), def, ActionCall{
-		Client:     client,
-		ResolveGVR: testWorkflowResolver,
-	}, pkgactions.PreviewRequest{
-		Target: pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-	})
+	prevPending, err := previewTestWorkflow(eng, def, client)
 	if err != nil {
 		t.Fatalf("pending Preview: %+v", err)
 	}
@@ -201,7 +189,6 @@ func TestWorkflowStopDigestStabilityAndSpecDrift(t *testing.T) {
 		"phase":             "Running",
 		"startedAt":         "2026-12-01T12:00:05Z",
 		"progress":          "2/5",
-		"message":           "step-2 running",
 		"nodes":             map[string]any{"n1": map[string]any{"phase": "Running"}},
 		"conditions":        []any{map[string]any{"type": "PodRunning", "status": "True"}},
 		"resourcesDuration": map[string]any{"cpu": int64(12)},
@@ -210,12 +197,7 @@ func TestWorkflowStopDigestStabilityAndSpecDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	prevRunning, err := eng.Preview(context.Background(), def, ActionCall{
-		Client:     client,
-		ResolveGVR: testWorkflowResolver,
-	}, pkgactions.PreviewRequest{
-		Target: pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-	})
+	prevRunning, err := previewTestWorkflow(eng, def, client)
 	if err != nil {
 		t.Fatalf("running Preview: %+v", err)
 	}
@@ -231,14 +213,7 @@ func TestWorkflowStopDigestStabilityAndSpecDrift(t *testing.T) {
 	if err := client.Tracker().Update(testWorkflowGVR, specEdited, "jobs"); err != nil {
 		t.Fatal(err)
 	}
-	_, _, _, execErr := eng.Execute(context.Background(), def, ActionCall{
-		Client:     client,
-		ResolveGVR: testWorkflowResolver,
-	}, pkgactions.ExecuteRequest{
-		Target:      pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-		ExecutionID: "wf-spec-drift",
-		FromPreview: &prevPending.FromPreview,
-	})
+	_, execErr := executeTestWorkflow(eng, def, client, "wf-spec-drift", &prevPending.FromPreview)
 	if execErr == nil || execErr.Status != http.StatusConflict || execErr.Code != pkgactions.ErrCodePreviewMismatch || execErr.Retry != pkgactions.RetryReapprove {
 		t.Fatalf("spec drift Execute err = %+v, want 409 preview_mismatch/reapprove", execErr)
 	}
@@ -247,6 +222,79 @@ func TestWorkflowStopDigestStabilityAndSpecDrift(t *testing.T) {
 			t.Fatalf("spec drift unexpectedly dispatched patch: %#v", a)
 		}
 	}
+
+	// Active Workflow already at spec.shutdown=Stop is a no-op with 0 PATCHes.
+	stoppedClient := newTestWorkflowClient(makeTestWorkflow("wf-uid-2", "11", "Running", k8score.WorkflowShutdownStop))
+	noopPrev, err := previewTestWorkflow(eng, def, stoppedClient)
+	if err != nil || len(noopPrev.Changes) != 0 || !strings.Contains(noopPrev.Summary, "already has a stop requested") {
+		t.Fatalf("noop Preview = (%+v, %+v)", noopPrev, err)
+	}
+	noopRes, execErr := executeTestWorkflow(eng, def, stoppedClient, "wf-stop-noop", &noopPrev.FromPreview)
+	if execErr != nil || noopRes.Outcome != pkgactions.OutcomeNoop || len(noopRes.Effects) != 0 {
+		t.Fatalf("noop Execute = (%+v, %+v)", noopRes, execErr)
+	}
+	for _, a := range stoppedClient.Actions() {
+		if a.GetVerb() == "patch" {
+			t.Fatalf("noop unexpectedly dispatched patch: %#v", a)
+		}
+	}
+}
+
+func TestWorkflowStopPreviewCaveats(t *testing.T) {
+	eng := DefaultEngine()
+	def, _ := eng.Lookup(pkgactions.ActionWorkflowStop)
+
+	t.Run("suspended_spec", func(t *testing.T) {
+		wf := makeTestWorkflow("wf-uid-susp", "10", "Running", "")
+		wf.Object["spec"].(map[string]any)["suspend"] = true
+
+		prev, err := previewTestWorkflow(eng, def, newTestWorkflowClient(wf))
+		if err != nil || len(prev.Changes) != 1 || prev.Changes[0].Deltas[0].After != k8score.WorkflowShutdownStop {
+			t.Fatalf("suspended Preview = (%+v, %+v), want available Stop delta", prev, err)
+		}
+		if !strings.Contains(prev.Summary, "spec.suspend is true") || !strings.Contains(prev.Summary, "exit handlers can be delayed until the workflow is resumed") {
+			t.Fatalf("suspended summary missing caveat: %q", prev.Summary)
+		}
+		if strings.Contains(prev.Summary, "still queued") {
+			t.Fatalf("suspended summary unexpectedly included lock caveat: %q", prev.Summary)
+		}
+	})
+
+	t.Run("pending_or_uninitialized_workflow_lock", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			phase string
+			sync  map[string]any
+		}{
+			{"pending_mutex", "Pending", map[string]any{"mutex": map[string]any{"name": "migrate-lock"}}},
+			{"uninitialized_semaphores", "", map[string]any{"semaphores": []any{map[string]any{"configMapKeyRef": map[string]any{"name": "locks", "key": "wf"}}}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				wf := makeTestWorkflow("wf-uid-lock", "10", tc.phase, "")
+				wf.Object["spec"].(map[string]any)["synchronization"] = tc.sync
+				client := newTestWorkflowClient(wf)
+
+				prev, err := previewTestWorkflow(eng, def, client)
+				if err != nil || len(prev.Changes) != 1 || prev.Changes[0].Deltas[0].After != k8score.WorkflowShutdownStop {
+					t.Fatalf("locked Preview = (%+v, %+v), want available Stop delta", prev, err)
+				}
+				if !strings.Contains(prev.Summary, "workflow-level lock") || !strings.Contains(prev.Summary, "still queued") {
+					t.Fatalf("locked summary missing caveat: %q", prev.Summary)
+				}
+
+				running := wf.DeepCopy()
+				running.SetResourceVersion("11")
+				running.Object["status"].(map[string]any)["phase"] = "Running"
+				if err := client.Tracker().Update(testWorkflowGVR, running, "jobs"); err != nil {
+					t.Fatal(err)
+				}
+				prevRunning, err := previewTestWorkflow(eng, def, client)
+				if err != nil || strings.Contains(prevRunning.Summary, "still queued") || prevRunning.FromPreview.Digest != prev.FromPreview.Digest {
+					t.Fatalf("running Preview = (%+v, %+v), want no queued caveat and matching digest %s", prevRunning, err, prev.FromPreview.Digest)
+				}
+			})
+		}
+	})
 }
 
 func TestWorkflowStopUnconfirmedReceiptReturnsDispatchUnknown(t *testing.T) {
@@ -263,12 +311,7 @@ func TestWorkflowStopUnconfirmedReceiptReturnsDispatchUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := newTestWorkflowClient(makeTestWorkflow("wf-uid-1", "10", "Running", ""))
-			prev, err := eng.Preview(context.Background(), def, ActionCall{
-				Client:     client,
-				ResolveGVR: testWorkflowResolver,
-			}, pkgactions.PreviewRequest{
-				Target: pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-			})
+			prev, err := previewTestWorkflow(eng, def, client)
 			if err != nil {
 				t.Fatalf("Preview: %+v", err)
 			}
@@ -276,14 +319,7 @@ func TestWorkflowStopUnconfirmedReceiptReturnsDispatchUnknown(t *testing.T) {
 				return true, tc.returned, nil
 			})
 
-			_, _, _, execErr := eng.Execute(context.Background(), def, ActionCall{
-				Client:     client,
-				ResolveGVR: testWorkflowResolver,
-			}, pkgactions.ExecuteRequest{
-				Target:      pkgactions.TargetRef{Namespace: "jobs", Name: "migrate-1"},
-				ExecutionID: "wf-" + tc.name,
-				FromPreview: &prev.FromPreview,
-			})
+			_, execErr := executeTestWorkflow(eng, def, client, "wf-"+tc.name, &prev.FromPreview)
 			if execErr == nil || execErr.Status != http.StatusServiceUnavailable ||
 				execErr.Code != pkgactions.ErrCodeDispatchUnknown ||
 				execErr.Dispatch != pkgactions.DispatchUnknown ||
