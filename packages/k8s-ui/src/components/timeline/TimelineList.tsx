@@ -43,6 +43,10 @@ import { kindToPluralWithGroup, refToSelectedResource, apiVersionToGroup } from 
 import { pluralize } from '../../utils/pluralize'
 import { formatCompactAge } from '../../utils/format'
 
+// Tooltip's wrapper is inline-flex; a full-width row needs its display overridden inline.
+const FULL_WIDTH = { display: "flex", width: "100%" } as const;
+
+
 export type { ActivityTypeFilter, ActivityFilterKey }
 
 export interface TimelineListProps {
@@ -1072,7 +1076,7 @@ function HistoryStartDivider({ boundary }: { boundary: TimelineHistoryBoundary }
   )
   return (
     <div className="px-4 py-2">
-      {boundary.tooltip ? <Tooltip content={boundary.tooltip} wrapperClassName="block">{line}</Tooltip> : line}
+      {boundary.tooltip ? <Tooltip content={boundary.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>{line}</Tooltip> : line}
     </div>
   )
 }

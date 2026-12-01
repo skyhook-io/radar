@@ -8,6 +8,10 @@ import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { Tooltip } from "../ui/Tooltip";
 
+// Tooltip's wrapper is inline-flex; a full-width row needs its display overridden inline.
+const FULL_WIDTH = { display: "flex", width: "100%" } as const;
+
+
 /** Where recorded code history starts; a divider is drawn there when older rows are listed. */
 export interface DeploysHistoryBoundary {
   atMs: number;
@@ -221,7 +225,7 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         );
           if (!firstOlder) return row;
           return [
-            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip} wrapperClassName="block">
+            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
               <div role="separator" tabIndex={0} aria-label={historyBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
                 {historyBoundary!.label}
               </div>
