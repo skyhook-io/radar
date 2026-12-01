@@ -26,6 +26,9 @@ const (
 // mcpRunningCode is get_resource's default, cache-only summary of the commits
 // a workload's containers run. include=source carries the full evidence.
 type mcpRunningCode struct {
+	// Workload names the workload described when it is not the object read,
+	// as when diagnose is pointed at one of its Pods.
+	Workload   *resourceid.Ref       `json:"workload,omitempty"`
 	Containers []mcpRunningCodeEntry `json:"containers"`
 	Omitted    int                   `json:"omitted,omitempty"`
 	More       string                `json:"more"`
@@ -223,20 +226,29 @@ func projectMCPConfigRevision(dep *gitops.Deployment) *mcpConfigRevision {
 }
 
 // attachRunningCode adds runningCode (and configRevision when the workload's
-// GitOps manager recorded one revision) to get_resource's default answer. It
-// runs the include=source gates but reads only cached registry evidence, so a
-// default read never contacts a registry. Any refusal or failure omits both
-// fields: they are a convenience, never a reason to fail the read.
+// GitOps manager recorded one revision) to get_resource's default answer.
 func attachRunningCode(ctx context.Context, cache *k8s.ResourceCache, result map[string]any, kind, group, namespace, name string, uid types.UID) {
-	if _, _, ok := server.WorkloadSourceTarget(kind, group); !ok {
+	rc, cr := readRunningCode(ctx, cache, kind, group, namespace, name, uid)
+	if rc == nil {
 		return
+	}
+	result["runningCode"] = rc
+	if cr != nil {
+		result["configRevision"] = cr
+	}
+}
+
+// readRunningCode runs the include=source gates but reads only cached
+// registry evidence, so it never contacts a registry. Any refusal or failure
+// answers nil for both: they are a convenience, never a reason to fail the
+// read that carries them.
+func readRunningCode(ctx context.Context, cache *k8s.ResourceCache, kind, group, namespace, name string, uid types.UID) (*mcpRunningCode, *mcpConfigRevision) {
+	if _, _, ok := server.WorkloadSourceTarget(kind, group); !ok {
+		return nil, nil
 	}
 	resp, errMsg := readWorkloadSource(ctx, cache, kind, group, namespace, name, uid, true)
 	if errMsg != "" || resp == nil {
-		return
+		return nil, nil
 	}
-	result["runningCode"] = projectMCPRunningCode(resp)
-	if cr := projectMCPConfigRevision(resp.Deployment); cr != nil {
-		result["configRevision"] = cr
-	}
+	return projectMCPRunningCode(resp), projectMCPConfigRevision(resp.Deployment)
 }

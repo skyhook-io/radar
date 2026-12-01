@@ -395,3 +395,59 @@ func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
 		t.Fatalf("workload GETs = %d, want 1", gets.Load())
 	}
 }
+
+func TestDiagnoseRunningCode(t *testing.T) {
+	digestRef := "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)
+	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
+		{name: "app", image: "registry.invalid/acme/api:v1", imageID: digestRef},
+	})
+	rs.CreationTimestamp = metav1.NewTime(time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC))
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+	local := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+
+	diagnose := func(t *testing.T, ctx context.Context, kind, name string) diagnoseResponse {
+		t.Helper()
+		res, _, err := handleDiagnose(ctx, nil, diagnoseInput{diagnoseCommonInput: diagnoseCommonInput{Kind: kind, Namespace: "prod", Name: name}})
+		if err != nil {
+			t.Fatalf("diagnose %s/%s: %v", kind, name, err)
+		}
+		var got diagnoseResponse
+		if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+
+	t.Run("a Deployment carries its own running code", func(t *testing.T) {
+		got := diagnose(t, local, "deployment", "api")
+		if got.RunningCode == nil || got.RunningCode.Workload != nil {
+			t.Fatalf("runningCode = %s, want present without a workload name", mustJSON(t, got.RunningCode))
+		}
+		if e := runningCodeEntryByName(t, got.RunningCode, "app"); e.Since != "2026-11-29T08:00:00Z" {
+			t.Fatalf("app = %+v", e)
+		}
+	})
+
+	t.Run("a Pod carries its Deployment's, named", func(t *testing.T) {
+		got := diagnose(t, local, "pod", pod.Name)
+		t.Logf("runningCode: %s", mustJSON(t, got.RunningCode))
+		want := resourceid.NewRef("apps", "Deployment", "prod", "api")
+		if got.RunningCode == nil || got.RunningCode.Workload == nil || *got.RunningCode.Workload != want {
+			t.Fatalf("runningCode = %s, want the Deployment's", mustJSON(t, got.RunningCode))
+		}
+	})
+
+	t.Run("a caller who cannot get the Deployment gets none", func(t *testing.T) {
+		getPermCache().Invalidate()
+		t.Cleanup(getPermCache().Invalidate)
+		ctx := withRestrictedUser(t, "pod-only", []string{"prod"})
+		perms := getPermCache().Get("pod-only", nil)
+		perms.SetCanI("get", "", "pods", "prod", true)
+		perms.SetCanI("list", "", "pods", "prod", true)
+		perms.SetCanI("get", "apps", "deployments", "prod", false)
+		got := diagnose(t, ctx, "pod", pod.Name)
+		if got.RunningCode != nil || got.ConfigRevision != nil {
+			t.Fatalf("runningCode = %s, want omitted", mustJSON(t, got.RunningCode))
+		}
+	})
+}
