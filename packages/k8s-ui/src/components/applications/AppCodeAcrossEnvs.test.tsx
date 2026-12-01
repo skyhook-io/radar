@@ -244,7 +244,8 @@ describe('ApplicationDeploys code rows', () => {
     expect(text).toContain('image set with kubectl, not from Git')
     expect(text).toContain('image set by Argo CD')
     expect(text).toContain('From ReplicaSet history')
-    expect(text).toContain('api:v42 (commit not known)')
+    // A rebuilt row names its images by tag in the change badge.
+    expect(text).toMatch(/v41→v42/)
     const sync = [...el.querySelectorAll('div')].find((d) => d.children.length > 1 && d.textContent?.includes('ddddddd') && d.textContent?.includes('image set by Argo CD'))
     expect(sync?.textContent).not.toContain('kubectl')
     expect(text.indexOf('kubectl')).toBeLessThan(text.indexOf('ddddddd'))

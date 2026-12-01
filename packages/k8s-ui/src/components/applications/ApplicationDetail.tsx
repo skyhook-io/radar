@@ -103,6 +103,8 @@ import { DeliveryRecord, historyStatusTone, sourceObjectLabel } from "./Applicat
 import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
 import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
+import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
+import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { versionListLabel } from "./AppChips";
 import { commitRepoLabel, envCommitLabel, tagIsCommit, tagsAreCommits, type AppCodeEnv } from "../../utils/app-code";
 import {
@@ -2885,6 +2887,14 @@ function ApplicationHistoryLine({
             {item.revision}
           </div>
         )}
+        {item.codeChanges?.map((change) => (
+          <div key={change.id} className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            {item.codeChanges!.length > 1 && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
+            <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+            {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+            {change.setBy && <CodeSetterNote setBy={change.setBy} />}
+          </div>
+        ))}
         {item.detail && (
           <div className="mt-1 line-clamp-2 text-sm text-theme-text-tertiary">
             {item.detail}

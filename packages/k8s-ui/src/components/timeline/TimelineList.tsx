@@ -20,6 +20,9 @@ import { rowOffset } from './timeline-row-offset'
 import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { DURATION_DISCLOSURE, prefersReducedMotion } from '../../utils/animation'
 import { DiffViewer, DiffBadge } from './DiffViewer'
+import { CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
+import { codeChangesOfEvent, type AppCodeChange } from '../../utils/app-code'
+import { formatRepoDisplayName } from '../../utils/git-provider-urls'
 import { TimelineToolbar } from './TimelineToolbar'
 import {
   matchesActivityFilter,
@@ -1030,7 +1033,27 @@ interface ActivityCardProps {
   onSelect?: () => void
 }
 
+// A running-code row's collapsed summary: the change badge where other rows
+// show their diff chip, so a code change stands out from a field change.
+function RunningCodeChips({ changes }: { changes: AppCodeChange[] }) {
+  const several = changes.length > 1
+  return (
+    <>
+      {changes.map((change) => (
+        // Its commit and Compare links open pages; they don't select the card.
+        <span key={change.id} onClick={(e) => e.stopPropagation()} className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+          {several && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
+          <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+          {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+          {change.setBy && <CodeSetterNote setBy={change.setBy} />}
+        </span>
+      ))}
+    </>
+  )
+}
+
 function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, selected, onSelect }: ActivityCardProps) {
+  const codeChanges = useMemo(() => codeChangesOfEvent(item), [item])
   const isChange = isChangeEvent(item)
   const isHistorical = isHistoricalEvent(item)
   const isWarning = item.eventType === 'Warning'
@@ -1144,7 +1167,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
                   <span className="text-sm font-medium text-theme-text-primary">
                     {isHistorical && item.reason ? item.reason : item.eventType}
                   </span>
-                  {item.diff && <DiffBadge diff={item.diff} />}
+                  {item.diff && (codeChanges.length > 0 ? <RunningCodeChips changes={codeChanges} /> : <DiffBadge diff={item.diff} />)}
                   {item.healthState && item.healthState !== 'unknown' && (
                     <span className={clsx('badge-sm', getHealthBadgeColor(item.healthState))}>
                       {item.healthState}

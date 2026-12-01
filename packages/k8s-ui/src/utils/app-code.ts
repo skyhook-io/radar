@@ -102,6 +102,7 @@ const UNKNOWN_REASON_LABEL: Record<string, string> = {
   unpaired: "repository and commit come from different sources",
   dirty_checkout: 'built from a modified checkout',
   tag_only: 'only a tag, unverified',
+  not_resolved: "commit wasn't read when the change was recorded",
 }
 
 export function unknownReasonLabel(reason: AppCodeUnknownReason): string {
@@ -505,6 +506,10 @@ export interface AppCodeSide {
   repository?: string
   revision?: string
   unknown?: string
+  /** A commit the image names that Radar can't vouch for: one flagged as
+   *  possibly inherited or unpaired (`suspect` says which), or a commit-like
+   *  image tag (`suspect` is "tag_only"). Never set with `revision`. */
+  unverified?: { value: string; suspect: string }
 }
 
 /** Who last wrote the container's image in the workload's template when Radar
@@ -550,12 +555,13 @@ interface RecordedSide {
   reconstructed?: boolean
   repository?: { value?: string; suspect?: string }
   revision?: { value?: string; suspect?: string }
+  revisionCandidate?: { value?: string }
   unknown?: string
   transition?: string
   omittedOld?: number
 }
 
-interface RecordedEvent {
+export interface RunningCodeEvent {
   id: string
   timestamp: string
   kind: string
@@ -569,7 +575,14 @@ interface RecordedEvent {
 function toSide(raw: RecordedSide): AppCodeSide {
   const revision = raw.revision?.value && !raw.revision.suspect ? raw.revision.value.toLowerCase() : undefined
   const repository = raw.repository?.value && !raw.repository.suspect ? raw.repository.value : undefined
-  return { digest: raw.digest, image: raw.image, repository, revision, unknown: raw.unknown }
+  const unverified = revision
+    ? undefined
+    : raw.revision?.value && raw.revision.suspect
+      ? { value: raw.revision.value.toLowerCase(), suspect: raw.revision.suspect }
+      : raw.revisionCandidate?.value
+        ? { value: raw.revisionCandidate.value.toLowerCase(), suspect: 'tag_only' }
+        : undefined
+  return { digest: raw.digest, image: raw.image, repository, revision, unknown: raw.unknown, ...(unverified ? { unverified } : {}) }
 }
 
 function sides(value: unknown): RecordedSide[] {
@@ -582,32 +595,51 @@ function groupOf(apiVersion: string | undefined): string {
   return apiVersion.split('/')[0]
 }
 
+export type RunningCodeFieldChange = Omit<AppCodeChange, 'id' | 'timestamp' | 'workload'>
+
+/** One recorded running.<container> field, parsed; null for any other path. */
+export function parseRunningCodeField(field: { path: string; oldValue: unknown; newValue: unknown }): RunningCodeFieldChange | null {
+  if (!field.path.startsWith('running.')) return null
+  const to = sides(field.newValue)[0]
+  if (!to) return null
+  const from = sides(field.oldValue)
+  return {
+    container: field.path.slice('running.'.length),
+    from: from.map(toSide),
+    omittedFrom: Math.max(0, ...from.map((s) => s.omittedOld ?? 0), to.omittedOld ?? 0),
+    to: toSide(to),
+    rolledBack: to.transition === 'rolled_back',
+    ...(codeSetter(to.setBy?.manager) ? { setBy: codeSetter(to.setBy?.manager) } : {}),
+    ...(to.reconstructed ? { reconstructed: true } : {}),
+  }
+}
+
+/** The running-code changes one RunningCodeChanged row records, one per container. */
+export function codeChangesOfEvent(e: RunningCodeEvent): AppCodeChange[] {
+  if (e.reason !== RUNNING_CODE_CHANGED_REASON || !e.diff) return []
+  const workload = { kind: e.kind, group: groupOf(e.apiVersion), namespace: e.namespace, name: e.name }
+  return e.diff.fields.flatMap((field) => {
+    const parsed = parseRunningCodeField(field)
+    return parsed ? [{ id: `${e.id}/${field.path}`, timestamp: e.timestamp, workload, ...parsed }] : []
+  })
+}
+
 /** The recorded running-code changes of the given workloads, newest first. */
-export function appCodeChangesFromEvents(events: RecordedEvent[], workloads: AppCodeWorkloadRef[]): AppCodeChange[] {
+export function appCodeChangesFromEvents(events: RunningCodeEvent[], workloads: AppCodeWorkloadRef[]): AppCodeChange[] {
   const wanted = new Set(workloads.map((w) => `${(w.group ?? '').toLowerCase()}/${w.kind.toLowerCase()}/${w.namespace}/${w.name}`))
   const out: AppCodeChange[] = []
   for (const e of events) {
     if (e.reason !== RUNNING_CODE_CHANGED_REASON || !e.diff) continue
     const group = groupOf(e.apiVersion)
     if (!wanted.has(`${group.toLowerCase()}/${e.kind.toLowerCase()}/${e.namespace}/${e.name}`)) continue
-    for (const field of e.diff.fields) {
-      if (!field.path.startsWith('running.')) continue
-      const to = sides(field.newValue)[0]
-      if (!to) continue
-      const from = sides(field.oldValue)
-      out.push({
-        id: `${e.id}/${field.path}`,
-        timestamp: e.timestamp,
-        workload: { kind: e.kind, group, namespace: e.namespace, name: e.name },
-        container: field.path.slice('running.'.length),
-        from: from.map(toSide),
-        omittedFrom: Math.max(0, ...from.map((s) => s.omittedOld ?? 0), to.omittedOld ?? 0),
-        to: toSide(to),
-        rolledBack: to.transition === 'rolled_back',
-        ...(codeSetter(to.setBy?.manager) ? { setBy: codeSetter(to.setBy?.manager) } : {}),
-        ...(to.reconstructed ? { reconstructed: true } : {}),
-      })
-    }
+    out.push(...codeChangesOfEvent(e))
   }
   return out.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+}
+
+/** Why a change's side names no verified commit, in words; null when it does. */
+export function codeSideUnknownText(side: AppCodeSide): string | null {
+  if (side.revision) return null
+  if (side.unverified) return unknownReasonLabel(side.unverified.suspect)
+  return unknownReasonLabel(side.unknown ?? 'no_commit_recorded')
 }

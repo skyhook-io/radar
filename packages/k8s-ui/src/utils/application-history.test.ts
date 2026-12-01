@@ -188,6 +188,11 @@ describe('buildApplicationHistoryItems', () => {
       }),
     ])
     expect(items.map((i) => i.title)).toEqual(['Running code rolled back', 'Running code changed'])
+    // The item carries the parsed change for its badge instead of the summary text.
+    const changed = items.find((i) => i.id === 'event:code')
+    expect(changed?.detail).toBeUndefined()
+    expect(changed?.codeChanges?.map((c) => [c.container, c.to.digest])).toEqual([['app', 'r@sha256:2']])
+    expect(items.find((i) => i.id === 'event:back')?.codeChanges?.[0].rolledBack).toBe(true)
   })
 
   it('keeps a code change recorded right after a sync, which folds the spec edit into the sync', () => {
@@ -214,7 +219,8 @@ describe('buildApplicationHistoryItems', () => {
       }),
     ])
     const code = items.find((i) => i.id === 'event:code')
-    expect(code?.detail).toContain('after the image edit at')
+    // The badge replaces the summary text, so the note now starts the detail line.
+    expect(code?.detail).toMatch(/^After the image edit at /)
     expect(items.find((i) => i.id === 'event:edit')?.detail ?? '').not.toContain('after the image edit')
   })
 

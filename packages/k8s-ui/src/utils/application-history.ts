@@ -1,7 +1,7 @@
 import type { ResourceRef, TimelineEvent } from '../types/core'
 import { getKindLabel } from './api-resources'
 import type { AppHistory, AppHistoryAnchor, AppSourceRef } from './applications'
-import { RUNNING_CODE_CHANGED_REASON } from './app-code'
+import { codeChangesOfEvent, RUNNING_CODE_CHANGED_REASON, type AppCodeChange } from './app-code'
 import { isProblematicEvent } from './resource-hierarchy'
 
 export type ApplicationHistoryCategory = 'deployment' | 'change' | 'problem'
@@ -21,6 +21,8 @@ export interface ApplicationHistoryItem {
   count?: number
   resource?: ResourceRef
   sourceRef?: AppSourceRef
+  /** The running-code changes a RunningCodeChanged row records. */
+  codeChanges?: AppCodeChange[]
 }
 
 const ROOT_RUNTIME_KINDS = new Set([
@@ -196,14 +198,17 @@ function historyEventItem(event: TimelineEvent): ApplicationHistoryItem | null {
         name: event.name,
         group: event.apiVersion?.includes('/') ? event.apiVersion.split('/')[0] : undefined,
       }
+  // A code change shows its badge; the summary text would repeat it.
+  const codeChanges = !problem ? codeChangesOfEvent(event) : []
   return {
     id: `event:${event.id}`,
     category: problem ? 'problem' : 'change',
     title: eventTitle(event, problem),
     timestamp: event.timestamp,
-    detail: eventDetail(event),
+    detail: codeChanges.length > 0 ? undefined : eventDetail(event),
     count: event.count,
     resource,
+    ...(codeChanges.length > 0 ? { codeChanges } : {}),
   }
 }
 

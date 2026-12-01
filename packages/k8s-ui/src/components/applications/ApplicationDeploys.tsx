@@ -3,8 +3,9 @@ import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } 
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
-import { buildCommitCompareUrl, repoIdentity, type AppCodeChange, type AppCodeSetter, type AppCodeSide } from "../../utils/app-code";
-import { buildCommitBrowseUrl, formatRepoDisplayName, shortCommitSha } from "../../utils/git-provider-urls";
+import type { AppCodeChange, AppCodeSetter } from "../../utils/app-code";
+import { formatRepoDisplayName } from "../../utils/git-provider-urls";
+import { CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 
 export interface ApplicationDeploysProps {
   records: AppHistoryAnchor[];
@@ -88,67 +89,21 @@ export function DeliveryRecord({ record, source, onOpenSource }: {
   );
 }
 
-function CodeSideLabel({ side }: { side: AppCodeSide }) {
-  if (side.revision) {
-    const href = buildCommitBrowseUrl(side.repository, side.revision);
-    const label = shortCommitSha(side.revision);
-    return href ? (
-      <a href={href} target="_blank" rel="noopener noreferrer" className="font-mono text-accent-text hover:underline">{label}</a>
-    ) : (
-      <span className="font-mono">{label}</span>
-    );
-  }
-  const digest = side.digest?.split("@").pop()?.replace(/^sha256:/, "").slice(0, 12);
-  const imageName = !digest && side.image ? side.image.split("/").pop() : undefined;
-  return <span className="text-theme-text-tertiary" title={side.digest || side.image}>{digest ? `image ${digest}` : imageName ?? "image"} (commit not known)</span>;
-}
-
-const SETTER_NAME: Record<string, string> = { argocd: "Argo CD", flux: "Flux", helm: "Helm" };
-
-function SetterNote({ setBy, gitops }: { setBy: AppCodeSetter; gitops: boolean }) {
-  if (setBy.by === "kubectl") {
-    return (
-      <span className={gitops ? `${CHIP} ${CHIP_TONE.amber}` : "text-xs text-theme-text-tertiary"}>
-        image set with kubectl{gitops ? ", not from Git" : ""}
-      </span>
-    );
-  }
-  return <span className="text-xs text-theme-text-tertiary">image set by {SETTER_NAME[setBy.by] ?? setBy.manager}</span>;
-}
-
 export function CodeChangeRow({ change, multiWorkload, showContainer = false, gitops = false, nested = false }: { change: AppCodeChange; multiWorkload?: boolean; showContainer?: boolean; gitops?: boolean; nested?: boolean }) {
-  const to = change.to;
-  const single = change.from.length === 1 ? change.from[0] : undefined;
-  const compare = single?.revision && to.revision && single.repository && to.repository &&
-    repoIdentity(single.repository) === repoIdentity(to.repository)
-    ? buildCommitCompareUrl(to.repository, single.revision, to.revision)
-    : undefined;
-  const repo = to.repository ? formatRepoDisplayName(to.repository) : "";
+  const repo = change.to.repository ? formatRepoDisplayName(change.to.repository) : "";
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-theme-border bg-theme-elevated/40 py-3 text-sm last:border-0 ${nested ? "ml-8 border-l-2 pl-3 pr-4" : "px-4"}`}>
-      <span className={`${CHIP} ${CHIP_TONE.sky}`}>Code</span>
       {multiWorkload && <span className="font-medium text-theme-text-primary">{change.workload.name}</span>}
-      <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 text-theme-text-secondary">
-        {change.from.length === 0 ? (
-          <span className="text-theme-text-tertiary">started</span>
-        ) : (
-          change.from.map((side, i) => (
-            <span key={`${side.digest ?? ""}${i}`} className="inline-flex items-center gap-1">
-              {i > 0 && ", "}
-              <CodeSideLabel side={side} />
-            </span>
-          ))
-        )}
-        {change.omittedFrom > 0 && <span className="text-theme-text-tertiary">+{change.omittedFrom} more</span>}
-        <span aria-hidden>→</span>
-        <CodeSideLabel side={to} />
-        {repo && <span className="text-theme-text-tertiary">{repo}</span>}
-        {change.container && (multiWorkload || showContainer) && <span className="text-theme-text-tertiary">· {change.container}</span>}
-      </span>
+      <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
+      {(repo || (change.container && (multiWorkload || showContainer))) && (
+        <span className="min-w-0 text-xs text-theme-text-tertiary">
+          {repo}
+          {change.container && (multiWorkload || showContainer) && `${repo ? " " : ""}· ${change.container}`}
+        </span>
+      )}
       {change.rolledBack && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>Rolled back</span>}
       {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
-      {change.setBy && <SetterNote setBy={change.setBy} gitops={gitops} />}
-      {compare && <SourceLink href={compare}>Compare</SourceLink>}
+      {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
       <time dateTime={change.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(change.timestamp).toLocaleString()}</time>
     </div>
   );
