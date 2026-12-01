@@ -320,13 +320,6 @@ func TestReconstructedImageChanges_SkipsWhatReplicaSetsCannotDate(t *testing.T) 
 			rss:  []*appsv1.ReplicaSet{rs("a", 1, reconstructBase, 0, "x:1"), rs("c", 3, reconstructBase.Add(2*time.Hour), 1, "x:3")},
 		},
 		{
-			name: "a rollback renumbers an older ReplicaSet",
-			rss: []*appsv1.ReplicaSet{
-				rs("b", 2, reconstructBase.Add(time.Hour), 0, "x:2"),
-				rs("a", 3, reconstructBase, 1, "x:1"),
-			},
-		},
-		{
 			name: "a rollout still in progress is left to the live tracker",
 			rss:  []*appsv1.ReplicaSet{rs("a", 1, reconstructBase, 2, "x:1"), rs("b", 2, reconstructBase.Add(time.Hour), 1, "x:2")},
 		},
@@ -350,6 +343,98 @@ func TestReconstructedImageChanges_SkipsWhatReplicaSetsCannotDate(t *testing.T) 
 				t.Fatalf("changes = %+v, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReconstructedImageChanges_ReusedReplicaSetIsApproximate(t *testing.T) {
+	dep := reconstructDeployment()
+	rs := func(name string, revision int, created time.Time, replicas int32, image string, history string) *appsv1.ReplicaSet {
+		r := reconstructRS(name, "uid-"+name, revision, created, replicas, apiContainer(image))
+		if history != "" {
+			r.Annotations[deploymentRevisionHistoryAnnotation] = history
+		}
+		return r
+	}
+	t1, t2 := reconstructBase, reconstructBase.Add(time.Hour)
+	cases := []struct {
+		name        string
+		rss         []*appsv1.ReplicaSet
+		at          time.Time
+		approximate bool
+	}{
+		{
+			// a (rev 1) → b (rev 2) → back to a, renumbered 3: the rollback came
+			// after b existed, and a's creation time is an hour too early.
+			name:        "a rollback to an older ReplicaSet is timed at the one it left",
+			rss:         []*appsv1.ReplicaSet{rs("b", 2, t2, 0, "x:2", ""), rs("a", 3, t1, 1, "x:1", "1")},
+			at:          t2,
+			approximate: true,
+		},
+		{
+			// a (1) → b (2) → a (3) → b (4): b is newer than a but was reused,
+			// so its creation time is not when it last took over.
+			name:        "a reused ReplicaSet created after the older one is timed at its own creation",
+			rss:         []*appsv1.ReplicaSet{rs("a", 3, t1, 0, "x:1", "1"), rs("b", 4, t2, 1, "x:2", "2")},
+			at:          t2,
+			approximate: true,
+		},
+		{
+			name: "a ReplicaSet created for its revision is exact",
+			rss:  []*appsv1.ReplicaSet{rs("a", 1, t1, 0, "x:1", ""), rs("b", 2, t2, 1, "x:2", "")},
+			at:   t2,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := reconstructedImageChanges(deploymentRevisions(dep, tc.rss))
+			if len(got) != 1 || !got[0].at.Equal(tc.at) || got[0].approximate != tc.approximate {
+				t.Fatalf("changes = %+v, want one at %s approximate=%v", got, tc.at, tc.approximate)
+			}
+		})
+	}
+}
+
+func TestRunningCodeReconstruct_RollbackRowIsApproximate(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeSQLite, Path: filepath.Join(t.TempDir(), "timeline.db")}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+	v42At := reconstructBase.Add(time.Hour)
+	reused := reconstructRS("api-41", "rs-41", 3, reconstructBase, 2, apiContainer("ghcr.io/acme/api:v41"))
+	reused.Annotations[deploymentRevisionHistoryAnnotation] = "1"
+	cache := newTestRunningCodeCache(t,
+		reconstructDeployment(),
+		reused,
+		reconstructRS("api-42", "rs-42", 2, v42At, 0, apiContainer("ghcr.io/acme/api:v42")),
+	)
+
+	for range 2 {
+		var synced atomic.Bool
+		tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{rollbackCheckInterval: 5 * time.Millisecond, now: func() time.Time { return reconstructNow }})
+		startReconstruction(t, tracker, &synced)
+		tracker.stop()
+		<-tracker.done
+	}
+
+	rows := runningCodeRows(t, binding)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want the one rollback after two restarts: %+v", len(rows), rows)
+	}
+	row := rows[0]
+	if !row.Timestamp.Equal(v42At) || row.Message != "api: v42 → v41 (from ReplicaSet history, time approximate)" {
+		t.Fatalf("row at %s %q, want the lower bound %s and the approximate summary", row.Timestamp, row.Message, v42At)
+	}
+	_, _, newSide := decodeFieldSides(t, row)
+	if !newSide.Reconstructed || !newSide.ApproximateTime || !RunningCodeTimeApproximate(row) {
+		t.Fatalf("new side = %+v, want reconstructed and approximateTime", newSide)
+	}
+	if row.ID != "running-code/replicaset/dep-uid/api/rs-41/3" {
+		t.Fatalf("ID = %q", row.ID)
 	}
 }
 

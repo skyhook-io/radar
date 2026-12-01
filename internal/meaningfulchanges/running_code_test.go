@@ -167,3 +167,57 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 		t.Fatalf("ConfigMap query returned %+v", cm.Changes)
 	}
 }
+
+func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	store := timeline.GetStore()
+	now := time.Now().UTC()
+	row := func(id, oldImage, newImage string, at time.Time, approximate bool) timeline.TimelineEvent {
+		return timeline.TimelineEvent{
+			ID:             id,
+			Timestamp:      at,
+			Source:         timeline.SourceHistorical,
+			ClusterContext: k8s.ActiveClusterContext(),
+			Kind:           "Deployment",
+			APIVersion:     "apps/v1",
+			Namespace:      "shop",
+			Name:           "api",
+			UID:            "dep-api",
+			EventType:      timeline.EventTypeUpdate,
+			Reason:         timeline.ReasonRunningCodeChanged,
+			Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{
+				Path:     "running.api",
+				OldValue: []k8s.RunningCodeSide{{Image: oldImage}},
+				NewValue: k8s.RunningCodeSide{Image: newImage, Reconstructed: true, ApproximateTime: approximate},
+			}}},
+		}
+	}
+	for _, e := range []timeline.TimelineEvent{
+		row("exact", "ghcr.io/acme/api:v41", "ghcr.io/acme/api:v42", now.Add(-3*time.Hour), false),
+		// The newest by row time, but only a lower bound.
+		row("approximate", "ghcr.io/acme/api:v42", "ghcr.io/acme/api:v41", now.Add(-time.Hour), true),
+	} {
+		if err := store.Append(context.Background(), e); err != nil {
+			t.Fatalf("append %s: %v", e.ID, err)
+		}
+	}
+
+	res, err := Recent(context.Background(), Query{Namespaces: []string{"shop"}, Kinds: []string{"Deployment"}, Name: "api", Since: 24 * time.Hour, Limit: 10})
+	if err != nil {
+		t.Fatalf("Recent: %v", err)
+	}
+	if len(res.Changes) != 1 || res.Changes[0].Timestamp != now.Add(-3*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("changes = %+v, want only the exactly timed v41 → v42", res.Changes)
+	}
+	forResource, _, err := RecentForResource(context.Background(), "Deployment", "shop", "api", 24*time.Hour, 10, DefaultFieldLimit, Viewer{})
+	if err != nil {
+		t.Fatalf("RecentForResource: %v", err)
+	}
+	if len(forResource) != 1 || forResource[0].Timestamp != now.Add(-3*time.Hour).Format(time.RFC3339) {
+		t.Fatalf("resource changes = %+v, want only the exactly timed one", forResource)
+	}
+}

@@ -85,6 +85,9 @@ type RunningCodeSide struct {
 	// Reconstructed marks a change rebuilt from a Deployment's ReplicaSets
 	// rather than observed as its Pods started.
 	Reconstructed bool `json:"reconstructed,omitempty"`
+	// ApproximateTime marks a rebuilt change whose row time is only the
+	// earliest it could have happened, not when it did.
+	ApproximateTime bool `json:"approximateTime,omitempty"`
 }
 
 // RunningCodeSetter is the field manager that last wrote the container's image

@@ -35,6 +35,7 @@ const (
 	runningCodeReconstructCapacityShare = 20
 	deploymentRevisionAnnotation        = "deployment.kubernetes.io/revision"
 	runningCodeReconstructedSuffix      = " (from ReplicaSet history)"
+	runningCodeApproximateSuffix        = " (from ReplicaSet history, time approximate)"
 )
 
 // RunningCodeCachedSource answers a pod template's image from source reads
@@ -77,6 +78,12 @@ type reconstructedImageChange struct {
 	newImage  string
 	older     *appsv1.ReplicaSet
 	newer     *appsv1.ReplicaSet
+	// newerRevision tells apart the rows of a ReplicaSet reused more than once.
+	newerRevision int64
+	// at is when the change happened, or with approximate only the earliest
+	// it can have.
+	at          time.Time
+	approximate bool
 }
 
 // deploymentRevisions returns the ReplicaSets the Deployment controls, oldest
@@ -105,12 +112,18 @@ func deploymentRevisions(dep *appsv1.Deployment, replicaSets []*appsv1.ReplicaSe
 
 // reconstructedImageChanges pairs consecutive revisions and reports each
 // container whose image changed between them. A pair is skipped when its
-// change time or its order is not what the ReplicaSets say:
+// order is not what the ReplicaSets say:
 //   - a missing revision between them (the change went through another one)
-//   - a newer ReplicaSet created before the older one: a rollback renumbers
-//     the ReplicaSet it returns to, which keeps its first creation time
 //   - an older ReplicaSet that still has replicas: the rollout is not over,
 //     and the running-code tracker records it as the new Pods start
+//
+// A newer ReplicaSet that a rollback reused (it carries a revision history,
+// or was created before the older one) keeps its first creation time, which
+// says nothing about when the rollback happened. Its change is kept as
+// approximate, timed at the later of the two creation times: the rollback
+// came after the older revision's ReplicaSet existed (it is the revision
+// being rolled back from) and after the newer one did, and nothing recorded
+// narrows it further.
 func reconstructedImageChanges(revs []replicaSetRevision) []reconstructedImageChange {
 	var out []reconstructedImageChange
 	for i := 1; i < len(revs); i++ {
@@ -118,8 +131,11 @@ func reconstructedImageChanges(revs []replicaSetRevision) []reconstructedImageCh
 		if newer.revision != older.revision+1 {
 			continue
 		}
-		if newer.rs.CreationTimestamp.Before(&older.rs.CreationTimestamp) {
-			continue
+		_, reused := newer.rs.Annotations[deploymentRevisionHistoryAnnotation]
+		reused = reused || newer.rs.CreationTimestamp.Before(&older.rs.CreationTimestamp)
+		at := newer.rs.CreationTimestamp.Time
+		if reused && older.rs.CreationTimestamp.After(at) {
+			at = older.rs.CreationTimestamp.Time
 		}
 		if (older.rs.Spec.Replicas != nil && *older.rs.Spec.Replicas > 0) || older.rs.Status.Replicas > 0 {
 			continue
@@ -134,11 +150,14 @@ func reconstructedImageChanges(revs []replicaSetRevision) []reconstructedImageCh
 				continue
 			}
 			out = append(out, reconstructedImageChange{
-				container: c.Name,
-				oldImage:  oldImage,
-				newImage:  c.Image,
-				older:     older.rs,
-				newer:     newer.rs,
+				container:     c.Name,
+				oldImage:      oldImage,
+				newImage:      c.Image,
+				older:         older.rs,
+				newer:         newer.rs,
+				newerRevision: newer.revision,
+				at:            at,
+				approximate:   reused,
 			})
 		}
 	}
@@ -275,11 +294,10 @@ func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deploy
 		}
 		changes := reconstructedImageChanges(deploymentRevisions(dep, byOwner[string(dep.UID)]))
 		changes = slices.DeleteFunc(changes, func(c reconstructedImageChange) bool {
-			at := c.newer.CreationTimestamp.Time
-			return at.IsZero() || at.Before(since)
+			return c.at.IsZero() || c.at.Before(since)
 		})
 		slices.SortStableFunc(changes, func(a, b reconstructedImageChange) int {
-			return b.newer.CreationTimestamp.Compare(a.newer.CreationTimestamp.Time)
+			return b.at.Compare(a.at)
 		})
 		if len(changes) > runningCodeReconstructPerDeployment {
 			changes = changes[:runningCodeReconstructPerDeployment]
@@ -300,7 +318,7 @@ func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deploy
 		return recorded[string(p.dep.UID)][reconstructedChangeKey(p.change.container, p.change.oldImage, p.change.newImage)]
 	})
 	slices.SortStableFunc(pending, func(a, b pendingReconstructedChange) int {
-		return b.change.newer.CreationTimestamp.Compare(a.change.newer.CreationTimestamp.Time)
+		return b.change.at.Compare(a.change.at)
 	})
 	if len(pending) > maxRows {
 		if !t.reconstructCapLogged {
@@ -438,8 +456,13 @@ func (t *runningCodeTracker) buildReconstructedEvent(dep *appsv1.Deployment, cha
 	newSide := t.reconstructedSide(dep, change.newer, change.newImage)
 	newSide.Transition = string(RunningCodeTransitionStarted)
 	newSide.Reconstructed = true
+	newSide.ApproximateTime = change.approximate
 
 	summary := formatReconstructedSummary(change.container, oldSide, newSide)
+	id := fmt.Sprintf("running-code/replicaset/%s/%s/%s", dep.UID, change.container, change.newer.UID)
+	if change.approximate {
+		id = fmt.Sprintf("%s/%d", id, change.newerRevision)
+	}
 
 	var (
 		owner         *timeline.OwnerInfo
@@ -455,8 +478,8 @@ func (t *runningCodeTracker) buildReconstructedEvent(dep *appsv1.Deployment, cha
 	}
 
 	return timeline.TimelineEvent{
-		ID:             fmt.Sprintf("running-code/replicaset/%s/%s/%s", dep.UID, change.container, change.newer.UID),
-		Timestamp:      change.newer.CreationTimestamp.Time.UTC(),
+		ID:             id,
+		Timestamp:      change.at.UTC(),
 		Source:         timeline.SourceHistorical,
 		ClusterContext: t.clusterContext,
 		Kind:           "Deployment",
@@ -514,5 +537,29 @@ func formatReconstructedSummary(container string, oldSide, newSide RunningCodeSi
 	if oldLabel == newLabel {
 		oldLabel, newLabel = oldSide.Image, newSide.Image
 	}
-	return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, runningCodeReconstructedSuffix)
+	suffix := runningCodeReconstructedSuffix
+	if newSide.ApproximateTime {
+		suffix = runningCodeApproximateSuffix
+	}
+	return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, suffix)
+}
+
+// RunningCodeTimeApproximate reports whether a RunningCodeChanged row's time
+// is only a lower bound: a change rebuilt from a ReplicaSet a rollback reused.
+func RunningCodeTimeApproximate(e timeline.TimelineEvent) bool {
+	if e.Reason != timeline.ReasonRunningCodeChanged || e.Diff == nil {
+		return false
+	}
+	for _, field := range e.Diff.Fields {
+		if !strings.HasPrefix(field.Path, "running.") {
+			continue
+		}
+		var side struct {
+			ApproximateTime bool `json:"approximateTime"`
+		}
+		if remarshal(field.NewValue, &side) && side.ApproximateTime {
+			return true
+		}
+	}
+	return false
 }

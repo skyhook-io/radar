@@ -263,6 +263,25 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 		}
 	})
 
+	t.Run("a rebuilt change with an approximate time answers nothing", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = created
+		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision-history": "1"}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		store := useMemoryTimeline(t)
+		row := codeChangeRow("rebuilt", string(dep.UID), "app", created.Add(time.Hour),
+			k8s.RunningCodeSide{Digest: digestRef, Reconstructed: true, ApproximateTime: true},
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.2"})
+		row.Source = timeline.SourceHistorical
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+		img := getWorkloadSource(t).Images[0]
+		if img.RunningSince != "" || img.Previous != nil {
+			t.Fatalf("row = %+v, want neither runningSince nor previous", img)
+		}
+	})
+
 	t.Run("a recorded change for another digest leaves the ReplicaSet rule", func(t *testing.T) {
 		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
 		rs.CreationTimestamp = created

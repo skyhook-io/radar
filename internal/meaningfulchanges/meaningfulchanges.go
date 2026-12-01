@@ -1357,6 +1357,12 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 }
 
 func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
+	// A rebuilt change known only to have happened after its row's time
+	// can't be ranked by recency or tied to an issue by timing; the
+	// workload's own history still lists it.
+	if k8s.RunningCodeTimeApproximate(e) {
+		return "", ""
+	}
 	if e.Source == timeline.SourceHistorical && e.Reason == timeline.ReasonRunningCodeChanged && e.Diff != nil && len(e.Diff.Fields) > 0 {
 		return issuesapi.ChangeCategoryRuntimeStatus, rebuiltCodeRankReason
 	}
