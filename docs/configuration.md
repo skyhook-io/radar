@@ -924,15 +924,15 @@ supported; local config persistence is not a replacement for deployment configur
 #### Automatic port-forwarding
 
 Running locally, Radar reaches the services it discovers in a cluster (Prometheus,
-Hubble Relay, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
+Hubble Relay, Calico Goldmane, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
 it can't reach them directly. Each port-forward is a `pods/portforward` request, which
 some clusters audit or alert on.
 
 To stop this, start Radar with `--disable-auto-port-forward`, or set
 `"disableAutoPortForward": true` in the config file. It applies to every context for
 the whole run. Prometheus, Hubble and Argo CD discovery still try a direct
-connection to the Service. Caretta and Kubecost discovery have no direct path from
-your machine. An integration Radar can't reach shows as unavailable and says why.
+connection to the Service. Calico, Caretta and Kubecost discovery have no direct path
+from your machine. An integration Radar can't reach shows as unavailable and says why.
 For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
 direct route to the `hubble-relay` Service.

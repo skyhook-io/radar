@@ -1,0 +1,251 @@
+# Calico Goldmane for GKE's built-in Calico, so Radar can show Live Traffic.
+#
+#   kubectl apply -f gke.yaml
+#
+# GKE Standard clusters with network policy enabled run Calico 3.30 or later,
+# but not Goldmane, the service that collects Calico's flow data. This manifest
+# runs Goldmane in calico-goldmane and a one-time Job that:
+#   - sets Goldmane's version to GKE's Calico version, read from calico-node
+#     (v3.30.4-gke.8 runs Goldmane v3.30.4), and keeps the version below if
+#     that one doesn't start. From Calico 3.33, Goldmane ships in the
+#     quay.io/calico/calico image, as on operator installs;
+#   - points Calico at Goldmane (FelixConfiguration default:
+#     spec.flowLogsGoldmaneServer, and spec.flowLogsFlushInterval 15s so flows
+#     show up within seconds, as on operator installs, instead of after the
+#     5-minute default).
+#
+# SECURITY: Goldmane runs without TLS here, because GKE's Calico has no
+# certificate to present to it. Any pod in the cluster that can reach the
+# goldmane Service on port 7443 can read every flow in the cluster and send
+# fake flows that Radar will show. Use this only where that is acceptable.
+#
+# After GKE upgrades Calico, apply this file again so the Job matches Goldmane
+# to the new version. The Job deletes itself 10 minutes after it finishes;
+# within those 10 minutes, delete it first:
+#   kubectl -n calico-goldmane delete job goldmane-setup --ignore-not-found
+#
+# To remove it:
+#   kubectl patch felixconfigurations.crd.projectcalico.org default --type json \
+#     -p '[{"op":"remove","path":"/spec/flowLogsGoldmaneServer"},{"op":"remove","path":"/spec/flowLogsFlushInterval"}]'
+#   kubectl delete -f gke.yaml --ignore-not-found
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: calico-goldmane
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: goldmane
+  namespace: calico-goldmane
+  labels:
+    k8s-app: goldmane
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      k8s-app: goldmane
+  template:
+    metadata:
+      labels:
+        k8s-app: goldmane
+    spec:
+      containers:
+        - name: goldmane
+          image: quay.io/calico/goldmane:v3.30.4
+          env:
+            - name: PORT
+              value: "7443"
+            - name: LOG_LEVEL
+              value: INFO
+          ports:
+            - containerPort: 7443
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: goldmane
+  namespace: calico-goldmane
+spec:
+  selector:
+    k8s-app: goldmane
+  ports:
+    - port: 7443
+      targetPort: 7443
+---
+# The Job below needs the goldmane Service's ClusterIP: calico-node runs on
+# the host network, where Service DNS names don't resolve.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: goldmane-setup
+  namespace: calico-goldmane
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: goldmane-setup
+  namespace: calico-goldmane
+rules:
+  - apiGroups: [""]
+    resources: ["services"]
+    resourceNames: ["goldmane"]
+    verbs: ["get"]
+  # patch, rollout status and rollout undo on the goldmane Deployment.
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["goldmane"]
+    verbs: ["get", "list", "watch", "patch"]
+  # rollout undo finds the previous version among the Deployment's ReplicaSets.
+  - apiGroups: ["apps"]
+    resources: ["replicasets"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: goldmane-setup
+  namespace: calico-goldmane
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: goldmane-setup
+subjects:
+  - kind: ServiceAccount
+    name: goldmane-setup
+    namespace: calico-goldmane
+---
+# Reads GKE's Calico version from the calico-node DaemonSet.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: goldmane-setup
+  namespace: kube-system
+rules:
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    resourceNames: ["calico-node"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: goldmane-setup
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: goldmane-setup
+subjects:
+  - kind: ServiceAccount
+    name: goldmane-setup
+    namespace: calico-goldmane
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: goldmane-setup
+rules:
+  - apiGroups: ["crd.projectcalico.org"]
+    resources: ["felixconfigurations"]
+    resourceNames: ["default"]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: goldmane-setup
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: goldmane-setup
+subjects:
+  - kind: ServiceAccount
+    name: goldmane-setup
+    namespace: calico-goldmane
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: goldmane-setup
+  namespace: calico-goldmane
+spec:
+  backoffLimit: 6
+  # Deleted after it finishes, so applying this file again runs it again.
+  ttlSecondsAfterFinished: 600
+  template:
+    spec:
+      serviceAccountName: goldmane-setup
+      restartPolicy: OnFailure
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+      containers:
+        - name: point-calico-at-goldmane
+          image: alpine/kubectl:1.36.4
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              # Goldmane on GKE's Calico version: v3.30.4-gke.8 runs v3.30.4.
+              node=$(kubectl -n kube-system get daemonset calico-node \
+                -o jsonpath='{.spec.template.spec.containers[?(@.name=="calico-node")].image}' || true)
+              node=${node%%@*}
+              want=${node##*:}
+              want=${want%%-gke.*}
+              have=$(kubectl -n calico-goldmane get deployment goldmane \
+                -o jsonpath='{.spec.template.spec.containers[?(@.name=="goldmane")].image}' || true)
+              have=${have##*:}
+              case "$want" in
+                v[0-9]*.[0-9]*)
+                  if [ "$want" = "$have" ]; then
+                    echo "Goldmane $have already matches calico-node."
+                  else
+                    echo "calico-node is $want; moving Goldmane from $have to $want."
+                    version=${want#v}
+                    major=${version%%.*}
+                    minor=${version#*.}
+                    minor=${minor%%.*}
+                    # From 3.33 Goldmane is a component of the calico image.
+                    if [ "$major" -gt 3 ] || { [ "$major" -eq 3 ] && [ "$minor" -ge 33 ]; }; then
+                      container="{\"name\":\"goldmane\",\"image\":\"quay.io/calico/calico:$want\",\"command\":[\"/usr/bin/calico\",\"component\",\"goldmane\"]}"
+                    else
+                      container="{\"name\":\"goldmane\",\"image\":\"quay.io/calico/goldmane:$want\",\"command\":null}"
+                    fi
+                    kubectl -n calico-goldmane patch deployment goldmane --type strategic \
+                      -p "{\"spec\":{\"template\":{\"spec\":{\"containers\":[$container]}}}}"
+                    if kubectl -n calico-goldmane rollout status deployment/goldmane --timeout=120s; then
+                      echo "Goldmane now runs $want."
+                    else
+                      echo "Goldmane $want didn't start within 2 minutes (the image may not be published). Going back to $have."
+                      kubectl -n calico-goldmane rollout undo deployment/goldmane
+                    fi
+                  fi
+                  ;;
+                *)
+                  echo "Couldn't read a Calico version from calico-node's image ($node). Keeping Goldmane $have."
+                  ;;
+              esac
+              ip=""
+              until [ -n "$ip" ]; do
+                ip=$(kubectl -n calico-goldmane get service goldmane -o jsonpath='{.spec.clusterIP}' || true)
+                [ -n "$ip" ] || sleep 2
+              done
+              kubectl patch felixconfigurations.crd.projectcalico.org default --type merge \
+                -p "{\"spec\":{\"flowLogsGoldmaneServer\":\"$ip:7443\",\"flowLogsFlushInterval\":\"15s\"}}"
+          env:
+            - name: HOME
+              value: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
