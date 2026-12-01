@@ -966,10 +966,10 @@ type Point = { x: number; y: number }
  * groups, or to or from a node laid out outside any group. Phase 2 laid the
  * groups and ungrouped nodes out as boxes and routed a corridor between each
  * connected pair around the other boxes; each edge follows its pair's
- * corridor. Inside a group, the edge leaves its node sideways past every node
- * of the node's column and runs along the group's bottom margin (below every
- * node) out of the group, and on the other end comes back the same way. A
- * pair with no corridor gets no route and is drawn as a step.
+ * corridor. Inside a group, the edge finds its own way between the cards to
+ * the gutter beside the group (see leaveGroup), and on the other end comes
+ * back in the same way. A pair with no corridor gets no route and is drawn as
+ * a step.
  */
 export function addInterGroupRoutes(
   routes: Map<string, EdgeRoute>,
@@ -978,7 +978,7 @@ export function addInterGroupRoutes(
   ungroupedNodes: LayoutResult['ungroupedNodes'],
   groupPositions: Map<string, { x: number; y: number }>,
   corridors: Map<string, Point[]>,
-  padding: { bottom: number },
+  padding: { top: number; bottom: number },
 ): void {
   const JOG = 12
   const groupBox = new Map<string, Box>()
@@ -1008,6 +1008,14 @@ export function addInterGroupRoutes(
     const pos = groupPositions.get(n.id)
     if (pos) nodeBox.set(n.id, { x: pos.x, y: pos.y, width: n.width, height: n.height })
   }
+  const laneCache = new Map<string, GroupLanes>()
+  const sharedLanes = new Map<string, Map<number, number>>()
+  const sharedFor = (key: string) => {
+    let m = sharedLanes.get(key)
+    if (!m) { m = new Map(); sharedLanes.set(key, m) }
+    return m
+  }
+  const labelled = new Map<string, Array<{ route: EdgeRoute; text: string; width: number }>>()
 
   for (const e of elkGraph.edges) {
     const sourceId = e.sources[0]
@@ -1022,52 +1030,202 @@ export function addInterGroupRoutes(
     const corridor = corridors.get(`${from}->${to}`)
     if (!corridor || corridor.length < 2) continue
 
-    // The corridor attaches on a group's side; inside the group the edge runs
-    // in the bottom margin, and the hop between the margin and the
-    // corridor's height is made in the gutter just outside the side, within
-    // the group's own height, so it meets no other group.
+    // The corridor attaches on a group's side. The hop from the edge's lane to
+    // the corridor's height is made in the gutter just outside that side,
+    // within the group's own height, so it meets no other group.
     const first = corridor[0]
     const last = corridor[corridor.length - 1]
-    const head: Point[] = []
-    const tail: Point[] = []
+    let head: Point[] = [first]
+    let tail: Point[] = [last]
     if (sourceGroup) {
       const g = groupBox.get(sourceGroup)!
       const gutterX = sideGutter(g, first.x, JOG)
       if (gutterX === undefined) continue
-      const channel = g.y + g.height - padding.bottom / 2
-      const boxes = members.get(sourceGroup)!
-      const columnRight = Math.max(...boxes.filter(b => b.x < s.x + s.width && b.x + b.width > s.x).map(b => b.x + b.width))
       const start = { x: s.x + s.width, y: s.y + s.height / 2 }
-      head.push(start, { x: columnRight + JOG, y: start.y })
-      // From the group's last column toward its right side nothing stands in
-      // the way, so the edge goes out at the corridor's height.
-      if (gutterX > columnRight && boxes.every(b => b.x + b.width <= columnRight + 0.5)) {
-        head.push({ x: columnRight + JOG, y: first.y }, { x: gutterX, y: first.y })
-      } else {
-        head.push({ x: columnRight + JOG, y: channel }, { x: gutterX, y: channel }, { x: gutterX, y: first.y })
-      }
-    } else {
-      head.push(first)
+      head = leaveGroup(start, gutterX, first.y, lanesFor(sourceGroup, false), JOG, sharedFor(`${sourceGroup}\u0000${gutterX}\u0000${first.y}`))
     }
     if (targetGroup) {
       const g = groupBox.get(targetGroup)!
       const gutterX = sideGutter(g, last.x, JOG)
       if (gutterX === undefined) continue
-      const channel = g.y + g.height - padding.bottom / 2
-      const boxes = members.get(targetGroup)!
-      const columnLeft = Math.min(...boxes.filter(b => b.x < t.x + t.width && b.x + b.width > t.x).map(b => b.x))
-      const end = { x: t.x, y: t.y + t.height / 2 }
-      if (gutterX < columnLeft && boxes.every(b => b.x >= columnLeft - 0.5)) {
-        tail.push({ x: gutterX, y: last.y }, { x: columnLeft - JOG, y: last.y })
-      } else {
-        tail.push({ x: gutterX, y: last.y }, { x: gutterX, y: channel }, { x: columnLeft - JOG, y: channel })
-      }
-      tail.push({ x: columnLeft - JOG, y: end.y }, end)
-    } else {
-      tail.push(last)
+      // Entering is leaving backwards: mirror the group left to right, leave
+      // from the target's left side, and turn the path around.
+      const end = { x: -t.x, y: t.y + t.height / 2 }
+      tail = leaveGroup(end, -gutterX, last.y, lanesFor(targetGroup, true), JOG, sharedFor(`${targetGroup}\u0000${gutterX}\u0000${last.y}`)).map(p => ({ x: -p.x, y: p.y })).reverse()
     }
-    routes.set(e.id, { points: [...head, ...corridor.slice(1, -1), ...tail] })
+    const route: EdgeRoute = { points: [...head, ...corridor.slice(1, -1), ...tail] }
+    routes.set(e.id, route)
+    const text = e.labels?.[0]?.text
+    if (text) {
+      const key = `${from}->${to}`
+      const list = labelled.get(key) ?? []
+      list.push({ route, text, width: e.labels![0].width })
+      labelled.set(key, list)
+    }
   }
+
+  // Edges that share a corridor would put their labels on the same spot. Edges
+  // with the same label run together along the corridor, so their labels go
+  // to one spot on it and read as one; the distinct labels are packed along
+  // the corridor's segments, each with room for its text.
+  for (const [key, list] of labelled) {
+    const byLabel = new Map<string, { width: number; routes: EdgeRoute[] }>()
+    for (const l of list) {
+      const entry = byLabel.get(l.text) ?? { width: l.width, routes: [] }
+      entry.routes.push(l.route)
+      byLabel.set(l.text, entry)
+    }
+    const spots = packLabels(corridors.get(key)!, [...byLabel.values()].map(v => v.width))
+    ;[...byLabel.values()].forEach(({ routes: rs }, i) => {
+      for (const r of rs) r.label = spots[i]
+    })
+  }
+
+  // The free horizontal lanes of a group, computed once per group and side.
+  function lanesFor(groupId: string, mirrored: boolean): GroupLanes {
+    const key = `${groupId}\u0000${mirrored}`
+    let lanes = laneCache.get(key)
+    if (!lanes) {
+      const g = groupBox.get(groupId)!
+      const boxes = members.get(groupId)!.map(b => mirrored ? { ...b, x: -b.x - b.width } : b)
+      lanes = groupLanes(boxes, g.y + padding.top - JOG, g.y + g.height - padding.bottom / 2, JOG)
+      laneCache.set(key, lanes)
+    }
+    return lanes
+  }
+}
+
+// Centres for labels of the given widths along a path's segments: each label
+// goes on the longest segment that still has room for it plus a gap. A label
+// that fits nowhere is put on the segment with the most room left, spread
+// along it without moving the labels that fit; every centre stays on its
+// segment.
+export function packLabels(path: Point[], widths: number[]): Point[] {
+  const GAP = 8
+  const segments = path.slice(1).map((b, i) => ({ a: path[i], b, len: Math.hypot(b.x - path[i].x, b.y - path[i].y), horizontal: path[i].y === b.y }))
+    .filter(seg => seg.len > 0)
+    .sort((p, q) => q.len - p.len)
+  if (segments.length === 0) return widths.map(() => ({ ...path[0] }))
+  const size = (si: number, w: number) => (segments[si].horizontal ? w : EDGE_LABEL_HEIGHT) + GAP
+  const fitted: number[][] = segments.map(() => [])
+  const used = segments.map(() => 0)
+  const overflow: number[] = []
+  widths.forEach((w, i) => {
+    const si = segments.findIndex((seg, k) => used[k] + size(k, w) <= seg.len - GAP)
+    if (si < 0) { overflow.push(i); return }
+    used[si] += size(si, w)
+    fitted[si].push(i)
+  })
+  const out: Point[] = []
+  const at = (si: number, f: number) => {
+    const { a, b } = segments[si]
+    return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+  }
+  segments.forEach((seg, si) => {
+    let offset = (seg.len - used[si]) / 2
+    for (const i of fitted[si]) {
+      const s = size(si, widths[i])
+      out[i] = at(si, (offset + s / 2) / seg.len)
+      offset += s
+    }
+  })
+  if (overflow.length) {
+    const si = segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0)
+    overflow.forEach((i, k) => { out[i] = at(si, (k + 1) / (overflow.length + 1)) })
+  }
+  return out
+}
+
+export interface GroupLanes {
+  boxes: Box[]
+  // Candidate heights for a horizontal run, each with the cards it would cross.
+  lanes: Array<{ y: number; blockers: Box[] }>
+  channel: number
+}
+
+// Keeps a run this far from a card's edge.
+const CLEARANCE = 4
+
+export function groupLanes(boxes: Box[], top: number, channel: number, gap: number): GroupLanes {
+  const ys = new Set<number>([channel])
+  for (const b of boxes) {
+    ys.add(b.y - gap)
+    ys.add(b.y + b.height + gap)
+  }
+  const lanes = [...ys]
+    .filter(y => y >= top && y <= channel)
+    .map(y => ({ y, blockers: boxes.filter(b => y > b.y - CLEARANCE && y < b.y + b.height + CLEARANCE) }))
+  return { boxes, lanes, channel }
+}
+
+function runClear(blockers: Box[], x1: number, x2: number): boolean {
+  const lo = Math.min(x1, x2)
+  const hi = Math.max(x1, x2)
+  return blockers.every(b => b.x + b.width + CLEARANCE <= lo || b.x - CLEARANCE >= hi)
+}
+
+/**
+ * The path inside a group from a point on a card's right side to the gutter
+ * beside the group, ending at the corridor's height: out to the right, along
+ * a free lane between rows of cards (or the bottom margin), and over to the
+ * gutter. Groups pack their disconnected parts side by side, so cards don't
+ * line up in columns and a run straight down beside the card would cross
+ * whatever was packed below it. Picks the shortest path, counting each bend,
+ * that touches no card, preferring a lane another edge to the same exit
+ * already uses (shared); without one, runs along the bottom margin.
+ */
+export function leaveGroup(start: Point, gutterX: number, exitY: number, group: GroupLanes, gap: number, shared: Map<number, number> = new Map()): Point[] {
+  const BEND = 40
+  const { boxes, lanes, channel } = group
+  // Cards in the start's row to its right; the run out goes right.
+  const startRow = boxes.filter(b => b.x + b.width > start.x + 0.5 && start.y > b.y - CLEARANCE && start.y < b.y + b.height + CLEARANCE)
+  let best: { cost: number; points: Point[] } | undefined
+  const consider = (cost: number, points: Point[]) => {
+    if (!best || cost < best.cost) best = { cost, points }
+  }
+
+  if (gutterX > start.x && runClear(startRow, start.x + 1, gutterX)) {
+    consider(gutterX - start.x + Math.abs(exitY - start.y) + BEND, [start, { x: gutterX, y: start.y }, { x: gutterX, y: exitY }])
+  }
+
+  const xs = [...new Set([start.x + gap, ...boxes.map(b => b.x + b.width + gap)])]
+    .filter(x => x >= start.x + gap)
+    .sort((a, b) => a - b)
+  for (const x of xs) {
+    // Further right only if the run along the card's row can get there.
+    if (!runClear(startRow, start.x + 1, x)) break
+    let up = -Infinity
+    let down = Infinity
+    for (const b of boxes) {
+      if (x <= b.x - CLEARANCE || x >= b.x + b.width + CLEARANCE) continue
+      if (b.y + b.height <= start.y) up = Math.max(up, b.y + b.height + CLEARANCE)
+      else if (b.y >= start.y) down = Math.min(down, b.y - CLEARANCE)
+      else { up = Infinity; break }
+    }
+    if (up === Infinity) continue
+    for (const lane of lanes) {
+      if (lane.y <= up || lane.y >= down || lane.y === start.y) continue
+      if (!runClear(lane.blockers, x, gutterX)) continue
+      // A lane another edge to the same exit already runs along costs only
+      // the part not yet drawn, so such edges join one lane instead of each
+      // drawing its own line across the group.
+      const drawn = shared.get(lane.y)
+      const run = Math.abs(gutterX - x)
+      const cost = (x - start.x) + Math.abs(lane.y - start.y) +
+        (drawn === undefined ? run + Math.abs(exitY - lane.y) + BEND : Math.max(0, run - drawn)) + 2 * BEND
+      consider(cost, [start, { x, y: start.y }, { x, y: lane.y }, { x: gutterX, y: lane.y }, { x: gutterX, y: exitY }])
+    }
+  }
+  if (best) {
+    const points = best.points
+    if (points.length === 5) {
+      const lane = points[2].y
+      shared.set(lane, Math.max(shared.get(lane) ?? 0, Math.abs(gutterX - points[2].x)))
+    }
+    return points
+  }
+  const x = start.x + gap
+  return [start, { x, y: start.y }, { x, y: channel }, { x: gutterX, y: channel }, { x: gutterX, y: exitY }]
 }
 
 // Just outside the side of box a corridor attaches to, or undefined when it
