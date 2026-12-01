@@ -303,9 +303,9 @@ export type WorkloadSourcesRead =
   | { status: 'unreadable'; denied: boolean; message?: string }
   | { status: 'ready'; source: WorkloadSourceResponse; stale?: boolean }
 
-// The most workloads one page reads source for at once (every workload of every
-// environment of an application). Beyond it the page shows no code comparison
-// rather than flooding the server.
+// The most workloads one page reads source for at once. Past this limit across
+// environments, cross-environment comparison is skipped while the viewed
+// environment's own workloads are still read when they fit within the limit.
 export const WORKLOAD_SOURCES_MAX = 24
 
 /** Source reads for several workloads, sharing the per-workload cache and

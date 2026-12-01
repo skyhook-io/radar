@@ -69,7 +69,7 @@ import { getApiBase } from "../../api/config";
 import { useConnection } from "../../context/ConnectionContext";
 import { useTimelineSource } from "../../context/TimelineSource";
 import { apiVersionToGroup, kindToPluralWithGroup, relatedResourcePath, withCrossViewParams } from "../../utils/navigation";
-import { supportsWorkloadSource, useWorkloadSources, WORKLOAD_SOURCES_MAX, workloadSourceTargetKey } from "../../api/workloadSource";
+import { supportsWorkloadSource, useWorkloadSources, WORKLOAD_SOURCES_MAX, workloadSourceTargetKey, type WorkloadSourcesRead } from "../../api/workloadSource";
 import { WorkloadView } from "../workload/WorkloadView";
 import { ApplicationCostTab } from "../cost/ApplicationCostTab";
 import { ArgoSyncDetails } from "./ArgoSyncDetails";
@@ -646,18 +646,55 @@ function AppDetailRoute({
     (a: AppRow) => a.workloads.filter((w) => supportsWorkloadSource(kindToPluralWithGroup(w.kind, w.group ?? ""), w.group)),
     [],
   );
-  const codeTargets = useMemo(
+  const allCodeTargets = useMemo(
     () => codeApps.flatMap((a) => sourceWorkloads(a).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name }))),
     [codeApps, sourceWorkloads],
   );
+  const viewedCodeTargets = useMemo(
+    () => sourceWorkloads(app).map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name })),
+    [app, sourceWorkloads],
+  );
+  const overCrossEnvLimit = allCodeTargets.length > WORKLOAD_SOURCES_MAX;
+  // Past the read limit across environments we skip cross-environment
+  // comparison, but still read the viewed environment's own targets when they
+  // fit so its header Code fact and Workloads Code column keep working.
+  const codeTargets = useMemo(
+    () => (overCrossEnvLimit ? (viewedCodeTargets.length <= WORKLOAD_SOURCES_MAX ? viewedCodeTargets : []) : allCodeTargets),
+    [overCrossEnvLimit, viewedCodeTargets, allCodeTargets],
+  );
   const sourceReads = useWorkloadSources(codeTargets);
   const { support: sourceSupport } = useRadarFeature("workloadSource");
-  // Past the read limit no code is read; the Environments panel still shows
-  // each environment's state and says why code isn't compared.
-  const tooManyForCode = sourceSupport === "supported" && codeTargets.length > WORKLOAD_SOURCES_MAX;
+  const tooManyForCode = sourceSupport === "supported" && overCrossEnvLimit;
   const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
+    const summarizeWithReads = (a: AppRow, reads: Map<string, WorkloadSourcesRead>) => {
+      const supported = sourceWorkloads(a);
+      const rollout = rolloutSummaryForApps([a]);
+      const { ready, desired } = servingReadiness(a.workloads);
+      return summarizeEnv({
+        appKey: a.key,
+        env: a.identity?.env ?? a.name,
+        health: a.health,
+        ready,
+        desired,
+        complete: supported.length === a.workloads.length,
+        rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
+        workloads: supported.map((w) => {
+          const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
+          const read = reads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
+          return { workload, ...read };
+        }),
+        stale: supported.some((w) => {
+          const read = reads.get(workloadSourceTargetKey(w));
+          return read?.status === "ready" && read.stale === true;
+        }),
+        workloadCount: a.workloads.length,
+      });
+    };
     if (tooManyForCode) {
       return codeApps.map((a) => {
+        if (a.key === app.key && sourceReads) {
+          return summarizeWithReads(a, sourceReads);
+        }
         const { ready, desired } = servingReadiness(a.workloads);
         return summarizeEnv({
           appKey: a.key,
@@ -672,30 +709,8 @@ function AppDetailRoute({
       });
     }
     if (!sourceReads) return null;
-    return codeApps.map((a) => {
-      const supported = sourceWorkloads(a);
-      const rollout = rolloutSummaryForApps([a]);
-      const { ready, desired } = servingReadiness(a.workloads);
-      return summarizeEnv({
-        appKey: a.key,
-        env: a.identity?.env ?? a.name,
-        health: a.health,
-        ready,
-        desired,
-        complete: supported.length === a.workloads.length,
-        rolloutNote: a.workloads.some((w) => w.rollout?.phase === "stalled") ? rollout?.label : undefined,
-        workloads: supported.map((w) => {
-          const workload = { kind: w.kind, group: w.group, namespace: w.namespace, name: w.name };
-          const read = sourceReads.get(workloadSourceTargetKey(workload)) ?? { status: "loading" as const };
-          return { workload, ...read };
-        }),
-        stale: supported.some((w) => {
-          const read = sourceReads.get(workloadSourceTargetKey(w));
-          return read?.status === "ready" && read.stale === true;
-        }),
-      });
-    });
-  }, [codeApps, sourceReads, sourceWorkloads, tooManyForCode]);
+    return codeApps.map((a) => summarizeWithReads(a, sourceReads));
+  }, [app.key, codeApps, sourceReads, sourceWorkloads, tooManyForCode]);
 
   // Position-preserving env switch: carry the selected workload + tab into the
   // sibling when a matching workload exists there (exact kind+name, else the

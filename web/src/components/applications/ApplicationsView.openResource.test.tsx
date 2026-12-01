@@ -16,6 +16,7 @@ const historyReads: Array<{ kind: string; name: string }> = []
 let workloadHistory: unknown = undefined
 let coverageByName: Record<string, unknown> = {}
 let timelineEvents: unknown[] = []
+let workloadSourceHandler: ((targets: Array<{ kind: string; group?: string; namespace: string; name: string }>) => Map<string, unknown> | null) | null = null
 
 vi.mock('../../api/client', () => ({
   useApplications: () => ({ ...idle, data: { applications: apps }, isSuccess: true, dataUpdatedAt: 0, refetch: () => {} }),
@@ -35,9 +36,11 @@ vi.mock('../../api/client', () => ({
 }))
 vi.mock('../../api/workloadSource', () => ({
   supportsWorkloadSource: () => true,
-  useWorkloadSources: () => null,
+  useWorkloadSources: (targets: Array<{ kind: string; group?: string; namespace: string; name: string }>) =>
+    workloadSourceHandler ? workloadSourceHandler(targets) : null,
   WORKLOAD_SOURCES_MAX: 24,
-  workloadSourceTargetKey: () => '',
+  workloadSourceTargetKey: (t: { kind: string; group?: string; namespace: string; name: string }) =>
+    `${(t.group ?? '').toLowerCase()}/${t.kind.toLowerCase()}/${t.namespace}/${t.name}`,
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
 vi.mock('../../context/TimelineSource', () => ({
@@ -87,6 +90,7 @@ beforeEach(() => {
   workloadHistory = undefined
   coverageByName = {}
   timelineEvents = []
+  workloadSourceHandler = null
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -387,5 +391,56 @@ describe('when Deploys may say a delivery left the running code unchanged', () =
     expect(historyReads).toHaveLength(0)
     // The 7-day range starts after the older delivery.
     expect(notes()).toEqual(['unchanged', 'not_recorded'])
+  })
+})
+
+describe('over-24 targets across environments fallback', () => {
+  it('still reads the viewed environment when it has 24 or fewer workloads while keeping the cross-env note', async () => {
+    const sha = 'a'.repeat(40)
+    const makeEnvApp = (envName: string, count: number): AppRow => ({
+      key: `${envName}/shop`,
+      name: 'shop',
+      namespace: envName,
+      health: 'healthy',
+      identity: { key: 'shop', env: envName, confidence: 'high', evidence: 'namespace' },
+      workloads: Array.from({ length: count }, (_, i) => ({
+        kind: 'Deployment', group: 'apps', namespace: envName, name: `svc-${i}`, health: 'healthy', ready: 1, desired: 1, restarts: 0,
+      })),
+    })
+    let seenTargets: Array<{ namespace: string; name: string }> = []
+    workloadSourceHandler = (targets) => {
+      seenTargets = targets
+      if (targets.length === 0 || targets.length > 24) return null
+      const out = new Map<string, unknown>()
+      for (const t of targets) {
+        out.set(`apps/deployment/${t.namespace}/${t.name}`, {
+          status: 'ready',
+          source: {
+            workload: { group: 'apps', kind: 'Deployment', namespace: t.namespace, name: t.name },
+            observedAt: '2026-11-29T00:00:00Z',
+            images: [{
+              container: 'app', kind: 'container', image: 'ghcr.io/acme/shop:1', digest: `sha256:${sha}`, pods: 1, provenance: 'read',
+              source: { revision: { value: sha, from: 'oci-label' }, repository: { value: 'https://github.com/acme/shop', from: 'oci-label' } },
+            }],
+          },
+        })
+      }
+      return out
+    }
+    apps = [makeEnvApp('staging', 15), makeEnvApp('prod', 15)]
+    await renderAt('/applications?app=staging%2Fshop')
+    expect(seenTargets).toHaveLength(15)
+    expect(seenTargets.every((t) => t.namespace === 'staging')).toBe(true)
+    const text = container.textContent ?? ''
+    // Header Code fact works for the viewed environment.
+    expect(text).toContain('aaaaaaa')
+    // Cross-environment comparison note stays.
+    expect(text).toContain("Code isn't compared for apps with more than 24 workloads across environments")
+
+    // When the viewed environment itself exceeds 24 targets, no source targets are read.
+    seenTargets = [{ namespace: 'sentinel', name: 'sentinel' }]
+    apps = [makeEnvApp('staging', 25), makeEnvApp('prod', 5)]
+    await renderAt('/applications?app=staging%2Fshop')
+    expect(seenTargets).toHaveLength(0)
   })
 })
