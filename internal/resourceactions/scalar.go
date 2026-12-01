@@ -107,7 +107,7 @@ func buildScalarActionDefinition(e *Engine, sp scalarActionSpec) (ActionDefiniti
 				// Kubernetes defaults omitted spec.replicas to 1 for Deployment, StatefulSet, and Rollout.
 				before = int64(1)
 			}
-			summary = fmt.Sprintf("Scale %s %s/%s from %d to %d replicas", def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), scaleParams.Replicas)
+			summary = scalarScaleSummary(def.Key.Kind, call.Target.Namespace, call.Target.Name, before.(int64), int64(scaleParams.Replicas))
 		} else {
 			after = sp.boolTarget
 			val, _, readErr := readBoolField(live.Object, sp.fieldPath...)
@@ -222,6 +222,17 @@ func readBoolField(obj map[string]any, path ...string) (bool, bool, error) {
 		return false, false, fmt.Errorf("expected boolean, got %T", v)
 	}
 	return b, true, nil
+}
+
+func scalarScaleSummary(kind, namespace, name string, before, after int64) string {
+	if before == after {
+		unit := "replicas"
+		if after == 1 {
+			unit = "replica"
+		}
+		return fmt.Sprintf("%s %s/%s is already at %d %s (no-op)", kind, namespace, name, after, unit)
+	}
+	return fmt.Sprintf("Scale %s %s/%s from %d to %d replicas", kind, namespace, name, before, after)
 }
 
 func scalarBoolSummary(key ActionKey, namespace, name string, before, after bool) string {

@@ -24,7 +24,7 @@ Radar exposes one generic, reviewed Resource Actions API alongside its frozen le
 
 ### Response Shapes and Guaranteed Effects
 
-- `PreviewResponse` always includes `actionId`, `actionVersion`, `target` (`namespace?`, `name`, `uid`, `apiVersion`), `previewedAs` (`{user, groups}` with `[]` when empty), `summary`, `changes` (`[]` when empty, each carrying a `deltas` array), `facts` (`{}` when empty), `warnings` (`[]` when empty), and `fromPreview`. `detail` is optional and omitted for actions without a preview detail schema. Inside `ObjectRef`, `apiVersion` and `kind` are always present, and `namespace`, `name`, and `uid` are optional (for example, `batch/CronJob/trigger` preview omits `name` and `uid` on the planned `Job`).
+- `PreviewResponse` always includes `actionId`, `actionVersion`, `target` (`namespace?`, `name`, `uid`, `apiVersion`), `previewedAs` (`{user, groups}` with `[]` when empty), `summary`, `changes` (`[]` when empty or when the preview is a no-op; each entry carries a `deltas` array), `facts` (`{}` when empty), `warnings` (`[]` when empty), and `fromPreview`. `detail` is optional and omitted for actions without a preview detail schema. Inside `ObjectRef`, `apiVersion` and `kind` are always present, and `namespace`, `name`, and `uid` are optional (for example, `batch/CronJob/trigger` preview omits `name` and `uid` on the planned `Job`).
 - `ExecuteResponse` always includes `executionId` and `outcome` (`"applied"`, `"noop"`, or `"accepted"`). `executedAs` is optional: populated on fresh `200 applied`, `200 noop`, and `202 accepted` responses, and omitted on recovered replay or matching duplicate `AlreadyExists` responses (Kubernetes attempt markers do not record which principal originally dispatched the write).
 - Guaranteed `effects`:
   - `200 applied`: `effects` is always present and lists each persisted Kubernetes object (`object` plus optional `resourceVersion` and `generation` when populated on the object). Fresh writes populate `effects` from the write response; recovered replay and matching duplicate `AlreadyExists` responses populate `resourceVersion` and `generation` from a later read of the evidence carrier, which may reflect subsequent updates by other actors.
@@ -69,7 +69,7 @@ Two v1 actions populate `preview.detail` (all other v1 actions omit `detail`):
 
 The preview digest has format `v1:sha256:<64-lowercase-hex>` over the deterministic canonical JSON of `DigestInput`:
 
-- Included: digest version (`v: 1`), `actionId`, `actionVersion`, target `(group, kind, namespace?, name, uid, apiVersion)` (where `group` is `""` for core), normalized `parameters`, normalized `changes`, and any resolved lookup inputs that change what gets written, rolled out, or how disruption safety applies:
+- Included: digest version (`v: 1`), `actionId`, `actionVersion`, target `(group, kind, namespace?, name, uid, apiVersion)` (where `group` is `""` for core), normalized `parameters`, internal normalized `changes`, and any resolved lookup inputs that change what gets written, rolled out, or how disruption safety applies:
   - `apps/Deployment/rollback`: `replicaSetName`, `replicaSetUid`, live normalized `spec.replicas`, full live `spec.strategy`, exact unstructured live/target templates, live/target non-kept annotations, and `noop`.
   - `batch/CronJob/trigger`: `cronJobApiVersion`, `cronJobKind`, and checked `spec.jobTemplate` (`spec` and non-empty `metadata.labels`).
   - `core/Pod/evict`: `phase`, `bypassesPdb`, and controller identity (`controllerKind`, `controllerName`, `controllerUid`).
@@ -81,6 +81,7 @@ The preview digest has format `v1:sha256:<64-lowercase-hex>` over the determinis
   - Strings use standard JSON escaping with HTML escaping disabled (`<`, `>`, `&` unescaped).
   - Explicit `null` values encode as `null` while absent optional struct fields are omitted, distinguishing `null` from omitted.
   - Omitted booleans (`spec.paused`, `spec.suspend`) normalize to `false` for intent; omitted `spec.replicas` normalizes to `1` for intent. All seven scalar actions use fresh `metadata.uid` + `metadata.resourceVersion` merge patches.
+- The opaque v1 digest binds the internally normalized changes and resolved inputs. A no-op preview retains its observed state in the digest, so drift in that state can still invalidate the approval.
 - Redaction by omission: raw pod templates, secret/env values, arbitrary annotation values, and per-value hashes/lengths are omitted from public `changes`, `detail`, errors, and logs. Rollback previews surface only bounded structural sections, container image transitions, and changed annotation keys.
 - Native restart timestamp display: on `apps/Deployment/restart`, `apps/StatefulSet/restart`, and `apps/DaemonSet/restart`, an existing `kubectl.kubernetes.io/restartedAt` annotation appears in `changes[].deltas[].before` only when it parses as a valid RFC3339 timestamp (including fractional nanoseconds). Invalid or arbitrary strings are suppressed (`before: null`) from preview output, while the raw annotation value remains bound in the canonical digest.
 - Golden digest vectors and consumer wire fixtures live in `pkg/resourceactions/testdata/`.

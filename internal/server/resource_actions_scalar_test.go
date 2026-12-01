@@ -212,30 +212,135 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		t.Fatalf("expected UID+RV merge patch, got %+v", lastCall)
 	}
 
-	// 2. Scale Deployment with omitted spec.replicas -> defaults to 1 (noop for replicas=1, RV guard for replicas=3).
+	// 2. Scale Deployment with omitted spec.replicas -> defaults to 1 (noop for replicas=1, singular/plural summaries,
+	// raw empty wire changes, legacy equal-delta approval digest compatibility, zero writes, and stale no-op rejection on drift).
+	assertRawEmptyChanges := func(label string, body []byte) {
+		t.Helper()
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(body, &raw); err != nil {
+			t.Fatalf("%s decode raw preview JSON: %v", label, err)
+		}
+		if got := strings.TrimSpace(string(raw["changes"])); got != "[]" {
+			t.Fatalf("%s raw changes = %s, want [] (body=%s)", label, got, string(body))
+		}
+	}
+	assertNoPatchesSince := func(label string, since int) {
+		t.Helper()
+		for _, c := range (*calls)[since:] {
+			if c.Method == http.MethodPatch {
+				t.Fatalf("%s unexpectedly dispatched PATCH: %+v", label, c)
+			}
+		}
+	}
+
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
 		`{"target":{"namespace":"shop","name":"defaulted"},"parameters":{"replicas":1}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("defaulted noop preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertRawEmptyChanges("defaulted scale-to-1 noop", rec.Body.Bytes())
 	var defNoopPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &defNoopPrev)
+	if defNoopPrev.Summary != "Deployment shop/defaulted is already at 1 replica (no-op)" {
+		t.Fatalf("scale-to-1 noop summary = %q", defNoopPrev.Summary)
+	}
 	if pre := decodeTestPrecondition(t, defNoopPrev.FromPreview.Preconditions[0]); pre.Strategy != resourceactions.PreconditionResourceVersion {
 		t.Fatalf("absent replicas strategy = %q, want resource_version", pre.Strategy)
 	}
+	wantLegacyScaleDigest, err := resourceactions.ComputeDigest(resourceactions.DigestInput{
+		Version:       pkgactions.ContractVersion,
+		ActionID:      pkgactions.ActionDeploymentScale,
+		ActionVersion: 1,
+		Target: resourceactions.DigestTarget{
+			Group:      "apps",
+			Kind:       "Deployment",
+			Namespace:  "shop",
+			Name:       "defaulted",
+			UID:        "uid-def",
+			APIVersion: "apps/v1",
+		},
+		Parameters: map[string]any{"replicas": int64(1)},
+		Changes: []pkgactions.Change{{
+			Object: pkgactions.ObjectRef{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "shop",
+				Name:       "defaulted",
+				UID:        "uid-def",
+			},
+			ChangeType: pkgactions.ChangeTypeUpdate,
+			Deltas: []pkgactions.Delta{{
+				Path:   "/spec/replicas",
+				Before: int64(1),
+				After:  int64(1),
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ComputeDigest legacy scale noop: %v", err)
+	}
+	if defNoopPrev.FromPreview.Digest != wantLegacyScaleDigest {
+		t.Fatalf("scale noop digest = %q, want legacy equal-delta digest %q", defNoopPrev.FromPreview.Digest, wantLegacyScaleDigest)
+	}
+	legacyScaleApproval := defNoopPrev.FromPreview
+	legacyScaleApproval.Digest = wantLegacyScaleDigest
 	beforeCalls := len(*calls)
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
 		Target: pkgactions.TargetRef{Namespace: "shop", Name: "defaulted"}, Parameters: json.RawMessage(`{"replicas":1}`),
-		ExecutionID: "exec-noop-defaulted", FromPreview: &defNoopPrev.FromPreview,
+		ExecutionID: "exec-noop-defaulted", FromPreview: &legacyScaleApproval,
 	}, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("defaulted noop execute = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"effects":[]`) {
+		t.Fatalf("defaulted noop execute missing empty effects: %s", rec.Body.String())
 	}
 	var noopResp pkgactions.ExecuteResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &noopResp)
 	if noopResp.Outcome != pkgactions.OutcomeNoop {
 		t.Fatalf("outcome = %q, want noop", noopResp.Outcome)
 	}
-	for _, c := range (*calls)[beforeCalls:] {
-		if c.Method == http.MethodPatch {
-			t.Fatalf("noop unexpectedly dispatched PATCH: %+v", c)
+	assertNoPatchesSince("defaulted scale-to-1 noop", beforeCalls)
+
+	// Drift live spec.replicas to 3 -> stale no-op approval must fail closed with 409 preview_mismatch and zero writes.
+	mu.Lock()
+	objects["/apis/apps/v1/namespaces/shop/deployments/defaulted"]["spec"].(map[string]any)["replicas"] = int64(3)
+	objects["/apis/apps/v1/namespaces/shop/deployments/defaulted"]["metadata"].(map[string]any)["resourceVersion"] = "21"
+	mu.Unlock()
+	beforeCalls = len(*calls)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "defaulted"}, Parameters: json.RawMessage(`{"replicas":1}`),
+		ExecutionID: "exec-stale-noop-defaulted", FromPreview: &legacyScaleApproval,
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale scale noop status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("stale scale noop error = %+v", e)
+	}
+	assertNoPatchesSince("stale scale noop after drift", beforeCalls)
+
+	// Plural scale no-op summaries (3 replicas and 0 replicas) also emit raw "changes":[].
+	for _, tc := range []struct {
+		replicas int64
+		wantSum  string
+	}{
+		{3, "Deployment shop/defaulted is already at 3 replicas (no-op)"},
+		{0, "Deployment shop/defaulted is already at 0 replicas (no-op)"},
+	} {
+		mu.Lock()
+		objects["/apis/apps/v1/namespaces/shop/deployments/defaulted"]["spec"].(map[string]any)["replicas"] = tc.replicas
+		mu.Unlock()
+		rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/scale/preview",
+			map[string]any{"target": map[string]string{"namespace": "shop", "name": "defaulted"}, "parameters": map[string]int64{"replicas": tc.replicas}}, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("plural scale noop (%d) preview = %d: %s", tc.replicas, rec.Code, rec.Body.String())
+		}
+		assertRawEmptyChanges("plural scale noop", rec.Body.Bytes())
+		var p pkgactions.PreviewResponse
+		_ = json.Unmarshal(rec.Body.Bytes(), &p)
+		if p.Summary != tc.wantSum {
+			t.Fatalf("scale noop (%d) summary = %q, want %q", tc.replicas, p.Summary, tc.wantSum)
 		}
 	}
 
@@ -281,6 +386,60 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 		t.Fatalf("pause execute = %d: %s", rec.Code, rec.Body.String())
 	}
 
+	// Already-paused Deployment pause preview emits raw "changes":[] with legacy equal-delta digest;
+	// execute returns 200 noop with no writes, and becomes 409 preview_mismatch after resume drifts paused -> false.
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/pause/preview",
+		`{"target":{"namespace":"shop","name":"paused-dep"}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause noop preview = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertRawEmptyChanges("pause noop", rec.Body.Bytes())
+	var pauseNoopPrev pkgactions.PreviewResponse
+	_ = json.Unmarshal(rec.Body.Bytes(), &pauseNoopPrev)
+	wantLegacyPauseDigest, err := resourceactions.ComputeDigest(resourceactions.DigestInput{
+		Version:       pkgactions.ContractVersion,
+		ActionID:      pkgactions.ActionDeploymentPause,
+		ActionVersion: 1,
+		Target: resourceactions.DigestTarget{
+			Group:      "apps",
+			Kind:       "Deployment",
+			Namespace:  "shop",
+			Name:       "paused-dep",
+			UID:        "uid-pdep",
+			APIVersion: "apps/v1",
+		},
+		Parameters: map[string]any{},
+		Changes: []pkgactions.Change{{
+			Object: pkgactions.ObjectRef{
+				APIVersion: "apps/v1",
+				Kind:       "Deployment",
+				Namespace:  "shop",
+				Name:       "paused-dep",
+				UID:        "uid-pdep",
+			},
+			ChangeType: pkgactions.ChangeTypeUpdate,
+			Deltas: []pkgactions.Delta{{
+				Path:   "/spec/paused",
+				Before: true,
+				After:  true,
+			}},
+		}},
+	})
+	if err != nil {
+		t.Fatalf("ComputeDigest legacy pause noop: %v", err)
+	}
+	if pauseNoopPrev.FromPreview.Digest != wantLegacyPauseDigest {
+		t.Fatalf("pause noop digest = %q, want legacy equal-delta digest %q", pauseNoopPrev.FromPreview.Digest, wantLegacyPauseDigest)
+	}
+	beforeCalls = len(*calls)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/pause/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "paused-dep"}, ExecutionID: "exec-pause-noop", FromPreview: &pauseNoopPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("pause noop execute = %d: %s", rec.Code, rec.Body.String())
+	}
+	assertNoPatchesSince("pause noop", beforeCalls)
+
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/resume/preview",
 		`{"target":{"namespace":"shop","name":"paused-dep"}}`, nil)
 	var resumePrev pkgactions.PreviewResponse
@@ -294,6 +453,18 @@ func TestMountedD4All7ScalarActionsGuardsAndOutcomes(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("resume execute = %d: %s", rec.Code, rec.Body.String())
 	}
+
+	beforeCalls = len(*calls)
+	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/apps/Deployment/pause/execute", pkgactions.ExecuteRequest{
+		Target: pkgactions.TargetRef{Namespace: "shop", Name: "paused-dep"}, ExecutionID: "exec-pause-stale-noop", FromPreview: &pauseNoopPrev.FromPreview,
+	}, nil)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale pause noop status = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
+		t.Fatalf("stale pause noop error = %+v", e)
+	}
+	assertNoPatchesSince("stale pause noop after drift", beforeCalls)
 
 	// 5. CronJob suspend & resume.
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/batch/CronJob/suspend/preview",
