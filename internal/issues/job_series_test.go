@@ -150,9 +150,18 @@ func TestJobSeries_DedupAcrossRuns(t *testing.T) {
 	jobA := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082323462"}
 	pod := classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobA.Name + "-x7k2b", Reason: "CrashLoopBackOff", Owner: jobA, LastSeen: now})
 	otherRun := failedJob("velero", "repo-maintain-job-1796082623462", now)
-	got := GroupIssues(dedupeWorkloadDegradedOverChild([]Issue{pod, otherRun}))
+	flat := dedupeWorkloadDegradedOverChild([]Issue{pod, otherRun})
+	got := GroupIssues(flat)
 	if len(got) != 1 || got[0].Category != issuesapi.CategoryCrashLoop {
 		t.Fatalf("got %d issues %+v, want one crashloop issue", len(got), got)
+	}
+	// The suppressed run still finds the issue that absorbed it.
+	if found := RelatedIssuesFrom(flat, got, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", otherRun.Name); len(found) != 1 {
+		t.Errorf("suppressed run: got %d issues, want the series issue", len(found))
+	}
+	// A plain Job doesn't match a series it only resembles.
+	if found := RelatedIssuesFrom(flat, got, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", "repo-maintain-job"); len(found) != 0 {
+		t.Errorf("plain Job named like the series: got %d issues, want none", len(found))
 	}
 }
 

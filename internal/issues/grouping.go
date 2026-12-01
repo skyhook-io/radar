@@ -128,9 +128,15 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 		_, ok := forEvidence(i)
 		return ok
 	}
+	// A run of a Job series matches the series issue, which names one run.
+	queryKey := identityKey(Ref{Group: wantGroup, Kind: kind, Namespace: namespace, Name: name})
+	matchSubject := func(g Issue) bool {
+		return match(g.Group, g.Kind, g.Namespace, g.Name) ||
+			strings.EqualFold(kind, "Job") && identityKey(Ref{Group: g.Group, Kind: g.Kind, Namespace: g.Namespace, Name: g.Name}) == queryKey
+	}
 	matched := make(map[string]bool) // grouped issue IDs the resource touches
 	for _, g := range grouped {      // as the grouped SUBJECT (owner-collapsed)
-		if match(g.Group, g.Kind, g.Namespace, g.Name) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
+		if matchSubject(g) && canReadSubject(g) && CanReadIssueRelatedRefs(g, opts.CanReadRelated) && canReadEvidence(g) {
 			matched[g.ID] = true
 		}
 		// A finding about another subject matches every resource it affects,
@@ -158,11 +164,8 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 			}
 		}
 	}
-	for _, f := range flat { // as ANY evidence row (uncapped), or its owner
-		// The owner match covers a Job series: its pod rows are owned by
-		// Jobs other than the one the grouped issue names.
-		ownerMatch := f.Owner.Kind != "" && match(f.Owner.Group, f.Owner.Kind, f.Owner.Namespace, f.Owner.Name)
-		if (match(f.Group, f.Kind, f.Namespace, f.Name) || ownerMatch) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
+	for _, f := range flat { // as ANY evidence row (uncapped)
+		if match(f.Group, f.Kind, f.Namespace, f.Name) && canReadSubject(f) && CanReadIssueRelatedRefs(f, opts.CanReadRelated) && canReadEvidence(f) {
 			matched[f.ID] = true
 		}
 	}
