@@ -210,7 +210,8 @@ describe('ELK routes in a laid-out topology', () => {
     expect(mixed[0].y).not.toBe(mixed[1].y)
     // An oversized label never pushes a fitting one off its segment, and every centre stays on the path.
     const crowded = packLabels([{ x: 0, y: 0 }, { x: 200, y: 0 }], [60, 300])
-    expect(crowded[0].x).toBeCloseTo(100)
+    expect(crowded[0].x).toBeCloseTo(34)
+    expect(crowded[1].x).toBeGreaterThan(crowded[0].x + 34)
     for (const p of [...crowded, ...packLabels([{ x: 0, y: 0 }, { x: 100, y: 0 }], [120, 120])]) {
       expect(p.x).toBeGreaterThanOrEqual(0)
       expect(p.x).toBeLessThanOrEqual(200)
