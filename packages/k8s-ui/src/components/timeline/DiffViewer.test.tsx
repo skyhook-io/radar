@@ -138,6 +138,9 @@ describe("DiffViewer", () => {
     expect(html).toContain(">9e01d7a<");
     expect(html).toContain("acme/api");
     expect(html).toContain("image set by Argo CD");
+    // Expanded, every old side is named; the unknown one says why.
+    expect(html).toContain("<li>Old image 3f2a1bc</li>");
+    expect(html).toContain("<li>Old image cccccccccccc: image doesn&#x27;t record its commit</li>");
     expect(html).not.toContain("{&quot;digest");
     expect(html).not.toContain("Old value:");
   });
@@ -159,7 +162,8 @@ describe("DiffViewer", () => {
     );
 
     expect(html).toContain(">tag 3bddd44<");
-    expect(html).toContain("New image: only a tag, unverified");
+    // The registry failure is the actionable reason, as in the Environments panel.
+    expect(html).toContain("New image: registry rate-limited");
     expect(html).not.toContain("Old image:");
   });
 

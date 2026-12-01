@@ -4,7 +4,7 @@ import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
 import { codeSideUnknownText, parseRunningCodeField, type RunningCodeFieldChange } from '../../utils/app-code'
 import { formatRepoDisplayName } from '../../utils/git-provider-urls'
-import { CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
+import { CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 
 interface DiffViewerProps {
   diff: DiffInfo
@@ -245,10 +245,18 @@ function formatValue(value: unknown): string {
 // application's Deploys tab shows, who set the image, and why a side names no
 // verified commit.
 function RunningCodeRow({ change }: { change: RunningCodeFieldChange }) {
-  const reasons = [
-    ...(change.rolledBack ? [] : change.from.slice(0, 1).map((side) => ({ which: 'Old image', text: codeSideUnknownText(side) }))),
-    { which: 'New image', text: codeSideUnknownText(change.to) },
-  ].filter((r): r is { which: string; text: string } => r.text !== null)
+  // The badge shows the first old side and a count; expanded, every recorded
+  // old side is named, with why its commit isn't known.
+  const several = change.from.length > 1
+  const reasons: Array<{ which: string; text: string | null }> = change.rolledBack ? [] : change.from.map((side) => ({
+    which: several ? `Old image ${codeSideText(side).text}` : 'Old image',
+    text: codeSideUnknownText(side),
+  })).filter((r) => several || r.text !== null)
+  const newReason = codeSideUnknownText(change.to)
+  if (newReason) reasons.push({ which: 'New image', text: newReason })
+  if (!change.rolledBack && change.omittedFrom > 0) {
+    reasons.push({ which: `${change.omittedFrom} more old ${change.omittedFrom === 1 ? 'image' : 'images'}`, text: null })
+  }
   return (
     <div className="rounded bg-theme-surface/50 border border-theme-border px-3 py-2">
       <div className="mb-1 text-xs text-theme-text-tertiary break-words [overflow-wrap:anywhere]">
@@ -265,8 +273,8 @@ function RunningCodeRow({ change }: { change: RunningCodeFieldChange }) {
       </div>
       {reasons.length > 0 && (
         <ul className="mt-1 space-y-0.5 text-xs text-theme-text-tertiary">
-          {reasons.map((r) => (
-            <li key={r.which}>{r.which}: {r.text}</li>
+          {reasons.map((r, i) => (
+            <li key={`${i}:${r.which}`}>{r.text ? `${r.which}: ${r.text}` : r.which}</li>
           ))}
         </ul>
       )}

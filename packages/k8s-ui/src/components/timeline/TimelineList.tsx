@@ -464,7 +464,8 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
       })
     }
     if (boundary && Number.isFinite(boundary.atMs)) {
-      const older = rows.findIndex((row) => row.type !== 'header' && row.type !== 'marker' && Math.max(row.fromMs, row.toMs) < boundary.atMs)
+      // Never inside an open fold: its head and children read as one card.
+      const older = rows.findIndex((row) => row.type === 'activity' && Math.max(row.fromMs, row.toMs) < boundary.atMs)
       if (older >= 0) {
         // Between time groups, the divider goes above the group's header.
         const at = older > 0 && rows[older - 1].type === 'header' ? older - 1 : older

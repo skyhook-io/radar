@@ -644,6 +644,9 @@ export function appCodeChangesFromEvents(events: RunningCodeEvent[], workloads: 
 /** Why a change's side names no verified commit, in words; null when it does. */
 export function codeSideUnknownText(side: AppCodeSide): string | null {
   if (side.revision) return null
+  // As in unknownReasonOf: a registry failure is the actionable reason even
+  // when a tag or label names a commit.
+  if (side.unknown && side.unknown !== 'no_source_metadata') return unknownReasonLabel(side.unknown)
   if (side.unverified) return unknownReasonLabel(side.unverified.suspect)
   return unknownReasonLabel(side.unknown ?? 'no_commit_recorded')
 }

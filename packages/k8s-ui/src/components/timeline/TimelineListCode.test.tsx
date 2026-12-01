@@ -99,3 +99,27 @@ it('draws no divider when nothing older than the history start is listed', async
   await renderWithBoundary([fieldRow], NOW - 3600_000)
   expect(container.querySelector('[data-history-boundary]')).toBeNull()
 })
+
+it('never draws the divider inside an open fold', async () => {
+  const HOUR = 3600_000
+  const crash = (id: string, ago: number): TimelineEvent => ({
+    id, timestamp: new Date(NOW - ago).toISOString(), source: 'informer',
+    kind: 'Pod', namespace: 'shop', name: 'api-1', eventType: 'update', healthState: 'unhealthy',
+  })
+  const oldDeploy: TimelineEvent = { ...fieldRow, id: 'old-deploy', timestamp: new Date(NOW - 4 * HOUR).toISOString() }
+  const events = [crash('newest', 1.5 * HOUR), crash('older', 3 * HOUR), oldDeploy]
+  const boundary = { atMs: NOW - 2 * HOUR, label: 'Recording started · earlier changes may be missing' }
+  const draw = () => act(async () => root.render(
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+      <TimelineList compact events={events} isLoading={false} foldPerResource={(e) => e.kind === 'Pod'} historyBoundary={boundary} />
+    </VirtuosoMockContext.Provider>,
+  ))
+  await draw()
+  const fold = [...container.querySelectorAll('button')].find((b) => /more on this Pod/.test(b.textContent ?? ''))!
+  await act(async () => fold.click())
+  await draw()
+  const order = [...container.querySelectorAll('[data-event-id], [data-history-boundary]')].map((el) => el.getAttribute('data-event-id') ?? 'divider')
+  expect(order).toContain('older')
+  expect(order.indexOf('divider')).toBeGreaterThan(order.indexOf('older'))
+  expect(order.indexOf('divider')).toBeLessThan(order.indexOf('old-deploy'))
+})

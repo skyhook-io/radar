@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
 import {
   appCodeChangesFromEvents,
+  codeSideUnknownText,
   tagIsCommit,
   tagsAreCommits,
   codeChipLabel,
@@ -298,5 +299,13 @@ describe('tags that are commits', () => {
     expect(tagsAreCommits(['aaaaaaa'], e)).toBe(true)
     expect(tagsAreCommits(['aaaaaaa', 'v2'], e)).toBe(false)
     expect(tagsAreCommits([], e)).toBe(false)
+  })
+})
+
+describe('codeSideUnknownText', () => {
+  it('names a registry failure before an unverified tag or label', () => {
+    expect(codeSideUnknownText({ unknown: 'rate_limited', unverified: { value: '3bddd44', suspect: 'tag_only' } })).toBe('registry rate-limited')
+    expect(codeSideUnknownText({ unknown: 'no_source_metadata', unverified: { value: '3bddd44', suspect: 'tag_only' } })).toBe('only a tag, unverified')
+    expect(codeSideUnknownText({ revision: 'a'.repeat(40) })).toBeNull()
   })
 })
