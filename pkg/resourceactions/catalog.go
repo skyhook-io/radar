@@ -11,6 +11,7 @@ const (
 	FamilyWorkloadImages   Family = "workload-images"
 	FamilyCronJob          Family = "cronjob"
 	FamilyRolloutDelivery  Family = "rollout-delivery"
+	FamilyArgoWorkflows    Family = "argo-workflows"
 	FamilyFluxCD           Family = "fluxcd"
 	FamilyNode             Family = "node"
 	FamilyPodEvict         Family = "pod-evict"
@@ -33,6 +34,7 @@ const (
 	ActionRolloutRestart            ActionID = "argoproj.io/Rollout/restart"
 	ActionRolloutRetry              ActionID = "argoproj.io/Rollout/retry"
 	ActionRolloutScale              ActionID = "argoproj.io/Rollout/scale"
+	ActionWorkflowStop              ActionID = "argoproj.io/Workflow/stop"
 	ActionCronJobResume             ActionID = "batch/CronJob/resume"
 	ActionCronJobSuspend            ActionID = "batch/CronJob/suspend"
 	ActionCronJobTrigger            ActionID = "batch/CronJob/trigger"
@@ -104,6 +106,7 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutRetry, actionVersion: 1, family: FamilyRolloutDelivery, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
+	{id: ActionWorkflowStop, actionVersion: 1, family: FamilyArgoWorkflows, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobSuspend, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobTrigger, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
