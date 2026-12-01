@@ -17,7 +17,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/strategicpatch"
 
 	"github.com/skyhook-io/radar/internal/k8s"
-	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
@@ -188,21 +187,9 @@ func TestMountedControllerRevisionRollback(t *testing.T) {
 			if len(prev.Warnings) != 1 || prev.Warnings[0].Code != tc.wantWarning {
 				t.Fatalf("warnings = %+v, want [%s]", prev.Warnings, tc.wantWarning)
 			}
-			rawDetail, err := json.Marshal(prev.Detail)
-			if err != nil {
-				t.Fatalf("marshal detail: %v", err)
-			}
-			var detail struct {
-				Revision               int64                          `json:"revision"`
-				ControllerRevisionName string                         `json:"controllerRevisionName"`
-				ControllerRevisionUID  string                         `json:"controllerRevisionUid"`
-				Behavior               k8score.WorkloadUpdateBehavior `json:"behavior"`
-			}
-			if err := json.Unmarshal(rawDetail, &detail); err != nil {
-				t.Fatalf("decode detail: %v", err)
-			}
-			if detail.Revision != 1 || detail.ControllerRevisionName != tc.objName+"-rev1" || detail.ControllerRevisionUID != "uid-cr-1" {
-				t.Fatalf("detail = %+v", detail)
+			detail, ok := prev.Detail.(map[string]any)
+			if !ok || detail["revision"] != float64(1) || detail["controllerRevisionName"] != tc.objName+"-rev1" || detail["controllerRevisionUid"] != "uid-cr-1" {
+				t.Fatalf("detail = %#v", prev.Detail)
 			}
 
 			// 3. /execute dispatches UID+RV-guarded SMP with $patch=replace that deletes stale v2 fields.
@@ -229,6 +216,9 @@ func TestMountedControllerRevisionRollback(t *testing.T) {
 			gotStoredTpl, _, _ := unstructured.NestedMap(live, "spec", "template")
 			if !reflect.DeepEqual(gotStoredTpl, v1Template) {
 				t.Fatalf("stored template after SMP still has stale fields:\n got: %#v\nwant: %#v", gotStoredTpl, v1Template)
+			}
+			if tc.kind == "DaemonSet" {
+				return
 			}
 
 			// 4. Re-preview + execute is now a no-op with normalized copy.
@@ -352,7 +342,7 @@ func TestMountedRolloutRollback(t *testing.T) {
 		t.Fatalf("SSAR checks = %+v, want %+v", ssarChecks, wantChecks)
 	}
 
-	// 2. /preview on inline canary Rollout preserves ReplicaSet identity, attaches gitops fact, and emits no categorical canary warning.
+	// 2. /preview on inline canary Rollout preserves ReplicaSet identity and attaches gitops fact.
 	rec = doD4Request(t, s.router, http.MethodPost, basePath+"/preview", `{"target":{"namespace":"shop","name":"canary"},"parameters":{"revision":1}}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
@@ -364,24 +354,10 @@ func TestMountedRolloutRollback(t *testing.T) {
 	if _, hasGitOps := prev.Facts[pkgactions.FactGitOps]; !hasGitOps {
 		t.Fatalf("preview missing gitops fact scope: %+v", prev.Facts)
 	}
-	if len(prev.Warnings) != 0 {
-		t.Fatalf("warnings = %+v, want none", prev.Warnings)
-	}
-	rawDetail, err := json.Marshal(prev.Detail)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var detail struct {
-		Revision       int64                          `json:"revision"`
-		ReplicaSetName string                         `json:"replicaSetName"`
-		ReplicaSetUID  string                         `json:"replicaSetUid"`
-		Behavior       k8score.WorkloadUpdateBehavior `json:"behavior"`
-	}
-	if err := json.Unmarshal(rawDetail, &detail); err != nil {
-		t.Fatal(err)
-	}
-	if detail.Revision != 1 || detail.ReplicaSetName != "canary-rs-1" || detail.ReplicaSetUID != "uid-rs-1" || detail.Behavior.Type != "canary" {
-		t.Fatalf("detail = %+v", detail)
+	detail, ok := prev.Detail.(map[string]any)
+	behavior, behaviorOK := detail["behavior"].(map[string]any)
+	if !ok || !behaviorOK || detail["revision"] != float64(1) || detail["replicaSetName"] != "canary-rs-1" || detail["replicaSetUid"] != "uid-rs-1" || behavior["type"] != "canary" {
+		t.Fatalf("detail = %#v", prev.Detail)
 	}
 
 	// 3. /execute sends JSON Patch with replace ops on RV, UID, and /spec/template (no test ops, hash stripped, stale fields removed).

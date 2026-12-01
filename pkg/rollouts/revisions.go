@@ -278,8 +278,9 @@ func BuildUndoJSONPatch(resourceVersion string, pinUID types.UID, templatePath [
 
 // SelectRevisionReplicaSet finds the unique ReplicaSet controlled by ro for the
 // requested positive revision. A missing or ambiguous match returns an error.
-func SelectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64) (*unstructured.Unstructured, int64, error) {
-	return selectRevisionReplicaSet(replicaSets, ro, revision, true)
+func SelectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64) (*unstructured.Unstructured, error) {
+	rs, _, err := selectRevisionReplicaSet(replicaSets, ro, revision, true)
+	return rs, err
 }
 
 func selectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64, strict bool) (*unstructured.Unstructured, int64, error) {

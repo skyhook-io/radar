@@ -791,9 +791,12 @@ func TestControllerRevisionRollbackPlanPatchAndConfirm(t *testing.T) {
 		if plan.ControllerRevisionName != "db-1" || plan.ControllerRevisionUID != "cr-uid-1" || plan.SameTemplateExact {
 			t.Fatalf("unexpected plan metadata/noop: %+v", plan)
 		}
-		patchBytes, err := BuildControllerRevisionRollbackPatch(plan.PatchData, "7", "db-uid")
+		patchBytes, err := BuildControllerRevisionRollbackPatch(plan.TargetTemplate, "7", "db-uid")
 		if err != nil {
 			t.Fatalf("BuildControllerRevisionRollbackPatch: %v", err)
+		}
+		if _, mutated := plan.TargetTemplate["$patch"]; mutated {
+			t.Fatalf("BuildControllerRevisionRollbackPatch mutated caller TargetTemplate: %#v", plan.TargetTemplate)
 		}
 		var body map[string]any
 		if err := json.Unmarshal(patchBytes, &body); err != nil {
@@ -802,16 +805,32 @@ func TestControllerRevisionRollbackPlanPatchAndConfirm(t *testing.T) {
 		if uid, _, _ := unstructured.NestedString(body, "metadata", "uid"); uid != "db-uid" {
 			t.Fatalf("patch missing pinned metadata.uid: %s", patchBytes)
 		}
+		if rv, _, _ := unstructured.NestedString(body, "metadata", "resourceVersion"); rv != "7" {
+			t.Fatalf("patch missing pinned metadata.resourceVersion: %s", patchBytes)
+		}
 		if directive, _, _ := unstructured.NestedString(body, "spec", "template", "$patch"); directive != "replace" {
 			t.Fatalf("patch missing $patch=replace: %s", patchBytes)
 		}
-		// Legacy caller with empty pinUID omits metadata.uid.
-		legacyPatch, err := BuildControllerRevisionRollbackPatch(plan.PatchData, "7", "")
+		// Legacy caller marshals raw historical ControllerRevision data with RV only (no metadata.uid, no injected $patch).
+		rawData := map[string]any{"spec": map[string]any{"template": podTemplateV1()}, "xRaw": "preserved"}
+		legacyPatch, err := marshalControllerRevisionRollbackPatch(rawData, "7", "")
 		if err != nil {
-			t.Fatalf("BuildControllerRevisionRollbackPatch(legacy): %v", err)
+			t.Fatalf("marshalControllerRevisionRollbackPatch(legacy): %v", err)
 		}
-		if strings.Contains(string(legacyPatch), `"uid"`) {
-			t.Fatalf("legacy patch unexpectedly included uid: %s", legacyPatch)
+		if _, mutated := rawData["metadata"]; mutated {
+			t.Fatalf("marshalControllerRevisionRollbackPatch mutated caller rawData: %#v", rawData)
+		}
+		var legacyBody map[string]any
+		if err := json.Unmarshal(legacyPatch, &legacyBody); err != nil {
+			t.Fatalf("unmarshal legacy patch: %v", err)
+		}
+		wantLegacy := map[string]any{
+			"metadata": map[string]any{"resourceVersion": "7"},
+			"spec":     map[string]any{"template": podTemplateV1()},
+			"xRaw":     "preserved",
+		}
+		if !reflect.DeepEqual(legacyBody, wantLegacy) {
+			t.Fatalf("legacy patch = %#v, want %#v", legacyBody, wantLegacy)
 		}
 
 		liveJSON, _ := json.Marshal(sts.Object)

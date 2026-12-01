@@ -64,9 +64,9 @@ type DeploymentRollbackPlan struct {
 }
 
 // ControllerRevisionRollbackPlan holds the resolved owned ControllerRevision,
-// exact unstructured pod templates (preserving unknown Kubernetes fields),
-// normalized Strategic Merge Patch data, and redacted diff for StatefulSet and
-// DaemonSet rollbacks. Raw templates stay internal and never cross a public wire API.
+// exact unstructured pod templates (preserving unknown Kubernetes fields), and
+// redacted diff for StatefulSet and DaemonSet rollbacks. Raw templates stay
+// internal and never cross a public wire API.
 type ControllerRevisionRollbackPlan struct {
 	Revision               int64
 	ControllerRevisionName string
@@ -74,7 +74,6 @@ type ControllerRevisionRollbackPlan struct {
 	SameTemplateExact      bool
 	LiveTemplate           map[string]any
 	TargetTemplate         map[string]any
-	PatchData              map[string]any
 	Diff                   DeploymentRollbackDiff
 }
 
@@ -139,68 +138,55 @@ func hasNestedSMPDirective(v any) bool {
 	return false
 }
 
-func extractControllerRevisionTemplateAndPatch(targetCR *unstructured.Unstructured, revision int64) (map[string]any, map[string]any, error) {
+func extractControllerRevisionTemplate(targetCR *unstructured.Unstructured, revision int64) (map[string]any, error) {
 	rawData, found, err := unstructured.NestedFieldNoCopy(targetCR.Object, "data")
 	if err != nil || !found || rawData == nil {
-		return nil, nil, fmt.Errorf("%w: revision %d has no data object", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d has no data object", ErrMalformedControllerRevisionData, revision)
 	}
 	data, ok := rawData.(map[string]any)
 	if !ok {
-		return nil, nil, fmt.Errorf("%w: revision %d data must be an object", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d data must be an object", ErrMalformedControllerRevisionData, revision)
 	}
 	for k := range data {
 		if k != "spec" {
-			return nil, nil, fmt.Errorf("%w: revision %d data contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
+			return nil, fmt.Errorf("%w: revision %d data contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
 		}
 	}
 	rawSpec, ok := data["spec"].(map[string]any)
 	if !ok || rawSpec == nil {
-		return nil, nil, fmt.Errorf("%w: revision %d data.spec must be an object", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d data.spec must be an object", ErrMalformedControllerRevisionData, revision)
 	}
 	for k := range rawSpec {
 		if k != "template" {
-			return nil, nil, fmt.Errorf("%w: revision %d data.spec contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
+			return nil, fmt.Errorf("%w: revision %d data.spec contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
 		}
 	}
 	rawTemplate, ok := rawSpec["template"].(map[string]any)
 	if !ok || len(rawTemplate) == 0 {
-		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template must be a non-empty object", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d data.spec.template must be a non-empty object", ErrMalformedControllerRevisionData, revision)
 	}
 
 	if patchDirective, hasPatch := rawTemplate["$patch"]; hasPatch {
 		directive, ok := patchDirective.(string)
 		if !ok || directive != "replace" {
-			return nil, nil, fmt.Errorf("%w: revision %d data.spec.template carries unsupported $patch directive", ErrMalformedControllerRevisionData, revision)
+			return nil, fmt.Errorf("%w: revision %d data.spec.template carries unsupported $patch directive", ErrMalformedControllerRevisionData, revision)
 		}
 	}
 
 	targetTemplate := runtime.DeepCopyJSON(rawTemplate)
 	delete(targetTemplate, "$patch")
 	if len(targetTemplate) == 0 {
-		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template is empty", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d data.spec.template is empty", ErrMalformedControllerRevisionData, revision)
 	}
 	if hasNestedSMPDirective(targetTemplate) {
-		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template contains unsupported nested $patch directive", ErrMalformedControllerRevisionData, revision)
+		return nil, fmt.Errorf("%w: revision %d data.spec.template contains unsupported nested $patch directive", ErrMalformedControllerRevisionData, revision)
 	}
 
-	smpTemplate := runtime.DeepCopyJSON(targetTemplate)
-	smpTemplate["$patch"] = "replace"
-	patchData := map[string]any{
-		"spec": map[string]any{
-			"template": smpTemplate,
-		},
-	}
-	return targetTemplate, patchData, nil
+	return targetTemplate, nil
 }
 
-// BuildControllerRevisionRollbackPatch builds the Strategic Merge Patch body
-// for a StatefulSet or DaemonSet ControllerRevision rollback. When pinUID is
-// non-empty, metadata.uid is included alongside metadata.resourceVersion so
-// Kubernetes update UID immutability and RV conflict checks guard the write.
-// When pinUID is empty, metadata.uid is omitted so legacy callers remain
-// byte-identical.
-func BuildControllerRevisionRollbackPatch(patchData map[string]any, resourceVersion string, pinUID types.UID) ([]byte, error) {
-	patch := runtime.DeepCopyJSON(patchData)
+func marshalControllerRevisionRollbackPatch(patchData map[string]any, resourceVersion string, pinUID types.UID) ([]byte, error) {
+	patch := maps.Clone(patchData)
 	if patch == nil {
 		patch = map[string]any{}
 	}
@@ -216,10 +202,23 @@ func BuildControllerRevisionRollbackPatch(patchData map[string]any, resourceVers
 	return patchBytes, nil
 }
 
+// BuildControllerRevisionRollbackPatch builds the Strategic Merge Patch body
+// for a StatefulSet or DaemonSet ControllerRevision rollback from an approved
+// pod template. It adds top-level $patch: replace on spec.template and includes
+// metadata.resourceVersion (and metadata.uid when pinUID is non-empty) so
+// Kubernetes update UID immutability and RV conflict checks guard the write.
+func BuildControllerRevisionRollbackPatch(targetTemplate map[string]any, resourceVersion string, pinUID types.UID) ([]byte, error) {
+	smpTemplate := maps.Clone(targetTemplate)
+	smpTemplate["$patch"] = "replace"
+	return marshalControllerRevisionRollbackPatch(map[string]any{
+		"spec": map[string]any{"template": smpTemplate},
+	}, resourceVersion, pinUID)
+}
+
 // PrepareControllerRevisionRollbackPlan resolves the owned ControllerRevision
 // for revision on a StatefulSet or DaemonSet, validates that its data strictly
-// replaces spec.template, and computes exact unstructured templates, normalized
-// Strategic Merge Patch data, and redacted diff.
+// replaces spec.template, and computes exact unstructured templates and
+// redacted diff.
 func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Context, workload *unstructured.Unstructured, revision int64) (*ControllerRevisionRollbackPlan, error) {
 	if revision < 1 {
 		return nil, fmt.Errorf("%w: got %d", ErrInvalidRollbackRevision, revision)
@@ -245,18 +244,16 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 		return nil, fmt.Errorf("%w: revision %d of %s %s/%s", ErrRollbackRevisionNotFound, revision, kind, namespace, name)
 	}
 
-	targetTemplate, patchData, err := extractControllerRevisionTemplateAndPatch(targetCR, revision)
+	targetTemplate, err := extractControllerRevisionTemplate(targetCR, revision)
 	if err != nil {
 		return nil, err
 	}
 
 	liveTemplate := runtime.DeepCopyJSON(rawLiveTemplate)
-	_, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, false)
+	sameExact, diff, err := SummarizePodTemplateRollback(liveTemplate, targetTemplate)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to compare revision %d with the current template: %v", ErrMalformedControllerRevisionData, revision, err)
 	}
-
-	diff := summarizePodTemplateRollbackDiff(liveTemplate, targetTemplate, nil, nil, !sameExact, false)
 
 	return &ControllerRevisionRollbackPlan{
 		Revision:               revision,
@@ -265,7 +262,6 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 		SameTemplateExact:      sameExact,
 		LiveTemplate:           liveTemplate,
 		TargetTemplate:         targetTemplate,
-		PatchData:              patchData,
 		Diff:                   diff,
 	}, nil
 }

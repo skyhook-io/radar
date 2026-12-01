@@ -1531,7 +1531,7 @@ func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normal
 
 	// A resourceVersion in the patch makes the API server reject it with a
 	// conflict if the workload changed after it was read.
-	patchBytes, err := BuildControllerRevisionRollbackPatch(data, workload.GetResourceVersion(), "")
+	patchBytes, err := marshalControllerRevisionRollbackPatch(data, workload.GetResourceVersion(), "")
 	if err != nil {
 		return err
 	}

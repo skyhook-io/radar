@@ -64,7 +64,6 @@ type preparedTemplateRollbackState struct {
 	apiVersion     string
 	targetUID      types.UID
 	targetTemplate map[string]any
-	patchData      map[string]any
 }
 
 func registerRollbackActions(e *Engine) error {
@@ -333,7 +332,6 @@ func buildControllerRevisionRollbackAction(e *Engine, id ActionID, resource stri
 				apiVersion:     apiVersion,
 				targetUID:      types.UID(uid),
 				targetTemplate: plan.TargetTemplate,
-				patchData:      plan.PatchData,
 			},
 		), nil
 	}
@@ -341,7 +339,7 @@ func buildControllerRevisionRollbackAction(e *Engine, id ActionID, resource stri
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedTemplateRollbackState)
 		pre := pres[0]
-		body, err := k8score.BuildControllerRevisionRollbackPatch(st.patchData, pre.ResourceVersion, types.UID(pre.UID))
+		body, err := k8score.BuildControllerRevisionRollbackPatch(st.targetTemplate, pre.ResourceVersion, types.UID(pre.UID))
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to build rollback patch", err)
 		}
@@ -401,7 +399,7 @@ func buildRolloutRollbackAction(e *Engine) (ActionDefinition, error) {
 		if err != nil {
 			return nil, ClassifyReadError(err, "ReplicaSets for "+targetDesc)
 		}
-		targetRS, _, err := rollouts.SelectRevisionReplicaSet(rsList.Items, live, params.Revision)
+		targetRS, err := rollouts.SelectRevisionReplicaSet(rsList.Items, live, params.Revision)
 		if err != nil {
 			switch {
 			case errors.Is(err, rollouts.ErrRevisionNotFound):

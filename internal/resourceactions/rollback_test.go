@@ -221,14 +221,15 @@ func TestRollbackDigestBindsStrategyReplicasAndGoldenVectorParity(t *testing.T) 
 	}
 }
 
-func newRollbackFakeClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
-	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+func newRollbackCall(resolveGVR GVRResolver, objs ...runtime.Object) (*dynamicfake.FakeDynamicClient, ActionCall) {
+	client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
 		{Group: "apps", Version: "v1", Resource: "statefulsets"}:          "StatefulSetList",
 		{Group: "apps", Version: "v1", Resource: "daemonsets"}:            "DaemonSetList",
 		{Group: "apps", Version: "v1", Resource: "controllerrevisions"}:   "ControllerRevisionList",
 		{Group: "apps", Version: "v1", Resource: "replicasets"}:           "ReplicaSetList",
 		{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}: "RolloutList",
 	}, objs...)
+	return client, ActionCall{Client: client, Caller: pkgactions.CallerIdentity{User: "alice"}, ResolveGVR: resolveGVR}
 }
 
 func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *testing.T) {
@@ -274,10 +275,8 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		def, _ := eng.Lookup(pkgactions.ActionStatefulSetRollback)
 		previewSTS := func(sts, cr *unstructured.Unstructured) *pkgactions.PreviewResponse {
 			t.Helper()
-			resp, err := eng.Preview(context.Background(), def, ActionCall{
-				Client: newRollbackFakeClient(sts, cr),
-				Caller: pkgactions.CallerIdentity{User: "alice"},
-			}, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "db"}, Parameters: json.RawMessage(`{"revision":1}`)})
+			_, call := newRollbackCall(nil, sts, cr)
+			resp, err := eng.Preview(context.Background(), def, call, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "db"}, Parameters: json.RawMessage(`{"revision":1}`)})
 			if err != nil {
 				t.Fatalf("Preview: %+v", err)
 			}
@@ -320,14 +319,11 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		}
 
 		// Confirmation mismatch must fail closed with 503 dispatch_unknown and zero secret leakage.
-		mutatedClient := newRollbackFakeClient(makeSTS("10", 3, part1, "postgres:17"), cr1)
+		mutatedClient, mutatedCall := newRollbackCall(nil, makeSTS("10", 3, part1, "postgres:17"), cr1)
 		mutatedClient.PrependReactor("patch", "statefulsets", func(clienttesting.Action) (bool, runtime.Object, error) {
 			return true, makeSTS("11", 3, part1, "postgres:mutated"), nil
 		})
-		_, _, _, execErr := eng.Execute(context.Background(), def, ActionCall{
-			Client: mutatedClient,
-			Caller: pkgactions.CallerIdentity{User: "alice"},
-		}, pkgactions.ExecuteRequest{
+		_, _, _, execErr := eng.Execute(context.Background(), def, mutatedCall, pkgactions.ExecuteRequest{
 			ExecutionID: "exec-sts-mismatch",
 			Target:      pkgactions.TargetRef{Namespace: "shop", Name: "db"},
 			Parameters:  json.RawMessage(`{"revision":1}`),
@@ -409,16 +405,9 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 			c["terminationMessagePath"] = "/dev/termination-log"
 			c["terminationMessagePolicy"] = "File"
 		}
-		previewRO := func(ro *unstructured.Unstructured, rs *unstructured.Unstructured) (*pkgactions.PreviewResponse, *Error) {
-			objs := []runtime.Object{ro}
-			if rs != nil {
-				objs = append(objs, rs)
-			}
-			return eng.Preview(context.Background(), def, ActionCall{
-				Client:     newRollbackFakeClient(objs...),
-				Caller:     pkgactions.CallerIdentity{User: "alice"},
-				ResolveGVR: testResolveRolloutGVR,
-			}, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, Parameters: json.RawMessage(`{"revision":1}`)})
+		previewRO := func(ro, rs *unstructured.Unstructured) (*pkgactions.PreviewResponse, *Error) {
+			_, call := newRollbackCall(testResolveRolloutGVR, ro, rs)
+			return eng.Preview(context.Background(), def, call, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, Parameters: json.RawMessage(`{"revision":1}`)})
 		}
 
 		canary := map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{}}}}}
@@ -495,8 +484,7 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 			o["metadata"].(map[string]any)["annotations"].(map[string]any)[rollouts.EphemeralMetadataAnnotation] = `{"labels":{"role":"stable"}}`
 		})
 		roCurrent := makeRO("10", 2, false, canary, "web:v1", map[string]any{"currentPodHash": "hash-v1", "observedGeneration": "2"}, nil)
-		noopClient := newRollbackFakeClient(roCurrent, rsCurrentDefaulted)
-		noopCall := ActionCall{Client: noopClient, Caller: pkgactions.CallerIdentity{User: "alice"}, ResolveGVR: testResolveRolloutGVR}
+		noopClient, noopCall := newRollbackCall(testResolveRolloutGVR, roCurrent, rsCurrentDefaulted)
 		noopResp, err := eng.Preview(context.Background(), def, noopCall, pkgactions.PreviewRequest{
 			Target:     pkgactions.TargetRef{Namespace: "shop", Name: "canary"},
 			Parameters: json.RawMessage(`{"revision":1}`),
@@ -531,6 +519,12 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 
 		// Historical revisions with controller-injected ephemeral metadata, controller-owned
 		// podAntiAffinity, or unreadable affinity structure are refused with 422 action_not_applicable.
+		setPodAntiAffinity := func(o map[string]any, podAntiAffinity any) {
+			o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{"podAntiAffinity": podAntiAffinity}
+		}
+		antiAffinityTerm := func(selector map[string]any) map[string]any {
+			return map[string]any{"topologyKey": "kubernetes.io/hostname", "labelSelector": selector}
+		}
 		roHist := makeRO("10", 2, false, canary, "web:v2", observedV2, nil)
 		for _, tc := range []struct {
 			name   string
@@ -545,44 +539,32 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 			{
 				name: "required_controller_anti_affinity",
 				mutate: func(o map[string]any) {
-					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
-						"podAntiAffinity": map[string]any{
-							"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
-								"topologyKey": "kubernetes.io/hostname",
-								"labelSelector": map[string]any{
-									"matchExpressions": []any{map[string]any{
-										"key": rollouts.PodTemplateHashLabel, "operator": "In", "values": []any{"hash-v1"},
-									}},
-								},
+					setPodAntiAffinity(o, map[string]any{
+						"requiredDuringSchedulingIgnoredDuringExecution": []any{antiAffinityTerm(map[string]any{
+							"matchExpressions": []any{map[string]any{
+								"key": rollouts.PodTemplateHashLabel, "operator": "In", "values": []any{"hash-v1"},
 							}},
-						},
-					}
+						})},
+					})
 				},
 			},
 			{
 				name: "preferred_controller_anti_affinity",
 				mutate: func(o map[string]any) {
-					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
-						"podAntiAffinity": map[string]any{
-							"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
-								"weight": int64(100),
-								"podAffinityTerm": map[string]any{
-									"topologyKey": "kubernetes.io/hostname",
-									"labelSelector": map[string]any{
-										"matchLabels": map[string]any{rollouts.PodTemplateHashLabel: "hash-v1"},
-									},
-								},
-							}},
-						},
-					}
+					setPodAntiAffinity(o, map[string]any{
+						"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+							"weight": int64(100),
+							"podAffinityTerm": antiAffinityTerm(map[string]any{
+								"matchLabels": map[string]any{rollouts.PodTemplateHashLabel: "hash-v1"},
+							}),
+						}},
+					})
 				},
 			},
 			{
 				name: "malformed_pod_anti_affinity_fails_closed",
 				mutate: func(o map[string]any) {
-					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
-						"podAntiAffinity": "unexpected-shape",
-					}
+					setPodAntiAffinity(o, "unexpected-shape")
 				},
 			},
 		} {
@@ -600,16 +582,12 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 
 		// User-owned podAntiAffinity (no rollouts-pod-template-hash) remains eligible for rollback.
 		rsUserFields := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", func(o map[string]any) {
-			podSpec := o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
-			podSpec["xUserCustomField"] = "keep-me"
-			podSpec["affinity"] = map[string]any{
-				"podAntiAffinity": map[string]any{
-					"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
-						"topologyKey":   "kubernetes.io/hostname",
-						"labelSelector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
-					}},
-				},
-			}
+			o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["xUserCustomField"] = "keep-me"
+			setPodAntiAffinity(o, map[string]any{
+				"requiredDuringSchedulingIgnoredDuringExecution": []any{antiAffinityTerm(map[string]any{
+					"matchLabels": map[string]any{"app": "web"},
+				})},
+			})
 		})
 		if _, err := previewRO(roHist, rsUserFields); err != nil {
 			t.Fatalf("Preview(user-owned pod anti-affinity): %+v", err)
@@ -745,11 +723,8 @@ func TestRollbackStrictSelectionErrorMapping(t *testing.T) {
 			if !ok {
 				t.Fatalf("missing action %s", tc.actionID)
 			}
-			_, actErr := eng.Preview(context.Background(), def, ActionCall{
-				Client:     newRollbackFakeClient(tc.objs...),
-				Caller:     pkgactions.CallerIdentity{User: "alice"},
-				ResolveGVR: tc.resolveGVR,
-			}, pkgactions.PreviewRequest{
+			_, call := newRollbackCall(tc.resolveGVR, tc.objs...)
+			_, actErr := eng.Preview(context.Background(), def, call, pkgactions.PreviewRequest{
 				Target:     pkgactions.TargetRef{Namespace: "shop", Name: tc.targetName},
 				Parameters: json.RawMessage(`{"revision":1}`),
 			})
