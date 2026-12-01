@@ -36,7 +36,7 @@ func testD4WorkflowObject(apiVersion, ns, name, uid, rv, phase, shutdown string)
 	}
 }
 
-func TestMountedD4WorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
+func TestMountedWorkflowStopLifecycleGuardsAndProgressRetry(t *testing.T) {
 	const (
 		apiVer   = "argoproj.io/v1beta1" // alternate served version proves discovery-driven GVR
 		wfPath   = "/apis/" + apiVer + "/namespaces/jobs/workflows/migrate-1"
