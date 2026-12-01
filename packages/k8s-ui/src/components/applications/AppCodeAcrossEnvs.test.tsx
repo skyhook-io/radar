@@ -155,6 +155,37 @@ describe('AppEnvironmentsPanel', () => {
     expect(cant?.getAttribute('aria-label')).toBe("can't read: api in prod. Switch to prod")
   })
 
+  it('links each differing environment in the grid, and says why a row with an unknown side can\'t be compared', () => {
+    const SHA_C = 'c'.repeat(40)
+    const pair = (appKey: string, name: string, apiSha: string, worker: string | undefined) => {
+      const a = envInput(appKey, name, apiSha)
+      const w = envInput(appKey, name, worker)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      if (!worker) w.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    const el = mount(
+      <AppEnvironmentsPanel
+        envs={[pair('s', 'staging', SHA_A, SHA_A), pair('p', 'prod', SHA_B, SHA_A), pair('q', 'qa', SHA_C, undefined)]}
+        viewedKey="s"
+        envTokens={new Set()}
+      />,
+    )
+    const rows = [...el.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('td')?.textContent === 'api' || tr.querySelector('td')?.textContent === 'worker')
+    const api = rows.find((tr) => tr.querySelector('td')?.textContent === 'api')!
+    expect(api.textContent).toContain('prod, qa differ')
+    const links = [...api.querySelectorAll('a[aria-label^="Compare"]')]
+    expect(links.map((a) => [a.textContent, a.getAttribute('href')])).toEqual([
+      ['prod', `${REPO}/compare/${SHA_B}..${SHA_A}`],
+      ['qa', `${REPO}/compare/${SHA_C}..${SHA_A}`],
+    ])
+    const worker = rows.find((tr) => tr.querySelector('td')?.textContent === 'worker')!
+    const verdict = worker.querySelector('td:last-child')!
+    expect(verdict.textContent).toBe("can't compare")
+    expect(verdict.querySelector('[aria-label]')?.getAttribute('aria-label')).toContain('qa › worker › app: needs registry access')
+  })
+
   it('keeps each environment\'s state and says why code is not compared past the read limit', () => {
     const big = (appKey: string, name: string) => summarizeEnv({ appKey, env: name, health: 'healthy', ready: 31, desired: 31, complete: false, workloads: [], workloadCount: 31 })
     const html = renderToStaticMarkup(

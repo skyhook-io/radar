@@ -9,6 +9,7 @@ import {
   type AppCodeEnv,
   type AppCodeEnvComparison,
   type AppCodeWorkload,
+  type AppCodeWorkloadComparison,
   type AppCodeWorkloadRef,
   type AppCommit,
 } from "../../utils/app-code";
@@ -132,6 +133,21 @@ function deployedBy(env: AppCodeEnv): string | null {
   return parts.filter(Boolean).join(" · ");
 }
 
+/** Why one workload pair can't be compared. */
+function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, other: AppCodeEnv): ReasonLine[] {
+  if (!w.viewed || !w.other) {
+    const side = (w.viewed ?? w.other)!;
+    return [{ where: `${w.name} (${side.workload.namespace})`, reason: `no single match in ${w.viewed ? other.env : viewed.env}` }];
+  }
+  const a = w.viewed;
+  const b = w.other;
+  const own = [
+    ...reasonLines([a], `${viewed.env} › `, (x, c) => sameUnknownImages(x, b, c)),
+    ...reasonLines([b], `${other.env} › `, (x, c) => sameUnknownImages(a, x, c)),
+  ];
+  return own.length > 0 ? own : [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
+}
+
 function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv): ReactNode {
   if (!cmp) return null;
   if (cmp.verdict === "same") return "same code";
@@ -149,19 +165,7 @@ function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv):
   if (sides.some((e) => e.status === "loading")) return "reading…";
   if (sides.some((e) => e.status === "unreadable" || e.commits.length === 0)) return null;
   const blocking = cmp.workloads.filter((w) => w.verdict === "unknown");
-  const lines: ReasonLine[] = blocking.flatMap((w): ReasonLine[] => {
-    if (!w.viewed || !w.other) {
-      const side = (w.viewed ?? w.other)!;
-      return [{ where: `${w.name} (${side.workload.namespace})`, reason: `no single match in ${w.viewed ? cmp.env.env : viewed.env}` }];
-    }
-    const a = w.viewed;
-    const b = w.other;
-    const own = [
-      ...reasonLines([a], `${viewed.env} › `, (x, c) => sameUnknownImages(x, b, c)),
-      ...reasonLines([b], `${cmp.env.env} › `, (x, c) => sameUnknownImages(a, x, c)),
-    ];
-    return own.length > 0 ? own : [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
-  });
+  const lines: ReasonLine[] = blocking.flatMap((w) => unknownPairLines(w, viewed, cmp.env));
   const fallback = !viewed.complete || !cmp.env.complete
     ? "Not every workload could be read in both environments."
     : "Some workloads have no counterpart, or their commits can't be told apart.";
@@ -295,20 +299,49 @@ function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload, onSwitch }: {
   };
   const verdictFor = (key: string): ReactNode => {
     const vs = comparisons.map((c) => pairFor(c, key));
-    const i = vs.findIndex((v) => v?.verdict === "differs");
-    if (i >= 0) {
-      const withUrl = vs.findIndex((v) => v?.verdict === "differs" && v.compareUrl);
-      const differing = comparisons.filter((_, k) => vs[k]?.verdict === "differs").map((c) => c.env.env);
-      const label = comparisons.length > 1 ? `${differing.join(", ")} ${differing.length === 1 ? "differs" : "differ"}` : "differs";
-      return withUrl >= 0 ? (
-        <a href={vs[withUrl]!.compareUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
-          {label} · compare
-          <ExternalLink aria-hidden className="h-3 w-3" />
-        </a>
-      ) : label;
+    const differing = comparisons.flatMap((c, k) => (vs[k]?.verdict === "differs" ? [{ env: c.env, url: vs[k]!.compareUrl }] : []));
+    if (differing.length > 0) {
+      if (comparisons.length === 1) {
+        return differing[0].url ? (
+          <a href={differing[0].url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 text-accent-text hover:underline">
+            differs · compare
+            <ExternalLink aria-hidden className="h-3 w-3" />
+          </a>
+        ) : "differs";
+      }
+      // Each differing environment gets its own compare link: one link would
+      // hide the other pairs.
+      const linked = differing.filter((d) => d.url);
+      return (
+        <span className="inline-flex flex-wrap items-center gap-x-1">
+          <span>{differing.map((d) => d.env.env).join(", ")} {differing.length === 1 ? "differs" : "differ"}</span>
+          {linked.map((d, n) => (
+            <span key={d.env.appKey} className="inline-flex items-center gap-x-1">
+              <span aria-hidden>·</span>
+              <a
+                href={d.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label={`Compare ${viewed.env} with ${d.env.env}`}
+                className="inline-flex items-center gap-0.5 text-accent-text hover:underline"
+              >
+                {linked.length === 1 && n === 0 ? "compare" : d.env.env}
+                <ExternalLink aria-hidden className="h-3 w-3" />
+              </a>
+            </span>
+          ))}
+        </span>
+      );
     }
     if (vs.length > 0 && vs.every((v) => v?.verdict === "same")) return "same";
-    return null;
+    if (comparisons.some((c) => c.env.status === "loading") || viewed.status === "loading") return null;
+    // Some pairs match and others can't be told: say so, with why.
+    const lines = comparisons.flatMap((c, k): ReasonLine[] => {
+      const v = vs[k];
+      if (!v) return c.env.status === "unreadable" ? [{ where: c.env.env, reason: "couldn't be read" }] : [];
+      return v.verdict === "unknown" ? unknownPairLines(v, viewed, c.env) : [];
+    });
+    return <Explained text="can't compare" lines={lines} fallback="Not every environment's code for this workload is known." />;
   };
   return (
     <div className="mt-3 overflow-x-auto rounded-md border border-theme-border">
