@@ -102,31 +102,51 @@ func buildRolloutAbortRetryAction(e *Engine, id ActionID, wantAbort bool) (Actio
 			"currentPodHash": currentPodHash,
 			"stableRS":       stableRS,
 		}
-		if err := addWorkloadSpecInputs(inputs, "Rollout", live.Object, targetDesc); err != nil {
-			return nil, err
-		}
 
 		noop := aborted == wantAbort
 		var summary string
 		if wantAbort {
 			if noop {
-				summary = fmt.Sprintf("Rollout %s/%s already has status.abort=true (no-op)", call.Target.Namespace, call.Target.Name)
+				summary = fmt.Sprintf("%s is already aborted (status.abort=true; no-op)", targetDesc)
 			} else {
 				cur := strings.TrimSpace(currentPodHash)
 				stable := strings.TrimSpace(stableRS)
-				if cur == "" || stable == "" {
-					return nil, ErrActionNotApplicable(targetDesc+" has no known active rollout revision to abort (status.currentPodHash and status.stableRS must both be set)", nil)
-				}
-				if cur == stable {
+				if cur == "" || stable == "" || cur == stable {
+					_, _, hasWorkloadRef := rollouts.WorkloadRef(live)
+					if !hasWorkloadRef {
+						// Single-object inline check only: WorkloadRef is absent so
+						// ControllerObservedSpec compares observedGeneration against
+						// metadata.generation without reading any referenced object.
+						observed, err := rollouts.ControllerObservedSpec(ctx, nil, live)
+						if err != nil {
+							return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable,
+								fmt.Sprintf("Unable to verify whether the Argo Rollouts controller has observed %s; retry later", targetDesc),
+								err)
+						}
+						if !observed {
+							return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable,
+								fmt.Sprintf("Argo Rollouts controller has not yet observed generation %d of %s; wait for controller reconciliation and retry later", live.GetGeneration(), targetDesc),
+								rollouts.ErrControllerNotCaughtUp)
+						}
+					}
+					if cur == "" || stable == "" {
+						return nil, ErrActionNotApplicable(targetDesc+" has no known active rollout revision to abort (status.currentPodHash and status.stableRS must both be set)", nil)
+					}
+					if hasWorkloadRef {
+						return nil, ErrActionNotApplicable(
+							fmt.Sprintf("%s status does not currently report an active rollout revision distinct from stableRS (%s); referenced workload reconciliation is not inspected by this single-object action", targetDesc, stable),
+							nil,
+						)
+					}
 					return nil, ErrActionNotApplicable(fmt.Sprintf("%s is already at its stable revision (%s); nothing in progress to abort", targetDesc, stable), nil)
 				}
-				summary = fmt.Sprintf("Set status.abort=true on Rollout %s/%s; the Argo Rollouts controller reverts traffic to stable revision %s once reconciled", call.Target.Namespace, call.Target.Name, stable)
+				summary = fmt.Sprintf("Abort %s: stop rollout progression and fall back to stable revision %s (sets status.abort=true for the controller)", targetDesc, stable)
 			}
 		} else {
 			if noop {
-				summary = fmt.Sprintf("Rollout %s/%s already has status.abort cleared (no-op)", call.Target.Namespace, call.Target.Name)
+				summary = fmt.Sprintf("%s is not aborted (status.abort is already cleared; no-op)", targetDesc)
 			} else {
-				summary = fmt.Sprintf("Set status.abort=false on Rollout %s/%s; the Argo Rollouts controller resumes progression once reconciled", call.Target.Namespace, call.Target.Name)
+				summary = fmt.Sprintf("Retry %s: resume rollout progression (clears status.abort for the controller)", targetDesc)
 			}
 		}
 
@@ -168,11 +188,11 @@ func buildRolloutAbortRetryAction(e *Engine, id ActionID, wantAbort bool) (Actio
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
 		st := prepared.State.(preparedRolloutAbortState)
 		pre := pres[0]
-		// Kubernetes CRD statusStrategy.PrepareForUpdate preserves the stored
-		// metadata.uid while enforcing metadata.resourceVersion on /status; the
-		// guard pins live RV on the API server and the engine verifies target UID
+		// Kubernetes CRD statusStrategy.PrepareForUpdate discards request
+		// metadata.uid and enforces only metadata.resourceVersion on /status; the
+		// merge patch pins fresh live RV while the engine verifies target UID
 		// before and after dispatch.
-		body, err := rollouts.BuildAbortStatusMergePatch(pre.UID, pre.ResourceVersion, st.wantAbort)
+		body, err := rollouts.BuildAbortStatusMergePatch(st.wantAbort, pre.ResourceVersion)
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to build Rollout status patch", err)
 		}

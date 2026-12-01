@@ -57,27 +57,22 @@ const (
 )
 
 // BuildAbortStatusMergePatch builds the JSON merge patch setting only
-// status.abort (and optional metadata.uid and metadata.resourceVersion
-// preconditions). Empty uid and resourceVersion emit an unconditional status
-// patch; passing only one precondition or blank whitespace is rejected.
-func BuildAbortStatusMergePatch(uid, resourceVersion string, abort bool) ([]byte, error) {
-	uidEmpty := strings.TrimSpace(uid) == ""
-	rvEmpty := strings.TrimSpace(resourceVersion) == ""
-	if uidEmpty && rvEmpty {
-		if uid != "" || resourceVersion != "" {
-			return nil, fmt.Errorf("rollouts: abort status merge patch preconditions must not be blank")
-		}
-	} else if uidEmpty || rvEmpty {
-		return nil, fmt.Errorf("rollouts: abort status merge patch requires both uid and resourceVersion, or neither")
+// status.abort and an optional metadata.resourceVersion precondition.
+// Kubernetes CRD /status discards request metadata.uid and enforces only
+// metadata.resourceVersion, so callers bind target UID before and after
+// dispatch. Empty resourceVersion emits an unconditional status patch; blank
+// whitespace is rejected.
+func BuildAbortStatusMergePatch(abort bool, resourceVersion string) ([]byte, error) {
+	if resourceVersion != "" && strings.TrimSpace(resourceVersion) == "" {
+		return nil, fmt.Errorf("rollouts: abort status merge patch resourceVersion must not be blank")
 	}
 	patch := map[string]any{
 		"status": map[string]any{
 			AbortField: abort,
 		},
 	}
-	if uid != "" {
+	if resourceVersion != "" {
 		patch["metadata"] = map[string]any{
-			"uid":             uid,
 			"resourceVersion": resourceVersion,
 		}
 	}
@@ -102,7 +97,7 @@ func Abort(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	patch, err := BuildAbortStatusMergePatch("", "", true)
+	patch, err := BuildAbortStatusMergePatch(true, "")
 	if err != nil {
 		return OperationResult{}, fmt.Errorf("failed to build Rollout abort patch: %w", err)
 	}
@@ -118,7 +113,7 @@ func Retry(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	patch, err := BuildAbortStatusMergePatch("", "", false)
+	patch, err := BuildAbortStatusMergePatch(false, "")
 	if err != nil {
 		return OperationResult{}, fmt.Errorf("failed to build Rollout retry patch: %w", err)
 	}
