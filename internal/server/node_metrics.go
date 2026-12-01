@@ -136,7 +136,9 @@ func buildMetricSummaries(cr capacityRequests, cpuUsageMillis, memUsageBytes int
 // request totals, or nil when requests cover the whole cluster (matching node
 // capacity and usage).
 func requestsScopeNamespaces(cache *k8s.ResourceCache, allowedNamespaces []string) *resourceapi.NameSet {
-	if cache == nil || cache.Pods() == nil {
+	// An empty selection is no access; SelectNamespaces would read it as
+	// every collected namespace and name them to a caller who read no Pods.
+	if cache == nil || cache.Pods() == nil || (allowedNamespaces != nil && len(allowedNamespaces) == 0) {
 		return resourceapi.Names(nil, resourceapi.RESTSetLimit)
 	}
 	collected := cache.KindNamespaces(k8score.Pods)

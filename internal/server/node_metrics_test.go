@@ -114,7 +114,7 @@ func TestBuildMetricSummaries_SubMiBAndSmallMemoryPercentages(t *testing.T) {
 	t.Run("byte percentages avoid MiB truncation skew", func(t *testing.T) {
 		cr := capacityRequests{
 			memCapBytes: 2 * 1024 * 1024,
-			memReqBytes: 1536 * 1024, // 1.5 MiB
+			memReqBytes: 1536 * 1024,
 		}
 		_, mem := buildMetricSummaries(cr, 0, 512*1024) // 0.5 MiB
 		if mem == nil {
@@ -307,6 +307,24 @@ func TestDashboardAndVitals_MetricsRequestsScope(t *testing.T) {
 		}
 		if uncollected.Metrics == nil || uncollected.Metrics.RequestsNamespaces == nil || uncollected.Metrics.RequestsNamespaces.Count != 0 {
 			t.Errorf("uncollected pick requestsNamespaces = %+v, want count=0", uncollected.Metrics)
+		}
+
+		// Seeing every namespace and listing Nodes, but not Pods: vitals reads
+		// no Pods, so it must name no namespace, not the ones Radar collects.
+		if testServerSrv.permCache == nil {
+			testServerSrv.permCache = pkgauth.NewPermissionCache().WithConnectionKey(currentPermissionConnection)
+		}
+		const username = "metrics-nodes-only"
+		perms := &pkgauth.UserPermissions{}
+		perms.SetCanI("list", "", "nodes", "", true)
+		perms.SetCanI("list", "", "pods", "", false)
+		testServerSrv.seedUserPerms(username, nil, perms)
+		var vitals VitalsResponse
+		if err := json.Unmarshal(serveJSON(t, testServerSrv, "/api/vitals", &pkgauth.User{Username: username}), &vitals); err != nil {
+			t.Fatal(err)
+		}
+		if vitals.RequestsNamespaces == nil || vitals.RequestsNamespaces.Count != 0 || len(vitals.RequestsNamespaces.Names) != 0 {
+			t.Errorf("vitals requestsNamespaces for a caller without pod access = %+v, want count=0 and no names", vitals.RequestsNamespaces)
 		}
 	})
 }
