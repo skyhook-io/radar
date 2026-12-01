@@ -326,7 +326,7 @@ describe('running since', () => {
     container, kind: 'container' as const, image: 'r/api:1', digest: `sha256:${container}`, platform: 'linux/amd64', pods: 1, provenance: 'read' as const,
     source: { revision: { value: 'a'.repeat(40), from: 'provenance' as const } }, ...(since ? { runningSince: since } : {}),
   })
-  const env = (rows: ReturnType<typeof row>[]) => summarizeEnv({ appKey: 'a', env: 'prod', workloads: [{ workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, status: 'ready', source: { workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, observedAt: '', images: rows } }] })
+  const env = (rows: ReturnType<typeof row>[]) => summarizeEnv({ appKey: 'a', env: 'prod', workloads: [{ workload: { kind: 'Deployment', namespace: 'p', name: 'api' }, status: 'ready', source: { workload: { group: 'apps', kind: 'Deployment', namespace: 'p', name: 'api' }, observedAt: '', images: rows } }] })
   it('dates a commit from when its last image started, and not at all when one image does not say', () => {
     expect(env([row('a', '2026-11-20T10:00:00Z'), row('b', '2026-11-21T10:00:00Z')]).commits[0].since).toBe('2026-11-21T10:00:00Z')
     expect(env([row('a', '2026-11-20T10:00:00Z'), row('b')]).commits[0].since).toBeUndefined()
