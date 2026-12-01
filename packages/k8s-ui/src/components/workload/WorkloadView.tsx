@@ -46,7 +46,7 @@ import { WorkflowShutdownBadge } from '../shared/WorkflowStopDialog'
 import type { TimelineEvent, ResourceRef, Relationships, SelectedResource, ResolvedEnvFrom, Topology, TopologyNode, HPADiagnosis, WorkloadPodInfo, CertificateSigningRequestDetails } from '../../types'
 import type { GitOpsStatus } from '../../types/gitops'
 import type { ReadGap } from '../../types/read-coverage'
-import { workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
+import { workloadHistoryBoundary, workloadHistoryNotes, type WorkloadHistoryCoverage } from '../../utils/workload-history-notes'
 import { isFetchError } from '../../types/fetch-error'
 import type { NavigateToResource } from '../../utils/navigation'
 import { refToSelectedResource, pluralToKind, knownKindForPluralWithGroup, kindToPlural, kindToPluralWithGroup, apiVersionToGroup } from '../../utils/navigation'
@@ -2103,8 +2103,12 @@ function EventsTab({
     )
   }
 
-  const notes = workloadHistoryNotes(historyCoverage, historyGaps)
-  const historySince = historyCoverage?.complete_since
+  // With events listed, the dated start of the held history is a divider in
+  // the list (shown only when something older is listed), not a note on top.
+  const listing = cleanEvents.length > 0
+  const historyBoundary = listing ? workloadHistoryBoundary(historyCoverage) : null
+  const notes = workloadHistoryNotes(historyCoverage, historyGaps, { boundaryInList: listing })
+  const historySince = historyBoundary ? undefined : historyCoverage?.complete_since
   const historyDetails = (
     <ul className="space-y-1">
       {incomplete && <li>Some past runs or related resources may be missing.</li>}
@@ -2234,6 +2238,7 @@ function EventsTab({
             <TimelineList
               compact
               events={cleanEvents}
+              historyBoundary={historyBoundary ?? undefined}
               isLoading={false}
               onResourceClick={onResourceClick}
               selectedEventId={selectedEventId}

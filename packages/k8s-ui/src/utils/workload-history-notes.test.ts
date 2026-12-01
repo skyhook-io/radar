@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { formatRelativeAgeTime } from './format'
-import { workloadHistoryNotes } from './workload-history-notes'
+import { formatBoundaryTime, workloadHistoryBoundary, workloadHistoryNotes } from './workload-history-notes'
 
 describe('workloadHistoryNotes', () => {
   it('says nothing when the history is complete and nothing is withheld', () => {
@@ -72,6 +72,37 @@ describe('history gap remedies', () => {
   ])('uses the supplied %s action for an unknown code', (action, clause) => {
     expect(workloadHistoryNotes(null, [{ code: 'new_server_code', action }])).toEqual([
       `Some related changes aren't shown: ${clause}.`,
+    ])
+  })
+})
+
+describe('workloadHistoryBoundary', () => {
+  const since = '2026-11-03T05:00:00Z'
+  const at = Date.parse(since)
+
+  it('dates where recording started, with the storage hint in the tooltip', () => {
+    const b = workloadHistoryBoundary({ incomplete: true, complete_since: since, reasons: ['observation_started_late'] }, at + 3600_000)
+    expect(b?.atMs).toBe(at)
+    expect(b?.label).toBe(`Recording started at ${formatBoundaryTime(at, at + 3600_000)} · earlier changes may be missing`)
+    expect(b?.tooltip).toContain('configure SQLite or Postgres timeline storage')
+  })
+
+  it('says older history was deleted when that is the only reason', () => {
+    const b = workloadHistoryBoundary({ incomplete: true, complete_since: since, reasons: ['events_evicted'] })
+    expect(b?.label).toMatch(/^History before .+ was deleted · earlier changes may be missing$/)
+    expect(b?.tooltip).not.toContain('SQLite')
+  })
+
+  it('is null without a time or when history is complete', () => {
+    expect(workloadHistoryBoundary({ incomplete: true, reasons: ['observation_started_late'] })).toBeNull()
+    expect(workloadHistoryBoundary({ incomplete: false, reasons: [] })).toBeNull()
+    expect(workloadHistoryBoundary(undefined)).toBeNull()
+  })
+
+  it('leaves the dated note out of the top notes once the list draws it, and keeps an undated one', () => {
+    expect(workloadHistoryNotes({ incomplete: true, complete_since: since, reasons: ['observation_started_late'] }, null, { boundaryInList: true })).toEqual([])
+    expect(workloadHistoryNotes({ incomplete: true, reasons: ['observation_started_late'] }, null, { boundaryInList: true })).toEqual([
+      'Earlier changes may be missing: recording started later.',
     ])
   })
 })

@@ -70,9 +70,15 @@ function gapClause(gap: ReadGap): string {
  * is complete, and which related kinds it can't include for this viewer.
  * Unknown reasons and codes from a newer Radar still produce a sentence.
  */
-export function workloadHistoryNotes(coverage?: WorkloadHistoryCoverage | null, gaps?: ReadGap[] | null): string[] {
+export function workloadHistoryNotes(
+  coverage?: WorkloadHistoryCoverage | null,
+  gaps?: ReadGap[] | null,
+  options?: { boundaryInList?: boolean },
+): string[] {
   const notes: string[] = []
-  if (coverage?.incomplete) {
+  // A dated boundary is drawn in the list instead (workloadHistoryBoundary).
+  const listed = options?.boundaryInList && workloadHistoryBoundary(coverage) !== null
+  if (coverage?.incomplete && !listed) {
     const why: string[] = []
     if (coverage.reasons.includes('observation_started_late')) why.push('recording started later')
     if (coverage.reasons.includes('events_evicted')) why.push('older history was deleted')
@@ -87,4 +93,44 @@ export function workloadHistoryNotes(coverage?: WorkloadHistoryCoverage | null, 
     notes.push(`${what} aren't shown: ${gapClause(gap)}.`)
   }
   return notes
+}
+
+export interface WorkloadHistoryBoundary {
+  atMs: number
+  /** One muted line: where the held history begins. */
+  label: string
+  /** Why it begins there, and what would keep more. */
+  tooltip: string
+}
+
+/** A short wall-clock time: HH:MM today, with the date on another day. */
+export function formatBoundaryTime(ms: number, now = Date.now()): string {
+  const at = new Date(ms)
+  const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return at.toDateString() === new Date(now).toDateString()
+    ? time
+    : `${at.toLocaleDateString([], { month: 'short', day: 'numeric' })}, ${time}`
+}
+
+/**
+ * Where a workload's held history begins, for a divider in its Timeline list.
+ * Null when the history is complete or the server withheld the time.
+ */
+export function workloadHistoryBoundary(coverage?: WorkloadHistoryCoverage | null, now = Date.now()): WorkloadHistoryBoundary | null {
+  if (!coverage?.incomplete || !coverage.complete_since) return null
+  const atMs = Date.parse(coverage.complete_since)
+  if (!Number.isFinite(atMs)) return null
+  const late = coverage.reasons.includes('observation_started_late')
+  const evicted = coverage.reasons.includes('events_evicted')
+  const when = formatBoundaryTime(atMs, now)
+  const label = late
+    ? `Recording started at ${when} · earlier changes may be missing`
+    : evicted
+      ? `History before ${when} was deleted · earlier changes may be missing`
+      : `History is complete from ${when} · earlier changes may be missing`
+  const why = [
+    late ? 'Radar keeps history in memory by default; configure SQLite or Postgres timeline storage to keep it across restarts.' : null,
+    evicted ? 'Radar deleted older events to stay within its history size or retention limit.' : null,
+  ].filter(Boolean).join(' ')
+  return { atMs, label, tooltip: why || new Date(atMs).toLocaleString() }
 }

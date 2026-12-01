@@ -118,3 +118,23 @@ it('explains unusable timestamps without claiming that nothing was recorded', ()
   expect(host.textContent).toContain('The recorded events have no usable timestamps to display.')
   expect(host.textContent).not.toContain('No changes were found')
 })
+
+it('moves a dated history start from the top note into the list', () => {
+  const since = new Date(Date.now() - 30 * 60_000).toISOString()
+  const event = (id: string, minutesAgo: number) => ({
+    id, kind: 'ConfigMap', namespace: 'demo', name: 'settings', apiVersion: 'v1',
+    timestamp: new Date(Date.now() - minutesAgo * 60_000).toISOString(), source: 'informer' as const, eventType: 'update' as const,
+  })
+  const host = render({
+    allEvents: [event('new', 1), event('old', 120)],
+    historyCoverage: { incomplete: true, complete_since: since, reasons: ['observation_started_late'] },
+  })
+  expect(host.textContent).not.toContain('may be missing: recording started later')
+
+  // Without a time, the note stays on top.
+  const undated = render({
+    allEvents: [event('new', 1)],
+    historyCoverage: { incomplete: true, reasons: ['observation_started_late'] },
+  })
+  expect(undated.textContent).toContain('Earlier changes may be missing: recording started later.')
+})

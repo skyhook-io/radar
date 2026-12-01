@@ -73,3 +73,29 @@ it('shows a running-code row as the change badge where other rows show their dif
   // The ordinary field change keeps its diff chip.
   expect(container.textContent).toContain('ready: 2→1')
 })
+
+const renderWithBoundary = (events: TimelineEvent[], atMs: number) =>
+  act(async () => root.render(
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
+      <TimelineList
+        compact
+        events={events}
+        isLoading={false}
+        historyBoundary={{ atMs, label: 'Recording started at 13:00 · earlier changes may be missing', tooltip: 'Radar keeps history in memory by default.' }}
+      />
+    </VirtuosoMockContext.Provider>,
+  ))
+
+it('draws the history start as a divider between newer and older rows', async () => {
+  const older: TimelineEvent = { ...fieldRow, id: 'older', timestamp: new Date(NOW - 3 * 3600_000).toISOString() }
+  await renderWithBoundary([fieldRow, older], NOW - 3600_000)
+  const divider = container.querySelector('[data-history-boundary]')
+  expect(divider?.textContent).toContain('Recording started at 13:00 · earlier changes may be missing')
+  const order = [...container.querySelectorAll('[data-event-id], [data-history-boundary]')].map((el) => el.getAttribute('data-event-id') ?? 'divider')
+  expect(order).toEqual(['ready', 'divider', 'older'])
+})
+
+it('draws no divider when nothing older than the history start is listed', async () => {
+  await renderWithBoundary([fieldRow], NOW - 3600_000)
+  expect(container.querySelector('[data-history-boundary]')).toBeNull()
+})

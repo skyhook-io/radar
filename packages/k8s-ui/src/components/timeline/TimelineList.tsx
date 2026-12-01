@@ -109,6 +109,16 @@ export interface TimelineListProps {
   // group, whatever their reason. The host uses it for problems on pods and
   // other child resources, so a crash-looping pod is one card, not dozens.
   foldPerResource?: (event: TimelineEvent) => boolean
+  // Where the history the host holds begins (recording started late, or older
+  // events were deleted). Drawn as one divider in the list at that time, and
+  // only when something older than it is listed.
+  historyBoundary?: TimelineHistoryBoundary
+}
+
+export interface TimelineHistoryBoundary {
+  atMs: number
+  label: ReactNode
+  tooltip?: ReactNode
 }
 
 // Every row stays mounted in compact mode and at or below this many rows, so
@@ -153,6 +163,10 @@ type ListRow = {
   label: string
   count: number
 } | {
+  type: 'marker'
+  key: string
+  boundary: TimelineHistoryBoundary
+} | {
   type: 'activity'
   key: string
   item: AggregatedItem
@@ -182,7 +196,7 @@ const TIME_RANGES: { value: TimeRange; label: string }[] = [
   { value: 'all', label: 'All' },
 ]
 
-export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource }: TimelineListProps) {
+export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource, historyBoundary }: TimelineListProps) {
   const [searchInternal, setSearchInternal] = useState('')
   const searchTerm = searchProp ?? searchInternal
   const setSearchTerm = onSearchChange ?? setSearchInternal
@@ -400,6 +414,15 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
     return groups
   }, [filteredActivity, compact, foldPerResource, selectedEventId])
 
+  // Hosts build the boundary inline; rebuilding the rows for an equal one
+  // would disturb the list's scroll anchoring.
+  const boundaryLabel = historyBoundary?.label
+  const boundaryTooltip = historyBoundary?.tooltip
+  const boundaryAt = historyBoundary?.atMs
+  const boundary = useMemo<TimelineHistoryBoundary | undefined>(
+    () => (boundaryAt === undefined ? undefined : { atMs: boundaryAt, label: boundaryLabel, tooltip: boundaryTooltip }),
+    [boundaryAt, boundaryLabel, boundaryTooltip],
+  )
   const [foldMotion, setFoldMotion] = useState<ReadonlyMap<string, 'opening' | 'closing'>>(() => new Map())
   const listRows = useMemo<ListRow[]>(() => {
     const rows: ListRow[] = []
@@ -440,11 +463,19 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
         })
       })
     }
+    if (boundary && Number.isFinite(boundary.atMs)) {
+      const older = rows.findIndex((row) => row.type !== 'header' && row.type !== 'marker' && Math.max(row.fromMs, row.toMs) < boundary.atMs)
+      if (older >= 0) {
+        // Between time groups, the divider goes above the group's header.
+        const at = older > 0 && rows[older - 1].type === 'header' ? older - 1 : older
+        rows.splice(at, 0, { type: 'marker', key: 'marker:history-start', boundary })
+      }
+    }
     return rows
-  }, [groupedActivity, openFolds, foldMotion])
+  }, [groupedActivity, openFolds, foldMotion, boundary])
   // A row's identity across updates, independent of its index and time group:
   // its oldest event, which newer arrivals joining the row don't change.
-  const anchorId = (row: ListRow) => row.type === 'header' ? row.key
+  const anchorId = (row: ListRow) => row.type === 'header' || row.type === 'marker' ? row.key
     : row.type === 'foldChild' ? `event:${row.eventId}`
     : row.item.type === 'folded' ? `fold:${row.item.others[row.item.others.length - 1].id}`
     : `event:${row.eventId}`
@@ -560,7 +591,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
       for (const row of renderedItems.current) {
         if (row.offset + row.size < top || row.offset > bottom) continue
         const data = row.data
-        if (!data || data.type === 'header') continue
+        if (!data || data.type === 'header' || data.type === 'marker') continue
         if (Number.isFinite(data.fromMs)) fromMs = Math.min(fromMs, data.fromMs)
         if (Number.isFinite(data.toMs)) toMs = Math.max(toMs, data.toMs)
       }
@@ -742,7 +773,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
     let bestIndex = -1
     let bestDelta = Infinity
     listRows.forEach((row, index) => {
-      if (row.type === 'header') return
+      if (row.type === 'header' || row.type === 'marker') return
       const delta = Math.abs(row.fromMs - scrollToMs)
       if (delta < bestDelta) { bestDelta = delta; bestIndex = index }
     })
@@ -764,7 +795,7 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
   // through rows Virtuoso has yet to measure.
   useEffect(() => {
     if (isLoading || !scroller || !listReady || !selectedEventId) return
-    const index = listRows.findIndex((row) => row.type !== 'header' && row.eventId === selectedEventId)
+    const index = listRows.findIndex((row) => row.type !== 'header' && row.type !== 'marker' && row.eventId === selectedEventId)
     if (index < 0) return
     const rendered = renderedItems.current
     const nearby = rendered.length > 0 && index >= rendered[0].index && index <= rendered[rendered.length - 1].index
@@ -963,6 +994,7 @@ const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: Li
       onSelect={() => onSelectEvent?.(selectedEventId === item.id ? null : item.id)}
     />
   )
+  if (row.type === 'marker') return <HistoryStartDivider boundary={row.boundary} />
   if (row.type === 'header') return (
     <div className={clsx('px-4 pb-3', first ? 'pt-4' : 'pt-6')}>
       <div className="flex items-center gap-2">
@@ -1022,6 +1054,27 @@ const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: Li
     </div>
   )
 })
+
+function HistoryStartDivider({ boundary }: { boundary: TimelineHistoryBoundary }) {
+  const line = (
+    <div
+      role="separator"
+      aria-label={typeof boundary.label === 'string' ? boundary.label : undefined}
+      tabIndex={boundary.tooltip ? 0 : undefined}
+      data-history-boundary=""
+      className="flex items-center gap-2 text-xs text-theme-text-tertiary rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span aria-hidden className="flex-1 border-t border-dashed border-theme-border" />
+      <span>{boundary.label}</span>
+      <span aria-hidden className="flex-1 border-t border-dashed border-theme-border" />
+    </div>
+  )
+  return (
+    <div className="px-4 py-2">
+      {boundary.tooltip ? <Tooltip content={boundary.tooltip} wrapperClassName="block">{line}</Tooltip> : line}
+    </div>
+  )
+}
 
 interface ActivityCardProps {
   item: TimelineEvent
