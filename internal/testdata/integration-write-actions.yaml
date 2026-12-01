@@ -26,10 +26,11 @@ entries:
     verbs: ["get", "patch", "create"]
     scope: Namespaced
     reason: "The standard Argo Workflows install aggregates Workflow writes into admin and edit."
-    source: "internal/server/workflow_stop.go; https://github.com/argoproj/argo-workflows/blob/main/manifests/cluster-install-no-crds/workflow-controller-rbac/workflow-aggregate-roles.yaml"
+    source: "internal/server/workflow_stop.go; internal/resourceactions/workflow_stop.go; https://github.com/argoproj/argo-workflows/blob/main/manifests/cluster-install-no-crds/workflow-controller-rbac/workflow-aggregate-roles.yaml"
     actions:
       - "POST /api/workflows/{namespace}/{name}/stop"
       - "POST /api/workflowtemplates/{namespace}/{name}/submit"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Workflow/stop"
   - group: "argoproj.io"
     resources: ["workflowtemplates"]
     verbs: ["get"]

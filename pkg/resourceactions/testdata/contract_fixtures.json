@@ -352,6 +352,19 @@
         "observe": false
       },
       {
+        "id": "argoproj.io/Workflow/stop",
+        "actionVersion": 1,
+        "family": "argo-workflows",
+        "verb": "stop",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "batch/CronJob/resume",
         "actionVersion": 1,
         "family": "cronjob",

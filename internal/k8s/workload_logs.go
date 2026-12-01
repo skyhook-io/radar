@@ -4,6 +4,8 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/skyhook-io/radar/pkg/k8score"
 )
 
 func IsJobTerminal(job *batchv1.Job) bool {
@@ -16,8 +18,7 @@ func IsJobTerminal(job *batchv1.Job) bool {
 }
 
 func IsWorkflowTerminal(workflow map[string]any) bool {
-	phase, _, _ := unstructured.NestedString(workflow, "status", "phase")
-	return phase == "Succeeded" || phase == "Failed" || phase == "Error"
+	return k8score.IsWorkflowTerminal(workflow)
 }
 
 func WorkflowArchiveLogsConfigured(workflow map[string]any) bool {

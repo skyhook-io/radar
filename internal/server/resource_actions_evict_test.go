@@ -73,6 +73,7 @@ func TestMountedD4CatalogContainsExactApprovedActions(t *testing.T) {
 		"apps/Deployment/scale":                             {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/StatefulSet/scale":                            {observe: false, scope: pkgactions.ScopeNamespaced},
 		"argoproj.io/Rollout/scale":                         {observe: false, scope: pkgactions.ScopeNamespaced},
+		"argoproj.io/Workflow/stop":                         {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/Deployment/pause":                             {observe: false, scope: pkgactions.ScopeNamespaced},
 		"apps/Deployment/resume":                            {observe: false, scope: pkgactions.ScopeNamespaced},
 		"batch/CronJob/suspend":                             {observe: false, scope: pkgactions.ScopeNamespaced},

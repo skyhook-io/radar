@@ -23,7 +23,7 @@ const (
 	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
-	FamilyArgoWorkflows     Family = "argo-workflows"
+	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyCNPG              Family = "cnpg"
@@ -56,7 +56,7 @@ const (
 	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
 	// Argo Workflows.
-	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
+	ActionWorkflowStop           ActionID = pkgactions.ActionWorkflowStop
 	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
 
 	// Argo CD Applications.
