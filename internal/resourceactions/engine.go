@@ -331,7 +331,7 @@ func (e *Engine) Preview(ctx context.Context, def ActionDefinition, call ActionC
 		return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to encode preview preconditions", err)
 	}
 	changes := prepared.Changes
-	if changes == nil {
+	if prepared.Noop || changes == nil {
 		changes = []pkgactions.Change{}
 	}
 	for i := range changes {
