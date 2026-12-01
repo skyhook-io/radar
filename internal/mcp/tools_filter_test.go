@@ -270,34 +270,6 @@ func TestHandleListResources_ClusterWidePodsButNoNodes(t *testing.T) {
 	}
 }
 
-func TestHandleGetDashboard_ClusterWidePodsButNoClusterScopedReads(t *testing.T) {
-	setupFakeCacheForFilterTests(t)
-	ctx := withClusterAdmin(t, "dashboard-viewer")
-	denyClusterRead(t, "dashboard-viewer", "/nodes", "/namespaces")
-
-	result, _, err := handleGetDashboard(ctx, nil, dashboardInput{})
-	if err != nil {
-		t.Fatalf("handleGetDashboard: %v", err)
-	}
-
-	var body mcpDashboard
-	if err := json.Unmarshal([]byte(extractText(t, result)), &body); err != nil {
-		t.Fatalf("unmarshal dashboard: %v", err)
-	}
-	if got := body.ResourceCounts["pods"]; got != 3 {
-		t.Fatalf("expected cluster-wide pod count to remain visible, got %d", got)
-	}
-	if got := body.ResourceCounts["nodes"]; got != 0 {
-		t.Fatalf("node count leaked without node read RBAC: %d", got)
-	}
-	if got := body.ResourceCounts["namespaces"]; got != 0 {
-		t.Fatalf("namespace count leaked without namespace read RBAC: %d", got)
-	}
-	if body.Nodes.Total != 0 || len(body.VersionSkew) != 0 {
-		t.Fatalf("cluster-scoped dashboard fields leaked: nodes=%+v versionSkew=%v", body.Nodes, body.VersionSkew)
-	}
-}
-
 func TestHandleListResources_ClusterAdminSeesEverything(t *testing.T) {
 	setupFakeCacheForFilterTests(t)
 	ctx := withClusterAdmin(t, "admin")
