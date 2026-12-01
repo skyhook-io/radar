@@ -64,22 +64,30 @@ if [ "$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)" -g
   export NODE_OPTIONS="${NODE_OPTIONS:-} --no-experimental-webstorage"
 fi
 
-# Word splitting of the package and file lists below is intended.
+# Word splitting of the package and file lists below is intended. Each step is
+# its own command: set -e ignores a failure inside an `a && b` list unless it is
+# the last command, so a failing vet or tsc would otherwise end in "done".
 # shellcheck disable=SC2086
 {
   if [ "$pkg_module" = 1 ]; then echo "== go (pkg module): go.mod changed, build + vet ./..."; (cd pkg && go build ./... && go vet ./...); fi
-  if [ "$root_module" = 1 ]; then echo "== go: go.mod changed, build + vet ./..."; go build ./... && go vet ./...; fi
+  if [ "$root_module" = 1 ]; then
+    echo "== go: go.mod changed, build + vet ./..."
+    go build ./...
+    go vet ./...
+  fi
   if [ -n "$pkg_pkgs" ]; then
     echo "== go (pkg module): $pkg_pkgs"
     (cd pkg && go vet $pkg_pkgs && go test ${run_flag[@]+"${run_flag[@]}"} $pkg_pkgs)
   fi
   if [ -n "$root_pkgs" ]; then
     echo "== go: $root_pkgs"
-    go vet $root_pkgs && go test ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
+    go vet $root_pkgs
+    go test ${run_flag[@]+"${run_flag[@]}"} $root_pkgs
   fi
   if [ -n "$k8sui$web" ] || [ "$fe_config" = 1 ]; then
     echo "== tsc"
-    (cd web && npm run --silent tsc) && (cd packages/k8s-ui && npm run --silent tsc)
+    (cd web && npm run --silent tsc)
+    (cd packages/k8s-ui && npm run --silent tsc)
     if [ -n "$k8sui" ]; then echo "== vitest related (k8s-ui)"; (cd packages/k8s-ui && npx vitest related --run $k8sui); fi
     if [ -n "$web" ]; then echo "== vitest related (web)"; (cd web && npx vitest related --run $web); fi
     if [ "$fe_config" = 1 ]; then echo "!! frontend config changed: run the full vitest suites once (npm run test in web/ and packages/k8s-ui)"; fi
