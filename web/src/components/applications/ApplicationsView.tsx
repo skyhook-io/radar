@@ -822,17 +822,25 @@ function AppDetailRoute({
     const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
     return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
   }, [workloadCoverages, rebuiltListed]);
+  const { support: runningCodeHistorySupport } = useRadarFeature("runningCodeHistory");
+  const hasRunningCodeHistory = runningCodeHistorySupport === "supported";
   const eventsComplete = !historyTimelineQuery.isError && !historyTimelineQuery.isLoading && !historyTimelineQuery.truncated && !historyRuntimeLimited;
   const codeRecordedFrom = useMemo(() => {
     if (!allTracked || !eventsComplete) return null;
-    if (!retainedTimeline) return coverageTargets.length > 0 ? localCodeRecordedFrom(workloadCoverages) : null;
+    if (!retainedTimeline) {
+      if (coverageTargets.length === 0) return null;
+      return localCodeRecordedFrom(
+        coverageTargets.map((w, i) => ({ ...workloadCoverages[i], creationTimestamp: w.creationTimestamp })),
+        hasRunningCodeHistory,
+      );
+    }
     // Gaps the retained stream reports inside the range aren't dated here.
     if ((historyTimelineQuery.coverage?.length ?? 0) > 0) return null;
     const window = APPLICATION_HISTORY_WINDOW[historyRange];
     const rangeStart = Date.now() - (window === "all" ? maxRangeDays * 24 * 60 * 60 * 1000 : window);
     if (fetchOverview && !storeOverview.isSuccess) return null;
     return retainedCodeRecordedFrom(rangeStart, storeOverview.data?.availableFromMs);
-  }, [allTracked, eventsComplete, retainedTimeline, coverageTargets.length, workloadCoverages, historyTimelineQuery.coverage, historyRange, maxRangeDays, fetchOverview, storeOverview.isSuccess, storeOverview.data?.availableFromMs]);
+  }, [allTracked, eventsComplete, retainedTimeline, coverageTargets, workloadCoverages, hasRunningCodeHistory, historyTimelineQuery.coverage, historyRange, maxRangeDays, fetchOverview, storeOverview.isSuccess, storeOverview.data?.availableFromMs]);
   const codeChangesNote = historyTimelineQuery.isError
     ? "Recorded code changes could not be loaded."
     : historyTimelineQuery.isLoading

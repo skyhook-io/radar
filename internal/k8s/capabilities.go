@@ -227,6 +227,7 @@ type FeatureCapabilities struct {
 	WorkloadSource   bool `json:"workloadSource"`  // GET /api/workloads/{kind}/{ns}/{name}/source
 	// Substrate workspace routes, including /api/substrate/workerpools/{namespace}/{name}.
 	SubstrateWorkspace bool `json:"substrateWorkspace"`
+	RunningCodeHistory bool `json:"runningCodeHistory"` // This Radar records RunningCodeChanged timeline rows
 	// The workspace and its read/action surfaces, excluding protection setup.
 	CNPGWorkspace       bool `json:"cnpgWorkspace"`
 	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`

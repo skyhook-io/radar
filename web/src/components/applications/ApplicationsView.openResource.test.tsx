@@ -12,6 +12,7 @@ const idle = { data: undefined, isLoading: false, isFetching: false, isPending: 
 let history: Omit<typeof idle, 'data'> & { data?: AppHistory }
 let timelineMode: 'local' | 'retained' = 'local'
 let sourceSupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
+let runningCodeHistorySupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
 const historyReads: Array<{ kind: string; name: string }> = []
 let workloadHistory: unknown = undefined
 let coverageByName: Record<string, unknown> = {}
@@ -24,7 +25,7 @@ vi.mock('../../api/client', () => ({
   useGitOpsTree: () => idle,
   useHelmRelease: () => idle,
   useIssues: () => idle,
-  useRadarFeature: () => ({ support: sourceSupport }),
+  useRadarFeature: (feature?: string) => ({ support: feature === 'runningCodeHistory' ? runningCodeHistorySupport : sourceSupport }),
   useWorkloadHistoryCoverages: (targets: Array<{ kind: string; name: string }>, enabled?: boolean) => {
     if (enabled) for (const t of targets) historyReads.push({ kind: t.kind, name: t.name })
     return targets.map((t) => {
@@ -86,6 +87,7 @@ beforeEach(() => {
   history = idle
   timelineMode = 'local'
   sourceSupport = 'supported'
+  runningCodeHistorySupport = 'supported'
   historyReads.length = 0
   workloadHistory = undefined
   coverageByName = {}
@@ -380,6 +382,19 @@ describe('when Deploys may say a delivery left the running code unchanged', () =
     expect(notes()).not.toContain('unchanged')
     // The divider still dates the history it knows.
     expect(notes()).toContain('not_recorded')
+  })
+
+  it('dates complete workload history from creationTimestamp when runningCodeHistory is supported, and not on older Radars', async () => {
+    withDeliveries()
+    coverageByName = { web: dated(5), worker: {} }
+    const worker = { ...deployment('worker'), creationTimestamp: hoursAgo(4) }
+    apps = [gitopsApp([deployment('web'), worker])]
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(notes()).toEqual(['unchanged', 'not_recorded'])
+
+    runningCodeHistorySupport = 'unsupported'
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(notes()).not.toContain('unchanged')
   })
 
   it('on a retained store, dates it from the loaded range', async () => {

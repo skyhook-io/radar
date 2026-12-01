@@ -13,20 +13,38 @@ export function allWorkloadsCodeTracked(workloads: Array<{ kind: string; group?:
   return workloads.length > 0 && workloads.every(codeTrackedWorkload)
 }
 
+export interface LocalWorkloadHistoryCoverage {
+  read: boolean
+  coverage?: WorkloadHistoryCoverage
+  creationTimestamp?: string
+}
+
 /**
  * Local Radar: the time from which every tracked workload's code changes are
- * held, or null when any workload's history isn't dated. An absent coverage
- * (complete, or an older Radar that doesn't say) dates nothing, and a
- * workload's history counts only once read.
+ * held, or null when any workload's history isn't dated. When the server
+ * advertises `runningCodeHistory`, an absent `historyCoverage` on a read
+ * workload means Radar holds its complete history since its creationTimestamp;
+ * without that flag an absent coverage may be an older Radar and dates nothing.
  */
-export function localCodeRecordedFrom(coverages: Array<{ read: boolean; coverage?: WorkloadHistoryCoverage }>): number | null {
+export function localCodeRecordedFrom(
+  coverages: LocalWorkloadHistoryCoverage[],
+  runningCodeHistory = false,
+): number | null {
   if (coverages.length === 0) return null
   let from = -Infinity
   for (const c of coverages) {
     if (!c.read) return null
-    const boundary = workloadHistoryBoundary(c.coverage)
-    if (!boundary) return null
-    from = Math.max(from, boundary.atMs)
+    if (c.coverage) {
+      const boundary = workloadHistoryBoundary(c.coverage)
+      if (!boundary) return null
+      from = Math.max(from, boundary.atMs)
+    } else if (runningCodeHistory && c.creationTimestamp) {
+      const createdAt = Date.parse(c.creationTimestamp)
+      if (!Number.isFinite(createdAt)) return null
+      from = Math.max(from, createdAt)
+    } else {
+      return null
+    }
   }
   return from
 }

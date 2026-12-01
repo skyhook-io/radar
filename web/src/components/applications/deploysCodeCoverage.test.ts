@@ -17,6 +17,21 @@ describe('deploys code coverage', () => {
     expect(localCodeRecordedFrom([])).toBeNull()
   })
 
+  it('dates a complete workload history from creationTimestamp only when runningCodeHistory is advertised', () => {
+    const complete = { read: true, creationTimestamp: '2026-11-23T11:00:00Z' }
+    // Flag absent (older Radar): no claim.
+    expect(localCodeRecordedFrom([dated('2026-11-23T10:00:00Z'), complete], false)).toBeNull()
+    // Flag present: absent historyCoverage means complete since creationTimestamp.
+    expect(localCodeRecordedFrom([dated('2026-11-23T10:00:00Z'), complete], true)).toBe(Date.parse('2026-11-23T11:00:00Z'))
+    expect(localCodeRecordedFrom([dated('2026-11-23T12:00:00Z'), complete], true)).toBe(Date.parse('2026-11-23T12:00:00Z'))
+    // Incomplete coverage without complete_since never falls back to creationTimestamp.
+    expect(localCodeRecordedFrom([
+      { read: true, coverage: { incomplete: true, reasons: ['events_evicted'] }, creationTimestamp: '2026-11-23T11:00:00Z' },
+    ], true)).toBeNull()
+    // Complete history without a creationTimestamp stays undated.
+    expect(localCodeRecordedFrom([{ read: true }], true)).toBeNull()
+  })
+
   it('dates a retained store from the later of the range start and the store start', () => {
     expect(retainedCodeRecordedFrom(100, 200)).toBe(200)
     expect(retainedCodeRecordedFrom(300, 200)).toBe(300)

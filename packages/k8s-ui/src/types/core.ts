@@ -215,6 +215,7 @@ export interface FeatureCapabilities {
   policyResource?: boolean
   workloadHistory?: boolean
   workloadSource?: boolean
+  runningCodeHistory?: boolean
   cnpgWorkspace?: boolean
   cnpgProtectionSetup?: boolean
   cnpgPostureChecks?: boolean
