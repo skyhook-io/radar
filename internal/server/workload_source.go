@@ -17,6 +17,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -416,7 +417,7 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	inCluster := k8s.IsInCluster()
-	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener()
+	strictPolicy := inCluster || s.authConfig.Enabled() || s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context())
 
 	resp, err := AssembleWorkloadSource(readCtx, WorkloadSourceOptions{
 		Conn:         conn,

@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -14,9 +15,11 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	k8stypes "k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -398,4 +401,120 @@ func TestRunningCodeResolverRetryHelpers(t *testing.T) {
 	if retryAlone(images.ImageSource{Unknown: &images.SourceUnknown{Reason: images.SourceUnknownNoMetadata}}) {
 		t.Fatal("an image with no metadata is a final answer")
 	}
+}
+
+func TestTunnelModeTreatsRegistryPolicyAsShared(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digest := pushTestOCIImage(t, host, "acme/tunnel", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/tunnel",
+		"org.opencontainers.image.revision": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+	})
+	secret := makeDockerConfigSecret("prod", "regcred", host, "user", "pass")
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/tunnel:v1", digest, "node-1")
+	pod.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "regcred"}}
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod, secret), nil)
+	cache := k8s.GetResourceCache()
+
+	srv := &Server{
+		listenAddress:   "127.0.0.1",
+		cloudConnectCfg: CloudConnectConfig{CloudTunnelConfigured: true},
+	}
+
+	if !srv.sharedListener() {
+		t.Fatal("CloudTunnelConfigured on 127.0.0.1 must be treated as shared")
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/api/workloads/deployments/prod/api/source", nil)
+	if access := srv.workloadSourceRegistryAccess(req, cache, pod); access.RadarCredentials {
+		t.Fatal("workloadSourceRegistryAccess must disable RadarCredentials when CloudTunnelConfigured is true")
+	} else if len(access.PullSecrets) != 1 || access.PullSecrets[0].Name != "regcred" {
+		t.Fatalf("workloadSourceRegistryAccess pull secrets = %+v, want [regcred]", access.PullSecrets)
+	}
+	if access := srv.registryAccess(req, cache, pod); access.RadarCredentials {
+		t.Fatal("registryAccess must disable RadarCredentials when CloudTunnelConfigured is true")
+	}
+
+	var mcpPolicy WorkloadSourcePolicy
+	srv.wrapMCPHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		mcpPolicy, _ = WorkloadSourcePolicyFromContext(r.Context())
+	})).ServeHTTP(httptest.NewRecorder(), req)
+	if !mcpPolicy.SharedListener {
+		t.Fatal("wrapMCPHandler must advertise SharedListener when CloudTunnelConfigured is true")
+	}
+
+	// Strict address policy blocks loopback registry reads on /source and the
+	// background resolver when using the real guarded transport.
+	prevTransport := images.SetTestRegistryTransport(nil)
+	t.Cleanup(func() { images.SetTestRegistryTransport(prevTransport) })
+
+	rec := httptest.NewRecorder()
+	newUnauthWorkloadSourceRouter(srv).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/source status = %d body = %s", rec.Code, rec.Body.String())
+	}
+	var got WorkloadSourceResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Images) != 1 || got.Images[0].Unknown == nil || got.Images[0].Unknown.Reason != images.SourceUnknownBlocked {
+		t.Fatalf("/source images = %+v, want registry_blocked under strict tunnel policy", got.Images)
+	}
+
+	// Background resolver and cached-source sibling use the same shared/strict policy.
+	if access := backgroundRegistryAccess(false, false, srv.sharedListener(), cache, pod); access.RadarCredentials {
+		t.Fatal("backgroundRegistryAccess must disable RadarCredentials in tunnel mode")
+	}
+	resolver := newRunningCodeSourceResolver(false, false, srv.sharedListener())
+	sides, err := resolver(context.Background(), k8s.RunningCodeJob{
+		Root:      k8s.RunningCodeRoot{Kind: "Deployment", Namespace: "prod", Name: "api"},
+		Container: "app",
+		NewDigest: digest,
+		Snapshots: map[string]*corev1.Pod{digest: pod},
+		Cache:     cache,
+	})
+	if err != nil {
+		t.Fatalf("resolver: %v", err)
+	}
+	if side, ok := sides[digest]; !ok || side.Unknown != images.SourceUnknownBlocked {
+		t.Fatalf("background resolver side = %+v (ok=%v), want registry_blocked", side, ok)
+	}
+
+	// Cached-source sibling uses strict/pull-secret policy, not ambient/non-strict.
+	images.SetTestRegistryTransport(prevTransport)
+	localResolver := newRunningCodeSourceResolver(false, false, false)
+	if _, err := localResolver(context.Background(), k8s.RunningCodeJob{
+		Root:      k8s.RunningCodeRoot{Kind: "Deployment", Namespace: "prod", Name: "api"},
+		Container: "app",
+		NewDigest: digest,
+		Snapshots: map[string]*corev1.Pod{digest: pod},
+		Cache:     cache,
+	}); err != nil {
+		t.Fatalf("localResolver: %v", err)
+	}
+	cachedSource := newRunningCodeCachedSource(false, false, srv.sharedListener())
+	if _, ok := cachedSource(context.Background(), cache, "prod", &pod.Spec, digest); ok {
+		t.Fatal("cached-source under tunnel mode must not hit non-strict ambient cache entry")
+	}
+
+	// An unauthenticated loopback host check on a local (non-tunnel) request still rejects non-loopback Host.
+	localNonLoopbackHost := httptest.NewRequest(http.MethodGet, "http://10.0.0.1/api/workloads/deployments/prod/api/source", nil)
+	localNonLoopbackHost.Host = "10.0.0.1"
+	hostRec := httptest.NewRecorder()
+	srv.protectUnauthenticatedHost(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(hostRec, localNonLoopbackHost)
+	if hostRec.Code != http.StatusForbidden {
+		t.Fatalf("local non-loopback Host status = %d, want 403", hostRec.Code)
+	}
+
+	// Authenticated tunnel request on a loopback server without CloudTunnelConfigured set also enforces shared/strict.
+	plainLoopback := &Server{listenAddress: "127.0.0.1"}
+	var tunnelAccess images.RegistryAccess
+	cloud.AuthenticatedTunnelHandler(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		tunnelAccess = plainLoopback.workloadSourceRegistryAccess(r, cache, pod)
+	})).ServeHTTP(httptest.NewRecorder(), req)
+	if tunnelAccess.RadarCredentials {
+		t.Fatal("authenticated tunnel request must disable RadarCredentials without user")
+	}
+	_ = runtime.Object(dep)
 }

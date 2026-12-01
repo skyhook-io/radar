@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
@@ -376,6 +377,9 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 	sharedListener := !local
 	if hasPolicy {
 		sharedListener = policy.SharedListener
+	}
+	if cloud.IsAuthenticatedTunnelRequest(readCtx) {
+		sharedListener = true
 	}
 	inCluster := k8s.IsInCluster()
 	strictPolicy := inCluster || authEnabled || sharedListener || userPresent

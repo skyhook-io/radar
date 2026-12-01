@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	corev1 "k8s.io/api/core/v1"
@@ -37,7 +38,7 @@ func (s *Server) wrapMCPHandler(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ctx := WithWorkloadSourcePolicy(r.Context(), WorkloadSourcePolicy{
 			AuthEnabled:    s.authConfig.Enabled(),
-			SharedListener: s.sharedListener(),
+			SharedListener: s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()),
 		})
 		wrapped.ServeHTTP(w, r.WithContext(ctx))
 	})
@@ -136,7 +137,7 @@ func (s *Server) registryAccessChecks(r *http.Request, metadataOnly bool) Regist
 	return RegistryAccessChecks{
 		UserPresent:    auth.UserFromContext(r.Context()) != nil,
 		AuthEnabled:    s.authConfig.Enabled(),
-		SharedListener: s.sharedListener(),
+		SharedListener: s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()),
 		MetadataOnly:   metadataOnly,
 		CanGetPods: func(namespace string) (bool, bool) {
 			return s.imagePodReadDecision(r, namespace)
