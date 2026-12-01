@@ -16,9 +16,9 @@ import (
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 )
 
-func TestMountedD4RolloutAbortRetryAuthConflictDriftReceiptAndLegacy(t *testing.T) {
-	// Representative end-to-end HTTP harness using served CRD version v1beta1 for
-	// D4 reviewed routes while also serving v1alpha1 for legacy /api/rollouts/...
+func TestMountedRolloutAbortRetryAuthConflictDriftReceiptAndLegacy(t *testing.T) {
+	// Serve v1beta1 through Resource Actions discovery and v1alpha1 for the
+	// legacy /api/rollouts routes.
 	const (
 		d4Path     = "/apis/argoproj.io/v1beta1/namespaces/shop/rollouts/canary"
 		legacyPath = "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary"
