@@ -393,6 +393,21 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
   const lines = env.workloads.flatMap((w) =>
     w.containers.flatMap((c) => c.commits.map((commit) => `${w.workload.name} › ${c.container} ${shortCommitSha(commit.revision)}`)),
   );
+  if (env.commits.length === 2) {
+    // Two commits read better than "2 commits"; the hover still says which is which.
+    return (
+      <span className="inline-flex min-w-0 items-baseline gap-1.5">
+        <Tooltip content={<span className="block space-y-0.5">{lines.map((l) => <span key={l} className="block font-mono">{l}</span>)}</span>}>
+          <span className="inline-flex items-baseline gap-1.5">
+            <CommitLink commit={env.commits[0]} />
+            <span className="text-theme-text-tertiary">·</span>
+            <CommitLink commit={env.commits[1]} />
+          </span>
+        </Tooltip>
+        {partial}
+      </span>
+    );
+  }
   const fact = (
     <Tooltip content={<span className="block space-y-0.5">{lines.map((l) => <span key={l} className="block font-mono">{l}</span>)}</span>}>
       <span tabIndex={0} aria-label={`${env.commits.length} commits: ${lines.join("; ")}`} className="cursor-help font-mono underline decoration-dotted underline-offset-2">

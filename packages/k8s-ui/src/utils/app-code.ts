@@ -471,6 +471,18 @@ export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload
 }
 
 /** Short text for an environment pill: one commit, a count, or nothing. */
+/** True when an image tag is the commit it was built from (CI tagging images
+ *  with the SHA), so showing both would repeat one fact. */
+export function tagIsCommit(tag: string | undefined, commits: AppCommit[]): boolean {
+  const t = tag?.trim().toLowerCase() ?? ''
+  return SHORT_SHA.test(t) && commits.some((c) => c.revision.startsWith(t))
+}
+
+/** Every tag shown for the app is one of the environment's verified commits. */
+export function tagsAreCommits(tags: string[], env: AppCodeEnv | undefined): boolean {
+  return !!env && env.commits.length > 0 && tags.length > 0 && tags.every((t) => tagIsCommit(t, env.commits))
+}
+
 export function envCommitLabel(env: AppCodeEnv | undefined): string | null {
   if (env?.status === 'unreadable') return '—'
   if (!env || env.commits.length === 0) return null

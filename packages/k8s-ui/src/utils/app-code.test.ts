@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
 import {
   appCodeChangesFromEvents,
+  tagIsCommit,
+  tagsAreCommits,
   codeChipLabel,
   compareCommits,
   compareEnvironments,
@@ -283,4 +285,18 @@ it('never matches commit-less images whose platform is unknown', () => {
   const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), img], ['app', 'proxy'])])
   const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), img], ['app', 'proxy'])])
   expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+})
+
+describe('tags that are commits', () => {
+  it('matches a short or full SHA tag to a verified commit, and nothing else', () => {
+    const commits = [{ revision: SHA_A, repository: REPO }]
+    expect(tagIsCommit('aaaaaaa', commits)).toBe(true)
+    expect(tagIsCommit(SHA_A, commits)).toBe(true)
+    expect(tagIsCommit('v1.2.3', commits)).toBe(false)
+    expect(tagIsCommit('bbbbbbb', commits)).toBe(false)
+    const e = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
+    expect(tagsAreCommits(['aaaaaaa'], e)).toBe(true)
+    expect(tagsAreCommits(['aaaaaaa', 'v2'], e)).toBe(false)
+    expect(tagsAreCommits([], e)).toBe(false)
+  })
 })

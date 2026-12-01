@@ -104,7 +104,7 @@ import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
 import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
 import { versionListLabel } from "./AppChips";
-import { commitRepoLabel, envCommitLabel, type AppCodeEnv } from "../../utils/app-code";
+import { commitRepoLabel, envCommitLabel, tagIsCommit, tagsAreCommits, type AppCodeEnv } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -957,7 +957,7 @@ export function ApplicationDetail({
             </Tooltip>
           </ContextFact>
         ) : null}
-        {unavailable == null && (app.appVersion || versions.length > 0) && (
+        {unavailable == null && (app.appVersion || (versions.length > 0 && !tagsAreCommits(versions, viewedCode))) && (
           <ContextFact label="Version">
             <VersionInfo app={app} variant="fact" />
           </ContextFact>
@@ -1531,13 +1531,15 @@ function ApplicationOverview({
                   value={String(workloads.length)}
                   detail={composition || "No workloads"}
                 />
-                <ApplicationFact
-                  label="Version"
-                  value={
-                    app.appVersion ||
-                    (versions.length === 0 ? "Unknown" : versionListLabel(versions))
-                  }
-                />
+                {(app.appVersion || !tagsAreCommits(versions, viewedCode)) && (
+                  <ApplicationFact
+                    label="Version"
+                    value={
+                      app.appVersion ||
+                      (versions.length === 0 ? "Unknown" : versionListLabel(versions))
+                    }
+                  />
+                )}
               </>
             )}
             {latestChange && (
@@ -2311,6 +2313,14 @@ function WorkloadsMatrix({
   onSelectWorkload: (workload: AppWorkload) => void;
 }) {
   const showCode = !!code && code.commits.length > 0;
+  const rowCode = (w: AppWorkload) =>
+    code?.workloads.find((c) => c.workload.kind === w.kind && (c.workload.group ?? "") === (w.group ?? "") && c.workload.namespace === w.namespace && c.workload.name === w.name);
+  // When every tag is its workload's commit, the Version column would repeat Code.
+  const showVersion = !showCode || workloads.some((w) => {
+    const tag = w.version || w.appVersion;
+    const commits = rowCode(w)?.containers.flatMap((c) => c.commits) ?? [];
+    return !!tag && !tagIsCommit(tag, commits);
+  });
   const revisions = useContext(WorkloadRevisionsContext);
   if (workloads.length === 0) {
     return <EmptyState variant="inline" headline="No inspectable workloads." />;
@@ -2326,7 +2336,7 @@ function WorkloadsMatrix({
             <th className="w-[12%] px-2 py-2 font-semibold">Class</th>
             <th className="w-[14%] px-2 py-2 font-semibold">Status</th>
             <th className="w-[18%] px-2 py-2 font-semibold">Runtime</th>
-            <th className="w-[16%] px-2 py-2 font-semibold">Version</th>
+            {showVersion && <th className="w-[16%] px-2 py-2 font-semibold">Version</th>}
             {showCode && <th className="w-[14%] px-2 py-2 font-semibold">Code</th>}
           </tr>
         </thead>
@@ -2372,12 +2382,14 @@ function WorkloadsMatrix({
                 <td className="px-2 py-2 text-xs text-theme-text-secondary">
                   {workloadRuntimeDetail(w)}
                 </td>
-                <td className="truncate px-2 py-2 font-mono text-xs text-theme-text-secondary">
-                  {w.version || w.appVersion || "-"}
-                </td>
+                {showVersion && (
+                  <td className="truncate px-2 py-2 font-mono text-xs text-theme-text-secondary">
+                    {w.version || w.appVersion || "-"}
+                  </td>
+                )}
                 {showCode && (
                   <td className="truncate px-2 py-2 text-xs">
-                    <WorkloadCommits workload={code!.workloads.find((c) => c.workload.kind === w.kind && (c.workload.group ?? "") === (w.group ?? "") && c.workload.namespace === w.namespace && c.workload.name === w.name)} />
+                    <WorkloadCommits workload={rowCode(w)} />
                   </td>
                 )}
               </tr>

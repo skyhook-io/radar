@@ -187,8 +187,14 @@ describe('AppEnvironmentsPanel', () => {
     const w = envInput('s', 'staging', SHA_B)
     w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
     const html = renderToStaticMarkup(<AppCodeFact env={summarizeEnv({ ...two, workloads: [...two.workloads, ...w.workloads] })} />)
-    expect(html).toContain('2 commits')
-    expect(html).toContain('worker › app bbbbbbb')
+    expect(html).toContain('aaaaaaa')
+    expect(html).toContain('bbbbbbb')
+    expect(html).not.toContain('2 commits')
+    const w3 = envInput('s', 'staging', 'c'.repeat(40))
+    w3.workloads[0].workload = { ...w3.workloads[0].workload, name: 'cron' }
+    const three = renderToStaticMarkup(<AppCodeFact env={summarizeEnv({ ...two, workloads: [...two.workloads, ...w.workloads, ...w3.workloads] })} />)
+    expect(three).toContain('3 commits')
+    expect(three).toContain('worker › app bbbbbbb')
   })
 })
 
