@@ -17,6 +17,7 @@ import { CHIP, CHIP_TONE, HEALTH_META, healthOf } from "../../utils/applications
 import { formatRelativeAgeTime } from "../../utils/format";
 import { shortCommitSha } from "../../utils/git-provider-urls";
 import { CommitPill } from "../code/CommitPill";
+import { useRegistryAccessHowTo } from "../code/RegistryAccessContext";
 import { shortRevisionForCommit } from "../gitops/git-source-links";
 import { StatusDot, mapHealthToTone } from "../ui/status-tone";
 import { Tooltip } from "../ui/Tooltip";
@@ -46,7 +47,9 @@ function sameUnknownImages(a: AppCodeWorkload, b: AppCodeWorkload, container: st
 }
 
 function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string }) {
+  const howTo = useRegistryAccessHowTo();
   if (lines.length === 0) return <span>{fallback}</span>;
+  const registry = howTo && lines.some((l) => l.reason === unknownReasonLabel("registry_auth_required"));
   return (
     <span className="block space-y-0.5">
       {lines.map((l) => (
@@ -54,6 +57,7 @@ function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string
           <span className="font-mono">{l.where}</span>: {l.reason}
         </span>
       ))}
+      {registry && <span data-registry-howto="" className="block pt-1 text-theme-text-tertiary">{howTo}</span>}
     </span>
   );
 }

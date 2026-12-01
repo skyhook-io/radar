@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse, WorkloadSourceState } from '../../types/workload-source'
 import { WorkloadSourceSection } from './WorkloadSourceSection'
+import { RegistryAccessModeContext } from '../code/RegistryAccessContext'
 import { WorkloadView } from './WorkloadView'
 import { WorkloadRenderer } from '../resources/renderers/WorkloadRenderer'
 import { Section } from '../ui/drawer-components'
@@ -415,6 +416,33 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ images: [makeImage({ source: { revision: { value: 'a'.repeat(40), from: 'provenance' } } })] }) }} />)
     })
     expect(host.querySelector('[data-running-since]')).toBeNull()
+  })
+
+  it('adds the private-registry fix only when the host knows how Radar reaches registries', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({ container: 'private', unknown: { reason: 'registry_auth_required' } }),
+        makeImage({ container: 'limited', digest: 'sha256:2', unknown: { reason: 'rate_limited' } }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <RegistryAccessModeContext.Provider value="eks">
+          <WorkloadSourceSection state={{ status: 'ready', data }} />
+        </RegistryAccessModeContext.Provider>,
+      )
+    })
+    const hints = [...host.querySelectorAll('[data-registry-howto]')]
+    expect(hints).toHaveLength(1)
+    expect(hints[0].textContent).toContain("Give Radar's ServiceAccount ECR read (IRSA) and set RADAR_ECR_REGISTRIES.")
+    expect(hints[0].closest('[data-container-kind]')?.textContent).toContain('private')
+    expect(host.textContent).toContain('Learn more')
+
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    expect(host.querySelector('[data-registry-howto]')).toBeNull()
+    expect(host.textContent).toContain('Learn more')
   })
 
   it('shows a muted note when provenance is unreadable and image metadata evidence is shown', () => {

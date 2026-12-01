@@ -2,9 +2,10 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppEnvironmentsPanel, AppCodeFact } from './AppCodeAcrossEnvs'
 import { ApplicationDeploys } from './ApplicationDeploys'
+import { RegistryAccessModeContext } from '../code/RegistryAccessContext'
 import { summarizeEnv, type AppCodeChange } from '../../utils/app-code'
 import type { WorkloadSourceResponse } from '../../types/workload-source'
 
@@ -197,6 +198,31 @@ describe('AppEnvironmentsPanel', () => {
     expect(html).toContain('Code isn&#x27;t compared for apps with more than 24 workloads across environments. Open a workload to see its commit.')
     expect(html).not.toContain('commit not known')
     expect(html).not.toContain('can&#x27;t compare')
+  })
+
+  it('adds the private-registry fix to a "needs registry access" reason when the host knows it', () => {
+    const auth = envInput('p', 'prod')
+    auth.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+    vi.useFakeTimers()
+    try {
+      const tip = (mode: 'local' | null) => {
+        const el = mount(
+          <RegistryAccessModeContext.Provider value={mode}>
+            <AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A), summarizeEnv(auth)]} viewedKey="s" envTokens={new Set()} />
+          </RegistryAccessModeContext.Provider>,
+        )
+        const cell = [...el.querySelectorAll<HTMLElement>('[tabindex="0"]')].find((n) => n.textContent?.startsWith('commit not known'))!
+        act(() => cell.focus())
+        act(() => { vi.advanceTimersByTime(350) })
+        const text = document.body.querySelector('[role="tooltip"]')?.textContent ?? ''
+        act(() => root?.unmount()); host?.remove(); root = null; host = null
+        return text
+      }
+      expect(tip('local')).toContain('Log in to the registry (docker login / cloud CLI) on the machine running Radar.')
+      expect(tip(null)).not.toContain('Log in to the registry')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('names a registry failure over a commit-shaped tag, and says when an environment cannot be read', () => {

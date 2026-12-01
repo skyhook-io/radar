@@ -30,6 +30,7 @@ import { Tooltip } from '../ui/Tooltip'
 import { Section } from '../ui/drawer-components'
 import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
 import { CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
+import { useRegistryAccessHowTo } from '../code/RegistryAccessContext'
 import { codeSetter, type AppCodeSetter } from '../../utils/app-code'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
@@ -519,6 +520,8 @@ function ImageSourceRow({
       ? new Date(newestPodAt).toLocaleString()
       : newestPodAt
   const warningSuspects = collectWarningSuspects(row)
+  const registryHowTo = useRegistryAccessHowTo()
+  const needsRegistryAccess = row.unknown?.reason === 'registry_auth_required'
   const unpairedMessage = unpairedNote(row)
   const showProvenanceUnreadable = row.provenance === 'unreadable' && hasCodeFacts
   const alternatives = row.source.alternatives ?? []
@@ -648,6 +651,9 @@ function ImageSourceRow({
       {unknown ? (
         <div className="text-xs text-theme-text-tertiary">
           <span>{unknown.content}</span>
+          {registryHowTo && needsRegistryAccess && (
+            <span data-registry-howto="">{' '}{registryHowTo}</span>
+          )}
           {!unknown.howTo && unknown.docsUrl && (
             <>
               {' '}

@@ -59,6 +59,7 @@ import { SyncProgressPanel } from './components/SyncProgressPanel'
 import { NoClusterAccessBanner } from './components/NoClusterAccessBanner'
 import { APIUnreachableBanner } from './components/APIUnreachableBanner'
 import { CapabilitiesProvider, useCapabilitiesContext } from './contexts/CapabilitiesContext'
+import { RegistryAccessModeProvider } from './contexts/RegistryAccessMode'
 import { RadarUpgradeProvider } from './context/RadarUpgrade'
 import { UserMenu } from './components/UserMenu'
 import { COMMUNITY_SLACK_URL } from './components/community'
@@ -2855,6 +2856,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
     <TerminalPreferences>
     <ConnectionProvider>
       <CapabilitiesProvider>
+        <RegistryAccessModeProvider>
         <RadarUpgradeProvider>
           <ContextSwitchProvider>
             <DockProvider connectionId={connectionHeaderValue}>
@@ -2868,6 +2870,7 @@ function App({ manageDocumentTitle = false, documentTitleSuffix, onClusterLoadSt
             </DockProvider>
           </ContextSwitchProvider>
         </RadarUpgradeProvider>
+        </RegistryAccessModeProvider>
       </CapabilitiesProvider>
     </ConnectionProvider>
     </TerminalPreferences>
