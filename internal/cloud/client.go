@@ -108,6 +108,15 @@ type Config struct {
 	// that this cluster is no longer selected, and when a user asks for a
 	// check. It runs on the poller's goroutine.
 	OnMetricsSource func(MetricsSourceDecision)
+
+	// OnCustomRelations, when set, receives the org's relationship rules
+	// whenever Hub's revision differs from CustomRelationsRevision. The agent
+	// asks at start, on each reconnect, when Hub nudges it, and every 15
+	// minutes. It runs on the poller's goroutine.
+	OnCustomRelations func(CustomRelationsResponse)
+	// CustomRelationsRevision is the revision of the rules last received, sent
+	// as If-None-Match.
+	CustomRelationsRevision func() string
 }
 
 func (c Config) validate() error {
@@ -147,6 +156,19 @@ func Run(ctx context.Context, cfg Config) error {
 			defer stopPolling()
 			go poller.run(pollCtx)
 			sourcePoller = poller
+		}
+	}
+
+	var relationsPoller *customRelationsPoller
+	if cfg.OnCustomRelations != nil {
+		poller, err := newCustomRelationsPoller(cfg)
+		if err != nil {
+			log.Printf("[cloud] custom relations checks disabled: %v", err)
+		} else {
+			pollCtx, stopPolling := context.WithCancel(ctx)
+			defer stopPolling()
+			go poller.run(pollCtx)
+			relationsPoller = poller
 		}
 	}
 
@@ -194,6 +216,9 @@ func Run(ctx context.Context, cfg Config) error {
 		// nobody.
 		if sourcePoller != nil {
 			sourcePoller.requestPoll()
+		}
+		if relationsPoller != nil {
+			relationsPoller.requestPoll()
 		}
 
 		if cfg.SelfUpgradeAvailable != nil {

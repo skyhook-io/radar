@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
@@ -567,6 +568,8 @@ func main() {
 		MaxScopeCandidates:   *maxScopeCandidates,
 	})
 
+	app.LoadCustomRelations()
+
 	// Initialize K8s client (local only — parses kubeconfig, no network)
 	t := time.Now()
 	if err := app.InitializeK8s(cfg); err != nil {
@@ -587,6 +590,7 @@ func main() {
 	t = time.Now()
 	srv := app.CreateServer(cfg)
 	k8s.LogTiming(" Server created: %v", time.Since(t))
+	app.WatchCustomRelations(srv)
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
@@ -644,6 +648,10 @@ func main() {
 				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
 				Handler:              srv.Handler(),
 				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
+					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
+				},
+				CustomRelationsRevision: customrelations.Default.HubRevision,
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {

@@ -88,6 +88,11 @@ declared by spec, status or labels, from the same caches, through the same sessi
 `relations.Session` is an ownership session that also reads index lookups (`Indexed`) and lends cached objects
 (`Borrow`), which the cache source implements.
 
+User-declared rules (`pkg/relations/custom`, configured as in
+[Custom relationship rules](configuration.md#custom-relationship-rules)) compile into families and are appended after
+the built-in ones by `FamiliesIn`, so every reader answers them without its own wiring. They never take part in
+ownership, and application grouping reads only `BuiltinFamiliesIn`.
+
 A **family** (`family.go`) is one way objects name others: the kinds that declare (each optionally narrowed to the
 target kinds it can declare), the kinds a declaration can name, and a function that visits what an object declares
 with the path declaring it. The `View` answers every family the same way:

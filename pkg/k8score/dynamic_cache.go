@@ -2955,7 +2955,7 @@ func (d *DynamicResourceCache) onCRDEvent(old, obj any) {
 			return
 		}
 		required := false
-		for _, k := range d.config.RequiredWatchKinds {
+		for _, k := range d.requiredKinds() {
 			if gvr, ok := d.config.Discovery.GetGVRWithGroup(k.Kind, k.Group); ok && key == gvr.Group+"/"+gvr.Resource {
 				required = true
 				break

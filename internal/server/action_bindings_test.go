@@ -41,14 +41,15 @@ var nonActionAPIRoutes = map[string]string{
 	"DELETE /api/prometheus/rightsizing/scan/{scanId}":              "local-management: cancel/clear in-memory rightsizing scan",
 
 	// Local session upgrades and local connection/context controls.
-	"GET /api/local-terminal":                "local-management: local host shell WebSocket upgrade (non-cluster)",
-	"POST /api/contexts/{name}":              "local-management: switch active local kubeconfig context",
-	"POST /api/cluster/namespace":            "local-management: switch active UI/session namespace filter",
-	"POST /api/connection/retry":             "local-management: retry local cluster connection",
-	"POST /api/prometheus/connect":           "local-management: reconnect Prometheus metrics client",
-	"POST /api/agent/metrics-source/refresh": "local-management: refresh Hub metrics source selection",
-	"POST /api/traffic/source":               "local-management: select active traffic data source",
-	"POST /api/traffic/connect":              "local-management: connect traffic data source",
+	"GET /api/local-terminal":                  "local-management: local host shell WebSocket upgrade (non-cluster)",
+	"POST /api/contexts/{name}":                "local-management: switch active local kubeconfig context",
+	"POST /api/cluster/namespace":              "local-management: switch active UI/session namespace filter",
+	"POST /api/connection/retry":               "local-management: retry local cluster connection",
+	"POST /api/prometheus/connect":             "local-management: reconnect Prometheus metrics client",
+	"POST /api/agent/metrics-source/refresh":   "local-management: refresh Hub metrics source selection",
+	"POST /api/agent/custom-relations/refresh": "local-management: fetch Hub relationship rules",
+	"POST /api/traffic/source":                 "local-management: select active traffic data source",
+	"POST /api/traffic/connect":                "local-management: connect traffic data source",
 
 	// Local Helm chart repository / OCI source configuration (non-cluster).
 	"POST /api/helm/repositories":               "settings: add local Helm chart repository",

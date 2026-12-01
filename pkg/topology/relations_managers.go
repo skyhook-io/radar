@@ -15,8 +15,8 @@ func RelationSpecGenerators(session relations.Session, access ownership.Access, 
 	rv := relations.NewView(session, access)
 	incomplete := false
 	for _, family := range relations.Families("") {
-		e, ok := familyEdges[family.Name]
-		if !ok || !family.Covers(subject.GroupKind()) {
+		e := family.Projection
+		if len(e.Rules) == 0 || !family.Covers(subject.GroupKind()) {
 			continue
 		}
 		for _, rule := range e.Rules {

@@ -1,6 +1,7 @@
 package k8score
 
 import (
+	"slices"
 	"time"
 
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -64,7 +65,7 @@ func (d *DynamicResourceCache) StartWatchReconciler() {
 }
 
 func (d *DynamicResourceCache) startWatchReconciler(interval time.Duration) {
-	if d == nil || d.config.Discovery == nil || len(d.config.RequiredWatchKinds) == 0 {
+	if d == nil || d.config.Discovery == nil || len(d.config.RequiredWatchKinds) == 0 && d.config.ExtraWatchKinds == nil {
 		return
 	}
 	d.watchReconcilerOnce.Do(func() {
@@ -102,6 +103,23 @@ func (d *DynamicResourceCache) startWatchReconciler(interval time.Duration) {
 	})
 }
 
+// requiredKinds are RequiredWatchKinds plus the current ExtraWatchKinds.
+func (d *DynamicResourceCache) requiredKinds() []schema.GroupKind {
+	if d.config.ExtraWatchKinds == nil {
+		return d.config.RequiredWatchKinds
+	}
+	return append(slices.Clip(d.config.RequiredWatchKinds), d.config.ExtraWatchKinds()...)
+}
+
+// ReconcileWatches activates required kinds now, for a caller whose
+// ExtraWatchKinds changed. It does nothing before StartWatchReconciler.
+func (d *DynamicResourceCache) ReconcileWatches() {
+	if d == nil {
+		return
+	}
+	d.reconcileWatches()
+}
+
 func (d *DynamicResourceCache) reconcileWatches() {
 	if !d.watchReconcilerStarted.Load() || d.config.Discovery == nil || d.isStopped() {
 		return
@@ -109,7 +127,7 @@ func (d *DynamicResourceCache) reconcileWatches() {
 	if d.config.Discovery.SupportsWatchGVR(crdGVR) {
 		d.requestWatch(crdGVR)
 	}
-	for _, k := range d.config.RequiredWatchKinds {
+	for _, k := range d.requiredKinds() {
 		if gvr, ok := d.config.Discovery.GetGVRWithGroup(k.Kind, k.Group); ok && d.config.Discovery.SupportsWatchGVR(gvr) {
 			d.requestWatch(gvr)
 		}
@@ -121,7 +139,7 @@ func (d *DynamicResourceCache) requiredWatch(gvr schema.GroupVersionResource) bo
 		return false
 	}
 	kind := d.config.Discovery.GetKindForGVR(gvr)
-	for _, k := range d.config.RequiredWatchKinds {
+	for _, k := range d.requiredKinds() {
 		if k.Group == gvr.Group && k.Kind == kind {
 			return true
 		}
