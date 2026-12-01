@@ -52,6 +52,12 @@ type mcpRunningCodeEntry struct {
 	// Newest marks, among those answers, the one whose Pods started most
 	// recently: the version a rollout is moving to (or back to).
 	Newest bool `json:"newest,omitempty"`
+	// Since is when this answer's image started running (RFC3339), from the
+	// change Radar recorded or the Deployment ReplicaSet that runs it.
+	Since string `json:"since,omitempty"`
+	// SetBy is the field manager that owns the container's image in the
+	// workload's template now.
+	SetBy string `json:"setBy,omitempty"`
 }
 
 type mcpUnverifiedCommit struct {
@@ -81,7 +87,7 @@ func compactRepo(repo string) string {
 }
 
 func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
-	e := mcpRunningCodeEntry{Name: img.Container}
+	e := mcpRunningCodeEntry{Name: img.Container, Since: img.RunningSince}
 	ev := img.Source
 	if ev.Repository != nil && ev.Repository.Suspect == "" {
 		e.Repo = compactRepo(ev.Repository.Value)
@@ -115,10 +121,12 @@ func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
 }
 
 // sameRunningCodeEntry compares by value: Unverified is a pointer, so ==
-// would never merge the same unverified answer seen on two platforms.
+// would never merge the same unverified answer seen on two platforms. Since
+// is not part of the answer; merged rows keep it only when they agree.
 func sameRunningCodeEntry(a, b mcpRunningCodeEntry) bool {
 	ua, ub := a.Unverified, b.Unverified
 	a.Unverified, b.Unverified = nil, nil
+	a.Since, b.Since = "", ""
 	if a != b || (ua == nil) != (ub == nil) {
 		return false
 	}
@@ -148,6 +156,9 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		merged := false
 		for _, s := range slots {
 			if sameRunningCodeEntry(s.entry, e) {
+				if s.entry.Since != e.Since {
+					s.entry.Since = ""
+				}
 				s.pods += img.Pods
 				s.newest = max(s.newest, img.NewestPodAt)
 				merged = true
@@ -180,6 +191,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 				continue
 			}
 			e := s.entry
+			e.SetBy = resp.ImageSetBy[name].Manager
 			if len(slots) > 1 {
 				e.Pods = s.pods
 				e.Newest = newest != "" && ties == 1 && s.newest == newest

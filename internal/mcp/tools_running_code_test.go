@@ -4,16 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/images"
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
@@ -281,6 +286,32 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 	}
 }
 
+func TestProjectMCPRunningCode_SinceAndSetBy(t *testing.T) {
+	rev := func(v string) imagesource.Evidence {
+		return imagesource.Evidence{Revision: &imagesource.Fact{Value: v, Origin: imagesource.OriginOCILabel}}
+	}
+	resp := &server.WorkloadSourceResponse{
+		Images: []images.ImageSource{
+			// One digest on two platforms: the same since.
+			{Container: "app", Kind: images.ContainerKindContainer, Pods: 2, Digest: "r@sha256:1", Platform: "linux/amd64", Source: rev("1111111aaaa"), RunningSince: "2026-11-30T09:02:00Z"},
+			{Container: "app", Kind: images.ContainerKindContainer, Pods: 1, Digest: "r@sha256:1", Platform: "linux/arm64", Source: rev("1111111aaaa"), RunningSince: "2026-11-30T09:02:00Z"},
+			// One commit in two digests started at different times: no single since.
+			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:1", Source: rev("2222222bbbb"), RunningSince: "2026-11-29T08:00:00Z"},
+			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:2", Source: rev("2222222bbbb"), RunningSince: "2026-11-30T08:00:00Z"},
+			{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 3, Digest: "m@sha256:1", Source: rev("3333333cccc")},
+		},
+		ImageSetBy: map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller", Operation: "Update"}},
+	}
+	want := []mcpRunningCodeEntry{
+		{Name: "app", Commit: "1111111", From: imagesource.OriginOCILabel, Since: "2026-11-30T09:02:00Z", SetBy: "argocd-controller"},
+		{Name: "worker", Commit: "2222222", From: imagesource.OriginOCILabel},
+		{Name: "mesh", Commit: "3333333", From: imagesource.OriginOCILabel},
+	}
+	if got := projectMCPRunningCode(resp); mustJSON(t, got.Containers) != mustJSON(t, want) {
+		t.Fatalf("containers = %s, want %s", mustJSON(t, got.Containers), mustJSON(t, want))
+	}
+}
+
 func TestProjectMCPConfigRevision(t *testing.T) {
 	mgr := resourceid.NewRef("argoproj.io", "Application", "argocd", "shop")
 	cases := []struct {
@@ -311,4 +342,56 @@ func mustJSON(t *testing.T, v any) string {
 		t.Fatal(err)
 	}
 	return string(raw)
+}
+
+func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
+	digestRef := "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)
+	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
+		{name: "app", image: "registry.invalid/acme/api:v1", imageID: digestRef},
+	})
+	dep.Spec.Template.Spec.Containers = pod.Spec.Containers
+	created := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	rs.CreationTimestamp = metav1.NewTime(created)
+	setAt := metav1.NewTime(created.Add(-time.Minute))
+	dep.ManagedFields = []metav1.ManagedFieldsEntry{{
+		Manager: "argocd-controller", Operation: metav1.ManagedFieldsOperationUpdate, Time: &setAt, FieldsType: "FieldsV1",
+		FieldsV1: &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"app\"}":{"f:image":{}}}}}}}`)},
+	}}
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+	served := dep.DeepCopy()
+	served.APIVersion, served.Kind = "apps/v1", "Deployment"
+	body, err := json.Marshal(served)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gets atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/apis/apps/v1/namespaces/prod/deployments/api" {
+			http.NotFound(w, r)
+			return
+		}
+		gets.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(api.Close)
+	cfg := &rest.Config{Host: api.URL}
+	prevCfg := k8s.SetTestConfig(cfg)
+	prevClient := k8s.SetTestClient(kubernetes.NewForConfigOrDie(cfg))
+	t.Cleanup(func() {
+		k8s.SetTestClient(prevClient)
+		k8s.SetTestConfig(prevCfg)
+	})
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	got, raw := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api"})
+	t.Logf("runningCode: %s", mustJSON(t, got.RunningCode))
+	e := runningCodeEntryByName(t, got.RunningCode, "app")
+	if e.Since != "2026-11-29T08:00:00Z" || e.SetBy != "argocd-controller" {
+		t.Fatalf("app = %+v, want since from the ReplicaSet and setBy argocd-controller (%s)", e, raw)
+	}
+	if gets.Load() != 1 {
+		t.Fatalf("workload GETs = %d, want 1", gets.Load())
+	}
 }
