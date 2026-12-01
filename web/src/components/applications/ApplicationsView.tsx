@@ -780,12 +780,15 @@ function AppDetailRoute({
     boundaryWorkload?.group,
     Boolean(boundaryWorkload),
   );
+  // Name the ReplicaSet rebuild only when rebuilt rows are actually listed.
+  const rebuiltListed = codeChanges.some((c) => c.reconstructed);
   const deploysBoundary = useMemo(() => {
     const coverage = boundaryHistory.data?.historyCoverage;
     const boundary = workloadHistoryBoundary(coverage);
     if (!boundary || !coverage?.reasons.includes("observation_started_late")) return boundary;
-    return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · earlier ones come only from ReplicaSet history` };
-  }, [boundaryHistory.data?.historyCoverage]);
+    const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
+    return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
+  }, [boundaryHistory.data?.historyCoverage, rebuiltListed]);
   const codeChangesNote = historyTimelineQuery.isError
     ? "Recorded code changes could not be loaded."
     : historyTimelineQuery.isLoading

@@ -13,6 +13,8 @@ let history: Omit<typeof idle, 'data'> & { data?: AppHistory }
 let timelineMode: 'local' | 'retained' = 'local'
 let sourceSupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
 const historyReads: Array<{ kind: string; name: string }> = []
+let workloadHistory: unknown = undefined
+let timelineEvents: unknown[] = []
 
 vi.mock('../../api/client', () => ({
   useApplications: () => ({ ...idle, data: { applications: apps }, isSuccess: true, dataUpdatedAt: 0, refetch: () => {} }),
@@ -23,7 +25,7 @@ vi.mock('../../api/client', () => ({
   useRadarFeature: () => ({ support: sourceSupport }),
   useWorkloadHistory: (kind: string, _ns: string, name: string, _group?: string, enabled?: boolean) => {
     if (enabled) historyReads.push({ kind, name })
-    return { data: undefined }
+    return { data: enabled ? workloadHistory : undefined }
   },
   useTopology: () => idle,
 }))
@@ -35,7 +37,7 @@ vi.mock('../../api/workloadSource', () => ({
 }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { state: 'connected', context: 'test' } }) }))
 vi.mock('../../context/TimelineSource', () => ({
-  useTimelineSource: () => ({ capabilities: { mode: timelineMode }, useEvents: () => ({ data: [], isLoading: false, isError: false }) }),
+  useTimelineSource: () => ({ capabilities: { mode: timelineMode }, useEvents: () => ({ data: timelineEvents, isLoading: false, isError: false }) }),
 }))
 // The workload view's own content is out of scope here: the stub stands in for
 // any resource the user clicks inside it (a config chip or a topology node).
@@ -78,6 +80,8 @@ beforeEach(() => {
   timelineMode = 'local'
   sourceSupport = 'supported'
   historyReads.length = 0
+  workloadHistory = undefined
+  timelineEvents = []
   vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }))
   container = document.createElement('div')
   document.body.appendChild(container)
@@ -303,4 +307,27 @@ it('dates the Deploys history start from a Deployment, StatefulSet or DaemonSet,
   apps = [app('shop/app2', ['web'])]
   await renderAt('/applications?app=shop%2Fapp2&view=deploys')
   expect(historyReads).toHaveLength(0)
+})
+
+it('says the Deploys divider\'s earlier changes come from ReplicaSet history only when rebuilt rows are listed', async () => {
+  const now = Date.now()
+  const since = new Date(now - 2 * 3600_000).toISOString()
+  workloadHistory = { historyCoverage: { incomplete: true, complete_since: since, reasons: ['observation_started_late'] } }
+  const code = (id: string, hoursAgo: number, reconstructed: boolean) => ({
+    id, timestamp: new Date(now - hoursAgo * 3600_000).toISOString(), source: 'informer', kind: 'Deployment', apiVersion: 'apps/v1',
+    namespace: 'shop', name: 'web', eventType: 'update', reason: 'RunningCodeChanged',
+    diff: { summary: '', fields: [{ path: 'running.app', oldValue: [{ digest: 'r@sha256:1', image: 'r/web:v1' }], newValue: { digest: 'r@sha256:2', image: 'r/web:v2', ...(reconstructed ? { reconstructed: true } : {}) } }] },
+  })
+  // Two workloads, so Deploys is the application's view rather than a workload tab.
+  const gitopsApp = (): AppRow => ({ ...app('shop/web', ['web', 'worker']), sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'web' } })
+
+  apps = [gitopsApp()]
+  timelineEvents = [code('new', 1, false), code('old', 3, false)]
+  await renderAt('/applications?app=shop%2Fweb&view=deploys')
+  const divider = () => container.querySelector('[data-history-boundary]')?.textContent ?? ''
+  expect(divider()).toMatch(/^Radar started recording code changes at .+ · earlier code changes may be missing$/)
+
+  timelineEvents = [code('new', 1, false), code('rebuilt', 3, true)]
+  await renderAt('/applications?app=shop%2Fweb&view=deploys')
+  expect(divider()).toMatch(/· earlier ones come only from ReplicaSet history$/)
 })
