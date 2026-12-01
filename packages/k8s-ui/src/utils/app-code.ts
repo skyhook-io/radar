@@ -82,6 +82,10 @@ export interface AppCodeWorkload {
   /** Template containers whose running commit is not known, with the
    *  digest@platform of each image their Pods run (empty when a Pod has none). */
   unknownContainers: Array<{ container: string; digests: string[] }>
+  /** No-metadata template containers (such as third-party sidecars) kept out of
+   *  unknownContainers and unknownReasons, still tracked by digest@platform so
+   *  differing sidecar images across environments block "Same code". */
+  quietContainers: Array<{ container: string; digests: string[] }>
   /** Why a counted container's commit isn't known, one entry per container
    *  that has a running image without a usable commit. */
   /** `images` (the image references) is set for registry_auth_required, so
@@ -242,7 +246,7 @@ function addDistinct(list: AppCommit[], commit: AppCommit) {
 
 export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
   if (read.status !== 'ready') {
-    return { workload: read.workload, status: read.status, containers: [], unknownContainers: [], unknownReasons: [] }
+    return { workload: read.workload, status: read.status, containers: [], unknownContainers: [], quietContainers: [], unknownReasons: [] }
   }
   const source = read.source
   const template = source.templateContainers?.length ? new Set(source.templateContainers) : null
@@ -289,11 +293,17 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
     }))
     .sort((a, b) => a.container.localeCompare(b.container))
   // A container whose image records no commit at all, beside one that does, is
-  // usually a third-party sidecar: it neither blocks a comparison nor is named
-  // as unknown. A workload with no verified commit keeps every reason.
+  // usually a third-party sidecar: keep it out of unknownReasons so it isn't
+  // named as unknown, while still tracking its digest@platform in
+  // quietContainers so differing sidecar images block "Same code". A workload
+  // with no verified commit keeps every reason.
   const quiet = (c: string) => byContainer.size > 0 && !byContainer.has(c) && !otherUnknown.has(c) && reasons.get(c) === 'no_source_metadata'
   const unknownContainers = [...digests.entries()]
     .filter(([c]) => !byContainer.has(c) && !quiet(c))
+    .map(([container, ds]) => ({ container, digests: pending.has(container) ? [] : [...ds].sort() }))
+    .sort((a, b) => a.container.localeCompare(b.container))
+  const quietContainers = [...digests.entries()]
+    .filter(([c]) => quiet(c))
     .map(([container, ds]) => ({ container, digests: pending.has(container) ? [] : [...ds].sort() }))
     .sort((a, b) => a.container.localeCompare(b.container))
   return {
@@ -301,6 +311,7 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
     status: containers.length > 0 ? 'known' : 'unknown',
     containers,
     unknownContainers,
+    quietContainers,
     unknownReasons: [...reasons.entries()]
       .filter(([container]) => !quiet(container))
       .map(([container, reason]) => (reason === 'registry_auth_required' && reasonImages.has(container)
@@ -416,6 +427,8 @@ function compareWorkloads(viewed: AppCodeWorkload | undefined, other: AppCodeWor
     ...other.containers.map((c) => c.container),
     ...viewed.unknownContainers.map((c) => c.container),
     ...other.unknownContainers.map((c) => c.container),
+    ...viewed.quietContainers.map((c) => c.container),
+    ...other.quietContainers.map((c) => c.container),
   ])
   for (const container of names) {
     const a = viewed.containers.find((c) => c.container === container)
@@ -423,8 +436,8 @@ function compareWorkloads(viewed: AppCodeWorkload | undefined, other: AppCodeWor
     if (!a || !b) {
       // Neither side names a commit (e.g. a vendor proxy declared in the
       // template): the same image digests are still the same code.
-      const ua = viewed.unknownContainers.find((c) => c.container === container)
-      const ub = other.unknownContainers.find((c) => c.container === container)
+      const ua = viewed.unknownContainers.find((c) => c.container === container) ?? viewed.quietContainers.find((c) => c.container === container)
+      const ub = other.unknownContainers.find((c) => c.container === container) ?? other.quietContainers.find((c) => c.container === container)
       const sameImages = !!ua && !!ub && ua.digests.length > 0 && ua.digests.length === ub.digests.length && ua.digests.every((d, i) => d === ub.digests[i])
       if (!sameImages && verdict === 'same') verdict = 'unknown'
       continue

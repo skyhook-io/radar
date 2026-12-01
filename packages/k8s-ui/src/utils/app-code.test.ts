@@ -129,12 +129,16 @@ describe('compareEnvironments', () => {
     expect(compareEnvironments([b, partial], 'p')[0].verdict).toBe('unknown')
   })
 
-  it('ignores a sidecar whose image records no commit, but not one Radar could not read', () => {
+  it('keeps a no-metadata sidecar out of reason lines, and checks its digest across environments', () => {
     const proxy = (digest: string, reason = 'no_source_metadata') => ({ ...row({ container: 'proxy' }), digest, platform: 'linux/amd64', unknown: { reason } })
     const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
+    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A }), proxy('sha256:1')], ['app', 'proxy'])])
     const c = env('q', 'qa', [ready('api', [row({ revision: SHA_A }), proxy('sha256:2')], ['app', 'proxy'])])
-    expect(compareEnvironments([a, c], 's')[0].verdict).toBe('same')
+    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('same')
+    expect(compareEnvironments([a, c], 's')[0].verdict).toBe('unknown')
+    expect(a.status).toBe('known')
     expect(a.workloads[0].unknownReasons).toEqual([])
+    expect(c.workloads[0].unknownReasons).toEqual([])
 
     const locked = (appKey: string, digest: string) => env(appKey, appKey, [ready('api', [row({ revision: SHA_A }), proxy(digest, 'registry_auth_required')], ['app', 'proxy'])])
     expect(compareEnvironments([locked('s', 'sha256:1'), locked('p', 'sha256:1')], 's')[0].verdict).toBe('same')
