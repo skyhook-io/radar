@@ -15,6 +15,7 @@ import {
   CONTEXT_SWITCHED_EVENT,
   CONTEXT_SWITCH_WINDOW_MS,
   comparedContexts,
+  createContextSwitchRecorder,
   readSwitchLog,
   recentSwitches,
   recordContextSwitch,
@@ -40,6 +41,7 @@ describe('open request', () => {
     expect(readOpenRequest(event)).toEqual({
       entry: 'alert-issue',
       alert: { category: 'Crash loop', kind: 'Pod', name: 'api-1', namespace: 'shop' },
+      view: 'pitch',
     })
   })
 
@@ -47,16 +49,16 @@ describe('open request', () => {
     const forged = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, {
       detail: { entry: '"><script>', alert: { kind: 'Pod', name: 'x' } },
     })
-    expect(readOpenRequest(forged)).toEqual({ entry: null, alert: null })
+    expect(readOpenRequest(forged)).toEqual({ entry: null, alert: null, view: 'pitch' })
   })
 
   it('drops a malformed alert subject but keeps the entry', () => {
     const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry: 'alert-findings', alert: { kind: 3 } } })
-    expect(readOpenRequest(event)).toEqual({ entry: 'alert-findings', alert: null })
+    expect(readOpenRequest(event)).toEqual({ entry: 'alert-findings', alert: null, view: 'pitch' })
   })
 
   it('treats a plain event (the globe button) as no entry', () => {
-    expect(readOpenRequest(new Event(OPEN_CLOUD_FUNNEL_EVENT))).toEqual({ entry: null, alert: null })
+    expect(readOpenRequest(new Event(OPEN_CLOUD_FUNNEL_EVENT))).toEqual({ entry: null, alert: null, view: 'pitch' })
   })
 
   it('knows only the listed entries', () => {
@@ -161,5 +163,40 @@ describe('context switch log', () => {
       ]),
     ).toEqual(['prod', 'staging'])
     expect(comparedContexts([])).toBeNull()
+  })
+})
+
+describe('context switch recorder', () => {
+  it('records only moves to another cluster, not the first report or a reconnect', () => {
+    const record = vi.fn()
+    const note = createContextSwitchRecorder(record)
+    note('prod')
+    note('prod')
+    expect(record).not.toHaveBeenCalled()
+    note('staging')
+    note('staging')
+    note('prod')
+    expect(record.mock.calls).toEqual([
+      ['prod', 'staging'],
+      ['staging', 'prod'],
+    ])
+  })
+})
+
+describe('poll entry', () => {
+  it('reads the view, defaulting to the pitch and ignoring anything else', () => {
+    const read = (detail: unknown) => readOpenRequest(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail }))
+    expect(read({ entry: 'oss-poll', view: 'self-managed' }).view).toBe('self-managed')
+    expect(read({ entry: 'oss-poll' }).view).toBe('pitch')
+    expect(read({ entry: 'oss-poll', view: 'admin' }).view).toBe('pitch')
+  })
+
+  it('replaces the campaign for the poll only', () => {
+    const url = 'https://app.example/signup?utm_source=radar-oss&utm_medium=app&utm_campaign=cloud-modal&utm_content=x'
+    const poll = new URL(withCloudHintEntry(url, 'oss-poll')).searchParams
+    expect(poll.get('utm_campaign')).toBe('oss-poll')
+    expect(poll.get('utm_term')).toBe('oss-poll')
+    expect(poll.get('utm_content')).toBe('x')
+    expect(new URL(withCloudHintEntry(url, 'share')).searchParams.get('utm_campaign')).toBe('cloud-modal')
   })
 })

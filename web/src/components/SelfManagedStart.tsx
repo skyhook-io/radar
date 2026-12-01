@@ -1,15 +1,25 @@
 import { ArrowLeft, ArrowUpRight } from 'lucide-react'
 import { SELF_HOSTED_DOCS_URL, signupUrlFor } from './cloudConnectHandoff'
 
-// What the Cloud dialog shows after "Run Radar Cloud yourself…". Running your
+// What the Cloud dialog shows after "Self-host Radar Cloud in your network". Running your
 // own control plane starts with a Radar Cloud account, because the Hub signs
 // the Self-Managed license, so this view names that as step 1 of 3 before the
 // click instead of letting a sign-up page surprise someone who came to host
 // it themselves. The link carries intent=self-hosting: the Hub's sign-in page
 // repeats the steps and, after sign-up or sign-in, continues on its
 // Self-hosting page, where the trial, the license and the install command are.
-export function SelfManagedStart({ appUrl, onBack }: { appUrl: string; onBack: () => void }) {
-  const signupUrl = `${signupUrlFor(appUrl, 'self-managed-signup')}&intent=self-hosting`
+export function SelfManagedStart({
+  appUrl,
+  tagUrl = (url) => url,
+  onBack,
+}: {
+  appUrl: string
+  // The dialog's own link tagging (which hint opened it), so this link says
+  // the same as the pitch's.
+  tagUrl?: (url: string) => string
+  onBack: () => void
+}) {
+  const signupUrl = tagUrl(`${signupUrlFor(appUrl, 'self-managed-signup')}&intent=self-hosting`)
   const steps = [
     {
       title: 'Create your Radar Cloud account',
@@ -29,7 +39,7 @@ export function SelfManagedStart({ appUrl, onBack }: { appUrl: string; onBack: (
       <div className="min-h-0 overflow-y-auto">
         <div className="px-8 pb-5">
           <h3 className="text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-1.5">
-            Run Radar Cloud yourself
+            Self-host Radar Cloud
           </h3>
           <p className="text-[13px] leading-relaxed text-theme-text-secondary mb-5">
             Run the Radar Cloud control plane in your own infrastructure: the same fleet view, alerts, history

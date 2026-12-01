@@ -16,6 +16,10 @@ export const CLOUD_HINT_ENTRIES = [
   'ai-shared',
   'settings-ai',
   'gitops-remote',
+  'oss-poll',
+  'since-last-visit',
+  'share',
+  'mcp',
 ] as const
 export type CloudHintEntry = (typeof CLOUD_HINT_ENTRIES)[number]
 
@@ -31,7 +35,7 @@ export function isCloudHintEntry(value: unknown): value is CloudHintEntry {
 // the Radar Cloud link that picks up where the person left off: an alert rule
 // for this issue ("alert"), or this resource with the team ("team").
 export interface CloudAlertSubject {
-  intent?: 'alert' | 'team'
+  intent?: 'alert' | 'team' | 'share'
   // The problem's display label ("Crash loop"), when the hint knows it.
   category?: string
   // The raw issue category ("crashloop"), the value alert rules match on.
@@ -50,7 +54,7 @@ function isAlertSubject(value: unknown): value is CloudAlertSubject {
   const v = value as Record<string, unknown>
   const optionalString = (x: unknown) => x === undefined || typeof x === 'string'
   return (
-    (v.intent === undefined || v.intent === 'alert' || v.intent === 'team') &&
+    (v.intent === undefined || v.intent === 'alert' || v.intent === 'team' || v.intent === 'share') &&
     optionalString(v.category) &&
     optionalString(v.categoryRaw) &&
     optionalString(v.issueId) &&
@@ -62,9 +66,14 @@ function isAlertSubject(value: unknown): value is CloudAlertSubject {
   )
 }
 
+// Where the dialog opens: the Radar Cloud pitch, or the Self-Managed view a
+// person reaches from it with "Self-host Radar Cloud in your network".
+export type CloudFunnelView = 'pitch' | 'self-managed'
+
 export interface CloudFunnelOpenRequest {
   entry: CloudHintEntry | null
   alert: CloudAlertSubject | null
+  view: CloudFunnelView
 }
 
 export const OPEN_CLOUD_FUNNEL_EVENT = 'radar:open-cloud-funnel'
@@ -73,24 +82,34 @@ export const OPEN_CLOUD_FUNNEL_EVENT = 'radar:open-cloud-funnel'
 // its dialog, so there is one pitch and one connect flow. The button is
 // mounted whenever Radar runs standalone; embedded hosts never mount it, and
 // every hint checks useCloudHintsEnabled before rendering.
-export function openCloudFunnel(entry?: CloudHintEntry, alert?: CloudAlertSubject) {
-  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, alert } }))
+export function openCloudFunnel(entry?: CloudHintEntry, alert?: CloudAlertSubject, view?: CloudFunnelView) {
+  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, alert, view } }))
 }
 
 export function readOpenRequest(event: Event): CloudFunnelOpenRequest {
   const detail = event instanceof CustomEvent ? (event.detail as Record<string, unknown> | null) : null
   const entry = isCloudHintEntry(detail?.entry) ? detail.entry : null
   const alert = entry && isAlertSubject(detail?.alert) ? detail.alert : null
-  return { entry, alert }
+  const view = detail?.view === 'self-managed' ? 'self-managed' : 'pitch'
+  return { entry, alert, view }
+}
+
+// Entries that are their own campaign rather than one more way into the
+// dialog: their links carry this utm_campaign in place of cloud-modal.
+const ENTRY_CAMPAIGN: Partial<Record<CloudHintEntry, string>> = {
+  'oss-poll': 'oss-poll',
 }
 
 // Adds the entry as utm_term to a link into the Hub. utm_content keeps naming
-// the link that was clicked; utm_term says which hint opened the dialog.
+// the link that was clicked; utm_term says which hint opened the dialog. An
+// entry with a campaign of its own also replaces utm_campaign.
 export function withCloudHintEntry(url: string, entry: CloudHintEntry | null | undefined): string {
   if (!entry || !isCloudHintEntry(entry)) return url
   try {
     const u = new URL(url)
     u.searchParams.set('utm_term', entry)
+    const campaign = ENTRY_CAMPAIGN[entry]
+    if (campaign) u.searchParams.set('utm_campaign', campaign)
     return u.toString()
   } catch {
     return url
