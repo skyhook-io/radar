@@ -176,13 +176,7 @@ func TestUnreadableFolderOrFileKeepsRules(t *testing.T) {
 // once Hub's rules shrink.
 func TestRejectedLocalFilesApplyWhenHubShrinks(t *testing.T) {
 	m, _ := newManager(t)
-	wide := func(prefix string, n int) string {
-		doc := "version: 1\nrules:\n"
-		for i := range n {
-			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
-		}
-		return doc
-	}
+	wide := wideRules
 	dir := t.TempDir()
 	if err := m.SetHub("r1", wide("h", 15)); err != nil {
 		t.Fatal(err)
@@ -201,35 +195,59 @@ func TestRejectedLocalFilesApplyWhenHubShrinks(t *testing.T) {
 	}
 }
 
-// A Hub document rejected together with the local rules is fetched again
-// once a local change makes room for it.
-func TestRejectedHubDocumentIsFetchedAgainWhenLocalShrinks(t *testing.T) {
-	m, _ := newManager(t)
-	retries := 0
-	m.OnHubRetry(func() { retries++ })
-	wide := func(prefix string, n int) string {
-		doc := "version: 1\nrules:\n"
-		for i := range n {
-			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
-		}
-		return doc
+func wideRules(prefix string, n int) string {
+	doc := "version: 1\nrules:\n"
+	for i := range n {
+		doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
 	}
+	return doc
+}
+
+// A Hub document rejected together with the local rules applies as soon as
+// the local files make room, without asking Hub for it again.
+func TestRejectedHubDocumentAppliesWhenLocalShrinks(t *testing.T) {
+	m, _ := newManager(t)
 	dir := t.TempDir()
-	writeRules(t, dir, "wide.yaml", wide("f", 15))
+	writeRules(t, dir, "wide.yaml", wideRules("f", 15))
 	m.LoadDir(dir)
-	if err := m.SetHub("r1", wide("h", 10)); err == nil {
+	if err := m.SetHub("r1", wideRules("h", 10)); err == nil {
 		t.Fatal("25 wide rules accepted")
 	}
-	if m.HubRevision() != "r1" || retries != 0 {
-		t.Fatalf("revision %q, retries %d", m.HubRevision(), retries)
-	}
-	writeRules(t, dir, "wide.yaml", wide("f", 5))
+	writeRules(t, dir, "wide.yaml", wideRules("f", 5))
 	m.LoadDir(dir)
-	if m.HubRevision() != "" || retries != 1 {
-		t.Fatalf("after the local rules shrank: revision %q, retries %d", m.HubRevision(), retries)
+	st := m.Status()
+	if len(st.Rules) != 15 || st.Hub.Error != "" || st.Hub.RuleCount != 10 || m.HubRevision() != "r1" {
+		t.Fatalf("after the local rules shrank: %d rules, hub %+v", len(st.Rules), st.Hub)
 	}
-	if err := m.SetHub("r1", wide("h", 10)); err != nil || len(m.Status().Rules) != 15 {
-		t.Fatalf("Hub document again: %v, %d rules", err, len(m.Status().Rules))
+}
+
+// The rejected Hub document is tried with the new local files, not merged
+// against the Hub rules it replaced: removing local overrides of the old
+// Hub rules can be what makes room.
+func TestRejectedHubDocumentIsTriedWithTheNewLocalFiles(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	// Hub A: 20 wide rules, all overridden locally by narrow ones.
+	if err := m.SetHub("a", wideRules("ov", 20)); err != nil {
+		t.Fatal(err)
+	}
+	narrow := "version: 1\nrules:\n"
+	for i := range 20 {
+		narrow += "- name: ov" + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, target: {kind: Service}}\n"
+	}
+	writeRules(t, dir, "narrow.yaml", narrow)
+	writeRules(t, dir, "wide.yaml", wideRules("f", 15))
+	m.LoadDir(dir)
+	// Hub B: 10 other wide rules; with the 15 local ones, over the limit.
+	if err := m.SetHub("b", wideRules("h", 10)); err == nil {
+		t.Fatal("25 wide rules accepted")
+	}
+	// Dropping the overrides and 10 wide rules fits B, though not A.
+	writeRules(t, dir, "narrow.yaml", "")
+	writeRules(t, dir, "wide.yaml", wideRules("f", 5))
+	m.LoadDir(dir)
+	if st := m.Status(); st.Hub.Error != "" || m.HubRevision() != "b" || len(st.Rules) != 15 || st.Local.Error != "" {
+		t.Fatalf("hub %+v, local %+v, %d rules", st.Hub, st.Local, len(st.Rules))
 	}
 }
 
@@ -268,13 +286,7 @@ func TestWatchDirAppliesNewFiles(t *testing.T) {
 // local files leaves the Hub rules that were in effect.
 func TestHubDocumentOverMergedLimitKeepsPreviousHubRules(t *testing.T) {
 	m, _ := newManager(t)
-	wide := func(prefix string, n int) string {
-		doc := "version: 1\nrules:\n"
-		for i := range n {
-			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
-		}
-		return doc
-	}
+	wide := wideRules
 	dir := t.TempDir()
 	writeRules(t, dir, "wide.yaml", wide("f", 15))
 	m.LoadDir(dir)

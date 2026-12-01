@@ -92,18 +92,11 @@ type Manager struct {
 	current     *custom.RuleSet
 	mergeErr    error
 	listeners   []func()
-	// hubMergeRejected: Hub's latest document was valid but rejected with
-	// the local rules; a local change that makes room asks Hub for it again.
-	hubMergeRejected bool
-	hubRetry         func()
-}
-
-// OnHubRetry registers fn to ask Radar Hub for its document again, after a
-// local change made room for one rejected together with the local rules.
-func (m *Manager) OnHubRetry(fn func()) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.hubRetry = fn
+	// hubPending is Hub's latest document when it was valid on its own but
+	// rejected together with the local rules. Each change to the local files
+	// tries it again, so it applies as soon as they make room, without
+	// asking Hub, which would answer that nothing changed.
+	hubPending *layer
 }
 
 // Default is the process's manager.
@@ -229,26 +222,30 @@ func (m *Manager) LoadDir(dir string) {
 	}
 	prevFiles, prevStatus := m.files, m.local
 	m.files, m.local, m.localSet, m.localDigest = usable, status, true, digest
-	changed := m.applyLocked()
-	var retryHub func()
+	var changed bool
+	adopted := false
+	if m.hubPending != nil {
+		// Try these files with Hub's rejected document first.
+		prevHub := m.hub
+		m.hub = *m.hubPending
+		if changed = m.applyLocked(); m.mergeErr == nil {
+			m.hubPending, adopted = nil, true
+		} else {
+			m.hub = prevHub
+		}
+	}
+	if !adopted {
+		changed = m.applyLocked()
+	}
 	if m.mergeErr != nil {
 		// Together with Hub's rules the files exceed a limit: keep the rules
 		// in effect and report the problem.
 		m.files = prevFiles
 		m.local.RuleCount = prevStatus.RuleCount
 		setError(&m.local, m.mergeErr)
-	} else if m.hubMergeRejected {
-		// The rejected Hub document may fit now. Forget its revision so Hub
-		// sends it again instead of answering "not modified".
-		m.hubMergeRejected = false
-		m.hub.status.Revision = ""
-		retryHub = m.hubRetry
 	}
 	m.mu.Unlock()
 	m.notify(changed)
-	if retryHub != nil {
-		retryHub()
-	}
 }
 
 // WatchDir loads dir now and again whenever a rule file in it is added,
@@ -292,17 +289,19 @@ func (m *Manager) SetHub(revision, yaml string) error {
 	m.hub = layer{set: true, rules: doc.Rules, status: SourceStatus{Revision: revision, RuleCount: len(doc.Rules), UpdatedAt: time.Now()}}
 	changed := m.applyLocked()
 	mergeErr := m.mergeErr
-	m.hubMergeRejected = mergeErr != nil
-	if mergeErr == nil && m.local.Error != "" {
-		// Local files rejected alongside the previous Hub rules may fit now:
-		// the next read of the folder tries them again.
+	m.hubPending = nil
+	if m.local.Error != "" {
+		// Local files rejected alongside the previous Hub rules may fit with
+		// these: the next read of the folder tries them again.
 		m.localDigest = ""
 	}
 	if mergeErr != nil {
-		// Keep the rules still in effect, reporting the rejected revision.
-		rejected := m.hub.status
+		// Keep the rules still in effect, reporting the rejected revision,
+		// and hold the document for the next change to the local files.
+		rejected := m.hub
+		m.hubPending = &rejected
 		m.hub = previous
-		m.hub.status.Revision, m.hub.status.UpdatedAt = rejected.Revision, rejected.UpdatedAt
+		m.hub.status.Revision, m.hub.status.UpdatedAt = rejected.status.Revision, rejected.status.UpdatedAt
 		setError(&m.hub.status, mergeErr)
 	}
 	m.mu.Unlock()
