@@ -138,7 +138,10 @@ func CustomRelationKindStates() []CustomRelationKindState {
 		state := "unknown"
 		switch {
 		case isTypedKind(gk):
-			state = "built_in"
+			// A built-in kind links only while Radar's informer for it holds
+			// its objects: Secrets, say, aren't collected in a default
+			// in-cluster install.
+			state = typedKindState(GetResourceCache(), gk.Kind)
 		case discovery == nil || cache == nil:
 		default:
 			gvr, ok := discovery.GetGVRWithGroup(gk.Kind, gk.Group)
@@ -164,4 +167,18 @@ func CustomRelationKindStates() []CustomRelationKindState {
 		}
 	}
 	return out
+}
+
+func typedKindState(typed *ResourceCache, kind string) string {
+	if typed == nil {
+		return "unknown"
+	}
+	switch typed.KindReadinessForKindName(kind) {
+	case k8score.KindReady:
+		return "built_in"
+	case k8score.KindPending, k8score.KindFailed:
+		return "syncing"
+	default:
+		return "not_watched"
+	}
 }

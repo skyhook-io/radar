@@ -1,10 +1,13 @@
 package topology
 
 import (
+	"cmp"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 
 	"github.com/skyhook-io/radar/pkg/relations"
@@ -47,6 +50,12 @@ func (b *Builder) addCustomRelationEdges(nodes []Node, edges []Edge, opts BuildO
 			if err != nil {
 				continue
 			}
+			// In name order, so the per-kind cap keeps the same objects on
+			// every rebuild instead of a different subset each time.
+			objs = slices.Clone(objs)
+			slices.SortFunc(objs, func(a, b *unstructured.Unstructured) int {
+				return cmp.Or(cmp.Compare(a.GetNamespace(), b.GetNamespace()), cmp.Compare(a.GetName(), b.GetName()))
+			})
 			for _, u := range objs {
 				s := declaring{ref: resourceid.NewRef(source.Kind.Group, source.Kind.Kind, u.GetNamespace(), u.GetName()), obj: u}
 				if s.ref.Namespace != "" && !opts.MatchesNamespaceFilter(s.ref.Namespace) {
@@ -70,7 +79,8 @@ func (b *Builder) addCustomRelationEdges(nodes []Node, edges []Edge, opts BuildO
 				if !ok {
 					// Only kinds generic CRD enrollment would draw: never a
 					// built-in, a kind whose reads need their own per-kind
-					// check (Trivy reports, BGP peers), or a Calico policy.
+					// check (ExactAccessCRD, via genericCRDExcluded), or a
+					// Calico policy.
 					typeKey := source.Kind.Group + "/" + source.Kind.Kind
 					if !opts.IncludeGenericCRDs || s.ref.Namespace == "" || added[typeKey] >= maxCustomNodesPerKind ||
 						!isCRDGVR(b.dynamic, gvr, source.Kind.Kind) || genericCRDExcluded(gvr, source.Kind.Kind) || isCalicoPolicyGVR(gvr) {

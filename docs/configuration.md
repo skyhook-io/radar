@@ -1419,7 +1419,10 @@ with `format: namespace/name`, an object with `name` and `namespace`, or, with
 `targets`, an object that also carries `kind` and `group` or `apiVersion`.
 `fields` renames the keys read from an object. A value naming another namespace
 is reported as an error unless the rule sets `crossNamespace: true`, which a
-cluster-scoped source naming a namespaced target always needs.
+cluster-scoped source naming a namespaced target always needs. A target kind
+that isn't built in is read as namespaced: for a cluster-scoped custom kind set
+`scope: cluster` on the target, or its names are looked up in the source's
+namespace and never match.
 
 Every relationship surface reads the rules: Related Resources, the AI resource
 context and MCP tools, the neighborhood walk, and the resources topology, where
@@ -1428,15 +1431,15 @@ kind, and only when CRDs are shown). The traffic view does not draw them yet,
 and neither does the resources topology for a rule whose source is a built-in
 kind such as a Deployment; Related Resources, AI context and MCP still answer it.
 The AI resource context lists `uses` links as dependencies and dependents;
-`configures` links show in Related Resources and the topology but, apart from
-a few kinds Radar treats as configuration (cert-manager issuers, KEDA trigger
-authentications, Flux sources), not in the AI resource context. The `protects` edge type isn't accepted: Radar reads
+`configures` links show in Related Resources and the topology, not in the AI
+resource context. The `protects` edge type isn't accepted: Radar reads
 it as network-policy coverage. Application grouping doesn't use these rules.
 
 Limits: one document up to 256 KiB, 100 rules, 20 rules that read every
 namespace (`crossNamespace`, or a cluster-scoped target), 100 targets per object.
 Radar watches every kind a rule names, so a rule over a very large CRD costs
-the memory of watching it. In-cluster, Radar's ServiceAccount must be able to
+the memory of watching it, and each lookup a rule answers reads every object of
+its source kinds; neither is capped yet. In-cluster, Radar's ServiceAccount must be able to
 list each kind; add private API groups to the chart's `rbac.additionalCrdGroups`.
 
 Rules come from two places, merged by name: the files in `~/.radar/relations/`,
@@ -1450,10 +1453,18 @@ document Radar can't use leaves the previous rules in effect.
 `GET /api/custom-relations/status` shows the folder and each file in it, the
 rules in effect and where each came from (`file:<name>` or `hub`), overridden
 rules, any rejected file or document with its problems, and for each
-kind the rules read whether Radar holds its objects: `ready`, `syncing`,
-`built_in`, `not_installed` (the cluster doesn't serve it) or `not_watched`
-(usually Radar's ServiceAccount may not list it). A rule over a kind that isn't
-`ready` or `built_in` links nothing yet.
+kind the rules read whether Radar holds its objects: `ready`, `built_in` (a
+built-in kind Radar holds), `syncing`, `not_installed` (the cluster doesn't
+serve it), `not_watched` (usually Radar's ServiceAccount may not list it, or
+Radar doesn't collect that built-in kind, as with Secrets in a default
+in-cluster install) or `unknown` (Radar isn't connected yet). A rule over a
+kind that isn't `ready` or `built_in` links nothing yet. Without
+authentication the status also counts, for each rule, the objects of its source
+kinds, the targets they name, and how many of those Radar holds, with one
+example of a target it doesn't hold; a rule that links nothing usually reads
+the wrong field, or a field that holds something other than a name, such as a
+pattern. With authentication on, the status names rules and kinds, never
+objects, and leaves the counts out.
 
 | `edge` | Drawn | Related Resources on the source | on the target |
 |---|---|---|---|

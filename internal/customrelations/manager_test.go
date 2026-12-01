@@ -3,6 +3,7 @@ package customrelations
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -115,7 +116,7 @@ func TestLocalFilesAreCheckedOneByOne(t *testing.T) {
 	writeRules(t, dir, ".apps.yaml.swp", "editor swap file")
 	m.LoadDir(dir)
 	st := m.Status()
-	if st.Local == nil || st.Local.Path != dir || st.Local.RuleCount != 1 || len(st.Local.Files) != 2 {
+	if st.Local == nil || st.Local.Path != displayPath(dir) || strings.HasPrefix(st.Local.Path, "/") || st.Local.RuleCount != 1 || len(st.Local.Files) != 2 {
 		t.Fatalf("local %+v", st.Local)
 	}
 	if f := st.Local.Files[1]; f.Name != "broken.yaml" || f.Error == "" || len(f.Problems) == 0 || f.RuleCount != 0 {
@@ -320,3 +321,27 @@ func TestHubDocumentOverMergedLimitKeepsPreviousHubRules(t *testing.T) {
 		t.Fatalf("hub %+v, %d rules", st.Hub, len(st.Rules))
 	}
 }
+
+// The status names the folder from the home directory and never an
+// absolute path, since others than the person running Radar can read it.
+func TestStatusNamesTheFolderFromHome(t *testing.T) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip(err)
+	}
+	if got := displayPath(filepath.Join(home, ".radar", "relations")); got != "~/.radar/relations" {
+		t.Fatalf("displayPath = %q", got)
+	}
+}
+
+// A file over the size limit is reported without being read.
+func TestOversizedRuleFileIsReportedNotRead(t *testing.T) {
+	m, _ := newManager(t)
+	dir := t.TempDir()
+	writeRules(t, dir, "dump.json", strings.Repeat(" ", 300<<10))
+	m.LoadDir(dir)
+	if f := m.Status().Local.Files[0]; f.Error == "" || !strings.Contains(f.Error, "limit") || strings.Contains(f.Error, dir) {
+		t.Fatalf("oversized file %+v", f)
+	}
+}
+

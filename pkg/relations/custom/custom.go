@@ -451,8 +451,42 @@ func validatePath(path string) string {
 	case strings.Contains(path, ".."):
 		return "must not use recursive descent (..)"
 	}
-	if err := jsonpath.New("validate").Parse("{" + path + "}"); err != nil {
+	parsed, err := jsonpath.Parse("validate", "{"+path+"}")
+	if err != nil {
 		return "is not a valid JSONPath: " + err.Error()
+	}
+	// The parser also accepts template keywords (range, end) and bare words
+	// as identifiers. A path is only fields, indexes and filters, and range
+	// leaves an evaluator in a state the next evaluation would inherit.
+	if word := identifierIn(parsed.Root); word != "" {
+		return fmt.Sprintf("must be a path of fields, indexes and filters; %q is not one", word)
+	}
+	return ""
+}
+
+// identifierIn returns the first identifier (a keyword or bare word) in the
+// parsed path, or "".
+func identifierIn(n jsonpath.Node) string {
+	switch n := n.(type) {
+	case *jsonpath.ListNode:
+		for _, c := range n.Nodes {
+			if w := identifierIn(c); w != "" {
+				return w
+			}
+		}
+	case *jsonpath.IdentifierNode:
+		return n.Name
+	case *jsonpath.FilterNode:
+		if w := identifierIn(n.Left); w != "" {
+			return w
+		}
+		return identifierIn(n.Right)
+	case *jsonpath.UnionNode:
+		for _, c := range n.Nodes {
+			if w := identifierIn(c); w != "" {
+				return w
+			}
+		}
 	}
 	return ""
 }

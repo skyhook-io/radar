@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
@@ -211,5 +212,61 @@ rules:
 	_, edges := b.addCustomRelationEdges([]Node{poolNode, serviceNode("shop", "web")}, nil, BuildOptions{Namespaces: []string{"shop"}, IncludeGenericCRDs: true}, set.Families())
 	if len(edges) != 1 || edges[0].Source != "clusterpool/pool" || edges[0].Target != "service/shop/web" {
 		t.Fatalf("edges %+v", edges)
+	}
+}
+
+// A rule over a kind whose objects need access to the kind itself, beyond
+// the namespace, never draws them: a MetalLB BGPPeer can hold a password.
+func TestCustomRelationEdgesNeverDrawExactAccessKinds(t *testing.T) {
+	bgpGVR := schema.GroupVersionResource{Group: "metallb.io", Version: "v1beta2", Resource: "bgppeers"}
+	peer := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "metallb.io/v1beta2", "kind": "BGPPeer",
+		"metadata": map[string]any{"name": "peer", "namespace": "metallb-system"},
+		"spec":     map[string]any{"svc": "edge"},
+	}}
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: peer-service
+  source: {group: metallb.io, kind: BGPPeer}
+  ref: {path: .spec.svc, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Builder{dynamic: &genericIdentityDynamic{
+		watched:   []schema.GroupVersionResource{bgpGVR},
+		kinds:     map[schema.GroupVersionResource]string{bgpGVR: "BGPPeer"},
+		resources: map[schema.GroupVersionResource][]*unstructured.Unstructured{bgpGVR: {peer}},
+		listCalls: map[schema.GroupVersionResource]int{},
+	}}
+	nodes, edges := b.addCustomRelationEdges([]Node{serviceNode("metallb-system", "edge")}, nil, BuildOptions{IncludeGenericCRDs: true}, set.Families())
+	if len(nodes) != 1 || len(edges) != 0 {
+		t.Fatalf("a BGPPeer was drawn: %d nodes, %d edges", len(nodes), len(edges))
+	}
+}
+
+// Past the per-kind cap, the same objects are drawn on every rebuild.
+func TestCustomRelationNodeCapIsStable(t *testing.T) {
+	var apps []*unstructured.Unstructured
+	for i := maxCustomNodesPerKind + 10; i > 0; i-- {
+		apps = append(apps, customTestApp(fmt.Sprintf("app-%03d", i), "shop", map[string]any{"serviceName": "svc"}))
+	}
+	drawnNames := func() []string {
+		b := &Builder{dynamic: customTestDynamic(apps...)}
+		nodes, _ := b.addCustomRelationEdges([]Node{serviceNode("shop", "svc")}, nil, BuildOptions{IncludeGenericCRDs: true}, customTestFamilies(t))
+		var names []string
+		for _, n := range nodes[1:] {
+			names = append(names, n.Name)
+		}
+		return names
+	}
+	first := drawnNames()
+	if len(first) != maxCustomNodesPerKind || first[0] != "app-001" {
+		t.Fatalf("drew %d, first %q", len(first), first[0])
+	}
+	slices.Reverse(apps)
+	if again := drawnNames(); !slices.Equal(first, again) {
+		t.Fatal("a different list order drew different objects")
 	}
 }

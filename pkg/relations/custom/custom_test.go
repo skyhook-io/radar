@@ -341,3 +341,21 @@ func TestParseRejectsVersionedGroups(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+// Template keywords and bare words parse as JSONPath identifiers; a rule
+// path is only fields, indexes and filters, so they are refused up front.
+func TestPathRejectsKeywordsAndBareWords(t *testing.T) {
+	doc := func(path string) string {
+		return "version: 1\nrules:\n- name: r\n  source: {kind: X}\n  ref: {path: '" + path + "', target: {kind: Service}}\n"
+	}
+	for _, p := range []string{".spec.items range .x", ".spec.foo bar", ".spec.a end"} {
+		if _, err := Parse([]byte(doc(p))); err == nil {
+			t.Errorf("%q accepted", p)
+		}
+	}
+	for _, p := range []string{".spec.serviceName", ".spec.deps[*].name", `.spec.selectors[?(@.type=="Main")]`, ".spec.a[0]"} {
+		if _, err := Compile([]byte(doc(p))); err != nil {
+			t.Errorf("%q refused: %v", p, err)
+		}
+	}
+}

@@ -85,10 +85,11 @@ func (x *extractor) declared(obj runtime.Object, visit func(relations.Declaratio
 	}
 	p := x.pool.Get().(*jsonpath.JSONPath)
 	results, err := p.FindResults(content)
-	x.pool.Put(p)
 	if err != nil {
+		// An evaluator that failed part-way may keep walk state; drop it.
 		return fmt.Errorf("rule %s: %w", x.rule.Name, err)
 	}
+	x.pool.Put(p)
 	var errs []error
 	count := 0
 	emit := func(v any) {

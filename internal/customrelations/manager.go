@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log"
 	"os"
@@ -142,7 +143,13 @@ func readDir(dir string) ([]ruleFile, error) {
 			continue
 		}
 		var raw []byte
-		if err == nil {
+		switch {
+		case err != nil:
+		case info.Size() > custom.MaxDocumentBytes:
+			// Not read: a large file dropped here by mistake would otherwise
+			// be read and hashed on every poll.
+			err = fmt.Errorf("is %d bytes; the limit is %d", info.Size(), custom.MaxDocumentBytes)
+		default:
 			raw, err = os.ReadFile(path)
 		}
 		// A file that can't be read (a broken link, no permission) is reported
@@ -175,17 +182,17 @@ func (m *Manager) LoadDir(dir string) {
 	files, err := readDir(dir)
 	if err != nil {
 		m.mu.Lock()
-		if m.local.Error == "" || m.local.Path != dir {
+		if m.local.Error == "" || m.local.Path != displayPath(dir) {
 			log.Printf("[custom-relations] can't read %s; keeping the rules in effect: %v", dir, err)
 		}
-		m.local.Path, m.localSet, m.localDigest = dir, true, ""
-		m.local.Error = "the folder couldn't be read; the rules in effect stay: " + err.Error()
+		m.local.Path, m.localSet, m.localDigest = displayPath(dir), true, ""
+		m.local.Error = "the folder couldn't be read; the rules in effect stay: " + describeFSError(err)
 		m.mu.Unlock()
 		return
 	}
 	digest := digestOf(files)
 	m.mu.Lock()
-	if m.localSet && m.local.Path == dir && m.localDigest == digest {
+	if m.localSet && m.local.Path == displayPath(dir) && m.localDigest == digest {
 		m.mu.Unlock()
 		return
 	}
@@ -194,7 +201,7 @@ func (m *Manager) LoadDir(dir string) {
 		previous[f.name] = f
 	}
 	var usable []localFile
-	status := SourceStatus{Path: dir, Revision: digest, UpdatedAt: time.Now()}
+	status := SourceStatus{Path: displayPath(dir), Revision: digest, UpdatedAt: time.Now()}
 	for _, f := range files {
 		fs := FileStatus{Name: f.name}
 		var err error
@@ -395,7 +402,27 @@ func setFileError(s *FileStatus, err error) {
 		s.Problems = problems
 		return
 	}
-	s.Error = err.Error()
+	s.Error = describeFSError(err)
+}
+
+// The status endpoint can be read by others than the person running Radar,
+// so it names the folder from the home directory and file errors without
+// their absolute path. The log keeps the full path.
+func displayPath(dir string) string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if rel, err := filepath.Rel(home, dir); err == nil && !strings.HasPrefix(rel, "..") {
+			return filepath.ToSlash(filepath.Join("~", rel))
+		}
+	}
+	return filepath.Base(dir)
+}
+
+func describeFSError(err error) string {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Op + ": " + pathErr.Err.Error()
+	}
+	return err.Error()
 }
 
 func setError(s *SourceStatus, err error) {

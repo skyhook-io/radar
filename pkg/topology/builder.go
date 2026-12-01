@@ -7152,7 +7152,15 @@ var genericCRDExclusions = map[string]map[string]bool{
 }
 
 func genericCRDExcluded(gvr schema.GroupVersionResource, kind string) bool {
-	return genericCRDExclusions[gvr.Group][strings.ToLower(kind)]
+	return genericCRDExclusions[gvr.Group][strings.ToLower(kind)] || ExactAccessCRD(gvr)
+}
+
+// ExactAccessCRD reports custom resources a caller may read only with access
+// to their own kind, not just to their namespace: Trivy reports can quote
+// secrets, and a MetalLB BGPPeer can hold its session password inline. The
+// topology never draws them from namespace visibility alone.
+func ExactAccessCRD(gvr schema.GroupVersionResource) bool {
+	return gvr.Group == "aquasecurity.github.io" || gvr.Group == "metallb.io" && gvr.Resource == "bgppeers"
 }
 
 type exactCRDProvider interface {
