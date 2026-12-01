@@ -57,7 +57,7 @@ Eight v1 actions populate `preview.detail` (all other v1 actions omit `detail`):
     - `imageChanges` (`Array<{container, before, after}>`, sorted by `container` across `containers` and `initContainers`, capped at 16 items): named container image transitions. Both `before` and `after` are strings, with `""` representing an added container (`before: ""`), a removed container (`after: ""`), or an unset image. `changes[].deltas` includes in-place image transitions at the same container name and array index, and `detail.imageChanges` includes all named container image transitions including additions, removals, and reordered containers.
     - `changedAnnotationKeys` (`string[]`, sorted, capped at 16 items): changed non-kept Deployment annotation keys (values are omitted).
 - **`apps/StatefulSet/rollback`, `apps/DaemonSet/rollback`**:
-  - Always present: `revision` (integer), `controllerRevisionName` (string), `controllerRevisionUid` (string), `behavior` (`{type, partition?, autoPromote?, gated?}`).
+  - Always present: `revision` (integer), `controllerRevisionName` (string), `controllerRevisionUid` (string), and `behavior` (`{type, partition?}`). `partition` applies to a partitioned StatefulSet rolling update.
   - Optional (omitted when empty or on no-op): `changedSections` (`string[]`, sorted, capped at 16 items) and `imageChanges` (`Array<{container, before, after}>`, sorted, capped at 16 items).
 - **`argoproj.io/Rollout/rollback`**:
   - Always present: `revision` (integer), `replicaSetName` (string), `replicaSetUid` (string), `behavior` (`{type}` — `canary`, `blueGreen`, `paused`, or `rolling`; omits forward-rollout `gated` and `autoPromote` flags because Argo Rollouts may fast-track rollbacks).
