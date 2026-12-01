@@ -362,7 +362,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       const retryError = error as ConnectionRetryError
       if (retryError.status === 409) {
         if (attempt) setConnection(prev => prev === attempt.pendingConnection ? attempt.previousConnection : prev)
-        if (retryError.code !== 'reconnect_superseded') showApiNotice('Cluster retry unavailable', error.message, 'info')
+        if (retryError.code !== 'reconnect_superseded' && retryError.code !== 'switch_stopped') showApiNotice('Cluster retry unavailable', error.message, 'info')
         return
       }
       setConnection(prev => {

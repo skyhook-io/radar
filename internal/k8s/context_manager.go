@@ -237,6 +237,10 @@ var ErrContextSwitchPreflight = errors.New("context switch preflight rejected")
 // when another operation started after the caller captured its generation.
 var ErrReconnectSuperseded = errors.New("reconnect superseded by a newer operation")
 
+// ErrRetryAfterStop is returned by a retry after the user stopped a switch:
+// the stop closed the previous connection, so there is nothing to retry.
+var ErrRetryAfterStop = errors.New("the cluster switch was stopped, so there is no connection to retry")
+
 func PerformContextSwitch(newContext string) error {
 	return performContextSwitch(newContext, 0, false, nil)
 }
@@ -396,8 +400,11 @@ func retryCurrentConnection(retry *checkedSwitch) error {
 			contextName = GetContextName()
 			generation = currentOperationGen()
 			stopped = GetConnectionStatus().ErrorType == switchStoppedErrorType
-		}) || stopped {
+		}) {
 			return ErrReconnectSuperseded
+		}
+		if stopped {
+			return ErrRetryAfterStop
 		}
 		if contextName == "" {
 			return errors.New("no context configured")
