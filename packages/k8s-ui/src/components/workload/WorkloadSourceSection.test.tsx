@@ -555,6 +555,14 @@ describe('WorkloadSourceSection', () => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: tagOnly }} />)
     })
     expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(true)
+
+    const denied = makeResponse({
+      images: [makeImage({ source: { revisionCandidate: { value: '3bddd44', from: 'image-tag' } }, unknown: { reason: 'registry_auth_required' } })],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data: denied }} />)
+    })
+    expect([...host.querySelectorAll('button')].some((b) => b.textContent?.includes('How to add commits'))).toBe(false)
   })
 
   it('gives sidecar and init images no CI instructions', () => {

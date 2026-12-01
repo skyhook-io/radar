@@ -960,8 +960,9 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
     (row) =>
       row.kind === 'container' &&
       !row.source.revision &&
-      (Boolean(row.source.revisionCandidate) ||
-        (row.unknown?.reason === 'no_source_metadata' && row.provenance !== 'unreadable')),
+      row.provenance !== 'unreadable' &&
+      // A registry failure means Radar didn't see the labels, not that they're missing.
+      (row.unknown ? row.unknown.reason === 'no_source_metadata' : Boolean(row.source.revisionCandidate)),
   )
   if (!needed || !copy.howTo) return null
   return (
