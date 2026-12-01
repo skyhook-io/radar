@@ -14,6 +14,10 @@ export interface CodeChangeBadgeProps {
   className?: string
 }
 
+// The badge clips its children to its rounded border, so an outside focus
+// ring would be cut off; the ring sits inside each link instead.
+const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent'
+
 function shortDigest(side: AppCodeSide): string | undefined {
   return side.digest?.split('@').pop()?.replace(/^sha256:/, '').slice(0, 12) || undefined
 }
@@ -54,7 +58,7 @@ function Side({ side, role, disambiguate }: { side: AppCodeSide; role: 'from' | 
       : 'text-theme-text-secondary'
   if (href) {
     return (
-      <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={clsx(tone, 'hover:text-accent-text hover:underline')}>
+      <a href={href} target="_blank" rel="noopener noreferrer" title={title} className={clsx(tone, 'rounded-sm hover:text-accent-text hover:underline', FOCUS)}>
         {label}
       </a>
     )
@@ -63,7 +67,10 @@ function Side({ side, role, disambiguate }: { side: AppCodeSide; role: 'from' | 
 }
 
 /** Compare link between a single old commit and the new one in one repository. */
-export function codeChangeCompareUrl(from: AppCodeSide[], to: AppCodeSide): string | undefined {
+export function codeChangeCompareUrl(from: AppCodeSide[], to: AppCodeSide, omittedFrom = 0): string | undefined {
+  // Older sides recorded only as a count could be other commits the
+  // comparison would leave out.
+  if (omittedFrom > 0) return undefined
   const single = from.length === 1 ? from[0] : undefined
   if (!single?.revision || !to.revision || !single.repository || !to.repository) return undefined
   if (repoIdentity(single.repository) !== repoIdentity(to.repository)) return undefined
@@ -76,7 +83,7 @@ export function codeChangeCompareUrl(from: AppCodeSide[], to: AppCodeSide): stri
 export function CodeChangeBadge({ from, omittedFrom = 0, to, rolledBack = false, className }: CodeChangeBadgeProps) {
   const first = from[0]
   const more = Math.max(0, from.length - 1) + omittedFrom
-  const compare = rolledBack ? undefined : codeChangeCompareUrl(from, to)
+  const compare = rolledBack ? undefined : codeChangeCompareUrl(from, to, omittedFrom)
   // A rebuild (same commit) or a re-pushed tag would read "x → x"; the digests
   // keep the change visible.
   const disambiguate = !!first && codeSideText(first).text === codeSideText(to).text
@@ -124,7 +131,7 @@ export function CodeChangeBadge({ from, omittedFrom = 0, to, rolledBack = false,
           href={compare}
           target="_blank"
           rel="noopener noreferrer"
-          className="inline-flex items-center gap-0.5 border-l border-theme-border px-2 font-sans text-accent-text hover:bg-theme-hover hover:underline"
+          className={clsx('inline-flex items-center gap-0.5 border-l border-theme-border px-2 font-sans text-accent-text hover:bg-theme-hover hover:underline', FOCUS)}
         >
           Compare
           <ExternalLink aria-hidden className="h-3 w-3" />

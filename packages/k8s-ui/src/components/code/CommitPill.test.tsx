@@ -28,6 +28,8 @@ describe('CommitPill', () => {
     expect(html).toContain('border-dashed')
     expect(html).toContain('text-theme-text-secondary')
     expect(html).toContain('>unverified<')
+    // Read and copied as "3bddd44 unverified", not one word.
+    expect(html).toMatch(/>3bddd44<\/span> <span[^>]*>unverified</)
   })
 
   it('marks a suspect commit with the warning glyph and still shows its SHA', () => {

@@ -1237,7 +1237,7 @@ describe('WorkloadSourceSection', () => {
 
       // The unverified commit pill carries its suffix in text and tooltip.
       const pillEl = host.querySelector<HTMLElement>('[data-commit-pill="unverified"]')
-      expect(pillEl?.textContent).toBe('abcdef0unverified')
+      expect(pillEl?.textContent).toBe('abcdef0 unverified')
       expect(focusAndReadTooltip(pillEl!)).toBe(`${fullUnverifiedSha} (unverified)`)
 
       // Truncated non-link SHAs: AlternativeRow, DeploymentRevisionValue, LatestRevisionSpan.

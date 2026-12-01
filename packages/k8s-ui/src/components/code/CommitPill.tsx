@@ -54,7 +54,12 @@ export function CommitPill({ revision, repository, variant = 'verified', noLink 
     <>
       {glyph}
       <span>{short}</span>
-      {variant === 'unverified' && <span className="ml-0.5 font-sans text-[10px] text-theme-text-tertiary">unverified</span>}
+      {variant === 'unverified' && (
+        <>
+          {' '}
+          <span className="font-sans text-[10px] text-theme-text-tertiary">unverified</span>
+        </>
+      )}
     </>
   )
   if (href) {

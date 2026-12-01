@@ -18,6 +18,16 @@ describe('CodeChangeBadge', () => {
     expect(html).toContain(`href="${REPO}/compare/${OLD}..${NEW}"`)
     expect(html.indexOf('8d2a797')).toBeLessThan(html.indexOf('Compare'))
     expect(html).toContain('aria-label="Code changed from 8d2a797 to 3bddd44"')
+    // Links focus with a ring inside the clipped badge.
+    expect(html.match(/focus-visible:ring-inset/g)).toHaveLength(3)
+  })
+
+  it('offers no Compare when older sides were recorded only as a count', () => {
+    const html = renderToStaticMarkup(
+      <CodeChangeBadge from={[{ revision: OLD, repository: REPO }]} omittedFrom={1} to={{ revision: NEW, repository: REPO }} />,
+    )
+    expect(html).toContain('>+1<')
+    expect(html).not.toContain('Compare')
   })
 
   it('shows the first of several old sides with a count, and no Compare', () => {
