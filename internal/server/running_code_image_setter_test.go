@@ -49,6 +49,7 @@ var setterRoot = k8s.RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersi
 func TestReadImageSetter(t *testing.T) {
 	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
 	t1 := t0.Add(time.Hour)
+	seen := t1.Add(15 * time.Minute)
 	managed := []metav1.ManagedFieldsEntry{
 		managedEntry("kubectl-client-side-apply", metav1.ManagedFieldsOperationUpdate, t0, `{"f:metadata":{"f:labels":{}},"f:spec":{"f:replicas":{}}}`, ""),
 		managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, t1, imageFields("api"), ""),
@@ -58,7 +59,7 @@ func TestReadImageSetter(t *testing.T) {
 
 	t.Run("names the manager that owns the container's image", func(t *testing.T) {
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", managed...))
-		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42")
+		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen)
 		if got == nil || got.Manager != "argocd-controller" || got.Operation != "Update" || got.Time == nil || !got.Time.Equal(t1) {
 			t.Fatalf("setter = %+v, want argocd-controller Update at %s", got, t1)
 		}
@@ -68,7 +69,7 @@ func TestReadImageSetter(t *testing.T) {
 		shared := append(managed[:0:0], managed...)
 		shared = append(shared, managedEntry("ci-deployer", metav1.ManagedFieldsOperationApply, t1.Add(10*time.Minute), imageFields("api"), ""))
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", shared...))
-		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42")
+		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen)
 		if got == nil || got.Manager != "ci-deployer" || got.Operation != "Apply" {
 			t.Fatalf("setter = %+v, want ci-deployer Apply", got)
 		}
@@ -76,7 +77,7 @@ func TestReadImageSetter(t *testing.T) {
 
 	t.Run("a template that moved on to another image answers nothing", func(t *testing.T) {
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v43", managed...))
-		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42"); got != nil {
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen); got != nil {
 			t.Fatalf("setter = %+v, want nil", got)
 		}
 	})
@@ -85,14 +86,14 @@ func TestReadImageSetter(t *testing.T) {
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", managed...))
 		root := setterRoot
 		root.UID = "other-uid"
-		if got := readImageSetter(context.Background(), client, root, "api", "ghcr.io/acme/api:v42"); got != nil {
+		if got := readImageSetter(context.Background(), client, root, "api", "ghcr.io/acme/api:v42", seen); got != nil {
 			t.Fatalf("setter = %+v, want nil", got)
 		}
 	})
 
 	t.Run("no manager owns the image", func(t *testing.T) {
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", managed[0], managed[2]))
-		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42"); got != nil {
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen); got != nil {
 			t.Fatalf("setter = %+v, want nil", got)
 		}
 	})
@@ -102,7 +103,32 @@ func TestReadImageSetter(t *testing.T) {
 		client.PrependReactor("get", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
 			return true, nil, apierrors.NewForbidden(schema.GroupResource{Group: "apps", Resource: "deployments"}, "api", nil)
 		})
-		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42"); got != nil {
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen); got != nil {
+			t.Fatalf("setter = %+v, want nil", got)
+		}
+	})
+
+	t.Run("a manager that last wrote long before the change did not start it", func(t *testing.T) {
+		// Argo CD applied a moving tag at 08:00; at 10:00 the tag moved and
+		// a restart pulled it. The image field's owner is still Argo CD.
+		applied := []metav1.ManagedFieldsEntry{
+			managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, t0.Add(-time.Hour), imageFields("api"), ""),
+			managedEntry("kubectl-rollout", metav1.ManagedFieldsOperationUpdate, t1, `{"f:spec":{"f:template":{"f:metadata":{"f:annotations":{"f:kubectl.kubernetes.io/restartedAt":{}}}}}}`, ""),
+		}
+		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:staging", applied...))
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:staging", t1.Add(time.Minute)); got != nil {
+			t.Fatalf("setter = %+v, want nil for a write two hours before the change", got)
+		}
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:staging", t0.Add(-time.Hour+20*time.Minute)); got == nil || got.Manager != "argocd-controller" {
+			t.Fatalf("setter = %+v, want argocd-controller for a change seen 20 minutes after its write", got)
+		}
+	})
+
+	t.Run("an owner entry with no time answers nothing", func(t *testing.T) {
+		entry := managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, t1, imageFields("api"), "")
+		entry.Time = nil
+		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", entry))
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen); got != nil {
 			t.Fatalf("setter = %+v, want nil", got)
 		}
 	})
@@ -115,7 +141,7 @@ func TestReadImageSetter(t *testing.T) {
 			Spec: appsv1.StatefulSetSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "db", Image: "postgres:17"}}}}},
 		}
 		root := k8s.RunningCodeRoot{Group: "apps", Kind: "StatefulSet", APIVersion: "apps/v1", Namespace: "prod", Name: "db", UID: "sts-uid"}
-		got := readImageSetter(context.Background(), fake.NewClientset(sts), root, "db", "postgres:17")
+		got := readImageSetter(context.Background(), fake.NewClientset(sts), root, "db", "postgres:17", t0.Add(time.Minute))
 		if got == nil || got.Manager != "helm" {
 			t.Fatalf("setter = %+v, want helm", got)
 		}
@@ -134,6 +160,7 @@ func TestRunningCodeResolver_RecordsImageSetterOnNewSide(t *testing.T) {
 		NewDigest:  newDigest,
 		Images:     map[string]string{newDigest: "ghcr.io/acme/api:v42"},
 		Transition: k8s.RunningCodeTransitionStarted,
+		ObservedAt: at.Add(2 * time.Minute),
 	}
 
 	resolver := newRunningCodeResolverWithClient(false, false, false, func(k8s.RunningCodeJob) kubernetes.Interface { return client })

@@ -12,16 +12,26 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 )
 
-const runningCodeSetterReadTimeout = 5 * time.Second
+const (
+	runningCodeSetterReadTimeout = 5 * time.Second
+	// runningCodeSetterMaxLead bounds how long before the first new Pod was
+	// seen the image's manager may have last written the workload. A manager
+	// entry's time moves on every write that manager makes, so an older entry
+	// means that manager did not start this change: a restart that re-pulled a
+	// moved tag, say. The bound covers an image pull and a rollout that waited
+	// out the default 10-minute progress deadline, with room to spare.
+	runningCodeSetterMaxLead = 30 * time.Minute
+)
 
 // readImageSetter names the field manager that last wrote the container's
 // image in the workload's pod template. The informer cache drops managedFields,
 // so this is one direct GET as Radar's own identity. It answers nil whenever it
 // cannot answer for this change: the read failed, the object was replaced, or
 // the template no longer carries the image the new Pods run (a later write
-// would be credited with this change).
-func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.RunningCodeRoot, container, image string) *k8s.RunningCodeSetter {
-	if client == nil || root.Namespace == "" || root.Name == "" || container == "" {
+// would be credited with this change), or the manager's last write is too long
+// before the change was seen to have started it, or carries no time.
+func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.RunningCodeRoot, container, image string, observedAt time.Time) *k8s.RunningCodeSetter {
+	if client == nil || root.Namespace == "" || root.Name == "" || container == "" || observedAt.IsZero() {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, runningCodeSetterReadTimeout)
@@ -98,6 +108,9 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 			continue
 		}
 		setter = &k8s.RunningCodeSetter{Manager: mf.Manager, Operation: string(mf.Operation), Time: at}
+	}
+	if setter == nil || setter.Time == nil || setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) {
+		return nil
 	}
 	return setter
 }

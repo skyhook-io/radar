@@ -45,7 +45,7 @@ func newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener boo
 	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
 		setBy := make(chan *k8s.RunningCodeSetter, 1)
 		go func() {
-			setBy <- readImageSetter(ctx, clientFor(job), job.Root, job.Container, job.Images[job.NewDigest])
+			setBy <- readImageSetter(ctx, clientFor(job), job.Root, job.Container, job.Images[job.NewDigest], job.ObservedAt)
 		}()
 		sides, err := resolveSources(ctx, job)
 		setter := <-setBy
