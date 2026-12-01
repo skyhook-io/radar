@@ -65,15 +65,15 @@ func discriminator(i *Issue) string {
 // the series. The issue still names a real Job: only the ID changes.
 func identityKey(r Ref) string {
 	if r.Kind == "Job" {
-		if series, ok := jobSeriesName(r.Name); ok {
+		if series, ok := JobSeriesName(r.Name); ok {
 			return resourceKey(r.Group, "JobSeries", r.Namespace, series)
 		}
 	}
 	return resourceKey(r.Group, r.Kind, r.Namespace, r.Name)
 }
 
-// jobSeriesName strips one generated last segment from a Job name.
-func jobSeriesName(name string) (string, bool) {
+// JobSeriesName strips one generated last segment from a Job name.
+func JobSeriesName(name string) (string, bool) {
 	idx := strings.LastIndex(name, "-")
 	if idx <= 0 || !generatedSegment(name[idx+1:]) {
 		return "", false

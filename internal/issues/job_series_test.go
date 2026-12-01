@@ -81,7 +81,7 @@ func TestJobSeries_TrivySeries(t *testing.T) {
 
 func TestJobSeries_NamesThatAreNotGenerated(t *testing.T) {
 	for _, name := range []string{"backup-tenant12345", "api-server", "job-v2", "migrate"} {
-		if _, ok := jobSeriesName(name); ok {
+		if _, ok := JobSeriesName(name); ok {
 			t.Errorf("%q treated as generated", name)
 		}
 	}
@@ -191,5 +191,33 @@ func TestJobSeries_EveryRunFindsTheIssue(t *testing.T) {
 		if ref := OtherSubject(got[0], "batch", "Job", "velero", j.Name); ref != nil {
 			t.Errorf("Job %s: series issue attributed to another subject %v", j.Name, *ref)
 		}
+	}
+}
+
+// Resource health asks whether this run is broken: a run that succeeded is not
+// broken because an older run of its series failed, but a run whose own
+// problem folded into the series issue is.
+func TestJobSeries_OwnRunOnly(t *testing.T) {
+	now := time.Now()
+	jobA := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082323462"}
+	jobB := Ref{Group: "batch", Kind: "Job", Namespace: "velero", Name: "repo-maintain-job-1796082623462"}
+	succeeded := "repo-maintain-job-1796082923462"
+	flat := []Issue{
+		classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobA.Name + "-x7k2b", Reason: "CrashLoopBackOff", Owner: jobA, LastSeen: now}),
+		classifiedIssue(Issue{Source: SourceProblem, Severity: "warning", Kind: "Pod", Namespace: "velero", Name: jobB.Name + "-q9z4d", Reason: "CrashLoopBackOff", Owner: jobB, LastSeen: now}),
+	}
+	grouped := GroupIssues(flat)
+	opts := RelatedIssueOptions{AllowUnfilteredEvidence: true, OwnRunOnly: true}
+	for _, name := range []string{jobA.Name, jobB.Name} {
+		if got := RelatedIssuesFrom(flat, grouped, opts, "batch", "Job", "velero", name); len(got) != 1 {
+			t.Errorf("failed run %s: got %d issues, want the series issue", name, len(got))
+		}
+	}
+	if got := RelatedIssuesFrom(flat, grouped, opts, "batch", "Job", "velero", succeeded); len(got) != 0 {
+		t.Errorf("succeeded run: got %d issues, want none", len(got))
+	}
+	opts.OwnRunOnly = false
+	if got := RelatedIssuesFrom(flat, grouped, opts, "batch", "Job", "velero", succeeded); len(got) != 1 {
+		t.Errorf("succeeded run without OwnRunOnly: got %d issues, want the series issue", len(got))
 	}
 }

@@ -135,9 +135,20 @@ func RelatedIssuesFrom(flat, grouped []Issue, opts RelatedIssueOptions, group, k
 	// A run of a Job series matches the series issue, which names one run.
 	queryJob := strings.EqualFold(kind, "Job")
 	queryKey := identityKey(Ref{Group: wantGroup, Kind: "Job", Namespace: namespace, Name: name})
+	ownRun := func(g Issue) bool {
+		if !opts.OwnRunOnly {
+			return true
+		}
+		for _, f := range flat {
+			if f.ID == g.ID && (match(f.Group, f.Kind, f.Namespace, f.Name) || match(f.Owner.Group, f.Owner.Kind, f.Owner.Namespace, f.Owner.Name)) {
+				return true
+			}
+		}
+		return false
+	}
 	matchSubject := func(g Issue) bool {
 		return match(g.Group, g.Kind, g.Namespace, g.Name) ||
-			queryJob && identityKey(Ref{Group: g.Group, Kind: g.Kind, Namespace: g.Namespace, Name: g.Name}) == queryKey
+			queryJob && identityKey(Ref{Group: g.Group, Kind: g.Kind, Namespace: g.Namespace, Name: g.Name}) == queryKey && ownRun(g)
 	}
 	matched := make(map[string]bool) // grouped issue IDs the resource touches
 	for _, g := range grouped {      // as the grouped SUBJECT (owner-collapsed)
