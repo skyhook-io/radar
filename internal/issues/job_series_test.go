@@ -156,8 +156,10 @@ func TestJobSeries_DedupAcrossRuns(t *testing.T) {
 		t.Fatalf("got %d issues %+v, want one crashloop issue", len(got), got)
 	}
 	// The suppressed run still finds the issue that absorbed it.
-	if found := RelatedIssuesFrom(flat, got, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", otherRun.Name); len(found) != 1 {
-		t.Errorf("suppressed run: got %d issues, want the series issue", len(found))
+	for _, kind := range []string{"Job", "job"} {
+		if found := RelatedIssuesFrom(flat, got, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", kind, "velero", otherRun.Name); len(found) != 1 {
+			t.Errorf("suppressed run (kind %q): got %d issues, want the series issue", kind, len(found))
+		}
 	}
 	// A plain Job doesn't match a series it only resembles.
 	if found := RelatedIssuesFrom(flat, got, RelatedIssueOptions{AllowUnfilteredEvidence: true}, "batch", "Job", "velero", "repo-maintain-job"); len(found) != 0 {
