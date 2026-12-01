@@ -1097,8 +1097,8 @@ export function addInterGroupRoutes(
 
 // Centres for labels of the given widths along a path's segments: each label
 // goes on the longest segment that still has room for it plus a gap. Labels
-// that fit nowhere go on the segment with the most room left, in the part
-// after the labels that fit there; every centre stays on its segment.
+// that fit nowhere go on the segment with the most room left, starting after
+// the labels that fit there; every centre stays on its segment.
 export function packLabels(path: Point[], widths: number[]): Point[] {
   const GAP = 8
   const segments = path.slice(1).map((b, i) => ({ a: path[i], b, len: Math.hypot(b.x - path[i].x, b.y - path[i].y), horizontal: path[i].y === b.y }))
@@ -1132,8 +1132,15 @@ export function packLabels(path: Point[], widths: number[]): Point[] {
     }
   })
   if (spill >= 0) {
-    const free = segments[spill].len - used[spill]
-    overflow.forEach((i, k) => { out[i] = at(spill, (used[spill] + free * (k + 1) / (overflow.length + 1)) / segments[spill].len) })
+    // Each starts where the previous label ends and runs toward the segment's
+    // end; its centre stays on the segment, so the canvas draws it there.
+    const len = segments[spill].len
+    let offset = used[spill]
+    for (const i of overflow) {
+      const s = size(spill, widths[i])
+      out[i] = at(spill, Math.min(offset + s / 2, len) / len)
+      offset += s
+    }
   }
   return out
 }
