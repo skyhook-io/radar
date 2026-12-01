@@ -1096,10 +1096,9 @@ export function addInterGroupRoutes(
 }
 
 // Centres for labels of the given widths along a path's segments: each label
-// goes on the longest segment that still has room for it plus a gap. A label
-// that fits nowhere is put on the segment with the most room left, spread
-// along it without moving the labels that fit; every centre stays on its
-// segment.
+// goes on the longest segment that still has room for it plus a gap. Labels
+// that fit nowhere go on the segment with the most room left, in the part
+// after the labels that fit there; every centre stays on its segment.
 export function packLabels(path: Point[], widths: number[]): Point[] {
   const GAP = 8
   const segments = path.slice(1).map((b, i) => ({ a: path[i], b, len: Math.hypot(b.x - path[i].x, b.y - path[i].y), horizontal: path[i].y === b.y }))
@@ -1121,17 +1120,20 @@ export function packLabels(path: Point[], widths: number[]): Point[] {
     const { a, b } = segments[si]
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
   }
+  // The segment overflowing labels go on, if any: its fitting labels start at
+  // its beginning and the overflow takes the room after them.
+  const spill = overflow.length ? segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0) : -1
   segments.forEach((seg, si) => {
-    let offset = (seg.len - used[si]) / 2
+    let offset = si === spill ? 0 : (seg.len - used[si]) / 2
     for (const i of fitted[si]) {
       const s = size(si, widths[i])
       out[i] = at(si, (offset + s / 2) / seg.len)
       offset += s
     }
   })
-  if (overflow.length) {
-    const si = segments.reduce((best, seg, k) => seg.len - used[k] > segments[best].len - used[best] ? k : best, 0)
-    overflow.forEach((i, k) => { out[i] = at(si, (k + 1) / (overflow.length + 1)) })
+  if (spill >= 0) {
+    const free = segments[spill].len - used[spill]
+    overflow.forEach((i, k) => { out[i] = at(spill, (used[spill] + free * (k + 1) / (overflow.length + 1)) / segments[spill].len) })
   }
   return out
 }
