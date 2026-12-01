@@ -1839,16 +1839,6 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!params.has('release')) setSelectedHelmRelease(null)
   }, [namespacesKey])
 
-  // ReplicaSets are on screen when the kind is on, or by default when some
-  // are standalone. The sidebar's toggle shows that, so it reads "on" while
-  // standalone ones are visible.
-  const replicaSetsShown = visibleKinds.has('ReplicaSet') ||
-    (!replicaSetsChosen && !!displayedTopology?.nodes.some(isStandaloneReplicaSet))
-  const sidebarKinds = useMemo(
-    () => (replicaSetsShown && !visibleKinds.has('ReplicaSet') ? new Set<NodeKind>([...visibleKinds, 'ReplicaSet']) : visibleKinds),
-    [replicaSetsShown, visibleKinds],
-  )
-
   // Filter topology based on visible kinds (uses displayedTopology which respects pause)
   const filteredTopology = useMemo((): Topology | null => {
     if (!displayedTopology) return null
@@ -1893,6 +1883,21 @@ function AppInner({ manageDocumentTitle = false, documentTitleSuffix, onClusterL
     if (!displayedTopology) return []
     return scopeNodesToNamespaces(displayedTopology.nodes, namespaces)
   }, [displayedTopology, namespaces])
+
+  // ReplicaSets are on screen when the kind is on, or by default when some
+  // are standalone. The sidebar's toggle shows that: it reads "on" when every
+  // ReplicaSet in view is standalone and so shown, keeping Show all available
+  // while any other ReplicaSet (a Rollout's during a transition) is hidden.
+  const replicaSetsShown = useMemo(() => {
+    if (visibleKinds.has('ReplicaSet')) return true
+    if (replicaSetsChosen || topologyMode === 'fleet') return false
+    const inView = filterSidebarNodes.filter(n => n.kind === 'ReplicaSet')
+    return inView.length > 0 && inView.every(isStandaloneReplicaSet)
+  }, [visibleKinds, replicaSetsChosen, topologyMode, filterSidebarNodes])
+  const sidebarKinds = useMemo(
+    () => (replicaSetsShown && !visibleKinds.has('ReplicaSet') ? new Set<NodeKind>([...visibleKinds, 'ReplicaSet']) : visibleKinds),
+    [replicaSetsShown, visibleKinds],
+  )
 
   // Cluster Audit findings, joined onto topology nodes by the audit key the
   // backend stamps on each node (data.auditKey). Only badge-worthy findings
