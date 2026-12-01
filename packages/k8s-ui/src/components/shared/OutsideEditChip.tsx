@@ -24,6 +24,7 @@ export function OutsideEditChip({ changes }: { changes: GitOpsOutsideChange[] })
               {c.morePaths > 0 && ` +${c.morePaths} more`}
             </div>
           ))}
+          {newest.time && <div className="text-theme-text-tertiary">The time is when {newest.tool} last wrote to this object, not necessarily to this field.</div>}
         </div>
       }
     >
