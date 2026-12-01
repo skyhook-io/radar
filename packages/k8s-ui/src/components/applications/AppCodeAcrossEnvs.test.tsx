@@ -280,6 +280,47 @@ describe('AppEnvironmentsPanel', () => {
     expect(cant?.getAttribute('aria-label')).not.toContain('proxy')
   })
 
+  it('names the real cause when a workload has no Pods, a container is only in one env, or a container is mid-rollout', () => {
+    // 1. Workload with no Pods in one environment.
+    const two = (appKey: string, name: string, workerHasPods: boolean) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, SHA_A)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' }, images: workerHasPods ? w.workloads[0].source.images : [] }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    let el = mount(<AppEnvironmentsPanel envs={[two('s', 'staging', true), two('p', 'prod', false)]} viewedKey="s" envTokens={new Set()} />)
+    let cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain('no running Pods')
+    expect(cant?.getAttribute('aria-label')).not.toContain('short SHAs')
+    act(() => root?.unmount()); host?.remove()
+
+    // 2. Container present in only one environment.
+    const sExtra = envInput('s', 'staging', SHA_A)
+    sExtra.workloads[0].source.images.push({
+      container: 'helper', kind: 'container', image: 'ghcr.io/acme/helper:1', digest: `sha256:${SHA_B}`, pods: 1, provenance: 'read',
+      source: { revision: { value: SHA_B, from: 'oci-label' }, repository: { value: REPO, from: 'oci-label' } },
+    })
+    el = mount(<AppEnvironmentsPanel envs={[summarizeEnv(sExtra), env('p', 'prod', SHA_A)]} viewedKey="s" envTokens={new Set()} />)
+    cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain('helper: only in staging')
+    expect(cant?.getAttribute('aria-label')).not.toContain('short SHAs')
+    act(() => root?.unmount()); host?.remove()
+
+    // 3. Container mid-rollout (multiple commits in one container).
+    const sRollout = envInput('s', 'staging', SHA_A)
+    sRollout.workloads[0].source.images.push({
+      container: 'app', kind: 'container', image: 'ghcr.io/acme/api:2', digest: 'sha256:short', pods: 1, provenance: 'read',
+      source: { revision: { value: 'abc1234', from: 'oci-label' } },
+    })
+    const pShort = envInput('p', 'prod', 'abc1234')
+    pShort.workloads[0].source.images[0].source.repository = undefined
+    el = mount(<AppEnvironmentsPanel envs={[summarizeEnv(sRollout), summarizeEnv(pShort)]} viewedKey="s" envTokens={new Set()} />)
+    cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain('rollout in progress')
+    expect(cant?.getAttribute('aria-label')).not.toContain('short SHAs')
+  })
+
   it('says when the header commit covers only part of the environment', () => {
     const a = envInput('p', 'prod', SHA_A)
     const w = envInput('p', 'prod')

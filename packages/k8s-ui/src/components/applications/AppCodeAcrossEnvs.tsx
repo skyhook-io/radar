@@ -155,6 +155,16 @@ function deployedBy(env: AppCodeEnv): string | null {
   return parts.filter(Boolean).join(" · ");
 }
 
+function workloadHasNoPods(w: AppCodeWorkload): boolean {
+  return (
+    w.status === "unknown" &&
+    w.containers.length === 0 &&
+    w.unknownContainers.length === 0 &&
+    w.quietContainers.length === 0 &&
+    w.unknownReasons.length === 0
+  );
+}
+
 /** Why one workload pair can't be compared. */
 function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, other: AppCodeEnv): ReasonLine[] {
   if (!w.viewed || !w.other) {
@@ -163,11 +173,51 @@ function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, othe
   }
   const a = w.viewed;
   const b = w.other;
-  const own = [
+  const lines: ReasonLine[] = [
     ...reasonLines([a], `${viewed.env} › `, (x, c) => sameUnknownImages(x, b, c)),
     ...reasonLines([b], `${other.env} › `, (x, c) => sameUnknownImages(a, x, c)),
   ];
-  return own.length > 0 ? own : [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
+  if (workloadHasNoPods(a)) lines.push({ where: `${viewed.env} › ${a.workload.name}`, reason: "no running Pods" });
+  if (workloadHasNoPods(b)) lines.push({ where: `${other.env} › ${b.workload.name}`, reason: "no running Pods" });
+  if (lines.length > 0) return lines;
+
+  const allIn = (x: AppCodeWorkload) => new Set([
+    ...x.containers.map((c) => c.container),
+    ...x.unknownContainers.map((c) => c.container),
+    ...x.quietContainers.map((c) => c.container),
+  ]);
+  const inA = allIn(a);
+  const inB = allIn(b);
+  // Keep quiet (no-metadata sidecar) containers unnamed in reason lines.
+  const namedA = new Set([...a.containers.map((c) => c.container), ...a.unknownContainers.map((c) => c.container)]);
+  const namedB = new Set([...b.containers.map((c) => c.container), ...b.unknownContainers.map((c) => c.container)]);
+  for (const c of namedA) {
+    if (!inB.has(c)) lines.push({ where: `${w.name} › ${c}`, reason: `only in ${viewed.env}` });
+  }
+  for (const c of namedB) {
+    if (!inA.has(c)) lines.push({ where: `${w.name} › ${c}`, reason: `only in ${other.env}` });
+  }
+  for (const c of a.containers) {
+    if (c.commits.length > 1 || c.pending || c.unresolved) {
+      lines.push({ where: `${viewed.env} › ${w.name} › ${c.container}`, reason: "rollout in progress" });
+    }
+  }
+  for (const c of b.containers) {
+    if (c.commits.length > 1 || c.pending || c.unresolved) {
+      lines.push({ where: `${other.env} › ${w.name} › ${c.container}`, reason: "rollout in progress" });
+    }
+  }
+  if (lines.length > 0) return lines;
+
+  const quietNames = new Set([...a.quietContainers.map((c) => c.container), ...b.quietContainers.map((c) => c.container)]);
+  for (const c of quietNames) {
+    const qa = a.quietContainers.find((x) => x.container === c);
+    const qb = b.quietContainers.find((x) => x.container === c);
+    const same = !!qa && !!qb && qa.digests.length > 0 && qa.digests.length === qb.digests.length && qa.digests.every((d, i) => d === qb.digests[i]);
+    if (!same) return [{ where: w.name, reason: "sidecar image differs" }];
+  }
+
+  return [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
 }
 
 function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv): ReactNode {
