@@ -167,7 +167,7 @@ describe('ELK routes in a laid-out topology', () => {
     expect(points.some(p => p.y === 68)).toBe(true)
   })
 
-  it('shows a repeated label once on a shared corridor and spreads the others along it', async () => {
+  it('gives edges with the same label on a shared corridor one spot, and other labels their own', async () => {
     const nodes: TopologyNode[] = [
       ...['x', 'y', 'z'].map(n => node(`deployment/a/${n}`, 'Deployment', 'a')),
       node('deployment/b/issuer', 'Deployment', 'b'),
@@ -184,7 +184,7 @@ describe('ELK routes in a laid-out topology', () => {
     )
     const issuer = ['x', 'y', 'z'].map(n => edgeRoutes.get(`${n}-issuer`)!)
     const other = edgeRoutes.get('x-other')!
-    // The three issuer labels go to one spot and read as one; the other edge's label has its own.
+    // The three issuer labels go to one spot and read as one; the calls label has its own.
     expect(issuer[0].label).toBeDefined()
     expect(new Set(issuer.map(r => JSON.stringify(r.label))).size).toBe(1)
     expect(other.label).toBeDefined()

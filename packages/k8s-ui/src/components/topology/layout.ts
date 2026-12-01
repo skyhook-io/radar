@@ -1015,7 +1015,7 @@ export function addInterGroupRoutes(
     if (!m) { m = new Map(); sharedLanes.set(key, m) }
     return m
   }
-  const labelled = new Map<string, Array<{ route: EdgeRoute; target: string; text: string; width: number }>>()
+  const labelled = new Map<string, Array<{ route: EdgeRoute; text: string; width: number }>>()
 
   for (const e of elkGraph.edges) {
     const sourceId = e.sources[0]
@@ -1059,22 +1059,21 @@ export function addInterGroupRoutes(
     if (text) {
       const key = `${from}->${to}`
       const list = labelled.get(key) ?? []
-      list.push({ route, target: targetId, text, width: e.labels![0].width })
+      list.push({ route, text, width: e.labels![0].width })
       labelled.set(key, list)
     }
   }
 
   // Edges that share a corridor would put their labels on the same spot. Edges
-  // to the same node with the same label share the whole run from the corridor
-  // on, so their labels go to one spot and read as one; the distinct labels
-  // are packed along the corridor's segments, each with room for its text.
+  // with the same label run together along the corridor, so their labels go
+  // to one spot on it and read as one; the distinct labels are packed along
+  // the corridor's segments, each with room for its text.
   for (const [key, list] of labelled) {
     const byLabel = new Map<string, { width: number; routes: EdgeRoute[] }>()
     for (const l of list) {
-      const id = `${key}\u0000${l.target}\u0000${l.text}`
-      const entry = byLabel.get(id) ?? { width: l.width, routes: [] }
+      const entry = byLabel.get(l.text) ?? { width: l.width, routes: [] }
       entry.routes.push(l.route)
-      byLabel.set(id, entry)
+      byLabel.set(l.text, entry)
     }
     const spots = packLabels(corridors.get(key)!, [...byLabel.values()].map(v => v.width))
     ;[...byLabel.values()].forEach(({ routes: rs }, i) => {
