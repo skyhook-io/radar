@@ -78,6 +78,15 @@ func registerWorkflowStopAction(e *Engine) error {
 			)
 		}
 
+		suspended, _, err := readBoolField(spec, "suspend")
+		if err != nil {
+			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable /spec/suspend field", err)
+		}
+		synchronization, err := readOptionalMapField(spec, "synchronization")
+		if err != nil {
+			return nil, ErrActionNotApplicable(targetDesc+" has an unreadable /spec/synchronization field", err)
+		}
+
 		specHash, err := canonicalSHA256(spec)
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to hash workflow spec", err)
@@ -90,7 +99,7 @@ func registerWorkflowStopAction(e *Engine) error {
 			before = shutdown
 			summary = fmt.Sprintf("%s already has a stop requested (spec.shutdown=Stop)", targetDesc)
 		}
-		if caveats := workflowStopSummaryCaveats(spec, phase); len(caveats) > 0 {
+		if caveats := workflowStopSummaryCaveats(suspended, synchronization, phase); len(caveats) > 0 {
 			summary += ". " + strings.Join(caveats, " ")
 		}
 
@@ -165,12 +174,11 @@ func registerWorkflowStopAction(e *Engine) error {
 	return e.Register(def)
 }
 
-func workflowStopSummaryCaveats(spec map[string]any, phase string) []string {
+func workflowStopSummaryCaveats(suspended bool, synchronization map[string]any, phase string) []string {
 	var caveats []string
-	if suspended, _ := spec["suspend"].(bool); suspended {
+	if suspended {
 		caveats = append(caveats, "Because spec.suspend is true, exit handlers can be delayed until the workflow is resumed.")
 	}
-	synchronization, _ := spec["synchronization"].(map[string]any)
 	if (phase == "" || phase == "Pending") && len(synchronization) > 0 {
 		caveats = append(caveats, "Because this workflow is pending with a workflow-level lock configured, stopping can wait if it is still queued.")
 	}

@@ -136,6 +136,20 @@ func TestWorkflowStopEligibilityAndRefusals(t *testing.T) {
 			},
 			wantContain: []string{"/spec/shutdown"},
 		},
+		{
+			name: "malformed_suspend_not_bool",
+			mutate: func(u *unstructured.Unstructured) {
+				u.Object["spec"].(map[string]any)["suspend"] = "true"
+			},
+			wantContain: []string{"/spec/suspend"},
+		},
+		{
+			name: "malformed_synchronization_not_object",
+			mutate: func(u *unstructured.Unstructured) {
+				u.Object["spec"].(map[string]any)["synchronization"] = "lock"
+			},
+			wantContain: []string{"/spec/synchronization"},
+		},
 	}
 
 	for _, tc := range tests {
