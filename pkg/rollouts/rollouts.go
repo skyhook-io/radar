@@ -36,6 +36,10 @@ const (
 	// The Rollouts analogue of deployment.kubernetes.io/revision.
 	RevisionAnnotation = "rollout.argoproj.io/revision"
 
+	// Recorded on a ReplicaSet by the Argo Rollouts controller when ephemeral
+	// metadata (canary/stable labels or annotations) was injected into its pods.
+	EphemeralMetadataAnnotation = "rollout.argoproj.io/ephemeral-metadata"
+
 	// Must be stripped from any template written back into a Rollout's spec: the
 	// controller derives the hash from template contents, so a stale hash makes
 	// it compute a different one than the ReplicaSet it's matching against.
@@ -46,7 +50,8 @@ const (
 )
 
 var (
-	ErrRevisionNotFound = errors.New("revision not found")
+	ErrRevisionNotFound  = errors.New("revision not found")
+	ErrRevisionAmbiguous = errors.New("multiple controller-owned ReplicaSets match the requested revision")
 
 	// Undo target already matches the live template; the write would be a no-op.
 	ErrTemplateUnchanged = errors.New("pod template already matches the requested revision")

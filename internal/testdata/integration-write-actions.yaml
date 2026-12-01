@@ -137,6 +137,7 @@ entries:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/images kind=rollouts"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale"
       - "MCP manage_rollout action=abort"
       - "MCP manage_rollout action=retry"
@@ -192,6 +193,7 @@ entries:
     source: "pkg/rollouts/revisions.go (Undo)"
     actions:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback"
       - "MCP manage_workload kind=rollout action=rollback"
   - group: ""
     resources: ["podtemplates"]

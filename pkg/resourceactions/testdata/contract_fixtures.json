@@ -17,6 +17,28 @@
         "observe": true
       },
       {
+        "id": "apps/DaemonSet/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/DaemonSet/set-images",
         "actionVersion": 1,
         "family": "workload-images",
@@ -217,6 +239,28 @@
         "observe": true
       },
       {
+        "id": "apps/StatefulSet/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/StatefulSet/scale",
         "actionVersion": 1,
         "family": "scale",
@@ -325,6 +369,28 @@
         "parametersSchema": {
           "additionalProperties": false,
           "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Rollout/rollback",
+        "actionVersion": 1,
+        "family": "workload-rollback",
+        "verb": "rollback",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "revision": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "revision"
+          ],
           "type": "object"
         },
         "observe": false
