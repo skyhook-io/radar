@@ -78,6 +78,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/prom"
 	"github.com/skyhook-io/radar/pkg/rbac"
 	"github.com/skyhook-io/radar/pkg/readreason"
+	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	topology "github.com/skyhook-io/radar/pkg/topology"
 	"github.com/skyhook-io/radar/pkg/urlutil"
@@ -198,6 +199,9 @@ type Server struct {
 	// accessReviews collapses identical access reviews in flight at once.
 	accessReviews pkgauth.AccessReviews
 
+	// actionEngine serves the D4 resource-actions API; nil falls back to DefaultEngine.
+	actionEngine *resourceactions.Engine
+
 	// aiMu guards aiDiagnoser and aiRuns: refreshAIEngine turns the engine on
 	// when an agent CLI is installed while Radar runs. Read them through
 	// aiEngine / aiRunManager.
@@ -243,6 +247,7 @@ type Config struct {
 	PrometheusHeaderFlags   bool
 	LocalConnections        *connections.Resolver
 	IntegrationRuntime      *connectionruntime.Runtime
+	RecordLastContext       func(string)
 	OpenCostCurrency        string      // ISO 4217 code labeling values returned by OpenCost endpoints
 	OpenCostManaged         bool        // true when an explicit CLI/Helm flag owns the running value
 	AuthConfig              auth.Config // Authentication configuration
@@ -343,13 +348,8 @@ func New(cfg Config) *Server {
 	s.aiHistoryDB = cfg.AIHistoryDB
 	s.refreshAIEngine(context.Background())
 
-	// Register a single context-switch callback so every PerformContextSwitch
-	// path (REST switch, CAPI connect, periodic re-auth, …) gets per-user
-	// state cleared before admission. Mirrors the MCP package's pattern
-	// for mcpPermCache.
-	k8s.OnContextSwitch(func(_ string) {
-		s.finalizePostContextSwitch()
-		vulnerabilities.ResetParseCache()
+	k8s.RegisterAdmissionEffect(func(event k8s.AdmissionEvent) {
+		s.applyAdmissionEffect(event, cfg.RecordLastContext)
 	})
 	k8s.SetNamespaceScopePreferencePersister(func(ctxName string, pick []string) ([]string, error) {
 		return persistNamespacePick(ctxName, pick, pick != nil)
@@ -423,6 +423,20 @@ func New(cfg Config) *Server {
 
 	s.setupRoutes()
 	return s
+}
+
+func (s *Server) applyAdmissionEffect(event k8s.AdmissionEvent, recordLastContext func(string)) {
+	switch event.Reason {
+	case k8s.AdmissionSwitch:
+		s.finalizePostContextSwitch()
+		vulnerabilities.ResetParseCache()
+		s.broadcaster.broadcastContextChanged(event.Context, event.SwitchID)
+		if recordLastContext != nil {
+			recordLastContext(event.Context)
+		}
+	case k8s.AdmissionRescope:
+		s.finalizePostContextSwitch()
+	}
 }
 
 func (s *Server) setupRoutes() {
@@ -871,11 +885,19 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/workloads/{kind}/{namespace}/{name}/revisions", s.handleWorkloadRevisions)
 			s.bindActions(r, http.MethodPost, "/workloads/{kind}/{namespace}/{name}/rollback", resourceactions.Default().FamilyActionIDs(resourceactions.FamilyWorkloadRollback), s.bindWrite(s.handleRollbackWorkload))
 
+			// Generic reviewed resource-actions API (D4).
+			r.Get("/resource-actions", s.handleResourceActionCatalog)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/access", s.handleResourceActionAccess)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/preview", s.handleResourceActionPreview)
+			r.Post("/resource-actions/{group}/{kind}/{verb}/observe", s.handleResourceActionObserve)
+			s.bindActions(r, http.MethodPost, "/resource-actions/{group}/{kind}/{verb}/execute", s.resourceActionEngine().ActionIDs(), s.handleResourceActionExecute)
+
 			// Workload logs (non-streaming)
 			r.Get("/workloads/{kind}/{namespace}/{name}/logs", s.handleWorkloadLogs)
 			r.Get("/workloads/{kind}/{namespace}/{name}/runs", s.handleWorkloadRuns)
 			r.Get("/workloads/{kind}/{namespace}/{name}/history", s.handleWorkloadHistory)
 			r.Get("/workloads/{kind}/{namespace}/{name}/pods", s.handleWorkloadPods)
+			r.Get("/workloads/{kind}/{namespace}/{name}/source", s.handleWorkloadSource)
 			r.Get("/jobsets/{namespace}/{name}/resources", s.handleJobSetResources)
 			r.Get("/jobsets/{namespace}/{name}/logs", s.handleJobSetLogs)
 			r.Get("/kueue/admission/{kind}/{namespace}/{name}", s.handleKueueAdmission)
@@ -1610,6 +1632,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PodEnvironment:               true,
 		PolicyResource:               true,
 		WorkloadHistory:              true,
+		WorkloadSource:               true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
 		CNPGPostureChecks:            true,
@@ -1620,6 +1643,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VeleroDeleteBackup:           true,
 		ResourceDeletePreconditions:  true,
 		WorkloadRestartPreconditions: true,
+		ResourceActions:              true,
 		VeleroRunVolumes:             true,
 		VeleroRunArtifacts:           true,
 		ServiceEndpointSlices:        true,
@@ -1688,6 +1712,10 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	caps.CloudConnect = s.cloudConnectCapability()
 	caps.Features = advertisedFeatures()
+	caps.ReviewedActions = &pkgactions.ReviewedActionsCapability{
+		ContractVersion: pkgactions.ContractVersion,
+		Actions:         s.resourceActionEngine().ActionIDs(),
+	}
 	// handlePodFileUpload refuses in Radar Cloud; hide the control to match.
 	caps.Features.PodFileUpload = !cloudMode()
 	caps.AuthEnabled = s.authConfig.Enabled()
@@ -4906,12 +4934,6 @@ func (s *Server) handleSwitchContext(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per-user state (permCache, namespace picks, capabilities cache) is
-	// cleared by the OnContextSwitch callback registered in New().
-	// PerformContextSwitch published the connected status while still holding
-	// the context-operation lock; publishing again here would race a queued
-	// operation's teardown.
-
 	// The optional info read can outlive the switch, especially if an exec
 	// plugin blocks. Release admission first and discard any mixed-cluster read.
 	var operation context.Context
@@ -5005,6 +5027,10 @@ func (s *Server) handleConnectionRetry(w http.ResponseWriter, r *http.Request) {
 		}
 		if errors.Is(err, k8s.ErrReconnectSuperseded) {
 			s.writeErrorCode(w, http.StatusConflict, "reconnect_superseded", err.Error())
+			return
+		}
+		if errors.Is(err, k8s.ErrRetryAfterStop) {
+			s.writeErrorCode(w, http.StatusConflict, "switch_stopped", "The cluster switch was stopped, so there is no connection to retry. Choose a cluster to connect.")
 			return
 		}
 		errorType := k8s.ClassifyError(err)
@@ -5195,10 +5221,6 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 		s.writeError(w, http.StatusInternalServerError, "failed to switch context: "+err.Error())
 		return
 	}
-
-	// Per-user state cleared via the OnContextSwitch callback (see New()).
-	// Connected status was published by PerformContextSwitch under the
-	// context-operation lock.
 
 	// Use %q on user-influenced values (context name derived from an uploaded
 	// kubeconfig YAML, temp path partly includes the system TMPDIR) so a
@@ -6375,8 +6397,8 @@ func (s *Server) handleDebugEventsDiagnose(w http.ResponseWriter, r *http.Reques
 	}
 
 	// RBAC + cluster scoping both run inside GetDiagnosis before recommendations:
-	// ActiveClusterContext scopes the store query and the stamped drop history to
-	// the current cluster, and `allow` authorizes each returned row per-kind using
+	// the request's connection's timeline context scopes the store query and the
+	// stamped drop history to that cluster, and `allow` authorizes each returned row per-kind using
 	// its own apiVersion (disambiguating a Kind that collides with a builtin — a
 	// namespaced CRD Kind=Node must not ride the caller's `list nodes`). Auth off →
 	// nil filter → no-op.

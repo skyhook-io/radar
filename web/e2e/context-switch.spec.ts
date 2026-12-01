@@ -239,7 +239,7 @@ test('a refused target remains actionable when the source is already disconnecte
   fixture.refuse()
   await expect(page.getByText('The target cluster did not answer.', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Back to source-cluster' }).click()
-  await expect(page.getByRole('heading', { name: 'Cannot Load Cluster Configuration' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Kubeconfig Problem' })).toBeVisible()
   expect(fixture.starts).toBe(1)
 })
 
@@ -269,7 +269,7 @@ test('a kubeconfig refusal reports its reason and keeps the source Pods availabl
   fixture.rejectConfig()
   await expect(page.getByText('The kubeconfig changed while Radar was checking it. Try again.', { exact: true })).toBeVisible()
   await expect(page.getByText('nginx-abc-111-source-cluster', { exact: true }).first()).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Cannot Connect to Cluster' })).toBeHidden()
+  await expect(page.getByRole('heading', { name: /Couldn't switch to/ })).toBeHidden()
 })
 
 test('the omnibar can select the current-named target after stopping its switch', async ({ page }) => {
@@ -294,5 +294,5 @@ test('a busy manual retry explains why the disconnected cluster was not retried'
   }))
   await page.getByRole('button', { name: 'Retry Connection' }).click()
   await expect(page.getByText('Another cluster switch is already in progress.', { exact: true })).toBeVisible()
-  await expect(page.getByRole('heading', { name: 'Cannot Load Cluster Configuration' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Kubeconfig Problem' })).toBeVisible()
 })

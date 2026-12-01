@@ -327,7 +327,7 @@ For a private Amazon ECR image, the auth hint includes the registry hostname tha
 
 ```bash
 AWS_PROFILE=your-profile \
-  RADAR_JAVA4SHELL_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
+  RADAR_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
   radar check java4shell -A
 ```
 

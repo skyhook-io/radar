@@ -30,3 +30,29 @@ func TestFlaggerContract(t *testing.T) {
 		})
 	}
 }
+
+func TestFlaggerCanaryAwaiting(t *testing.T) {
+	canary := func(phase string, suspend bool) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "flagger.app/v1beta1", "kind": "Canary",
+			"spec":   map[string]any{"suspend": suspend},
+			"status": map[string]any{"phase": phase},
+		}}
+	}
+	cases := []struct {
+		phase   string
+		suspend bool
+		want    string
+	}{
+		{"Waiting", false, "Waiting for rollout confirmation"},
+		{"WaitingPromotion", false, "Waiting for promotion"},
+		{"WaitingPromotion", true, ""},
+		{"Progressing", false, ""},
+		{"Succeeded", false, ""},
+	}
+	for _, c := range cases {
+		if got := FlaggerCanaryAwaiting(canary(c.phase, c.suspend)); got != c.want {
+			t.Errorf("phase %s suspend %v: %q, want %q", c.phase, c.suspend, got, c.want)
+		}
+	}
+}

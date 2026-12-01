@@ -37,8 +37,8 @@ func writeServerKubeconfig(t *testing.T, dir, filename, ctxName, server string) 
 
 // setupCheckedSwitch registers a "current" and a "target" context, marks the
 // session connected to "current", and returns a helper reporting whether
-// teardown began (admission retired when connected, or before-switch fired when
-// disconnected).
+// teardown began (admission retired when connected, or the prior operation was
+// cancelled when disconnected).
 func setupCheckedSwitch(t *testing.T, targetServer string, connected bool) (targetPath string, tornDown func() bool) {
 	t.Helper()
 	ResetTestState()
@@ -87,9 +87,8 @@ func setupCheckedSwitch(t *testing.T, targetServer string, connected bool) (targ
 			}
 		}
 	}
-	var beforeSwitch atomic.Bool
-	OnBeforeContextSwitch(func(string) { beforeSwitch.Store(true) })
-	return targetPath, beforeSwitch.Load
+	operation := OperationContext()
+	return targetPath, func() bool { return operation.Err() != nil }
 }
 
 func unreachableServer(t *testing.T) string {
@@ -311,6 +310,29 @@ func TestCheckedSwitchToReachableTargetCompletes(t *testing.T) {
 	// must not probe it a second time.
 	if got := versionHits.Load(); got != 1 {
 		t.Fatalf("target /version probed %d times, want 1", got)
+	}
+}
+
+func TestRescopeAdmissionEffect(t *testing.T) {
+	var hits atomic.Int32
+	setupCheckedSwitch(t, versionOnlyServer(t, &hits), false)
+	if err := PerformCheckedContextSwitch(t.Context(), "target"); err != nil {
+		t.Fatal(err)
+	}
+	ForceNamespaceScope = true
+	var effects []AdmissionEvent
+	RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
+	previous := ServingConnectionID()
+	for range 2 {
+		if err := PerformNamespaceRescope("target", "pinned"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := (AdmissionEvent{Reason: AdmissionRescope, Context: "target"}); len(effects) != 1 || effects[0] != want {
+		t.Fatalf("rescope effects = %+v, want [%+v]", effects, want)
+	}
+	if id := ServingConnectionID(); id == "" || id == previous || GetNamespaceScopeTarget() != "pinned" {
+		t.Fatalf("after rescope ID = %q (previous %q), pin = %q", id, previous, GetNamespaceScopeTarget())
 	}
 }
 

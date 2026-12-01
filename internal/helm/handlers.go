@@ -1567,7 +1567,7 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		writeUserTokenRequired(w, message)
 		return
 	}
-	if status >= 500 && k8s.MarkDisconnectedIfClusterUnreachable(message) {
+	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
 		status = http.StatusServiceUnavailable
 	}
 	if status >= 500 {

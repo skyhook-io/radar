@@ -560,8 +560,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 		clientMu.Unlock()
 	})
 
-	beforeSwitch := false
-	OnBeforeContextSwitch(func(string) { beforeSwitch = true })
+	operation := OperationContext()
 
 	err := getRuntimeAuthReconnect()("in-cluster", currentOperationGen())
 	if err == nil {
@@ -570,7 +569,7 @@ func TestInClusterRuntimeReconnectReinitializesWithoutSwitchTeardown(t *testing.
 	if errors.Is(err, ErrContextSwitchPreflight) {
 		t.Fatalf("in-cluster reconnect incorrectly attempted a context switch: %v", err)
 	}
-	if beforeSwitch {
+	if operation.Err() != nil {
 		t.Fatal("in-cluster reconnect ran context-switch teardown")
 	}
 }
@@ -790,16 +789,8 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 		connectionStatusMu.Unlock()
 	})
 
-	contextSwitchMu.Lock()
-	previousCallbacks := contextSwitchCallbacks
-	callbackContext := ""
-	contextSwitchCallbacks = []func(string, string){func(name, _ string) { callbackContext = name }}
-	contextSwitchMu.Unlock()
-	t.Cleanup(func() {
-		contextSwitchMu.Lock()
-		contextSwitchCallbacks = previousCallbacks
-		contextSwitchMu.Unlock()
-	})
+	var effects []AdmissionEvent
+	RegisterAdmissionEffect(func(event AdmissionEvent) { effects = append(effects, event) })
 
 	previousDeadline := ContextSwitchTimeout
 	ContextSwitchTimeout = 100 * time.Millisecond
@@ -831,8 +822,8 @@ func TestInClusterRuntimeReconnectPublishesConnectedAfterReinit(t *testing.T) {
 	if !initialized {
 		t.Fatal("subsystems were not initialized")
 	}
-	if callbackContext != "in-cluster" {
-		t.Fatalf("completion callback context = %q, want in-cluster", callbackContext)
+	if want := (AdmissionEvent{Reason: AdmissionSwitch, Context: "in-cluster"}); len(effects) != 1 || effects[0] != want {
+		t.Fatalf("reconnect effects = %+v, want [%+v]", effects, want)
 	}
 	status := GetConnectionStatus()
 	if status.State != StateConnected || status.Context != "in-cluster" || status.ClusterName != "service-account-cluster" {
@@ -871,16 +862,8 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 		connectionStatusMu.Unlock()
 	})
 
-	contextSwitchMu.Lock()
-	previousCallbacks := contextSwitchCallbacks
-	callbackCalled := false
-	contextSwitchCallbacks = []func(string, string){func(string, string) { callbackCalled = true }}
-	contextSwitchMu.Unlock()
-	t.Cleanup(func() {
-		contextSwitchMu.Lock()
-		contextSwitchCallbacks = previousCallbacks
-		contextSwitchMu.Unlock()
-	})
+	effectCalled := false
+	RegisterAdmissionEffect(func(AdmissionEvent) { effectCalled = true })
 
 	err := reconnectInCluster(
 		"in-cluster",
@@ -893,8 +876,8 @@ func TestInClusterRuntimeReconnectDoesNotPublishAfterSupersededInit(t *testing.T
 	if !errors.Is(err, ErrReconnectSuperseded) {
 		t.Fatalf("reinitialize current context error = %v, want ErrReconnectSuperseded", err)
 	}
-	if callbackCalled {
-		t.Fatal("superseded reinitialize published its context callback")
+	if effectCalled {
+		t.Fatal("superseded reinitialize ran the admission effect")
 	}
 	if status := GetConnectionStatus(); status.State != StateDisconnected {
 		t.Fatalf("superseded reinitialize status = %+v", status)

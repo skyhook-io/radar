@@ -199,11 +199,17 @@ export function apiFetch(
       }
 
       let authMode: string | undefined;
+      let errorCode: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      if (!authMode && errorCode === "identity_required") {
+        return response;
       }
 
       if (authMode === "oidc") {

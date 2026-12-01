@@ -23,10 +23,14 @@ External MCP callers name no connection. Each Helm write or preview uses the con
 
 - **Admission.** When Radar starts serving a cluster (startup, a switch, Retry, auth recovery, a namespace rescope) it admits a connection with an ID `<bootNonce>-<n>`. IDs never repeat within a process, and the boot nonce keeps them distinct across restarts.
 - **Retirement.** The point of no return of a switch, rescope, rebuild, auth demotion or shutdown clears the serving ID and closes that admission’s Done signal, which stops port-forward and exec sessions started under it. Radar closes the retired integrations and their forwards, then the connection’s forward manager, metrics history, dynamic informers and their PolicyReport index, typed informers, and timeline. Only the timeline waits: its store finishes writing before the next connection opens one, so a persistent store never has two writers on the same database or file, and closing a connection never touches a timeline store a later connection installed. Traffic flow streams end when their admission or traffic member closes. Between retirement and the next admission nothing is serving. Shutdown closes admissions and cancels ongoing connection operations.
-- **Not health.** A disconnect without teardown (a failed liveness check, a Helm transport error) keeps the ID: it says which connection was admitted, not whether it is healthy.
+- **Not health.** The ID says which connection was admitted, not whether its API server answers. Reachability is reported beside it (below) and never changes it.
 - **Publication.** The ID is published as `connectionId` on `/api/connection`, the Retry result, SSE `connection_state` frames and the SSE initial snapshot.
 
-The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded, while clients stay subscribed and receive `context_changed` when a context switch completes.
+The live update stream's change reader, deferred-sync watch and topology builds belong to the admission they run on. On retirement, the reader and watch exit and unfinished topology builds are discarded. Clients stay subscribed. A switch, Retry or auth recovery sends `context_changed` only after the new connection is admitted and before the connected `connection_state` frame. A refused, stopped or failed switch sends no `context_changed`. Startup and namespace rescope also send none.
+
+**Reachability.** Informers retry a dead endpoint silently and the cache keeps serving its last state, so each admission also checks its API server: a credential-free `GET /version` every 15s (5s while checks fail, with jitter), the same probe auth recovery uses, so it never runs an exec plugin. Any HTTP response counts as reachable except a gateway's 502, 503 or 504, which a proxy in front of the API server sends when its upstream is gone; a probe that couldn't be set up (an unreadable CA file) counts as neither. Two failed checks in a row, or a Helm request that failed in transport and a confirming check, set `apiUnreachableSince` on the status (`/api/connection`, the Retry result and SSE `connection_state` frames). The state stays `connected`, the ID and caches stay, and reads keep serving the last known state under a banner. Bound writes are refused with 503 `cluster_unavailable` before any Kubernetes work (after the connection check, so a stale tab still gets 409). The first check that gets an answer clears the field. Credential loss stays with the auth pipeline, which does change the state. The field is absent on an older Radar, which shows nothing.
+
+The outage timestamp (`disconnectedAt`) starts when a context first reports disconnected. It carries through errors and connecting statuses for the same context, including retries. A connected status clears it. Changing contexts ends the previous context's outage and starts a fresh timestamp if the new context reports disconnected.
 
 A first load, then a switch from A to B (`performContextSwitch` in `internal/k8s/context_manager.go`). IDs are a 10-character boot nonce and a counter that every admission in the process increments; the IDs below are examples. Startup installs a candidate and runs cache initialization in parallel with its connectivity check. It takes the operation gate for admission, so offline settings saves can complete while the caches warm up.
 
@@ -46,27 +50,27 @@ sequenceDiagram
   alt B fails preflight
     Radar-->>Tab: failed · nothing torn down · still K7QXM2RDTA-1
   else B passes
-    Note over Radar: 2. before-switch callbacks: in-flight context operations cancelled
-    Radar->>Radar: 3. retire K7QXM2RDTA-1 · writes get 503 · port-forwards & exec sessions end · Diagnose runs go stale
-    Radar->>A: 4. close integration members, automatic forwards,<br/>metrics history, PolicyReport index and dynamic informers,<br/>typed informers, timeline
-    Note over Radar: 5. install B’s candidate with prepared clients and its namespace scope ·<br/>fresh discovery, permissions, version and platform memos
-    Radar->>B: 6. build: timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history
+    Radar->>Radar: 2. cancel in-flight context operations and retire K7QXM2RDTA-1 ·<br/>writes get 503 · port-forwards & exec sessions end · Diagnose runs go stale
+    Radar->>A: 3. close integration members, automatic forwards,<br/>metrics history, PolicyReport index and dynamic informers,<br/>typed informers, timeline
+    Note over Radar: 4. install B’s candidate with prepared clients and its namespace scope ·<br/>fresh discovery, permissions, version and platform memos
+    Radar->>B: 5. build timeline, ResourceCache + ResourceDiscovery,<br/>DynamicResourceCache, then metrics history
     opt build succeeds
-      Note over Radar: 7. after-switch callbacks: per-user namespace picks and RBAC index
-      Radar->>Radar: 8. build integrations and attempt admission
+      Radar->>Radar: 6. build integrations and attempt admission
     end
     alt admitted
-      Radar-->>Tab: connected B · K7QXM2RDTA-2 (SSE context_changed and status)
+      Radar->>Radar: 7. commit admission · clear per-user picks and cached state
+      Radar-->>Tab: SSE context_changed for B
+      Radar-->>Tab: SSE connection_state · connected B · K7QXM2RDTA-2
       Tab->>Tab: adopt K7QXM2RDTA-2, reset views
       Note over Tab,Radar: a tab still sending K7QXM2RDTA-1 gets 409 context_changed
-    else open fails or is stopped
+    else open fails, is stopped or admission is refused
       Radar->>Radar: close B’s candidate
       Radar-->>Tab: disconnected B · no ID
     end
   end
 ```
 
-Switching back to A admits `K7QXM2RDTA-3`, never `-1` again. After a restart the nonce changes (say `P4WNB7ZHQE-1`), so an ID from the previous process also gets 409. Every replacement installs a fresh candidate, including a rescope or in-cluster Retry that reuses the client bundle. `Current()` keeps the selected connection through opening, admission, a failed open or auth demotion. A closed selection keeps its identity and REST config for offline settings, Retry and auth recovery. Stop also drops the clients and discovery and requires an explicit cluster selection. Metrics, Argo CD, cost and currency, traffic, the Helm uninstall memo and the upgrade scan memo are available from the first request after admission. Backend checks and discovery can continue in the background. Reads already using a retired connection keep their captured memo.
+Switching back to A admits `K7QXM2RDTA-3`, never `-1` again. After a restart the nonce changes (say `P4WNB7ZHQE-1`), so an ID from the previous process also gets 409. Every replacement installs a fresh candidate, including a rescope or in-cluster Retry that reuses the client bundle. `Current()` keeps the selected connection through opening, admission, a failed open or auth demotion. A closed selection keeps its identity and REST config for offline settings, Retry and auth recovery. Stop also drops the clients and discovery and requires an explicit cluster selection; a Retry after Stop gets 409 `switch_stopped`. Metrics, Argo CD, cost and currency, traffic, the Helm uninstall memo and the upgrade scan memo are available from the first request after admission. Backend checks and discovery can continue in the background. Reads already using a retired connection keep their captured memo.
 
 Saving settings replaces the affected members on the same admission. A Metrics change also replaces cost and traffic because they use that metrics backend. Other members and the Helm memo retain their state. Radar cancels requests on replaced members and stops their automatic forwards as soon as the replacement is published.
 
@@ -123,6 +127,8 @@ Run these on major changes to connection, switching or binding code. **Live** sc
 | B2 | Server publishes no ID (older or in-cluster Radar) | No header sent | | `connectionBinding.test.tsx` |
 | B3 | Server refuses a stale restart | The server's "Nothing was changed" message reaches the user | U1 | `connectionBinding.test.tsx` |
 | S1 | Rescope (`--namespace-scope`) | Success admits the new scope under a fresh ID. A failed open leaves nothing serving and restores the previous saved pin and runtime override. Retry opens the previous pin. | | `TestRescopeFailureKeepsPinAndOfflineProfileThroughRetry` |
+| N1 | API server stops answering while serving: every connection reset, or a stall with sockets open | Within about 30s `apiUnreachableSince` is set, state stays connected with the same ID, writes 503 `cluster_unavailable`, the cache keeps serving; it clears on the first answered check and writes succeed | `faults.py` outage / stall (fault proxy) | `TestReachabilityFlagsAndClearsWithoutChangingTheConnection`, `TestReachabilityNeedsTwoFailuresInARow`, `TestBoundWriteRefusedWhileAPIUnreachable` |
+| N2 | Checks after the admission retires, or across a re-admission | No checks after retire; a new admission starts unflagged | | `TestReachabilityStopsWhenTheAdmissionRetires`, `TestReachabilityFlagBelongsToOneAdmission` |
 | S2 | Shutdown | No admission after shutdown begins | | `TestConnectionAdmissionsClosedAtShutdown` |
 
 Not covered: a lost `context_changed` with no later status, stalls beyond a switch's time budget, and the unbound writes listed above.

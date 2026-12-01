@@ -31,3 +31,23 @@ func FlaggerCanary(u *unstructured.Unstructured) Verdict {
 		return Verdict{Level: LevelUnknown, Reason: phase}
 	}
 }
+
+// FlaggerCanaryAwaiting names the gate a Canary is parked at until something
+// outside Flagger approves it, or "" when it isn't parked: Waiting is the
+// confirm-rollout webhook, WaitingPromotion the confirm-promotion one. Flagger
+// polls the webhook; a person (or their tooling) answers it, never Radar.
+func FlaggerCanaryAwaiting(u *unstructured.Unstructured) string {
+	if u == nil || u.GetDeletionTimestamp() != nil {
+		return ""
+	}
+	if suspended, _, _ := unstructured.NestedBool(u.Object, "spec", "suspend"); suspended {
+		return ""
+	}
+	switch phase, _, _ := unstructured.NestedString(u.Object, "status", "phase"); phase {
+	case "Waiting":
+		return "Waiting for rollout confirmation"
+	case "WaitingPromotion":
+		return "Waiting for promotion"
+	}
+	return ""
+}

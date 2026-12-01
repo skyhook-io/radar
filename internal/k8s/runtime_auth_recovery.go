@@ -237,7 +237,7 @@ func reconnectInCluster(contextName string, observedOperationGen uint64, initial
 
 	initCtx, initCancel := context.WithTimeout(operation, ContextSwitchTimeout)
 	defer initCancel()
-	err := openCandidate(operation, build, func() error {
+	err := openCandidate(operation, build, AdmissionSwitch, "", func() error {
 		if err := initialize(build, initCtx, reportProgress); err != nil {
 			if currentOperationGen() != observedOperationGen {
 				return ErrReconnectSuperseded
@@ -250,7 +250,6 @@ func reconnectInCluster(contextName string, observedOperationGen uint64, initial
 			return ErrReconnectSuperseded
 		}
 		reportProgress("Building topology...")
-		notifyContextSwitchCallbacks(contextName, "")
 		return nil
 	})
 	if err != nil {

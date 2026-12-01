@@ -12,6 +12,7 @@ import { allShellSafe, awsProfileFlag } from '../utils/shell-safe'
 import { apiUrl } from '../api/config'
 import { useCapabilitiesContext } from '../contexts/CapabilitiesContext'
 import { outageSinceLabel } from './outageSince'
+import { useNavCustomization } from '../context/NavCustomization'
 
 interface ConnectionErrorViewProps {
   connection: ConnectionState
@@ -375,6 +376,7 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
   const openLocalTerminal = useOpenLocalTerminal()
   const { data: authMe } = useAuthMe()
   const { localTerminal } = useCapabilitiesContext()
+  const headerHidden = useNavCustomization().embedded === true
   const rawErrorDefaultOpen = !connection.errorType || connection.errorType === 'unknown'
   const [showRawError, setShowRawError] = useState(rawErrorDefaultOpen)
 
@@ -435,27 +437,79 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
     )
   }
 
+  const showAuthButton = Boolean(localTerminal && isAuthError && !commandInfo?.hideAuthButton && commandInfo?.authCommand && commandInfo.authCommand.runnable !== false)
+  // The next step leads: log in when Radar can run the login for you; after a
+  // refused switch, go back to the cluster that still works; otherwise retry.
+  const primary = showAuthButton ? 'auth' : variant === 'switch' && back ? 'back' : 'retry'
+  const title = variant === 'switch'
+    ? <>Couldn&apos;t switch to {connection.context ? <ClusterName name={connection.context} /> : 'the cluster'}</>
+    : errorInfo.title
+
+  const retryButton = (
+    <button
+      key="retry"
+      onClick={onRetry}
+      disabled={isRetrying}
+      className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg whitespace-nowrap ${primary === 'retry' ? 'btn-brand' : 'btn-secondary'}`}
+    >
+      {isRetrying ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
+      {isRetrying ? 'Connecting...' : 'Retry Connection'}
+    </button>
+  )
+  const backButton = back && (
+    <button
+      key="back"
+      onClick={back.onBack}
+      disabled={back.disabled}
+      className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg whitespace-nowrap ${primary === 'back' ? 'btn-brand' : 'btn-secondary'}`}
+    >
+      <ArrowLeft className="w-4 h-4" />
+      Back to {back.label}
+    </button>
+  )
+  const authButton = showAuthButton && (
+    <button key="auth" onClick={handleAuthInTerminal} className="inline-flex items-center gap-2 px-4 py-2 btn-brand rounded-lg whitespace-nowrap">
+      <TerminalSquare className="w-4 h-4" />
+      Authenticate in terminal
+    </button>
+  )
+  const actions = primary === 'auth'
+    ? [authButton, retryButton, backButton]
+    : primary === 'back'
+      ? [backButton, retryButton]
+      : [retryButton, backButton]
+
+  // Sits a little above the middle when there is room, and rises to the top,
+  // then scrolls, when the bottom dock takes the space: the buttons stay above it.
   return (
-    <div className="flex-1 flex items-start justify-center pt-12 px-8">
-      <div className="max-w-xl w-full">
+    <div className="flex-1 min-h-0 overflow-y-auto flex flex-col px-8">
+      <div className="flex-[2_1_0] min-h-6" />
+      <div className="max-w-xl w-full mx-auto shrink-0">
         <div className="flex flex-col items-center text-center">
-          <div className="w-14 h-14 rounded-full bg-red-500/10 flex items-center justify-center mb-5">
+          <div className="w-14 h-14 rounded-full bg-red-500/10 flex items-center justify-center mb-4">
             <ServerOff className="w-8 h-8 text-red-400" />
           </div>
 
-          <h2 className="text-xl font-semibold text-theme-text-primary mb-2">
-            {connection.errorType === 'config' ? 'Cannot Load Cluster Configuration' : 'Cannot Connect to Cluster'}
+          <h2 className="text-xl font-semibold text-theme-text-primary mb-1.5 inline-flex flex-wrap items-center justify-center gap-x-1.5">
+            {title}
           </h2>
 
-          <div className="mb-6 space-y-1">
-            <p className="text-sm text-theme-text-secondary inline-flex items-center gap-1.5">
-              Context: {connection.context ? (
-                <ClusterName name={connection.context} />
-              ) : (
-                <span className="inline-code">(none)</span>
-              )}
-              {since && <span>· since {since}</span>}
-            </p>
+          <div className="space-y-1">
+            {variant === 'switch' ? (
+              <p className="text-sm text-theme-text-secondary">
+                {errorInfo.title}
+                {back && <> · You&apos;re still on <span className="font-medium text-theme-text-primary">{back.label}</span></>}
+              </p>
+            ) : (
+              <p className="text-sm text-theme-text-secondary inline-flex items-center gap-1.5">
+                Context: {connection.context ? (
+                  <ClusterName name={connection.context} />
+                ) : (
+                  <span className="inline-code">(none)</span>
+                )}
+                {since && <span>· since {since}</span>}
+              </p>
+            )}
 
             {connection.clusterName && (
               <p className="text-sm text-theme-text-secondary">
@@ -464,9 +518,26 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
             )}
           </div>
 
-          <div className="w-full bg-theme-surface border border-theme-border rounded-lg p-4 mb-5 text-left">
+          <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
+            {actions}
+            {/* With a way back on screen, the header picker covers switching
+                elsewhere, unless an embedding host hides the header. */}
+            {connection.context && (!back || headerHidden) && <ContextSwitcher triggerName="Switch context" />}
+          </div>
+
+          {isAuthError && variant === 'connection' && (
+            <p className="mt-3 text-xs text-theme-text-tertiary">
+              {isAuthRejected
+                ? 'Radar re-checks in the background — access changes are picked up automatically. Use Retry Connection to check immediately.'
+                : isAuthPluginStuck
+                  ? 'Radar re-checks in the background and reconnects when the credential plugin responds. Use Retry Connection to check immediately.'
+                  : 'Radar re-checks in the background and reconnects once credentials are refreshed. Use Retry Connection to check immediately.'}
+            </p>
+          )}
+
+          <div className="w-full mt-6 bg-theme-surface border border-theme-border rounded-lg p-4 text-left">
             <h3 className="text-sm font-medium text-theme-text-primary mb-2">
-              {errorInfo.title}
+              {commandInfo?.authCommand ? 'How to fix' : 'What to check'}
             </h3>
             <ul className="text-sm text-theme-text-secondary space-y-1">
               {errorInfo.hints.map((hint, i) => (
@@ -480,15 +551,6 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               <div className="mt-3">
                 <p className="text-xs text-theme-text-tertiary">{commandInfo.authCommand.label}</p>
                 <CopyableCommand command={commandInfo.authCommand.command} onRunInTerminal={!localTerminal || commandInfo.authCommand.runnable === false ? undefined : handleRunInTerminal} />
-                {localTerminal && isAuthError && !commandInfo?.hideAuthButton && commandInfo.authCommand.runnable !== false && (
-                  <button
-                    onClick={handleAuthInTerminal}
-                    className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium btn-brand rounded-md"
-                  >
-                    <TerminalSquare className="w-3.5 h-3.5" />
-                    Authenticate in terminal
-                  </button>
-                )}
               </div>
             )}
             {commandInfo?.fallbackCommand && (
@@ -519,51 +581,9 @@ export function ConnectionErrorView({ connection, onRetry, isRetrying, back, var
               </div>
             )}
           </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-3">
-            <button
-              onClick={onRetry}
-              disabled={isRetrying}
-              className="inline-flex items-center gap-2 px-4 py-2 btn-brand rounded-lg whitespace-nowrap"
-            >
-              {isRetrying ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Connecting...
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-4 h-4" />
-                  Retry Connection
-                </>
-              )}
-            </button>
-
-            {back && (
-              <button
-                onClick={back.onBack}
-                disabled={back.disabled}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-lg border border-theme-border bg-theme-surface text-theme-text-primary hover:bg-theme-hover disabled:opacity-50 whitespace-nowrap"
-              >
-                <ArrowLeft className="w-4 h-4" />
-                Back to {back.label}
-              </button>
-            )}
-
-            {connection.context && <ContextSwitcher triggerName="Switch context" />}
-          </div>
-
-          {isAuthError && variant === 'connection' && (
-            <p className="mt-4 text-xs text-theme-text-tertiary">
-              {isAuthRejected
-                ? 'Radar re-checks in the background — access changes are picked up automatically. Use Retry Connection to check immediately.'
-                : isAuthPluginStuck
-                  ? 'Radar re-checks in the background and reconnects when the credential plugin responds. Use Retry Connection to check immediately.'
-                  : 'Radar re-checks in the background and reconnects once credentials are refreshed. Use Retry Connection to check immediately.'}
-            </p>
-          )}
         </div>
       </div>
+      <div className="flex-[3_1_0] min-h-6" />
     </div>
   )
 }

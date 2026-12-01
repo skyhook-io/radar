@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +15,86 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+func TestSSEAdmissionEffects(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	t.Cleanup(k8s.SnapshotTestAdmissionHooks())
+	t.Cleanup(k8s.SetTestLocalMode())
+	k8s.RetireServingConnection()
+	var remembered []string
+	s := New(Config{RecordLastContext: func(name string) { remembered = append(remembered, name) }})
+	t.Cleanup(s.Stop)
+	b := s.broadcaster
+	b.registerConnectionStateCallback()
+	for _, tc := range []struct {
+		name        string
+		reason      k8s.AdmissionReason
+		switchID    string
+		contextData string
+		invalidates bool
+	}{
+		{name: "startup", reason: k8s.AdmissionStartup},
+		{name: "tracked switch", reason: k8s.AdmissionSwitch, switchID: "switch-1", contextData: `{"context":"target","switchId":"switch-1"}`, invalidates: true},
+		{name: "untracked switch", reason: k8s.AdmissionSwitch, contextData: `{"context":"target"}`, invalidates: true},
+		{name: "rescope", reason: k8s.AdmissionRescope, invalidates: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			build := k8s.InstallTestConnection("target", nil, nil, nil)
+			t.Cleanup(k8s.ResetAllSubsystems)
+			key := nsPreferenceKey("alice", "target")
+			s.nsPreferences.Store(key, []string{"old"})
+			s.seededPicks.Store(key, true)
+			s.yamlSchemaCache = map[string][]byte{"old": []byte("schema")}
+			events := make(chan SSEEvent, 4)
+			b.mu.Lock()
+			b.clients[events] = ClientInfo{}
+			b.mu.Unlock()
+			t.Cleanup(func() {
+				b.mu.Lock()
+				delete(b.clients, events)
+				b.mu.Unlock()
+			})
+			status := k8s.ConnectionStatus{State: k8s.StateConnected, Context: "target"}
+			var admitted bool
+			if tc.reason == k8s.AdmissionStartup {
+				admitted = k8s.AdmitStartup(t.Context(), build, status)
+			} else {
+				k8s.WithClusterConfiguration(func() {
+					admitted = k8s.Admit(t.Context(), build, status, tc.reason, tc.switchID)
+				})
+			}
+			if !admitted {
+				t.Fatal("admission was refused")
+			}
+			_, pick := s.nsPreferences.Load(key)
+			_, seeded := s.seededPicks.Load(key)
+			if pick == tc.invalidates || seeded == tc.invalidates || (len(s.yamlSchemaCache) == 0) != tc.invalidates {
+				t.Fatalf("after admission pick present = %t, seed present = %t, schemas = %d", pick, seeded, len(s.yamlSchemaCache))
+			}
+			wantFrames := 1
+			if tc.contextData != "" {
+				wantFrames++
+			}
+			if len(events) != wantFrames {
+				t.Fatalf("got %d SSE frames, want %d", len(events), wantFrames)
+			}
+			if tc.contextData != "" {
+				event := <-events
+				if event.Event != "context_changed" || string(event.Data.(json.RawMessage)) != tc.contextData {
+					t.Fatalf("first SSE frame = %s %s, want context_changed %s", event.Event, event.Data, tc.contextData)
+				}
+			}
+			event := <-events
+			var got k8s.ConnectionStatus
+			if err := json.Unmarshal(event.Data.(json.RawMessage), &got); event.Event != "connection_state" || err != nil || got.State != k8s.StateConnected || got.ConnectionID != build.ID() {
+				t.Fatalf("expected connected frame for %s, got %+v (decode error %v)", build.ID(), event, err)
+			}
+		})
+	}
+	if want := []string{"target", "target"}; !slices.Equal(remembered, want) {
+		t.Fatalf("recorded contexts = %v, want %v", remembered, want)
+	}
+}
 
 // The topology worker exists so that a multi-second topology build never runs
 // on the goroutine that drains the resource-change channel. These tests pin the
@@ -349,6 +430,22 @@ func drainForTopologyFrame(ch chan SSEEvent) bool {
 		default:
 			return found
 		}
+	}
+}
+
+func TestStoppedBroadcasterStartsNoChangeReader(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	cfg := k8score.CacheConfig{Client: fake.NewClientset(), ResourceTypes: map[string]bool{}}
+	stopped := NewSSEBroadcaster()
+	stopped.Stop()
+	adm := admitSSETestCache(t, cfg)
+	stopped.startAdmissionWorkers()
+
+	changes := adm.Connection().ResourceCache().ChangesRaw()
+	changes <- k8s.ResourceChange{Kind: "Pod", Name: "unread", Operation: "add"}
+	time.Sleep(50 * time.Millisecond)
+	if len(changes) != 1 {
+		t.Fatal("a stopped broadcaster started a reader that consumed the new admission's changes")
 	}
 }
 
