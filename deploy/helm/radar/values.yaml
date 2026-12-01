@@ -13,6 +13,9 @@ replicaCount: 1
 # null retains Radar's default ignored system namespaces. To include all
 # namespaces, set audit: {ignoredNamespaces: [], disabledChecks: []}.
 audit: null
+certificateExpiry:
+  # Empty: warn in the last quarter of validity (max 30 days). Set 1-100 to warn when that percent of validity is left; keep it below where your renewer renews.
+  warningPercent: ""
 # audit:
 #   ignoredNamespaces: [kube-system, kube-node-lease, kube-public, "*-system"]
 #   disabledChecks: [] # Check IDs from GET /api/audit -> checks

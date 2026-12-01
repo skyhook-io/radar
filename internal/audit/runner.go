@@ -52,6 +52,7 @@ func RunFromCache(cache *k8s.ResourceCache, namespaces []string, opts *RunOption
 	// Read consumers after storage coverage checks, so a snapshot taken before
 	// initial informer sync cannot be treated as evidence of absence.
 	input := CollectTypedInput(cache, namespaces)
+	input.CertificateExpiryPolicy = k8s.CertificateExpiryPolicy
 	if input.ServiceAccountsNamespace == "" {
 		input.ServiceAccountsNamespace = serviceAccountScopeNamespace(conn.CachedPermissionResult())
 	}

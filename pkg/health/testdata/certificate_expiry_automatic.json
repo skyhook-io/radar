@@ -1,0 +1,468 @@
+[
+  {
+    "name": "one year fresh",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 31536000,
+    "health": "healthy"
+  },
+  {
+    "name": "one year at default renewal",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 10512000,
+    "health": "healthy"
+  },
+  {
+    "name": "one year warning boundary",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2592000,
+    "health": "healthy"
+  },
+  {
+    "name": "one year warning",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2591999,
+    "health": "degraded"
+  },
+  {
+    "name": "one year High boundary",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604800,
+    "health": "degraded"
+  },
+  {
+    "name": "one year High",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604799,
+    "health": "unhealthy"
+  },
+  {
+    "name": "one year expired",
+    "lifetimeSeconds": 31536000,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "ninety days fresh",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 7776000,
+    "health": "healthy"
+  },
+  {
+    "name": "ninety days at default renewal",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 2592000,
+    "health": "healthy"
+  },
+  {
+    "name": "ninety days warning boundary",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 1944000,
+    "health": "healthy"
+  },
+  {
+    "name": "ninety days warning",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 1943999,
+    "health": "degraded"
+  },
+  {
+    "name": "ninety days High boundary",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 453600,
+    "health": "degraded"
+  },
+  {
+    "name": "ninety days High",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 453599,
+    "health": "unhealthy"
+  },
+  {
+    "name": "ninety days expired",
+    "lifetimeSeconds": 7776000,
+    "warningSeconds": 1944000,
+    "highSeconds": 453600,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "one day fresh",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 86400,
+    "health": "healthy"
+  },
+  {
+    "name": "one day at default renewal",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 28800,
+    "health": "healthy"
+  },
+  {
+    "name": "one day warning boundary",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 21600,
+    "health": "healthy"
+  },
+  {
+    "name": "one day warning",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 21599,
+    "health": "degraded"
+  },
+  {
+    "name": "one day High boundary",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 5040,
+    "health": "degraded"
+  },
+  {
+    "name": "one day High",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 5039,
+    "health": "unhealthy"
+  },
+  {
+    "name": "one day expired",
+    "lifetimeSeconds": 86400,
+    "warningSeconds": 21600,
+    "highSeconds": 5040,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "one hour fresh",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 3600,
+    "health": "healthy"
+  },
+  {
+    "name": "one hour at default renewal",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 1200,
+    "health": "healthy"
+  },
+  {
+    "name": "one hour warning boundary",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 900,
+    "health": "healthy"
+  },
+  {
+    "name": "one hour warning",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 899,
+    "health": "degraded"
+  },
+  {
+    "name": "one hour High boundary",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 210,
+    "health": "degraded"
+  },
+  {
+    "name": "one hour High",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 209,
+    "health": "unhealthy"
+  },
+  {
+    "name": "one hour expired",
+    "lifetimeSeconds": 3600,
+    "warningSeconds": 900,
+    "highSeconds": 210,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "twenty minutes fresh",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 1200,
+    "health": "healthy"
+  },
+  {
+    "name": "twenty minutes at default renewal",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 400,
+    "health": "healthy"
+  },
+  {
+    "name": "twenty minutes warning boundary",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 300,
+    "health": "healthy"
+  },
+  {
+    "name": "twenty minutes warning",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 299,
+    "health": "degraded"
+  },
+  {
+    "name": "twenty minutes High boundary",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 70,
+    "health": "degraded"
+  },
+  {
+    "name": "twenty minutes High",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 69,
+    "health": "unhealthy"
+  },
+  {
+    "name": "twenty minutes expired",
+    "lifetimeSeconds": 1200,
+    "warningSeconds": 300,
+    "highSeconds": 70,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "unknown lifetime fresh",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 3000000,
+    "health": "healthy"
+  },
+  {
+    "name": "unknown lifetime warning boundary",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2592000,
+    "health": "healthy"
+  },
+  {
+    "name": "unknown lifetime warning",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2591999,
+    "health": "degraded"
+  },
+  {
+    "name": "unknown lifetime High boundary",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604800,
+    "health": "degraded"
+  },
+  {
+    "name": "unknown lifetime High",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604799,
+    "health": "unhealthy"
+  },
+  {
+    "name": "unknown lifetime expired",
+    "lifetimeSeconds": null,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "invalid lifetime fresh",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 3000000,
+    "health": "healthy"
+  },
+  {
+    "name": "invalid lifetime warning boundary",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2592000,
+    "health": "healthy"
+  },
+  {
+    "name": "invalid lifetime warning",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 2591999,
+    "health": "degraded"
+  },
+  {
+    "name": "invalid lifetime High boundary",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604800,
+    "health": "degraded"
+  },
+  {
+    "name": "invalid lifetime High",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 604799,
+    "health": "unhealthy"
+  },
+  {
+    "name": "invalid lifetime expired",
+    "lifetimeSeconds": -60,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 0,
+    "health": "unhealthy"
+  },
+  {
+    "name": "1 percent fresh",
+    "lifetimeSeconds": 36000,
+    "warningPercent": 1,
+    "warningSeconds": 360,
+    "highSeconds": 84,
+    "remainingSeconds": 36000,
+    "health": "healthy"
+  },
+  {
+    "name": "1 percent warning",
+    "lifetimeSeconds": 36000,
+    "warningPercent": 1,
+    "warningSeconds": 360,
+    "highSeconds": 84,
+    "remainingSeconds": 359,
+    "health": "degraded"
+  },
+  {
+    "name": "20 percent fresh",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 20,
+    "warningSeconds": 720,
+    "highSeconds": 168,
+    "remainingSeconds": 3600,
+    "health": "healthy"
+  },
+  {
+    "name": "20 percent warning",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 20,
+    "warningSeconds": 720,
+    "highSeconds": 168,
+    "remainingSeconds": 719,
+    "health": "degraded"
+  },
+  {
+    "name": "50 percent fresh",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 50,
+    "warningSeconds": 1800,
+    "highSeconds": 420,
+    "remainingSeconds": 3600,
+    "health": "healthy"
+  },
+  {
+    "name": "50 percent warning",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 50,
+    "warningSeconds": 1800,
+    "highSeconds": 420,
+    "remainingSeconds": 1799,
+    "health": "degraded"
+  },
+  {
+    "name": "100 percent fresh",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 100,
+    "warningSeconds": 3600,
+    "highSeconds": 840,
+    "remainingSeconds": 3600,
+    "health": "healthy"
+  },
+  {
+    "name": "100 percent warning",
+    "lifetimeSeconds": 3600,
+    "warningPercent": 100,
+    "warningSeconds": 3600,
+    "highSeconds": 840,
+    "remainingSeconds": 3599,
+    "health": "degraded"
+  },
+  {
+    "name": "percentage still capped",
+    "lifetimeSeconds": 31536000,
+    "warningPercent": 100,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 3000000,
+    "health": "healthy"
+  },
+  {
+    "name": "percentage unknown lifetime fallback",
+    "lifetimeSeconds": null,
+    "warningPercent": 20,
+    "warningSeconds": 2592000,
+    "highSeconds": 604800,
+    "remainingSeconds": 3000000,
+    "health": "healthy"
+  }
+]

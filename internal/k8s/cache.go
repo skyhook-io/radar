@@ -31,6 +31,7 @@ import (
 	toolscache "k8s.io/client-go/tools/cache"
 
 	"github.com/skyhook-io/radar/internal/timeline"
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/k8score"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/topology"
@@ -44,6 +45,10 @@ var DebugEvents bool
 // --list-page-size flag). Opt-in hardening for very large clusters where
 // WatchList streaming isn't available; 0 keeps the standard behavior.
 var ListPageSize int64
+
+// CertificateExpiryPolicy decides when certificate expiry is a warning or High
+// (--certificate-warning-percent). Set once at startup; changes need a restart.
+var CertificateExpiryPolicy health.CertificateExpiryPolicy
 
 // ForceNamespaceScope pins all namespaced informer caches to one namespace.
 // Cluster-scoped resources still use cluster-wide informers.

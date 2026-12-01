@@ -99,6 +99,11 @@ describe('tlsLine expiry boundary', () => {
     expect(tlsLine(at(14.5), now).text).toContain('expires in 14d')
     expect(tlsLine(at(13.9), now).severity).toBe('warning')
   })
+  it('uses the window the server sends for a short-lived certificate', () => {
+    const sevenDay = (days: number) => ({ ...at(days), warningSeconds: 1.75 * 86400 }) // a quarter of 7 days
+    expect(tlsLine(sevenDay(3), now).severity).toBeUndefined()
+    expect(tlsLine(sevenDay(1), now).severity).toBe('warning')
+  })
   it('says a certificate that just expired expired today', () => {
     const line = tlsLine(at(-0.2), now)
     expect(line.severity).toBe('error')

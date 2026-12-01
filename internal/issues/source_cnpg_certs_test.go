@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/skyhook-io/radar/pkg/health"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
@@ -43,7 +44,7 @@ func TestCNPGCertificateExpiryIssues(t *testing.T) {
 			"garbage":             "not a time",            // unknown: no issue
 		}}},
 	)
-	got := detectCNPGCertificateIssues(cnpgClusterGVR, "Cluster", u, now)
+	got := detectCNPGCertificateIssues(cnpgClusterGVR, "Cluster", u, now, health.CertificateExpiryPolicy{})
 	bySecret := map[string]Issue{}
 	for _, i := range got {
 		bySecret[strings.TrimPrefix(i.Fingerprint, "CNPGCertificateExpiring/")] = i

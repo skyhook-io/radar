@@ -9,6 +9,7 @@ import (
 	"k8s.io/client-go/metadata"
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/internal/k8s"
 )
 
 // GET /api/cnpg/clusters/{namespace}/{name}/ha: the facts that decide whether
@@ -36,5 +37,10 @@ func (s *Server) handleCNPGClusterHA(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster client not available")
 		return
 	}
-	s.writeJSON(w, reader.ClusterHA(r.Context(), cnpgsvc.HAClients{Typed: typed, Dynamic: dyn, Metadata: meta}, cache, cluster, time.Now().UTC()))
+	result := reader.ClusterHA(r.Context(), cnpgsvc.HAClients{Typed: typed, Dynamic: dyn, Metadata: meta}, cache, cluster, time.Now().UTC())
+	windows := k8s.CertificateExpiryPolicy.Windows()
+	for i := range result.Certificates {
+		result.Certificates[i].ExpiryPolicy = &windows
+	}
+	s.writeJSON(w, result)
 }

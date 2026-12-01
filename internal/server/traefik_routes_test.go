@@ -51,14 +51,16 @@ func tRule(match string, services []string, middlewares ...string) map[string]an
 
 func boolp(b bool) *bool { return &b }
 
+type tCert struct {
+	state    string
+	from, at *time.Time
+}
+
 type tFixture struct {
 	refs     map[string][]k8s.TraefikRuleRefs
 	services map[string]*corev1.Service
 	pods     map[string][]*corev1.Pod
-	cert     map[string]struct {
-		state string
-		at    *time.Time
-	}
+	cert     map[string]tCert
 	denyRead bool
 	hidden   map[string]bool
 }
@@ -79,12 +81,12 @@ func (f tFixture) input(routes ...*unstructured.Unstructured) traefikRoutesInput
 			return s, ok
 		},
 		Pods: func(ns string, sel labels.Selector) ([]*corev1.Pod, error) { return f.pods[ns], nil },
-		Cert: func(ns, name string) (string, *time.Time) {
+		Cert: func(ns, name string) (string, *time.Time, *time.Time) {
 			c, ok := f.cert[ns+"/"+name]
 			if !ok {
-				return "notFound", nil
+				return "notFound", nil, nil
 			}
-			return c.state, c.at
+			return c.state, c.from, c.at
 		},
 		Now:   time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC),
 		Limit: 5000,
@@ -213,20 +215,21 @@ func TestBuildTraefikRoutesTLS(t *testing.T) {
 		notAft *time.Time
 		mode   string
 		want   string
+		from   *time.Time
 	}{
-		{"expiring", map[string]any{"secretName": "s"}, "read", at(72 * time.Hour), "secret", "cert_expiring"},
-		{"expired", map[string]any{"secretName": "s"}, "read", at(-time.Hour), "secret", "cert_expired"},
-		{"fine", map[string]any{"secretName": "s"}, "read", at(30 * 24 * time.Hour), "secret", ""},
-		{"denied", map[string]any{"secretName": "s"}, "denied", nil, "secret", ""},
-		{"resolver", map[string]any{"certResolver": "le"}, "", nil, "resolver", ""},
-		{"default", map[string]any{}, "", nil, "default", ""},
-		{"none", nil, "", nil, "none", ""},
+		{"expiring", map[string]any{"secretName": "s"}, "read", at(72 * time.Hour), "secret", "cert_expiring", nil},
+		{"expired", map[string]any{"secretName": "s"}, "read", at(-time.Hour), "secret", "cert_expired", nil},
+		{"fine", map[string]any{"secretName": "s"}, "read", at(30 * 24 * time.Hour), "secret", "", nil},
+		// A 7-day certificate warns with a quarter of its life left, not at 14 days.
+		{"short-lived fresh", map[string]any{"secretName": "s"}, "read", at(72 * time.Hour), "secret", "", at(-96 * time.Hour)},
+		{"short-lived late", map[string]any{"secretName": "s"}, "read", at(24 * time.Hour), "secret", "cert_expiring", at(-144 * time.Hour)},
+		{"denied", map[string]any{"secretName": "s"}, "denied", nil, "secret", "", nil},
+		{"resolver", map[string]any{"certResolver": "le"}, "", nil, "resolver", "", nil},
+		{"default", map[string]any{}, "", nil, "default", "", nil},
+		{"none", nil, "", nil, "none", "", nil},
 	}
 	for _, c := range cases {
-		f := tFixture{cert: map[string]struct {
-			state string
-			at    *time.Time
-		}{"shop/s": {c.state, c.notAft}}}
+		f := tFixture{cert: map[string]tCert{"shop/s": {c.state, c.from, c.notAft}}}
 		rows, _, _ := buildTraefikRoutes(f.input(tRoute("shop", "ui", nil, c.tls, tRule("Host(`ui`)", nil))))
 		tls := rows[0].TLS
 		if tls.Mode != c.mode || (c.want != "" && !hasProblem(rows[0], c.want)) || (c.want == "" && (hasProblem(rows[0], "cert_expiring") || hasProblem(rows[0], "cert_expired"))) {

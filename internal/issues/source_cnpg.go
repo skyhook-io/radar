@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/cnpg"
 	"github.com/skyhook-io/radar/pkg/conditions"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -136,7 +137,7 @@ func cnpgSuppressesGenericConditions(group, kind string, u *unstructured.Unstruc
 func detectCNPGIssues(gvr schema.GroupVersionResource, kind string, u *unstructured.Unstructured) []Issue {
 	switch kind {
 	case "Cluster":
-		return append(detectCNPGClusterIssues(gvr, kind, u), detectCNPGCertificateIssues(gvr, kind, u, time.Now())...)
+		return append(detectCNPGClusterIssues(gvr, kind, u), detectCNPGCertificateIssues(gvr, kind, u, time.Now(), k8s.CertificateExpiryPolicy)...)
 	case "Backup":
 		return detectCNPGBackupIssues(gvr, kind, u)
 	case "Database", "Publication", "Subscription", "DatabaseRole":

@@ -1,6 +1,40 @@
 # Configuration
 
-This document covers Radar's command-line flags and cluster connection behavior. The [CLI reference](https://radarhq.io/docs/configuration/cli) on the docs site covers subcommands.
+## TLS certificate expiry warnings
+
+Radar warns when a certificate is in the last quarter of its validity, capped at 30 days. High starts at 7/30 of that warning window.
+
+| Certificate lifetime | Warning | High |
+|---|---|---|
+| 1 year | 30 days left | 7 days left |
+| 90 days | 22.5 days left | 5.25 days left |
+| 1 day | 6 hours left | 1 hour 24 minutes left |
+| 1 hour | 15 minutes left | 3.5 minutes left |
+
+cert-manager and step-ca start renewing by default when a third of the lifetime is left, so their certificates stay green while renewal works. If one of them shows a warning, its renewal is at least a twelfth of its lifetime late.
+
+Lifetime comes from the issued certificate's start and expiry dates, including cert-manager status. When a start date is missing, Radar warns at 30 days and raises High at 7 days. Expired certificates are always High.
+
+### If your renewer renews later
+
+Some tools renew closer to expiry. The VCert Playbook, for example, renews by default when 10% of the lifetime is left. With the default, those certificates show a warning on every renewal cycle. Set the warning below the point where your tool renews:
+
+```bash
+radar --certificate-warning-percent=5
+```
+
+The value is the percentage of total lifetime left, a whole number from 1 to 100. The 30-day cap still applies, and High follows automatically. The same setting is `certificateWarningPercent` in config.json (a string such as `"5"`) and `RADAR_CERTIFICATE_WARNING_PERCENT` in the environment. A flag overrides the environment variable, which overrides the file. `auto` restores the default. Restart Radar after changing it. Radar refuses to start with an invalid value.
+
+For Helm, including Cloud-connected agents, set it on the Radar chart:
+
+```yaml
+certificateExpiry:
+  warningPercent: 5
+```
+
+The setting applies to every certificate the Radar process reads. Lowering it also shortens the notice for certificates someone renews by hand.
+
+Live TLS Issues for served Ingress and Gateway certificates use the same warning window, capped at 24 hours. Traefik routes warn at 14 days, or at the certificate's own warning window when that is shorter. CNPG certificates you supply report only an expiry date, so they use the 30-day and 7-day windows.
 
 ## CLI flags
 

@@ -6,22 +6,29 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
-	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"math/big"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/skyhook-io/radar/pkg/health"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// A one-year certificate keeps the capped 30-day warning and 7-day High.
 func expiryTestPEM(t *testing.T, expiry time.Time) []byte {
+	return expiryTestValidityPEM(t, expiry.Add(-365*24*time.Hour), expiry)
+}
+
+func expiryTestValidityPEM(t *testing.T, start, expiry time.Time) []byte {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: expiry.Add(-90 * 24 * time.Hour), NotAfter: expiry}
+	cert := &x509.Certificate{SerialNumber: big.NewInt(1), NotBefore: start, NotAfter: expiry}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
 		t.Fatal(err)
@@ -47,7 +54,7 @@ func TestTLSCertificateExpiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			sec := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: "tls", Namespace: "test"}, Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": expiryTestPEM(t, now.Add(tc.remaining)), "tls.key": []byte("must-not-appear")}}
 			tr := newEvalTracker()
-			fs := checkTLSCertificateExpiry(tr, []*corev1.Secret{sec}, now)
+			fs := checkTLSCertificateExpiry(tr, []*corev1.Secret{sec}, now, health.CertificateExpiryPolicy{})
 			r := buildResults(fs, tr, nil)
 			failed := 0
 			if tc.severity != "" {
@@ -97,7 +104,7 @@ func TestTLSCertificateExpiryEligibility(t *testing.T) {
 	}
 	t.Run("chain uses leaf only", func(t *testing.T) {
 		data := append(expiryTestPEM(t, now.Add(60*24*time.Hour)), valid...)
-		fs := checkTLSCertificateExpiry(newEvalTracker(), []*corev1.Secret{{Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": data}}}, now)
+		fs := checkTLSCertificateExpiry(newEvalTracker(), []*corev1.Secret{{Type: corev1.SecretTypeTLS, Data: map[string][]byte{"tls.crt": data}}}, now, health.CertificateExpiryPolicy{})
 		if len(fs) != 0 {
 			t.Fatal(fs)
 		}

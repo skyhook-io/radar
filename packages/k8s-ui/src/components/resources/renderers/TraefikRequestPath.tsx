@@ -48,7 +48,9 @@ export function tlsLine(tls: TraefikTLSFact, now = Date.now()): { text: string; 
         const ago = Math.floor(-left / DAY)
         return { text: `${secret}: certificate expired ${ago === 0 ? 'today' : `${ago}d ago`}`, severity: 'error' }
       }
-      return { text: `${secret}: certificate expires in ${Math.floor(left / DAY)}d`, severity: left <= EXPIRING_WITHIN ? 'warning' : undefined }
+      // Older agents don't send warningSeconds; they warned at 14 days.
+      const warnWithin = tls.warningSeconds != null ? tls.warningSeconds * 1000 : EXPIRING_WITHIN
+      return { text: `${secret}: certificate expires in ${Math.floor(left / DAY)}d`, severity: left <= warnWithin ? 'warning' : undefined }
     }
     case 'denied': return { text: `${secret}: no access to Secrets in this namespace` }
     case 'notFound': return { text: `${secret}: not found; Traefik serves another certificate from its TLS store`, severity: 'warning' }

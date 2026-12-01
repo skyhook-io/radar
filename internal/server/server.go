@@ -1694,6 +1694,8 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	responseCaps := *caps
+	certificateWindows := k8s.CertificateExpiryPolicy.Windows()
+	responseCaps.CertificateExpiryPolicy = &certificateWindows
 	caps = &responseCaps
 
 	caps.MCPEnabled = s.mcpEnabled()
@@ -3247,7 +3249,8 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		// Pass the already-fetched resource so ManagedBy synthesis
 		// disambiguates by group (avoids kind/plural collisions like Knative
 		// Service vs core Service).
-		read := topology.ResourceWithRelationships{Resource: resource}
+		certificateWindows := k8s.CertificateExpiryPolicy.Windows()
+		read := topology.ResourceWithRelationships{Resource: resource, CertificateExpiryPolicy: &certificateWindows}
 		if !objectOnly {
 			read.Relationships = s.relationshipsFor(r, resource)
 			read.RelatedFindings = issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) })
@@ -3487,15 +3490,18 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 
 	// Pass the already-fetched resource so ManagedBy synthesis uses the
 	// authoritative object instead of a group-blind kind/name lookup.
+	certificateWindows := k8s.CertificateExpiryPolicy.Windows()
 	response := topology.ResourceWithRelationships{
-		RelatedFindings: issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
-		Resource:        resource,
-		Relationships:   s.relationshipsFor(r, resource),
-		HPADiagnosis:    hpaDiagnosisFor(resource),
+		CertificateExpiryPolicy: &certificateWindows,
+		RelatedFindings:         issues.CachedStrimziEvidence(k8s.BoundOrCurrent(r.Context()), resource, s.issueRelatedResourceAccess(r), func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) }),
+		Resource:                resource,
+		Relationships:           s.relationshipsFor(r, resource),
+		HPADiagnosis:            hpaDiagnosisFor(resource),
 	}
 
 	if secret, ok := resource.(*corev1.Secret); ok {
 		response.CertificateInfo = topology.ParseSecretCertificates(secret)
+		applyCertificateExpiryPolicy(response.CertificateInfo)
 	}
 
 	if readCache(conn) != cache {
@@ -6070,6 +6076,7 @@ func (s *Server) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 		resp.File.KubecostClusterID, resp.Effective.KubecostClusterID = cost.ClusterID, cost.ClusterID
 		resp.KubecostAPIKeySet, resp.KubecostEnvManaged, resp.KubecostEnvError = cost.SecretSet, cost.State == "launch", cost.Error
 	}
+	resp.Effective.CertificateWarningPercent = k8s.CertificateExpiryPolicy.Setting()
 	s.writeJSON(w, resp)
 }
 
@@ -6088,6 +6095,10 @@ func (s *Server) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	var updated config.Config
 	if err := json.NewDecoder(r.Body).Decode(&updated); err != nil {
 		s.writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if _, err := updated.CertificateExpiryPolicy(); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := config.ValidateMCPFile(updated); err != nil {
