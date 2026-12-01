@@ -64,8 +64,10 @@ func RecentRunningCodeChanges(ctx context.Context, store timeline.EventStore, cl
 			if !ok {
 				continue
 			}
+			// Rows with no digest (rebuilt by tag) stay: as a container's newest
+			// change they mean no recorded row can date what runs now.
 			var change RunningCodeChange
-			if !remarshal(field.NewValue, &change.New) || change.New.Digest == "" {
+			if !remarshal(field.NewValue, &change.New) {
 				continue
 			}
 			remarshal(field.OldValue, &change.Old)

@@ -119,6 +119,38 @@ func TestWorkloadSource_RunningSinceFromRecordedChange(t *testing.T) {
 	}
 }
 
+func TestWorkloadSource_RunningSinceAfterRestartAndTaggedRollback(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", nil)
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+	// The running ReplicaSet was reused by the rollback, so it can't date the digest either.
+	rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "6", "deployment.kubernetes.io/revision-history": "4"}
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+
+	store := useMemoryTimeline(t)
+	liveAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
+	for _, row := range []timeline.TimelineEvent{
+		// Seen live: this digest started.
+		codeChangeRow("live", string(dep.UID), "app", liveAt, k8s.RunningCodeSide{Digest: digestRef}),
+		// Rebuilt after a restart, by tag: moved away, then rolled back to it.
+		codeChangeRow("rebuilt-away", string(dep.UID), "app", liveAt.Add(24*time.Hour),
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4", Reconstructed: true},
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3"}),
+		codeChangeRow("rebuilt-back", string(dep.UID), "app", liveAt.Add(30*time.Hour),
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3", Reconstructed: true, ApproximateTime: true},
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4"}),
+	} {
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+	}
+
+	img := getWorkloadSource(t).Images[0]
+	if img.RunningSince != "" || img.RunningSinceFrom != "" || img.Previous != nil {
+		t.Fatalf("row = %+v: the newest change names no digest, so the older live row must not date it", img)
+	}
+}
+
 // serveWorkloadGET is an API server that answers GETs of one Deployment and
 // records the identity each GET impersonated. denied users get 403.
 func serveWorkloadGET(t *testing.T, dep *appsv1.Deployment, denied ...string) (*rest.Config, func() []string) {

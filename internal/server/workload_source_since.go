@@ -51,12 +51,10 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 		if row.Digest == "" {
 			continue
 		}
-		if c, ok := latest[row.Container]; ok && k8s.SameImageDigest(c.New.Digest, row.Digest) {
-			// The change is known only to have happened after its row's time,
-			// and its ReplicaSet was reused, so neither rule can date it.
-			if c.New.ApproximateTime {
-				continue
-			}
+		// Only the container's newest change may date it. One that names no
+		// digest, another digest, or only a lower bound for its time leaves
+		// the recorded rule without an answer; an older row would be stale.
+		if c, ok := latest[row.Container]; ok && !c.New.ApproximateTime && k8s.SameImageDigest(c.New.Digest, row.Digest) {
 			row.RunningSince = c.At.UTC().Format(time.RFC3339)
 			row.RunningSinceFrom = images.RunningSinceRecorded
 			if len(c.Old) > 0 {
