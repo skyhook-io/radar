@@ -50,6 +50,7 @@ export function ResourceDetailDrawer(props: ResourceDetailDrawerProps) {
           onBack={onBack ?? (() => {})}
           onNavigateToResource={onNavigateToResource}
           onCollapseToDrawer={onCollapseToDrawer}
+          shareLink="drawer"
         />
         </div>
         </div>

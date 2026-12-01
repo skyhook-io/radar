@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { useHref } from 'react-router-dom'
+import { clsx } from 'clsx'
+import { Check, ExternalLink, Link as LinkIcon, X } from 'lucide-react'
+import { copyText } from '@skyhook-io/k8s-ui/utils/clipboard'
+import { useCapabilities, useClusterInfo, useCloudInstallDiscover } from '../../api/client'
+import { recordUsageEvent } from '../../api/usage-data'
+import { useConnection } from '../../context/ConnectionContext'
+import { useAnimatedUnmount } from '../../hooks/useAnimatedUnmount'
+import { Tooltip } from '../ui/Tooltip'
+import { TRANSITION_MENU, overlayExitMs, overlayTransitionStyle } from '../../utils/animation'
+import { useCloudHintsEnabled } from '../cloudHints/cloudHints'
+import { openShareInCloud } from './openShareInCloud'
+import { cloudViewUrl, hideCloudShare, isCloudShareHidden, isLoopbackHostname, subscribeCloudShareHidden, type ShareSubject } from './shareLink'
+
+const COPIED_MS = 1500
+const MENU_WIDTH = 288
+
+/**
+ * Whether the share menu offers Radar Cloud. Only where a copied link can't
+ * reach a teammate: Radar runs on this computer and the browser opened it on a
+ * loopback name. A shared install's link already works for the team, so it gets
+ * no Radar Cloud option. The server still decides whether there is anything to
+ * point at (the cloudConnect capability), embedded hosts never show it, and a
+ * person who hid it never sees it again.
+ */
+export function useShareCloudOption(): { available: boolean; hide: () => void } {
+  const hintsEnabled = useCloudHintsEnabled()
+  const capabilities = useCapabilities()
+  const hidden = useSyncExternalStore(subscribeCloudShareHidden, isCloudShareHidden, () => false)
+  const available =
+    hintsEnabled &&
+    !hidden &&
+    capabilities.data?.deployment?.mode === 'local' &&
+    typeof window !== 'undefined' &&
+    isLoopbackHostname(window.location.hostname)
+  return { available, hide: hideCloudShare }
+}
+
+interface ShareLinkButtonProps {
+  /** Router-relative path and query this link opens. */
+  path: string
+  /** What the link points at, for the Radar Cloud dialog. */
+  subject: ShareSubject | null
+  /** Icon size: 'md' matches the drawer's header icons, 'sm' an issue row. */
+  size?: 'sm' | 'md'
+}
+
+/**
+ * Copies a link to what's on screen. Where the link only works on this computer
+ * it opens a small menu that also offers Radar Cloud; everywhere else one click
+ * copies. Nothing here shows until the person clicks it.
+ */
+export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonProps) {
+  const href = useHref(path)
+  const url = typeof window === 'undefined' ? href : new URL(href, window.location.origin).toString()
+  const cloud = useShareCloudOption()
+  const [open, setOpen] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  const menuId = useId()
+  const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('menu'))
+
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), COPIED_MS)
+    return () => clearTimeout(t)
+  }, [copied])
+
+  const close = useCallback((restoreFocus: boolean) => {
+    setOpen(false)
+    setCopyFailed(false)
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    const place = () => {
+      const rect = triggerRef.current?.getBoundingClientRect()
+      if (!rect) return
+      setAnchor({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) })
+    }
+    place()
+    window.addEventListener('resize', place)
+    window.addEventListener('scroll', place, true)
+    return () => {
+      window.removeEventListener('resize', place)
+      window.removeEventListener('scroll', place, true)
+    }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (menuRef.current?.contains(target) || triggerRef.current?.contains(target)) return
+      close(false)
+    }
+    // Capture phase, consumed: the Escape that closes this menu must not also
+    // close the drawer underneath.
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      e.preventDefault()
+      e.stopPropagation()
+      close(true)
+    }
+    document.addEventListener('mousedown', onDown)
+    document.addEventListener('keydown', onKey, true)
+    return () => {
+      document.removeEventListener('mousedown', onDown)
+      document.removeEventListener('keydown', onKey, true)
+    }
+  }, [open, close])
+
+  // The menu is inert until its entrance starts, and an inert element refuses
+  // focus, so the first item is focused once it is live.
+  useEffect(() => {
+    if (!open || !isOpen) return
+    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"], input')
+    first?.focus({ preventScroll: true })
+  }, [open, isOpen])
+
+  const copy = async () => {
+    const ok = await copyText(url)
+    if (ok) {
+      recordUsageEvent({ type: 'ui', name: 'share:copy-link' })
+      setCopied(true)
+      close(false)
+      return
+    }
+    // The browser refused the clipboard: show the link to copy by hand.
+    setCopyFailed(true)
+    setOpen(true)
+  }
+
+  const onTrigger = () => {
+    if (open) {
+      close(false)
+      return
+    }
+    if (cloud.available) setOpen(true)
+    else void copy()
+  }
+
+  const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])
+    if (!items.length) return
+    e.preventDefault()
+    const at = items.indexOf(document.activeElement as HTMLElement)
+    const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at - 1 + items.length) % items.length
+    items[next]?.focus()
+  }
+
+  const label = cloud.available ? 'Share' : 'Copy link'
+  const iconClass = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'
+
+  return (
+    <>
+      <Tooltip content={copied ? 'Link copied' : label} delay={150} position="bottom">
+        <button
+          ref={triggerRef}
+          type="button"
+          aria-label={label}
+          aria-haspopup={cloud.available ? 'menu' : undefined}
+          aria-expanded={cloud.available ? open : undefined}
+          aria-controls={open ? menuId : undefined}
+          onClick={(e) => {
+            // Inside an issue row the header toggles on click.
+            e.stopPropagation()
+            onTrigger()
+          }}
+          className={clsx(
+            'rounded text-theme-text-secondary hover:bg-theme-elevated hover:text-theme-text-primary',
+            size === 'sm' ? 'p-1' : 'p-1.5',
+          )}
+        >
+          {copied ? <Check className={clsx(iconClass, 'text-green-400')} /> : <LinkIcon className={iconClass} />}
+        </button>
+      </Tooltip>
+      <span className="sr-only" aria-live="polite">{copied ? 'Link copied' : ''}</span>
+      {shouldRender && anchor && createPortal(
+        <div
+          ref={menuRef}
+          id={menuId}
+          role="menu"
+          aria-label={label}
+          inert={!isOpen || undefined}
+          // React events bubble through the portal to the issue row header.
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={onMenuKeyDown}
+          style={{ position: 'fixed', top: anchor.top, right: anchor.right, width: MENU_WIDTH, ...overlayTransitionStyle(isOpen, 'menu') }}
+          className={clsx(
+            'z-[130] origin-top-right rounded-lg border border-theme-border bg-theme-surface p-1 shadow-theme-lg',
+            TRANSITION_MENU,
+            isOpen ? 'scale-100 opacity-100' : 'pointer-events-none scale-95 opacity-0',
+          )}
+        >
+          {copyFailed ? (
+            <div className="px-2.5 py-2">
+              <p className="text-xs text-theme-text-secondary">Radar couldn't copy the link. Copy it here:</p>
+              <input
+                readOnly
+                value={url}
+                aria-label="Link"
+                onFocus={(e) => e.currentTarget.select()}
+                className="mt-1.5 w-full rounded-md border border-theme-border bg-theme-elevated px-2 py-1 font-mono text-xs text-theme-text-primary"
+              />
+            </div>
+          ) : (
+            <button type="button" role="menuitem" onClick={() => void copy()} className={ITEM_CLASS}>
+              <span className="block text-sm font-medium text-theme-text-primary">Copy local link</span>
+              <span className="block text-xs text-theme-text-tertiary">Works on this computer only ({window.location.host})</span>
+            </button>
+          )}
+          {cloud.available && (
+            <CloudShareItem
+              path={path}
+              onOpenCloud={() => {
+                recordUsageEvent({ type: 'ui', name: 'share:cloud' })
+                close(false)
+              }}
+              onConnect={(context) => openShareInCloud(subject, context)}
+              onHide={() => {
+                cloud.hide()
+                menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+              }}
+            />
+          )}
+        </div>,
+        document.body,
+      )}
+    </>
+  )
+}
+
+/**
+ * The Radar Cloud item. Mounted only inside the open menu, so the lookup below
+ * runs when someone opens it: the same one the Radar Cloud dialog makes, which
+ * lets a cluster that is already connected open this view there directly.
+ */
+function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string; onOpenCloud: () => void; onConnect: (context?: string) => void; onHide: () => void }) {
+  const capabilities = useCapabilities()
+  const clusterInfo = useClusterInfo()
+  const clusterConnected = useConnection().connection.state === 'connected'
+  const discovered = useCloudInstallDiscover(capabilities.data?.cloudConnect?.lane === 'driver' && clusterConnected, clusterInfo.data?.context)
+  const clusterUrl = discovered.isError ? undefined : discovered.data?.connected[0]?.clusterUrl
+  const cloudHref = clusterUrl ? cloudViewUrl(clusterUrl, path) : null
+
+  return (
+    <div className="relative">
+      {cloudHref ? (
+        <a role="menuitem" href={cloudHref} target="_blank" rel="noopener noreferrer" onClick={onOpenCloud} className={clsx(ITEM_CLASS, 'pr-9')}>
+          <span className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
+            Open in Radar Cloud <ExternalLink className="h-3 w-3 text-theme-text-tertiary" aria-hidden />
+          </span>
+          <span className="block text-xs text-theme-text-tertiary">This view, where your team can open it</span>
+        </a>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onOpenCloud()
+            onConnect(clusterInfo.data?.context)
+          }}
+          className={clsx(ITEM_CLASS, 'pr-9')}
+        >
+          <span className="block text-sm font-medium text-theme-text-primary">Get a team link</span>
+          <span className="block text-xs text-theme-text-tertiary">Connect this cluster to Radar Cloud to share any view</span>
+        </button>
+      )}
+      <Tooltip content="Don't show this again" delay={150} position="left" wrapperClassName="absolute right-1.5 top-2">
+        <button
+          type="button"
+          aria-label="Don't show Radar Cloud here again"
+          onClick={onHide}
+          className="rounded p-1 text-theme-text-tertiary hover:bg-theme-hover hover:text-theme-text-secondary"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      </Tooltip>
+    </div>
+  )
+}
+
+const ITEM_CLASS =
+  'block w-full rounded-md px-2.5 py-2 text-left transition-colors hover:bg-theme-hover focus-visible:bg-theme-hover focus-visible:outline-none'
