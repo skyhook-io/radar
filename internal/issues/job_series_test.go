@@ -102,10 +102,12 @@ func TestJobSeries_GeneratedSegment(t *testing.T) {
 	cases := map[string]bool{
 		"1796082323462": true,  // velero ms timestamp
 		"29012345":      true,  // CronJob run number
-		"84cfd45c44":    true,  // hex hash
+		"20261201":      true,  // date
+		"84cfd45c44":    true,  // trivy hash (random alphabet)
 		"x7k2b":         true,  // generateName suffix
 		"bcdfg":         true,  // generateName suffix with no digit
-		"1234567":       false, // too short for digits/hex, has 0/1/3
+		"1234567":       false, // too short for digits, has 0/1/3
+		"a1b2c3d4":      false, // hex ID: a tenant or a commit
 		"abcdefab":      false, // hex without a digit
 		"tenant12345":   false,
 		"server":        false,
