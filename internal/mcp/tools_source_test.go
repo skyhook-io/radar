@@ -1776,3 +1776,13 @@ func TestProjectMCPFactsKeepSuspectBecause(t *testing.T) {
 		t.Errorf("projectMCPRevision suspectBecause = %q", got)
 	}
 }
+
+func TestProjectMCPWorkloadSourceKeepsTemplateContainers(t *testing.T) {
+	proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+		Images:             []images.ImageSource{{Container: "app", Kind: images.ContainerKindContainer, Pods: 1}},
+		TemplateContainers: []string{"app", "migrate"},
+	})
+	if len(proj.TemplateContainers) != 2 || proj.TemplateContainers[0] != "app" {
+		t.Fatalf("templateContainers = %v, want [app migrate]", proj.TemplateContainers)
+	}
+}

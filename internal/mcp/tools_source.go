@@ -45,6 +45,9 @@ type mcpWorkloadSource struct {
 	OmittedRows       int                       `json:"omittedRows,omitempty"`
 	Deployment        *mcpDeployment            `json:"deployment,omitempty"`
 	DeploymentUnknown *gitops.DeploymentUnknown `json:"deploymentUnknown,omitempty"`
+	// TemplateContainers lets an agent tell the workload's own containers from
+	// ones injected into its Pods (a mesh proxy) when comparing environments.
+	TemplateContainers []string `json:"templateContainers,omitempty"`
 }
 
 type mcpImageSource struct {
@@ -189,10 +192,11 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 	}
 
 	proj := &mcpWorkloadSource{
-		Workload:    resp.Workload,
-		ObservedAt:  resp.ObservedAt,
-		Images:      rows,
-		OmittedRows: len(resp.Images) - limit,
+		Workload:           resp.Workload,
+		ObservedAt:         resp.ObservedAt,
+		Images:             rows,
+		OmittedRows:        len(resp.Images) - limit,
+		TemplateContainers: resp.TemplateContainers,
 	}
 	if resp.Deployment != nil {
 		dep := resp.Deployment
