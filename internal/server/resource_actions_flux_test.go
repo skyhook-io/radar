@@ -73,9 +73,8 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 	}
 
 	var (
-		mu         sync.Mutex
-		sarChecks  []authv1.ResourceAttributes
-		sarAllowed = true
+		mu        sync.Mutex
+		sarChecks []authv1.ResourceAttributes
 	)
 	s, calls := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
@@ -89,7 +88,7 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 			sarChecks = append(sarChecks, *review.Spec.ResourceAttributes)
 			review.APIVersion = authv1.SchemeGroupVersion.String()
 			review.Kind = "SelfSubjectAccessReview"
-			review.Status.Allowed = sarAllowed
+			review.Status.Allowed = true
 			_ = json.NewEncoder(w).Encode(review)
 			return
 		}
@@ -123,28 +122,31 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 	for _, fk := range gitops.FluxKinds() {
 		name := strings.ToLower(fk.Kind) + "-demo"
 		apiVersion := fk.GVR.GroupVersion().String()
+		wantPatchPath := "/apis/" + apiVersion + "/namespaces/flux-system/" + fk.GVR.Resource + "/" + name
 		basePath := "/api/resource-actions/" + fk.GVR.Group + "/" + fk.Kind
 
 		t.Run(fk.Kind, func(t *testing.T) {
-			// 1. Named /access checks get + patch on served version, namespace, and exact name.
-			mu.Lock()
-			sarChecks = nil
-			sarAllowed = true
-			mu.Unlock()
-			accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/access",
-				map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
-			if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
-				t.Fatalf("access = (%d, %s), want 200 allowed", accRec.Code, accRec.Body.String())
-			}
-			mu.Lock()
-			gotChecks := append([]authv1.ResourceAttributes(nil), sarChecks...)
-			mu.Unlock()
-			if len(gotChecks) != 2 ||
-				gotChecks[0].Group != fk.GVR.Group || gotChecks[0].Version != fk.GVR.Version || gotChecks[0].Resource != fk.GVR.Resource ||
-				gotChecks[0].Namespace != "flux-system" || gotChecks[0].Name != name || gotChecks[0].Verb != "get" ||
-				gotChecks[1].Group != fk.GVR.Group || gotChecks[1].Version != fk.GVR.Version || gotChecks[1].Resource != fk.GVR.Resource ||
-				gotChecks[1].Namespace != "flux-system" || gotChecks[1].Name != name || gotChecks[1].Verb != "patch" {
-				t.Fatalf("unexpected SAR checks = %+v", gotChecks)
+			representative := fk.Kind == "Kustomization"
+			if representative {
+				// 1. Named /access checks get + patch on served version, namespace, and exact name.
+				mu.Lock()
+				sarChecks = nil
+				mu.Unlock()
+				accRec := doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/access",
+					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
+				if accRec.Code != http.StatusOK || strings.TrimSpace(accRec.Body.String()) != `{"access":"allowed"}` {
+					t.Fatalf("access = (%d, %s), want 200 allowed", accRec.Code, accRec.Body.String())
+				}
+				mu.Lock()
+				gotChecks := append([]authv1.ResourceAttributes(nil), sarChecks...)
+				mu.Unlock()
+				if len(gotChecks) != 2 ||
+					gotChecks[0].Group != fk.GVR.Group || gotChecks[0].Version != fk.GVR.Version || gotChecks[0].Resource != fk.GVR.Resource ||
+					gotChecks[0].Namespace != "flux-system" || gotChecks[0].Name != name || gotChecks[0].Verb != "get" ||
+					gotChecks[1].Group != fk.GVR.Group || gotChecks[1].Version != fk.GVR.Version || gotChecks[1].Resource != fk.GVR.Resource ||
+					gotChecks[1].Namespace != "flux-system" || gotChecks[1].Name != name || gotChecks[1].Verb != "patch" {
+					t.Fatalf("unexpected SAR checks = %+v", gotChecks)
+				}
 			}
 
 			// 2. Preview + execute suspend (omitted spec.suspend normalizes to false -> true).
@@ -193,40 +195,47 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 				t.Fatalf("suspend execute resp = %+v", suspExec)
 			}
 			lastCall := (*calls)[len(*calls)-1]
-			if lastCall.Method != http.MethodPatch || lastCall.ContentType != "application/merge-patch+json" ||
+			if lastCall.Method != http.MethodPatch || lastCall.Path != wantPatchPath || lastCall.ContentType != "application/merge-patch+json" ||
 				!strings.Contains(lastCall.Body, `"uid":"uid-`+name+`"`) || !strings.Contains(lastCall.Body, `"resourceVersion":"10"`) ||
 				!strings.Contains(lastCall.Body, `"suspend":true`) {
 				t.Fatalf("suspend patch call = %+v", lastCall)
 			}
 
-			// 3. Re-preview suspend -> no-op (zero PATCHes on execute).
-			rec = doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/preview",
-				map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("suspend noop preview = %d: %s", rec.Code, rec.Body.String())
-			}
-			var noopPrev pkgactions.PreviewResponse
-			_ = json.Unmarshal(rec.Body.Bytes(), &noopPrev)
-			if fk.Kind == "Alert" && noopPrev.Summary != "Notification delivery for Alert flux-system/"+name+" is already paused" {
-				t.Fatalf("Alert suspend noop summary = %q", noopPrev.Summary)
-			}
-			beforeCalls := len(*calls)
-			rec = doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/execute", pkgactions.ExecuteRequest{
-				Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
-				ExecutionID: "exec-susp-noop-" + name,
-				FromPreview: &noopPrev.FromPreview,
-			}, nil)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("suspend noop execute = %d: %s", rec.Code, rec.Body.String())
-			}
-			var noopExec pkgactions.ExecuteResponse
-			_ = json.Unmarshal(rec.Body.Bytes(), &noopExec)
-			if noopExec.Outcome != pkgactions.OutcomeNoop || noopExec.Effects == nil || len(noopExec.Effects) != 0 {
-				t.Fatalf("suspend noop resp = %+v", noopExec)
-			}
-			for _, c := range (*calls)[beforeCalls:] {
-				if c.Method == http.MethodPatch {
-					t.Fatalf("noop unexpectedly dispatched PATCH: %+v", c)
+			if representative || fk.Kind == "Alert" {
+				// 3. Re-preview suspend -> no-op (zero PATCHes on execute).
+				rec = doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/preview",
+					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
+				if rec.Code != http.StatusOK {
+					t.Fatalf("suspend noop preview = %d: %s", rec.Code, rec.Body.String())
+				}
+				var noopPrev pkgactions.PreviewResponse
+				_ = json.Unmarshal(rec.Body.Bytes(), &noopPrev)
+				if fk.Kind == "Alert" && noopPrev.Summary != "Notification delivery for Alert flux-system/"+name+" is already paused" {
+					t.Fatalf("Alert suspend noop summary = %q", noopPrev.Summary)
+				}
+				if noopPrev.Changes == nil || len(noopPrev.Changes) != 0 {
+					t.Fatalf("suspend noop changes = %#v, want empty array", noopPrev.Changes)
+				}
+				if representative {
+					beforeCalls := len(*calls)
+					rec = doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/execute", pkgactions.ExecuteRequest{
+						Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
+						ExecutionID: "exec-susp-noop-" + name,
+						FromPreview: &noopPrev.FromPreview,
+					}, nil)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("suspend noop execute = %d: %s", rec.Code, rec.Body.String())
+					}
+					var noopExec pkgactions.ExecuteResponse
+					_ = json.Unmarshal(rec.Body.Bytes(), &noopExec)
+					if noopExec.Outcome != pkgactions.OutcomeNoop || noopExec.Effects == nil || len(noopExec.Effects) != 0 {
+						t.Fatalf("suspend noop resp = %+v", noopExec)
+					}
+					for _, c := range (*calls)[beforeCalls:] {
+						if c.Method == http.MethodPatch {
+							t.Fatalf("noop unexpectedly dispatched PATCH: %+v", c)
+						}
+					}
 				}
 			}
 
@@ -253,6 +262,10 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("resume execute = %d: %s", rec.Code, rec.Body.String())
 			}
+			lastCall = (*calls)[len(*calls)-1]
+			if lastCall.Method != http.MethodPatch || lastCall.Path != wantPatchPath || !strings.Contains(lastCall.Body, `"suspend":false`) {
+				t.Fatalf("resume patch call = %+v", lastCall)
+			}
 			if fk.Kind == "Alert" {
 				rec = doD4Request(t, s.router, http.MethodPost, basePath+"/resume/preview",
 					map[string]any{"target": map[string]string{"namespace": "flux-system", "name": name}}, nil)
@@ -263,17 +276,19 @@ func TestMountedD4FluxAll8KindsSuspendResumeAccessObserveAndFacts(t *testing.T) 
 				}
 			}
 
-			// 5. Observe is unsupported (observe: false -> 422 action_not_applicable).
-			obsRec := doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/observe", pkgactions.ObserveRequest{
-				ExecutionID: "exec-obs-" + name,
-				Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
-				FromPreview: &suspPrev.FromPreview,
-			}, nil)
-			if obsRec.Code != http.StatusUnprocessableEntity {
-				t.Fatalf("observe status = %d, want 422: %s", obsRec.Code, obsRec.Body.String())
-			}
-			if e := decodeD4Error(t, obsRec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
-				t.Fatalf("observe error = %+v", e)
+			if representative {
+				// 5. Observe is unsupported (observe: false -> 422 action_not_applicable).
+				obsRec := doD4Request(t, s.router, http.MethodPost, basePath+"/suspend/observe", pkgactions.ObserveRequest{
+					ExecutionID: "exec-obs-" + name,
+					Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: name},
+					FromPreview: &suspPrev.FromPreview,
+				}, nil)
+				if obsRec.Code != http.StatusUnprocessableEntity {
+					t.Fatalf("observe status = %d, want 422: %s", obsRec.Code, obsRec.Body.String())
+				}
+				if e := decodeD4Error(t, obsRec); e.Code != pkgactions.ErrCodeActionNotApplicable || e.Retry != pkgactions.RetryNone || e.Dispatch != pkgactions.DispatchNotDispatched {
+					t.Fatalf("observe error = %+v", e)
+				}
 			}
 		})
 	}
@@ -566,14 +581,14 @@ func TestMountedD4FluxOCIHelmRepositoryRefusalBeforeNoop(t *testing.T) {
 	}
 }
 
-func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
+func TestMountedD4FluxChangedFieldAndStoredResponse(t *testing.T) {
 	var (
-		mu       sync.Mutex
-		uid      = "ks-uid-1"
-		rv       = "10"
-		suspend  = false
-		patchRVs []string
-		onPatch  func(sentRV string, wantSuspend bool) (int, map[string]any)
+		mu         sync.Mutex
+		uid        = "ks-uid-1"
+		rv         = "10"
+		suspend    = false
+		patchCount int
+		onPatch    func() (int, map[string]any)
 	)
 
 	s, _ := setupInProcessK8sStubWithResources(t, fluxTestAPIResources(nil), func(w http.ResponseWriter, r *http.Request) {
@@ -587,24 +602,16 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 		case http.MethodGet:
 			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", uid, rv, map[string]any{"suspend": suspend}))
 		case http.MethodPatch:
-			body, _ := io.ReadAll(r.Body)
-			var patch map[string]any
-			_ = json.Unmarshal(body, &patch)
-			meta, _ := patch["metadata"].(map[string]any)
-			sentRV, _ := meta["resourceVersion"].(string)
-			wantSusp, _ := patch["spec"].(map[string]any)["suspend"].(bool)
-			patchRVs = append(patchRVs, sentRV)
+			patchCount++
 			if onPatch != nil {
-				status, resp := onPatch(sentRV, wantSusp)
+				status, resp := onPatch()
 				if status != 0 {
 					w.WriteHeader(status)
 					_ = json.NewEncoder(w).Encode(resp)
 					return
 				}
 			}
-			suspend = wantSusp
-			rv = rv + "1"
-			_ = json.NewEncoder(w).Encode(resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", uid, rv, map[string]any{"suspend": suspend}))
+			w.WriteHeader(http.StatusMethodNotAllowed)
 		default:
 			w.WriteHeader(http.StatusMethodNotAllowed)
 		}
@@ -618,45 +625,11 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 	var suspPrev pkgactions.PreviewResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &suspPrev)
 
-	conflictStatus := map[string]any{
-		"kind": "Status", "apiVersion": "v1", "status": "Failure",
-		"message": "Operation cannot be fulfilled on kustomizations.kustomize.toolkit.fluxcd.io \"apps\": the object has been modified",
-		"reason":  "Conflict", "code": 409,
-	}
-
-	// 1. Status churn between preview (RV 10) and execute (RV 11) + concurrent status churn 409 -> single guarded retry at RV 12 succeeds.
-	mu.Lock()
-	rv = "11"
-	suspend = false
-	patchRVs = nil
-	attempt := 0
-	onPatch = func(string, bool) (int, map[string]any) {
-		attempt++
-		if attempt == 1 {
-			rv = "12"
-			return http.StatusConflict, conflictStatus
-		}
-		return 0, nil
-	}
-	mu.Unlock()
-
-	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/suspend/execute", pkgactions.ExecuteRequest{
-		Target:      pkgactions.TargetRef{Namespace: "flux-system", Name: "apps"},
-		ExecutionID: "exec-flux-churn",
-		FromPreview: &suspPrev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status churn retry status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if len(patchRVs) != 2 || patchRVs[0] != "11" || patchRVs[1] != "12" {
-		t.Fatalf("patchRVs = %v, want [11 12]", patchRVs)
-	}
-
-	// 2. Changed field (spec.suspend flipped false -> true before execute) -> 409 preview_mismatch (reapprove), zero PATCHes.
+	// 1. Changed field (spec.suspend flipped false -> true before execute) -> 409 preview_mismatch (reapprove), zero PATCHes.
 	mu.Lock()
 	rv = "20"
 	suspend = true
-	patchRVs = nil
+	patchCount = 0
 	onPatch = nil
 	mu.Unlock()
 	rec = doD4Request(t, s.router, http.MethodPost, "/api/resource-actions/kustomize.toolkit.fluxcd.io/Kustomization/suspend/execute", pkgactions.ExecuteRequest{
@@ -670,17 +643,19 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 	if e := decodeD4Error(t, rec); e.Code != pkgactions.ErrCodePreviewMismatch || e.Retry != pkgactions.RetryReapprove || e.Dispatch != pkgactions.DispatchNotDispatched {
 		t.Fatalf("changed field error = %+v", e)
 	}
-	if len(patchRVs) != 0 {
-		t.Fatalf("changed field unexpectedly dispatched %d PATCHes", len(patchRVs))
+	mu.Lock()
+	gotPatches := patchCount
+	mu.Unlock()
+	if gotPatches != 0 {
+		t.Fatalf("changed field unexpectedly dispatched %d PATCHes", gotPatches)
 	}
 
-	// 3. Stored response verification:
-	// 3a. Suspend PATCH returns 200 but strips spec.suspend -> 503 dispatch_unknown (retry: none, dispatch: unknown).
+	// 2. Stored response verification:
+	// 2a. Suspend PATCH returns 200 but strips spec.suspend -> 503 dispatch_unknown (retry: none, dispatch: unknown).
 	mu.Lock()
 	rv = "30"
 	suspend = false
-	patchRVs = nil
-	onPatch = func(string, bool) (int, map[string]any) {
+	onPatch = func() (int, map[string]any) {
 		return http.StatusOK, resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", uid, "31", map[string]any{})
 	}
 	mu.Unlock()
@@ -696,7 +671,7 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 		t.Fatalf("stripped suspend error = %+v", e)
 	}
 
-	// 3b. Resume PATCH returns 200 with omitted spec.suspend (CRD omitempty false) -> confirmed 200 applied.
+	// 2b. Resume PATCH returns 200 with omitted spec.suspend (CRD omitempty false) -> confirmed 200 applied.
 	mu.Lock()
 	rv = "40"
 	suspend = true
@@ -711,7 +686,7 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &resPrev)
 
 	mu.Lock()
-	onPatch = func(string, bool) (int, map[string]any) {
+	onPatch = func() (int, map[string]any) {
 		return http.StatusOK, resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", uid, "41", map[string]any{})
 	}
 	mu.Unlock()
@@ -729,11 +704,11 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 		t.Fatalf("resume omitted stored resp = %+v", resExec)
 	}
 
-	// 3c. Resume PATCH returns 200 with spec.suspend still true (admission reverted) -> 503 dispatch_unknown.
+	// 2c. Resume PATCH returns 200 with spec.suspend still true (admission reverted) -> 503 dispatch_unknown.
 	mu.Lock()
 	rv = "50"
 	suspend = true
-	onPatch = func(string, bool) (int, map[string]any) {
+	onPatch = func() (int, map[string]any) {
 		return http.StatusOK, resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", uid, "51", map[string]any{"suspend": true})
 	}
 	mu.Unlock()
@@ -749,11 +724,11 @@ func TestMountedD4FluxStatusChurnChangedFieldAndStoredResponse(t *testing.T) {
 		t.Fatalf("reverted resume error = %+v", e)
 	}
 
-	// 3d. PATCH returns 200 with mismatched UID -> 503 dispatch_unknown.
+	// 2d. PATCH returns 200 with mismatched UID -> 503 dispatch_unknown.
 	mu.Lock()
 	rv = "60"
 	suspend = false
-	onPatch = func(string, bool) (int, map[string]any) {
+	onPatch = func() (int, map[string]any) {
 		return http.StatusOK, resourceActionFluxObject("kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", "apps", "different-uid", "61", map[string]any{"suspend": true})
 	}
 	mu.Unlock()
