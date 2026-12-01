@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
+
+	"github.com/skyhook-io/radar/pkg/relations/custom"
 )
 
 type fakeRelationsHub struct {
@@ -108,5 +111,16 @@ func TestRequestCustomRelationsRefreshNudgesRunningPollers(t *testing.T) {
 	case <-p.nudge:
 	default:
 		t.Fatal("refresh did not nudge the poller")
+	}
+}
+
+// A document at the size limit made only of characters JSON escapes to six
+// bytes still downloads: Hub can accept it, so the agent must take it.
+func TestCustomRelationsPollerTakesAFullyEscapedDocument(t *testing.T) {
+	yaml := "version: 1\nrules: []\n# " + strings.Repeat("<", custom.MaxDocumentBytes-30) + "\n"
+	hub := &fakeRelationsHub{body: CustomRelationsResponse{Revision: "big", YAML: yaml}}
+	p, applied := newRelationsPoller(t, hub)
+	if !p.poll(context.Background()) || len(*applied) != 1 || (*applied)[0].YAML != yaml {
+		t.Fatalf("applied %d documents, last error %q", len(*applied), p.lastError)
 	}
 }

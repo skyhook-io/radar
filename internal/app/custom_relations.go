@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
@@ -44,6 +45,7 @@ func WatchCustomRelations(srv *server.Server) {
 		srv.RefreshTopology()
 		k8s.ReconcileCustomRelationWatches(srv.RefreshTopology)
 	})
+	customrelations.Default.OnHubRetry(cloud.RequestCustomRelationsRefresh)
 	if dir := customRelationsDir(); dir != "" {
 		customrelations.Default.WatchDir(dir, customRelationsPollInterval, nil)
 	}

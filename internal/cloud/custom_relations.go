@@ -173,9 +173,10 @@ func (p *customRelationsPoller) fetch(ctx context.Context) (out CustomRelationsR
 	default:
 		return out, false, fmt.Errorf("Radar Hub answered %s", resp.Status)
 	}
-	// The document is capped where it is parsed; allow room for its JSON
-	// encoding.
-	const limit = 2*custom.MaxDocumentBytes + 4096
+	// The document is capped where it is parsed. JSON escaping can turn each
+	// byte into six (Go escapes <, > and & as \u003c), so a document Hub
+	// accepted always fits.
+	const limit = 6*custom.MaxDocumentBytes + 4096
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return out, false, fmt.Errorf("read custom relations: %w", err)

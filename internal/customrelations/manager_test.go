@@ -201,6 +201,38 @@ func TestRejectedLocalFilesApplyWhenHubShrinks(t *testing.T) {
 	}
 }
 
+// A Hub document rejected together with the local rules is fetched again
+// once a local change makes room for it.
+func TestRejectedHubDocumentIsFetchedAgainWhenLocalShrinks(t *testing.T) {
+	m, _ := newManager(t)
+	retries := 0
+	m.OnHubRetry(func() { retries++ })
+	wide := func(prefix string, n int) string {
+		doc := "version: 1\nrules:\n"
+		for i := range n {
+			doc += "- name: " + prefix + string(rune('a'+i)) + "\n  source: {kind: X}\n  ref: {path: .a, crossNamespace: true, target: {kind: Service}}\n"
+		}
+		return doc
+	}
+	dir := t.TempDir()
+	writeRules(t, dir, "wide.yaml", wide("f", 15))
+	m.LoadDir(dir)
+	if err := m.SetHub("r1", wide("h", 10)); err == nil {
+		t.Fatal("25 wide rules accepted")
+	}
+	if m.HubRevision() != "r1" || retries != 0 {
+		t.Fatalf("revision %q, retries %d", m.HubRevision(), retries)
+	}
+	writeRules(t, dir, "wide.yaml", wide("f", 5))
+	m.LoadDir(dir)
+	if m.HubRevision() != "" || retries != 1 {
+		t.Fatalf("after the local rules shrank: revision %q, retries %d", m.HubRevision(), retries)
+	}
+	if err := m.SetHub("r1", wide("h", 10)); err != nil || len(m.Status().Rules) != 15 {
+		t.Fatalf("Hub document again: %v, %d rules", err, len(m.Status().Rules))
+	}
+}
+
 // Two files defining the same rule: the first by name wins, the other is
 // listed as shadowed.
 func TestDuplicateRuleAcrossFilesIsShadowed(t *testing.T) {
