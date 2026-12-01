@@ -549,6 +549,15 @@ func missingImageConflict(resource schema.GroupResource, obj *unstructured.Unstr
 	)
 }
 
+// ClassifyWorkloadUpdateBehavior classifies how a workload's configured update
+// strategy affects pod rollout behavior after its pod template is updated.
+func ClassifyWorkloadUpdateBehavior(kind string, root *unstructured.Unstructured) WorkloadUpdateBehavior {
+	if root == nil {
+		return WorkloadUpdateBehavior{Type: "rolling"}
+	}
+	return classifyWorkloadUpdateBehavior(NormalizeWorkloadKind(kind), root)
+}
+
 func classifyWorkloadUpdateBehavior(normalizedKind string, root *unstructured.Unstructured) WorkloadUpdateBehavior {
 	switch normalizedKind {
 	case "deployments":

@@ -20,6 +20,7 @@ const (
 // Stable v1 reviewable resource-action identifiers.
 const (
 	ActionDaemonSetRestart            ActionID = "apps/DaemonSet/restart"
+	ActionDaemonSetRollback           ActionID = "apps/DaemonSet/rollback"
 	ActionDaemonSetSetImages          ActionID = "apps/DaemonSet/set-images"
 	ActionDeploymentPause             ActionID = "apps/Deployment/pause"
 	ActionDeploymentRestart           ActionID = "apps/Deployment/restart"
@@ -28,11 +29,13 @@ const (
 	ActionDeploymentScale             ActionID = "apps/Deployment/scale"
 	ActionDeploymentSetImages         ActionID = "apps/Deployment/set-images"
 	ActionStatefulSetRestart          ActionID = "apps/StatefulSet/restart"
+	ActionStatefulSetRollback         ActionID = "apps/StatefulSet/rollback"
 	ActionStatefulSetScale            ActionID = "apps/StatefulSet/scale"
 	ActionStatefulSetSetImages        ActionID = "apps/StatefulSet/set-images"
 	ActionRolloutAbort                ActionID = "argoproj.io/Rollout/abort"
 	ActionRolloutRestart              ActionID = "argoproj.io/Rollout/restart"
 	ActionRolloutRetry                ActionID = "argoproj.io/Rollout/retry"
+	ActionRolloutRollback             ActionID = "argoproj.io/Rollout/rollback"
 	ActionRolloutScale                ActionID = "argoproj.io/Rollout/scale"
 	ActionWorkflowStop                ActionID = "argoproj.io/Workflow/stop"
 	ActionCronJobResume               ActionID = "batch/CronJob/resume"
@@ -99,6 +102,7 @@ func (s catalogSpec) entry() CatalogEntry {
 
 var v1CatalogSpecs = []catalogSpec{
 	{id: ActionDaemonSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionDaemonSetRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionDaemonSetSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionDeploymentPause, actionVersion: 1, family: FamilyDeploymentPause, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionDeploymentRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
@@ -107,11 +111,13 @@ var v1CatalogSpecs = []catalogSpec{
 	{id: ActionDeploymentScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionDeploymentSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionStatefulSetRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: true},
+	{id: ActionStatefulSetRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionStatefulSetScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionStatefulSetSetImages, actionVersion: 1, family: FamilyWorkloadImages, scope: ScopeNamespaced, schema: paramSchemaSetImages, observe: false},
 	{id: ActionRolloutAbort, actionVersion: 1, family: FamilyRolloutDelivery, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutRestart, actionVersion: 1, family: FamilyRestart, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionRolloutRetry, actionVersion: 1, family: FamilyRolloutDelivery, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
+	{id: ActionRolloutRollback, actionVersion: 1, family: FamilyWorkloadRollback, scope: ScopeNamespaced, schema: paramSchemaRollback, observe: false},
 	{id: ActionRolloutScale, actionVersion: 1, family: FamilyScale, scope: ScopeNamespaced, schema: paramSchemaScale, observe: false},
 	{id: ActionWorkflowStop, actionVersion: 1, family: FamilyArgoWorkflows, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},
 	{id: ActionCronJobResume, actionVersion: 1, family: FamilyCronJob, scope: ScopeNamespaced, schema: paramSchemaEmpty, observe: false},

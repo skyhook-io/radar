@@ -91,20 +91,84 @@ func testDeploymentObj(rv string, replicas int64) map[string]any {
 func testReplicaSetListObj() map[string]any {
 	return map[string]any{
 		"apiVersion": "apps/v1", "kind": "ReplicaSetList",
-		"items": []any{map[string]any{
-			"apiVersion": "apps/v1", "kind": "ReplicaSet",
-			"metadata": map[string]any{
-				"name": "web-rev1", "namespace": "shop", "uid": "rs-uid-1",
-				"annotations":     map[string]any{"deployment.kubernetes.io/revision": "1", "kubernetes.io/change-cause": "deploy v1"},
-				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "dep-uid-1", "controller": true}},
-			},
-			"spec": map[string]any{
-				"template": map[string]any{
-					"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "abc123"}},
-					"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}},
+		"items": []any{
+			map[string]any{
+				"apiVersion": "apps/v1", "kind": "ReplicaSet",
+				"metadata": map[string]any{
+					"name": "web-rev1", "namespace": "shop", "uid": "rs-uid-1",
+					"annotations":     map[string]any{"deployment.kubernetes.io/revision": "1", "kubernetes.io/change-cause": "deploy v1"},
+					"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "web", "uid": "dep-uid-1", "controller": true}},
+				},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"metadata": map[string]any{"labels": map[string]any{"app": "web", "pod-template-hash": "abc123"}},
+						"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}},
+					},
 				},
 			},
+			map[string]any{
+				"apiVersion": "apps/v1", "kind": "ReplicaSet",
+				"metadata": map[string]any{
+					"name": "canary-rev1", "namespace": "shop", "uid": "ro-rs-uid-1",
+					"annotations":     map[string]any{"rollout.argoproj.io/revision": "1"},
+					"ownerReferences": []any{map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "canary", "uid": "ro-uid-1", "controller": true}},
+				},
+				"spec": map[string]any{
+					"template": map[string]any{
+						"metadata": map[string]any{"labels": map[string]any{"app": "canary", "rollouts-pod-template-hash": "rohash1"}},
+						"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}},
+					},
+				},
+			},
+		},
+	}
+}
+
+func testStatefulSetObj(rv string) map[string]any {
+	return map[string]any{
+		"apiVersion": "apps/v1", "kind": "StatefulSet",
+		"metadata": map[string]any{"name": "db", "namespace": "shop", "uid": "sts-uid-1", "resourceVersion": rv, "generation": int64(2)},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "db"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "db", "image": "postgres:17"}}},
+			},
+		},
+	}
+}
+
+func testControllerRevisionListObj() map[string]any {
+	return map[string]any{
+		"apiVersion": "apps/v1", "kind": "ControllerRevisionList",
+		"items": []any{map[string]any{
+			"apiVersion": "apps/v1", "kind": "ControllerRevision",
+			"metadata": map[string]any{
+				"name": "db-rev1", "namespace": "shop", "uid": "cr-uid-1",
+				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "sts-uid-1", "controller": true}},
+			},
+			"revision": int64(1),
+			"data": map[string]any{"spec": map[string]any{"template": map[string]any{
+				"$patch":   "replace",
+				"metadata": map[string]any{"labels": map[string]any{"app": "db"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "db", "image": "postgres:16"}}},
+			}}},
 		}},
+	}
+}
+
+func testRolloutObj(rv string) map[string]any {
+	return map[string]any{
+		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+		"metadata": map[string]any{"name": "canary", "namespace": "shop", "uid": "ro-uid-1", "resourceVersion": rv, "generation": int64(2)},
+		"spec": map[string]any{
+			"replicas": int64(2),
+			"strategy": map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}}}},
+			"template": map[string]any{
+				"metadata": map[string]any{"labels": map[string]any{"app": "canary"}},
+				"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v2"}}},
+			},
+		},
 	}
 }
 
@@ -215,6 +279,8 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 		{"merge_patch_node_cordon", pkgactions.ActionNodeCordon, pkgactions.TargetRef{Name: "worker-1"}, nil, http.MethodPatch, "/api/v1/nodes/worker-1", string(types.MergePatchType), rewriteFaults},
 		{"strategic_merge_patch_set_images", pkgactions.ActionDeploymentSetImages, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"updates":[{"type":"container","name":"app","image":"app:v3"}]}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.StrategicMergePatchType), baseFaults},
 		{"json_patch_rollback", pkgactions.ActionDeploymentRollback, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"revision":1}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.JSONPatchType), baseFaults},
+		{"smp_statefulset_rollback", pkgactions.ActionStatefulSetRollback, pkgactions.TargetRef{Namespace: "shop", Name: "db"}, json.RawMessage(`{"revision":1}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/statefulsets/db", string(types.StrategicMergePatchType), baseFaults},
+		{"crd_json_patch_rollout_rollback", pkgactions.ActionRolloutRollback, pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, json.RawMessage(`{"revision":1}`), http.MethodPatch, "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary", string(types.JSONPatchType), baseFaults},
 		{"cronjob_create_post", pkgactions.ActionCronJobTrigger, pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, nil, http.MethodPost, "/apis/batch/v1/namespaces/ops/jobs", "", rewriteFaults},
 		{"pod_eviction_post", pkgactions.ActionPodEvict, pkgactions.TargetRef{Namespace: "shop", Name: "web-1"}, nil, http.MethodPost, "/api/v1/namespaces/shop/pods/web-1/eviction", "", evictFaults},
 	}
@@ -239,6 +305,12 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 						switch {
 						case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/deployments/web":
 							writeJSONResponse(w, http.StatusOK, nil, testDeploymentObj("10", 2))
+						case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/statefulsets/db":
+							writeJSONResponse(w, http.StatusOK, nil, testStatefulSetObj("15"))
+						case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/controllerrevisions":
+							writeJSONResponse(w, http.StatusOK, nil, testControllerRevisionListObj())
+						case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary":
+							writeJSONResponse(w, http.StatusOK, nil, testRolloutObj("18"))
 						case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/replicasets":
 							writeJSONResponse(w, http.StatusOK, nil, testReplicaSetListObj())
 						case r.Method == http.MethodGet && r.URL.Path == "/apis/batch/v1/namespaces/ops/cronjobs/nightly":
@@ -262,7 +334,7 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 						}
 					}))
 
-					call := ActionCall{Client: dyn, TypedClient: typed, Caller: pkgactions.CallerIdentity{User: "alice", Groups: []string{"ops"}}, Now: fixedNow}
+					call := ActionCall{Client: dyn, TypedClient: typed, Caller: pkgactions.CallerIdentity{User: "alice", Groups: []string{"ops"}}, Now: fixedNow, ResolveGVR: testResolveRolloutGVR}
 					prev, prevErr := eng.Preview(context.Background(), def, call, pkgactions.PreviewRequest{Target: tc.target, Parameters: tc.params})
 					if prevErr != nil {
 						t.Fatalf("Preview: %+v", prevErr)

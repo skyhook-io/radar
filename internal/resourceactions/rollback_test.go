@@ -3,15 +3,22 @@ package resourceactions
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/skyhook-io/radar/pkg/k8score"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
+	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
 func TestRollbackImageDeltas(t *testing.T) {
@@ -212,4 +219,230 @@ func TestRollbackDigestBindsStrategyReplicasAndGoldenVectorParity(t *testing.T) 
 	if omittedRep.FromPreview.Digest != explicitOne.FromPreview.Digest {
 		t.Fatalf("omitted spec.replicas digest %s != explicit 1 digest %s", omittedRep.FromPreview.Digest, explicitOne.FromPreview.Digest)
 	}
+}
+
+func newRollbackFakeClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
+	return dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "apps", Version: "v1", Resource: "statefulsets"}:          "StatefulSetList",
+		{Group: "apps", Version: "v1", Resource: "daemonsets"}:            "DaemonSetList",
+		{Group: "apps", Version: "v1", Resource: "controllerrevisions"}:   "ControllerRevisionList",
+		{Group: "apps", Version: "v1", Resource: "replicasets"}:           "ReplicaSetList",
+		{Group: "argoproj.io", Version: "v1alpha1", Resource: "rollouts"}: "RolloutList",
+	}, objs...)
+}
+
+func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *testing.T) {
+	eng := DefaultEngine()
+
+	makeSTS := func(rv string, replicas int64, updateStrategy map[string]any, image string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "StatefulSet",
+			"metadata": map[string]any{"namespace": "shop", "name": "db", "uid": "uid-sts-1", "resourceVersion": rv},
+			"spec": map[string]any{
+				"replicas":       replicas,
+				"updateStrategy": updateStrategy,
+				"template": map[string]any{
+					"metadata": map[string]any{"labels": map[string]any{"app": "db"}},
+					"spec": map[string]any{"containers": []any{map[string]any{
+						"name": "db", "image": image,
+						"env": []any{map[string]any{"name": "DB_PASS", "value": "SUPER_SECRET_LIVE"}},
+					}}},
+				},
+			},
+		}}
+	}
+	makeCR := func(name, uid string, rev int64, image string) *unstructured.Unstructured {
+		return &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "apps/v1", "kind": "ControllerRevision",
+			"metadata": map[string]any{
+				"namespace": "shop", "name": name, "uid": uid,
+				"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "StatefulSet", "name": "db", "uid": "uid-sts-1", "controller": true}},
+			},
+			"revision": rev,
+			"data": map[string]any{"spec": map[string]any{"template": map[string]any{
+				"$patch":   "replace",
+				"metadata": map[string]any{"labels": map[string]any{"app": "db"}},
+				"spec": map[string]any{"containers": []any{map[string]any{
+					"name": "db", "image": image,
+					"env": []any{map[string]any{"name": "DB_PASS", "value": "SUPER_SECRET_TARGET"}},
+				}}},
+			}}},
+		}}
+	}
+
+	t.Run("StatefulSet digest binds strategy/replicas/template, ignores RV churn, redacts secrets, and fails closed on confirm mismatch", func(t *testing.T) {
+		def, _ := eng.Lookup(pkgactions.ActionStatefulSetRollback)
+		previewSTS := func(sts, cr *unstructured.Unstructured) *pkgactions.PreviewResponse {
+			t.Helper()
+			resp, err := eng.Preview(context.Background(), def, ActionCall{
+				Client: newRollbackFakeClient(sts, cr),
+				Caller: pkgactions.CallerIdentity{User: "alice"},
+			}, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "db"}, Parameters: json.RawMessage(`{"revision":1}`)})
+			if err != nil {
+				t.Fatalf("Preview: %+v", err)
+			}
+			return resp
+		}
+
+		part1 := map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(1)}}
+		part2 := map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"partition": int64(2)}}
+		onDel := map[string]any{"type": "OnDelete"}
+		cr1 := makeCR("db-rev1", "uid-cr-1", 1, "postgres:16")
+
+		base := previewSTS(makeSTS("10", 3, part1, "postgres:17"), cr1)
+		if rvChurn := previewSTS(makeSTS("99", 3, part1, "postgres:17"), cr1); rvChurn.FromPreview.Digest != base.FromPreview.Digest {
+			t.Fatalf("RV churn changed StatefulSet rollback digest")
+		}
+		if p2 := previewSTS(makeSTS("11", 3, part2, "postgres:17"), cr1); p2.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("partition change did not change StatefulSet rollback digest")
+		}
+		if od := previewSTS(makeSTS("11", 3, onDel, "postgres:17"), cr1); od.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("OnDelete strategy change did not change StatefulSet rollback digest")
+		}
+		if rep := previewSTS(makeSTS("11", 5, part1, "postgres:17"), cr1); rep.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("replicas change did not change StatefulSet rollback digest")
+		}
+		if crMoved := previewSTS(makeSTS("10", 3, part1, "postgres:17"), makeCR("db-rev1", "uid-cr-other", 1, "postgres:16")); crMoved.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("ControllerRevision UID change did not change StatefulSet rollback digest")
+		}
+
+		rawPreview, _ := json.Marshal(base)
+		for _, secret := range []string{"SUPER_SECRET_LIVE", "SUPER_SECRET_TARGET", "DB_PASS"} {
+			if strings.Contains(string(rawPreview), secret) {
+				t.Fatalf("preview leaked secret %q: %s", secret, rawPreview)
+			}
+		}
+		if len(base.Warnings) != 1 || base.Warnings[0].Code != "partitioned_rollout" {
+			t.Fatalf("warnings = %+v, want [partitioned_rollout]", base.Warnings)
+		}
+		if !strings.Contains(base.Summary, "Store pod template") {
+			t.Fatalf("summary = %q, want stored-template wording", base.Summary)
+		}
+
+		// Confirmation mismatch must fail closed with 503 dispatch_unknown and zero secret leakage.
+		mutatedClient := newRollbackFakeClient(makeSTS("10", 3, part1, "postgres:17"), cr1)
+		mutatedClient.PrependReactor("patch", "statefulsets", func(clienttesting.Action) (bool, runtime.Object, error) {
+			return true, makeSTS("11", 3, part1, "postgres:mutated"), nil
+		})
+		_, _, _, execErr := eng.Execute(context.Background(), def, ActionCall{
+			Client: mutatedClient,
+			Caller: pkgactions.CallerIdentity{User: "alice"},
+		}, pkgactions.ExecuteRequest{
+			ExecutionID: "exec-sts-mismatch",
+			Target:      pkgactions.TargetRef{Namespace: "shop", Name: "db"},
+			Parameters:  json.RawMessage(`{"revision":1}`),
+			FromPreview: &base.FromPreview,
+		})
+		if execErr == nil || execErr.Status != http.StatusServiceUnavailable || execErr.Code != pkgactions.ErrCodeDispatchUnknown {
+			t.Fatalf("confirmation mismatch err = %+v, want 503 dispatch_unknown", execErr)
+		}
+		for _, secret := range []string{"SUPER_SECRET_LIVE", "SUPER_SECRET_TARGET", "postgres:mutated"} {
+			if strings.Contains(execErr.Message, secret) {
+				t.Fatalf("dispatch_unknown message leaked %q: %s", secret, execErr.Message)
+			}
+		}
+	})
+
+	t.Run("Rollout digest, warnings, workloadRef 422 refusal, and noop copy", func(t *testing.T) {
+		def, _ := eng.Lookup(pkgactions.ActionRolloutRollback)
+		makeRO := func(rv string, paused bool, strategy map[string]any, image string, workloadRef map[string]any) *unstructured.Unstructured {
+			spec := map[string]any{
+				"replicas": int64(2),
+				"paused":   paused,
+				"strategy": strategy,
+			}
+			if workloadRef != nil {
+				spec["workloadRef"] = workloadRef
+			} else {
+				spec["template"] = map[string]any{
+					"metadata": map[string]any{"labels": map[string]any{"app": "web", rollouts.PodTemplateHashLabel: "live-hash"}},
+					"spec": map[string]any{"containers": []any{map[string]any{
+						"name": "app", "image": image,
+						"env": []any{map[string]any{"name": "API_TOKEN", "value": "SECRET_RO_TOKEN"}},
+					}}},
+				}
+			}
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
+				"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-1", "resourceVersion": rv},
+				"spec":     spec,
+			}}
+		}
+		makeRS := func(name, uid, rev, image string) *unstructured.Unstructured {
+			return &unstructured.Unstructured{Object: map[string]any{
+				"apiVersion": "apps/v1", "kind": "ReplicaSet",
+				"metadata": map[string]any{
+					"namespace": "shop", "name": name, "uid": uid,
+					"annotations":     map[string]any{rollouts.RevisionAnnotation: rev},
+					"ownerReferences": []any{map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "canary", "uid": "uid-ro-1", "controller": true}},
+				},
+				"spec": map[string]any{"template": map[string]any{
+					"metadata": map[string]any{"labels": map[string]any{"app": "web", rollouts.PodTemplateHashLabel: "rev1-hash"}},
+					"spec": map[string]any{"containers": []any{map[string]any{
+						"name": "app", "image": image,
+						"env": []any{map[string]any{"name": "API_TOKEN", "value": "SECRET_RO_TOKEN"}},
+					}}},
+				}},
+			}}
+		}
+		previewRO := func(ro *unstructured.Unstructured, rs *unstructured.Unstructured) (*pkgactions.PreviewResponse, *Error) {
+			objs := []runtime.Object{ro}
+			if rs != nil {
+				objs = append(objs, rs)
+			}
+			return eng.Preview(context.Background(), def, ActionCall{
+				Client:     newRollbackFakeClient(objs...),
+				Caller:     pkgactions.CallerIdentity{User: "alice"},
+				ResolveGVR: testResolveRolloutGVR,
+			}, pkgactions.PreviewRequest{Target: pkgactions.TargetRef{Namespace: "shop", Name: "canary"}, Parameters: json.RawMessage(`{"revision":1}`)})
+		}
+
+		canary := map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{}}}}}
+		bgManual := map[string]any{"blueGreen": map[string]any{"autoPromotionEnabled": false}}
+		rs1 := makeRS("canary-rs-1", "uid-rs-1", "1", "web:v1")
+
+		base, err := previewRO(makeRO("10", false, canary, "web:v2", nil), rs1)
+		if err != nil {
+			t.Fatalf("Preview(canary): %+v", err)
+		}
+		if len(base.Warnings) != 1 || base.Warnings[0].Code != "canary_gated" {
+			t.Fatalf("canary warnings = %+v, want [canary_gated]", base.Warnings)
+		}
+		if rvChurn, err := previewRO(makeRO("88", false, canary, "web:v2", nil), rs1); err != nil || rvChurn.FromPreview.Digest != base.FromPreview.Digest {
+			t.Fatalf("RV churn changed Rollout rollback digest: err=%+v", err)
+		}
+		pausedResp, err := previewRO(makeRO("11", true, bgManual, "web:v2", nil), rs1)
+		if err != nil {
+			t.Fatalf("Preview(paused+blueGreen): %+v", err)
+		}
+		if pausedResp.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatal("paused/strategy change did not change Rollout rollback digest")
+		}
+		if len(pausedResp.Warnings) != 2 || pausedResp.Warnings[0].Code != "workload_paused" || pausedResp.Warnings[1].Code != "bluegreen_manual_promotion" {
+			t.Fatalf("paused+blueGreen warnings = %+v, want [workload_paused bluegreen_manual_promotion]", pausedResp.Warnings)
+		}
+
+		// Hash-only difference is a no-op with normalized copy ("already uses the pod template").
+		noopResp, err := previewRO(makeRO("10", false, canary, "web:v1", nil), rs1)
+		if err != nil {
+			t.Fatalf("Preview(noop): %+v", err)
+		}
+		if len(noopResp.Changes) != 0 || len(noopResp.Warnings) != 0 || !strings.Contains(noopResp.Summary, "already uses the pod template") {
+			t.Fatalf("unexpected noop preview: summary=%q changes=%v warnings=%v", noopResp.Summary, noopResp.Changes, noopResp.Warnings)
+		}
+
+		// Any configured workloadRef (valid or malformed) is refused with 422 directing to existing Rollout rollback control.
+		for _, ref := range []map[string]any{
+			{"apiVersion": "apps/v1", "kind": "Deployment", "name": "checkout"},
+			{"kind": "StatefulSet", "name": "unsupported"},
+		} {
+			_, refErr := previewRO(makeRO("10", false, canary, "", ref), rs1)
+			if refErr == nil || refErr.Status != http.StatusUnprocessableEntity || refErr.Code != pkgactions.ErrCodeActionNotApplicable {
+				t.Fatalf("workloadRef %v err = %+v, want 422 action_not_applicable", ref, refErr)
+			}
+			if !strings.Contains(refErr.Message, "existing Rollout rollback control") {
+				t.Fatalf("workloadRef refusal message %q missing guidance to existing Rollout rollback control", refErr.Message)
+			}
+		}
+	})
 }

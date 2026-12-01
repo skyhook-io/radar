@@ -13,6 +13,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
@@ -191,7 +192,7 @@ func Undo(ctx context.Context, client dynamic.Interface, namespace, name string,
 		return OperationResult{}, fmt.Errorf("failed to list ReplicaSets in %s: %w", namespace, err)
 	}
 
-	target, targetRevision, err := selectRevision(rsList.Items, ro, revision)
+	target, targetRevision, err := SelectRevisionReplicaSet(rsList.Items, ro, revision)
 	if err != nil {
 		return OperationResult{}, fmt.Errorf("%w (Rollout %s/%s)", err, namespace, name)
 	}
@@ -200,7 +201,7 @@ func Undo(ctx context.Context, client dynamic.Interface, namespace, name string,
 	if err != nil || !found {
 		return OperationResult{}, fmt.Errorf("revision %d of Rollout %s/%s has no pod template", targetRevision, namespace, name)
 	}
-	stripPodTemplateHash(template)
+	StripPodTemplateHash(template)
 
 	templateTarget, err := ResolveTemplateTarget(ro)
 	if err != nil {
@@ -219,13 +220,9 @@ func Undo(ctx context.Context, client dynamic.Interface, namespace, name string,
 		return OperationResult{}, fmt.Errorf("revision %d of Rollout %s/%s: %w", targetRevision, namespace, name, ErrTemplateUnchanged)
 	}
 
-	patch, err := json.Marshal([]map[string]any{{
-		"op":    "replace",
-		"path":  "/" + strings.Join(templatePath, "/"),
-		"value": template,
-	}})
+	patch, err := BuildUndoJSONPatch("", "", templatePath, template)
 	if err != nil {
-		return OperationResult{}, fmt.Errorf("failed to build undo patch: %w", err)
+		return OperationResult{}, err
 	}
 
 	if _, err := client.Resource(targetGVR).Namespace(namespace).Patch(
@@ -243,9 +240,34 @@ func Undo(ctx context.Context, client dynamic.Interface, namespace, name string,
 	}, nil
 }
 
-// selectRevision finds the ReplicaSet for the requested revision, or the
-// second-newest when revision <= 0.
-func selectRevision(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64) (*unstructured.Unstructured, int64, error) {
+// BuildUndoJSONPatch builds the RFC 6902 JSON Patch replacing templatePath
+// with template. When resourceVersion or pinUID are non-empty, replace ops on
+// /metadata/resourceVersion and /metadata/uid are prepended so Kubernetes
+// optimistic concurrency and UID immutability guard the write without RFC 6902
+// test-op 422 ambiguity.
+func BuildUndoJSONPatch(resourceVersion string, pinUID types.UID, templatePath []string, template map[string]any) ([]byte, error) {
+	ops := make([]map[string]any, 0, 3)
+	if resourceVersion != "" {
+		ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/resourceVersion", "value": resourceVersion})
+	}
+	if pinUID != "" {
+		ops = append(ops, map[string]any{"op": "replace", "path": "/metadata/uid", "value": string(pinUID)})
+	}
+	ops = append(ops, map[string]any{
+		"op":    "replace",
+		"path":  "/" + strings.Join(templatePath, "/"),
+		"value": runtime.DeepCopyJSON(template),
+	})
+	patch, err := json.Marshal(ops)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build undo patch: %w", err)
+	}
+	return patch, nil
+}
+
+// SelectRevisionReplicaSet finds the ReplicaSet owned by ro for the requested
+// revision, or the second-newest when revision <= 0.
+func SelectRevisionReplicaSet(replicaSets []unstructured.Unstructured, ro *unstructured.Unstructured, revision int64) (*unstructured.Unstructured, int64, error) {
 	owned := ownedRevisions(replicaSets, ro)
 
 	if revision > 0 {
@@ -269,11 +291,13 @@ func templateMatches(obj *unstructured.Unstructured, templatePath []string, cand
 	if err != nil || !found {
 		return false
 	}
-	stripPodTemplateHash(live)
+	StripPodTemplateHash(live)
 	return reflect.DeepEqual(live, candidate)
 }
 
-func stripPodTemplateHash(template map[string]any) {
+// StripPodTemplateHash removes rollouts-pod-template-hash from template's
+// metadata.labels in place (removing an empty labels map as well).
+func StripPodTemplateHash(template map[string]any) {
 	labels, found, err := unstructured.NestedMap(template, "metadata", "labels")
 	if err != nil || !found {
 		return

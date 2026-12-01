@@ -12,6 +12,7 @@ import (
 func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 	wantIDs := []ActionID{
 		ActionDaemonSetRestart,
+		ActionDaemonSetRollback,
 		ActionDaemonSetSetImages,
 		ActionDeploymentPause,
 		ActionDeploymentRestart,
@@ -20,11 +21,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionDeploymentScale,
 		ActionDeploymentSetImages,
 		ActionStatefulSetRestart,
+		ActionStatefulSetRollback,
 		ActionStatefulSetScale,
 		ActionStatefulSetSetImages,
 		ActionRolloutAbort,
 		ActionRolloutRestart,
 		ActionRolloutRetry,
+		ActionRolloutRollback,
 		ActionRolloutScale,
 		ActionWorkflowStop,
 		ActionCronJobResume,
@@ -57,13 +60,13 @@ func TestPublicCatalogInventoryAndImmutability(t *testing.T) {
 		ActionFluxOCIRepositoryResume,
 		ActionFluxOCIRepositorySuspend,
 	}
-	if len(wantIDs) != 45 {
-		t.Fatalf("wantIDs count = %d, want 45", len(wantIDs))
+	if len(wantIDs) != 48 {
+		t.Fatalf("wantIDs count = %d, want 48", len(wantIDs))
 	}
 
 	baseline := Catalog()
-	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 45 {
-		t.Fatalf("Catalog() = (version=%d len=%d), want 1/45", baseline.ContractVersion, len(baseline.Actions))
+	if baseline.ContractVersion != ContractVersion || len(baseline.Actions) != 48 {
+		t.Fatalf("Catalog() = (version=%d len=%d), want 1/48", baseline.ContractVersion, len(baseline.Actions))
 	}
 	gotIDs := make([]ActionID, len(baseline.Actions))
 	for i, entry := range baseline.Actions {
@@ -141,7 +144,7 @@ func TestValidateParametersAllActions(t *testing.T) {
 						t.Errorf("ValidateParameters(%s, %s) unexpectedly succeeded", entry.ID, invalid)
 					}
 				}
-			case ActionDeploymentRollback:
+			case ActionDeploymentRollback, ActionStatefulSetRollback, ActionDaemonSetRollback, ActionRolloutRollback:
 				for _, valid := range []string{`{"revision":1}`, `{"revision":1.0}`, `{"revision":1e0}`, `{"revision":1.0e1}`, `{"revision":1e1}`, `{"revision":42}`, `{"revision":9007199254740991}`, `{"revision":9.007199254740991e15}`} {
 					if err := ValidateParameters(entry.ID, json.RawMessage(valid)); err != nil {
 						t.Errorf("ValidateParameters(%s, %s) failed: %v", entry.ID, valid, err)
@@ -271,6 +274,9 @@ func TestParameterIntegerRangeSchemaParityAndBoundedWork(t *testing.T) {
 		{ActionStatefulSetScale, "replicas", 0, 10000},
 		{ActionRolloutScale, "replicas", 0, 10000},
 		{ActionDeploymentRollback, "revision", 1, 9007199254740991},
+		{ActionStatefulSetRollback, "revision", 1, 9007199254740991},
+		{ActionDaemonSetRollback, "revision", 1, 9007199254740991},
+		{ActionRolloutRollback, "revision", 1, 9007199254740991},
 	} {
 		entry, ok := LookupCatalogEntry(tc.id)
 		if !ok {

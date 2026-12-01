@@ -24,8 +24,9 @@ import (
 const maxRollbackDiffItems = 16
 
 var (
-	ErrInvalidRollbackRevision  = errors.New("rollback revision must be a positive integer")
-	ErrRollbackRevisionNotFound = errors.New("rollback revision not found")
+	ErrInvalidRollbackRevision         = errors.New("rollback revision must be a positive integer")
+	ErrRollbackRevisionNotFound        = errors.New("rollback revision not found")
+	ErrMalformedControllerRevisionData = errors.New("controller revision data is malformed or unsupported")
 )
 
 // DeploymentRollbackImageChange describes one container image transition.
@@ -58,6 +59,229 @@ type DeploymentRollbackPlan struct {
 	TargetNonKeptAnnotations map[string]string
 	RestoredAnnotations      map[string]string
 	Diff                     DeploymentRollbackDiff
+}
+
+// ControllerRevisionRollbackPlan holds the resolved owned ControllerRevision,
+// exact unstructured pod templates (preserving unknown Kubernetes fields),
+// normalized Strategic Merge Patch data, and redacted diff for StatefulSet and
+// DaemonSet rollbacks. Raw templates stay internal and never cross a public wire API.
+type ControllerRevisionRollbackPlan struct {
+	Revision               int64
+	ControllerRevisionName string
+	ControllerRevisionUID  types.UID
+	SameTemplate           bool
+	SameTemplateExact      bool
+	LiveTemplate           map[string]any
+	TargetTemplate         map[string]any
+	PatchData              map[string]any
+	Diff                   DeploymentRollbackDiff
+}
+
+func (m *WorkloadManager) listNamespaceControllerRevisions(ctx context.Context, namespace string) (*unstructured.UnstructuredList, error) {
+	crGVR, ok, err := m.workloadGVR("controllerrevisions")
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, fmt.Errorf("controllerrevisions resource not found")
+	}
+	crList, err := m.dynClient.Resource(crGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list controllerrevisions: %w", err)
+	}
+	return crList, nil
+}
+
+func selectOwnedControllerRevision(crList []unstructured.Unstructured, ownerUID types.UID, revision int64) *unstructured.Unstructured {
+	if ownerUID == "" {
+		return nil
+	}
+	for i := range crList {
+		cr := &crList[i]
+		if !ownedBy(cr, ownerUID) {
+			continue
+		}
+		revNum, found, err := unstructured.NestedInt64(cr.Object, "revision")
+		if err == nil && found && revNum == revision {
+			return cr
+		}
+	}
+	return nil
+}
+
+func hasNestedSMPDirective(v any) bool {
+	switch cur := v.(type) {
+	case map[string]any:
+		for k, val := range cur {
+			if k == "$patch" || hasNestedSMPDirective(val) {
+				return true
+			}
+		}
+	case []any:
+		for _, item := range cur {
+			if hasNestedSMPDirective(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func extractControllerRevisionTemplateAndPatch(targetCR *unstructured.Unstructured, revision int64) (map[string]any, map[string]any, error) {
+	rawData, found, err := unstructured.NestedFieldNoCopy(targetCR.Object, "data")
+	if err != nil || !found || rawData == nil {
+		return nil, nil, fmt.Errorf("%w: revision %d has no data object", ErrMalformedControllerRevisionData, revision)
+	}
+	data, ok := rawData.(map[string]any)
+	if !ok {
+		return nil, nil, fmt.Errorf("%w: revision %d data must be an object", ErrMalformedControllerRevisionData, revision)
+	}
+	for k := range data {
+		if k != "spec" {
+			return nil, nil, fmt.Errorf("%w: revision %d data contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
+		}
+	}
+	rawSpec, ok := data["spec"].(map[string]any)
+	if !ok || rawSpec == nil {
+		return nil, nil, fmt.Errorf("%w: revision %d data.spec must be an object", ErrMalformedControllerRevisionData, revision)
+	}
+	for k := range rawSpec {
+		if k != "template" {
+			return nil, nil, fmt.Errorf("%w: revision %d data.spec contains unsupported field %q outside spec.template", ErrMalformedControllerRevisionData, revision, k)
+		}
+	}
+	rawTemplate, ok := rawSpec["template"].(map[string]any)
+	if !ok || len(rawTemplate) == 0 {
+		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template must be a non-empty object", ErrMalformedControllerRevisionData, revision)
+	}
+
+	if patchDirective, hasPatch := rawTemplate["$patch"]; hasPatch {
+		directive, ok := patchDirective.(string)
+		if !ok || directive != "replace" {
+			return nil, nil, fmt.Errorf("%w: revision %d data.spec.template carries unsupported $patch directive", ErrMalformedControllerRevisionData, revision)
+		}
+	}
+
+	targetTemplate := runtime.DeepCopyJSON(rawTemplate)
+	delete(targetTemplate, "$patch")
+	if len(targetTemplate) == 0 {
+		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template is empty", ErrMalformedControllerRevisionData, revision)
+	}
+	if hasNestedSMPDirective(targetTemplate) {
+		return nil, nil, fmt.Errorf("%w: revision %d data.spec.template contains unsupported nested $patch directive", ErrMalformedControllerRevisionData, revision)
+	}
+
+	smpTemplate := runtime.DeepCopyJSON(targetTemplate)
+	smpTemplate["$patch"] = "replace"
+	patchData := map[string]any{
+		"spec": map[string]any{
+			"template": smpTemplate,
+		},
+	}
+	return targetTemplate, patchData, nil
+}
+
+// BuildControllerRevisionRollbackPatch builds the Strategic Merge Patch body
+// for a StatefulSet or DaemonSet ControllerRevision rollback. When pinUID is
+// non-empty, metadata.uid is included alongside metadata.resourceVersion so
+// Kubernetes update UID immutability and RV conflict checks guard the write.
+// When pinUID is empty, metadata.uid is omitted so legacy callers remain
+// byte-identical.
+func BuildControllerRevisionRollbackPatch(patchData map[string]any, resourceVersion string, pinUID types.UID) ([]byte, error) {
+	patch := runtime.DeepCopyJSON(patchData)
+	if patch == nil {
+		patch = map[string]any{}
+	}
+	meta := map[string]any{"resourceVersion": resourceVersion}
+	if pinUID != "" {
+		meta["uid"] = string(pinUID)
+	}
+	patch["metadata"] = meta
+	patchBytes, err := json.Marshal(patch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build rollback patch: %w", err)
+	}
+	return patchBytes, nil
+}
+
+// PrepareControllerRevisionRollbackPlan resolves the owned ControllerRevision
+// for revision on a StatefulSet or DaemonSet, validates that its data strictly
+// replaces spec.template, and computes exact unstructured templates, normalized
+// Strategic Merge Patch data, and redacted diff.
+func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Context, workload *unstructured.Unstructured, revision int64) (*ControllerRevisionRollbackPlan, error) {
+	if revision < 1 {
+		return nil, fmt.Errorf("%w: got %d", ErrInvalidRollbackRevision, revision)
+	}
+	if workload == nil {
+		return nil, errors.New("workload is required")
+	}
+	namespace, name, kind := workload.GetNamespace(), workload.GetName(), workload.GetKind()
+	rawLiveTemplate, found, err := unstructured.NestedMap(workload.Object, "spec", "template")
+	if err != nil || !found || len(rawLiveTemplate) == 0 {
+		return nil, fmt.Errorf("%w: live %s %s/%s has no valid pod template", ErrMalformedControllerRevisionData, kind, namespace, name)
+	}
+
+	crList, err := m.listNamespaceControllerRevisions(ctx, namespace)
+	if err != nil {
+		return nil, err
+	}
+	targetCR := selectOwnedControllerRevision(crList.Items, workload.GetUID(), revision)
+	if targetCR == nil {
+		return nil, fmt.Errorf("%w: revision %d of %s %s/%s", ErrRollbackRevisionNotFound, revision, kind, namespace, name)
+	}
+
+	targetTemplate, patchData, err := extractControllerRevisionTemplateAndPatch(targetCR, revision)
+	if err != nil {
+		return nil, err
+	}
+
+	liveTemplate := runtime.DeepCopyJSON(rawLiveTemplate)
+	same, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, false)
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to compare revision %d with the current template: %v", ErrMalformedControllerRevisionData, revision, err)
+	}
+
+	diff := summarizePodTemplateRollbackDiff(liveTemplate, targetTemplate, nil, nil, !sameExact, false)
+
+	return &ControllerRevisionRollbackPlan{
+		Revision:               revision,
+		ControllerRevisionName: targetCR.GetName(),
+		ControllerRevisionUID:  targetCR.GetUID(),
+		SameTemplate:           same,
+		SameTemplateExact:      sameExact,
+		LiveTemplate:           liveTemplate,
+		TargetTemplate:         targetTemplate,
+		PatchData:              patchData,
+		Diff:                   diff,
+	}, nil
+}
+
+// ConfirmControllerRevisionRollbackStored verifies that the Kubernetes write
+// response persisted the expected workload UID and pod template (using typed
+// semantic equality for recognized fields and conservative raw JSON equality
+// when either template contains unknown unstructured fields).
+func ConfirmControllerRevisionRollbackStored(updated *unstructured.Unstructured, expectedUID types.UID, expectedTemplate map[string]any) bool {
+	if updated == nil || updated.GetUID() != expectedUID {
+		return false
+	}
+	storedTemplate, found, err := unstructured.NestedMap(updated.Object, "spec", "template")
+	if err != nil || !found {
+		return false
+	}
+	_, sameTemplate, err := comparePodTemplates(storedTemplate, expectedTemplate, false)
+	return err == nil && sameTemplate
+}
+
+// SummarizePodTemplateRollback compares two unstructured pod templates (without
+// ignoring Deployment's pod-template-hash) and returns exact template equality
+// and a bounded, redacted diff summary.
+func SummarizePodTemplateRollback(liveTemplate, targetTemplate map[string]any) (bool, DeploymentRollbackDiff, error) {
+	_, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, false)
+	if err != nil {
+		return false, DeploymentRollbackDiff{}, err
+	}
+	diff := summarizePodTemplateRollbackDiff(liveTemplate, targetTemplate, nil, nil, !sameExact, false)
+	return sameExact, diff, nil
 }
 
 func selectDeploymentRevisionReplicaSet(rsList []unstructured.Unstructured, deploymentUID types.UID, revision int64) *unstructured.Unstructured {
@@ -321,6 +545,10 @@ func rollbackDeploymentUnchangedError(revision int64, namespace, name string) er
 }
 
 func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeAnn, afterAnn map[string]string, templateChanged bool) DeploymentRollbackDiff {
+	return summarizePodTemplateRollbackDiff(beforeMap, afterMap, beforeAnn, afterAnn, templateChanged, true)
+}
+
+func summarizePodTemplateRollbackDiff(beforeMap, afterMap map[string]any, beforeAnn, afterAnn map[string]string, templateChanged, ignoreDeploymentHash bool) DeploymentRollbackDiff {
 	var diff DeploymentRollbackDiff
 	var sections []string
 
@@ -329,8 +557,8 @@ func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeA
 		sections = append(sections, "annotations")
 	}
 
-	before, errBefore := normalizePodTemplate(beforeMap, true)
-	after, errAfter := normalizePodTemplate(afterMap, true)
+	before, errBefore := normalizePodTemplate(beforeMap, ignoreDeploymentHash)
+	after, errAfter := normalizePodTemplate(afterMap, ignoreDeploymentHash)
 	if errBefore != nil || errAfter != nil {
 		sections = append(sections, "template")
 		sort.Strings(sections)
@@ -358,7 +586,7 @@ func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeA
 		!apiequality.Semantic.DeepEqual(before.Spec.Tolerations, after.Spec.Tolerations) ||
 		!apiequality.Semantic.DeepEqual(before.Spec.TopologySpreadConstraints, after.Spec.TopologySpreadConstraints) ||
 		before.Spec.PriorityClassName != after.Spec.PriorityClassName, "scheduling")
-	addTemplateIf(podTemplateHasOtherChanges(beforeMap, afterMap) || (!hasTemplateSection && templateChanged), "podSpec")
+	addTemplateIf(podTemplateHasOtherChanges(beforeMap, afterMap, ignoreDeploymentHash) || (!hasTemplateSection && templateChanged), "podSpec")
 
 	sort.Strings(sections)
 	diff.ChangedSections = capSlice(sections, maxRollbackDiffItems)
@@ -366,10 +594,10 @@ func summarizeDeploymentRollbackDiff(beforeMap, afterMap map[string]any, beforeA
 	return diff
 }
 
-func podTemplateHasOtherChanges(beforeMap, afterMap map[string]any) bool {
+func podTemplateHasOtherChanges(beforeMap, afterMap map[string]any, ignoreDeploymentHash bool) bool {
 	beforeRest := stripSummarizedPodTemplateFields(beforeMap)
 	afterRest := stripSummarizedPodTemplateFields(afterMap)
-	_, sameExact, err := comparePodTemplates(beforeRest, afterRest, true)
+	_, sameExact, err := comparePodTemplates(beforeRest, afterRest, ignoreDeploymentHash)
 	if err != nil {
 		return true
 	}

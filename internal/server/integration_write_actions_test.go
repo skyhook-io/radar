@@ -152,6 +152,7 @@ func TestIntegrationWriteActionClassification(t *testing.T) {
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
 	} {
 		if !slices.Contains(execActions, wantAction) {
