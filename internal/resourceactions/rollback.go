@@ -5,8 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
+	"strings"
 
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -56,18 +59,12 @@ type preparedRollbackState struct {
 	plan       *k8score.DeploymentRollbackPlan
 }
 
-type preparedControllerRevisionRollbackState struct {
-	gvr        schema.GroupVersionResource
-	apiVersion string
-	targetUID  types.UID
-	plan       *k8score.ControllerRevisionRollbackPlan
-}
-
-type preparedRolloutRollbackState struct {
+type preparedTemplateRollbackState struct {
 	gvr            schema.GroupVersionResource
 	apiVersion     string
 	targetUID      types.UID
 	targetTemplate map[string]any
+	patchData      map[string]any
 }
 
 func registerRollbackActions(e *Engine) error {
@@ -317,88 +314,38 @@ func buildControllerRevisionRollbackAction(e *Engine, id ActionID, resource stri
 		}
 
 		behavior := k8score.ClassifyWorkloadUpdateBehavior(def.Key.Kind, live)
-		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
-		objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
-
-		var (
-			summary  string
-			changes  []pkgactions.Change
-			warnings []pkgactions.Warning
-			detail   controllerRevisionRollbackPreviewDetail
-		)
-		if noop {
-			summary = fmt.Sprintf("%s %s/%s already uses the pod template of revision %d (no-op)", def.Key.Kind, call.Target.Namespace, call.Target.Name, params.Revision)
-			changes = []pkgactions.Change{}
-			detail = controllerRevisionRollbackPreviewDetail{
-				Revision:               plan.Revision,
-				ControllerRevisionName: plan.ControllerRevisionName,
-				ControllerRevisionUID:  string(plan.ControllerRevisionUID),
-				Behavior:               behavior,
-			}
-		} else {
-			summary = fmt.Sprintf("Store pod template from revision %d (ControllerRevision %s) on %s %s/%s (%s)", params.Revision, plan.ControllerRevisionName, def.Key.Kind, call.Target.Namespace, call.Target.Name, rollbackBehaviorLabel(behavior))
-			changes = []pkgactions.Change{{
-				Object:     objRef,
-				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     rollbackTemplateImageDeltas(plan.LiveTemplate, plan.TargetTemplate, plan.Diff.ImageChanges),
-			}}
-			warnings = buildRollbackWarnings(def.Key.Kind, live, behavior)
-			detail = controllerRevisionRollbackPreviewDetail{
-				Revision:               plan.Revision,
-				ControllerRevisionName: plan.ControllerRevisionName,
-				ControllerRevisionUID:  string(plan.ControllerRevisionUID),
-				ChangedSections:        plan.Diff.ChangedSections,
-				ImageChanges:           plan.Diff.ImageChanges,
-				Behavior:               behavior,
-			}
+		detail := controllerRevisionRollbackPreviewDetail{
+			Revision:               plan.Revision,
+			ControllerRevisionName: plan.ControllerRevisionName,
+			ControllerRevisionUID:  string(plan.ControllerRevisionUID),
+			Behavior:               behavior,
 		}
-
-		digestChanges := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{}}}
-		return &PreparedAction{
-			Target:   target,
-			Summary:  summary,
-			Changes:  changes,
-			Warnings: warnings,
-			Detail:   detail,
-			Preconditions: []Precondition{{
-				Object:          objRef,
-				Strategy:        PreconditionResourceVersion,
-				UID:             uid,
-				ResourceVersion: live.GetResourceVersion(),
-			}},
-			DigestInput:  buildDigestInput(def, target, map[string]any{"revision": params.Revision}, digestChanges, inputs),
-			Noop:         noop,
-			TargetObject: live,
-			State: preparedControllerRevisionRollbackState{
-				gvr:        gvr,
-				apiVersion: apiVersion,
-				targetUID:  types.UID(uid),
-				plan:       plan,
+		if !noop {
+			detail.ChangedSections = plan.Diff.ChangedSections
+			detail.ImageChanges = plan.Diff.ImageChanges
+		}
+		applySummary := fmt.Sprintf("Store pod template from revision %d (ControllerRevision %s) on %s %s/%s (%s)", params.Revision, plan.ControllerRevisionName, def.Key.Kind, call.Target.Namespace, call.Target.Name, rollbackBehaviorLabel(behavior))
+		return buildTemplateRollbackPrepared(
+			def, call, apiVersion, uid, live, params.Revision, noop, applySummary,
+			plan.LiveTemplate, plan.TargetTemplate, plan.Diff.ImageChanges, behavior, detail, inputs,
+			preparedTemplateRollbackState{
+				gvr:            gvr,
+				apiVersion:     apiVersion,
+				targetUID:      types.UID(uid),
+				targetTemplate: plan.TargetTemplate,
+				patchData:      plan.PatchData,
 			},
-		}, nil
+		), nil
 	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
-		st := prepared.State.(preparedControllerRevisionRollbackState)
+		st := prepared.State.(preparedTemplateRollbackState)
 		pre := pres[0]
-		targetDesc := fmt.Sprintf("%s %s/%s", def.Key.Kind, call.Target.Namespace, call.Target.Name)
-		body, err := k8score.BuildControllerRevisionRollbackPatch(st.plan.PatchData, pre.ResourceVersion, types.UID(pre.UID))
+		body, err := k8score.BuildControllerRevisionRollbackPatch(st.patchData, pre.ResourceVersion, types.UID(pre.UID))
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to build rollback patch", err)
 		}
-		updated, err := call.Client.Resource(st.gvr).Namespace(call.Target.Namespace).Patch(
-			ctx, call.Target.Name, types.StrategicMergePatchType, body, metav1.PatchOptions{},
-		)
-		if err != nil {
-			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
-		}
-		if !k8score.ConfirmControllerRevisionRollbackStored(updated, st.targetUID, st.plan.TargetTemplate) {
-			return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected pod template", nil)
-		}
-		return &ExecuteResult{
-			Outcome: pkgactions.OutcomeApplied,
-			Effects: singleObjectEffect(st.apiVersion, def.Key.Kind, updated),
-		}, nil
+		return dispatchTemplateRollbackPatch(ctx, call, def.Key.Kind, st, types.StrategicMergePatchType, body)
 	}
 
 	return def, nil
@@ -431,13 +378,13 @@ func buildRolloutRollbackAction(e *Engine) (ActionDefinition, error) {
 		workloadRef, refErr := ResolveRolloutWorkloadRef(live)
 		if refErr != nil {
 			return nil, ErrActionNotApplicable(
-				fmt.Sprintf("%s configures spec.workloadRef, which writes the referenced workload rather than the Rollout; use the existing Rollout rollback control instead (the Rollout's owned ReplicaSets may differ from the referenced workload's revision history)", targetDesc),
+				fmt.Sprintf("%s configures an unsupported or invalid spec.workloadRef; %s only supports inline Rollouts", targetDesc, def.ID),
 				refErr,
 			)
 		}
 		if workloadRef != nil {
 			return nil, ErrActionNotApplicable(
-				fmt.Sprintf("%s uses spec.workloadRef (%s/%s), which writes the referenced workload rather than the Rollout; use the existing Rollout rollback control instead (the Rollout's owned ReplicaSets may differ from the referenced workload's revision history)", targetDesc, workloadRef.Kind, workloadRef.Target.Name),
+				fmt.Sprintf("%s uses spec.workloadRef (%s/%s), which writes the referenced workload rather than the Rollout; use POST /api/workloads/rollouts/{namespace}/{name}/rollback or MCP manage_workload (action=rollback) instead", targetDesc, workloadRef.Kind, workloadRef.Target.Name),
 				nil,
 			)
 		}
@@ -474,109 +421,203 @@ func buildRolloutRollbackAction(e *Engine) (ActionDefinition, error) {
 			return nil, ErrActionNotApplicable(fmt.Sprintf("failed to compare revision %d with the current template of %s", params.Revision, targetDesc), err)
 		}
 
+		currentPodHash, _, _ := unstructured.NestedString(live.Object, "status", "currentPodHash")
+		targetPodHash := targetRS.GetLabels()[rollouts.PodTemplateHashLabel]
 		noop := sameExact
+		if !noop && currentPodHash != "" && targetPodHash != "" && currentPodHash == targetPodHash {
+			observed, err := rollouts.ControllerObservedSpec(ctx, call.Client, live)
+			if err != nil {
+				return nil, ClassifyReadError(err, targetDesc)
+			}
+			if !observed {
+				return nil, ErrTemporarilyUnavailable(
+					http.StatusServiceUnavailable,
+					fmt.Sprintf("%s has spec changes not yet observed by the Argo Rollouts controller; retry after reconciliation", targetDesc),
+					nil,
+				)
+			}
+			noop = true
+		}
+
+		if !noop {
+			if err := validateRolloutRevisionTemplateRestore(targetRS, targetTemplate, targetDesc, params.Revision); err != nil {
+				return nil, ErrActionNotApplicable(err.Error(), err)
+			}
+		}
+
 		inputs := map[string]any{
-			"replicaSetName": targetRS.GetName(),
-			"replicaSetUid":  string(targetRS.GetUID()),
-			"liveTemplate":   liveTemplate,
-			"targetTemplate": targetTemplate,
-			"noop":           noop,
+			"replicaSetName":    targetRS.GetName(),
+			"replicaSetUid":     string(targetRS.GetUID()),
+			"replicaSetPodHash": targetPodHash,
+			"liveTemplate":      liveTemplate,
+			"targetTemplate":    targetTemplate,
+			"noop":              noop,
 		}
 		if err := addWorkloadSpecInputs(inputs, "Rollout", live.Object, targetDesc); err != nil {
 			return nil, err
 		}
 
 		behavior := k8score.ClassifyWorkloadUpdateBehavior("Rollout", live)
-		target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
-		objRef := targetObjectRef(apiVersion, "Rollout", call.Target.Namespace, call.Target.Name, uid)
-
-		var (
-			summary  string
-			changes  []pkgactions.Change
-			warnings []pkgactions.Warning
-			detail   rolloutRollbackPreviewDetail
-		)
-		if noop {
-			summary = fmt.Sprintf("Rollout %s/%s already uses the pod template of revision %d (no-op)", call.Target.Namespace, call.Target.Name, params.Revision)
-			changes = []pkgactions.Change{}
-			detail = rolloutRollbackPreviewDetail{
-				Revision:       params.Revision,
-				ReplicaSetName: targetRS.GetName(),
-				ReplicaSetUID:  string(targetRS.GetUID()),
-				Behavior:       behavior,
-			}
-		} else {
-			summary = fmt.Sprintf("Store pod template from revision %d (ReplicaSet %s) on Rollout %s/%s (%s)", params.Revision, targetRS.GetName(), call.Target.Namespace, call.Target.Name, rollbackBehaviorLabel(behavior))
-			changes = []pkgactions.Change{{
-				Object:     objRef,
-				ChangeType: pkgactions.ChangeTypeUpdate,
-				Deltas:     rollbackTemplateImageDeltas(liveTemplate, targetTemplate, diff.ImageChanges),
-			}}
-			warnings = buildRollbackWarnings("Rollout", live, behavior)
-			detail = rolloutRollbackPreviewDetail{
-				Revision:        params.Revision,
-				ReplicaSetName:  targetRS.GetName(),
-				ReplicaSetUID:   string(targetRS.GetUID()),
-				ChangedSections: diff.ChangedSections,
-				ImageChanges:    diff.ImageChanges,
-				Behavior:        behavior,
-			}
+		detail := rolloutRollbackPreviewDetail{
+			Revision:       params.Revision,
+			ReplicaSetName: targetRS.GetName(),
+			ReplicaSetUID:  string(targetRS.GetUID()),
+			Behavior:       behavior,
 		}
-
-		digestChanges := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{}}}
-		return &PreparedAction{
-			Target:   target,
-			Summary:  summary,
-			Changes:  changes,
-			Warnings: warnings,
-			Detail:   detail,
-			Preconditions: []Precondition{{
-				Object:          objRef,
-				Strategy:        PreconditionResourceVersion,
-				UID:             uid,
-				ResourceVersion: live.GetResourceVersion(),
-			}},
-			DigestInput:  buildDigestInput(def, target, map[string]any{"revision": params.Revision}, digestChanges, inputs),
-			Noop:         noop,
-			TargetObject: live,
-			State: preparedRolloutRollbackState{
+		if !noop {
+			detail.ChangedSections = diff.ChangedSections
+			detail.ImageChanges = diff.ImageChanges
+		}
+		applySummary := fmt.Sprintf("Store pod template from revision %d (ReplicaSet %s, including stored ReplicaSet defaults) on Rollout %s/%s (%s)", params.Revision, targetRS.GetName(), call.Target.Namespace, call.Target.Name, rollbackBehaviorLabel(behavior))
+		return buildTemplateRollbackPrepared(
+			def, call, apiVersion, uid, live, params.Revision, noop, applySummary,
+			liveTemplate, targetTemplate, diff.ImageChanges, behavior, detail, inputs,
+			preparedTemplateRollbackState{
 				gvr:            gvr,
 				apiVersion:     apiVersion,
 				targetUID:      types.UID(uid),
 				targetTemplate: targetTemplate,
 			},
-		}, nil
+		), nil
 	}
 
 	def.Dispatch = func(ctx context.Context, call ActionCall, prepared *PreparedAction, _ string, pres []Precondition, _ string) (*ExecuteResult, error) {
-		st := prepared.State.(preparedRolloutRollbackState)
+		st := prepared.State.(preparedTemplateRollbackState)
 		pre := pres[0]
-		targetDesc := fmt.Sprintf("Rollout %s/%s", call.Target.Namespace, call.Target.Name)
 		body, err := rollouts.BuildUndoJSONPatch(pre.ResourceVersion, types.UID(pre.UID), []string{"spec", "template"}, st.targetTemplate)
 		if err != nil {
 			return nil, ErrTemporarilyUnavailable(http.StatusServiceUnavailable, "failed to build rollback patch", err)
 		}
-		updated, err := call.Client.Resource(st.gvr).Namespace(call.Target.Namespace).Patch(
-			ctx, call.Target.Name, types.JSONPatchType, body, metav1.PatchOptions{},
-		)
-		if err != nil {
-			return nil, ClassifyRVGuardedWriteError(err, targetDesc)
-		}
-		// Inline Rollout rollback confirms UID + exact /spec/template (without
-		// ignoring Deployment's pod-template-hash) identically to ControllerRevision rollbacks.
-		if !k8score.ConfirmControllerRevisionRollbackStored(updated, st.targetUID, st.targetTemplate) {
-			return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected pod template", nil)
-		}
-		return &ExecuteResult{
-			Outcome: pkgactions.OutcomeApplied,
-			Effects: singleObjectEffect(st.apiVersion, "Rollout", updated),
-		}, nil
+		return dispatchTemplateRollbackPatch(ctx, call, "Rollout", st, types.JSONPatchType, body)
 	}
 
 	return def, nil
 }
 
-func buildRollbackWarnings(kind string, live *unstructured.Unstructured, behavior k8score.WorkloadUpdateBehavior) []pkgactions.Warning {
+func buildTemplateRollbackPrepared(
+	def ActionDefinition,
+	call ActionCall,
+	apiVersion, uid string,
+	live *unstructured.Unstructured,
+	revision int64,
+	noop bool,
+	applySummary string,
+	liveTemplate, targetTemplate map[string]any,
+	imageChanges []k8score.DeploymentRollbackImageChange,
+	behavior k8score.WorkloadUpdateBehavior,
+	detail any,
+	inputs map[string]any,
+	state preparedTemplateRollbackState,
+) *PreparedAction {
+	target := pkgactions.ResolvedTarget{Namespace: call.Target.Namespace, Name: call.Target.Name, UID: uid, APIVersion: apiVersion}
+	objRef := targetObjectRef(apiVersion, def.Key.Kind, call.Target.Namespace, call.Target.Name, uid)
+
+	summary := applySummary
+	var (
+		changes  []pkgactions.Change
+		warnings []pkgactions.Warning
+	)
+	if noop {
+		summary = fmt.Sprintf("%s %s/%s already uses the pod template of revision %d (no-op)", def.Key.Kind, call.Target.Namespace, call.Target.Name, revision)
+		changes = []pkgactions.Change{}
+	} else {
+		changes = []pkgactions.Change{{
+			Object:     objRef,
+			ChangeType: pkgactions.ChangeTypeUpdate,
+			Deltas:     rollbackTemplateImageDeltas(liveTemplate, targetTemplate, imageChanges),
+		}}
+		warnings = buildRollbackWarnings(def.Key.Kind, behavior)
+	}
+
+	digestChanges := []pkgactions.Change{{Object: objRef, ChangeType: pkgactions.ChangeTypeUpdate, Deltas: []pkgactions.Delta{}}}
+	return &PreparedAction{
+		Target:   target,
+		Summary:  summary,
+		Changes:  changes,
+		Warnings: warnings,
+		Detail:   detail,
+		Preconditions: []Precondition{{
+			Object:          objRef,
+			Strategy:        PreconditionResourceVersion,
+			UID:             uid,
+			ResourceVersion: live.GetResourceVersion(),
+		}},
+		DigestInput:  buildDigestInput(def, target, map[string]any{"revision": revision}, digestChanges, inputs),
+		Noop:         noop,
+		TargetObject: live,
+		State:        state,
+	}
+}
+
+func dispatchTemplateRollbackPatch(
+	ctx context.Context,
+	call ActionCall,
+	kind string,
+	st preparedTemplateRollbackState,
+	patchType types.PatchType,
+	body []byte,
+) (*ExecuteResult, error) {
+	targetDesc := fmt.Sprintf("%s %s/%s", kind, call.Target.Namespace, call.Target.Name)
+	updated, err := call.Client.Resource(st.gvr).Namespace(call.Target.Namespace).Patch(
+		ctx, call.Target.Name, patchType, body, metav1.PatchOptions{},
+	)
+	if err != nil {
+		return nil, ClassifyRVGuardedWriteError(err, targetDesc)
+	}
+	// Confirms UID + exact /spec/template without ignoring Deployment's
+	// pod-template-hash, shared by ControllerRevision and inline Rollout rollbacks.
+	if !k8score.ConfirmControllerRevisionRollbackStored(updated, st.targetUID, st.targetTemplate) {
+		return nil, ErrDispatchUnknown("Kubernetes accepted the rollback write for "+targetDesc+" but did not confirm the expected pod template", nil)
+	}
+	return &ExecuteResult{
+		Outcome: pkgactions.OutcomeApplied,
+		Effects: singleObjectEffect(st.apiVersion, kind, updated),
+	}, nil
+}
+
+// validateRolloutRevisionTemplateRestore refuses historical Rollout ReplicaSets
+// that carry Argo Rollouts controller-injected ephemeral metadata or generated
+// pod anti-affinity terms keyed by rollouts-pod-template-hash, failing closed
+// when the source metadata or anti-affinity structure is unreadable.
+func validateRolloutRevisionTemplateRestore(rs *unstructured.Unstructured, targetTemplate map[string]any, targetDesc string, revision int64) error {
+	source := fmt.Sprintf("revision %d of %s (ReplicaSet %s)", revision, targetDesc, rs.GetName())
+	if strings.TrimSpace(rs.GetAnnotations()[rollouts.EphemeralMetadataAnnotation]) != "" {
+		return fmt.Errorf("%s carries controller-injected ephemeral metadata that cannot be safely restored", source)
+	}
+
+	raw, found, err := unstructured.NestedMap(targetTemplate, "spec", "affinity", "podAntiAffinity")
+	if err != nil {
+		return fmt.Errorf("%s has unreadable pod anti-affinity: %w", source, err)
+	}
+	if !found {
+		return nil
+	}
+	var affinity corev1.PodAntiAffinity
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(raw, &affinity); err != nil {
+		return fmt.Errorf("%s has unreadable pod anti-affinity: %w", source, err)
+	}
+	usesRolloutHash := func(term corev1.PodAffinityTerm) bool {
+		selector := term.LabelSelector
+		if selector == nil {
+			return false
+		}
+		if _, has := selector.MatchLabels[rollouts.PodTemplateHashLabel]; has {
+			return true
+		}
+		return slices.ContainsFunc(selector.MatchExpressions, func(expr metav1.LabelSelectorRequirement) bool {
+			return expr.Key == rollouts.PodTemplateHashLabel
+		})
+	}
+	if slices.ContainsFunc(affinity.RequiredDuringSchedulingIgnoredDuringExecution, usesRolloutHash) ||
+		slices.ContainsFunc(affinity.PreferredDuringSchedulingIgnoredDuringExecution, func(term corev1.WeightedPodAffinityTerm) bool {
+			return usesRolloutHash(term.PodAffinityTerm)
+		}) {
+		return fmt.Errorf("%s carries Rollout-specific pod anti-affinity that cannot be safely restored", source)
+	}
+	return nil
+}
+
+func buildRollbackWarnings(kind string, behavior k8score.WorkloadUpdateBehavior) []pkgactions.Warning {
 	var warnings []pkgactions.Warning
 	switch behavior.Type {
 	case "onDelete":
@@ -602,28 +643,6 @@ func buildRollbackWarnings(kind string, live *unstructured.Unstructured, behavio
 			Message:  kind + " is paused; rolling back stores the pod template without starting a rollout until resumed",
 		})
 	}
-	if kind == "Rollout" {
-		switch rollouts.StrategyOf(live) {
-		case rollouts.StrategyCanary:
-			steps, _, _ := unstructured.NestedSlice(live.Object, "spec", "strategy", "canary", "steps")
-			if len(steps) > 0 {
-				warnings = append(warnings, pkgactions.Warning{
-					Code:     "canary_gated",
-					Severity: pkgactions.WarningSeverityWarn,
-					Message:  "Rollout uses a canary strategy with steps; rolling back stores the pod template and starts a new canary rollout subject to its configured steps and pauses",
-				})
-			}
-		case rollouts.StrategyBlueGreen:
-			autoPromote, found, _ := unstructured.NestedBool(live.Object, "spec", "strategy", "blueGreen", "autoPromotionEnabled")
-			if found && !autoPromote {
-				warnings = append(warnings, pkgactions.Warning{
-					Code:     "bluegreen_manual_promotion",
-					Severity: pkgactions.WarningSeverityWarn,
-					Message:  "Rollout uses a blue-green strategy with manual promotion; rolling back stores the pod template on the preview revision until promoted",
-				})
-			}
-		}
-	}
 	return warnings
 }
 
@@ -640,15 +659,9 @@ func rollbackBehaviorLabel(behavior k8score.WorkloadUpdateBehavior) string {
 		}
 		return fmt.Sprintf("partitioned rolling update — stores template; only pods with ordinal >= %d will update", partition)
 	case string(rollouts.StrategyCanary):
-		if behavior.Gated != nil && *behavior.Gated {
-			return "canary strategy with steps — starts a new canary rollout subject to its steps and pauses"
-		}
-		return "canary strategy — starts a new rollout"
+		return "canary strategy — controller handles rollout according to its policy"
 	case string(rollouts.StrategyBlueGreen):
-		if behavior.AutoPromote != nil && !*behavior.AutoPromote {
-			return "blue-green with manual promotion — updates preview revision until promoted"
-		}
-		return "blue-green strategy — starts a new rollout"
+		return "blue-green strategy — controller handles rollout according to its policy"
 	default:
 		return "rolling update — controller rolls out pods asynchronously"
 	}

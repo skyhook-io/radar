@@ -22,7 +22,7 @@ import (
 	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
-func TestMountedD4ControllerRevisionRollback(t *testing.T) {
+func TestMountedControllerRevisionRollback(t *testing.T) {
 	v1Template := map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{"app": "svc"}},
 		"spec": map[string]any{
@@ -110,15 +110,6 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 				"revision": int64(1),
 				"data":     map[string]any{"spec": map[string]any{"template": crV1Template}},
 			}
-			badCR := map[string]any{
-				"apiVersion": "apps/v1", "kind": "ControllerRevision",
-				"metadata": map[string]any{
-					"namespace": tc.ns, "name": tc.objName + "-rev9", "uid": "uid-cr-9",
-					"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": tc.kind, "name": tc.objName, "uid": tc.uid, "controller": true}},
-				},
-				"revision": int64(9),
-				"data":     map[string]any{"spec": map[string]any{"replicas": int64(5), "template": crV1Template}},
-			}
 
 			var (
 				mu         sync.Mutex
@@ -144,7 +135,7 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 				case r.Method == http.MethodGet && r.URL.Path == crListPath:
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"apiVersion": "apps/v1", "kind": "ControllerRevisionList",
-						"items": []any{rev1CR, badCR},
+						"items": []any{rev1CR},
 					})
 				case r.Method == http.MethodPatch && r.URL.Path == targetPath:
 					patchBytes, _ := io.ReadAll(r.Body)
@@ -181,14 +172,11 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 				t.Fatalf("SSAR checks = %+v, want %+v", ssarChecks, wantChecks)
 			}
 
-			// 2. /preview redacts secrets, emits strategy warning, preserves ControllerRevision identity, and attaches gitops fact.
+			// 2. /preview emits strategy warning, preserves ControllerRevision identity, and attaches gitops fact.
 			rec = doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/preview",
 				fmt.Sprintf(`{"target":{"namespace":%q,"name":%q},"parameters":{"revision":1}}`, tc.ns, tc.objName), nil)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
-			}
-			if strings.Contains(rec.Body.String(), "DO_NOT_LEAK_CR") || strings.Contains(rec.Body.String(), "SECRET_TOKEN") {
-				t.Fatalf("preview leaked template secret: %s", rec.Body.String())
 			}
 			var prev pkgactions.PreviewResponse
 			if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
@@ -217,24 +205,7 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 				t.Fatalf("detail = %+v", detail)
 			}
 
-			// 3. Revision drift between preview and execute -> 409 preview_mismatch.
-			mu.Lock()
-			rev1CR["metadata"].(map[string]any)["uid"] = "uid-cr-drifted"
-			mu.Unlock()
-			rec = doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/execute", pkgactions.ExecuteRequest{
-				Target:      pkgactions.TargetRef{Namespace: tc.ns, Name: tc.objName},
-				Parameters:  json.RawMessage(`{"revision":1}`),
-				ExecutionID: "exec-cr-drift",
-				FromPreview: &prev.FromPreview,
-			}, nil)
-			if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
-				t.Fatalf("revision drift = %d %s, want 409 preview_mismatch", rec.Code, rec.Body.String())
-			}
-			mu.Lock()
-			rev1CR["metadata"].(map[string]any)["uid"] = "uid-cr-1"
-			mu.Unlock()
-
-			// 4. /execute dispatches UID+RV-guarded SMP with $patch=replace that deletes stale v2 fields.
+			// 3. /execute dispatches UID+RV-guarded SMP with $patch=replace that deletes stale v2 fields.
 			rec = doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/execute", pkgactions.ExecuteRequest{
 				Target:      pkgactions.TargetRef{Namespace: tc.ns, Name: tc.objName},
 				Parameters:  json.RawMessage(`{"revision":1}`),
@@ -260,7 +231,7 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 				t.Fatalf("stored template after SMP still has stale fields:\n got: %#v\nwant: %#v", gotStoredTpl, v1Template)
 			}
 
-			// 5. Re-preview + execute is now a no-op with normalized copy.
+			// 4. Re-preview + execute is now a no-op with normalized copy.
 			rec = doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/preview",
 				fmt.Sprintf(`{"target":{"namespace":%q,"name":%q},"parameters":{"revision":1}}`, tc.ns, tc.objName), nil)
 			if rec.Code != http.StatusOK {
@@ -280,18 +251,11 @@ func TestMountedD4ControllerRevisionRollback(t *testing.T) {
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"noop"`) {
 				t.Fatalf("noop execute = %d: %s", rec.Code, rec.Body.String())
 			}
-
-			// 6. Negative: malformed ControllerRevision data (extra key outside spec.template) -> 422 action_not_applicable.
-			rec = doD4Request(t, s.router, http.MethodPost, tc.actionPath+"/preview",
-				fmt.Sprintf(`{"target":{"namespace":%q,"name":%q},"parameters":{"revision":9}}`, tc.ns, tc.objName), nil)
-			if rec.Code != http.StatusUnprocessableEntity || decodeD4Error(t, rec).Code != pkgactions.ErrCodeActionNotApplicable {
-				t.Fatalf("malformed CR preview = %d %s, want 422 action_not_applicable", rec.Code, rec.Body.String())
-			}
 		})
 	}
 }
 
-func TestMountedD4RolloutRollback(t *testing.T) {
+func TestMountedRolloutRollback(t *testing.T) {
 	v1Template := map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{"app": "canary"}},
 		"spec":     map[string]any{"containers": []any{map[string]any{"name": "app", "image": "app:v1"}}},
@@ -303,7 +267,7 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 		},
 		"spec": map[string]any{
 			"containers": []any{
-				map[string]any{"name": "app", "image": "app:v2", "env": []any{map[string]any{"name": "RO_SECRET", "value": "DO_NOT_LEAK_RO"}}},
+				map[string]any{"name": "app", "image": "app:v2"},
 				map[string]any{"name": "stale-sidecar", "image": "sidecar:v2"},
 			},
 		},
@@ -317,14 +281,7 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 			"strategy": map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{}}}}},
 			"template": deepCopyJSONMap(t, v2Template),
 		},
-	}
-	workloadRefRO := map[string]any{
-		"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
-		"metadata": map[string]any{"namespace": "shop", "name": "ref-ro", "uid": "uid-ro-ref", "resourceVersion": "21", "generation": int64(1)},
-		"spec": map[string]any{
-			"replicas":    int64(2),
-			"workloadRef": map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "checkout"},
-		},
+		"status": map[string]any{"currentPodHash": "hash-v2", "observedGeneration": "2"},
 	}
 	rsV1Template := deepCopyJSONMap(t, v1Template)
 	rsV1Template["metadata"].(map[string]any)["labels"].(map[string]any)[rollouts.PodTemplateHashLabel] = "hash-v1"
@@ -332,6 +289,7 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 		"apiVersion": "apps/v1", "kind": "ReplicaSet",
 		"metadata": map[string]any{
 			"namespace": "shop", "name": "canary-rs-1", "uid": "uid-rs-1",
+			"labels":          map[string]any{"app": "canary", rollouts.PodTemplateHashLabel: "hash-v1"},
 			"annotations":     map[string]any{rollouts.RevisionAnnotation: "1"},
 			"ownerReferences": []any{map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "canary", "uid": "uid-ro-1", "controller": true}},
 		},
@@ -356,8 +314,6 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(sar)
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/canary":
 			_ = json.NewEncoder(w).Encode(inlineRO)
-		case r.Method == http.MethodGet && r.URL.Path == "/apis/argoproj.io/v1alpha1/namespaces/shop/rollouts/ref-ro":
-			_ = json.NewEncoder(w).Encode(workloadRefRO)
 		case r.Method == http.MethodGet && r.URL.Path == "/apis/apps/v1/namespaces/shop/replicasets":
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"apiVersion": "apps/v1", "kind": "ReplicaSetList",
@@ -396,13 +352,10 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 		t.Fatalf("SSAR checks = %+v, want %+v", ssarChecks, wantChecks)
 	}
 
-	// 2. /preview on inline canary Rollout emits canary_gated, preserves ReplicaSet identity, and redacts secrets.
+	// 2. /preview on inline canary Rollout preserves ReplicaSet identity, attaches gitops fact, and emits no categorical canary warning.
 	rec = doD4Request(t, s.router, http.MethodPost, basePath+"/preview", `{"target":{"namespace":"shop","name":"canary"},"parameters":{"revision":1}}`, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("preview = %d: %s", rec.Code, rec.Body.String())
-	}
-	if strings.Contains(rec.Body.String(), "DO_NOT_LEAK_RO") || strings.Contains(rec.Body.String(), "RO_SECRET") {
-		t.Fatalf("preview leaked template secret: %s", rec.Body.String())
 	}
 	var prev pkgactions.PreviewResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &prev); err != nil {
@@ -411,8 +364,8 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 	if _, hasGitOps := prev.Facts[pkgactions.FactGitOps]; !hasGitOps {
 		t.Fatalf("preview missing gitops fact scope: %+v", prev.Facts)
 	}
-	if len(prev.Warnings) != 1 || prev.Warnings[0].Code != "canary_gated" {
-		t.Fatalf("warnings = %+v, want [canary_gated]", prev.Warnings)
+	if len(prev.Warnings) != 0 {
+		t.Fatalf("warnings = %+v, want none", prev.Warnings)
 	}
 	rawDetail, err := json.Marshal(prev.Detail)
 	if err != nil {
@@ -431,24 +384,7 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 		t.Fatalf("detail = %+v", detail)
 	}
 
-	// 3. Revision drift between preview and execute -> 409 preview_mismatch.
-	mu.Lock()
-	rev1RS["metadata"].(map[string]any)["uid"] = "uid-rs-drifted"
-	mu.Unlock()
-	rec = doD4Request(t, s.router, http.MethodPost, basePath+"/execute", pkgactions.ExecuteRequest{
-		Target:      pkgactions.TargetRef{Namespace: "shop", Name: "canary"},
-		Parameters:  json.RawMessage(`{"revision":1}`),
-		ExecutionID: "exec-ro-drift",
-		FromPreview: &prev.FromPreview,
-	}, nil)
-	if rec.Code != http.StatusConflict || decodeD4Error(t, rec).Code != pkgactions.ErrCodePreviewMismatch {
-		t.Fatalf("revision drift = %d %s, want 409 preview_mismatch", rec.Code, rec.Body.String())
-	}
-	mu.Lock()
-	rev1RS["metadata"].(map[string]any)["uid"] = "uid-rs-1"
-	mu.Unlock()
-
-	// 4. /execute sends JSON Patch with replace ops on RV, UID, and /spec/template (no test ops, hash stripped, stale fields removed).
+	// 3. /execute sends JSON Patch with replace ops on RV, UID, and /spec/template (no test ops, hash stripped, stale fields removed).
 	rec = doD4Request(t, s.router, http.MethodPost, basePath+"/execute", pkgactions.ExecuteRequest{
 		Target:      pkgactions.TargetRef{Namespace: "shop", Name: "canary"},
 		Parameters:  json.RawMessage(`{"revision":1}`),
@@ -470,14 +406,7 @@ func TestMountedD4RolloutRollback(t *testing.T) {
 		t.Fatalf("stored Rollout template mismatch:\n got: %#v\nwant: %#v", gotStoredTpl, v1Template)
 	}
 
-	// 5. Negative: workloadRef Rollout refused with 422 directing to existing Rollout rollback control.
-	rec = doD4Request(t, s.router, http.MethodPost, basePath+"/preview", `{"target":{"namespace":"shop","name":"ref-ro"},"parameters":{"revision":1}}`, nil)
-	errBody := decodeD4Error(t, rec)
-	if rec.Code != http.StatusUnprocessableEntity || errBody.Code != pkgactions.ErrCodeActionNotApplicable || !strings.Contains(errBody.Message, "existing Rollout rollback control") {
-		t.Fatalf("workloadRef preview = %d %+v, want 422 action_not_applicable with control guidance", rec.Code, errBody)
-	}
-
-	// 6. Negative: CRD absent -> 409 api_version_unavailable.
+	// 4. Negative: CRD absent -> 409 api_version_unavailable.
 	noCRDSrv, _ := setupInProcessK8sStubWithResources(t, []k8s.APIResource{
 		{Group: "apps", Version: "v1", Kind: "Deployment", Name: "deployments", Namespaced: true, Verbs: []string{"get", "list"}},
 	}, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotFound) })

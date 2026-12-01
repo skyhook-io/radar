@@ -343,9 +343,13 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 		}
 	})
 
-	t.Run("Rollout digest, warnings, workloadRef 422 refusal, and noop copy", func(t *testing.T) {
+	t.Run("Rollout digest, warnings, defaulted current noop, unsafe historical refusals, and workloadRef guidance", func(t *testing.T) {
 		def, _ := eng.Lookup(pkgactions.ActionRolloutRollback)
-		makeRO := func(rv string, paused bool, strategy map[string]any, image string, workloadRef map[string]any) *unstructured.Unstructured {
+		makeRO := func(rv string, gen int64, paused bool, strategy map[string]any, image string, status map[string]any, workloadRef map[string]any) *unstructured.Unstructured {
+			meta := map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-1", "resourceVersion": rv}
+			if gen > 0 {
+				meta["generation"] = gen
+			}
 			spec := map[string]any{
 				"replicas": int64(2),
 				"paused":   paused,
@@ -355,35 +359,55 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 				spec["workloadRef"] = workloadRef
 			} else {
 				spec["template"] = map[string]any{
-					"metadata": map[string]any{"labels": map[string]any{"app": "web", rollouts.PodTemplateHashLabel: "live-hash"}},
+					"metadata": map[string]any{"labels": map[string]any{"app": "web"}},
 					"spec": map[string]any{"containers": []any{map[string]any{
 						"name": "app", "image": image,
 						"env": []any{map[string]any{"name": "API_TOKEN", "value": "SECRET_RO_TOKEN"}},
 					}}},
 				}
 			}
-			return &unstructured.Unstructured{Object: map[string]any{
+			obj := map[string]any{
 				"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout",
-				"metadata": map[string]any{"namespace": "shop", "name": "canary", "uid": "uid-ro-1", "resourceVersion": rv},
+				"metadata": meta,
 				"spec":     spec,
-			}}
+			}
+			if status != nil {
+				obj["status"] = status
+			}
+			return &unstructured.Unstructured{Object: obj}
 		}
-		makeRS := func(name, uid, rev, image string) *unstructured.Unstructured {
-			return &unstructured.Unstructured{Object: map[string]any{
+		makeRS := func(name, uid, rev, podHash, image string, mutate func(map[string]any)) *unstructured.Unstructured {
+			obj := map[string]any{
 				"apiVersion": "apps/v1", "kind": "ReplicaSet",
 				"metadata": map[string]any{
 					"namespace": "shop", "name": name, "uid": uid,
+					"labels":          map[string]any{"app": "web", rollouts.PodTemplateHashLabel: podHash},
 					"annotations":     map[string]any{rollouts.RevisionAnnotation: rev},
 					"ownerReferences": []any{map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Rollout", "name": "canary", "uid": "uid-ro-1", "controller": true}},
 				},
 				"spec": map[string]any{"template": map[string]any{
-					"metadata": map[string]any{"labels": map[string]any{"app": "web", rollouts.PodTemplateHashLabel: "rev1-hash"}},
+					"metadata": map[string]any{"labels": map[string]any{"app": "web", rollouts.PodTemplateHashLabel: podHash}},
 					"spec": map[string]any{"containers": []any{map[string]any{
 						"name": "app", "image": image,
 						"env": []any{map[string]any{"name": "API_TOKEN", "value": "SECRET_RO_TOKEN"}},
 					}}},
 				}},
-			}}
+			}
+			if mutate != nil {
+				mutate(obj)
+			}
+			return &unstructured.Unstructured{Object: obj}
+		}
+		addK8sPodDefaults := func(rs map[string]any) {
+			podSpec := rs["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			podSpec["restartPolicy"] = "Always"
+			podSpec["dnsPolicy"] = "ClusterFirst"
+			podSpec["schedulerName"] = "default-scheduler"
+			podSpec["terminationGracePeriodSeconds"] = int64(30)
+			c := podSpec["containers"].([]any)[0].(map[string]any)
+			c["imagePullPolicy"] = "IfNotPresent"
+			c["terminationMessagePath"] = "/dev/termination-log"
+			c["terminationMessagePolicy"] = "File"
 		}
 		previewRO := func(ro *unstructured.Unstructured, rs *unstructured.Unstructured) (*pkgactions.PreviewResponse, *Error) {
 			objs := []runtime.Object{ro}
@@ -399,50 +423,193 @@ func TestControllerRevisionAndRolloutRollbackDigestDetailWarningsAndSafety(t *te
 
 		canary := map[string]any{"canary": map[string]any{"steps": []any{map[string]any{"setWeight": int64(20)}, map[string]any{"pause": map[string]any{}}}}}
 		bgManual := map[string]any{"blueGreen": map[string]any{"autoPromotionEnabled": false}}
-		rs1 := makeRS("canary-rs-1", "uid-rs-1", "1", "web:v1")
+		observedV2 := map[string]any{"currentPodHash": "hash-v2", "observedGeneration": "2"}
+		rs1 := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", nil)
 
-		base, err := previewRO(makeRO("10", false, canary, "web:v2", nil), rs1)
+		base, err := previewRO(makeRO("10", 2, false, canary, "web:v2", observedV2, nil), rs1)
 		if err != nil {
 			t.Fatalf("Preview(canary): %+v", err)
 		}
-		if len(base.Warnings) != 1 || base.Warnings[0].Code != "canary_gated" {
-			t.Fatalf("canary warnings = %+v, want [canary_gated]", base.Warnings)
+		if len(base.Warnings) != 0 {
+			t.Fatalf("canary warnings = %+v, want none (no categorical canary_gated)", base.Warnings)
 		}
-		if rvChurn, err := previewRO(makeRO("88", false, canary, "web:v2", nil), rs1); err != nil || rvChurn.FromPreview.Digest != base.FromPreview.Digest {
+		if !strings.Contains(base.Summary, "controller handles rollout according to its policy") || !strings.Contains(base.Summary, "stored ReplicaSet defaults") {
+			t.Fatalf("canary summary = %q, want policy and stored RS defaults copy", base.Summary)
+		}
+		rawBase, _ := json.Marshal(base)
+		for _, secret := range []string{"API_TOKEN", "SECRET_RO_TOKEN"} {
+			if strings.Contains(string(rawBase), secret) {
+				t.Fatalf("Rollout preview leaked %q: %s", secret, rawBase)
+			}
+		}
+		if rvChurn, err := previewRO(makeRO("88", 2, false, canary, "web:v2", observedV2, nil), rs1); err != nil || rvChurn.FromPreview.Digest != base.FromPreview.Digest {
 			t.Fatalf("RV churn changed Rollout rollback digest: err=%+v", err)
 		}
-		pausedResp, err := previewRO(makeRO("11", true, bgManual, "web:v2", nil), rs1)
+		if hashChanged, err := previewRO(makeRO("10", 2, false, canary, "web:v2", observedV2, nil), makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1-alt", "web:v1", nil)); err != nil || hashChanged.FromPreview.Digest == base.FromPreview.Digest {
+			t.Fatalf("selected RS hash change did not change Rollout rollback digest: err=%+v", err)
+		}
+		bgResp, err := previewRO(makeRO("10", 2, false, bgManual, "web:v2", observedV2, nil), rs1)
+		if err != nil {
+			t.Fatalf("Preview(blueGreen): %+v", err)
+		}
+		if len(bgResp.Warnings) != 0 {
+			t.Fatalf("blueGreen warnings = %+v, want none (no categorical bluegreen_manual_promotion)", bgResp.Warnings)
+		}
+		if !strings.Contains(bgResp.Summary, "controller handles rollout according to its policy") {
+			t.Fatalf("blueGreen summary = %q, want policy copy", bgResp.Summary)
+		}
+		pausedResp, err := previewRO(makeRO("11", 2, true, bgManual, "web:v2", observedV2, nil), rs1)
 		if err != nil {
 			t.Fatalf("Preview(paused+blueGreen): %+v", err)
 		}
 		if pausedResp.FromPreview.Digest == base.FromPreview.Digest {
 			t.Fatal("paused/strategy change did not change Rollout rollback digest")
 		}
-		if len(pausedResp.Warnings) != 2 || pausedResp.Warnings[0].Code != "workload_paused" || pausedResp.Warnings[1].Code != "bluegreen_manual_promotion" {
-			t.Fatalf("paused+blueGreen warnings = %+v, want [workload_paused bluegreen_manual_promotion]", pausedResp.Warnings)
+		if len(pausedResp.Warnings) != 1 || pausedResp.Warnings[0].Code != "workload_paused" {
+			t.Fatalf("paused+blueGreen warnings = %+v, want [workload_paused]", pausedResp.Warnings)
 		}
 
-		// Hash-only difference is a no-op with normalized copy ("already uses the pod template").
-		noopResp, err := previewRO(makeRO("10", false, canary, "web:v1", nil), rs1)
+		// Realistic current observed revision: ReplicaSet carries API-server pod defaults
+		// (and even ephemeral metadata) absent from Rollout spec.template -> no-op with zero writes.
+		rsCurrentDefaulted := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", func(o map[string]any) {
+			addK8sPodDefaults(o)
+			o["metadata"].(map[string]any)["annotations"].(map[string]any)[rollouts.EphemeralMetadataAnnotation] = `{"labels":{"role":"stable"}}`
+		})
+		roCurrent := makeRO("10", 2, false, canary, "web:v1", map[string]any{"currentPodHash": "hash-v1", "observedGeneration": "2"}, nil)
+		noopClient := newRollbackFakeClient(roCurrent, rsCurrentDefaulted)
+		noopCall := ActionCall{Client: noopClient, Caller: pkgactions.CallerIdentity{User: "alice"}, ResolveGVR: testResolveRolloutGVR}
+		noopResp, err := eng.Preview(context.Background(), def, noopCall, pkgactions.PreviewRequest{
+			Target:     pkgactions.TargetRef{Namespace: "shop", Name: "canary"},
+			Parameters: json.RawMessage(`{"revision":1}`),
+		})
 		if err != nil {
-			t.Fatalf("Preview(noop): %+v", err)
+			t.Fatalf("Preview(current defaulted noop): %+v", err)
 		}
 		if len(noopResp.Changes) != 0 || len(noopResp.Warnings) != 0 || !strings.Contains(noopResp.Summary, "already uses the pod template") {
-			t.Fatalf("unexpected noop preview: summary=%q changes=%v warnings=%v", noopResp.Summary, noopResp.Changes, noopResp.Warnings)
+			t.Fatalf("unexpected current defaulted noop preview: summary=%q changes=%v warnings=%v", noopResp.Summary, noopResp.Changes, noopResp.Warnings)
+		}
+		noopExec, status, _, execErr := eng.Execute(context.Background(), def, noopCall, pkgactions.ExecuteRequest{
+			ExecutionID: "exec-ro-defaulted-noop",
+			Target:      pkgactions.TargetRef{Namespace: "shop", Name: "canary"},
+			Parameters:  json.RawMessage(`{"revision":1}`),
+			FromPreview: &noopResp.FromPreview,
+		})
+		if execErr != nil || status != http.StatusOK || noopExec == nil || noopExec.Outcome != pkgactions.OutcomeNoop || len(noopExec.Effects) != 0 {
+			t.Fatalf("Execute(current defaulted noop) = (%+v, %d, %+v), want 200 noop with empty effects", noopExec, status, execErr)
+		}
+		for _, act := range noopClient.Actions() {
+			if act.GetVerb() == "patch" {
+				t.Fatalf("current observed defaulted Rollout revision unexpectedly wrote patch: %+v", act)
+			}
 		}
 
-		// Any configured workloadRef (valid or malformed) is refused with 422 directing to existing Rollout rollback control.
-		for _, ref := range []map[string]any{
-			{"apiVersion": "apps/v1", "kind": "Deployment", "name": "checkout"},
-			{"kind": "StatefulSet", "name": "unsupported"},
+		// Same reported currentPodHash while controller has not observed latest generation -> 503 temporarily_unavailable retry:later.
+		roUnobserved := makeRO("11", 3, false, canary, "web:v1", map[string]any{"currentPodHash": "hash-v1", "observedGeneration": "2"}, nil)
+		_, unobsErr := previewRO(roUnobserved, rsCurrentDefaulted)
+		if unobsErr == nil || unobsErr.Status != http.StatusServiceUnavailable || unobsErr.Code != pkgactions.ErrCodeTemporarilyUnavailable || unobsErr.Retry != pkgactions.RetryLater || unobsErr.Dispatch != pkgactions.DispatchNotDispatched {
+			t.Fatalf("unobserved current revision err = %+v, want 503 temporarily_unavailable retry=later", unobsErr)
+		}
+
+		// Historical revisions with controller-injected ephemeral metadata, controller-owned
+		// podAntiAffinity, or unreadable affinity structure are refused with 422 action_not_applicable.
+		roHist := makeRO("10", 2, false, canary, "web:v2", observedV2, nil)
+		for _, tc := range []struct {
+			name   string
+			mutate func(map[string]any)
+		}{
+			{
+				name: "ephemeral_metadata_marker",
+				mutate: func(o map[string]any) {
+					o["metadata"].(map[string]any)["annotations"].(map[string]any)[rollouts.EphemeralMetadataAnnotation] = `{"labels":{"role":"canary","secret":"DO_NOT_LEAK_MARKER"}}`
+				},
+			},
+			{
+				name: "required_controller_anti_affinity",
+				mutate: func(o map[string]any) {
+					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
+						"podAntiAffinity": map[string]any{
+							"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+								"topologyKey": "kubernetes.io/hostname",
+								"labelSelector": map[string]any{
+									"matchExpressions": []any{map[string]any{
+										"key": rollouts.PodTemplateHashLabel, "operator": "In", "values": []any{"hash-v1"},
+									}},
+								},
+							}},
+						},
+					}
+				},
+			},
+			{
+				name: "preferred_controller_anti_affinity",
+				mutate: func(o map[string]any) {
+					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
+						"podAntiAffinity": map[string]any{
+							"preferredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+								"weight": int64(100),
+								"podAffinityTerm": map[string]any{
+									"topologyKey": "kubernetes.io/hostname",
+									"labelSelector": map[string]any{
+										"matchLabels": map[string]any{rollouts.PodTemplateHashLabel: "hash-v1"},
+									},
+								},
+							}},
+						},
+					}
+				},
+			},
+			{
+				name: "malformed_pod_anti_affinity_fails_closed",
+				mutate: func(o map[string]any) {
+					o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["affinity"] = map[string]any{
+						"podAntiAffinity": "unexpected-shape",
+					}
+				},
+			},
 		} {
-			_, refErr := previewRO(makeRO("10", false, canary, "", ref), rs1)
-			if refErr == nil || refErr.Status != http.StatusUnprocessableEntity || refErr.Code != pkgactions.ErrCodeActionNotApplicable {
-				t.Fatalf("workloadRef %v err = %+v, want 422 action_not_applicable", ref, refErr)
+			t.Run(tc.name, func(t *testing.T) {
+				rs := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", tc.mutate)
+				_, unsafeErr := previewRO(roHist, rs)
+				if unsafeErr == nil || unsafeErr.Status != http.StatusUnprocessableEntity || unsafeErr.Code != pkgactions.ErrCodeActionNotApplicable {
+					t.Fatalf("%s err = %+v, want 422 action_not_applicable", tc.name, unsafeErr)
+				}
+				if strings.Contains(unsafeErr.Message, "DO_NOT_LEAK_MARKER") {
+					t.Fatalf("%s error leaked annotation value: %s", tc.name, unsafeErr.Message)
+				}
+			})
+		}
+
+		// User-owned podAntiAffinity (no rollouts-pod-template-hash) remains eligible for rollback.
+		rsUserFields := makeRS("canary-rs-1", "uid-rs-1", "1", "hash-v1", "web:v1", func(o map[string]any) {
+			podSpec := o["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)
+			podSpec["xUserCustomField"] = "keep-me"
+			podSpec["affinity"] = map[string]any{
+				"podAntiAffinity": map[string]any{
+					"requiredDuringSchedulingIgnoredDuringExecution": []any{map[string]any{
+						"topologyKey":   "kubernetes.io/hostname",
+						"labelSelector": map[string]any{"matchLabels": map[string]any{"app": "web"}},
+					}},
+				},
 			}
-			if !strings.Contains(refErr.Message, "existing Rollout rollback control") {
-				t.Fatalf("workloadRef refusal message %q missing guidance to existing Rollout rollback control", refErr.Message)
-			}
+		})
+		if _, err := previewRO(roHist, rsUserFields); err != nil {
+			t.Fatalf("Preview(user-owned pod anti-affinity): %+v", err)
+		}
+
+		// Supported workloadRef names legacy HTTP API and MCP tool; unsupported workloadRef does not misdirect.
+		_, supRefErr := previewRO(makeRO("10", 2, false, canary, "", nil, map[string]any{"apiVersion": "apps/v1", "kind": "Deployment", "name": "checkout"}), rs1)
+		if supRefErr == nil || supRefErr.Status != http.StatusUnprocessableEntity || supRefErr.Code != pkgactions.ErrCodeActionNotApplicable {
+			t.Fatalf("supported workloadRef err = %+v, want 422 action_not_applicable", supRefErr)
+		}
+		if !strings.Contains(supRefErr.Message, "POST /api/workloads/rollouts/{namespace}/{name}/rollback") || !strings.Contains(supRefErr.Message, "manage_workload") {
+			t.Fatalf("supported workloadRef message %q missing legacy API/tool alternative", supRefErr.Message)
+		}
+		_, unsupRefErr := previewRO(makeRO("10", 2, false, canary, "", nil, map[string]any{"kind": "StatefulSet", "name": "unsupported"}), rs1)
+		if unsupRefErr == nil || unsupRefErr.Status != http.StatusUnprocessableEntity || unsupRefErr.Code != pkgactions.ErrCodeActionNotApplicable {
+			t.Fatalf("unsupported workloadRef err = %+v, want 422 action_not_applicable", unsupRefErr)
+		}
+		if strings.Contains(unsupRefErr.Message, "/api/workloads/rollouts/") {
+			t.Fatalf("unsupported workloadRef message %q should not direct to legacy Rollout rollback route", unsupRefErr.Message)
 		}
 	})
 }

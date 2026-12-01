@@ -69,7 +69,6 @@ type ControllerRevisionRollbackPlan struct {
 	Revision               int64
 	ControllerRevisionName string
 	ControllerRevisionUID  types.UID
-	SameTemplate           bool
 	SameTemplateExact      bool
 	LiveTemplate           map[string]any
 	TargetTemplate         map[string]any
@@ -236,7 +235,7 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 	}
 
 	liveTemplate := runtime.DeepCopyJSON(rawLiveTemplate)
-	same, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, false)
+	_, sameExact, err := comparePodTemplates(liveTemplate, targetTemplate, false)
 	if err != nil {
 		return nil, fmt.Errorf("%w: failed to compare revision %d with the current template: %v", ErrMalformedControllerRevisionData, revision, err)
 	}
@@ -247,7 +246,6 @@ func (m *WorkloadManager) PrepareControllerRevisionRollbackPlan(ctx context.Cont
 		Revision:               revision,
 		ControllerRevisionName: targetCR.GetName(),
 		ControllerRevisionUID:  targetCR.GetUID(),
-		SameTemplate:           same,
 		SameTemplateExact:      sameExact,
 		LiveTemplate:           liveTemplate,
 		TargetTemplate:         targetTemplate,
