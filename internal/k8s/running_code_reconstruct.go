@@ -161,8 +161,8 @@ func (t *runningCodeTracker) maybeStartReconstruction() {
 	}
 	// ReplicaSets sync in the background after the initial sync; a pass that ran
 	// before them would find no history and never run again.
-	for _, kind := range []string{"Deployment", "ReplicaSet"} {
-		if synced, known := t.coreCache.Load().InformerSynced(kind); known && !synced {
+	for _, key := range []string{"deployments", "replicasets"} {
+		if synced, known := t.coreCache.Load().InformerSynced(key); known && !synced {
 			return
 		}
 	}
