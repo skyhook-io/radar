@@ -2721,8 +2721,6 @@ type mcpDashboard struct {
 	WarningGroupsTruncated bool                   `json:"warningGroupsTruncated,omitempty"`
 	HelmReleases           mcpHelmSummary         `json:"helmReleases"`
 	Metrics                *mcpMetrics            `json:"metrics,omitempty"`
-	TopologyNodes          int                    `json:"topologyNodes"`
-	TopologyEdges          int                    `json:"topologyEdges"`
 	ResourceCounts         map[string]int         `json:"resourceCounts"`
 	Visibility             *k8s.VisibilitySummary `json:"visibility,omitempty"`
 }
@@ -3351,21 +3349,6 @@ func buildDashboard(ctx context.Context, cache *k8s.ResourceCache, namespace str
 					}
 				}
 			}
-		}
-	}
-
-	// Topology summary
-	if includeNodes || namespace != "" {
-		opts := topology.DefaultBuildOptions()
-		if namespace != "" {
-			opts.Namespaces = []string{namespace}
-		}
-		builder := topology.NewBuilder(k8s.NewTopologyResourceProvider(cache)).WithDynamic(k8s.NewTopologyDynamicProvider(conn.DynamicResourceCache(), conn.Discovery()))
-		if topo, err := builder.Build(opts); err == nil {
-			d.TopologyNodes = len(topo.Nodes)
-			d.TopologyEdges = len(topo.Edges)
-		} else {
-			log.Printf("[mcp] Failed to build topology for dashboard: %v", err)
 		}
 	}
 

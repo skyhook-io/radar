@@ -293,8 +293,8 @@ func TestHandleGetDashboard_ClusterWidePodsButNoClusterScopedReads(t *testing.T)
 	if got := body.ResourceCounts["namespaces"]; got != 0 {
 		t.Fatalf("namespace count leaked without namespace read RBAC: %d", got)
 	}
-	if body.Nodes.Total != 0 || len(body.VersionSkew) != 0 || body.TopologyNodes != 0 {
-		t.Fatalf("cluster-scoped dashboard fields leaked: nodes=%+v versionSkew=%v topologyNodes=%d", body.Nodes, body.VersionSkew, body.TopologyNodes)
+	if body.Nodes.Total != 0 || len(body.VersionSkew) != 0 {
+		t.Fatalf("cluster-scoped dashboard fields leaked: nodes=%+v versionSkew=%v", body.Nodes, body.VersionSkew)
 	}
 }
 
