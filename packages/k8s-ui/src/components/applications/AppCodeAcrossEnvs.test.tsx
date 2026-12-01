@@ -400,6 +400,74 @@ describe('ApplicationDeploys code rows', () => {
     expect(recentOnly).not.toContain('Radar started recording')
   })
 
+  it('says what each delivery did to the running code', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const NOW = Date.parse('2026-11-23T18:00:00Z')
+    const sync = (iso: string, rev = 'd') => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status: 'Succeeded' })
+    const boundary = { atMs: Date.parse('2026-11-23T12:00:00Z'), label: 'Radar started recording code changes at 12:00', tooltip: 'kept in memory' }
+    const notes = (el: HTMLElement) => [...el.querySelectorAll('[data-code-note]')].map((n) => n.getAttribute('data-code-note'))
+    const el = mount(
+      <ApplicationDeploys
+        source={src}
+        now={NOW}
+        codeHistoryKnown
+        historyBoundary={boundary}
+        records={[
+          sync('2026-11-23T17:58:00Z', 'a'), // too recent to say
+          sync('2026-11-23T16:00:00Z', 'b'), // shipped the nested change
+          sync('2026-11-23T14:00:00Z', 'c'), // nothing changed
+          sync('2026-11-23T10:00:00Z', 'e'), // before recording began
+        ]}
+        codeChanges={[{ ...change, timestamp: '2026-11-23T16:01:00Z', setBy: { manager: 'argocd-controller', by: 'argocd' } }]}
+      />,
+    )
+    expect(notes(el)).toEqual(['shipped', 'unchanged', 'not_recorded'])
+    const text = el.textContent ?? ''
+    expect(text).toContain('shipped code')
+    expect(text).toContain('running code unchanged')
+    expect(text).toContain('code not recorded')
+    expect(text).not.toContain('no image change')
+    act(() => root?.unmount()); host?.remove()
+
+    // Without knowing the code rows are complete, nothing is claimed.
+    const unknown = mount(<ApplicationDeploys source={src} now={NOW} records={[sync('2026-11-23T14:00:00Z', 'c')]} codeChanges={[]} />)
+    expect(notes(unknown)).toEqual([])
+    act(() => root?.unmount()); host?.remove()
+    // A code change near the delivery that didn't nest under it: no claim either.
+    const near = mount(<ApplicationDeploys source={src} now={NOW} codeHistoryKnown records={[sync('2026-11-23T14:00:00Z', 'c')]}
+      codeChanges={[{ ...change, timestamp: '2026-11-23T14:10:00Z', setBy: { manager: 'kubectl-set', by: 'kubectl' } }]} />)
+    expect(notes(near)).toEqual([])
+  })
+
+  it('collapses consecutive deliveries of one revision that shipped no code into one expandable row', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const NOW = Date.parse('2026-11-23T18:00:00Z')
+    const sync = (iso: string, rev: string) => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev, timestamp: iso, status: 'Succeeded', git: { repoURL: 'https://github.com/acme/deploy' } })
+    const rev = 'c6d5600' + '0'.repeat(33)
+    const el = mount(
+      <ApplicationDeploys
+        source={src}
+        now={NOW}
+        codeHistoryKnown
+        records={[
+          sync('2026-11-23T17:00:00Z', rev), sync('2026-11-23T16:00:00Z', rev), sync('2026-11-23T15:00:00Z', rev), sync('2026-11-23T14:00:00Z', rev),
+          sync('2026-11-23T13:00:00Z', 'f'.repeat(40)),
+        ]}
+        codeChanges={[]}
+      />,
+    )
+    const run = el.querySelector('[data-delivery-run]')!
+    expect(run.getAttribute('data-delivery-run')).toBe('4')
+    const summary = run.querySelector('summary')!
+    expect(summary.textContent).toContain('c6d5600 ×4')
+    expect(summary.textContent).toContain('running code unchanged')
+    expect(summary.querySelectorAll('time')).toHaveLength(2)
+    expect(run.querySelectorAll(':scope > div details')).toHaveLength(4)
+    // The other revision stays its own row.
+    expect(el.textContent).toContain('fffffff')
+    expect(el.querySelectorAll('[data-delivery-run]')).toHaveLength(1)
+  })
+
   it('still shows code changes when delivery records fail to load', () => {
     const html = renderToStaticMarkup(
       <ApplicationDeploys source={{ type: 'gitops', kind: 'Application', namespace: 'argocd', name: 'api-prod' }} records={[]} unavailable codeChanges={[change]} />,

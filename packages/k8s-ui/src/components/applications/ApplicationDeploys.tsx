@@ -34,6 +34,12 @@ export interface ApplicationDeploysProps {
   /** How far the recorded code changes reach, from the host's timeline. */
   codeChangesNote?: ReactNode;
   historyBoundary?: DeploysHistoryBoundary | null;
+  /** The listed code rows are every running-code change Radar holds since
+   *  `historyBoundary` (or for all time without one): only then can a delivery
+   *  with none say the running code didn't change. */
+  codeHistoryKnown?: boolean;
+  /** The current time; tests pass a fixed one. */
+  now?: number;
 }
 
 export interface ArgoSyncDetailsProps {
@@ -45,14 +51,35 @@ export interface ArgoSyncDetailsProps {
 // The standalone UI package can render Kubernetes records without an Argo API connection.
 export const ArgoSyncDetailsContext = createContext<ComponentType<ArgoSyncDetailsProps> | null>(null);
 
+/** What a delivery did to the running code: it shipped the code rows nested
+ *  under it; Radar was recording and saw no change once its rollout had time
+ *  to settle; or it predates what Radar recorded. */
+export type DeliveryCodeNote = "shipped" | "unchanged" | "not_recorded";
+
+const CODE_NOTE_TEXT: Record<DeliveryCodeNote, string> = {
+  shipped: "shipped code",
+  unchanged: "running code unchanged",
+  not_recorded: "code not recorded",
+};
+
+function CodeNote({ note }: { note: DeliveryCodeNote }) {
+  return (
+    <span data-code-note={note} className={note === "shipped" ? "text-xs text-theme-text-secondary" : "text-xs text-theme-text-tertiary"}>
+      {CODE_NOTE_TEXT[note]}
+    </span>
+  );
+}
+
 function SourceLink({ href, children }: { href: string; children: string }) {
   return <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-accent-text hover:underline">{children}<ExternalLink aria-hidden className="h-3 w-3" /></a>;
 }
 
-export function DeliveryRecord({ record, source, onOpenSource }: {
+export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
   record: AppHistoryAnchor;
   source: AppSourceRef;
   onOpenSource?: (source: AppSourceRef) => void;
+  /** What the delivery did to the running code, as far as Radar knows. */
+  codeNote?: DeliveryCodeNote;
 }) {
   const [open, setOpen] = useState(false);
   const SyncDetails = useContext(ArgoSyncDetailsContext);
@@ -69,6 +96,7 @@ export function DeliveryRecord({ record, source, onOpenSource }: {
         <span className="font-medium text-theme-text-primary">{record.title}</span>
         {!revisionInTitle && <span className="min-w-0 truncate font-mono text-xs text-theme-text-secondary" title={revision}>{git ? shortRevisionForCommit(revision) : revision}</span>}
         {record.status && <span className={`${CHIP} ${historyStatusTone(record.status)}`}>{record.status}</span>}
+        {codeNote && <CodeNote note={codeNote} />}
         {record.timestamp && <time dateTime={record.timestamp} className="ml-auto text-xs text-theme-text-tertiary">{new Date(record.timestamp).toLocaleString()}</time>}
       </summary>
       <div className="space-y-2 bg-theme-elevated px-5 py-3 text-sm text-theme-text-secondary">
@@ -176,7 +204,7 @@ type DeployItem =
   | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
   | { type: "code"; key: string; time: number; change: AppCodeChange };
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary }: ApplicationDeploysProps) {
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary, codeHistoryKnown = false, now = Date.now() }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
@@ -198,6 +226,21 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     }),
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
+  const manager = managerOf(source);
+  const codeTimes = items.filter((x) => x.type === "code").map((x) => x.time);
+  const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
+    if (!manager || !group.record) return undefined;
+    if (group.nested.length > 0) return "shipped";
+    const t = group.record.time;
+    if (!Number.isFinite(t)) return undefined;
+    if (historyBoundary && t < historyBoundary.atMs) return "not_recorded";
+    if (!codeHistoryKnown || now - t < SETTLE_MS) return undefined;
+    // A change this delivery may have caused can stand alone (another change
+    // came between them): then it isn't a delivery that changed nothing.
+    if (codeTimes.some((ct) => Math.abs(ct - t) <= NEST_WINDOW_MS)) return undefined;
+    return "unchanged";
+  };
+  const rows = collapseRuns(groupBySync(items, manager), noteFor, historyBoundary?.atMs);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
@@ -209,33 +252,103 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         {!unavailable && !!partialSources?.length && <AlertBanner variant="warning" title="Some delivery records are unavailable" items={partialSources} />}
         {loading && <p role="status" className="p-4 text-sm text-theme-text-secondary">Loading delivery records…</p>}
         {!unavailable && !loading && !items.length && !partialSources?.length && <p className="p-4 text-sm text-theme-text-secondary">This source has no recorded deliveries.</p>}
-        {groupBySync(items, managerOf(source)).map((group, i, groups) => {
-          const time = group.record ? group.record.time : group.code!.time;
+        {rows.map((row, i) => {
+          const time = rowTime(row);
           // One divider, above the first row older than the boundary, and only
           // when such a row exists: a recent-only list says nothing.
           const firstOlder = historyBoundary != null && time < historyBoundary.atMs &&
-            groups.findIndex((g) => (g.record ? g.record.time : g.code!.time) < historyBoundary.atMs) === i;
-          const row = group.record ? (
-          <div key={group.record.key}>
-            <DeliveryRecord record={group.record.record} source={source} onOpenSource={onOpenSource} />
-            {group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops nested />)}
+            rows.findIndex((r) => rowTime(r) < historyBoundary.atMs) === i;
+          const node = row.kind === "run" ? (
+            <DeliveryRun key={row.groups[0].record.key} groups={row.groups} note={row.note} source={source} onOpenSource={onOpenSource} />
+          ) : row.group.record ? (
+          <div key={row.group.record.key}>
+            <DeliveryRecord record={row.group.record.record} source={source} onOpenSource={onOpenSource} codeNote={row.note} />
+            {row.group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops nested />)}
           </div>
         ) : (
-          <CodeChangeRow key={group.code!.key} change={group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops={source.type === "gitops"} />
+          <CodeChangeRow key={row.group.code!.key} change={row.group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops={source.type === "gitops"} />
         );
-          if (!firstOlder) return row;
+          if (!firstOlder) return node;
           return [
             <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
               <div role="separator" tabIndex={0} aria-label={historyBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
                 {historyBoundary!.label}
               </div>
             </Tooltip>,
-            row,
+            node,
           ];
         })}
         {codeChangesNote && <div className="border-t border-theme-border px-4 py-2 text-xs text-theme-text-tertiary">{codeChangesNote}</div>}
       </section>
     </div>
+  );
+}
+
+// A delivery's rollout needs a moment before "unchanged" can be said of it.
+const SETTLE_MS = 5 * 60 * 1000;
+
+type RecordGroup = Extract<DeployGroup, { record: object }>;
+type DeployRow =
+  | { kind: "single"; group: DeployGroup; note?: DeliveryCodeNote }
+  | { kind: "run"; groups: RecordGroup[]; note?: DeliveryCodeNote };
+
+function rowTime(row: DeployRow): number {
+  if (row.kind === "run") return row.groups[0].record.time;
+  return row.group.record ? row.group.record.time : row.group.code!.time;
+}
+
+// Consecutive deliveries of one revision that shipped no code (a sync loop, a
+// periodic reconcile) read as one row. Rows on either side of the recording
+// boundary, or with a different note or status, stay apart.
+function collapseRuns(groups: DeployGroup[], noteFor: (g: DeployGroup) => DeliveryCodeNote | undefined, boundary?: number): DeployRow[] {
+  const rows: DeployRow[] = [];
+  const runKey = (g: DeployGroup): string | null => {
+    if (!g.record || g.nested.length > 0 || !g.record.record.revision || !Number.isFinite(g.record.time)) return null;
+    const r = g.record.record;
+    return JSON.stringify([r.type, r.title, r.revision, r.status ?? "", noteFor(g) ?? "", boundary !== undefined && g.record.time < boundary]);
+  };
+  let prevKey: string | null = null;
+  for (const g of groups) {
+    const key = runKey(g);
+    const last = rows[rows.length - 1];
+    if (key && key === prevKey && last) {
+      if (last.kind === "run") last.groups.push(g as RecordGroup);
+      else rows[rows.length - 1] = { kind: "run", groups: [last.group as RecordGroup, g as RecordGroup], note: last.note };
+    } else {
+      rows.push({ kind: "single", group: g, note: noteFor(g) });
+    }
+    prevKey = key;
+  }
+  return rows;
+}
+
+function DeliveryRun({ groups, note, source, onOpenSource }: { groups: RecordGroup[]; note?: DeliveryCodeNote; source: AppSourceRef; onOpenSource?: (source: AppSourceRef) => void }) {
+  const first = groups[0].record.record;
+  const newest = first.timestamp!;
+  const oldest = groups[groups.length - 1].record.record.timestamp!;
+  const revision = first.revision ?? "";
+  return (
+    <details data-delivery-run={groups.length} className="group/run border-b border-theme-border last:border-0">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3 text-sm hover:bg-theme-hover">
+        <ChevronRight aria-hidden className="h-4 w-4 shrink-0 text-theme-text-tertiary group-open/run:rotate-90" />
+        <span className="font-medium text-theme-text-primary">{first.title}</span>
+        <span className="font-mono text-xs text-theme-text-secondary" title={revision}>
+          {first.git ? shortRevisionForCommit(revision) : revision} ×{groups.length}
+        </span>
+        {first.status && <span className={`${CHIP} ${historyStatusTone(first.status)}`}>{first.status}</span>}
+        {note && <CodeNote note={note} />}
+        <span className="ml-auto text-xs text-theme-text-tertiary">
+          <time dateTime={oldest}>{new Date(oldest).toLocaleString()}</time>
+          {" – "}
+          <time dateTime={newest}>{new Date(newest).toLocaleString()}</time>
+        </span>
+      </summary>
+      <div className="border-t border-theme-border pl-6">
+        {groups.map((g) => (
+          <DeliveryRecord key={g.record.key} record={g.record.record} source={source} onOpenSource={onOpenSource} codeNote={note} />
+        ))}
+      </div>
+    </details>
   );
 }
 

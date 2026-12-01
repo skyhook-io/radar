@@ -789,6 +789,14 @@ function AppDetailRoute({
     const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
     return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
   }, [boundaryHistory.data?.historyCoverage, rebuiltListed]);
+  // Deploys says a delivery left the running code unchanged only when the code
+  // rows listed are all Radar holds: events fully loaded, and either a
+  // retained store with no recording gaps, or local history that is complete
+  // or has a dated start.
+  const codeHistoryKnown = !historyTimelineQuery.isError && !historyTimelineQuery.isLoading && !historyTimelineQuery.truncated &&
+    (timelineSource.capabilities.mode === "retained"
+      ? (historyTimelineQuery.coverage?.length ?? 0) === 0
+      : boundaryHistory.isSuccess && (!boundaryHistory.data?.historyCoverage?.incomplete || deploysBoundary != null));
   const codeChangesNote = historyTimelineQuery.isError
     ? "Recorded code changes could not be loaded."
     : historyTimelineQuery.isLoading
@@ -800,7 +808,7 @@ function AppDetailRoute({
           : null,
       ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} codeHistoryKnown={codeHistoryKnown} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;
