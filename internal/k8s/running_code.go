@@ -1494,6 +1494,11 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 		oldCommit := shortCommit(oldSide)
 		oldLabel := runningCodeSideLabel(oldSide)
 		if oldCommit == "" && newCommit == "" {
+			if oldLabel == newLabel {
+				// The same tag re-pushed to a new image: the digests are the change.
+				oldLabel += " (" + shortDigestLabel(oldSide.Digest) + ")"
+				newLabel += " (" + shortDigestLabel(newSide.Digest) + ")"
+			}
 			return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, commitUnknownSuffix(newSide))
 		}
 		oldRepo := shortRepoLabel(oldSide)

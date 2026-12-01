@@ -853,6 +853,19 @@ func TestFormatRunningCodeSummary(t *testing.T) {
 			want: "api: tag 3f2a1bc (unverified) → tag 9e01d7a (unverified)",
 		},
 		{
+			name:       "same tag re-pushed to a new image shows digests",
+			transition: RunningCodeTransitionStarted,
+			oldSides: []RunningCodeSide{{
+				Digest:            digestA,
+				RevisionCandidate: &imagesource.Fact{Value: "3f2a1bc", Origin: imagesource.OriginImageTag},
+			}},
+			newSide: RunningCodeSide{
+				Digest:            digestB,
+				RevisionCandidate: &imagesource.Fact{Value: "3f2a1bc", Origin: imagesource.OriginImageTag},
+			},
+			want: "api: tag 3f2a1bc (unverified) (" + shortDigestLabel(digestA) + ") → tag 3f2a1bc (unverified) (" + shortDigestLabel(digestB) + ")",
+		},
+		{
 			name:       "rollback to candidate with registry_auth_required",
 			transition: RunningCodeTransitionRolledBack,
 			oldSides:   []RunningCodeSide{sideV2},
