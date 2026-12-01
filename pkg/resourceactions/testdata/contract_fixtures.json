@@ -291,10 +291,36 @@
         "observe": false
       },
       {
+        "id": "argoproj.io/Rollout/abort",
+        "actionVersion": 1,
+        "family": "rollout-delivery",
+        "verb": "abort",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "argoproj.io/Rollout/restart",
         "actionVersion": 1,
         "family": "restart",
         "verb": "restart",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {},
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "argoproj.io/Rollout/retry",
+        "actionVersion": 1,
+        "family": "rollout-delivery",
+        "verb": "retry",
         "scope": "namespaced",
         "parametersSchema": {
           "additionalProperties": false,

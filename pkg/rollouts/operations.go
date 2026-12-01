@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
@@ -46,9 +47,6 @@ func LookupOperation(verb string) (Operation, bool) {
 
 // Patch payloads, verbatim from kubectl-argo-rollouts.
 const (
-	abortPatch = `{"status":{"abort":true}}`
-	retryPatch = `{"status":{"abort":false}}`
-
 	unpausePatch = `{"spec":{"paused":false}}`
 
 	clearPauseConditionsPatch                   = `{"status":{"pauseConditions":null}}`
@@ -57,6 +55,34 @@ const (
 
 	promoteFullPatch = `{"status":{"promoteFull":true}}`
 )
+
+// BuildAbortStatusMergePatch builds the JSON merge patch setting only
+// status.abort (and optional metadata.uid and metadata.resourceVersion
+// preconditions). Empty uid and resourceVersion emit an unconditional status
+// patch; passing only one precondition or blank whitespace is rejected.
+func BuildAbortStatusMergePatch(uid, resourceVersion string, abort bool) ([]byte, error) {
+	uidEmpty := strings.TrimSpace(uid) == ""
+	rvEmpty := strings.TrimSpace(resourceVersion) == ""
+	if uidEmpty && rvEmpty {
+		if uid != "" || resourceVersion != "" {
+			return nil, fmt.Errorf("rollouts: abort status merge patch preconditions must not be blank")
+		}
+	} else if uidEmpty || rvEmpty {
+		return nil, fmt.Errorf("rollouts: abort status merge patch requires both uid and resourceVersion, or neither")
+	}
+	patch := map[string]any{
+		"status": map[string]any{
+			AbortField: abort,
+		},
+	}
+	if uid != "" {
+		patch["metadata"] = map[string]any{
+			"uid":             uid,
+			"resourceVersion": resourceVersion,
+		}
+	}
+	return json.Marshal(patch)
+}
 
 func result(operation, namespace, name, message string) OperationResult {
 	return OperationResult{Message: message, Operation: operation, Namespace: namespace, Name: name}
@@ -76,7 +102,11 @@ func Abort(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	if _, err := patchStatusThenSpec(ctx, client, namespace, name, []byte(abortPatch), nil); err != nil {
+	patch, err := BuildAbortStatusMergePatch("", "", true)
+	if err != nil {
+		return OperationResult{}, fmt.Errorf("failed to build Rollout abort patch: %w", err)
+	}
+	if _, err := patchStatusThenSpec(ctx, client, namespace, name, patch, nil); err != nil {
 		return OperationResult{}, err
 	}
 	return result("abort", namespace, name,
@@ -88,7 +118,11 @@ func Retry(ctx context.Context, client dynamic.Interface, namespace, name string
 	if _, err := get(ctx, client, namespace, name); err != nil {
 		return OperationResult{}, err
 	}
-	if _, err := patchStatusThenSpec(ctx, client, namespace, name, []byte(retryPatch), nil); err != nil {
+	patch, err := BuildAbortStatusMergePatch("", "", false)
+	if err != nil {
+		return OperationResult{}, fmt.Errorf("failed to build Rollout retry patch: %w", err)
+	}
+	if _, err := patchStatusThenSpec(ctx, client, namespace, name, patch, nil); err != nil {
 		return OperationResult{}, err
 	}
 	return result("retry", namespace, name,

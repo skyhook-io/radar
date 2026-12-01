@@ -149,7 +149,9 @@ func TestIntegrationWriteActionClassification(t *testing.T) {
 		t.Fatalf("execute: unexpected error: %v", err)
 	}
 	for _, wantAction := range []string{
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
 	} {
 		if !slices.Contains(execActions, wantAction) {
