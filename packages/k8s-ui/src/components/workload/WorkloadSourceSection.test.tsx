@@ -333,12 +333,42 @@ describe('WorkloadSourceSection', () => {
     expect(rows[0].textContent).toContain('This value may come from the base image')
     expect(rows[0].textContent).toContain('Commit from a different source than the repository')
 
-    expect([...rows[1].querySelectorAll('a')].map((a) => a.getAttribute('href'))).toEqual([
-      'https://github.com/chainguard-images/images',
-    ])
+    // The inherited repository is muted text, not a link; the provenance
+    // commit, with no suspect of its own, is a verified pill without a link.
+    expect(rows[1].querySelectorAll('a')).toHaveLength(0)
+    expect(rows[1].textContent).toContain('chainguard-images/images')
     expect(rows[1].querySelector(`a[href*="${appSha}"]`)).toBeNull()
+    expect(rows[1].querySelector('[data-commit-pill]')?.getAttribute('data-commit-pill')).toBe('verified')
     expect(rows[1].textContent).toContain('This value may come from the base image')
     expect(rows[1].textContent).toContain('Repository from a different source than the commit')
+  })
+
+  it('shows a pod-env commit beside an inherited label repository as verified, as the app header does', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [makeImage({
+                container: 'app',
+                source: {
+                  repository: { value: 'https://github.com/stefanprodan/podinfo', from: 'oci-label', suspect: 'may_be_inherited' },
+                  revision: { value: sha, from: 'pod-env' },
+                },
+              })],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill]')
+    expect(pill?.getAttribute('data-commit-pill')).toBe('verified')
+    expect(pill?.tagName).not.toBe('A')
+    expect(host.querySelector('a[href="https://github.com/stefanprodan/podinfo"]')).toBeNull()
+    expect(host.textContent).toContain('stefanprodan/podinfo')
+    expect(host.textContent).toContain('This value may come from the base image')
   })
 
   it('shows a muted note when provenance is unreadable and image metadata evidence is shown', () => {

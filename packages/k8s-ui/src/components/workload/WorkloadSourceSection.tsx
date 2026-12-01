@@ -458,7 +458,9 @@ function ImageSourceRow({
   const { crossOriginSuspect } = crossOriginPairingState(row)
   const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect
   const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
-  const repoUrl = repo && !repoUnpaired ? buildForgeRepoBrowseUrl(repo.value) : null
+  // A repository the base image may have set is not offered as this image's own.
+  const repoInherited = repo?.suspect === 'may_be_inherited'
+  const repoUrl = repo && !repoUnpaired && !repoInherited ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)
   const originText = hasCodeFacts ? rowOriginSummary(row) : null
   const newestPodAt = showLatestRun ? row.newestPodAt?.trim() || '' : ''
@@ -526,7 +528,7 @@ function ImageSourceRow({
                 <span
                   className={clsx(
                     'break-all font-mono text-xs',
-                    repoUnpaired || isSecondary ? 'text-theme-text-secondary' : 'text-theme-text-primary',
+                    repoUnpaired || repoInherited || isSecondary ? 'text-theme-text-secondary' : 'text-theme-text-primary',
                   )}
                 >
                   {repoDisplay}
@@ -539,13 +541,9 @@ function ImageSourceRow({
                 <CommitValue
                   repoURL={repo?.value}
                   revision={rev.value}
-                  variant={
-                    rev.suspect === 'may_be_inherited'
-                      ? 'suspect'
-                      : rev.suspect || revUnpaired || crossOriginSuspect
-                        ? 'unverified'
-                        : 'verified'
-                  }
+                  // Only the commit's own suspect weakens it; a suspect
+                  // repository beside it just withholds the commit link.
+                  variant={rev.suspect === 'may_be_inherited' ? 'suspect' : rev.suspect ? 'unverified' : 'verified'}
                   noLink={blockCommitLink}
                   muted={isSecondary}
                 />
