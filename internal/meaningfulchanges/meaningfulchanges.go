@@ -1468,7 +1468,7 @@ func score(c issuesapi.RecentChange) int {
 	}
 	// Running-code transitions report an actual container digest change rather
 	// than routine status counter churn, so rank them above generic status rows.
-	if c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus && (c.RankReason == runningCodeRankReason || c.RankReason == rebuiltCodeRankReason) {
+	if IsRunningCodeChange(c) {
 		return 90
 	}
 	switch c.ChangeCategory {
@@ -1488,6 +1488,13 @@ const (
 	runningCodeRankReason    = "running code changed"
 	rebuiltCodeRankReason    = "running code changed (rebuilt from ReplicaSet history after Radar restarted; the image tags are known, the commit often isn't)"
 )
+
+// IsRunningCodeChange reports a live or exactly-timed rebuilt running-code
+// transition. Approximate-time rebuilt rows are dropped during classification.
+func IsRunningCodeChange(c issuesapi.RecentChange) bool {
+	return c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus &&
+		(c.RankReason == runningCodeRankReason || c.RankReason == rebuiltCodeRankReason)
+}
 
 // secretRankReason states only what the row establishes: a data change when
 // keys changed, references when consumed_by names them, and stale env readers

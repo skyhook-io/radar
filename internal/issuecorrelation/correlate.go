@@ -462,7 +462,9 @@ func (c *run) visible(changes []issuesapi.RecentChange) []issuesapi.RecentChange
 }
 
 func isEvidence(change issuesapi.RecentChange) bool {
-	return change.ChangeCategory == issuesapi.ChangeCategorySpecConfig || change.ChangeCategory == issuesapi.ChangeCategoryLifecycle
+	return change.ChangeCategory == issuesapi.ChangeCategorySpecConfig ||
+		change.ChangeCategory == issuesapi.ChangeCategoryLifecycle ||
+		meaningfulchanges.IsRunningCodeChange(change)
 }
 
 func (c *run) helmHistory() ([]issuesapi.RecentChange, error) {
