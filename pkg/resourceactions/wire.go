@@ -372,3 +372,24 @@ type ScaleParams struct {
 type RollbackParams struct {
 	Revision int64 `json:"revision"`
 }
+
+const (
+	// WorkloadContainerTypeRegular identifies an entry in spec.template.spec.containers.
+	WorkloadContainerTypeRegular = "container"
+	// WorkloadContainerTypeInit identifies an entry in spec.template.spec.initContainers.
+	WorkloadContainerTypeInit = "initContainer"
+)
+
+// SetImageUpdate specifies one container or initContainer image target in
+// workload set-images parameters (strictly without previousImage).
+type SetImageUpdate struct {
+	Type  string `json:"type"`
+	Name  string `json:"name"`
+	Image string `json:"image"`
+}
+
+// SetImagesParams are the closed parameters for workload set-images actions.
+// Updates are deterministically ordered by (type, name) during decoding.
+type SetImagesParams struct {
+	Updates []SetImageUpdate `json:"updates"`
+}

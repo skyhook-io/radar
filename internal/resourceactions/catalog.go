@@ -20,7 +20,7 @@ const (
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
-	FamilyWorkloadImages    Family = "workload-images"
+	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
 	FamilyRolloutDelivery   Family = "rollout-delivery"
 	FamilyArgoWorkflows     Family = "argo-workflows"

@@ -17,6 +17,58 @@
         "observe": true
       },
       {
+        "id": "apps/DaemonSet/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/Deployment/pause",
         "actionVersion": 1,
         "family": "deployment-pause",
@@ -100,6 +152,58 @@
         "observe": false
       },
       {
+        "id": "apps/Deployment/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
         "id": "apps/StatefulSet/restart",
         "actionVersion": 1,
         "family": "restart",
@@ -129,6 +233,58 @@
           },
           "required": [
             "replicas"
+          ],
+          "type": "object"
+        },
+        "observe": false
+      },
+      {
+        "id": "apps/StatefulSet/set-images",
+        "actionVersion": 1,
+        "family": "workload-images",
+        "verb": "set-images",
+        "scope": "namespaced",
+        "parametersSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "updates": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "maxLength": 512,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "name": {
+                    "maxLength": 63,
+                    "minLength": 1,
+                    "pattern": "^[!-~]+$",
+                    "type": "string"
+                  },
+                  "type": {
+                    "enum": [
+                      "container",
+                      "initContainer"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "name",
+                  "image"
+                ],
+                "type": "object"
+              },
+              "maxItems": 16,
+              "minItems": 1,
+              "type": "array"
+            }
+          },
+          "required": [
+            "updates"
           ],
           "type": "object"
         },

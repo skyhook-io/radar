@@ -213,6 +213,7 @@ func TestExecuteDispatchSafetyAcrossRepresentativeActions(t *testing.T) {
 	}{
 		{"merge_patch_scale", pkgactions.ActionDeploymentScale, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"replicas":5}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.MergePatchType), rewriteFaults},
 		{"merge_patch_node_cordon", pkgactions.ActionNodeCordon, pkgactions.TargetRef{Name: "worker-1"}, nil, http.MethodPatch, "/api/v1/nodes/worker-1", string(types.MergePatchType), rewriteFaults},
+		{"strategic_merge_patch_set_images", pkgactions.ActionDeploymentSetImages, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"updates":[{"type":"container","name":"app","image":"app:v3"}]}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.StrategicMergePatchType), baseFaults},
 		{"json_patch_rollback", pkgactions.ActionDeploymentRollback, pkgactions.TargetRef{Namespace: "shop", Name: "web"}, json.RawMessage(`{"revision":1}`), http.MethodPatch, "/apis/apps/v1/namespaces/shop/deployments/web", string(types.JSONPatchType), baseFaults},
 		{"cronjob_create_post", pkgactions.ActionCronJobTrigger, pkgactions.TargetRef{Namespace: "ops", Name: "nightly"}, nil, http.MethodPost, "/apis/batch/v1/namespaces/ops/jobs", "", rewriteFaults},
 		{"pod_eviction_post", pkgactions.ActionPodEvict, pkgactions.TargetRef{Namespace: "shop", Name: "web-1"}, nil, http.MethodPost, "/api/v1/namespaces/shop/pods/web-1/eviction", "", evictFaults},
