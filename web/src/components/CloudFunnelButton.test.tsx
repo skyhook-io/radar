@@ -242,9 +242,9 @@ describe('Cloud dialog opened from an in-context hint', () => {
   it('tags the links the person opens with the hint, and only for that open', async () => {
     lane = 'wizard'
     await renderReady()
-    await act(async () => openCloudFunnel('timeline-history'))
+    await act(async () => openCloudFunnel('ai-setup'))
     await until(() => expect(signupLink()).not.toBeNull())
-    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('timeline-history')
+    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('ai-setup')
 
     await act(async () => { closeButton().click() })
     await act(async () => { (document.querySelector('[aria-label="Radar Cloud"]') as HTMLButtonElement).click() })
@@ -300,20 +300,18 @@ describe('Cloud dialog opened from an in-context hint', () => {
     expect(new URL(signupLink()!.href).searchParams.get('utm_campaign')).toBe('cloud-modal')
   })
 
-  it('shows the alert the person asked for instead of the general pitch', async () => {
+  it('shows the resource being shared instead of the general pitch', async () => {
     lane = 'wizard'
     await renderReady()
     await act(async () =>
-      openCloudFunnel('alert-issue', { category: 'Crash loop', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'prod' }),
+      openCloudFunnel('share', { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'prod' }),
     )
-    await until(() => expect(document.body.textContent).toContain('Alert me when this happens again'))
+    await until(() => expect(document.body.textContent).toContain('Share api-1 with your team'))
     const text = document.body.textContent ?? ''
-    expect(text).toContain('Crash loop')
     expect(text).toContain('Pod api-1')
     expect(text).toContain('namespace shop')
-    expect(text).toContain("Radar only watches the cluster while it's open.")
     expect(text).not.toContain('Meet Radar Cloud')
-    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('alert-issue')
+    expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('share')
     // A feature dialog stays about the feature: no assurance ticks, so no
     // free-tier line, and nothing tucked behind a disclosure.
     expect(text).not.toContain('clusters free')
@@ -324,54 +322,19 @@ describe('Cloud dialog opened from an in-context hint', () => {
 })
 
 describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
-  const issue = {
-    intent: 'alert' as const,
-    category: 'Crash loop',
-    categoryRaw: 'crashloop',
-    issueId: 'a1b2c3',
-    kind: 'Deployment',
-    group: 'apps',
-    name: 'checkout-api',
-    namespace: 'shop',
-    context: 'test-cluster',
-  }
-
-  async function openFor(entry: 'alert-issue' | 'team-findings' | 'share', subject: typeof issue | (Omit<typeof issue, 'intent'> & { intent: 'team' | 'share' })) {
+  it('shares the resource: the team link, under a share headline', async () => {
     connection.state = 'connected'
     discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/c/cl_123' }]
     await render()
     await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
-    await act(async () => openCloudFunnel(entry, subject))
+    await act(async () =>
+      openCloudFunnel('share', { intent: 'share', kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'test-cluster' }),
+    )
     await until(() => expect(document.body.textContent).toContain('This cluster is already connected to Radar Cloud.'))
-  }
-
-  it('goes straight to the prefilled alert rule, pinned to this cluster', async () => {
-    await openFor('alert-issue', issue)
-    const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent === 'Set up this alert in Radar Cloud')
-    expect(link).toBeDefined()
-    const url = new URL(link!.href)
-    expect(url.pathname).toBe('/settings/organization/notifications')
-    expect(url.searchParams.get('utm_term')).toBe('alert-issue')
-    expect(url.hash.startsWith('#radar-rule=')).toBe(true)
-    expect(document.body.textContent).toContain('Radar Cloud opens the rule filled in for this issue')
-  })
-
-  it('opens the resource with the team, and the body says the run starts fresh', async () => {
-    await openFor('team-findings', { ...issue, intent: 'team' })
-    const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent === 'Open checkout-api in Radar Cloud')
-    expect(link).toBeDefined()
-    expect(new URL(link!.href).pathname).toBe('/c/cl_123/resources/deployments')
-    expect(document.body.textContent).toContain('Investigate this with your team')
-    expect(document.body.textContent).toContain('It starts fresh from the cluster')
-  })
-
-  it('shares the resource: the team link, under a share headline', async () => {
-    await openFor('share', { ...issue, intent: 'share' })
     const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent === 'Open checkout-api in Radar Cloud')
     expect(new URL(link!.href).pathname).toBe('/c/cl_123/resources/deployments')
     expect(new URL(link!.href).searchParams.get('utm_term')).toBe('share')
     expect(document.body.textContent).toContain('Share checkout-api with your team')
-    expect(document.body.textContent).not.toContain('It starts fresh from the cluster')
   })
 })
 

@@ -1385,15 +1385,19 @@ header offers to connect the cluster to [Radar Cloud](https://app.radarhq.io) â€
 optional, and nothing else depends on it.
 
 A few places also mention Radar Cloud where it adds something the local app
-can't do: the timeline notes that the cluster doesn't store history before
-Radar started watching, an expanded issue offers alerts, a problem assessment
-offers an alert, the AI setup screen lists Radar Cloud after the local agents,
-and a thin row appears after several back-and-forth context switches. Each one
-opens the same Cloud dialog. The alert prompts and the switching row have a
-control that hides them for good; the others are a sentence inside text that is
-there anyway. None of them sends anything on its own. When one opens the Cloud
-dialog, the dialog's copy request and the links you open from it name that hint
-(below, and `utm_term` on the links).
+can't do:
+
+- The AI setup screen lists Radar Cloud after the local agents, when no agent
+  is installed.
+- In a shared installation, where local AI investigations can't run, a line
+  above the issue list says so and names Radar Cloud. Its X hides it for good.
+  The Settings AI tab says the same.
+- A GitOps app that deploys to another cluster links to Radar Cloud, where both
+  clusters can be seen together.
+
+Each one opens the same Cloud dialog. None of them sends anything on its own.
+When one opens the Cloud dialog, the dialog's copy request and the links you
+open from it name that hint (below, and `utm_term` on the links).
 
 | Variable | Effect |
 |---|---|
@@ -1439,7 +1443,7 @@ request, all to Skyhook, none containing your resources, logs or events:
 - **Cloud dialog copy** â€” only when you *open* the Cloud dialog, to fetch the
   current terms shown in it. It names which kind of setup footer the dialog
   shows, whether Radar runs locally or in-cluster, and, when an in-app hint
-  opened the dialog, which one (a fixed name such as `timeline-history`). No
+  opened the dialog, which one (a fixed name such as `ai-setup`). No
   identifiers are sent. `RADAR_CLOUD_FUNNEL=off` stops this request from ever
   happening.
 

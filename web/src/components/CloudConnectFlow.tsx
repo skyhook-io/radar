@@ -39,9 +39,8 @@ export function CloudConnectFlow({
   // Marks the Hub approval link with which hint opened the dialog, so the
   // page the person opens can say where they came from.
   tagUrl?: (url: string) => string
-  // What the person came to do once the cluster is in Radar Cloud (set up an
-  // alert, open a resource with the team), offered as the connected card's
-  // main action.
+  // What the person came to do once the cluster is in Radar Cloud (open the
+  // resource they were sharing), offered as the connected card's main action.
   connectedAction?: (connected: CloudInstallConnected) => { label: string; href: string } | null
   // Radar Cloud sign-up, whose connect page gives the Helm commands to run by
   // hand: offered on the plan card to someone who would rather not let this

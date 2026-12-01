@@ -14,7 +14,7 @@ import {
   readOpenRequest,
   withCloudHintEntry,
 } from './cloudHints/cloudHints'
-import { alertRuleUrl, cloudResourceUrl, clusterIdFromUrl } from './cloudHints/cloudLinks'
+import { cloudResourceUrl } from './cloudHints/cloudLinks'
 import {
   type Handoff,
   exitFor,
@@ -124,9 +124,9 @@ export function CloudFunnelButton() {
   // and is reset below when the kubeconfig context changes — it must never
   // describe a cluster the user has switched away from.
   const [handoff, setHandoff] = useState<Handoff | null>(null)
-  // Which in-context hint opened the dialog, and for an alert hint the
-  // problem it was about. Both last for one open: the globe button, or the
-  // next hint, starts clean.
+  // Which in-context hint opened the dialog, and for a share the resource it
+  // was about. Both last for one open: the globe button, or the next hint,
+  // starts clean.
   const [entry, setEntry] = useState<CloudHintEntry | null>(null)
   const [alertSubject, setAlertSubject] = useState<CloudAlertSubject | null>(null)
   const prepareFailed = handoff?.retryable ?? false
@@ -323,24 +323,15 @@ export function CloudFunnelButton() {
   if (!capabilities.data?.cloudConnect) return null
 
   const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
-  // Opened from a hint about one issue or resource: once Radar knows the Radar
-  // Cloud cluster (already connected, or connected just now), the main action
-  // goes straight to that thing in Cloud instead of the cluster's front page.
-  const intentAction = (cluster: { id?: string; url?: string }): { label: string; href: string } | null => {
-    if (!alertSubject) return null
-    if (alertSubject.intent === 'team' || alertSubject.intent === 'share') {
-      const href = cluster.url ? cloudResourceUrl(cluster.url, alertSubject) : null
-      return href ? { label: `Open ${alertSubject.name} in Radar Cloud`, href: tag(href) } : null
-    }
-    const href = alertRuleUrl(appUrl, alertSubject, cluster.id ? { clusterId: cluster.id } : { context: clusterInfo.data?.context })
-    return href ? { label: 'Set up this alert in Radar Cloud', href: tag(href) } : null
+  // Opened to share one resource: once Radar knows the Radar Cloud cluster
+  // (already connected, or connected just now), the main action goes straight
+  // to that resource in Cloud instead of the cluster's front page.
+  const intentAction = (clusterUrl: string | undefined): { label: string; href: string } | null => {
+    if (!alertSubject || !clusterUrl) return null
+    const href = cloudResourceUrl(clusterUrl, alertSubject)
+    return href ? { label: `Open ${alertSubject.name} in Radar Cloud`, href: tag(href) } : null
   }
-  const connectedIntent = alreadyConnected?.clusterUrl
-    ? intentAction({ id: clusterIdFromUrl(alreadyConnected.clusterUrl), url: alreadyConnected.clusterUrl })
-    : null
-  // Not connected here (or in-cluster), but the person may already use Radar
-  // Cloud: the rule form can still open, matching the cluster by name.
-  const unconnectedAlertLink = !alreadyConnected && alertSubject && alertSubject.intent !== 'team' ? intentAction({}) : null
+  const connectedIntent = intentAction(alreadyConnected?.clusterUrl)
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
   // until the status poll observes the server-side flow, synthesize the
@@ -417,7 +408,7 @@ export function CloudFunnelButton() {
               // The same Radar Cloud link the footer used to offer, under the
               // same name, so the Hub's reporting keeps counting it.
               selfInstallUrl={tag(buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff))}
-              connectedAction={(connected) => intentAction({ id: connected.clusterId, url: connected.clusterUrl })}
+              connectedAction={(connected) => intentAction(connected.clusterUrl)}
               where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
               onStatus={applyStatus}
               onExit={() => exitFlow(outcomeOf(flowForView))}
@@ -434,7 +425,7 @@ export function CloudFunnelButton() {
           <>
             <div className="min-h-0 overflow-y-auto">
               {alertSubject ? (
-                <AlertBody subject={alertSubject} laterLink={unconnectedAlertLink?.href} />
+                <ShareBody subject={alertSubject} />
               ) : (
                 <PitchBody freeTier={connectInfo.data?.freeTier} />
               )}
@@ -548,12 +539,12 @@ function ModalFooter({
   // The configured Hub's clusters list — where to look when an install's
   // settings say it is connected but not where.
   clustersUrl?: string
-  // Opened from a hint and this cluster is already in Radar Cloud: go straight
-  // to that alert rule or resource there.
+  // Opened to share a resource and this cluster is already in Radar Cloud: go
+  // straight to that resource there.
   connectedIntent?: { label: string; href: string } | null
-  // Opened from a hint about one issue or resource: the dialog stays about
-  // the alert or the team, so it carries no assurance ticks (and so no
-  // free-tier line, which belongs to the general pitch).
+  // Opened to share one resource: the dialog stays about that, so it carries
+  // no assurance ticks (and so no free-tier line, which belongs to the
+  // general pitch).
   quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
@@ -732,32 +723,25 @@ function ModalFooter({
   )
 }
 
-// Opened from a hint about one issue or resource: the same dialog and footer,
-// with a body about what the person asked for instead of the general pitch. It
-// says where that runs and why, and nothing about how the connection works;
-// the footer carries that for the lane.
-function AlertBody({ subject, laterLink }: { subject: CloudAlertSubject; laterLink?: string }) {
-  const share = subject.intent === 'share'
-  // Share reuses the team dialog: the same resource, a different headline.
-  const team = subject.intent === 'team' || share
+// Opened to share one resource: the same dialog and footer, with a body about
+// sharing it instead of the general pitch. It says where the link works and
+// for whom, and nothing about how the connection works; the footer carries
+// that for the lane.
+function ShareBody({ subject }: { subject: CloudAlertSubject }) {
   const chips = [
-    team ? undefined : subject.category,
     `${subject.kind} ${subject.name}`,
     subject.namespace ? `namespace ${subject.namespace}` : undefined,
     subject.context,
   ].filter((c): c is string => !!c)
-  const Icon = team ? Users : Bell
   return (
     <div className="px-8 pt-7 pb-4">
       <Eyebrow />
       <h3 className="flex items-center gap-2.5 text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-4">
-        <Icon className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        {share ? `Share ${subject.name} with your team` : team ? 'Investigate this with your team' : 'Alert me when this happens again'}
+        <Users className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {`Share ${subject.name} with your team`}
       </h3>
       <div className="card-inner p-3 mb-4">
-        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">
-          {team ? 'Resource' : 'Alert when'}
-        </div>
+        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">Resource</div>
         <div className="flex flex-wrap gap-1.5">
           {chips.map((chip) => (
             <span key={chip} className="rounded-md bg-theme-elevated px-2 py-0.5 text-[12px] text-theme-text-primary">
@@ -766,37 +750,10 @@ function AlertBody({ subject, laterLink }: { subject: CloudAlertSubject; laterLi
           ))}
         </div>
       </div>
-      {share ? (
-        <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-          In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
-          their RBAC allows.
-        </p>
-      ) : team ? (
-        <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-          In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, the investigation runs in your cluster where the whole team
-          can see it and pick it up. It starts fresh from the cluster, so it can reach a different conclusion than this local run.
-        </p>
-      ) : (
-        <>
-          <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-            Radar only watches the cluster while it's open. Alerts need something watching around the clock. They run in{' '}
-            <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, so you get the alert even when nobody has Radar open.
-          </p>
-          {subject.issueId && (
-            <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
-              Radar Cloud opens the rule filled in for this issue; you review it and save.
-              {laterLink && (
-                <>
-                  {' '}
-                  <a href={laterLink} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline underline-offset-2">
-                    Already use Radar Cloud? Set up this alert
-                  </a>
-                </>
-              )}
-            </p>
-          )}
-        </>
-      )}
+      <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
+        In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
+        their RBAC allows.
+      </p>
     </div>
   )
 }

@@ -104,14 +104,12 @@ export interface IssuesViewProps {
   onVisibleIssuesChange?: (issues: Issue[]) => void;
   /** How a change in an open row's Recent changes opens its timeline event. */
   timelineLinks?: IssueTimelineLinks;
-  /** Extra section at the end of an expanded row's body. Omit to render none. */
-  renderDetailSection?: (ctx: IssueRowSlotContext) => ReactNode;
 }
 
 // The queue list. Filtering/faceting is the host page's job (FleetPageShell on
 // the hub, a thin wrapper in OSS) — this renders the rows + the healthy /
 // no-data terminal states only.
-export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, renderDetailSection, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
+export function IssuesView({ issues, appForIssue: resolveAppForIssue, application, renderAppLink, linkedIssueId, onManualIssueToggle, anyData, resourceHref, onResourceClick, clusterLabel, emptyAction, renderActions, onOpenIssueChange, expandedIssue, rowChanges, onVisibleIssuesChange, timelineLinks }: IssuesViewProps) {
   // Single-open accordion: opening a row collapses the previous one, so the
   // queue stays scannable and you never lose your place to a wall of expansions.
   const [openId, setOpenId] = useState<string | null>(null);
@@ -184,7 +182,6 @@ export function IssuesView({ issues, appForIssue: resolveAppForIssue, applicatio
             resourceHref={resourceHref}
             onResourceClick={onResourceClick}
             renderActions={renderActions}
-            renderDetailSection={renderDetailSection}
             rowChange={rowChanges?.get(rowKey)}
             timelineLinks={timelineLinks}
           />
