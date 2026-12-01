@@ -152,6 +152,13 @@ func (t *runningCodeTracker) maybeStartReconstruction() {
 	if t.reconstructStarted.Load() || !t.isSynced() || t.coreCache.Load() == nil {
 		return
 	}
+	// ReplicaSets sync in the background after the initial sync; a pass that ran
+	// before them would find no history and never run again.
+	for _, kind := range []string{"Deployment", "ReplicaSet"} {
+		if synced, known := t.coreCache.Load().InformerSynced(kind); known && !synced {
+			return
+		}
+	}
 	if !t.reconstructStarted.CompareAndSwap(false, true) {
 		return
 	}
