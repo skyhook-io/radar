@@ -263,6 +263,15 @@ func TestProjectMCPRunningCode_RolloutAndKinds(t *testing.T) {
 		t.Fatalf("one tag-only answer on two platforms = %s, want one entry without pods", mustJSON(t, arches.Containers))
 	}
 
+	repoOnly := imagesource.Evidence{Repository: &imagesource.Fact{Value: "https://github.com/acme/web", Origin: imagesource.OriginOCILabel}}
+	reasons := projectMCPRunningCode(&server.WorkloadSourceResponse{Images: []images.ImageSource{
+		{Container: "a", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:a", Source: repoOnly},
+		{Container: "b", Kind: images.ContainerKindContainer, Pods: 1, Digest: "sha256:b", Source: repoOnly, Provenance: images.ProvenanceUnreadable},
+	}})
+	if reasons.Containers[0].Reason != "no_commit_recorded" || reasons.Containers[1].Reason != "provenance_unreadable" {
+		t.Fatalf("repo-only reasons = %s", mustJSON(t, reasons.Containers))
+	}
+
 	many := &server.WorkloadSourceResponse{}
 	for i := range 12 {
 		many.Images = append(many.Images, images.ImageSource{Container: string(rune('a' + i)), Kind: images.ContainerKindContainer, Pods: 1})

@@ -111,7 +111,7 @@ MCP `get_resource` with `include=source` returns a compact copy of this response
 - **`commit`** (short SHA) and its origin `from` appear only for a revision with no `suspect` code. A suspect revision goes in `unverified: {value, reason}` with the suspect code (`may_be_inherited`, `unpaired`, `dirty_checkout`); a commit-like image tag with no revision gives `reason: "tag_only"`.
 - **`repo`** is the normalized repository without its scheme, present only when the repository fact is not suspect.
 - **`state: "not_read"`**: nothing is cached for that image and the Pod names no commit; `include=source` reads the registry.
-- **`state: "unknown"`** with a `reason` from the table above: Radar read the image and found no commit.
+- **`state: "unknown"`** with a `reason`: Radar read the image and found no commit. The reason is one from the table above, or `no_commit_recorded` (the image names a repository but no commit) or `provenance_unreadable` (it names a repository and its build provenance couldn't be read, so a commit may exist).
 - **Omitted silently** when any `include=source` gate refuses the caller, the read fails, the kind is not a supported workload, or `context=none` is set. `include=source` returns the full `source` block instead of `runningCode`.
 
 `configRevision: {manager, revision}` sits beside it when the workload's GitOps manager recorded a single deployed revision (the `deployment` block's `sources[].revision`, short when it is a SHA). It is the manager's last recorded deployment of its config source, read from the informer cache, and says nothing about the code the containers run.

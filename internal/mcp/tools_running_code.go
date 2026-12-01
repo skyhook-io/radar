@@ -31,6 +31,11 @@ type mcpRunningCode struct {
 	More       string                `json:"more"`
 }
 
+const (
+	runningCodeReasonProvenanceUnreadable = "provenance_unreadable"
+	runningCodeReasonNoCommitRecorded     = "no_commit_recorded"
+)
+
 type mcpRunningCodeEntry struct {
 	Name string `json:"name"`
 	// Repo is present only when the repository fact is not suspect.
@@ -90,9 +95,17 @@ func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
 		e.State = runningCodeStateNotRead
 	default:
 		e.State = runningCodeStateUnknown
-		e.Reason = images.SourceUnknownNoMetadata
-		if img.Unknown != nil {
+		switch {
+		case img.Unknown != nil:
 			e.Reason = img.Unknown.Reason
+		case img.Provenance == images.ProvenanceUnreadable:
+			// The image named a repository but its build provenance couldn't be
+			// read, so a commit may exist that Radar didn't see.
+			e.Reason = runningCodeReasonProvenanceUnreadable
+		case ev.Repository != nil:
+			e.Reason = runningCodeReasonNoCommitRecorded
+		default:
+			e.Reason = images.SourceUnknownNoMetadata
 		}
 	}
 	return e
