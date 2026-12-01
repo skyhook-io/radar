@@ -5027,6 +5027,10 @@ func (s *Server) handleConnectionRetry(w http.ResponseWriter, r *http.Request) {
 			s.writeErrorCode(w, http.StatusConflict, "reconnect_superseded", err.Error())
 			return
 		}
+		if errors.Is(err, k8s.ErrRetryAfterStop) {
+			s.writeErrorCode(w, http.StatusConflict, "switch_stopped", "The cluster switch was stopped, so there is no connection to retry. Choose a cluster to connect.")
+			return
+		}
 		errorType := k8s.ClassifyError(err)
 
 		w.Header().Set("Content-Type", "application/json")
