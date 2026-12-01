@@ -179,7 +179,8 @@ function WorkloadsSummary({ env }: { env: AppCodeEnv }) {
     lines.length === 1 ? `${lines[0].where} commit not known` : lines.length > 1 ? `${lines.length} commits not known` : "some commits not known";
   return (
     <span className="text-theme-text-secondary">
-      {total} workloads · {envCommitLabel(env)}
+      {total} workloads ·{" "}
+      {env.commits.length === 1 ? <CommitLink commit={env.commits[0]} /> : envCommitLabel(env)}
       {partly ? (
         <>
           {" · "}
