@@ -82,7 +82,7 @@ export function NetworkPolicyGraphView({ summary, staged = false }: { summary: N
           {(['ingress', 'egress'] as const)
             .filter((dir) => summary[dir].restricted && !summary[dir].denyAll)
             .map((dir) => (
-              <div key={dir} className="mt-1.5 text-[10.5px] text-red-600 dark:text-red-400">{`other ${FLOW[dir]}: denied`}</div>
+              <div key={dir} className="mt-1.5 text-[10.5px] text-red-600 dark:text-red-400">{`other ${FLOW[dir]}: denied unless another policy allows it`}</div>
             ))}
         </div>
         <DownArrow />
@@ -132,9 +132,9 @@ function NodeColumn({
         }
         if (node.type === 'deny') {
           return (
-            <div key={node.key} data-graph-node={dir} className="@2xl:h-[var(--node-h)] rounded-md border border-red-500/30 bg-theme-elevated px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-theme-text-secondary">
+            <div key={node.key} data-graph-node={dir} className="@2xl:h-[var(--node-h)] rounded-md border border-semantic-error/30 bg-theme-elevated px-2.5 py-1.5 flex items-center gap-1.5 text-xs text-theme-text-secondary">
               <StatusDot tone="unhealthy" className="shrink-0" />
-              {`All ${FLOW[dir]} denied`}
+              {`No ${FLOW[dir]} traffic allowed by this policy`}
             </div>
           )
         }

@@ -56,7 +56,7 @@ describe('NetworkPolicyGraphView', () => {
 
   it('keeps the denied line readable in light mode', async () => {
     await mount(largePolicySpec)
-    const line = [...element.querySelectorAll('[data-graph-target] div')].find((d) => d.textContent === 'other inbound: denied')!
+    const line = [...element.querySelectorAll('[data-graph-target] div')].find((d) => d.textContent === 'other inbound: denied unless another policy allows it')!
     expect(line.classList.contains('text-red-600')).toBe(true)
   })
 
@@ -93,7 +93,7 @@ describe('NetworkPolicyGraphView', () => {
     await mount(largePolicySpec)
     const target = element.querySelector('[data-graph-target]')!
     expect(target.textContent).toContain('All pods in payments')
-    expect(target.textContent).toContain('other inbound: denied')
+    expect(target.textContent).toContain('other inbound: denied unless another policy allows it')
     const egress = nodes('egress')
     expect(egress).toHaveLength(1)
     expect(egress[0].textContent).toContain('not restricted by this policy')
@@ -103,7 +103,8 @@ describe('NetworkPolicyGraphView', () => {
     await mount({ podSelector: {} })
     const ingress = nodes('ingress')
     expect(ingress).toHaveLength(1)
-    expect(ingress[0].textContent).toContain('All inbound denied')
+    expect(ingress[0].textContent).toContain('No inbound traffic allowed by this policy')
+    expect(ingress[0].classList.contains('border-semantic-error/30')).toBe(true)
   })
 
   it('opens the clicked group below the graph and keeps the target in place', async () => {
