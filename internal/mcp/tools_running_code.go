@@ -6,6 +6,7 @@ import (
 
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/imageid"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
@@ -170,14 +171,7 @@ func sameRunningCodeEntry(a, b mcpRunningCodeEntry) bool {
 }
 
 func imageMatchesTemplate(img images.ImageSource, tmplImg string) bool {
-	tmplImg = strings.TrimSpace(tmplImg)
-	if tmplImg == "" {
-		return false
-	}
-	if strings.TrimSpace(img.Image) == tmplImg {
-		return true
-	}
-	return strings.Contains(tmplImg, "@") && img.Digest != "" && k8s.SameImageDigest(tmplImg, img.Digest)
+	return imageid.MatchesTemplateImage(img.Image, img.Digest, tmplImg)
 }
 
 // projectMCPRunningCode keeps the containers that run for the workload's

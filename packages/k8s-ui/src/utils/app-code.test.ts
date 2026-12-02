@@ -5,6 +5,8 @@ import {
   codeSetter,
   codeSetterDisplay,
   codeSideUnknownText,
+  imageMatchesTemplate,
+  normalizeImageRef,
   showTagsAsVersion,
   tagIsCommit,
   tagsAreCommits,
@@ -419,5 +421,27 @@ describe('codeSetter and codeSetterDisplay', () => {
 
     expect(codeSetter(undefined)).toBeUndefined()
     expect(codeSetter('')).toBeUndefined()
+  })
+})
+
+describe('normalizeImageRef and imageMatchesTemplate', () => {
+  it('canonicalizes Docker Hub short names and aliases', () => {
+    expect(normalizeImageRef('nginx:1.25')).toBe('docker.io/library/nginx:1.25')
+    expect(normalizeImageRef('docker.io/library/nginx:1.25')).toBe('docker.io/library/nginx:1.25')
+    expect(normalizeImageRef('index.docker.io/library/nginx:1.25')).toBe('docker.io/library/nginx:1.25')
+    expect(normalizeImageRef('docker.io/nginx:1.25')).toBe('docker.io/library/nginx:1.25')
+    expect(normalizeImageRef('nginx')).toBe('docker.io/library/nginx:latest')
+    expect(normalizeImageRef('acme/api:v1-RC1')).toBe('docker.io/acme/api:v1-RC1')
+    expect(normalizeImageRef('localhost:5000/app')).toBe('localhost:5000/app:latest')
+  })
+
+  it('strips webhook-pinned @sha256:... when template has none and honors template digests', () => {
+    const shaA = 'sha256:' + 'a'.repeat(64)
+    const shaB = 'sha256:' + 'b'.repeat(64)
+    expect(imageMatchesTemplate(`ghcr.io/acme/api:v2@${shaA}`, '', 'ghcr.io/acme/api:v2')).toBe(true)
+    expect(imageMatchesTemplate(`index.docker.io/library/nginx:1.25@${shaA}`, '', 'nginx:1.25')).toBe(true)
+    expect(imageMatchesTemplate(`nginx:1.24@${shaA}`, '', 'nginx:1.25')).toBe(false)
+    expect(imageMatchesTemplate('ghcr.io/acme/api:v1', `ghcr.io/acme/api@${shaA}`, `ghcr.io/acme/api@${shaA}`)).toBe(true)
+    expect(imageMatchesTemplate(`nginx:1.25@${shaA}`, `docker.io/library/nginx@${shaA}`, `nginx:1.25@${shaB}`)).toBe(false)
   })
 })

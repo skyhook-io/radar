@@ -31,7 +31,7 @@ import { Section } from '../ui/drawer-components'
 import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
 import { CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 import { useRegistryAccessHowTo } from '../code/RegistryAccessContext'
-import { codeSetter, normalizeGitOpsManager, type AppCodeSetter, type GitOpsManager } from '../../utils/app-code'
+import { codeSetter, imageMatchesTemplate, normalizeGitOpsManager, type AppCodeSetter, type GitOpsManager } from '../../utils/app-code'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
@@ -1079,20 +1079,8 @@ function CommitHowTo({ rows }: { rows: WorkloadImageSource[] }) {
   )
 }
 
-function digestPart(ref: string): string | null {
-  const at = ref.lastIndexOf('@')
-  const tail = (at >= 0 ? ref.slice(at + 1) : ref).trim().toLowerCase()
-  return tail.startsWith('sha256:') ? tail : null
-}
-
 function rowMatchesTemplateImage(row: WorkloadImageSource, templateImage: string | undefined): boolean {
-  const tmpl = templateImage?.trim()
-  if (!tmpl) return false
-  if (row.image.trim() === tmpl) return true
-  if (!tmpl.includes('@') || !row.digest) return false
-  const tmplDigest = digestPart(tmpl)
-  const rowDigest = digestPart(row.digest)
-  return Boolean(tmplDigest && rowDigest && tmplDigest === rowDigest)
+  return imageMatchesTemplate(row.image, row.digest, templateImage)
 }
 
 function pickNewestCohortIndices(rows: WorkloadImageSource[], indices: number[]): number[] | null {

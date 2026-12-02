@@ -488,6 +488,44 @@ func TestProjectMCPRunningCode_SetByCohortMatching(t *testing.T) {
 			t.Fatalf("sole old cohort = %+v, want empty setBy", got.Containers)
 		}
 	})
+
+	t.Run("matches webhook-pinned digests and Docker Hub canonical forms", func(t *testing.T) {
+		shaA := "sha256:" + strings.Repeat("a", 64)
+		shaB := "sha256:" + strings.Repeat("b", 64)
+		cases := []struct {
+			name     string
+			podImage string
+			digest   string
+			tmpl     string
+			wantSet  bool
+		}{
+			{"webhook pinned digest", "ghcr.io/acme/api:v2@" + shaA, "ghcr.io/acme/api@" + shaA, "ghcr.io/acme/api:v2", true},
+			{"docker hub short vs docker.io/library", "docker.io/library/nginx:1.25", "docker.io/library/nginx@" + shaA, "nginx:1.25", true},
+			{"docker hub short vs index.docker.io/library", "index.docker.io/library/nginx:1.25", "index.docker.io/library/nginx@" + shaA, "nginx:1.25", true},
+			{"docker hub canonical vs short template + webhook digest", "index.docker.io/library/nginx:1.25@" + shaA, "index.docker.io/library/nginx@" + shaA, "nginx:1.25", true},
+			{"docker hub org short name", "docker.io/acme/web:1.0", "docker.io/acme/web@" + shaA, "acme/web:1.0", true},
+			{"implicit latest tag", "docker.io/library/nginx:latest", "docker.io/library/nginx@" + shaA, "nginx", true},
+			{"template pinned different digest does not match", "nginx:1.25@" + shaA, "docker.io/library/nginx@" + shaA, "nginx:1.25@" + shaB, false},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := projectMCPRunningCode(&server.WorkloadSourceResponse{
+					Images: []images.ImageSource{
+						{Container: "app", Kind: images.ContainerKindContainer, Image: tc.podImage, Digest: tc.digest, Pods: 1, Source: rev("a")},
+					},
+					TemplateImages: map[string]string{"app": tc.tmpl},
+					ImageSetBy:     map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller"}},
+				})
+				want := ""
+				if tc.wantSet {
+					want = "argocd-controller"
+				}
+				if len(got.Containers) != 1 || got.Containers[0].SetBy != want {
+					t.Fatalf("setBy = %q, want %q (pod=%q tmpl=%q)", got.Containers[0].SetBy, want, tc.podImage, tc.tmpl)
+				}
+			})
+		}
+	})
 }
 
 func TestProjectMCPConfigRevision(t *testing.T) {

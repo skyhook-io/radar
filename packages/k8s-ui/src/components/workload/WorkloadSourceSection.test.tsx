@@ -541,6 +541,40 @@ describe('WorkloadSourceSection', () => {
     expect(containerSetter?.textContent).toContain('image set outside Argo CD (kubectl)')
   })
 
+  it('matches webhook-pinned digests and Docker Hub short names when placing setBy on a row', () => {
+    const digestA = 'sha256:' + 'a'.repeat(64)
+    const data = makeResponse({
+      imageSetBy: { web: { manager: 'argocd-controller' }, proxy: { manager: 'argocd-controller' } },
+      images: [
+        makeImage({
+          container: 'web',
+          image: `index.docker.io/library/nginx:1.25@${digestA}`,
+          digest: `index.docker.io/library/nginx@${digestA}`,
+          pods: 1,
+        }),
+        makeImage({
+          container: 'proxy',
+          image: 'docker.io/library/busybox:latest',
+          digest: `docker.io/library/busybox@${digestA}`,
+          pods: 1,
+        }),
+      ],
+    })
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{ status: 'ready', data }}
+          templateImages={{ web: 'nginx:1.25', proxy: 'busybox' }}
+        />,
+      )
+    })
+    const rows = [...host.querySelectorAll('[data-container-kind="container"]')]
+    expect(rows).toHaveLength(2)
+    expect(rows[0].textContent).toContain('image set by Argo CD')
+    expect(rows[1].textContent).toContain('image set by Argo CD')
+    expect(host.querySelector('[data-template-setter]')).toBeNull()
+  })
+
   it('matches digest-pinned template images across multi-arch rows of the newest cohort', () => {
     const newDigest = 'sha256:' + '2'.repeat(64)
     const data = makeResponse({

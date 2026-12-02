@@ -772,3 +772,88 @@ export function codeSideUnknownText(side: AppCodeSide): string | null {
   if (side.unverified) return unknownReasonLabel(side.unverified.suspect)
   return unknownReasonLabel(side.unknown ?? 'no_commit_recorded')
 }
+
+const DOCKER_HUB_HOSTS = new Set([
+  'docker.io',
+  'index.docker.io',
+  'registry-1.docker.io',
+  'registry.hub.docker.com',
+])
+
+/** Canonicalizes an OCI image reference for equality checks: expands Docker Hub
+ *  short names to docker.io/library/<name>, collapses Docker Hub aliases to
+ *  docker.io, defaults an omitted tag to :latest when no digest is present, and
+ *  lowercases registry/repo/digest while preserving tag casing. */
+export function normalizeImageRef(ref: string): string {
+  const trimmed = ref.trim()
+  if (!trimmed) return ''
+
+  const at = trimmed.lastIndexOf('@')
+  const namePart = at >= 0 ? trimmed.slice(0, at) : trimmed
+  const digestPart = at >= 0 ? trimmed.slice(at + 1).toLowerCase() : ''
+
+  const slash = namePart.lastIndexOf('/')
+  const colon = namePart.lastIndexOf(':')
+  const repoPart = colon > slash ? namePart.slice(0, colon) : namePart
+  let tagPart = colon > slash ? namePart.slice(colon + 1) : ''
+  if (!tagPart && !digestPart) tagPart = 'latest'
+
+  let registry: string
+  let repo: string
+  const firstSlash = repoPart.indexOf('/')
+  if (firstSlash < 0) {
+    registry = 'docker.io'
+    repo = `library/${repoPart.toLowerCase()}`
+  } else {
+    const first = repoPart.slice(0, firstSlash).toLowerCase()
+    const rest = repoPart.slice(firstSlash + 1).toLowerCase()
+    if (first === 'localhost' || first.includes('.') || first.includes(':')) {
+      registry = first
+      repo = rest
+      if (DOCKER_HUB_HOSTS.has(registry)) {
+        registry = 'docker.io'
+        if (!repo.includes('/')) repo = `library/${repo}`
+      }
+    } else {
+      registry = 'docker.io'
+      repo = `${first}/${rest}`
+    }
+  }
+
+  let out = `${registry}/${repo}`
+  if (tagPart) out += `:${tagPart}`
+  if (digestPart) out += `@${digestPart}`
+  return out
+}
+
+function sha256DigestOf(ref: string): string | null {
+  const at = ref.lastIndexOf('@')
+  const tail = (at >= 0 ? ref.slice(at + 1) : ref).trim().toLowerCase()
+  return tail.startsWith('sha256:') ? tail : null
+}
+
+/** Reports whether a running container row matches a workload template's
+ *  declared image reference. When the template pins a digest, compares digests
+ *  (or normalized refs); otherwise strips any trailing @sha256:... pinned by an
+ *  admission webhook before comparing normalized references. */
+export function imageMatchesTemplate(
+  rowImage: string,
+  rowDigest: string | undefined,
+  templateImage: string | undefined,
+): boolean {
+  const tmpl = templateImage?.trim()
+  if (!tmpl) return false
+  const pod = rowImage.trim()
+  if (tmpl.includes('@')) {
+    if (rowDigest) {
+      const td = sha256DigestOf(tmpl)
+      const pd = sha256DigestOf(rowDigest)
+      if (td && pd && td === pd) return true
+    }
+    return Boolean(pod && normalizeImageRef(pod) === normalizeImageRef(tmpl))
+  }
+  if (!pod) return false
+  const at = pod.lastIndexOf('@')
+  const unpinned = at >= 0 && pod.slice(at + 1).toLowerCase().startsWith('sha256:') ? pod.slice(0, at) : pod
+  return normalizeImageRef(unpinned) === normalizeImageRef(tmpl)
+}
