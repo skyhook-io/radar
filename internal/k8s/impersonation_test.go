@@ -28,7 +28,7 @@ import (
 
 func setConstrained(t *testing.T) {
 	t.Helper()
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 }
 
@@ -289,7 +289,7 @@ func TestImpersonationProbe(t *testing.T) {
 	if code, status, _ := RadarRefusal(err); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
 		t.Fatalf("unavailable must fail fast, got %v", err)
 	}
-	if code, status, _ := ImpersonationRefusalInContext(refusals, err.Error()); code != ErrorCodeImpersonationUnavailable || status != http.StatusServiceUnavailable {
+	if refusal, _ := ImpersonationRefusalInContext(refusals, err.Error()); refusal.Code != ErrorCodeImpersonationUnavailable || refusal.Status != http.StatusServiceUnavailable {
 		t.Fatalf("unavailable not recorded: %v", err)
 	}
 
@@ -354,9 +354,9 @@ func TestImpersonationCapabilityJSON(t *testing.T) {
 	}{
 		{"legacy", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy}, `{"mode":"legacy"}`},
 		{"legacy on 1.36", ImpersonationCapability{Mode: pkgauth.ImpersonationLegacy, ClusterSupportsConstrained: true}, `{"clusterSupportsConstrained":true,"mode":"legacy"}`},
-		{"not checked yet", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Profile: "read"}, `{"available":null,"mode":"constrained","profile":"read","tiers":[]}`},
-		{"unavailable", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{"shell"}, Availability: ImpersonationAvailability{Available: &no, CheckedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Message: ImpersonationUnavailableMessage}},
-			`{"available":false,"checkedAt":"2026-12-01T10:00:00Z","message":"` + ImpersonationUnavailableMessage + `","mode":"constrained","profile":"operate","tiers":["shell"]}`},
+		{"not checked yet", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained}, `{"available":null,"mode":"constrained"}`},
+		{"unavailable", ImpersonationCapability{Mode: pkgauth.ImpersonationConstrained, Availability: ImpersonationAvailability{Available: &no, CheckedAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC), Message: ImpersonationUnavailableMessage}},
+			`{"available":false,"checkedAt":"2026-12-01T10:00:00Z","message":"` + ImpersonationUnavailableMessage + `","mode":"constrained"}`},
 	} {
 		got, err := json.Marshal(tc.cap)
 		if err != nil {

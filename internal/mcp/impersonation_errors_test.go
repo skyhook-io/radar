@@ -43,7 +43,7 @@ func TestImpersonationErrorCodesNameOnlyRadarsRefusals(t *testing.T) {
 		t.Fatalf("legacy echo changed: %q", got)
 	}
 
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 
 	if got := call(nil, fixed(echo), true); got != echo {

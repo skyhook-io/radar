@@ -23,6 +23,16 @@ import (
 type refusalRecord struct {
 	code    string
 	message string
+	need    *CeilingNeed
+}
+
+// Refusal is a refusal Radar's constrained impersonation made: its error
+// code, the HTTP status to answer with, and for the ceiling what the operator
+// would grant to allow it, when Radar could name it.
+type Refusal struct {
+	Code   string
+	Status int
+	Need   *CeilingNeed
 }
 
 type refusalRecorder struct {
@@ -49,7 +59,7 @@ func WithImpersonationRefusals(ctx context.Context) context.Context {
 	return context.WithValue(ctx, refusalRecorderKey{}, &refusalRecorder{})
 }
 
-func recordRefusal(ctx context.Context, code, message string) {
+func recordRefusal(ctx context.Context, record refusalRecord) {
 	rec := refusalRecorderFrom(ctx)
 	if rec == nil {
 		return
@@ -57,27 +67,28 @@ func recordRefusal(ctx context.Context, code, message string) {
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	if len(rec.records) < maxRecordedRefusals {
-		rec.records = append(rec.records, refusalRecord{code: code, message: message})
+		rec.records = append(rec.records, record)
 	}
 }
 
-func (r *refusalRecorder) find(message string) (string, int, bool) {
+func (r *refusalRecorder) find(message string) (Refusal, bool) {
 	if r == nil {
-		return "", 0, false
+		return Refusal{}, false
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, rec := range r.records {
 		if strings.Contains(message, rec.message) {
-			return refusalCode(rec.code)
+			code, status, ok := refusalCode(rec.code)
+			return Refusal{Code: code, Status: status, Need: rec.need}, ok
 		}
 	}
-	return "", 0, false
+	return Refusal{}, false
 }
 
 // ImpersonationRefusalInContext reports the refusal message carries, when
 // Radar's transport made it for a request sent with ctx.
-func ImpersonationRefusalInContext(ctx context.Context, message string) (code string, status int, ok bool) {
+func ImpersonationRefusalInContext(ctx context.Context, message string) (Refusal, bool) {
 	return refusalRecorderFrom(ctx).find(message)
 }
 
@@ -122,7 +133,7 @@ func RecordImpersonationRefusals(next http.Handler) http.Handler {
 
 // ImpersonationRefusal reports the refusal message carries, when Radar's
 // transport made it while serving the request w answers.
-func ImpersonationRefusal(w http.ResponseWriter, message string) (code string, status int, ok bool) {
+func ImpersonationRefusal(w http.ResponseWriter, message string) (Refusal, bool) {
 	for w != nil {
 		if rw, isRecorder := w.(*refusalResponseWriter); isRecorder {
 			return rw.rec.find(message)
@@ -133,7 +144,7 @@ func ImpersonationRefusal(w http.ResponseWriter, message string) (code string, s
 		}
 		w = u.Unwrap()
 	}
-	return "", 0, false
+	return Refusal{}, false
 }
 
 type refusalResponseWriter struct {

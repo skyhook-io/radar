@@ -1,0 +1,177 @@
+package k8s
+
+import (
+	"slices"
+
+	authv1 "k8s.io/api/authorization/v1"
+
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
+)
+
+// Capability is one of the ceiling's capabilities an operator grants per
+// namespace in the Helm chart (auth.impersonation.grants).
+type Capability string
+
+const (
+	CapabilityRead    Capability = "read"
+	CapabilityOperate Capability = "operate"
+	CapabilityEdit    Capability = "edit"
+	CapabilityShell   Capability = "shell"
+	CapabilitySecrets Capability = "secrets"
+	CapabilityNodes   Capability = "nodes"
+
+	// Rendered by the chart but never granted on their own: helm where edit
+	// and secrets meet, node debug as part of nodes (in default only).
+	capabilityHelm      Capability = "helm"
+	capabilityNodeDebug Capability = "node-debug"
+)
+
+type ceilingCapabilityRule struct {
+	capability Capability
+	groups     []string
+	resources  []string
+	verbs      []string
+}
+
+// ceilingCapabilityRules mirrors the rules of the chart's ceiling data
+// (deploy/helm/radar/files/impersonation-ceiling.yaml), as written there:
+// TestCeilingCapabilitiesMatchChart fails when the two drift. The order is
+// the lookup order, most specific first.
+var ceilingCapabilityRules = []ceilingCapabilityRule{
+	{capabilityHelm, []string{""}, []string{"secrets"}, []string{"create", "update", "delete"}},
+	{CapabilitySecrets, []string{""}, []string{"secrets"}, []string{"get", "list"}},
+	{CapabilityShell, []string{""}, []string{"pods/exec"}, []string{"get", "create"}},
+	{CapabilityShell, []string{""}, []string{"pods/ephemeralcontainers"}, []string{"update"}},
+	{CapabilityNodes, []string{""}, []string{"nodes"}, []string{"patch"}},
+	{CapabilityNodes, []string{""}, []string{"pods"}, []string{"list"}},
+	{CapabilityNodes, []string{""}, []string{"pods/eviction"}, []string{"create"}},
+	{CapabilityNodes, []string{""}, []string{"nodes/proxy"}, []string{"get"}},
+	{capabilityNodeDebug, []string{""}, []string{"pods"}, []string{"create", "get", "delete"}},
+	{capabilityNodeDebug, []string{""}, []string{"pods/exec"}, []string{"get", "create"}},
+	{CapabilityOperate, []string{"apps"}, []string{"deployments", "statefulsets", "daemonsets"}, []string{"patch"}},
+	{CapabilityOperate, []string{"batch"}, []string{"cronjobs"}, []string{"patch"}},
+	{CapabilityOperate, []string{"batch"}, []string{"jobs"}, []string{"create", "delete"}},
+	{CapabilityOperate, []string{""}, []string{"pods/eviction"}, []string{"create"}},
+	{CapabilityOperate, []string{""}, []string{"services/proxy", "pods/proxy"}, []string{"get"}},
+	{CapabilityOperate, []string{"argoproj.io"}, []string{"rollouts", "rollouts/status"}, []string{"patch"}},
+	{CapabilityOperate, []string{"argoproj.io"}, []string{"workflows", "workflowtemplates"}, []string{"get", "patch", "create"}},
+	{CapabilityOperate, []string{"argoproj.io"}, []string{"applications"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"source.toolkit.fluxcd.io"}, []string{"gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"kustomize.toolkit.fluxcd.io"}, []string{"kustomizations"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"helm.toolkit.fluxcd.io"}, []string{"helmreleases"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get", "patch"}},
+	{CapabilityOperate, []string{"velero.io"}, []string{"backups"}, []string{"create"}},
+	{CapabilityOperate, []string{"velero.io"}, []string{"schedules"}, []string{"patch"}},
+	{CapabilityOperate, []string{"velero.io"}, []string{"deletebackuprequests"}, []string{"create"}},
+	{CapabilityOperate, []string{"postgresql.cnpg.io"}, []string{"clusters", "clusters/status", "scheduledbackups", "poolers"}, []string{"patch"}},
+	{CapabilityOperate, []string{"postgresql.cnpg.io"}, []string{"backups", "clusters"}, []string{"create"}},
+	{CapabilityOperate, []string{""}, []string{"pods"}, []string{"delete"}},
+	{CapabilityRead, []string{"authentication.k8s.io"}, []string{"selfsubjectreviews"}, []string{"create"}},
+	{CapabilityRead, []string{"authorization.k8s.io"}, []string{"selfsubjectaccessreviews", "selfsubjectrulesreviews", "subjectaccessreviews"}, []string{"create"}},
+	{CapabilityRead, []string{""}, []string{"nodes"}, []string{"get", "list"}},
+	{CapabilityRead, []string{""}, []string{"namespaces"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"metrics.k8s.io"}, []string{"nodes"}, []string{"list"}},
+	{CapabilityRead, []string{"admissionregistration.k8s.io"}, []string{"mutatingwebhookconfigurations", "validatingwebhookconfigurations"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"apiextensions.k8s.io"}, []string{"customresourcedefinitions"}, []string{"list"}},
+	{CapabilityRead, []string{"apiregistration.k8s.io"}, []string{"apiservices"}, []string{"list"}},
+	{CapabilityRead, []string{"storage.k8s.io"}, []string{"csidrivers"}, []string{"list"}},
+	{CapabilityRead, []string{"networking.k8s.io"}, []string{"ingressclasses"}, []string{"list"}},
+	{CapabilityRead, []string{"node.k8s.io"}, []string{"runtimeclasses"}, []string{"list"}},
+	{CapabilityRead, []string{"policy"}, []string{"podsecuritypolicies"}, []string{"list"}},
+	{CapabilityRead, []string{"flowcontrol.apiserver.k8s.io"}, []string{"flowschemas", "prioritylevelconfigurations"}, []string{"list"}},
+	{CapabilityRead, []string{"rbac.authorization.k8s.io"}, []string{"clusterroles", "clusterrolebindings"}, []string{"list"}},
+	{CapabilityRead, []string{""}, []string{"pods/log"}, []string{"get"}},
+	{CapabilityRead, []string{""}, []string{"pods"}, []string{"get", "list"}},
+	{CapabilityRead, []string{""}, []string{"configmaps"}, []string{"get", "list"}},
+	{CapabilityRead, []string{""}, []string{"events", "services", "endpoints", "persistentvolumeclaims", "podtemplates"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"apps"}, []string{"deployments", "statefulsets", "daemonsets", "replicasets", "controllerrevisions"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"batch"}, []string{"jobs", "cronjobs"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"autoscaling"}, []string{"horizontalpodautoscalers"}, []string{"list"}},
+	{CapabilityRead, []string{"policy"}, []string{"poddisruptionbudgets"}, []string{"list"}},
+	{CapabilityRead, []string{"coordination.k8s.io"}, []string{"leases"}, []string{"get"}},
+	{CapabilityRead, []string{"discovery.k8s.io"}, []string{"endpointslices"}, []string{"list"}},
+	{CapabilityRead, []string{"networking.k8s.io"}, []string{"ingresses", "networkpolicies"}, []string{"list"}},
+	{CapabilityRead, []string{"storage.k8s.io"}, []string{"csistoragecapacities"}, []string{"list"}},
+	{CapabilityRead, []string{"rbac.authorization.k8s.io"}, []string{"roles", "rolebindings"}, []string{"list"}},
+	{CapabilityRead, []string{"scheduling.k8s.io"}, []string{"workloads", "podgroups"}, []string{"list"}},
+	{CapabilityRead, []string{"metrics.k8s.io"}, []string{"pods"}, []string{"list"}},
+	{CapabilityRead, []string{"argoproj.io"}, []string{"rollouts", "analysisruns", "applications"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"source.toolkit.fluxcd.io"}, []string{"gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets"}, []string{"get"}},
+	{CapabilityRead, []string{"kustomize.toolkit.fluxcd.io"}, []string{"kustomizations"}, []string{"get"}},
+	{CapabilityRead, []string{"helm.toolkit.fluxcd.io"}, []string{"helmreleases"}, []string{"get"}},
+	{CapabilityRead, []string{"notification.toolkit.fluxcd.io"}, []string{"alerts"}, []string{"get"}},
+	{CapabilityRead, []string{"ray.io"}, []string{"rayclusters"}, []string{"get"}},
+	{CapabilityRead, []string{"visibility.kueue.x-k8s.io"}, []string{"localqueues/pendingworkloads"}, []string{"get"}},
+	{CapabilityRead, []string{"velero.io"}, []string{"backups", "restores", "deletebackuprequests"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"postgresql.cnpg.io"}, []string{"clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"barmancloud.cnpg.io"}, []string{"objectstores"}, []string{"get", "list"}},
+	{CapabilityRead, []string{"velero.io"}, []string{"downloadrequests"}, []string{"create", "get", "delete"}},
+}
+
+// ceilingCatalogue and ceilingBuiltinGroups mirror the chart's catalogue and
+// builtinGroups: edit writes the catalogue and every CRD group.
+var (
+	ceilingCatalogue = []string{"configmaps", "endpoints", "persistentvolumeclaims", "pods", "replicationcontrollers", "services", "deployments.apps", "daemonsets.apps", "replicasets.apps", "statefulsets.apps", "horizontalpodautoscalers.autoscaling", "jobs.batch", "cronjobs.batch", "poddisruptionbudgets.policy", "ingresses.networking.k8s.io", "networkpolicies.networking.k8s.io"}
+
+	ceilingBuiltinGroups = []string{"", "core", "admissionregistration.k8s.io", "apiextensions.k8s.io", "apiregistration.k8s.io", "apps", "authentication.k8s.io", "authorization.k8s.io", "autoscaling", "batch", "certificates.k8s.io", "coordination.k8s.io", "discovery.k8s.io", "events.k8s.io", "extensions", "flowcontrol.apiserver.k8s.io", "internal.apiserver.k8s.io", "networking.k8s.io", "node.k8s.io", "policy", "rbac.authorization.k8s.io", "resource.k8s.io", "scheduling.k8s.io", "storage.k8s.io", "storagemigration.k8s.io"}
+)
+
+var ceilingWriteVerbs = []string{"create", "update", "patch", "delete"}
+
+// CeilingNeed is what an operator would grant for the ceiling to allow a
+// request.
+type CeilingNeed = pkgauth.CeilingNeed
+
+func need(namespace string, capabilities ...Capability) CeilingNeed {
+	out := CeilingNeed{Namespace: namespace}
+	for _, c := range capabilities {
+		out.Capabilities = append(out.Capabilities, string(c))
+	}
+	return out
+}
+
+// CeilingNeedFor maps a request the ceiling refused to the capability that
+// would allow it. ok is false for a request no grant can allow: a read
+// (always on, so refused only outside rbac.namespaces or for a kind the read
+// list leaves out), a cluster-scoped write (auth.impersonation.clusterScoped
+// or extraRules), or a type no capability covers (RBAC, ServiceAccounts,
+// webhooks, CRDs).
+func CeilingNeedFor(a authv1.ResourceAttributes) (CeilingNeed, bool) {
+	resource := a.Resource
+	if a.Subresource != "" {
+		resource += "/" + a.Subresource
+	}
+	for _, rule := range ceilingCapabilityRules {
+		if !slices.Contains(rule.groups, a.Group) || !slices.Contains(rule.resources, resource) || !slices.Contains(rule.verbs, a.Verb) {
+			continue
+		}
+		switch rule.capability {
+		case CapabilityRead:
+			return CeilingNeed{}, false
+		case capabilityNodeDebug:
+			// Node debug pods overlap edit and shell; those name the need.
+			continue
+		case CapabilityNodes:
+			// Nodes also grants namespaced kinds across every namespace, for
+			// drain; in one namespace, operate or read names the need.
+			if a.Namespace != "" && a.Resource != "nodes" {
+				continue
+			}
+			return need("", CapabilityNodes), true
+		case capabilityHelm:
+			return need(a.Namespace, CapabilityEdit, CapabilitySecrets), true
+		}
+		return need(a.Namespace, rule.capability), true
+	}
+	if a.Namespace == "" || !slices.Contains(ceilingWriteVerbs, a.Verb) {
+		return CeilingNeed{}, false
+	}
+	typeName := a.Resource
+	if a.Group != "" {
+		typeName += "." + a.Group
+	}
+	if (a.Subresource == "" && slices.Contains(ceilingCatalogue, typeName)) || !slices.Contains(ceilingBuiltinGroups, a.Group) {
+		return need(a.Namespace, CapabilityEdit), true
+	}
+	return CeilingNeed{}, false
+}

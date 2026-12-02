@@ -322,7 +322,7 @@ func TestServiceRequestPinsIPAndPreservesHostAndTLSName(t *testing.T) {
 }
 
 func TestServiceAuthorizationNamesConstrainedRefusals(t *testing.T) {
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 	priorMode := k8s.ForceInCluster
 	k8s.ForceInCluster = true

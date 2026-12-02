@@ -567,7 +567,7 @@ func TestUpgradeEvidenceNamesRadarsCeiling(t *testing.T) {
 	if failure, forbidden, ceiling := collect(); failure != upgradereadiness.APIMetricsForbidden || !forbidden || ceiling {
 		t.Fatalf("legacy = %q %v %v, want today's forbidden", failure, forbidden, ceiling)
 	}
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 	if failure, forbidden, ceiling := collect(); failure != upgradereadiness.APIMetricsRadarCeiling || !forbidden || !ceiling {
 		t.Fatalf("constrained = %q %v %v, want the ceiling", failure, forbidden, ceiling)

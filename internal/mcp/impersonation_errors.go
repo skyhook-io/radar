@@ -13,8 +13,9 @@ import (
 // constrained impersonation refused (radar_ceiling,
 // impersonation_identity_unsupported, impersonation_unavailable), as REST
 // does in error_code, so an agent can tell the operator's limit on Radar
-// from the user's own permissions. Only refusals Radar's transport recorded
-// during this call count.
+// from the user's own permissions, and for the ceiling the capability and
+// namespace the operator would grant ("needs: operate in shop"). Only
+// refusals Radar's transport recorded during this call count.
 func impersonationErrorCodes(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
 		if method == "tools/call" {
@@ -30,8 +31,12 @@ func impersonationErrorCodes(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
 			if !ok {
 				continue
 			}
-			if code, _, found := k8s.ImpersonationRefusalInContext(ctx, text.Text); found && !strings.Contains(text.Text, "error_code: ") {
-				text.Text += " (error_code: " + code + ")"
+			if refusal, found := k8s.ImpersonationRefusalInContext(ctx, text.Text); found && !strings.Contains(text.Text, "error_code: ") {
+				suffix := "error_code: " + refusal.Code
+				if refusal.Need != nil {
+					suffix += ", needs: " + refusal.Need.String()
+				}
+				text.Text += " (" + suffix + ")"
 				break
 			}
 		}

@@ -402,7 +402,7 @@ func TestNodeRuntimeCoverageNamesRadarsCeiling(t *testing.T) {
 	}
 	for _, id := range []string{"node-cgroup-v1", "container-runtime-support", "removed-feature-gates", "kubelet-event-qps-change", "selinux-mount-transition"} {
 		check := checkByID(t, result, id)
-		if !strings.Contains(check.Caveat, "Not enabled for Radar on this cluster") || !strings.Contains(check.Caveat, "node-runtime") || strings.Contains(check.Caveat, "grant the current identity") {
+		if !strings.Contains(check.Caveat, "Not enabled for Radar on this cluster") || !strings.Contains(check.Caveat, "needs nodes") || strings.Contains(check.Caveat, "grant the current identity") {
 			t.Fatalf("%s caveat = %q, want Radar's ceiling named", id, check.Caveat)
 		}
 	}

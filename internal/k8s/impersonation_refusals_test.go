@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -53,23 +54,23 @@ func TestImpersonationRefusalNeedsARecordedRefusal(t *testing.T) {
 
 	// Legacy: nothing is recorded, so nothing is named.
 	serve(func(w http.ResponseWriter, r *http.Request) {
-		recordRefusal(r.Context(), ErrorCodeRadarCeiling, RadarCeilingMessage)
-		if _, _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
+		recordRefusal(r.Context(), refusalRecord{code: ErrorCodeRadarCeiling, message: RadarCeilingMessage})
+		if _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
 			t.Fatal("legacy mode named a refusal")
 		}
 	})
 
 	setConstrained(t)
 	serve(func(w http.ResponseWriter, r *http.Request) {
-		if _, _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
+		if _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
 			t.Fatal("an echo with no recorded refusal was named")
 		}
-		message := RadarCeilingMessage + `: Radar isn't allowed to delete namespaces "shop".`
-		recordRefusal(r.Context(), ErrorCodeRadarCeiling, message)
-		if code, status, ok := ImpersonationRefusal(w, "failed to delete: "+message); !ok || code != ErrorCodeRadarCeiling || status != http.StatusForbidden {
-			t.Fatalf("recorded ceiling = %q %d %v", code, status, ok)
+		message := RadarCeilingMessage + ": needs operate in shop."
+		recordRefusal(r.Context(), refusalRecord{code: ErrorCodeRadarCeiling, message: message, need: &CeilingNeed{Capabilities: []string{"operate"}, Namespace: "shop"}})
+		if refusal, ok := ImpersonationRefusal(w, "failed to restart: "+message); !ok || refusal.Code != ErrorCodeRadarCeiling || refusal.Status != http.StatusForbidden || refusal.Need == nil || refusal.Need.String() != "operate in shop" {
+			t.Fatalf("recorded ceiling = %+v %v", refusal, ok)
 		}
-		if _, _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
+		if _, ok := ImpersonationRefusal(w, echoedCeilingText); ok {
 			t.Fatal("a different message matched a recorded refusal")
 		}
 	})
@@ -77,7 +78,7 @@ func TestImpersonationRefusalNeedsARecordedRefusal(t *testing.T) {
 
 func TestConstrainedTransportRecordsItsRefusals(t *testing.T) {
 	setConstrained(t)
-	srv := newCeilingAPIServer(t, map[string]bool{"get deployments shop": true, "get deployments payments": true}, map[string]bool{"delete namespaces shop": true, "get deployments shop": true})
+	srv := newCeilingAPIServer(t, map[string]bool{"get deployments shop": true, "get deployments payments": true}, map[string]bool{"delete namespaces shop": true, "get deployments shop": true, "delete deployments payments": true})
 	base := &rest.Config{Host: srv.URL, BearerToken: "radar-sa"}
 
 	// The ceiling: recorded for the request that sent it, even through a
@@ -86,16 +87,30 @@ func TestConstrainedTransportRecordsItsRefusals(t *testing.T) {
 	cfg := BindImpersonationRefusals(ctx, UserRESTConfig(base, alice))
 	client := mustClient(t, cfg)
 	err := client.CoreV1().Namespaces().Delete(context.Background(), "shop", metav1.DeleteOptions{})
-	if code, _, ok := ImpersonationRefusalInContext(ctx, "failed: "+err.Error()); !ok || code != ErrorCodeRadarCeiling {
+	if refusal, ok := ImpersonationRefusalInContext(ctx, "failed: "+err.Error()); !ok || refusal.Code != ErrorCodeRadarCeiling {
 		t.Fatalf("ceiling not recorded: %v", err)
+	}
+
+	// A refusal a grant can fix names the capability and namespace, in the
+	// message, the Status details and the record.
+	ctx = WithImpersonationRefusals(context.Background())
+	err = mustClient(t, UserRESTConfig(base, alice)).AppsV1().Deployments("payments").Delete(ctx, "web", metav1.DeleteOptions{})
+	if err == nil || !strings.Contains(err.Error(), RadarCeilingMessage+": needs edit in payments.") {
+		t.Fatalf("ceiling message = %v", err)
+	}
+	if n, ok := RadarCeilingNeed(err); !ok || n.String() != "edit in payments" {
+		t.Fatalf("RadarCeilingNeed = %+v %v", n, ok)
+	}
+	if refusal, ok := ImpersonationRefusalInContext(ctx, err.Error()); !ok || refusal.Need == nil || refusal.Need.String() != "edit in payments" {
+		t.Fatalf("recorded need = %+v %v", refusal, ok)
 	}
 
 	// An unsupported identity, refused before sending.
 	ctx = WithImpersonationRefusals(context.Background())
 	masters := &pkgauth.User{Username: "root", Groups: []string{"system:masters"}}
 	_, err = mustClient(t, UserRESTConfig(base, masters)).AppsV1().Deployments("shop").Get(ctx, "web", metav1.GetOptions{})
-	if code, status, ok := ImpersonationRefusalInContext(ctx, err.Error()); !ok || code != ErrorCodeIdentityUnsupported || status != http.StatusForbidden {
-		t.Fatalf("identity = %q %d %v (%v)", code, status, ok, err)
+	if refusal, ok := ImpersonationRefusalInContext(ctx, err.Error()); !ok || refusal.Code != ErrorCodeIdentityUnsupported || refusal.Status != http.StatusForbidden {
+		t.Fatalf("identity = %+v %v (%v)", refusal, ok, err)
 	}
 
 	// A refusal the API server wrote is not Radar's.
@@ -104,7 +119,7 @@ func TestConstrainedTransportRecordsItsRefusals(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected a refusal")
 	}
-	if _, _, ok := ImpersonationRefusalInContext(ctx, err.Error()); ok {
+	if _, ok := ImpersonationRefusalInContext(ctx, err.Error()); ok {
 		t.Fatalf("a refusal Radar didn't make was recorded: %v", err)
 	}
 }

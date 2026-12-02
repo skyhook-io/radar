@@ -20,58 +20,30 @@ const (
 	ImpersonationConstrained ImpersonationMode = "constrained"
 )
 
-// Environment variables the Helm chart sets on the Radar container. They are
-// env vars, not flags, because an older image ignores an unknown env var but
-// exits on an unknown flag.
-const (
-	ImpersonationModeEnv    = "RADAR_IMPERSONATION_MODE"
-	ImpersonationProfileEnv = "RADAR_IMPERSONATION_PROFILE"
-	ImpersonationTiersEnv   = "RADAR_IMPERSONATION_TIERS"
-)
+// ImpersonationModeEnv is the environment variable the Helm chart sets on the
+// Radar container in constrained mode. An env var, not a flag, because an
+// older image ignores an unknown env var but exits on an unknown flag. What
+// the ceiling allows is the RBAC the chart rendered; Radar reads only the
+// mode.
+const ImpersonationModeEnv = "RADAR_IMPERSONATION_MODE"
 
-// ImpersonationConfig is the impersonation mode Radar runs with, plus the
-// profile and opt-in tiers the chart reports for constrained mode. Profile and
-// tiers are reported, not enforced: Kubernetes enforces the RBAC the chart
-// rendered.
+// ImpersonationConfig is the impersonation mode Radar runs with.
 type ImpersonationConfig struct {
-	Mode    ImpersonationMode
-	Profile string
-	Tiers   []string
+	Mode ImpersonationMode
 }
 
-// ImpersonationConfigFromEnv reads the impersonation settings. An unset or
-// empty mode is legacy, and legacy ignores profile and tiers. An unknown mode
-// is an error: silently falling back to legacy would drop the ceiling the
-// operator asked for. Unknown profiles and tiers are kept, since a newer chart
-// may name ones this binary doesn't know.
+// ImpersonationConfigFromEnv reads the impersonation mode. An unset or empty
+// mode is legacy. An unknown mode is an error: silently falling back to
+// legacy would drop the ceiling the operator asked for.
 func ImpersonationConfigFromEnv(getenv func(string) string) (ImpersonationConfig, error) {
 	mode := ImpersonationMode(strings.ToLower(strings.TrimSpace(getenv(ImpersonationModeEnv))))
 	switch mode {
 	case "", ImpersonationLegacy:
 		return ImpersonationConfig{Mode: ImpersonationLegacy}, nil
 	case ImpersonationConstrained:
-	default:
-		return ImpersonationConfig{}, fmt.Errorf("invalid %s %q (want %q or %q)", ImpersonationModeEnv, getenv(ImpersonationModeEnv), ImpersonationLegacy, ImpersonationConstrained)
+		return ImpersonationConfig{Mode: mode}, nil
 	}
-	cfg := ImpersonationConfig{Mode: mode, Profile: strings.TrimSpace(getenv(ImpersonationProfileEnv)), Tiers: []string{}}
-	for _, tier := range strings.Split(getenv(ImpersonationTiersEnv), ",") {
-		if tier = strings.TrimSpace(tier); tier != "" {
-			cfg.Tiers = append(cfg.Tiers, tier)
-		}
-	}
-	return cfg, nil
-}
-
-// TunnelProfile is the X-Radar-Impersonation-Profile value: the profile, then
-// "+" and the tiers when any are enabled. Empty outside constrained mode.
-func (c ImpersonationConfig) TunnelProfile() string {
-	if c.Mode != ImpersonationConstrained || c.Profile == "" {
-		return ""
-	}
-	if len(c.Tiers) == 0 {
-		return c.Profile
-	}
-	return c.Profile + "+" + strings.Join(c.Tiers, ",")
+	return ImpersonationConfig{}, fmt.Errorf("invalid %s %q (want %q or %q)", ImpersonationModeEnv, getenv(ImpersonationModeEnv), ImpersonationLegacy, ImpersonationConstrained)
 }
 
 var impersonationConfig atomic.Pointer[ImpersonationConfig]
@@ -101,6 +73,24 @@ const (
 	MastersRefusalMessage        = "Radar can't act for members of the system:masters group on this cluster. Sign in with an account outside system:masters."
 	ServiceAccountRefusalMessage = "Radar can't act for Kubernetes service accounts on this cluster. Sign in with a user account."
 )
+
+// CeilingNeed names what an operator would grant (auth.impersonation.grants
+// in the Helm chart) for Radar's ceiling to allow a refused request: one or
+// more capabilities, in a namespace. Namespace is empty for nodes, which is
+// cluster-wide.
+type CeilingNeed struct {
+	Capabilities []string `json:"capabilities"`
+	Namespace    string   `json:"namespace,omitempty"`
+}
+
+// String reads "operate in shop", "edit and secrets in staging" or "nodes".
+func (n CeilingNeed) String() string {
+	out := strings.Join(n.Capabilities, " and ")
+	if n.Namespace != "" {
+		out += " in " + n.Namespace
+	}
+	return out
+}
 
 // The Status reasons of refusals by the operator's ceiling and by a cluster
 // without constrained impersonation.

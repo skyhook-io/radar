@@ -299,7 +299,7 @@ func main() {
 	}
 	pkgauth.SetImpersonationConfig(impersonation)
 	if pkgauth.ConstrainedImpersonation() {
-		log.Printf("[auth] Impersonation: constrained (profile %q, tiers %v)", impersonation.Profile, impersonation.Tiers)
+		log.Printf("[auth] Impersonation: constrained")
 	}
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)

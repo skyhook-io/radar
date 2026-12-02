@@ -1,6 +1,10 @@
 package resourceactions
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/skyhook-io/radar/pkg/auth"
+)
 
 const (
 	// ContractVersion is the wire contract version advertised in capabilities
@@ -370,6 +374,10 @@ type ErrorResponse struct {
 	// impersonation refused it, with AccessResponse's values. Empty
 	// otherwise.
 	ReasonCode string `json:"reasonCode,omitempty"`
+	// Ceiling names what the operator would grant for Radar's ceiling to
+	// allow the action, when ReasonCode is radar_ceiling and Radar could
+	// name it.
+	Ceiling *auth.CeilingNeed `json:"ceiling,omitempty"`
 }
 
 // ScaleParams are the closed parameters for scale actions.

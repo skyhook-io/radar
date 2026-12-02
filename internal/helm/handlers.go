@@ -1567,10 +1567,17 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 		writeUserTokenRequired(w, message)
 		return
 	}
-	if code, codeStatus, ok := k8s.ImpersonationRefusal(w, message); ok {
-		status = codeStatus
+	body := map[string]any{}
+	for k, v := range payload {
+		body[k] = v
+	}
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+		status = refusal.Status
 		if payload["error_code"] == "" {
-			payload["error_code"] = code
+			body["error_code"] = refusal.Code
+		}
+		if refusal.Need != nil {
+			body["ceiling"] = refusal.Need
 		}
 	}
 	if status >= 500 && k8s.FlagIfClusterUnreachable(message) {
@@ -1581,7 +1588,7 @@ func writeErrorPayload(w http.ResponseWriter, status int, payload map[string]str
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(payload)
+	json.NewEncoder(w).Encode(body)
 }
 
 func writeUserTokenRequired(w http.ResponseWriter, message string) {

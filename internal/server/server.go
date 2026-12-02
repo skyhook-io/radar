@@ -5315,15 +5315,22 @@ func (s *Server) writeError(w http.ResponseWriter, status int, message string) {
 	s.writeErrorFields(w, status, message, map[string]string{})
 }
 
-func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message string, body map[string]string) {
+func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message string, fields map[string]string) {
+	body := map[string]any{}
+	for k, v := range fields {
+		body[k] = v
+	}
 	body["error"] = message
 	if k8s.IsUserTokenRequired(message) {
 		status = http.StatusForbidden
 		body["reason"] = pkgauth.UserTokenRequiredReason
 	}
-	if code, codeStatus, ok := k8s.ImpersonationRefusal(w, message); ok {
-		status = codeStatus
-		body["error_code"] = code
+	if refusal, ok := k8s.ImpersonationRefusal(w, message); ok {
+		status = refusal.Status
+		body["error_code"] = refusal.Code
+		if refusal.Need != nil {
+			body["ceiling"] = refusal.Need
+		}
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -5333,21 +5340,23 @@ func (s *Server) writeErrorFields(w http.ResponseWriter, status int, message str
 }
 
 func (s *Server) writeApplyResourceError(w http.ResponseWriter, status int, message string, results []k8s.ApplyResourceResult, failedIndex, total int) {
-	code, codeStatus, ok := k8s.ImpersonationRefusal(w, message)
+	refusal, ok := k8s.ImpersonationRefusal(w, message)
 	if ok {
-		status = codeStatus
+		status = refusal.Status
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	payload := struct {
 		Error       string                    `json:"error"`
 		ErrorCode   string                    `json:"error_code,omitempty"`
+		Ceiling     *pkgauth.CeilingNeed      `json:"ceiling,omitempty"`
 		Results     []k8s.ApplyResourceResult `json:"results,omitempty"`
 		FailedIndex int                       `json:"failedIndex"`
 		Total       int                       `json:"total"`
 	}{
 		Error:       message,
-		ErrorCode:   code,
+		ErrorCode:   refusal.Code,
+		Ceiling:     refusal.Need,
 		Results:     results,
 		FailedIndex: failedIndex,
 		Total:       total,

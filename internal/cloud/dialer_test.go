@@ -295,18 +295,15 @@ func TestCloudHandshakeHeadersReportImpersonation(t *testing.T) {
 	if got := headers.Get(impersonationModeHeader); got != "legacy" {
 		t.Fatalf("default mode = %q, want legacy", got)
 	}
-	if _, ok := headers[impersonationProfileHeader]; ok {
-		t.Fatal("legacy mode reports no profile")
-	}
 
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{"shell", "gitops"}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 	headers = cloudHandshakeHeaders(Config{Token: "rhc_test"}, false)
 	if got := headers.Get(impersonationModeHeader); got != "constrained" {
 		t.Fatalf("mode = %q", got)
 	}
-	if got := headers.Get(impersonationProfileHeader); got != "operate+shell,gitops" {
-		t.Fatalf("profile = %q", got)
+	if _, ok := headers["X-Radar-Impersonation-Profile"]; ok {
+		t.Fatal("only the mode is reported")
 	}
 
 	pkgauth.SetCredentialMode(pkgauth.CredentialsUserToken)

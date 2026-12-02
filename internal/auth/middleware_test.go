@@ -217,7 +217,7 @@ func TestMiddleware_ProxyHeaders_RejectsReservedPrincipal(t *testing.T) {
 }
 
 func TestMiddleware_ProxyHeaders_ConstrainedModeNamesUnsupportedIdentities(t *testing.T) {
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "read"})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 	handler := Authenticate(proxyConfig())(http.HandlerFunc(echoUser))
 

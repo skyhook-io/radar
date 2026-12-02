@@ -106,7 +106,7 @@ func refusingAPIServer(t *testing.T, ceilingAllows bool) *rest.Config {
 
 func setConstrainedImpersonation(t *testing.T) {
 	t.Helper()
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 }
 

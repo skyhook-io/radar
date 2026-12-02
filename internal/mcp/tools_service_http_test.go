@@ -145,7 +145,7 @@ func enableHTTPToolsForTest(t *testing.T) {
 
 func TestCurlServiceNamesConstrainedRefusal(t *testing.T) {
 	enableHTTPToolsForTest(t)
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 	ctx := pkgauth.ContextWithUser(context.Background(), &pkgauth.User{Username: "root", Groups: []string{"system:masters"}})
 	_, _, err := handleCurlService(ctx, nil, curlServiceInput{Namespace: "team-a", Name: "app", Port: "8080"})

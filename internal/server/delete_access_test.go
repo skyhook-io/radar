@@ -77,7 +77,7 @@ func TestDeleteAccessFollowsTheCeiling(t *testing.T) {
 		t.Fatalf("legacy namespace delete = %+v", got)
 	}
 
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate"})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 
 	if got := get("/api/resources/namespaces/_/shop/delete-access"); allowed(got.Delete) || got.Delete.ReasonCode != k8s.ReasonRadarCeiling || got.ForceDelete.ReasonCode != k8s.ReasonRadarCeiling {

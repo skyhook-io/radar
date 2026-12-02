@@ -251,11 +251,11 @@ func newConstrainedTransport(next http.RoundTripper, base *rest.Config, user *pk
 
 func (t *constrainedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.refusal != "" {
-		recordRefusal(req.Context(), ErrorCodeIdentityUnsupported, t.refusal)
+		recordRefusal(req.Context(), refusalRecord{code: ErrorCodeIdentityUnsupported, message: t.refusal})
 		return deny(req, t.refusal, metav1.StatusReason(ErrorCodeIdentityUnsupported))
 	}
 	if impersonationUnavailable(t.base) {
-		recordRefusal(req.Context(), ErrorCodeImpersonationUnavailable, ImpersonationUnavailableMessage)
+		recordRefusal(req.Context(), refusalRecord{code: ErrorCodeImpersonationUnavailable, message: ImpersonationUnavailableMessage})
 		return denyStatus(req, http.StatusServiceUnavailable, ImpersonationUnavailableMessage, metav1.StatusReason(ErrorCodeImpersonationUnavailable))
 	}
 	review := req.Method == http.MethodPost && strings.HasSuffix(req.URL.Path, "/apis/authorization.k8s.io/v1/selfsubjectaccessreviews")
@@ -296,14 +296,59 @@ func (t *constrainedTransport) explainForbidden(req *http.Request, resp *http.Re
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
 	message := RadarCeilingMessage + ": Radar isn't allowed to " + what + "."
-	recordRefusal(req.Context(), ErrorCodeRadarCeiling, message)
+	var details *metav1.StatusDetails
+	var needed *CeilingNeed
+	if spec.ResourceAttributes != nil {
+		if n, ok := CeilingNeedFor(*spec.ResourceAttributes); ok {
+			message = RadarCeilingMessage + ": needs " + n.String() + "."
+			details, needed = ceilingNeedDetails(n), &n
+			log.Printf("[auth] Ceiling refused %s; needs %s", SanitizeForLog(what), SanitizeForLog(n.String()))
+		}
+	}
+	recordRefusal(req.Context(), refusalRecord{code: ErrorCodeRadarCeiling, message: message, need: needed})
 	return forbiddenResponse(req, metav1.Status{
 		TypeMeta: metav1.TypeMeta{Kind: "Status", APIVersion: "v1"},
 		Status:   metav1.StatusFailure,
 		Message:  message,
 		Reason:   metav1.StatusReason(ErrorCodeRadarCeiling),
+		Details:  details,
 		Code:     http.StatusForbidden,
 	})
+}
+
+// ceilingCapabilityCause is the StatusCause type that carries a refusal's
+// CeilingNeed: one cause per capability, the namespace in Field. Errors keep
+// their Status through Radar's clients, so the need reaches every error
+// writer without parsing the message.
+const ceilingCapabilityCause metav1.CauseType = "RadarCeilingCapability"
+
+func ceilingNeedDetails(n CeilingNeed) *metav1.StatusDetails {
+	d := &metav1.StatusDetails{}
+	for _, c := range n.Capabilities {
+		d.Causes = append(d.Causes, metav1.StatusCause{Type: ceilingCapabilityCause, Message: c, Field: n.Namespace})
+	}
+	return d
+}
+
+// RadarCeilingNeed returns what the operator would grant for the ceiling to
+// allow the request err refused, when Radar's transport could name it.
+func RadarCeilingNeed(err error) (CeilingNeed, bool) {
+	code, _, ok := RadarRefusal(err)
+	if !ok || code != ErrorCodeRadarCeiling {
+		return CeilingNeed{}, false
+	}
+	var apiStatus apierrors.APIStatus
+	errors.As(err, &apiStatus)
+	var out CeilingNeed
+	if d := apiStatus.Status().Details; d != nil {
+		for _, c := range d.Causes {
+			if c.Type == ceilingCapabilityCause {
+				out.Capabilities = append(out.Capabilities, c.Message)
+				out.Namespace = c.Field
+			}
+		}
+	}
+	return out, len(out.Capabilities) > 0
 }
 
 func (t *constrainedTransport) requestSpec(req *http.Request) (authv1.SelfSubjectAccessReviewSpec, string, bool) {
@@ -550,9 +595,7 @@ func ServerSupportsConstrainedImpersonation(version string) bool {
 
 // ImpersonationCapability is the impersonation section of /api/capabilities.
 type ImpersonationCapability struct {
-	Mode    pkgauth.ImpersonationMode
-	Profile string
-	Tiers   []string
+	Mode pkgauth.ImpersonationMode
 	// Availability is the startup check (constrained only).
 	Availability ImpersonationAvailability
 	// ClusterSupportsConstrained marks a 1.36+ cluster still in legacy mode.
@@ -567,9 +610,8 @@ type IdentityRefusalInfo struct {
 	Message string `json:"message"`
 }
 
-// MarshalJSON writes the contract's shape: profile, tiers, available,
-// checkedAt and message only in constrained mode, available null until a
-// check has answered.
+// MarshalJSON writes the contract's shape: available, checkedAt and message
+// only in constrained mode, available null until a check has answered.
 func (c ImpersonationCapability) MarshalJSON() ([]byte, error) {
 	out := map[string]any{"mode": c.Mode}
 	if c.Mode != pkgauth.ImpersonationConstrained {
@@ -578,12 +620,6 @@ func (c ImpersonationCapability) MarshalJSON() ([]byte, error) {
 		}
 		return json.Marshal(out)
 	}
-	tiers := c.Tiers
-	if tiers == nil {
-		tiers = []string{}
-	}
-	out["profile"] = c.Profile
-	out["tiers"] = tiers
 	out["available"] = c.Availability.Available
 	if !c.Availability.CheckedAt.IsZero() {
 		out["checkedAt"] = c.Availability.CheckedAt.UTC().Format(time.RFC3339)
@@ -609,7 +645,6 @@ func ImpersonationCapabilityFor(conn *Connection, user *pkgauth.User) *Impersona
 		out.ClusterSupportsConstrained = ServerSupportsConstrainedImpersonation(ServerVersionFor(conn))
 		return out
 	}
-	out.Profile, out.Tiers = cfg.Profile, cfg.Tiers
 	out.Availability = ImpersonationAvailabilityFor(conn)
 	switch IdentityRefusal(user) {
 	case MastersRefusalMessage:

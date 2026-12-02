@@ -258,7 +258,7 @@ func TestRadarRefusalsKeepTheirMessageAndReason(t *testing.T) {
 		t.Fatalf("legacy = %+v", got)
 	}
 
-	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained, Profile: "operate", Tiers: []string{}})
+	pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationConstrained})
 	t.Cleanup(func() { pkgauth.SetImpersonationConfig(pkgauth.ImpersonationConfig{Mode: pkgauth.ImpersonationLegacy}) })
 
 	for _, tc := range []struct {

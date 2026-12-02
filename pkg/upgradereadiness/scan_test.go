@@ -243,7 +243,7 @@ func TestScanDeprecatedAPIRequests(t *testing.T) {
 	input.DeprecatedAPIMetricsFailure = APIMetricsRadarCeiling
 	got, _ = Scan(input, "1.35", "1.36")
 	check = checkByID(t, got, "deprecated-api-requests")
-	if check.Status != CheckUnknown || !strings.HasPrefix(check.Caveat, "Not enabled for Radar on this cluster") || strings.Contains(check.Caveat, "Grant") || !strings.Contains(check.Caveat, "upgrade-metrics") {
+	if check.Status != CheckUnknown || !strings.HasPrefix(check.Caveat, "Not enabled for Radar on this cluster") || strings.Contains(check.Caveat, "Grant") || !strings.Contains(check.Caveat, "read includes") {
 		t.Fatalf("a ceiling refusal should name Radar's limit, not the user's access: %+v", check)
 	}
 }

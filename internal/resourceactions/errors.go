@@ -8,6 +8,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 
 	"github.com/skyhook-io/radar/internal/k8s"
+	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/workloadrestart"
 )
@@ -22,6 +23,7 @@ type Error struct {
 	Dispatch        pkgactions.DispatchState
 	ExecutionID     string
 	ReasonCode      string
+	Ceiling         *pkgauth.CeilingNeed
 	AuditOutcome    string
 	Cause           error
 	guardedConflict bool
@@ -50,6 +52,7 @@ func (e *Error) Response() pkgactions.ErrorResponse {
 		ExecutionID: e.ExecutionID,
 		Dispatch:    dispatch,
 		ReasonCode:  e.ReasonCode,
+		Ceiling:     e.Ceiling,
 	}
 }
 
@@ -119,6 +122,9 @@ func radarRefusal(err error) *Error {
 		out = ErrForbidden(status.Status().Message, err)
 	}
 	out.ReasonCode = string(k8s.AccessReasonForCode(code))
+	if n, ok := k8s.RadarCeilingNeed(err); ok {
+		out.Ceiling = &n
+	}
 	return out
 }
 
