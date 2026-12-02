@@ -71,9 +71,9 @@ type retainedObservation struct {
 }
 
 // scopeDenial is a complete refusal: every check of the walk was answered and
-// every answer was Forbidden. watchDenied distinguishes a cluster-wide Watch
-// 403 from a List 403 so subsequent walks skip the cluster-wide List probe
-// (which can still return 200 empty) while the denial is fresh.
+// every answer was Forbidden, or a bare watch was refused with 403/401.
+// watchDenied distinguishes a Watch refusal from a List 403 so subsequent walks
+// skip the List probe (which can still return 200 empty) while the denial is fresh.
 type scopeDenial struct {
 	at          time.Time
 	err         error
@@ -676,6 +676,19 @@ func (d *DynamicResourceCache) hasCoveringInformer(gvr schema.GroupVersionResour
 	return ok
 }
 
+func (d *DynamicResourceCache) hasBareWatchCoveringAll(gvr schema.GroupVersionResource) bool {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if _, ok := d.bareWatches[informerKey{gvr: gvr}]; ok {
+		return true
+	}
+	if d.config.NamespaceScoped && d.config.Namespace != "" {
+		_, ok := d.bareWatches[informerKey{gvr: gvr, ns: d.config.Namespace}]
+		return ok
+	}
+	return false
+}
+
 // startWatching creates and starts an informer for (gvr, scopeNS), where
 // scopeNS == "" is cluster-wide. No access probe — the caller has decided the
 // scope. Each informer runs under its own child of the cache's stop context,
@@ -1012,6 +1025,9 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	var err error
 	if denial := d.recentWatchDenial(gvr, ""); denial != nil {
 		clusterAnswered = true
+		if apierrors.IsUnauthorized(denial) {
+			return probeOutcome{complete: true, fullWalk: true, err: denial}
+		}
 		err = denial
 	} else {
 		var clusterList *unstructured.UnstructuredList
@@ -1083,6 +1099,11 @@ func (d *DynamicResourceCache) walkScopesContext(parent context.Context, gvr sch
 	probe := func(ns string, deadline time.Duration) (bool, error) {
 		if denial := d.recentDenial(gvr, ns); denial != nil {
 			mu.Lock()
+			if apierrors.IsUnauthorized(denial) {
+				unauthorized = denial
+				mu.Unlock()
+				return false, denial
+			}
 			answered[ns] = true
 			mu.Unlock()
 			return true, denial
@@ -1472,7 +1493,14 @@ func (d *DynamicResourceCache) retryOnce(ctx context.Context, gvr schema.GroupVe
 			if !stillPending {
 				continue
 			}
-			if d.recentDenial(gvr, ns) != nil {
+			if denial := d.recentDenial(gvr, ns); denial != nil {
+				if apierrors.IsUnauthorized(denial) {
+					d.retainAuthProbeFailure(gvr, "", true, denial)
+					d.mu.Lock()
+					r.rejected = true
+					d.mu.Unlock()
+					return true
+				}
 				d.noteAnswered(gvr, ns)
 				continue
 			}
@@ -2812,82 +2840,74 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 		return
 	}
 
-	var toProbe, alreadyCovered []schema.GroupVersionResource
+	var toProbe []schema.GroupVersionResource
 	for _, gvr := range gvrs {
-		if d.hasCoveringInformer(gvr, "") {
-			alreadyCovered = append(alreadyCovered, gvr)
-		} else {
+		if !d.hasBareWatchCoveringAll(gvr) {
 			toProbe = append(toProbe, gvr)
 		}
 	}
-
-	var started []informerKey
-	if len(toProbe) > 0 {
-		type probeResult struct {
-			gvr      schema.GroupVersionResource
-			scopes   []string
-			complete bool
-			err      error
-			outcome  probeOutcome
-		}
-		results := make(chan probeResult, len(toProbe))
-		for _, gvr := range toProbe {
-			go func(g schema.GroupVersionResource) {
-				o := d.walkScopes(g, "")
-				results <- probeResult{gvr: g, scopes: o.scopes, complete: o.complete, err: o.err, outcome: o}
-			}(gvr)
-		}
-
-		for range toProbe {
-			r := <-results
-			if r.err != nil {
-				switch {
-				case d.retainAuthProbeFailure(r.gvr, "", r.complete, r.err):
-				case errors.Is(r.err, errScopeProbeIncomplete):
-					d.retainObservation(r.gvr, DynamicObservationDeferred, "scope_probe_incomplete", true)
-				default:
-					d.retainObservation(r.gvr, DynamicObservationDeferred, "scope_probe_failed", false)
-				}
-				d.noteWalk(r.gvr, r.outcome)
-				continue
-			}
-			if !r.complete && len(r.scopes) > 0 {
-				d.markFanoutIncomplete(r.gvr)
-			}
-			allStarted := true
-			for _, scope := range r.scopes {
-				fromFallback := scope != "" && r.outcome.fullWalk && !d.config.NamespaceScoped
-				if err := d.startScopeWatch(r.gvr, scope, false, r.outcome.emptyScopeRVs[scope], fromFallback); err == nil {
-					started = append(started, informerKey{gvr: r.gvr, ns: scope})
-				} else {
-					allStarted = false
-					truncated := len(r.scopes) > 0 && r.scopes[0] != "" && (!r.complete || d.config.NamespaceFallbacksTruncated)
-					d.retainObservation(r.gvr, DynamicObservationDeferred, "watch_start_failed", truncated)
-				}
-			}
-			if !allStarted {
-				r.outcome.fullWalk = false
-			}
-			d.noteWalk(r.gvr, r.outcome)
-		}
+	if len(toProbe) == 0 {
+		return
 	}
 
-	if len(started) == 0 && len(alreadyCovered) == 0 {
+	var started []informerKey
+	type probeResult struct {
+		gvr      schema.GroupVersionResource
+		scopes   []string
+		complete bool
+		err      error
+		outcome  probeOutcome
+	}
+	results := make(chan probeResult, len(toProbe))
+	for _, gvr := range toProbe {
+		go func(g schema.GroupVersionResource) {
+			o := d.walkScopes(g, "")
+			results <- probeResult{gvr: g, scopes: o.scopes, complete: o.complete, err: o.err, outcome: o}
+		}(gvr)
+	}
+
+	for range toProbe {
+		r := <-results
+		if r.err != nil {
+			switch {
+			case d.retainAuthProbeFailure(r.gvr, "", r.complete, r.err):
+			case errors.Is(r.err, errScopeProbeIncomplete):
+				d.retainObservation(r.gvr, DynamicObservationDeferred, "scope_probe_incomplete", true)
+			default:
+				d.retainObservation(r.gvr, DynamicObservationDeferred, "scope_probe_failed", false)
+			}
+			d.noteWalk(r.gvr, r.outcome)
+			continue
+		}
+		if !r.complete && len(r.scopes) > 0 {
+			d.markFanoutIncomplete(r.gvr)
+		}
+		allStarted := true
+		for _, scope := range r.scopes {
+			fromFallback := scope != "" && r.outcome.fullWalk && !d.config.NamespaceScoped
+			if err := d.startScopeWatch(r.gvr, scope, false, r.outcome.emptyScopeRVs[scope], fromFallback); err == nil {
+				started = append(started, informerKey{gvr: r.gvr, ns: scope})
+			} else {
+				allStarted = false
+				truncated := len(r.scopes) > 0 && r.scopes[0] != "" && (!r.complete || d.config.NamespaceFallbacksTruncated)
+				d.retainObservation(r.gvr, DynamicObservationDeferred, "watch_start_failed", truncated)
+			}
+		}
+		if !allStarted {
+			r.outcome.fullWalk = false
+		}
+		d.noteWalk(r.gvr, r.outcome)
+	}
+
+	if len(started) == 0 {
 		return
 	}
 
 	d.mu.RLock()
-	syncFuncs := make([]cache.InformerSynced, 0, len(started)+len(alreadyCovered))
+	syncFuncs := make([]cache.InformerSynced, 0, len(started))
 	for _, key := range started {
 		if e, ok := d.informers[key]; ok {
 			syncFuncs = append(syncFuncs, e.informer.HasSynced)
-		}
-	}
-	for _, gvr := range alreadyCovered {
-		for k, e := range d.informers {
-			if k.gvr == gvr {
-				syncFuncs = append(syncFuncs, e.informer.HasSynced)
-			}
 		}
 	}
 	d.mu.RUnlock()
@@ -3457,12 +3477,12 @@ func (d *DynamicResourceCache) WaitForSync(gvr schema.GroupVersionResource, time
 	if len(entries) == 0 && len(bare) == 0 {
 		return false
 	}
-	if len(entries) == 0 {
-		return !d.isStopped()
-	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if len(entries) == 0 {
+		return ctx.Err() == nil && !d.isStopped()
+	}
 
 	syncFuncs := make([]cache.InformerSynced, 0, len(entries))
 	for _, e := range entries {
@@ -3479,7 +3499,7 @@ func (d *DynamicResourceCache) WaitForSyncContext(ctx context.Context, gvr schem
 		return false
 	}
 	if len(entries) == 0 {
-		return !d.isStopped()
+		return ctx.Err() == nil && !d.isStopped()
 	}
 	syncFuncs := make([]cache.InformerSynced, 0, len(entries))
 	for _, e := range entries {

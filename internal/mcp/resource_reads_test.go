@@ -1261,7 +1261,9 @@ func TestResourceReadsDynamicStallIsPerNamespace(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = w.Write([]byte(`{"kind":"Status","apiVersion":"v1","status":"Failure","reason":"Forbidden","code":403}`))
 		case r.URL.Query().Get("limit") == "1":
-			_, _ = w.Write([]byte(`{"kind":"WidgetList","apiVersion":"example.test/v1","metadata":{"resourceVersion":"1"},"items":[]}`))
+			// The probe sees an object, so each scope gets an informer rather
+			// than a watch on an empty kind.
+			_, _ = w.Write([]byte(`{"kind":"WidgetList","apiVersion":"example.test/v1","metadata":{"resourceVersion":"1"},"items":[{"apiVersion":"example.test/v1","kind":"Widget","metadata":{"name":"w","namespace":"beta","resourceVersion":"1"}}]}`))
 		default:
 			// Informer lists and watches never complete, so no informer syncs.
 			<-r.Context().Done()

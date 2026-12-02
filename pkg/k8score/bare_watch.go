@@ -345,10 +345,6 @@ func (d *DynamicResourceCache) runBareWatch(ctx context.Context, key informerKey
 						d.terminateBareWatch(key, bw, statusErr)
 						return
 					}
-					if time.Since(startedAt) >= bareWatchMinLifetime {
-						backoff = bareWatchBaseBackoff
-						consecutive410 = 0
-					}
 					if apierrors.IsResourceExpired(statusErr) || apierrors.IsGone(statusErr) {
 						rv = ""
 						consecutive410++
@@ -387,13 +383,19 @@ func (d *DynamicResourceCache) terminateBareWatch(key informerKey, bw *bareWatch
 	if !hasOtherWatch {
 		delete(d.fallbackResolved, key.gvr)
 	}
+	if apierrors.IsUnauthorized(err) {
+		now := time.Now()
+		d.observations[key.gvr] = retainedObservation{state: DynamicObservationDenied, reasonCode: "credentials_rejected", observedAt: now.UTC()}
+		d.rememberDenialLocked(key.gvr, key.ns, err, true, now)
+		if key.ns != "" && !hasOtherWatch && (d.config.NamespaceScoped || wasFallback) {
+			d.rememberDenialLocked(key.gvr, "", err, true, now)
+		}
+		d.mu.Unlock()
+		return
+	}
 	d.mu.Unlock()
 
 	if apierrors.IsNotFound(err) {
-		return
-	}
-	if apierrors.IsUnauthorized(err) {
-		d.retainAuthProbeFailure(key.gvr, key.ns, true, err)
 		return
 	}
 	if apierrors.IsForbidden(err) {

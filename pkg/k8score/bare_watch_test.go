@@ -1801,6 +1801,66 @@ func TestBareWatch_BackoffGrowsAndResetsOnlyWhenHealthy(t *testing.T) {
 		}
 	})
 
+	t.Run("repeated 410 watch.Error after min lifetime", func(t *testing.T) {
+		const shortMinLifetime = 5 * time.Millisecond
+		getDelays := interceptBareWatchWaits(t, base, maxBackoff, shortMinLifetime)
+		gvr := testBareWidgetGVR()
+		var listSeq atomic.Int32
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+			runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+		)
+		dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+			n := listSeq.Add(1)
+			lst := &unstructured.UnstructuredList{}
+			lst.SetResourceVersion(fmt.Sprintf("%d", 30+n))
+			return true, lst, nil
+		})
+		done := make(chan struct{})
+		var watchCalls atomic.Int32
+		dyn.PrependWatchReactor("widgets", func(k8stesting.Action) (bool, watch.Interface, error) {
+			fw := watch.NewFake()
+			t.Cleanup(fw.Stop)
+			if watchCalls.Add(1) <= 5 {
+				go func() {
+					time.Sleep(15 * time.Millisecond)
+					fw.Error(&metav1.Status{
+						Status:  metav1.StatusFailure,
+						Reason:  metav1.StatusReasonExpired,
+						Code:    410,
+						Message: "expired",
+					})
+				}()
+			} else {
+				select {
+				case <-done:
+				default:
+					close(done)
+				}
+			}
+			return true, fw, nil
+		})
+
+		d, err := NewDynamicResourceCache(DynamicCacheConfig{
+			DynamicClient:         dyn,
+			Discovery:             bareWidgetDiscovery(gvr),
+			WatchEmptyKindsLazily: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stopAndWaitBareWatches(t, d) })
+		if err := d.EnsureWatching(gvr); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for delayed 410 watch.Error sequence")
+		}
+		assertGrowingBackoff(t, getDelays(), base)
+	})
+
 	t.Run("repeated immediate closes", func(t *testing.T) {
 		getDelays := interceptBareWatchWaits(t, base, maxBackoff, minLifetime)
 		gvr := testBareWidgetGVR()
@@ -3213,6 +3273,337 @@ func TestBareWatch_IncompleteFallbackWatch403DoesNotMarkDenied(t *testing.T) {
 			}
 			if d.GetBareWatchCount() != 0 {
 				t.Fatalf("GetBareWatchCount = %d, want 0", d.GetBareWatchCount())
+			}
+		})
+	}
+}
+
+func TestBareWatch_Watch401RememberedAcrossReadsAndWalks(t *testing.T) {
+	t.Run("cluster-wide watch 401", func(t *testing.T) {
+		gvr := testBareWidgetGVR()
+		var listCalls, watchCalls atomic.Int32
+		var refreshed atomic.Bool
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+			runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+		)
+		dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+			listCalls.Add(1)
+			lst := &unstructured.UnstructuredList{}
+			lst.SetResourceVersion("50")
+			return true, lst, nil
+		})
+		fw := watch.NewFake()
+		t.Cleanup(fw.Stop)
+		dyn.PrependWatchReactor("widgets", func(k8stesting.Action) (bool, watch.Interface, error) {
+			watchCalls.Add(1)
+			if !refreshed.Load() {
+				return true, nil, apierrors.NewUnauthorized("token expired")
+			}
+			return true, fw, nil
+		})
+
+		d, err := NewDynamicResourceCache(DynamicCacheConfig{
+			DynamicClient:         dyn,
+			Discovery:             bareWidgetDiscovery(gvr),
+			NamespaceFallbacks:    []string{"ns-a"},
+			WatchEmptyKindsLazily: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stopAndWaitBareWatches(t, d) })
+
+		if err := d.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching: %v", err)
+		}
+		waitUntilTrue(t, "cluster-wide bare watch terminated on 401", func() bool {
+			return d.GetBareWatchCount() == 0 && d.recentWatchDenial(gvr, "") != nil
+		})
+		if listCalls.Load() != 1 || watchCalls.Load() != 1 {
+			t.Fatalf("initial counts = (lists=%d, watches=%d), want (1, 1)", listCalls.Load(), watchCalls.Load())
+		}
+		obs := d.Observation(gvr)
+		if obs.State != DynamicObservationDenied || obs.ReasonCode != "credentials_rejected" {
+			t.Fatalf("Observation = %+v, want Denied/credentials_rejected", obs)
+		}
+
+		d.mu.RLock()
+		denialAt := d.deniedScopes[informerKey{gvr: gvr}].at
+		d.mu.RUnlock()
+
+		for range 3 {
+			if err := d.EnsureWatching(gvr); !apierrors.IsUnauthorized(err) {
+				t.Fatalf("EnsureWatching = %v, want Unauthorized", err)
+			}
+			if _, err := d.List(gvr, ""); !apierrors.IsUnauthorized(err) {
+				t.Fatalf("List('') = %v, want Unauthorized", err)
+			}
+			if _, err := d.List(gvr, "ns-a"); !apierrors.IsUnauthorized(err) {
+				t.Fatalf("List('ns-a') = %v, want Unauthorized", err)
+			}
+		}
+		d.WarmupParallel([]schema.GroupVersionResource{gvr}, time.Second)
+
+		if listCalls.Load() != 1 || watchCalls.Load() != 1 {
+			t.Fatalf("repeated reads/walks re-probed after watch 401: lists=%d watches=%d", listCalls.Load(), watchCalls.Load())
+		}
+		d.mu.RLock()
+		gotDenial := d.deniedScopes[informerKey{gvr: gvr}]
+		d.mu.RUnlock()
+		if !gotDenial.watchDenied || !gotDenial.at.Equal(denialAt) {
+			t.Fatalf("watch 401 denial changed or extended TTL: got=%+v origAt=%v", gotDenial, denialAt)
+		}
+		if obs := d.Observation(gvr); obs.State != DynamicObservationDenied || obs.ReasonCode != "credentials_rejected" {
+			t.Fatalf("Observation after reads/walks = %+v, want Denied/credentials_rejected", obs)
+		}
+
+		refreshed.Store(true)
+		expireDenials(d)
+		if err := d.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching after TTL expiry: %v", err)
+		}
+		waitUntilTrue(t, "bare watch recovered after credentials refresh", func() bool {
+			return d.GetBareWatchCount() == 1 && watchCalls.Load() == 2
+		})
+	})
+
+	t.Run("fallback namespace watch 401", func(t *testing.T) {
+		gvr := testBareWidgetGVR()
+		var listCalls, watchCalls atomic.Int32
+		var refreshed atomic.Bool
+		dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+			runtime.NewScheme(),
+			map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+		)
+		dyn.PrependReactor("list", "widgets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+			listCalls.Add(1)
+			if action.GetNamespace() == "ns-b" {
+				lst := &unstructured.UnstructuredList{}
+				lst.SetResourceVersion("50")
+				return true, lst, nil
+			}
+			return true, nil, apierrors.NewForbidden(gvr.GroupResource(), "", errors.New("denied"))
+		})
+		fw := watch.NewFake()
+		t.Cleanup(fw.Stop)
+		dyn.PrependWatchReactor("widgets", func(k8stesting.Action) (bool, watch.Interface, error) {
+			watchCalls.Add(1)
+			if !refreshed.Load() {
+				return true, nil, apierrors.NewUnauthorized("token expired")
+			}
+			return true, fw, nil
+		})
+
+		d, err := NewDynamicResourceCache(DynamicCacheConfig{
+			DynamicClient:         dyn,
+			Discovery:             bareWidgetDiscovery(gvr),
+			NamespaceFallbacks:    []string{"ns-a", "ns-b"},
+			WatchEmptyKindsLazily: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { stopAndWaitBareWatches(t, d) })
+
+		if err := d.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching: %v", err)
+		}
+		waitUntilTrue(t, "fallback bare watch terminated on 401", func() bool {
+			return d.GetBareWatchCount() == 0 && d.recentDenial(gvr, "ns-b") != nil
+		})
+		listsAfterTerm := listCalls.Load()
+		watchesAfterTerm := watchCalls.Load()
+
+		if err := d.EnsureWatching(gvr); !apierrors.IsUnauthorized(err) {
+			t.Fatalf("EnsureWatching = %v, want Unauthorized", err)
+		}
+		if _, err := d.List(gvr, ""); !apierrors.IsUnauthorized(err) {
+			t.Fatalf("List('') = %v, want Unauthorized", err)
+		}
+		if _, err := d.List(gvr, "ns-b"); !apierrors.IsUnauthorized(err) {
+			t.Fatalf("List('ns-b') = %v, want Unauthorized", err)
+		}
+		d.WarmupParallel([]schema.GroupVersionResource{gvr}, time.Second)
+
+		if listCalls.Load() != listsAfterTerm || watchCalls.Load() != watchesAfterTerm {
+			t.Fatalf("reads/walks re-probed after fallback watch 401: lists %d->%d watches %d->%d",
+				listsAfterTerm, listCalls.Load(), watchesAfterTerm, watchCalls.Load())
+		}
+		if obs := d.Observation(gvr); obs.State != DynamicObservationDenied || obs.ReasonCode != "credentials_rejected" {
+			t.Fatalf("Observation = %+v, want Denied/credentials_rejected", obs)
+		}
+
+		refreshed.Store(true)
+		expireDenials(d)
+		if err := d.EnsureWatching(gvr); err != nil {
+			t.Fatalf("EnsureWatching after TTL expiry: %v", err)
+		}
+		waitUntilTrue(t, "fallback bare watch recovered after credentials refresh", func() bool {
+			return d.GetBareWatchCount() == 1 && watchCalls.Load() == watchesAfterTerm+1
+		})
+	})
+}
+
+func TestBareWatch_WaitForSyncHonoursDoneContext(t *testing.T) {
+	gvr := testBareWidgetGVR()
+	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		runtime.NewScheme(),
+		map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+	)
+	dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		lst := &unstructured.UnstructuredList{}
+		lst.SetResourceVersion("100")
+		return true, lst, nil
+	})
+	fw := watch.NewFake()
+	t.Cleanup(fw.Stop)
+	dyn.PrependWatchReactor("widgets", func(k8stesting.Action) (bool, watch.Interface, error) {
+		return true, fw, nil
+	})
+
+	d, err := NewDynamicResourceCache(DynamicCacheConfig{
+		DynamicClient:         dyn,
+		Discovery:             bareWidgetDiscovery(gvr),
+		WatchEmptyKindsLazily: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { stopAndWaitBareWatches(t, d) })
+
+	if err := d.EnsureWatching(gvr); err != nil {
+		t.Fatal(err)
+	}
+	if d.GetBareWatchCount() != 1 || d.GetInformerCount() != 0 {
+		t.Fatalf("expected bare-only scope, got bare=%d inf=%d", d.GetBareWatchCount(), d.GetInformerCount())
+	}
+
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if d.WaitForSyncContext(canceledCtx, gvr, "") {
+		t.Fatal("WaitForSyncContext returned true for already-canceled context on cluster-wide bare watch")
+	}
+	if d.WaitForSyncContext(canceledCtx, gvr, "default") {
+		t.Fatal("WaitForSyncContext returned true for already-canceled context on namespace scope")
+	}
+
+	expiredCtx, cancelExpired := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExpired()
+	if d.WaitForSyncContext(expiredCtx, gvr, "") {
+		t.Fatal("WaitForSyncContext returned true for already-expired context")
+	}
+
+	if d.WaitForSync(gvr, 0) {
+		t.Fatal("WaitForSync returned true with zero timeout")
+	}
+	if d.WaitForSync(gvr, -time.Second) {
+		t.Fatal("WaitForSync returned true with negative timeout")
+	}
+
+	if !d.WaitForSyncContext(context.Background(), gvr, "") || !d.WaitForSync(gvr, time.Second) {
+		t.Fatal("WaitForSync/WaitForSyncContext should still return true with a live context")
+	}
+}
+
+func TestBareWatch_WarmupParallelRewalksResolvedFanout(t *testing.T) {
+	for _, lazy := range []bool{false, true} {
+		name := "WatchEmptyKindsLazily=false"
+		if lazy {
+			name = "WatchEmptyKindsLazily=true"
+		}
+		t.Run(name, func(t *testing.T) {
+			gvr := testBareWidgetGVR()
+			objA := makeBareWidget("ns-a", "w-a", "uid-a", "10")
+			objB := makeBareWidget("ns-b", "w-b", "uid-b", "20")
+			var grantB atomic.Bool
+
+			dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+				runtime.NewScheme(),
+				map[schema.GroupVersionResource]string{gvr: "WidgetList"},
+			)
+			dyn.PrependReactor("list", "widgets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+				switch action.GetNamespace() {
+				case "ns-a":
+					lst := &unstructured.UnstructuredList{}
+					lst.SetResourceVersion("10")
+					if !lazy {
+						lst.Items = append(lst.Items, *objA.DeepCopy())
+					}
+					return true, lst, nil
+				case "ns-b":
+					if !grantB.Load() {
+						return true, nil, apierrors.NewForbidden(gvr.GroupResource(), "", errors.New("denied"))
+					}
+					lst := &unstructured.UnstructuredList{Items: []unstructured.Unstructured{*objB.DeepCopy()}}
+					lst.SetResourceVersion("20")
+					return true, lst, nil
+				default:
+					return true, nil, apierrors.NewForbidden(gvr.GroupResource(), "", errors.New("denied"))
+				}
+			})
+
+			d, err := NewDynamicResourceCache(DynamicCacheConfig{
+				DynamicClient:         dyn,
+				Discovery:             bareWidgetDiscovery(gvr),
+				NamespaceFallbacks:    []string{"ns-a", "ns-b"},
+				WatchEmptyKindsLazily: lazy,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { stopAndWaitBareWatches(t, d) })
+
+			if err := d.EnsureWatching(gvr); err != nil {
+				t.Fatalf("EnsureWatching: %v", err)
+			}
+			if !d.WaitForSync(gvr, 3*time.Second) {
+				t.Fatal("initial fan-out did not sync")
+			}
+			if !d.HasCoveringInformer(gvr, "") || !d.HasCoveringInformer(gvr, "ns-a") || d.HasCoveringInformer(gvr, "ns-b") {
+				t.Fatalf("unexpected initial coverage: all=%v ns-a=%v ns-b=%v",
+					d.HasCoveringInformer(gvr, ""), d.HasCoveringInformer(gvr, "ns-a"), d.HasCoveringInformer(gvr, "ns-b"))
+			}
+
+			var origNSABare *bareWatchEntry
+			if lazy {
+				d.mu.RLock()
+				origNSABare = d.bareWatches[informerKey{gvr: gvr, ns: "ns-a"}]
+				d.mu.RUnlock()
+				if origNSABare == nil {
+					t.Fatal("expected bare watch for empty ns-a")
+				}
+			}
+
+			grantB.Store(true)
+			d.WarmupParallel([]schema.GroupVersionResource{gvr}, 3*time.Second)
+
+			if !d.HasCoveringInformer(gvr, "ns-b") {
+				t.Fatal("WarmupParallel did not re-walk resolved fan-out to pick up newly granted ns-b")
+			}
+			items, err := d.List(gvr, "")
+			if err != nil {
+				t.Fatalf("List after WarmupParallel: %v", err)
+			}
+			var names []string
+			for _, it := range items {
+				names = append(names, it.GetName())
+			}
+			slices.Sort(names)
+			wantNames := []string{"w-a", "w-b"}
+			if lazy {
+				wantNames = []string{"w-b"}
+			}
+			if !slices.Equal(names, wantNames) {
+				t.Fatalf("List items = %v, want %v", names, wantNames)
+			}
+			if lazy {
+				d.mu.RLock()
+				curNSABare := d.bareWatches[informerKey{gvr: gvr, ns: "ns-a"}]
+				d.mu.RUnlock()
+				if curNSABare != origNSABare {
+					t.Fatal("WarmupParallel replaced existing ns-a bare watch")
+				}
 			}
 		})
 	}
