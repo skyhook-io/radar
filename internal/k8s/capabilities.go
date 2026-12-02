@@ -160,6 +160,9 @@ type Capabilities struct {
 	// impersonation only; a false capability with no entry is the user's own
 	// permission, as before.
 	Reasons map[string]AccessReason `json:"reasons,omitempty"`
+	// Needs names, for each capability the ceiling refused, what the operator
+	// would grant to allow it ("operate in shop"), keyed like Reasons.
+	Needs map[string]CeilingNeed `json:"needs,omitempty"`
 	// ChecksIncomplete: an access check errored, so a false above may be a
 	// failed check rather than a denial. The server re-checks after a short
 	// TTL; the UI should refetch soon.
@@ -384,8 +387,10 @@ type NamespaceCapabilities struct {
 	HelmWrite      bool                      `json:"helmWrite"` // Helm writes a release as a Secret in its namespace
 	WorkloadWrites WorkloadWritePermissions  `json:"workloadWrites"`
 	Errors         NamespaceCapabilityErrors `json:"-"`
-	// Reasons is Capabilities.Reasons for the namespace's checks.
+	// Reasons and Needs are Capabilities.Reasons and Needs for the
+	// namespace's checks.
 	Reasons map[string]AccessReason `json:"-"`
+	Needs   map[string]CeilingNeed  `json:"-"`
 }
 
 // DeploymentInfo describes how / where this Radar binary is running.
@@ -920,6 +925,7 @@ func (state *permissionState) checkCapabilitiesForUser(conn *Connection, fallbac
 		for i, c := range checks {
 			if !*c.result && reasons[i] != "" {
 				caps.Reasons[c.key] = reasons[i]
+				addCeilingNeed(&caps.Needs, c.key, reasons[i], "", c.group, c.resource, c.verb)
 			}
 		}
 	}
@@ -1048,6 +1054,7 @@ func CheckNamespaceCapabilitiesForUser(ctx context.Context, username string, gro
 		for i, c := range checks {
 			if !*c.result && reasons[i] != "" {
 				result.Reasons[c.key] = reasons[i]
+				addCeilingNeed(&result.Needs, c.key, reasons[i], namespace, c.group, c.resource, c.verb)
 			}
 		}
 	}
@@ -1923,11 +1930,36 @@ func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
 	if caps.Reasons == nil {
 		caps.Reasons = map[string]AccessReason{}
 	}
+	caps.Needs = maps.Clone(caps.Needs)
 	for key, allowed := range flags {
+		delete(caps.Needs, key)
 		if allowed {
 			delete(caps.Reasons, key)
 		} else if reason, ok := ns.Reasons[key]; ok {
 			caps.Reasons[key] = reason
+			if need, ok := ns.Needs[key]; ok {
+				if caps.Needs == nil {
+					caps.Needs = map[string]CeilingNeed{}
+				}
+				caps.Needs[key] = need
+			}
 		}
 	}
+}
+
+// addCeilingNeed records what would let the ceiling allow a capability it
+// refused.
+func addCeilingNeed(needs *map[string]CeilingNeed, key string, reason AccessReason, namespace, group, resource, verb string) {
+	if reason != ReasonRadarCeiling {
+		return
+	}
+	baseResource, subresource, _ := strings.Cut(resource, "/")
+	need, ok := CeilingNeedFor(authv1.ResourceAttributes{Namespace: namespace, Group: group, Resource: baseResource, Subresource: subresource, Verb: verb})
+	if !ok {
+		return
+	}
+	if *needs == nil {
+		*needs = map[string]CeilingNeed{}
+	}
+	(*needs)[key] = need
 }

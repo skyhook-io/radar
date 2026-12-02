@@ -135,3 +135,35 @@ func TestCeilingNeedFor(t *testing.T) {
 		})
 	}
 }
+
+func TestCapabilityNeedsAndRefusals(t *testing.T) {
+	var needs map[string]CeilingNeed
+	addCeilingNeed(&needs, "helmWrite", ReasonRadarCeiling, "shop", "", "secrets", "create")
+	addCeilingNeed(&needs, "exec", ReasonRadarCeiling, "shop", "", "pods/exec", "create")
+	addCeilingNeed(&needs, "logs", ReasonUserDenied, "shop", "", "pods/log", "get")
+	if len(needs) != 2 || needs["helmWrite"].String() != "edit and secrets in shop" || needs["exec"].String() != "shell in shop" {
+		t.Fatalf("needs = %+v", needs)
+	}
+
+	caps := &Capabilities{Reasons: map[string]AccessReason{"helmWrite": ReasonRadarCeiling}, Needs: map[string]CeilingNeed{"helmWrite": {Capabilities: []string{"edit", "secrets"}}}}
+	MergeCapabilityReasons(caps, &NamespaceCapabilities{Reasons: map[string]AccessReason{"helmWrite": ReasonRadarCeiling}, Needs: needs})
+	if caps.Needs["helmWrite"].String() != "edit and secrets in shop" {
+		t.Fatalf("merged need = %+v", caps.Needs)
+	}
+	caps.HelmWrite = true
+	MergeCapabilityReasons(caps, &NamespaceCapabilities{Reasons: map[string]AccessReason{}})
+	if _, ok := caps.Needs["helmWrite"]; ok {
+		t.Fatalf("an allowed capability kept its need: %+v", caps.Needs)
+	}
+
+	need := needs["helmWrite"]
+	if r := RefusalForReason(ReasonRadarCeiling, &need, nil); r == nil || r.Code != ErrorCodeRadarCeiling || r.Status != 403 || r.Message != RadarCeilingMessage+": needs edit and secrets in shop." {
+		t.Fatalf("ceiling refusal = %+v", r)
+	}
+	if r := RefusalForReason(ReasonImpersonationUnavailable, nil, nil); r == nil || r.Status != 503 {
+		t.Fatalf("unavailable refusal = %+v", r)
+	}
+	if r := RefusalForReason(ReasonUserDenied, nil, nil); r != nil {
+		t.Fatalf("the user's own denial is not Radar's: %+v", r)
+	}
+}

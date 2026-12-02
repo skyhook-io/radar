@@ -425,7 +425,13 @@ func (h *Handlers) handleGetRelease(w http.ResponseWriter, r *http.Request) {
 func writeGetReleaseError(w http.ResponseWriter, err error) {
 	switch {
 	case ReleaseReadDeniedForCaller(err):
-		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, "insufficient permissions to get Helm release")
+		message := "insufficient permissions to get Helm release"
+		if _, _, refused := k8s.RadarRefusal(err); refused {
+			// Keeps the release_read_denied code the list fallback keys on,
+			// and lets the payload name the ceiling's reason.
+			message += ": " + err.Error()
+		}
+		writeErrorCode(w, http.StatusForbidden, ReleaseReadDeniedCode, message)
 	case IsForbiddenError(err):
 		writeError(w, http.StatusForbidden, "insufficient permissions to get Helm release")
 	default:
@@ -1541,6 +1547,11 @@ func requireHelmWrite(w http.ResponseWriter, r *http.Request, namespace string) 
 	status, err := CheckWritePermission(r.Context(), namespace)
 	if err != nil {
 		log.Printf("[helm] Failed to authorize write %q/%q: %v", namespace, r.PathValue("name"), err)
+		var refusal *k8s.CapabilityRefusal
+		if errors.As(err, &refusal) {
+			writeCapabilityRefusal(w, refusal)
+			return false
+		}
 		writeError(w, status, err.Error())
 		return false
 	}
@@ -1595,6 +1606,16 @@ func writeUserTokenRequired(w http.ResponseWriter, message string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusForbidden)
 	json.NewEncoder(w).Encode(map[string]string{"error": message, "reason": pkgauth.UserTokenRequiredReason})
+}
+
+func writeCapabilityRefusal(w http.ResponseWriter, refusal *k8s.CapabilityRefusal) {
+	body := map[string]any{"error": refusal.Message, "error_code": refusal.Code}
+	if refusal.Need != nil {
+		body["ceiling"] = refusal.Need
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(refusal.Status)
+	json.NewEncoder(w).Encode(body)
 }
 
 func writeErrorCode(w http.ResponseWriter, status int, code, message string) {

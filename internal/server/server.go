@@ -2600,9 +2600,10 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		partialRows = make([]any, 0, len(objs))
+		secretGate := s.newSecretValueGate(r)
 		for _, obj := range objs {
 			if secret, ok := obj.(*corev1.Secret); ok {
-				obj = k8score.WithoutHelmReleaseValues(secret)
+				obj = secretGate.serve(k8score.WithoutHelmReleaseValues(secret))
 			}
 			partialRows = append(partialRows, obj)
 		}
@@ -2744,14 +2745,15 @@ func (s *Server) handleListResources(w http.ResponseWriter, r *http.Request) {
 			notReadyOrForbidden("secrets")
 			return
 		}
+		secretGate := s.newSecretValueGate(r)
 		result, err = listPerNs(
 			func() (any, error) {
 				items, err := lister.List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretGate.serveAll(k8s.ServableSecrets(items)), err
 			},
 			func(ns string) (any, error) {
 				items, err := lister.Secrets(ns).List(labels.Everything())
-				return k8s.ServableSecrets(items), err
+				return secretGate.serveAll(k8s.ServableSecrets(items)), err
 			},
 		)
 	case "events":
@@ -3268,7 +3270,7 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.writeJSON(w, newResourceReadResponse(read))
+		s.writeJSON(w, s.resourceReadResponseFor(r, read))
 		return
 	}
 
@@ -3512,13 +3514,17 @@ func (s *Server) handleGetResource(w http.ResponseWriter, r *http.Request) {
 		s.writeCollectionFailure(w, kind, errReadHandlesChanged)
 		return
 	}
-	s.writeJSON(w, newResourceReadResponse(response))
+	s.writeJSON(w, s.resourceReadResponseFor(r, response))
 }
 
-// servedSecret returns a cached Secret as it may be served. The cache holds
-// digests in place of a Helm release Secret's values, so that one is read
-// live; false means the answer was already written.
+// servedSecret returns a cached Secret as it may be served: without values
+// where the ceiling withholds them, otherwise as cached, except that the
+// cache holds digests in place of a Helm release Secret's values, so that one
+// is read live. False means the answer was already written.
 func (s *Server) servedSecret(w http.ResponseWriter, r *http.Request, cached *corev1.Secret) (any, bool) {
+	if s.secretValuesWithheldFor(r, cached.Namespace) != nil {
+		return withoutSecretValues(cached), true
+	}
 	// A HEAD lookup only asks whether the Secret exists, so it never needs
 	// the values the cache replaces with digests.
 	if !k8score.IsHelmReleaseSecret(cached) || r.Method == http.MethodHead {
@@ -5085,6 +5091,10 @@ func (s *Server) handleCAPIClusterKubeconfig(w http.ResponseWriter, r *http.Requ
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
 			return
 		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
+			return
+		}
 		if apierrors.IsForbidden(err) {
 			s.writeError(w, http.StatusForbidden, fmt.Sprintf("insufficient permissions to read kubeconfig secret in namespace %q", ns))
 			return
@@ -5153,6 +5163,10 @@ func (s *Server) handleCAPIClusterConnect(w http.ResponseWriter, r *http.Request
 	if err != nil {
 		if apierrors.IsNotFound(err) || errors.Is(err, k8score.ErrResourceNotFound) {
 			s.writeError(w, http.StatusNotFound, fmt.Sprintf("kubeconfig secret %q not found in namespace %q", secretName, ns))
+			return
+		}
+		if _, status, ok := k8s.RadarRefusal(err); ok {
+			s.writeError(w, status, err.Error())
 			return
 		}
 		if apierrors.IsForbidden(err) {

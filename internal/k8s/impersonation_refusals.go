@@ -159,3 +159,34 @@ func (w *refusalResponseWriter) Flush() { _ = http.NewResponseController(w.Respo
 func (w *refusalResponseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	return http.NewResponseController(w.ResponseWriter).Hijack()
 }
+
+// CapabilityRefusal is a refusal a capability check found before Radar sent
+// anything: the error code, HTTP status and message an error body carries,
+// and for the ceiling what the operator would grant.
+type CapabilityRefusal struct {
+	Code    string
+	Status  int
+	Message string
+	Need    *CeilingNeed
+}
+
+func (r *CapabilityRefusal) Error() string { return r.Message }
+
+// RefusalForReason turns a capability check's reason into the refusal to
+// report: nil for reasons that aren't Radar's (the user's own permissions, a
+// failed check). need is the capability check's CeilingNeed, when it has one.
+func RefusalForReason(reason AccessReason, need *CeilingNeed, user *pkgauth.User) *CapabilityRefusal {
+	switch reason {
+	case ReasonRadarCeiling:
+		message := RadarCeilingMessage + "."
+		if need != nil {
+			message = RadarCeilingMessage + ": needs " + need.String() + "."
+		}
+		return &CapabilityRefusal{Code: ErrorCodeRadarCeiling, Status: http.StatusForbidden, Message: message, Need: need}
+	case ReasonIdentityUnsupported:
+		return &CapabilityRefusal{Code: ErrorCodeIdentityUnsupported, Status: http.StatusForbidden, Message: IdentityRefusal(user)}
+	case ReasonImpersonationUnavailable:
+		return &CapabilityRefusal{Code: ErrorCodeImpersonationUnavailable, Status: http.StatusServiceUnavailable, Message: ImpersonationUnavailableMessage}
+	}
+	return nil
+}
