@@ -150,6 +150,35 @@ tests:
       - failedTemplate:
           errorPattern: "put ceiling rules in auth.impersonation.extraRules"
 
+  - it: refuses a pod terminal subresource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["pods/exec"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"pods/exec\""
+
+  - it: refuses every core resource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["*"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"\\*\""
+
+  - it: keeps every resource of a named group in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["*"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
+
   - it: keeps ordinary rbac.additionalRules
     set:
       rbac.additionalRules:

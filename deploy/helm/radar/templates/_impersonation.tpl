@@ -240,6 +240,16 @@ tier role with the namespaces it is bound in.
 {{- fail (printf "auth.impersonation.extraRules has a rule with verb %q. Ceiling rules use impersonate-on:user-info:<verb>; any other verb would be granted to Radar's ServiceAccount itself, outside the ceiling. Use rbac.additionalRules for Radar's own access." $verb) -}}
 {{- end -}}
 {{- end -}}
+{{- if eq $source "rbac.additionalRules" -}}
+{{- $groups := .apiGroups | default list -}}
+{{- $coreOrAll := or (has "" $groups) (has "*" $groups) -}}
+{{- range .resources -}}
+{{- $r := toString . -}}
+{{- if or (and $coreOrAll (contains "*" $r)) (regexMatch "/(exec|attach|portforward|proxy)$" $r) -}}
+{{- fail (printf "rbac.additionalRules has a rule on %q: it gives Radar's ServiceAccount pod terminals, port-forward or proxy access outside the ceiling under %s. Use the shell, probes or node-runtime tiers." $r $p) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 
