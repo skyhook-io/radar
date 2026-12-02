@@ -37,7 +37,7 @@ function response(view: VulnerabilitiesResponse['view'], eolCount: number | null
     summary: { imagesScanned: 1, imagesClean: 0, imagesUnscanned: 0, imagesWithCritical: 1, fixableCriticalHighCves: 1, workloadsWithCriticalOrHigh: 1, workloads: 1, counts: { ...zero, critical: 1 }, ...(eolCount === null ? {} : { imagesOsEndOfLife: eolCount }) },
     coverage: { complete: true, gaps: [], inactiveReports: 0 },
     images: [{
-      id: 'img', image: 'nginx:1.19.0', os: 'debian 10.4', osEndOfLife: true, scanner: { name: 'Trivy', version: '0.76.1' }, scannedAt: '2026-11-20T12:00:00Z',
+      id: 'img', image: 'nginx:1.19.0', digest: 'sha256:4f8c3a1b2d', os: 'debian 10.4', osEndOfLife: true, scanner: { name: 'Trivy', version: '0.76.1' }, scannedAt: '2026-11-20T12:00:00Z',
       counts: { ...zero, critical: 1 }, fixable: { ...zero, critical: 1 }, matching: 1, workloads: [], workloadsTotal: 0, findingsTotal: 1,
       findings: [{ id: 'CVE-1', severity: 'critical', package: 'openssl', installedVersion: '1.1', packageUrl: 'pkg:deb/debian/openssl@1.1' }],
       report: { kind: 'VulnerabilityReport', namespace: 'shop', name: 'r' },
@@ -74,6 +74,11 @@ const menuItems = () => Array.from(container.querySelectorAll<HTMLButtonElement>
 const menuItem = (label: string) => menuItems().find((b) => b.textContent === label)
 const heads = () => Array.from(container.querySelectorAll('.uppercase')).map((h) => h.textContent ?? '')
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
+// A table row's summary: a click anywhere on it, off its controls, toggles the row.
+const rowButtons = () => Array.from(container.querySelectorAll<HTMLElement>('[data-row-summary]'))
+const moreChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith('More filters'))
+const panelCheck = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))?.querySelector<HTMLInputElement>('input[type="checkbox"]')
+const openMore = () => act(() => moreChip()!.click())
 
 beforeEach(() => {
   feature.exportSupport = 'unsupported'
@@ -112,54 +117,57 @@ describe('Vulnerabilities optional columns', () => {
     expect(container.textContent).toContain('2020-12-10')
   })
 
-  it('groups the menu: downloads, the view\'s columns, then optional filters, each group after a divider', () => {
+  it('groups the menu: downloads, then the view\'s columns after a divider, with no filter items', () => {
     feature.exportSupport = 'supported'
     render('/checks/vulnerabilities?by=cve')
     act(() => menuButton()!.click())
     expect(menuItems().map((b) => b.textContent)).toEqual([
-      'Download By CVE as CSV', 'Download all findings as CSV', 'Show Published', 'Show Age', 'Show OS end of life filter',
+      'Download By CVE as CSV', 'Download all findings as CSV', 'Show Published', 'Show Age',
     ])
-    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(2)
+    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(1)
 
     act(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
     act(() => button('By fix')!.click())
     act(() => menuButton()!.click())
-    expect(menuItems().map((b) => b.textContent)).toEqual(['Download By fix as CSV', 'Download all findings as CSV', 'Show OS end of life filter'])
-    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(1)
+    expect(menuItems().map((b) => b.textContent)).toEqual(['Download By fix as CSV', 'Download all findings as CSV'])
+    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(0)
   })
 
   it('leaves out a group with nothing in it, and the menu when every group is empty', () => {
     render('/checks/vulnerabilities?by=cve')
     act(() => menuButton()!.click())
-    expect(menuItems().map((b) => b.textContent)).toEqual(['Show Published', 'Show Age', 'Show OS end of life filter'])
-    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(1)
+    expect(menuItems().map((b) => b.textContent)).toEqual(['Show Published', 'Show Age'])
+    expect(container.querySelectorAll('[role="menu"] .h-px')).toHaveLength(0)
 
-    // An older Radar: no end-of-life count, so no filter to offer, and By fix
-    // has no columns either.
+    // By fix has no columns, and without the CSV export no downloads.
     act(() => root.unmount())
     root = createRoot(container)
-    render('/checks/vulnerabilities?by=fix', null)
+    render('/checks/vulnerabilities?by=fix')
     expect(menuButton()).toBeNull()
   })
 
-  it('shows OS and Scanner on By image, the badge moving into the OS column', () => {
+  it('shows OS and Scanner on By image, the OS moving into its column in the same quiet text', () => {
     render('/checks/vulnerabilities?by=image')
     act(() => menuButton()!.click())
-    expect(menuItems().map((b) => b.textContent)).toEqual(['Show OS', 'Show Scanner', 'Show Package URL', 'Show OS end of life filter'])
+    expect(menuItems().map((b) => b.textContent)).toEqual(['Show OS', 'Show Scanner', 'Show Package URL'])
     act(() => menuItem('Show OS')!.click())
     act(() => menuItem('Show Scanner')!.click())
     expect(heads().some((h) => h.includes('OS') && h.includes('Scanner'))).toBe(true)
     expect(container.textContent).toContain('Trivy 0.76.1')
-    const badges = Array.from(container.querySelectorAll('.badge-sm')).filter((b) => b.textContent === 'OS end of life')
-    expect(badges).toHaveLength(1)
-    expect(badges[0].closest('span.flex-col')?.textContent).toBe('debian 10.4OS end of life')
+    const grid = rowButtons()[0].querySelector('div.grid')!
+    expect(grid.children[0].textContent).toBe('nginx:1.19.0')
+    expect(grid.children[1].textContent).toBe('debian 10.4·end of life')
+    expect(container.querySelector('.badge-sm')).toBeNull()
   })
 
   it('shows each finding\'s package URL in an expanded image', () => {
     localStorage.setItem('radar-vulnerability-columns', JSON.stringify(['image.packageUrl']))
     render('/checks/vulnerabilities?by=image')
-    act(() => container.querySelector<HTMLButtonElement>('button[aria-expanded]:not([aria-label="More actions"])')!.click())
+    act(() => rowButtons()[0].click())
     expect(container.textContent).toContain('pkg:deb/debian/openssl@1.1')
+    // The finding's severity is coloured text, not a pill.
+    expect(container.querySelector('.badge-sm')).toBeNull()
+    expect(Array.from(container.querySelectorAll('span')).some((e) => e.textContent === 'Critical' && e.className.includes('text-red'))).toBe(true)
   })
 
   it('shows Age in days next to Published', () => {
@@ -183,11 +191,28 @@ describe('Vulnerabilities optional columns', () => {
     expect(head).toBeTruthy()
   })
 
-  it('shows the OS with its end-of-life badge under the image name', () => {
-    render('/checks/vulnerabilities?by=image')
-    const badges = Array.from(container.querySelectorAll('.badge-sm')).filter((s) => s.textContent === 'OS end of life')
-    expect(badges).toHaveLength(1)
-    expect(badges[0].closest('span.flex')?.textContent).toContain('debian 10.4')
+  it('puts the OS and end of life on the image name\'s line as quiet text, and the digest only on hover', () => {
+    vi.useFakeTimers()
+    try {
+      render('/checks/vulnerabilities?by=image')
+      const cell = rowButtons()[0].querySelector('div.grid')!.children[0]
+      expect(cell.children[0].textContent).toBe('nginx:1.19.0· debian 10.4·end of life')
+      expect(container.querySelector('.badge-sm')).toBeNull()
+      expect(rowButtons()[0].textContent).not.toContain('sha256')
+      const name = Array.from(cell.querySelectorAll('span')).filter((e) => e.textContent === 'nginx:1.19.0').at(-1)!
+      act(() => { name.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(document.body.textContent).toContain('sha256:4f8c3a1b2d')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps the CVE severity as coloured text in its cell', () => {
+    render('/checks/vulnerabilities?by=cve')
+    const grid = rowButtons()[0].querySelector('div.grid')!
+    expect(grid.children[1].textContent).toBe('Critical')
+    expect(grid.children[1].classList.contains('badge-sm')).toBe(false)
   })
 
   it('counts the days since publication, not since detection', () => {
@@ -198,44 +223,88 @@ describe('Vulnerabilities optional columns', () => {
   })
 })
 
-describe('OS end of life filter', () => {
-  it('filters through the URL and the request', () => {
+describe('More filters', () => {
+  it('holds the OS end of life filter, through the URL and the request, and counts it', () => {
     render('/checks/vulnerabilities?by=image')
-    const chip = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('OS end of life'))
-    expect(chip()?.textContent).toContain('3')
+    expect(moreChip()!.textContent).toBe('More filters')
     expect(lastParams().osEndOfLife).toBe(false)
-    act(() => chip()!.click())
+    openMore()
+    expect(Array.from(document.body.querySelectorAll('[role="dialog"] label')).map((l) => l.textContent)).toEqual([
+      'Fix availableOnly findings the scanner lists a fixed release for.',
+      "OS end of life(3)Only images whose OS release Trivy reports as end of life. Images not scanned yet stay listed: their OS is unknown.",
+    ])
+    act(() => panelCheck('OS end of life')!.click())
     expect(urlParams().get('eol')).toBe('1')
     expect(lastParams().osEndOfLife).toBe(true)
     expect(vulnerabilitiesPath(lastParams())).toContain('eol=1')
+    expect(moreChip()!.textContent).toBe('More filters · 1')
+    act(() => panelCheck('Fix available')!.click())
+    expect(urlParams().get('fixable')).toBe('1')
+    expect(moreChip()!.textContent).toBe('More filters · 2')
 
-    // It counts as a filter: the match line offers to clear it.
+    // They count as filters: the match line offers to clear them.
     act(() => button('Clear filters')!.click())
     expect(urlParams().has('eol')).toBe(false)
+    expect(urlParams().has('fixable')).toBe(false)
     expect(urlParams().get('by')).toBe('image')
     expect(lastParams().osEndOfLife).toBe(false)
+    expect(moreChip()!.textContent).toBe('More filters')
   })
 
-  it('can be hidden from the menu, per browser, and still shows for a link that sets it', () => {
-    const chip = () => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.startsWith('OS end of life'))
-    render('/checks/vulnerabilities?by=image')
-    act(() => menuButton()!.click())
-    expect(menuItem('Show OS end of life filter')!.getAttribute('aria-checked')).toBe('true')
-    act(() => menuItem('Show OS end of life filter')!.click())
-    expect(chip()).toBeUndefined()
-    expect(JSON.parse(localStorage.getItem('radar-vulnerability-filters')!)).toEqual({ eol: false })
+  it('clears only its own filters with Clear all', () => {
+    render('/checks/vulnerabilities?by=image&eol=1&fixable=1&severity=critical&q=nginx')
+    openMore()
+    const clear = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.getAttribute('aria-label') === 'Clear more filters')!
+    act(() => clear.focus())
+    act(() => clear.click())
+    expect(urlParams().has('eol')).toBe(false)
+    expect(urlParams().has('fixable')).toBe(false)
+    expect(urlParams().get('severity')).toBe('critical')
+    expect(urlParams().get('q')).toBe('nginx')
+    // The button disables itself, so focus goes to the panel's first checkbox.
+    expect(document.activeElement).toBe(panelCheck('Fix available'))
+  })
 
-    act(() => root.unmount())
-    root = createRoot(container)
+  it('hands focus to the chip before it when Clear all takes away the last filter More filters offers', () => {
+    // By fix offers only the end-of-life filter, and only while a link sets it.
+    render('/checks/vulnerabilities?by=fix&eol=1', 0)
+    openMore()
+    const clear = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.getAttribute('aria-label') === 'Clear more filters')!
+    act(() => clear.focus())
+    act(() => clear.click())
+    expect(urlParams().has('eol')).toBe(false)
+    expect(moreChip()).toBeUndefined()
+    const severity = Array.from(container.querySelectorAll('button[aria-haspopup="dialog"]')).find((b) => b.textContent === 'Severity')
+    expect(severity).toBeDefined()
+    expect(document.activeElement).toBe(severity)
+  })
+
+  it('shows a link\'s end-of-life filter as on, with no menu item to hide it', () => {
     render('/checks/vulnerabilities?by=image&eol=1')
-    expect(chip()?.getAttribute('aria-pressed')).toBe('true')
+    expect(moreChip()!.textContent).toBe('More filters · 1')
+    openMore()
+    expect(panelCheck('OS end of life')!.checked).toBe(true)
+    act(() => menuButton()!.click())
+    expect(menuItems().some((b) => b.textContent?.includes('filter'))).toBe(false)
   })
 
-  it('leaves the chip out for a Radar that sends no end-of-life count, or when there is none', () => {
+  it('offers no OS end of life filter for a Radar that sends no end-of-life count, or when there is none', () => {
     for (const count of [null, 0]) {
       render('/checks/vulnerabilities?by=image', count)
-      expect(Array.from(container.querySelectorAll('button')).some((b) => b.textContent?.startsWith('OS end of life'))).toBe(false)
+      openMore()
+      expect(panelCheck('OS end of life')).toBeUndefined()
+      expect(panelCheck('Fix available')).toBeDefined()
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
     }
+  })
+
+  it('is left out of By fix when it has nothing else to offer', () => {
+    render('/checks/vulnerabilities?by=fix', null)
+    expect(moreChip()).toBeUndefined()
+    render('/checks/vulnerabilities?by=fix')
+    openMore()
+    expect(panelCheck('Fix available')).toBeUndefined()
+    expect(panelCheck('OS end of life')).toBeDefined()
   })
 })
 
