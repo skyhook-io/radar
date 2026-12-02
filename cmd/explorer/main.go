@@ -28,6 +28,8 @@ import (
 	"github.com/skyhook-io/radar/internal/reachability"
 	"github.com/skyhook-io/radar/internal/server"
 	versionpkg "github.com/skyhook-io/radar/internal/version"
+	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	"github.com/skyhook-io/radar/internal/vulnintel"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"golang.org/x/net/http/httpguts"
@@ -261,6 +263,14 @@ func main() {
 		log.Printf("[cloud] WARNING: %s", warning)
 	}
 	cloudTunnelConfigured := cloudStart.mode != cloudOff
+	if cloudTunnelConfigured {
+		// KEV and EPSS come from Radar Cloud: once the tunnel connects,
+		// Radar asks it for its copy. A Radar without Radar Cloud has none.
+		vulnerabilities.ConfigureIntel(vulnintel.Config{Hub: func() (vulnintel.Hub, bool) {
+			h, ok := cloud.CurrentHubAPI()
+			return vulnintel.Hub{Origin: h.Origin, Token: h.Token, Client: h.Client}, ok
+		}})
+	}
 
 	cloudMode := cloud.Mode()
 	if cloudMode {

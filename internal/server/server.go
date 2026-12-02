@@ -1668,6 +1668,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		VulnerabilitiesExport:        true,
 		RuntimeAdvisoryChecks:        true,
 		RuntimeAdvisoryProgress:      true,
+		VulnerabilityIntel:           true,
 		CronJobTriggerJobName:        true,
 		WorkflowStop:                 true,
 		WorkflowTemplateSubmit:       true,
