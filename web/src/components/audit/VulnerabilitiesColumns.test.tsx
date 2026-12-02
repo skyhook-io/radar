@@ -359,7 +359,7 @@ describe('No data', () => {
   it('offers no column the answer has no data for, and draws none a browser had on', () => {
     localStorage.setItem('radar-vulnerability-columns', JSON.stringify(['image.scanner', 'image.os']))
     // An older Radar: no scanner, no purls, no end-of-life count.
-    render('/checks/vulnerabilities?by=image', null, (r) => ({ ...r, images: r.images!.map(({ scanner: _s, ...i }) => ({ ...i, findings: i.findings.map(({ packageUrl: _p, ...f }) => f) })) }))
+    render('/checks/vulnerabilities?by=image', null, (r) => ({ ...r, images: r.images!.map((i) => ({ ...i, scanner: undefined, findings: i.findings.map((f) => ({ ...f, packageUrl: undefined })) })) }))
     expect(heads().some((h) => h.includes('Scanner'))).toBe(false)
     expect(heads().some((h) => h.includes('OS'))).toBe(true)
     act(() => menuButton()!.click())
@@ -367,7 +367,7 @@ describe('No data', () => {
 
     act(() => root.unmount())
     root = createRoot(container)
-    render('/checks/vulnerabilities?by=cve', null, (r) => ({ ...r, cves: r.cves!.map(({ publishedAt: _d, ...c }) => c) }))
+    render('/checks/vulnerabilities?by=cve', null, (r) => ({ ...r, cves: r.cves!.map((c) => ({ ...c, publishedAt: undefined })) }))
     expect(menuButton()).toBeNull()
   })
 })

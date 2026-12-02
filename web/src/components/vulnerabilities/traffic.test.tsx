@@ -12,13 +12,11 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
 let container: HTMLDivElement
 let root: Root
-let at = ''
-
 function Where() {
   const location = useLocation()
-  at = location.pathname + location.search
-  return null
+  return <output data-testid="location">{location.pathname + location.search}</output>
 }
+const at = () => container.querySelector('[data-testid="location"]')!.textContent
 
 function render(kind: string, container_?: string) {
   act(() => root.render(
@@ -45,7 +43,7 @@ describe('See traffic', () => {
     const link = container.querySelector('button')!
     expect(link.textContent).toBe('See traffic')
     act(() => link.click())
-    expect(at).toBe('/traffic?namespaces=shop&focus=shop%2Fweb')
+    expect(at()).toBe('/traffic?namespaces=shop&focus=shop%2Fweb')
   })
 
   it('is not offered without an available traffic source', () => {
