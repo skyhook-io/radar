@@ -25,7 +25,7 @@ export function NetworkPolicyGroupList({ group }: { group: PolicyGroup }) {
         <span className="text-xs text-theme-text-secondary min-w-0 break-words">{group.title}</span>
         {group.raw.length > 1 && <CopyListButton values={group.raw} />}
       </div>
-      {group.raw.length > FILTER_THRESHOLD && (
+      {(group.raw.length > FILTER_THRESHOLD || query !== '') && (
         <input
           type="search"
           value={query}

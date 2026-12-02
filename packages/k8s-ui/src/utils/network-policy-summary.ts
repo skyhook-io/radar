@@ -140,7 +140,7 @@ function groupPeers(peers: unknown, peerKey: 'from' | 'to', namespace?: string):
       const picked = selectedNames(nsSelector)
       if (isEmptySelector(nsSelector)) anyNamespace = true
       // Contradicting name requirements pick nothing; show the selector so the rule keeps a source.
-      else if (picked && picked.length > 0) names.push(...picked)
+      else if (picked && picked.length > 0) for (const name of picked) names.push(name)
       else nsSelectors.push(formatKubernetesLabelSelector(nsSelector))
     } else if (hasNs) {
       const ns = isEmptySelector(peer.namespaceSelector) ? 'any namespace' : formatKubernetesLabelSelector(peer.namespaceSelector)
@@ -230,7 +230,11 @@ export function collapseCidrRuns(cidrs: string[]): PolicyGroupItem[] {
   }
   // Runs are found per prefix length, so a /25 sorting between two /24s does not break their run.
   const byPrefix = new Map<number, ParsedCidr[]>()
-  for (const p of parsed) byPrefix.set(p.prefix, [...(byPrefix.get(p.prefix) ?? []), p])
+  for (const p of parsed) {
+    const bucket = byPrefix.get(p.prefix)
+    if (bucket) bucket.push(p)
+    else byPrefix.set(p.prefix, [p])
+  }
 
   const items: { first: ParsedCidr; item: PolicyGroupItem }[] = []
   for (const list of byPrefix.values()) {

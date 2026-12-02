@@ -58,7 +58,7 @@ export function StagedNote() {
 function DirectionRules({ direction, summary, staged }: { direction: Direction; summary: PolicyDirectionSummary; staged: boolean }) {
   const { flow } = WORDS[direction]
   if (summary.denyAll) {
-    return <DenyLine>{`All ${flow} denied`}</DenyLine>
+    return <DenyLine>{`No ${flow} traffic allowed by this policy`}</DenyLine>
   }
   const count = summary.rules.length
   return (
@@ -76,12 +76,14 @@ function DirectionRules({ direction, summary, staged }: { direction: Direction; 
             <span className="text-[10px] uppercase tracking-wider text-theme-text-tertiary">{`Rule ${rule.index}`}</span>
             <PortChips ports={rule.ports} />
           </div>
-          {rule.groups.map((group, i) => (
-            <NetworkPolicyGroupList key={i} group={group} />
+          {/* Rules and groups have no identity beyond their position and contents, so a group's
+              filter lives exactly as long as its entries stay the same. */}
+          {rule.groups.map((group) => (
+            <NetworkPolicyGroupList key={`${group.kind}:${JSON.stringify(group.raw)}`} group={group} />
           ))}
         </div>
       ))}
-      <DenyLine>{`Everything else ${flow} is denied`}</DenyLine>
+      <DenyLine>{`Other ${flow} traffic is denied unless another policy allows it`}</DenyLine>
     </div>
   )
 }
@@ -101,7 +103,7 @@ export function PortChips({ ports }: { ports: string[] }) {
 
 export function DenyLine({ children }: { children: ReactNode }) {
   return (
-    <div className="flex items-center gap-1.5 rounded-md border border-red-500/30 bg-theme-elevated px-2.5 py-1.5 text-xs text-theme-text-secondary">
+    <div className="flex items-center gap-1.5 rounded-md border border-semantic-error/30 bg-theme-elevated px-2.5 py-1.5 text-xs text-theme-text-secondary">
       <StatusDot tone="unhealthy" className="shrink-0" />
       {children}
     </div>

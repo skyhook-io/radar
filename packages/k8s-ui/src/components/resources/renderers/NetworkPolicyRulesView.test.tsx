@@ -39,7 +39,7 @@ describe('NetworkPolicyRulesView', () => {
     expect(html).toContain('Any pod in 14 namespaces')
     expect(html).toContain('261 IP ranges')
     expect(html).toContain('10.42.0–255.0/32')
-    expect(html).toContain('Everything else inbound is denied')
+    expect(html).toContain('Other inbound traffic is denied unless another policy allows it')
   })
 
   it('counts a single rule in the singular', () => {
@@ -48,7 +48,7 @@ describe('NetworkPolicyRulesView', () => {
 
   it('reads a restricted direction with no rules as deny-all', () => {
     const html = rules({ podSelector: {} })
-    expect(html).toContain('All inbound denied')
+    expect(html).toContain('No inbound traffic allowed by this policy')
     expect(html).not.toContain('Rule 1')
   })
 
@@ -60,7 +60,7 @@ describe('NetworkPolicyRulesView', () => {
     })
     expect(html).toContain('Allowed outbound')
     expect(html).toContain('UDP/53')
-    expect(html).toContain('Everything else outbound is denied')
+    expect(html).toContain('Other outbound traffic is denied unless another policy allows it')
     expect(html).not.toContain('Allowed inbound')
   })
 
@@ -68,6 +68,8 @@ describe('NetworkPolicyRulesView', () => {
     const html = rules({ podSelector: {} }) + appliesTo(largePolicySpec) + rules(largePolicySpec)
     expect(html).not.toMatch(/bg-(red|indigo)-500\/8/)
     expect(html).not.toContain('bg-indigo-500')
+    expect(html).not.toContain('border-red-500')
+    expect(html).toContain('border-semantic-error/30')
     expect(html).toContain('bg-theme-elevated')
   })
 
