@@ -273,6 +273,78 @@
         "existingSecretKey": { "type": "string" },
         "cookieTTL": { "type": "string", "description": "Go duration string, e.g. \"4h\"." },
         "kubernetesCredentials": { "type": "string", "enum": ["impersonate", "user-token"] },
+        "impersonation": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Ceiling on what Radar may do when it acts as a person. See the chart README, Constrained impersonation.",
+          "properties": {
+            "mode": { "type": "string", "enum": ["legacy", "constrained"] },
+            "profile": { "type": "string", "enum": ["read", "operate"] },
+            "tiers": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": { "type": "string", "enum": ["shell", "gitops", "edit", "nodes", "helm-restricted", "helm-admin", "probes", "node-debug", "node-runtime", "upgrade-metrics"] }
+            },
+            "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } },
+            "actions": { "type": "array", "uniqueItems": true, "items": { "type": "string", "enum": ["patch", "update", "create", "delete"] } },
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "exclude": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "crdGroups": { "type": "array", "items": { "type": "string" } },
+            "shell": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+              }
+            },
+            "gitops": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+              }
+            },
+            "helmRestricted": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "resources": { "type": "array", "items": { "type": "string" } }
+              }
+            },
+            "nodeDebug": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespace": { "type": "string", "pattern": "^([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?)?$" }
+              }
+            },
+            "velero": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "namespaces": { "type": "array", "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$" } }
+              }
+            },
+            "clusterScoped": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["resource", "verbs"],
+                "properties": {
+                  "resource": { "type": "string" },
+                  "verbs": { "type": "array", "items": { "type": "string" } }
+                }
+              }
+            },
+            "extraRules": { "type": "array", "items": { "type": "object" } }
+          }
+        },
         "proxy": {
           "type": "object",
           "additionalProperties": false,

@@ -425,6 +425,103 @@ auth:
   # API server must accept the tokens your identity provider issues to your
   # self-managed Radar Cloud control plane.
   kubernetesCredentials: impersonate
+  # How far Radar may go when it acts as a signed-in person
+  # (kubernetesCredentials=impersonate, with auth or cloud on).
+  impersonation:
+    # "legacy" (default): Radar may impersonate anyone and do anything that
+    # person can, up to cluster-admin.
+    # "constrained": Kubernetes also checks every request Radar sends as a
+    # person against the ceiling set below, so Radar can't go past it, even
+    # for admins or if the Radar pod is compromised. Needs Kubernetes 1.36+
+    # (or 1.35 with the ConstrainedImpersonation feature gate) and Radar
+    # 1.23.0 or later. Not with kubernetesCredentials=user-token.
+    # The ceiling only holds if nothing outside this chart grants Radar's
+    # ServiceAccount impersonation or admin rights. Radar's own reads (its
+    # cache, which holds every Secret when auth is on) are outside it.
+    mode: legacy
+    # Preset for what Radar may do as a person (constrained only):
+    # "read": only the reads Radar makes as the person (logs, Helm history,
+    #   pod environment, revisions, metrics, upgrade checks, integration
+    #   results, permission checks), plus discovery, version and API schema.
+    #   Never "read everything".
+    # "operate": read, plus restart, rollback, set image, scale, pause and
+    #   resume, CronJob trigger and suspend, and Argo Rollouts actions, in
+    #   `namespaces`. Changing a workload runs code there as any
+    #   ServiceAccount in that namespace.
+    profile: read
+    # Opt-in additions on top of the profile (constrained only). Each needs
+    # its namespace list, except nodes and node-runtime, which act on the
+    # whole cluster by nature.
+    #   shell            pod terminals, attach and pod debug containers, in shell.namespaces
+    #   gitops           Argo CD and Flux actions on the objects in gitops.namespaces. The
+    #                    controllers act with their own power (Argo prune can delete namespaces)
+    #   edit             YAML apply, edit, delete and dry-run on the resource types below, in `namespaces`
+    #   nodes            cordon, uncordon and drain (drain evicts pods in every namespace)
+    #   helm-restricted  Helm install, upgrade, rollback and uninstall in `namespaces`, limited
+    #                    to helmRestricted.resources; charts with other types fail
+    #   helm-admin       Helm with no type limit in `namespaces`: effectively legacy there,
+    #                    pod terminals included
+    #   probes           network-trace probes through the services and pods proxy, in `namespaces`
+    #   node-debug       privileged debug pods on nodes (root on the node), in nodeDebug.namespace
+    #   node-runtime     kubelet data through the node proxy (root on the node), cluster-wide
+    #   upgrade-metrics  the API server's /metrics for upgrade checks
+    tiers: []
+    # Namespaces where operate, edit, helm-restricted, helm-admin and probes
+    # act. Empty means no writes anywhere, never "everywhere". Each namespace
+    # gets a RoleBinding, so add namespaces as they appear. Must not include
+    # Radar's own namespace, and must be inside rbac.namespaces when set.
+    namespaces: []
+    # Verbs allowed in those namespaces for operate, edit and helm-restricted.
+    # "patch" also lets server-side apply create objects that don't exist yet.
+    actions: [patch, update, create, delete]
+    resources:
+      # Types removed from the built-in catalogue that edit and
+      # helm-restricted act on (operate loses its actions on them too), as
+      # <resource>.<group>, or <resource> for the core group, e.g.
+      # [networkpolicies.networking.k8s.io, pods]. The catalogue: configmaps,
+      # endpoints, persistentvolumeclaims, pods, replicationcontrollers,
+      # services, {deployments,daemonsets,replicasets,statefulsets}.apps,
+      # horizontalpodautoscalers.autoscaling, {jobs,cronjobs}.batch,
+      # poddisruptionbudgets.policy, {ingresses,networkpolicies}.networking.k8s.io.
+      # RBAC, ServiceAccounts, Secrets, webhooks, CRDs and terminal or proxy
+      # access are never in it.
+      exclude: []
+    # CRD API groups edit and helm-restricted may also act on, by exact name,
+    # e.g. [postgresql.cnpg.io, velero.io]. Integration actions (CloudNativePG,
+    # Velero) need their group here and the edit tier. Built-in groups, empty
+    # names and "*" are refused.
+    crdGroups: []
+    shell:
+      # Namespaces where the shell tier opens terminals.
+      namespaces: []
+    gitops:
+      # Namespaces holding the Argo CD Applications and Flux objects Radar
+      # acts on (not where they deploy to), e.g. [argocd, flux-system].
+      namespaces: []
+    helmRestricted:
+      # Types Helm may read, create, change and delete under helm-restricted,
+      # as <resource>.<group> or <resource>. Empty means the catalogue (minus
+      # resources.exclude) plus crdGroups. Helm's release Secrets are always
+      # included, since Helm stores releases in them.
+      resources: []
+    nodeDebug:
+      # Namespace Radar creates node debug pods in. Radar uses "default".
+      namespace: default
+    velero:
+      # Namespaces Velero runs in. Showing a backup's or restore's logs,
+      # contents and volumes creates a DownloadRequest there, so the read
+      # profile allows that. Rendered only with rbac.crdGroups.velero, and
+      # only for namespaces inside rbac.namespaces when that is set.
+      namespaces: [velero]
+    # Cluster-level actions. Empty by default, so deleting a namespace is
+    # impossible unless named here. Each entry names a cluster-scoped type and
+    # its verbs, e.g. {resource: namespaces, verbs: [delete]} or
+    # {resource: storageclasses.storage.k8s.io, verbs: [patch]}.
+    clusterScoped: []
+    # Raw ceiling rules for experts, bound cluster-wide, in RBAC rule form
+    # with verbs written as impersonate-on:user-info:<verb>. The "impersonate"
+    # verb and any verb with "*" are refused.
+    extraRules: []
   # Proxy mode settings
   proxy:
     userHeader: "X-Forwarded-User"
