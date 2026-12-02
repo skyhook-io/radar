@@ -58,6 +58,7 @@ import {
   ownerLookup,
 } from '../../api/vulnerabilities'
 import type { SelectedResource } from '../../types'
+import { SeeTrafficLink } from '../vulnerabilities/traffic'
 import { OwnerCell, OwnerProvider, ownerInfo, ownerTip, uncheckedReadsText, useOwners } from '../vulnerabilities/owner'
 import { EndOfLifeBadge, OPTIONAL_FILTERS, OptionalHead, availableColumns, columnsFor, daysSince, isoDate, optionalColumn, useOptionalColumns, useOptionalFilters } from '../vulnerabilities/columns'
 import { useConnection } from '../../context/ConnectionContext'
@@ -1186,12 +1187,15 @@ function WorkloadRoute({ workload: w, gaps }: { workload: VulnerabilityWorkload;
   const total = w.routesTotal ?? routes.length
   if (routes.length > 0) {
     return (
-      <WithTooltip tip={routesTip(routes, total)}>
-        <span className="flex min-w-0 items-center gap-1 truncate text-xs text-theme-text-secondary">
-          <ExposedMark tip={routesTip(routes, total)} />
-          {routeText(routes[0])}{total > 1 && <span className="text-theme-text-tertiary"> and {total - 1} more</span>}
-        </span>
-      </WithTooltip>
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <WithTooltip tip={routesTip(routes, total)}>
+          <span className="flex min-w-0 items-center gap-1 truncate text-xs text-theme-text-secondary">
+            <ExposedMark tip={routesTip(routes, total)} />
+            {routeText(routes[0])}{total > 1 && <span className="text-theme-text-tertiary"> and {total - 1} more</span>}
+          </span>
+        </WithTooltip>
+        <SeeTrafficLink workload={w} />
+      </span>
     )
   }
   if (w.exposureUnknown || exposureUnknownIn(gaps, w.namespace)) {
