@@ -170,6 +170,7 @@ export interface AppHistoryAnchor {
   message?: string;
   source?: string;
   initiatedBy?: string;
+  startedAt?: string;
   timestamp?: string;
 }
 

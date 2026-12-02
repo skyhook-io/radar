@@ -190,6 +190,7 @@ type appHistoryAnchor struct {
 	Message     string                        `json:"message,omitempty"`
 	Source      string                        `json:"source,omitempty"`
 	InitiatedBy string                        `json:"initiatedBy,omitempty"`
+	StartedAt   string                        `json:"startedAt,omitempty"`
 	Timestamp   string                        `json:"timestamp,omitempty"`
 }
 
@@ -477,6 +478,7 @@ func (s *Server) gitOpsHistoryAnchors(r *http.Request, source *appSourceRef) ([]
 			Message:     firstNonEmptyString(item.Message, item.RawMessage),
 			Source:      item.Source,
 			InitiatedBy: item.InitiatedBy,
+			StartedAt:   item.StartedAt,
 			Timestamp:   item.DeployedAt,
 		})
 	}

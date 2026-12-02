@@ -158,7 +158,9 @@ type DeployGroup =
   | { record: Extract<DeployItem, { type: "record" }>; nested: Array<Extract<DeployItem, { type: "code" }>>; code?: undefined }
   | { record?: undefined; nested?: undefined; code: Extract<DeployItem, { type: "code" }> };
 
-const NEST_WINDOW_MS = 30 * 60 * 1000;
+const START_SLACK_MS = 1 * 60 * 1000;
+const NO_START_LOOKBACK_MS = 2 * 60 * 1000;
+const SETTLE_WINDOW_MS = 10 * 60 * 1000;
 
 // Only terminal successful delivery records can own a code change; in-progress
 // or failed states (Running, Terminating, Reconciling, Suspended, Failed,
@@ -176,51 +178,36 @@ function isQualifyingDelivery(record: AppHistoryAnchor): boolean {
   return QUALIFYING_DELIVERY_STATUSES.has((record.status ?? "").trim().toLowerCase());
 }
 
-// A code change the app's own GitOps manager set sits under the delivery that
-// shipped it: the closest earlier qualifying delivery within NEST_WINDOW_MS,
-// falling back to a later one only if none earlier qualifies (Argo CD and Flux
-// sometimes stamp a delivery when it finishes, after its Pods started), with
-// no other delivery or outside change between them. Everything else stands
-// alone, so the list stays in time order.
+function deliveryWindow(record: AppHistoryAnchor, finishMs: number): [number, number] {
+  const parsedStart = record.startedAt ? Date.parse(record.startedAt) : Number.NaN;
+  const startMs = Number.isFinite(parsedStart) && parsedStart <= finishMs
+    ? parsedStart - START_SLACK_MS
+    : finishMs - NO_START_LOOKBACK_MS;
+  return [startMs, finishMs + SETTLE_WINDOW_MS];
+}
+
+// A code change the app's own GitOps manager set sits under a delivery only
+// when its time falls inside that delivery's own window ([start - 1m, finish + 10m)
+// when a start time is recorded, else [finish - 2m, finish + 10m)) with no other
+// delivery or exact-time outside edit between them, and no other delivery also
+// qualifies. When zero or more than one delivery qualifies, the row stays standalone.
 function groupBySync(items: DeployItem[], manager: GitOpsManager | undefined): DeployGroup[] {
   const attachedTo = new Map<number, number>();
   if (manager) {
     items.forEach((item, ci) => {
-      // A rebuilt row's time is only a lower bound: it can't place the change
-      // next to a delivery.
-      if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.approximateTime || !Number.isFinite(item.time)) return;
-      let hasEarlierQualifying = false;
-      let bestEarlier = -1;
-      let bestEarlierGap = Infinity;
-      let bestLater = -1;
-      let bestLaterGap = Infinity;
+      if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.reconstructed || item.change.approximateTime || !Number.isFinite(item.time)) return;
+      let match = -1;
+      let matches = 0;
       items.forEach((other, ri) => {
         if (other.type !== "record" || !Number.isFinite(other.time) || !isQualifyingDelivery(other.record)) return;
-        const gap = Math.abs(item.time - other.time);
-        if (gap > NEST_WINDOW_MS) return;
-        if (other.time <= item.time) hasEarlierQualifying = true;
+        const [winStart, winEnd] = deliveryWindow(other.record, other.time);
+        if (item.time < winStart || item.time >= winEnd) return;
         const [lo, hi] = ci < ri ? [ci, ri] : [ri, ci];
-        // Another delivery (failed or in-progress ones too) or an exact-time
-        // change someone else made in between means this delivery isn't the one
-        // that shipped it; the same manager's other changes from one sync,
-        // ambiguous setters (older Argo CD client-side-apply), and
-        // approximate-time rows (whose timestamp is only a lower bound) are not
-        // barriers.
         if (items.slice(lo + 1, hi).some((x) => x.type === "record" || (!x.change.approximateTime && x.change.setBy?.by !== manager && !isAmbiguousGitOpsSetter(x.change.setBy, manager)))) return;
-        if (other.time <= item.time) {
-          if (gap < bestEarlierGap) {
-            bestEarlier = ri;
-            bestEarlierGap = gap;
-          }
-        } else if (gap < bestLaterGap) {
-          bestLater = ri;
-          bestLaterGap = gap;
-        }
+        match = ri;
+        matches++;
       });
-      // Attach forward to a later delivery only when no earlier qualifying
-      // delivery exists in the window (even one blocked by a barrier).
-      const best = bestEarlier >= 0 ? bestEarlier : hasEarlierQualifying ? -1 : bestLater;
-      if (best >= 0) attachedTo.set(ci, best);
+      if (matches === 1) attachedTo.set(ci, match);
     });
   }
   const out: DeployGroup[] = [];

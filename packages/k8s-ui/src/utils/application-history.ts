@@ -234,6 +234,7 @@ export function coalesceHistoryAnchors(records: AppHistoryAnchor[]): AppHistoryA
       git: existing.git ?? anchor.git,
       message: anchor.message ?? existing.message,
       initiatedBy: anchor.initiatedBy ?? existing.initiatedBy,
+      startedAt: existing.startedAt ?? anchor.startedAt,
     })
   }
   return [...anchorsByChange.values()]

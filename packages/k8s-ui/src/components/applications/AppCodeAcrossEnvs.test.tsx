@@ -658,7 +658,7 @@ describe('ApplicationDeploys code rows', () => {
     const groups = [...early.querySelectorAll('section > div')].map((d) => d.textContent ?? '')
     expect(groups.findIndex((t) => t.includes('image set by Argo CD'))).toBe(0)
     act(() => root?.unmount()); host?.remove()
-    // Slow bad deploy then quick rollback: each code row nests under its own earlier delivery, not the closer later rollback.
+    // Overlapping windows without start times (A at 10:00, B at 10:10): c-bad at 10:09:45 falls in both windows and stays standalone, while c-rollback at 10:10:15 nests under B.
     const syncRev = (iso: string, rev: string, status = 'Succeeded') => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status })
     const slowBadDeploy = mount(
       <ApplicationDeploys
@@ -671,16 +671,18 @@ describe('ApplicationDeploys code rows', () => {
       />,
     )
     const deployGroups = [...slowBadDeploy.querySelectorAll('section > div')]
-    expect(deployGroups).toHaveLength(2)
+    expect(deployGroups).toHaveLength(3)
     expect(deployGroups[0].textContent).toContain('bbbbbbb')
     expect(deployGroups[0].querySelectorAll('div.ml-8')).toHaveLength(1)
     const rollbackRow = deployGroups[0].querySelector('div.ml-8')!
     expect(rollbackRow.textContent?.match(/rolled back/gi)).toHaveLength(1)
     expect(rollbackRow.innerHTML).toMatch(/line-through[^>]*>bbbbbbb</)
     expect(rollbackRow.textContent).toContain('Compare')
-    expect(deployGroups[1].textContent).toContain('aaaaaaa')
-    expect(deployGroups[1].querySelectorAll('div.ml-8')).toHaveLength(1)
-    expect(deployGroups[1].querySelector('div.ml-8')?.textContent).not.toContain('Rolled back')
+    // Ambiguous c-bad stays standalone between B and A.
+    expect(deployGroups[1].className).not.toContain('ml-8')
+    expect(deployGroups[1].textContent).not.toContain('Rolled back')
+    expect(deployGroups[2].textContent).toContain('aaaaaaa')
+    expect(deployGroups[2].querySelectorAll('div.ml-8')).toHaveLength(0)
     act(() => root?.unmount()); host?.remove()
     // An in-progress or non-terminal row (Running, Terminating, Reconciling, Suspended) is not a qualifying delivery.
     for (const status of ['Running', 'Terminating', 'Reconciling', 'Suspended']) {
@@ -788,6 +790,47 @@ describe('ApplicationDeploys code rows', () => {
       />,
     )
     expect(nestedUnder(noSetter)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
+    // A finished 10:00; B started 10:10, Pods 10:10, finished 10:12 -> row nests under B, never A.
+    const syncWithStart = (startedAt: string | undefined, finishedAt: string, rev: string, status = 'Succeeded') => ({
+      type: 'gitops' as const,
+      title: 'Argo CD sync',
+      revision: rev.repeat(40),
+      ...(startedAt ? { startedAt } : {}),
+      timestamp: finishedAt,
+      status,
+    })
+    const laterSyncPods = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[
+          syncWithStart('2026-11-23T10:10:00Z', '2026-11-23T10:12:00Z', 'b'),
+          syncWithStart('2026-11-23T09:59:00Z', '2026-11-23T10:00:00Z', 'a'),
+        ]}
+        codeChanges={[at('c-b', '2026-11-23T10:10:00Z', 'argocd')]}
+      />,
+    )
+    const laterGroups = [...laterSyncPods.querySelectorAll('section > div')]
+    expect(laterGroups).toHaveLength(2)
+    expect(laterGroups[0].textContent).toContain('bbbbbbb')
+    expect(laterGroups[0].querySelectorAll('div.ml-8')).toHaveLength(1)
+    expect(laterGroups[1].textContent).toContain('aaaaaaa')
+    expect(laterGroups[1].querySelectorAll('div.ml-8')).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
+    // Ambiguous window overlap (row falls in both A's settle window and B's window) stays standalone.
+    const ambiguous = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[
+          syncWithStart('2026-11-23T10:05:00Z', '2026-11-23T10:07:00Z', 'b'),
+          syncWithStart('2026-11-23T09:59:00Z', '2026-11-23T10:00:00Z', 'a'),
+        ]}
+        codeChanges={[at('c-ambig', '2026-11-23T10:06:00Z', 'argocd')]}
+      />,
+    )
+    expect(nestedUnder(ambiguous)).toHaveLength(0)
   })
 
   it('names the container when one workload changes several', () => {
