@@ -68,7 +68,7 @@ it('shows a running-code row as the change badge where other rows show their dif
   const card = badges[0].closest('[data-event-id]')!
   expect(card.getAttribute('data-event-id')).toBe('code')
   expect(card.textContent).not.toContain('app: acme/api 8d2a797 → 3bddd44')
-  expect(card.textContent).toContain('image set with kubectl')
+  expect(card.textContent).toContain('image set by kubectl')
   expect(card.querySelector(`a[href="${REPO}/compare/${OLD}..${NEW}"]`)).not.toBeNull()
   // The ordinary field change keeps its diff chip.
   expect(container.textContent).toContain('ready: 2→1')
@@ -124,16 +124,16 @@ it('never draws the divider inside an open fold', async () => {
   expect(order.indexOf('divider')).toBeLessThan(order.indexOf('old-deploy'))
 })
 
-it('flags a kubectl image edit as not from Git on a GitOps-managed workload, collapsed and expanded', async () => {
+it('flags an outside-manager image edit on a GitOps-managed workload, collapsed and expanded', async () => {
   await act(async () => root.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
-      <TimelineList compact events={[codeRow]} isLoading={false} gitopsManaged />
+      <TimelineList compact events={[codeRow]} isLoading={false} gitopsManager="argocd" />
     </VirtuosoMockContext.Provider>,
   ))
-  expect(container.textContent).toContain('image set with kubectl, not from Git')
+  expect(container.textContent).toContain('image set outside Argo CD (kubectl)')
   const toggle = container.querySelector<HTMLButtonElement>('button[aria-label="Expand changes"]')!
   await act(async () => toggle.click())
-  expect(container.textContent?.match(/not from Git/g)?.length).toBe(2)
+  expect(container.textContent?.match(/image set outside Argo CD \(kubectl\)/g)?.length).toBe(2)
 })
 
 it('marks an approximate rebuilt code change in the Timeline without raw reason or duplicated message', async () => {

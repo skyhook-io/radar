@@ -99,14 +99,14 @@ import {
 } from "../../utils/applications";
 import { PaneLoader } from "../ui/PaneLoader";
 import { formatRelativeAgeTime, midTruncate } from "../../utils/format";
-import { DeliveryRecord, historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
+import { DeliveryRecord, gitOpsManagerOfSource, historyStatusTone, sourceObjectLabel } from "./ApplicationDeploys";
 import type { WorkloadExtraTab } from "../workload/WorkloadView";
 import { AppIdentityTooltip, VersionTooltip, RolloutSummaryTooltip } from "./AppTooltips";
 import { AppEnvironmentsPanel, AppCodeFact, WorkloadCommits } from "./AppCodeAcrossEnvs";
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { versionListLabel } from "./AppChips";
-import { commitRepoLabel, envCommitLabel, tagIsCommit, showTagsAsVersion, type AppCodeEnv, type AppCodeWorkloadRef } from "../../utils/app-code";
+import { commitRepoLabel, envCommitLabel, tagIsCommit, showTagsAsVersion, type AppCodeEnv, type AppCodeWorkloadRef, type GitOpsManager } from "../../utils/app-code";
 import {
   ProvenanceBadge,
   ClassBadge,
@@ -1265,7 +1265,7 @@ function ApplicationWorkspace({
           ringTruncated={historyRingTruncated}
           retentionNote={historyRetentionNote}
           workloads={workloads}
-          gitops={(history?.sourceRef ?? deploymentSource)?.type === "gitops"}
+          gitopsManager={gitOpsManagerOfSource(history?.sourceRef ?? deploymentSource)}
           onSelectWorkload={onSelectWorkload}
           onNavigateToResource={onNavigateToResource}
           onRangeChange={onHistoryRangeChange}
@@ -2573,15 +2573,15 @@ function ApplicationHistoryView({
   ringTruncated,
   retentionNote,
   workloads,
-  gitops = false,
+  gitopsManager,
   onSelectWorkload,
   onNavigateToResource,
   onRangeChange,
   onOpenTimeline,
   onOpenSource,
 }: {
-  /** The app is delivered by Argo CD or Flux: a kubectl image edit didn't come from Git. */
-  gitops?: boolean;
+  /** The app's GitOps manager (Argo CD or Flux): image edits by any other client are flagged. */
+  gitopsManager?: GitOpsManager;
   history?: AppHistory;
   sourceLoading?: boolean;
   sourceError?: boolean;
@@ -2766,7 +2766,7 @@ function ApplicationHistoryView({
                   <ApplicationHistoryLine
                     key={item.id}
                     item={item}
-                    gitops={gitops}
+                    gitopsManager={gitopsManager}
                     workloads={workloads}
                     onSelectWorkload={onSelectWorkload}
                     onNavigateToResource={onNavigateToResource}
@@ -2823,14 +2823,14 @@ function ApplicationHistoryView({
 
 function ApplicationHistoryLine({
   item,
-  gitops = false,
+  gitopsManager,
   workloads,
   onSelectWorkload,
   onNavigateToResource,
   onOpenSource,
 }: {
   item: ApplicationHistoryItem;
-  gitops?: boolean;
+  gitopsManager?: GitOpsManager;
   workloads: AppWorkload[];
   onSelectWorkload: (workload: AppWorkload) => void;
   onNavigateToResource?: (resource: ResourceRef) => void;
@@ -2920,7 +2920,7 @@ function ApplicationHistoryLine({
             <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
             {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
             {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
-            {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+            {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
             {change.approximateTime && <ApproximateTimeMarker />}
           </div>
         ))}

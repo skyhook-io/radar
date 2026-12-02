@@ -99,9 +99,30 @@ describe('CodeChangeBadge', () => {
 })
 
 describe('CodeSetterNote', () => {
-  it('says who set the image, and flags a kubectl edit on a GitOps app', () => {
-    expect(renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'argocd-controller', by: 'argocd' }} />)).toContain('image set by Argo CD')
-    expect(renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-set', by: 'kubectl' }} gitops />)).toContain('image set with kubectl, not from Git')
-    expect(renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-set', by: 'kubectl' }} />)).not.toContain('not from Git')
+  it('says who set the image, and flags edits outside the workload GitOps manager in amber', () => {
+    const argo = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'argocd-controller', by: 'argocd' }} gitopsManager="argocd" />)
+    expect(argo).toContain('image set by Argo CD')
+    expect(argo).not.toContain('amber')
+
+    const argoCsa = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'argocd-application-controller', by: 'argocd' }} gitopsManager="argocd" />)
+    expect(argoCsa).toContain('image set by Argo CD')
+    expect(argoCsa).not.toContain('amber')
+
+    const kubectlOnArgo = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-set', by: 'kubectl' }} gitopsManager="argocd" />)
+    expect(kubectlOnArgo).toContain('image set outside Argo CD (kubectl)')
+    expect(kubectlOnArgo).toContain('amber')
+
+    const helmOnFlux = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'helm', by: 'helm' }} gitopsManager="fluxcd" />)
+    expect(helmOnFlux).toContain('image set outside Flux (helm)')
+    expect(helmOnFlux).toContain('amber')
+
+    const k9sOnArgo = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'k9s', by: 'other' }} gitopsManager="argocd" />)
+    expect(k9sOnArgo).toContain('image set outside Argo CD (k9s)')
+    expect(k9sOnArgo).toContain('amber')
+
+    const plainKubectl = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-set', by: 'kubectl' }} />)
+    expect(plainKubectl).toContain('image set by kubectl')
+    expect(plainKubectl).not.toContain('outside')
+    expect(plainKubectl).not.toContain('amber')
   })
 })

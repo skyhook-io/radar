@@ -398,8 +398,8 @@ describe('WorkloadSourceSection', () => {
       expect(lines).toHaveLength(2)
       expect(lines[0].textContent).toContain('running since 3h ago')
       expect(lines[0].textContent).toContain('was 8d2a797')
-      expect(lines[0].textContent).toContain('image set with kubectl, not from Git')
-      expect(lines[1].textContent).toBe('was v41·image set by my-operator')
+      expect(lines[0].textContent).toContain('image set outside Argo CD (kubectl)')
+      expect(lines[1].textContent).toBe('was v41·image set outside Argo CD (my-operator)')
       const sinceEl = [...lines[0].querySelectorAll<HTMLElement>('span[tabindex="0"]')].find((el) => el.textContent?.startsWith('running since'))!
       act(() => sinceEl.focus())
       act(() => { vi.advanceTimersByTime(350) })

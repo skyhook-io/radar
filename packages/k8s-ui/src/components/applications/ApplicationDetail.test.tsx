@@ -367,7 +367,7 @@ describe("ApplicationDetail shell", () => {
     expect(html).not.toContain("Current incidents");
   });
 
-  it('flags a kubectl image edit as not from Git in the application timeline of a GitOps app', () => {
+  it('flags an outside-manager image edit in the application timeline of a GitOps app', () => {
     const codeItem = {
       id: 'event:code',
       category: 'change' as const,
@@ -397,10 +397,10 @@ describe("ApplicationDetail shell", () => {
       historyItems: [codeItem],
     }
     const gitops = renderDetail({ ...props, app: { ...app, sourceRef: { type: 'gitops', tool: 'argocd', kind: 'Application', namespace: 'argocd', name: 'checkout' } } })
-    expect(gitops).toContain('image set with kubectl, not from Git')
+    expect(gitops).toContain('image set outside Argo CD (kubectl)')
     const plain = renderDetail({ ...props, app: { ...app, sourceRef: undefined } })
-    expect(plain).toContain('image set with kubectl')
-    expect(plain).not.toContain('not from Git')
+    expect(plain).toContain('image set by kubectl')
+    expect(plain).not.toContain('outside')
   })
 
   it('shows the From ReplicaSet history marker for rebuilt rows in the application timeline', () => {

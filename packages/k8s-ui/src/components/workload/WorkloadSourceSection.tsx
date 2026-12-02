@@ -31,7 +31,7 @@ import { Section } from '../ui/drawer-components'
 import { CommitPill, type CommitPillVariant } from '../code/CommitPill'
 import { CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 import { useRegistryAccessHowTo } from '../code/RegistryAccessContext'
-import { codeSetter, type AppCodeSetter } from '../../utils/app-code'
+import { codeSetter, normalizeGitOpsManager, type AppCodeSetter, type GitOpsManager } from '../../utils/app-code'
 import { stripTrailingSlashes } from '../../utils/url-path'
 
 const DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/workload-source.md'
@@ -447,7 +447,7 @@ const SINCE_FROM: Record<string, string> = {
 
 // What runs now, since when, what ran before, and who set the image. Each
 // piece shows only when the server sent it (an older Radar sends none).
-function RunningSinceLine({ row, setBy, gitops }: { row: WorkloadImageSource; setBy?: AppCodeSetter; gitops: boolean }) {
+function RunningSinceLine({ row, setBy, gitopsManager }: { row: WorkloadImageSource; setBy?: AppCodeSetter; gitopsManager?: GitOpsManager }) {
   const since = row.runningSince && Number.isFinite(Date.parse(row.runningSince)) ? row.runningSince : undefined
   const prev = row.previous
   const curRev = row.source.revision && !row.source.revision.suspect ? row.source.revision.value.toLowerCase() : undefined
@@ -478,7 +478,7 @@ function RunningSinceLine({ row, setBy, gitops }: { row: WorkloadImageSource; se
   } else if (prevText && prevText !== 'image') {
     pieces.push(<span key="was">was <span className="font-mono">{prevText}</span></span>)
   }
-  if (setBy) pieces.push(<CodeSetterNote key="set" setBy={setBy} gitops={gitops} />)
+  if (setBy) pieces.push(<CodeSetterNote key="set" setBy={setBy} gitopsManager={gitopsManager} />)
   if (pieces.length === 0) return null
   return (
     <div data-running-since="" className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-theme-text-tertiary">
@@ -498,7 +498,7 @@ function ImageSourceRow({
   showPlatform,
   showLatestRun,
   setBy,
-  gitops = false,
+  gitopsManager,
 }: {
   row: WorkloadImageSource
   showPodCount: boolean
@@ -506,8 +506,8 @@ function ImageSourceRow({
   showLatestRun: boolean
   /** Who set this container's image, on its first row only. */
   setBy?: AppCodeSetter
-  /** The workload has an Argo CD or Flux manager. */
-  gitops?: boolean
+  /** The workload's GitOps manager (Argo CD or Flux). */
+  gitopsManager?: GitOpsManager
 }) {
   const isSecondary = row.kind !== 'container'
   const kindBadge = CONTAINER_KIND_BADGE[row.kind]
@@ -645,7 +645,7 @@ function ImageSourceRow({
         </div>
       ))}
 
-      <RunningSinceLine row={row} setBy={setBy} gitops={gitops} />
+      <RunningSinceLine row={row} setBy={setBy} gitopsManager={gitopsManager} />
 
       {unpairedMessage && (
         <div className="text-xs text-theme-text-tertiary">
@@ -1120,7 +1120,7 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
   const isBatchWorkload = BATCH_WORKLOAD_KINDS.has(state.data.workload.kind)
   const showBatchSampleNote = isBatchWorkload && orderedImages.length > 0
   const hasDeployment = Boolean(state.data.deployment)
-  const gitopsManaged = state.data.deployment?.tool === 'argocd' || state.data.deployment?.tool === 'fluxcd'
+  const gitopsManager = normalizeGitOpsManager(state.data.deployment?.tool)
 
   return (
     <div className="space-y-2.5">
@@ -1137,7 +1137,7 @@ function SourceBody({ state }: { state: WorkloadSourceState }) {
               showPlatform={Boolean(row.digest && (containerDigestCounts.get(`${row.container}:${row.digest}`) ?? 0) > 1)}
               showLatestRun={isBatchWorkload}
               setBy={orderedImages.findIndex((r) => r.container === row.container) === index ? codeSetter(state.data.imageSetBy?.[row.container]?.manager) : undefined}
-              gitops={gitopsManaged}
+              gitopsManager={gitopsManager}
             />
           ))}
           <CommitHowTo rows={orderedImages} />

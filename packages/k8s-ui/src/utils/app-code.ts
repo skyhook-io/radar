@@ -562,23 +562,79 @@ export interface AppCodeSide {
   unverified?: { value: string; suspect: string }
 }
 
+export type GitOpsManager = 'argocd' | 'flux'
+
+export function normalizeGitOpsManager(tool: string | undefined | null): GitOpsManager | undefined {
+  if (!tool) return undefined
+  const t = tool.toLowerCase()
+  if (t === 'argocd') return 'argocd'
+  if (t === 'flux' || t === 'fluxcd') return 'flux'
+  return undefined
+}
+
+const GITOPS_MANAGER_LABEL: Record<GitOpsManager, string> = {
+  argocd: 'Argo CD',
+  flux: 'Flux',
+}
+
 /** Who last wrote the container's image in the workload's template when Radar
  *  saw the change (the field manager), and what that means to a reader. */
 export interface AppCodeSetter {
   manager: string
-  by: 'argocd' | 'flux' | 'helm' | 'kubectl' | 'other'
+  by: 'argocd' | 'flux' | 'helm' | 'kubectl' | 'radar' | 'other'
+  /** Human-readable client label for UI copy (e.g. "Argo CD", "Flux", "kubectl", "helm", "Radar", or raw manager). */
+  client?: string
+}
+
+const SETTER_CLIENT_BY_KIND: Partial<Record<AppCodeSetter['by'], string>> = {
+  argocd: 'Argo CD',
+  flux: 'Flux',
+  helm: 'helm',
+  kubectl: 'kubectl',
+  radar: 'Radar',
 }
 
 export function codeSetter(manager: string | undefined): AppCodeSetter | undefined {
   if (!manager) return undefined
   const m = manager.toLowerCase()
-  const by: AppCodeSetter['by'] =
-    m.startsWith('argocd') ? 'argocd'
-      : m === 'kustomize-controller' || m === 'helm-controller' ? 'flux'
-        : m === 'helm' ? 'helm'
-          : m.startsWith('kubectl') ? 'kubectl'
-            : 'other'
-  return { manager, by }
+  if (m === 'argocd-controller' || m === 'argocd-application-controller' || m.startsWith('argocd')) {
+    return { manager, by: 'argocd', client: 'Argo CD' }
+  }
+  if (m === 'kustomize-controller' || m === 'helm-controller') {
+    return { manager, by: 'flux', client: 'Flux' }
+  }
+  if (m === 'helm') {
+    return { manager, by: 'helm', client: 'helm' }
+  }
+  if (m === 'radar' || m === 'kubectl-radar') {
+    return { manager, by: 'radar', client: 'Radar' }
+  }
+  if (m.startsWith('kubectl')) {
+    return { manager, by: 'kubectl', client: 'kubectl' }
+  }
+  return { manager, by: 'other', client: manager }
+}
+
+/** Wording and alert state for who set a workload's image.
+ *  When a GitOps manager owns the workload and any other client set the image,
+ *  returns "image set outside <Manager> (<client>)" with outsideManager=true;
+ *  otherwise "image set by <client>". */
+export function codeSetterDisplay(
+  setBy: AppCodeSetter,
+  gitopsManager?: GitOpsManager | 'fluxcd' | null,
+): { text: string; outsideManager: boolean } {
+  const client = setBy.client ?? SETTER_CLIENT_BY_KIND[setBy.by] ?? setBy.manager
+  const manager = normalizeGitOpsManager(gitopsManager)
+  if (manager && setBy.by !== manager) {
+    return {
+      text: `image set outside ${GITOPS_MANAGER_LABEL[manager]} (${client})`,
+      outsideManager: true,
+    }
+  }
+  return {
+    text: `image set by ${client}`,
+    outsideManager: false,
+  }
 }
 
 export interface AppCodeChange {

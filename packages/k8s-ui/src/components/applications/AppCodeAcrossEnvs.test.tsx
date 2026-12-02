@@ -476,7 +476,7 @@ describe('ApplicationDeploys code rows', () => {
     expect(html).toContain('Code rows are recorded while Radar runs.')
   })
 
-  it('nests a change Argo CD set under the sync before it, and marks a kubectl change as not from Git', () => {
+  it('nests a change Argo CD set under the sync before it, and marks a kubectl change as outside Argo CD', () => {
     const argo: AppCodeChange = { ...change, id: 'c-argo', timestamp: '2026-11-23T22:38:00Z', setBy: { manager: 'argocd-controller', by: 'argocd' } }
     const manual: AppCodeChange = { ...change, id: 'c-kubectl', timestamp: '2026-11-23T22:50:00Z', setBy: { manager: 'kubectl-set', by: 'kubectl' } }
     const rebuilt: AppCodeChange = { ...change, id: 'c-rs', timestamp: '2026-11-20T10:00:00Z', reconstructed: true, from: [{ image: 'ghcr.io/acme/api:v41' }], to: { image: 'ghcr.io/acme/api:v42' } }
@@ -488,7 +488,7 @@ describe('ApplicationDeploys code rows', () => {
       />,
     )
     const text = el.textContent ?? ''
-    expect(text).toContain('image set with kubectl, not from Git')
+    expect(text).toContain('image set outside Argo CD (kubectl)')
     expect(text).toContain('image set by Argo CD')
     expect(text).toContain('From ReplicaSet history')
     // A rebuilt row names its images by tag in the change badge.

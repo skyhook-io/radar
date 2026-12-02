@@ -21,7 +21,7 @@ import { Collapse, CollapseChevron } from '../ui/Collapse'
 import { DURATION_DISCLOSURE, prefersReducedMotion } from '../../utils/animation'
 import { DiffViewer, DiffBadge } from './DiffViewer'
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from '../code/CodeChangeBadge'
-import { codeChangesOfEvent, type AppCodeChange } from '../../utils/app-code'
+import { codeChangesOfEvent, type AppCodeChange, type GitOpsManager } from '../../utils/app-code'
 import { formatRepoDisplayName } from '../../utils/git-provider-urls'
 import { TimelineToolbar } from './TimelineToolbar'
 import {
@@ -117,9 +117,9 @@ export interface TimelineListProps {
   // events were deleted). Drawn as one divider in the list at that time, and
   // only when something older than it is listed.
   historyBoundary?: TimelineHistoryBoundary
-  // Every listed workload is delivered by Argo CD or Flux, so a code change
-  // whose image was set with kubectl says it didn't come from Git.
-  gitopsManaged?: boolean
+  // Every listed workload is delivered by this GitOps manager, so a code change
+  // set by any other client is flagged as outside the manager.
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
 export interface TimelineHistoryBoundary {
@@ -203,7 +203,7 @@ const TIME_RANGES: { value: TimeRange; label: string }[] = [
   { value: 'all', label: 'All' },
 ]
 
-export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource, historyBoundary, gitopsManaged = false }: TimelineListProps) {
+export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasLimitedAccess, namespaces, onViewChange, currentView = 'list', onResourceClick, initialFilter, initialTimeRange, rangeOptions = TIME_RANGES, hideRangeSelector = false, showDeleted: showDeletedProp, onShowDeletedChange, search: searchProp, onSearchChange, activityFilter: activityFilterProp, onActivityFilterChange, kindFilter: kindFilterProp, onKindFilterChange, onVisibleWindowChange, scrollToMs, compact = false, selectedEventId, onSelectEvent, truncatedAt, isTruncated, truncationMessage, showRoutine = false, onShowRoutineChange, routineEvents, foldPerResource, historyBoundary, gitopsManager }: TimelineListProps) {
   const [searchInternal, setSearchInternal] = useState('')
   const searchTerm = searchProp ?? searchInternal
   const setSearchTerm = onSearchChange ?? setSearchInternal
@@ -853,8 +853,8 @@ export function TimelineList({ events, isLoading, onRefresh, onQueryChange, hasL
   const toggleExpanded = useCallback((id: string) => setExpandedItem((previous) => (previous === id ? null : id)), [])
   // Rows are memoized on this, so Virtuoso's measuring re-renders skip the cards.
   const rowContext = useMemo<RowContext>(() => ({
-    expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManaged,
-  }), [expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManaged])
+    expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager,
+  }), [expandedItem, toggleExpanded, onResourceClick, compact, selectedEventId, onSelectEvent, foldMotion, isFoldOpen, toggleFold, gitopsManager])
 
   return (
     <div className="flex flex-col h-full w-full">
@@ -987,7 +987,7 @@ interface RowContext {
   foldMotion: ReadonlyMap<string, 'opening' | 'closing'>
   isFoldOpen: (key: string) => boolean
   toggleFold: (key: string) => void
-  gitopsManaged: boolean
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
 const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: ListRow; first: boolean; context: RowContext }) {
@@ -1001,7 +1001,7 @@ const TimelineRow = memo(function TimelineRow({ row, first, context }: { row: Li
       compact={compact}
       selected={selectedEventId === item.id}
       onSelect={() => onSelectEvent?.(selectedEventId === item.id ? null : item.id)}
-      gitopsManaged={context.gitopsManaged}
+      gitopsManager={context.gitopsManager}
     />
   )
   if (row.type === 'marker') return <HistoryStartDivider boundary={row.boundary} />
@@ -1094,12 +1094,12 @@ interface ActivityCardProps {
   compact?: boolean
   selected?: boolean
   onSelect?: () => void
-  gitopsManaged?: boolean
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
 // A running-code row's collapsed summary: the change badge where other rows
 // show their diff chip, so a code change stands out from a field change.
-function RunningCodeChips({ changes, gitops }: { changes: AppCodeChange[]; gitops: boolean }) {
+function RunningCodeChips({ changes, gitopsManager }: { changes: AppCodeChange[]; gitopsManager?: GitOpsManager | 'fluxcd' }) {
   const several = changes.length > 1
   return (
     <>
@@ -1110,7 +1110,7 @@ function RunningCodeChips({ changes, gitops }: { changes: AppCodeChange[]; gitop
           <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
           {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
           {change.reconstructed && <span className="badge-sm bg-theme-elevated text-theme-text-secondary">From ReplicaSet history</span>}
-          {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+          {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
           {change.approximateTime && <ApproximateTimeMarker />}
         </span>
       ))}
@@ -1118,7 +1118,7 @@ function RunningCodeChips({ changes, gitops }: { changes: AppCodeChange[]; gitop
   )
 }
 
-function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, selected, onSelect, gitopsManaged = false }: ActivityCardProps) {
+function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, selected, onSelect, gitopsManager }: ActivityCardProps) {
   const codeChanges = useMemo(() => codeChangesOfEvent(item), [item])
   const isChange = isChangeEvent(item)
   const isHistorical = isHistoricalEvent(item)
@@ -1234,7 +1234,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
                   <span className="text-sm font-medium text-theme-text-primary">
                     {isHistorical && item.reason && codeChanges.length === 0 ? item.reason : item.eventType}
                   </span>
-                  {item.diff && (codeChanges.length > 0 ? <RunningCodeChips changes={codeChanges} gitops={gitopsManaged} /> : <DiffBadge diff={item.diff} />)}
+                  {item.diff && (codeChanges.length > 0 ? <RunningCodeChips changes={codeChanges} gitopsManager={gitopsManager} /> : <DiffBadge diff={item.diff} />)}
                   {item.healthState && item.healthState !== 'unknown' && (
                     <span className={clsx('badge-sm', getHealthBadgeColor(item.healthState))}>
                       {item.healthState}
@@ -1287,7 +1287,7 @@ function ActivityCard({ item, expanded, onToggle, onResourceClick, compact, sele
           <Collapse open={expanded} mountLazily>
             <div className="mt-3 pt-3 border-t-subtle">
               <div className="text-xs text-theme-text-tertiary mb-2">Changes:</div>
-              <DiffViewer diff={item.diff} gitopsManaged={gitopsManaged} />
+              <DiffViewer diff={item.diff} gitopsManager={gitopsManager} />
             </div>
           </Collapse>
         )}

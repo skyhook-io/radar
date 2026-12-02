@@ -53,6 +53,7 @@ import { refToSelectedResource, pluralToKind, knownKindForPluralWithGroup, kindT
 import { jobSetMemberRunKey, neighborhoodFor, seedNodeIds, topologyNodeResourceKind } from '../../utils/topology-neighborhood'
 import { TopologyGraph } from '../topology/TopologyGraph'
 import { gitOpsOwnerFromRelationships, managerChipCoversGroup, managerChipPresentation, managerListing, type GitOpsOwnerRef } from '../../utils/gitops-owner'
+import { normalizeGitOpsManager, type GitOpsManager } from '../../utils/app-code'
 import { gitOpsRouteForResource } from '../../utils/gitops-route'
 import { buildResourceHierarchy, getAllEventsFromHierarchy, isProblematicEvent, type ResourceLane } from '../../utils/resource-hierarchy'
 import { TimelineSwimlanes, type TimeWindow } from '../timeline/TimelineSwimlanes'
@@ -1640,7 +1641,7 @@ export function WorkloadView({
                   : `Changes to this ${displayKindName(apiKind, resource?.kind)}.`}
                 incomplete={historyIncomplete}
                 historyCoverage={historyCoverage}
-                gitopsManaged={Boolean(gitopsOwner) && !helmOwner}
+                gitopsManager={!helmOwner && gitopsOwner ? normalizeGitOpsManager(gitopsOwner.tool) : undefined}
                 historyGaps={historyGaps}
                 error={historyError}
                 onRetry={onRetryHistory}
@@ -1955,7 +1956,7 @@ function EventsTab({
   incomplete,
   historyCoverage,
   historyGaps,
-  gitopsManaged = false,
+  gitopsManager,
   error,
   onRetry,
   selectedEventId,
@@ -1975,7 +1976,7 @@ function EventsTab({
   incomplete?: boolean
   historyCoverage?: WorkloadHistoryCoverage | null
   historyGaps?: ReadGap[] | null
-  gitopsManaged?: boolean
+  gitopsManager?: GitOpsManager
   error?: Error | null
   onRetry?: () => void
   selectedEventId: string | null
@@ -2242,7 +2243,7 @@ function EventsTab({
               compact
               events={cleanEvents}
               historyBoundary={historyBoundary ?? undefined}
-              gitopsManaged={gitopsManaged}
+              gitopsManager={gitopsManager}
               isLoading={false}
               onResourceClick={onResourceClick}
               selectedEventId={selectedEventId}

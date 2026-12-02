@@ -1,6 +1,6 @@
 import { clsx } from 'clsx'
 import { ExternalLink, GitCommitHorizontal } from 'lucide-react'
-import { buildCommitCompareUrl, repoIdentity, type AppCodeSetter, type AppCodeSide } from '../../utils/app-code'
+import { buildCommitCompareUrl, codeSetterDisplay, repoIdentity, type AppCodeSetter, type AppCodeSide, type GitOpsManager } from '../../utils/app-code'
 import { buildCommitBrowseUrl, shortCommitSha } from '../../utils/git-provider-urls'
 import { CHIP, CHIP_TONE } from '../../utils/applications'
 import { Tooltip } from '../ui/Tooltip'
@@ -147,17 +147,13 @@ export function ApproximateTimeMarker() {
   )
 }
 
-const SETTER_NAME: Record<string, string> = { argocd: 'Argo CD', flux: 'Flux', helm: 'Helm' }
-
-/** Who set the image the change runs. `gitops` marks a kubectl edit on an app
- *  a GitOps tool manages, where the edit didn't come from Git. */
-export function CodeSetterNote({ setBy, gitops = false }: { setBy: AppCodeSetter; gitops?: boolean }) {
-  if (setBy.by === 'kubectl') {
-    return gitops ? (
-      <span className={`${CHIP} ${CHIP_TONE.amber}`}>image set with kubectl, not from Git</span>
-    ) : (
-      <span className="text-xs text-theme-text-tertiary">image set with kubectl</span>
-    )
-  }
-  return <span className="text-xs text-theme-text-tertiary">image set by {SETTER_NAME[setBy.by] ?? setBy.manager}</span>
+/** Who set the image the change runs. `gitopsManager` flags any setter other
+ *  than the workload's GitOps manager in amber. */
+export function CodeSetterNote({ setBy, gitopsManager }: { setBy: AppCodeSetter; gitopsManager?: GitOpsManager | 'fluxcd' | null }) {
+  const { text, outsideManager } = codeSetterDisplay(setBy, gitopsManager)
+  return outsideManager ? (
+    <span className={`${CHIP} ${CHIP_TONE.amber}`}>{text}</span>
+  ) : (
+    <span className="text-xs text-theme-text-tertiary">{text}</span>
+  )
 }

@@ -3,7 +3,7 @@ import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } 
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
-import type { AppCodeChange, AppCodeSetter } from "../../utils/app-code";
+import { normalizeGitOpsManager, type AppCodeChange, type GitOpsManager } from "../../utils/app-code";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { Tooltip } from "../ui/Tooltip";
@@ -122,7 +122,7 @@ export function DeliveryRecord({ record, source, onOpenSource, codeNote }: {
   );
 }
 
-export function CodeChangeRow({ change, multiWorkload, showContainer = false, gitops = false, nested = false }: { change: AppCodeChange; multiWorkload?: boolean; showContainer?: boolean; gitops?: boolean; nested?: boolean }) {
+export function CodeChangeRow({ change, multiWorkload, showContainer = false, gitopsManager, nested = false }: { change: AppCodeChange; multiWorkload?: boolean; showContainer?: boolean; gitopsManager?: GitOpsManager; nested?: boolean }) {
   const repo = change.to.repository ? formatRepoDisplayName(change.to.repository) : "";
   return (
     <div className={`flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-theme-border bg-theme-elevated/40 py-3 text-sm last:border-0 ${nested ? "ml-8 border-l-2 pl-3 pr-4" : "px-4"}`}>
@@ -135,7 +135,7 @@ export function CodeChangeRow({ change, multiWorkload, showContainer = false, gi
         </span>
       )}
       {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
-      {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+      {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
       {change.approximateTime && <ApproximateTimeMarker />}
       <time dateTime={change.timestamp} className="ml-auto text-xs text-theme-text-tertiary">
         {change.approximateTime ? "after " : ""}{new Date(change.timestamp).toLocaleString()}
@@ -144,9 +144,14 @@ export function CodeChangeRow({ change, multiWorkload, showContainer = false, gi
   );
 }
 
-function managerOf(source: AppSourceRef): AppCodeSetter["by"] | undefined {
-  if (source.type !== "gitops") return undefined;
-  return source.tool === "argocd" ? "argocd" : source.tool === "fluxcd" ? "flux" : undefined;
+export function gitOpsManagerOfSource(source: AppSourceRef | undefined): GitOpsManager | undefined {
+  if (!source || source.type !== "gitops") return undefined;
+  const fromTool = normalizeGitOpsManager(source.tool);
+  if (fromTool) return fromTool;
+  const kind = source.kind.toLowerCase();
+  if (kind === "application") return "argocd";
+  if (kind === "kustomization" || kind === "helmrelease") return "flux";
+  return undefined;
 }
 
 type DeployGroup =
@@ -177,7 +182,7 @@ function isQualifyingDelivery(record: AppHistoryAnchor): boolean {
 // sometimes stamp a delivery when it finishes, after its Pods started), with
 // no other delivery or outside change between them. Everything else stands
 // alone, so the list stays in time order.
-function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefined): DeployGroup[] {
+function groupBySync(items: DeployItem[], manager: GitOpsManager | undefined): DeployGroup[] {
   const attachedTo = new Map<number, number>();
   if (manager) {
     items.forEach((item, ci) => {
@@ -255,7 +260,7 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     }),
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
-  const manager = managerOf(source);
+  const manager = gitOpsManagerOfSource(source);
   const boundaryAt = historyBoundary && Number.isFinite(historyBoundary.atMs) ? historyBoundary.atMs : undefined;
   const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
     if (!manager || !group.record) return undefined;
@@ -288,10 +293,10 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
           ) : row.group.record ? (
           <div key={row.group.record.key}>
             <DeliveryRecord record={row.group.record.record} source={source} onOpenSource={onOpenSource} codeNote={row.note} />
-            {row.group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops nested />)}
+            {row.group.nested.map((c) => <CodeChangeRow key={c.key} change={c.change} multiWorkload={multiWorkload} showContainer={showContainer} gitopsManager={manager} nested />)}
           </div>
         ) : (
-          <CodeChangeRow key={row.group.code!.key} change={row.group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitops={source.type === "gitops"} />
+          <CodeChangeRow key={row.group.code!.key} change={row.group.code!.change} multiWorkload={multiWorkload} showContainer={showContainer} gitopsManager={manager} />
         );
           if (!firstOlder) return node;
           return [

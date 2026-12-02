@@ -2,18 +2,18 @@ import { memo } from 'react'
 import { clsx } from 'clsx'
 import { ArrowRight, EyeOff, Plus, Minus, RefreshCw } from 'lucide-react'
 import type { DiffInfo, FieldChange } from '../../types'
-import { codeSideUnknownText, parseRunningCodeField, type RunningCodeFieldChange } from '../../utils/app-code'
+import { codeSideUnknownText, parseRunningCodeField, type GitOpsManager, type RunningCodeFieldChange } from '../../utils/app-code'
 import { formatRepoDisplayName } from '../../utils/git-provider-urls'
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote, codeSideText } from '../code/CodeChangeBadge'
 
 interface DiffViewerProps {
   diff: DiffInfo
   compact?: boolean
-  /** The workload is delivered by Argo CD or Flux (see CodeSetterNote). */
-  gitopsManaged?: boolean
+  /** The workload's GitOps manager (see CodeSetterNote). */
+  gitopsManager?: GitOpsManager | 'fluxcd'
 }
 
-export const DiffViewer = memo(function DiffViewer({ diff, compact = false, gitopsManaged = false }: DiffViewerProps) {
+export const DiffViewer = memo(function DiffViewer({ diff, compact = false, gitopsManager }: DiffViewerProps) {
   if (!diff || diff.fields.length === 0) {
     return null
   }
@@ -43,7 +43,7 @@ export const DiffViewer = memo(function DiffViewer({ diff, compact = false, gito
           row.kind === 'keys' ? (
             <KeyListRow key={`${row.field}-${idx}`} row={row} />
           ) : row.kind === 'running' ? (
-            <RunningCodeRow key={`${row.field.path}-${idx}`} change={row.change} gitops={gitopsManaged} />
+            <RunningCodeRow key={`${row.field.path}-${idx}`} change={row.change} gitopsManager={gitopsManager} />
           ) : (
             <FieldChangeRow key={`${row.field.path}-${idx}`} field={row.field} />
           ),
@@ -246,7 +246,7 @@ function formatValue(value: unknown): string {
 // A recorded change of a container's running code: the same badge the
 // application's Deploys tab shows, who set the image, and why a side names no
 // verified commit.
-function RunningCodeRow({ change, gitops }: { change: RunningCodeFieldChange; gitops: boolean }) {
+function RunningCodeRow({ change, gitopsManager }: { change: RunningCodeFieldChange; gitopsManager?: GitOpsManager | 'fluxcd' }) {
   // The badge shows the first old side and a count; expanded, every recorded
   // old side is named, with why its commit isn't known.
   const several = change.from.length > 1
@@ -270,7 +270,7 @@ function RunningCodeRow({ change, gitops }: { change: RunningCodeFieldChange; gi
         {change.to.repository && (
           <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>
         )}
-        {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
+        {change.setBy && <CodeSetterNote setBy={change.setBy} gitopsManager={gitopsManager} />}
         {change.reconstructed && <span className="text-xs text-theme-text-tertiary">from ReplicaSet history</span>}
         {change.approximateTime && <ApproximateTimeMarker />}
       </div>

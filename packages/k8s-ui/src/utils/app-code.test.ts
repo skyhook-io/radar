@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
 import {
   appCodeChangesFromEvents,
+  codeSetter,
+  codeSetterDisplay,
   codeSideUnknownText,
   showTagsAsVersion,
   tagIsCommit,
@@ -358,5 +360,47 @@ describe('running since', () => {
     }], [{ kind: 'Deployment', group: 'apps', namespace: 'p', name: 'api' }])
     expect(changes[0].approximateTime).toBe(true)
     expect(changes[0].reconstructed).toBe(true)
+  })
+})
+
+describe('codeSetter and codeSetterDisplay', () => {
+  it('maps known and arbitrary field managers to client labels and flags outside-manager edits', () => {
+    // Both Argo CD manager names resolve as Argo CD.
+    for (const mgr of ['argocd-controller', 'argocd-application-controller']) {
+      const s = codeSetter(mgr)!
+      expect(s).toEqual({ manager: mgr, by: 'argocd', client: 'Argo CD' })
+      expect(codeSetterDisplay(s, 'argocd')).toEqual({ text: 'image set by Argo CD', outsideManager: false })
+      expect(codeSetterDisplay(s, 'flux')).toEqual({ text: 'image set outside Flux (Argo CD)', outsideManager: true })
+      expect(codeSetterDisplay(s)).toEqual({ text: 'image set by Argo CD', outsideManager: false })
+    }
+
+    // Flux controllers resolve as Flux.
+    for (const mgr of ['kustomize-controller', 'helm-controller']) {
+      const s = codeSetter(mgr)!
+      expect(s).toEqual({ manager: mgr, by: 'flux', client: 'Flux' })
+      expect(codeSetterDisplay(s, 'fluxcd')).toEqual({ text: 'image set by Flux', outsideManager: false })
+      expect(codeSetterDisplay(s, 'argocd')).toEqual({ text: 'image set outside Argo CD (Flux)', outsideManager: true })
+    }
+
+    // Any client other than the GitOps manager is flagged in amber as outside <Manager> (<client>).
+    const cases: Array<[string, string, string]> = [
+      ['kubectl-client-side-apply', 'kubectl', 'kubectl'],
+      ['kubectl-set', 'kubectl', 'kubectl'],
+      ['helm', 'helm', 'helm'],
+      ['k9s', 'other', 'k9s'],
+      ['radar', 'radar', 'Radar'],
+      ['kubectl-radar', 'radar', 'Radar'],
+      ['my-operator', 'other', 'my-operator'],
+    ]
+    for (const [raw, by, client] of cases) {
+      const s = codeSetter(raw)!
+      expect(s).toEqual({ manager: raw, by, client })
+      expect(codeSetterDisplay(s, 'argocd')).toEqual({ text: `image set outside Argo CD (${client})`, outsideManager: true })
+      expect(codeSetterDisplay(s, 'fluxcd')).toEqual({ text: `image set outside Flux (${client})`, outsideManager: true })
+      expect(codeSetterDisplay(s)).toEqual({ text: `image set by ${client}`, outsideManager: false })
+    }
+
+    expect(codeSetter(undefined)).toBeUndefined()
+    expect(codeSetter('')).toBeUndefined()
   })
 })
