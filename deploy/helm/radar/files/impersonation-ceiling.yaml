@@ -45,6 +45,11 @@ read:
     - groups: [""]
       resources: ["nodes"]
       verbs: [get, list]
+    # Namespace detail and the read before an allowed namespace delete
+    # (internal/mcp/tools_delete.go:181). Radar's own cache lists them already.
+    - groups: [""]
+      resources: ["namespaces"]
+      verbs: [get, list]
     # Node usage (internal/server/node_metrics.go:44).
     - groups: ["metrics.k8s.io"]
       resources: ["nodes"]

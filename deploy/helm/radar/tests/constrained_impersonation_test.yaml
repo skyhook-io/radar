@@ -624,3 +624,14 @@ tests:
           pattern: "Constrained impersonation: profile operate, tiers: shell\\."
       - matchRegexRaw:
           pattern: "Constrained mode only holds if nothing else grants Radar's service account impersonation or admin rights\\. Check: kubectl auth can-i impersonate users --as=system:serviceaccount:radar:radar"
+
+  - it: read can get and list namespaces, so a delete Radar may send can read its target first
+    template: templates/clusterrole-impersonation.yaml
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["namespaces"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
