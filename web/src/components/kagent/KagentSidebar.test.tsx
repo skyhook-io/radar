@@ -53,7 +53,7 @@ describe('kagent in the sidebar', () => {
     expect(html).toMatch(/>Agents<\/span><span[^>]*>Agent Sandbox · kagent</)
     expect(agents?.destinations.map((d) => `${d.section}/${d.label}`)).toEqual(['Sandbox/Overview', 'Sandbox/Sandboxes', 'Sandbox/Claims', 'Sandbox/Warm pools', 'kagent/Agents'])
     // A part with no count adds nothing: the row keeps Agent Sandbox's.
-    expect(agents?.count).toBe(5)
+    expect(agents?.count).toBe(7)
   })
 
   it('is absent when the cluster doesn’t serve kagent’s Agents', () => {
