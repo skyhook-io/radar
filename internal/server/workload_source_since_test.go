@@ -410,11 +410,8 @@ func TestWorkloadSource_RebuiltRunningSinceRequiresGetReplicaSets(t *testing.T) 
 		}
 
 		allowed := readSource(t, env, "with-rs").Images[0]
-		if allowed.RunningSince != rebuiltAt.Format(time.RFC3339) || allowed.RunningSinceFrom != images.RunningSinceRecorded {
-			t.Fatalf("with-rs runningSince = %q from %q, want %q recorded", allowed.RunningSince, allowed.RunningSinceFrom, rebuiltAt.Format(time.RFC3339))
-		}
-		if allowed.Previous == nil || allowed.Previous.Digest != prevDigest || allowed.Previous.Revision != sinceTestOldRevision {
-			t.Fatalf("with-rs previous = %+v, want prev digest/revision", allowed.Previous)
+		if allowed.RunningSince != "" || allowed.RunningSinceFrom != "" || allowed.Previous != nil {
+			t.Fatalf("with-rs must not populate runningSince/previous from rebuilt row: %+v", allowed)
 		}
 	})
 

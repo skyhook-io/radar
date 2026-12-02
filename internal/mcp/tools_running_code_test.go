@@ -846,20 +846,62 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSetsOverMCP(t *testing.T) {
 			t.Fatalf("%s: handleGetChanges: %v", user, err)
 		}
 		changesBody := extractText(t, changesRes)
-		if strings.Contains(changesBody, "rebuilt-code-marker") != canRS {
-			t.Fatalf("%s: get_changes rebuilt present=%v, want %v: %s", user, !canRS, canRS, changesBody)
+		if strings.Contains(changesBody, "rebuilt-code-marker") {
+			t.Fatalf("%s: get_changes must exclude rebuilt row: %s", user, changesBody)
 		}
 		if !strings.Contains(changesBody, "live-code-marker") {
 			t.Fatalf("%s: get_changes missing live running-code row: %s", user, changesBody)
 		}
 
 		_, resBody := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api", Include: "changes"})
-		if strings.Contains(resBody, "rebuilt-code-marker") != canRS {
-			t.Fatalf("%s: get_resource include=changes rebuilt present=%v, want %v: %s", user, !canRS, canRS, resBody)
+		if strings.Contains(resBody, "rebuilt-code-marker") {
+			t.Fatalf("%s: get_resource include=changes must exclude rebuilt row: %s", user, resBody)
 		}
 		if !strings.Contains(resBody, "live-code-marker") {
 			t.Fatalf("%s: get_resource include=changes missing live running-code row: %s", user, resBody)
 		}
+	}
+
+	// Even when the only row for a container is a non-approximate rebuilt row
+	// whose digest matches the running Pod, MCP runningCode.since stays empty.
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	rebuiltMatchingDigest := timeline.TimelineEvent{
+		ID: "rebuilt-matching-digest", Timestamp: now, Source: timeline.SourceHistorical, ClusterContext: k8s.ActiveClusterContext(),
+		Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: string(dep.UID), EventType: timeline.EventTypeUpdate,
+		Reason: timeline.ReasonRunningCodeChanged,
+		Diff: &timeline.DiffInfo{
+			Fields: []timeline.FieldChange{{
+				Path:     "running.app",
+				OldValue: []k8s.RunningCodeSide{{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)}},
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{
+						Image:  "registry.invalid/acme/api:v2",
+						Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64),
+					},
+					Reconstructed: true,
+				},
+			}},
+		},
+	}
+	if err := timeline.GetStore().Append(context.Background(), rebuiltMatchingDigest); err != nil {
+		t.Fatalf("append rebuiltMatchingDigest: %v", err)
+	}
+	ctx := withRestrictedUser(t, "with-rs-since", []string{"prod"})
+	perms := getPermCache().Get("with-rs-since", nil)
+	for _, verb := range []string{"get", "list"} {
+		perms.SetCanI(verb, "apps", "deployments", "prod", true)
+		perms.SetCanI(verb, "", "pods", "prod", true)
+		perms.SetCanI(verb, "apps", "replicasets", "prod", true)
+	}
+	got, body := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api"})
+	if got.RunningCode == nil || len(got.RunningCode.Containers) != 1 {
+		t.Fatalf("runningCode = %+v, body = %s", got.RunningCode, body)
+	}
+	if got.RunningCode.Containers[0].Since != "" {
+		t.Fatalf("runningCode.since = %q, want empty for rebuilt-only row", got.RunningCode.Containers[0].Since)
 	}
 }
 

@@ -90,7 +90,6 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 		return meaningfulchanges.Viewer{}
 	}
 	canGetPods := map[string]bool{}
-	canGetReplicaSets := map[string]bool{}
 	return meaningfulchanges.Viewer{
 		CanReadPods: func(namespace string) bool {
 			if namespace == "" {
@@ -100,17 +99,6 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 			if !checked {
 				allowed = canReadInNamespace(ctx, "", "pods", namespace, "get")
 				canGetPods[namespace] = allowed
-			}
-			return allowed
-		},
-		CanReadReplicaSets: func(namespace string) bool {
-			if namespace == "" {
-				return false
-			}
-			allowed, checked := canGetReplicaSets[namespace]
-			if !checked {
-				allowed = canReadInNamespace(ctx, "apps", "replicasets", namespace, "get")
-				canGetReplicaSets[namespace] = allowed
 			}
 			return allowed
 		},

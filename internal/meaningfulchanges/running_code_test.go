@@ -175,12 +175,8 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 	if err != nil {
 		t.Fatalf("Recent: %v", err)
 	}
-	if len(res.Changes) != 2 {
-		t.Fatalf("want the rebuilt code change and the status churn, got %+v", res.Changes)
-	}
-	got := res.Changes[0] // ranked above newer status churn, like a live code change
-	if got.Source != "replicaset_history" || got.RankReason != rebuiltCodeRankReason || got.Summary != "api: v41 → v42 (from ReplicaSet history)" {
-		t.Fatalf("rebuilt change = %+v", got)
+	if len(res.Changes) != 1 || res.Changes[0].Summary != "status.readyReplicas: 1 → 2" {
+		t.Fatalf("want only the live status churn (rebuilt historical row excluded), got %+v", res.Changes)
 	}
 
 	// A query for another kind doesn't read rebuilt Deployment rows.
@@ -193,7 +189,7 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 	}
 }
 
-func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
+func TestRecentExcludesAllRebuiltCodeChanges(t *testing.T) {
 	timeline.ResetStore()
 	t.Cleanup(timeline.ResetStore)
 	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
@@ -201,11 +197,11 @@ func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
 	}
 	store := timeline.GetStore()
 	now := time.Now().UTC()
-	row := func(id, oldImage, newImage string, at time.Time, approximate bool) timeline.TimelineEvent {
+	row := func(id, oldImage, newImage string, at time.Time, source timeline.EventSource, approximate bool) timeline.TimelineEvent {
 		return timeline.TimelineEvent{
 			ID:             id,
 			Timestamp:      at,
-			Source:         timeline.SourceHistorical,
+			Source:         source,
 			ClusterContext: k8s.ActiveClusterContext(),
 			Kind:           "Deployment",
 			APIVersion:     "apps/v1",
@@ -222,9 +218,9 @@ func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
 		}
 	}
 	for _, e := range []timeline.TimelineEvent{
-		row("exact", "ghcr.io/acme/api:v41", "ghcr.io/acme/api:v42", now.Add(-3*time.Hour), false),
-		// The newest by row time, but only a lower bound.
-		row("approximate", "ghcr.io/acme/api:v42", "ghcr.io/acme/api:v41", now.Add(-time.Hour), true),
+		row("exact", "ghcr.io/acme/api:v41", "ghcr.io/acme/api:v42", now.Add(-3*time.Hour), timeline.SourceHistorical, false),
+		row("approximate", "ghcr.io/acme/api:v42", "ghcr.io/acme/api:v41", now.Add(-time.Hour), timeline.SourceHistorical, true),
+		row("informer-reconstructed", "ghcr.io/acme/api:v40", "ghcr.io/acme/api:v41", now.Add(-4*time.Hour), timeline.SourceInformer, false),
 	} {
 		if err := store.Append(context.Background(), e); err != nil {
 			t.Fatalf("append %s: %v", e.ID, err)
@@ -235,19 +231,19 @@ func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Recent: %v", err)
 	}
-	if len(res.Changes) != 1 || res.Changes[0].Timestamp != now.Add(-3*time.Hour).Format(time.RFC3339) {
-		t.Fatalf("changes = %+v, want only the exactly timed v41 → v42", res.Changes)
+	if len(res.Changes) != 0 {
+		t.Fatalf("changes = %+v, want all rebuilt rows excluded", res.Changes)
 	}
 	forResource, _, err := RecentForResource(context.Background(), "Deployment", "shop", "api", 24*time.Hour, 10, DefaultFieldLimit, Viewer{})
 	if err != nil {
 		t.Fatalf("RecentForResource: %v", err)
 	}
-	if len(forResource) != 1 || forResource[0].Timestamp != now.Add(-3*time.Hour).Format(time.RFC3339) {
-		t.Fatalf("resource changes = %+v, want only the exactly timed one", forResource)
+	if len(forResource) != 0 {
+		t.Fatalf("resource changes = %+v, want all rebuilt rows excluded", forResource)
 	}
 }
 
-func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
+func TestRecentKeepsLiveCodeChangesAndDropsRebuilt(t *testing.T) {
 	timeline.ResetStore()
 	t.Cleanup(timeline.ResetStore)
 	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
@@ -312,31 +308,6 @@ func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
 		}
 	}
 
-	rsChecks := map[string]int{}
-	denied, err := Recent(context.Background(), Query{
-		Namespaces: []string{"shop"},
-		Kinds:      []string{"Deployment"},
-		Name:       "api",
-		Since:      24 * time.Hour,
-		Limit:      10,
-		Viewer: Viewer{
-			CanReadPods: func(string) bool { return true },
-			CanReadReplicaSets: func(ns string) bool {
-				rsChecks[ns]++
-				return false
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("Recent (denied): %v", err)
-	}
-	if rsChecks["shop"] != 1 {
-		t.Fatalf("ReplicaSet checks = %v, want 1 cached check for shop", rsChecks)
-	}
-	if len(denied.Changes) != 1 || denied.Changes[0].Summary != "api: live-marker" {
-		t.Fatalf("denied changes = %+v, want only live-marker", denied.Changes)
-	}
-
 	allowed, err := Recent(context.Background(), Query{
 		Namespaces: []string{"shop"},
 		Kinds:      []string{"Deployment"},
@@ -344,148 +315,13 @@ func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
 		Since:      24 * time.Hour,
 		Limit:      10,
 		Viewer: Viewer{
-			CanReadPods:        func(string) bool { return true },
-			CanReadReplicaSets: func(string) bool { return true },
+			CanReadPods: func(string) bool { return true },
 		},
 	})
 	if err != nil {
 		t.Fatalf("Recent (allowed): %v", err)
 	}
-	if len(allowed.Changes) != 3 {
-		t.Fatalf("allowed changes = %d (%+v), want 3", len(allowed.Changes), allowed.Changes)
+	if len(allowed.Changes) != 1 || allowed.Changes[0].Summary != "api: live-marker" {
+		t.Fatalf("allowed changes = %+v, want only live-marker", allowed.Changes)
 	}
-}
-
-func TestRebuiltCodeChangesHonoursGroupsAPIVersionAndSplitAt(t *testing.T) {
-	now := time.Now().UTC()
-
-	makeRebuilt := func(id, apiVersion string, at time.Time, tag string) timeline.TimelineEvent {
-		return timeline.TimelineEvent{
-			ID:             id,
-			Timestamp:      at,
-			Source:         timeline.SourceHistorical,
-			ClusterContext: k8s.ActiveClusterContext(),
-			Kind:           "Deployment",
-			APIVersion:     apiVersion,
-			Namespace:      "shop",
-			Name:           "api",
-			UID:            "dep-api",
-			EventType:      timeline.EventTypeUpdate,
-			Reason:         timeline.ReasonRunningCodeChanged,
-			Message:        "api: " + tag + " (from ReplicaSet history)",
-			Diff: &timeline.DiffInfo{
-				Summary: "api: " + tag + " (from ReplicaSet history)",
-				Fields: []timeline.FieldChange{{
-					Path:     "running.api",
-					OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:prev"}},
-					NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag}, Reconstructed: true},
-				}},
-			},
-		}
-	}
-
-	t.Run("Groups filter excludes apps and APIVersion must be apps", func(t *testing.T) {
-		timeline.ResetStore()
-		t.Cleanup(timeline.ResetStore)
-		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
-			t.Fatalf("InitStore: %v", err)
-		}
-		store := timeline.GetStore()
-		for _, e := range []timeline.TimelineEvent{
-			makeRebuilt("apps-v1", "apps/v1", now.Add(-10*time.Minute), "v-apps"),
-			makeRebuilt("other-group", "example.com/v1", now.Add(-9*time.Minute), "v-other"),
-			makeRebuilt("no-apiversion", "", now.Add(-8*time.Minute), "v-empty"),
-		} {
-			if err := store.Append(context.Background(), e); err != nil {
-				t.Fatalf("append %s: %v", e.ID, err)
-			}
-		}
-
-		// Excluding apps returns no rebuilt rows at all.
-		for _, groups := range [][]string{{"example.com"}, {""}} {
-			res, err := Recent(context.Background(), Query{
-				Namespaces: []string{"shop"},
-				Kinds:      []string{"Deployment"},
-				Groups:     groups,
-				Name:       "api",
-				Since:      time.Hour,
-				Limit:      10,
-				EventIDs:   true,
-			})
-			if err != nil {
-				t.Fatalf("Recent(Groups=%v): %v", groups, err)
-			}
-			if len(res.Changes) != 0 {
-				t.Fatalf("Groups=%v returned rebuilt rows %+v, want none", groups, res.Changes)
-			}
-		}
-
-		// Including apps (or leaving Groups empty) returns ONLY the apps/v1 row,
-		// never the other-group or missing-APIVersion rows.
-		for _, groups := range [][]string{nil, {"apps"}, {"", "apps"}} {
-			res, err := Recent(context.Background(), Query{
-				Namespaces: []string{"shop"},
-				Kinds:      []string{"Deployment"},
-				Groups:     groups,
-				Name:       "api",
-				Since:      time.Hour,
-				Limit:      10,
-				EventIDs:   true,
-			})
-			if err != nil {
-				t.Fatalf("Recent(Groups=%v): %v", groups, err)
-			}
-			if len(res.Changes) != 1 || res.Changes[0].EventID != "apps-v1" {
-				t.Fatalf("Groups=%v changes = %+v, want only [apps-v1]", groups, res.Changes)
-			}
-		}
-	})
-
-	t.Run("SplitAt preserves rebuilt rows before the anchor despite many later rebuilt rows", func(t *testing.T) {
-		timeline.ResetStore()
-		t.Cleanup(timeline.ResetStore)
-		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 2 * NamedFetchBound}); err != nil {
-			t.Fatalf("InitStore: %v", err)
-		}
-		store := timeline.GetStore()
-		splitAt := now.Add(-30 * time.Minute)
-		// One rebuilt row before SplitAt, plus more than NamedFetchBound newer
-		// rebuilt rows after SplitAt. Without SplitAt, a single Limit=NamedFetchBound
-		// query drops the pre-anchor row.
-		if err := store.Append(context.Background(), makeRebuilt("before-anchor", "apps/v1", splitAt.Add(-5*time.Minute), "v-before")); err != nil {
-			t.Fatalf("append before-anchor: %v", err)
-		}
-		for i := range NamedFetchBound + 5 {
-			at := splitAt.Add(time.Duration(i+1) * time.Second)
-			if err := store.Append(context.Background(), makeRebuilt("after-"+time.Duration(i+1).String(), "apps/v1", at, "v-after")); err != nil {
-				t.Fatalf("append after %d: %v", i, err)
-			}
-		}
-
-		res, err := Recent(context.Background(), Query{
-			Namespaces: []string{"shop"},
-			Kinds:      []string{"Deployment"},
-			Name:       "api",
-			From:       now.Add(-time.Hour),
-			To:         now,
-			SplitAt:    splitAt,
-			EventIDs:   true,
-			Select: func(changes []issuesapi.RecentChange) ([]issuesapi.RecentChange, bool) {
-				return changes, false
-			},
-		})
-		if err != nil {
-			t.Fatalf("Recent with SplitAt: %v", err)
-		}
-		foundBefore := false
-		for _, c := range res.Changes {
-			if c.EventID == "before-anchor" {
-				foundBefore = true
-				break
-			}
-		}
-		if !foundBefore {
-			t.Fatalf("SplitAt query dropped pre-anchor rebuilt row (got %d rows)", len(res.Changes))
-		}
-	})
 }

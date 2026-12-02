@@ -153,26 +153,20 @@ func TestCorrelate_RunningCodeChanged(t *testing.T) {
 		}
 	})
 
-	t.Run("exactly-timed rebuilt running-code change is admitted while approximate-time row stays excluded", func(t *testing.T) {
+	t.Run("all rebuilt running-code changes stay excluded from correlation evidence", func(t *testing.T) {
 		initCache(t, webDeployment())
 		store := initStore(t)
 
 		if err := store.Append(context.Background(), rebuiltRunningCodeEvent("approx-code", firstSeen.Add(-1*time.Minute), true)); err != nil {
 			t.Fatalf("append approximate code: %v", err)
 		}
-
-		res := Correlate(context.Background(), iss, anchoredOptions(iss), Access{})
-		if len(res.Changes) != 0 {
-			t.Fatalf("approximate row should stay excluded, got %+v", res.Changes)
-		}
-
 		if err := store.Append(context.Background(), rebuiltRunningCodeEvent("exact-rebuilt", firstSeen.Add(-3*time.Minute), false)); err != nil {
 			t.Fatalf("append exact rebuilt code: %v", err)
 		}
 
-		res = Correlate(context.Background(), iss, anchoredOptions(iss), Access{})
-		if len(res.Changes) != 1 || res.Changes[0].EventID != "exact-rebuilt" {
-			t.Fatalf("changes = %+v, want only exact-rebuilt", res.Changes)
+		res := Correlate(context.Background(), iss, anchoredOptions(iss), Access{})
+		if len(res.Changes) != 0 {
+			t.Fatalf("rebuilt rows must stay excluded from correlation, got %+v", res.Changes)
 		}
 	})
 
@@ -211,7 +205,7 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 	firstSeen := now.Add(-5 * time.Minute)
 
 	t.Run("pod-denied viewer gets no NoChanges claim on Deployment regardless of hidden rows; pod-allowed gets it", func(t *testing.T) {
-		run := func(withHiddenRow, canPods, canRS bool) Result {
+		run := func(withHiddenRow, canPods bool) Result {
 			initCache(t, webDeployment())
 			store := initStore(t)
 			if withHiddenRow {
@@ -222,14 +216,13 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 			iss := webIssue(firstSeen)
 			return Correlate(context.Background(), iss, anchoredOptions(iss), Access{
 				Viewer: meaningfulchanges.Viewer{
-					CanReadPods:        func(string) bool { return canPods },
-					CanReadReplicaSets: func(string) bool { return canRS },
+					CanReadPods: func(string) bool { return canPods },
 				},
 			})
 		}
 
-		deniedQuiet := run(false, false, true)
-		deniedHidden := run(true, false, true)
+		deniedQuiet := run(false, false)
+		deniedHidden := run(true, false)
 		if deniedQuiet.NoChanges || deniedHidden.NoChanges {
 			t.Fatalf("pod-denied viewer must not get NoChanges: quiet=%+v hidden=%+v", deniedQuiet, deniedHidden)
 		}
@@ -240,13 +233,13 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 			t.Fatalf("pod-denied answer must not depend on hidden row existence: quiet=%+v hidden=%+v", deniedQuiet.Unknown, deniedHidden.Unknown)
 		}
 
-		allowedQuiet := run(false, true, true)
+		allowedQuiet := run(false, true)
 		if !allowedQuiet.NoChanges || allowedQuiet.Unknown != nil {
 			t.Fatalf("pod-allowed viewer with no changes should get NoChanges=true, got %+v", allowedQuiet)
 		}
 	})
 
-	t.Run("replicaset-denied viewer gets no NoChanges on Deployment but still gets it on StatefulSet", func(t *testing.T) {
+	t.Run("pod-allowed viewer gets NoChanges on Deployment and StatefulSet when only rebuilt rows exist", func(t *testing.T) {
 		sts := &appsv1.StatefulSet{
 			ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "shop", CreationTimestamp: metav1.NewTime(watchedLongAgo)},
 			Spec: appsv1.StatefulSetSpec{
@@ -256,19 +249,21 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 			},
 		}
 		initCache(t, webDeployment(), sts)
-		initStore(t)
+		store := initStore(t)
+		if err := store.Append(context.Background(), rebuiltRunningCodeEvent("rebuilt-only", firstSeen.Add(-2*time.Minute), false)); err != nil {
+			t.Fatalf("append rebuilt: %v", err)
+		}
 
 		access := Access{
 			Viewer: meaningfulchanges.Viewer{
-				CanReadPods:        func(string) bool { return true },
-				CanReadReplicaSets: func(string) bool { return false },
+				CanReadPods: func(string) bool { return true },
 			},
 		}
 
 		depIss := webIssue(firstSeen)
 		depRes := Correlate(context.Background(), depIss, anchoredOptions(depIss), access)
-		if depRes.NoChanges || depRes.Unknown == nil || depRes.Unknown.Reason != issuesapi.CorrelationUnknownUserForbidden {
-			t.Fatalf("Deployment without get replicasets must withhold NoChanges, got %+v", depRes)
+		if !depRes.NoChanges || depRes.Unknown != nil || len(depRes.Changes) != 0 {
+			t.Fatalf("Deployment with only rebuilt rows should get NoChanges=true, got %+v", depRes)
 		}
 
 		stsIss := issuesapi.Issue{
@@ -277,7 +272,7 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 		}
 		stsRes := Correlate(context.Background(), stsIss, anchoredOptions(stsIss), access)
 		if !stsRes.NoChanges || stsRes.Unknown != nil {
-			t.Fatalf("StatefulSet without get replicasets should still get NoChanges, got %+v", stsRes)
+			t.Fatalf("StatefulSet should still get NoChanges, got %+v", stsRes)
 		}
 	})
 
@@ -292,8 +287,7 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 		}
 		res := Correlate(context.Background(), svcIss, anchoredOptions(svcIss), Access{
 			Viewer: meaningfulchanges.Viewer{
-				CanReadPods:        func(string) bool { return false },
-				CanReadReplicaSets: func(string) bool { return false },
+				CanReadPods: func(string) bool { return false },
 			},
 		})
 		if !res.NoChanges || res.Unknown != nil {

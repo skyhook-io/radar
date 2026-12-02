@@ -288,9 +288,6 @@ type Viewer struct {
 	// CanReadPods gates Pod-derived names, stale-env evidence, and
 	// RunningCodeChanged rows.
 	CanReadPods func(namespace string) bool
-	// CanReadReplicaSets gates RunningCodeChanged rows rebuilt from ReplicaSet
-	// history.
-	CanReadReplicaSets func(namespace string) bool
 	// CanReadConsumer gates each workload named in consumed_by and
 	// running_previous_value, checked as a change row of that kind.
 	CanReadConsumer func(issuesapi.RecentChange) bool
@@ -301,13 +298,6 @@ func (v Viewer) canReadPods(namespace string) bool {
 		return true
 	}
 	return namespace != "" && v.CanReadPods(namespace)
-}
-
-func (v Viewer) canReadReplicaSets(namespace string) bool {
-	if v.CanReadReplicaSets == nil {
-		return true
-	}
-	return namespace != "" && v.CanReadReplicaSets(namespace)
 }
 
 func (v Viewer) canNameConsumer(kind, group, namespace string) bool {
@@ -724,69 +714,7 @@ var (
 // readCandidates is queryCandidates over q's window, read in two parts when
 // q.SplitAt falls inside it. Saturation of either part is reported.
 func readCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
-	events, saturated, err := readLiveCandidates(ctx, store, q, kinds, eventTypes, bound)
-	if err != nil {
-		return nil, false, err
-	}
-	rebuilt, err := rebuiltCodeChanges(ctx, store, q, kinds, eventTypes, bound)
-	if err != nil {
-		return nil, false, err
-	}
-	if len(rebuilt) == 0 {
-		return events, saturated, nil
-	}
-	events = append(events, rebuilt...)
-	slices.SortStableFunc(events, func(a, b timeline.TimelineEvent) int { return b.Timestamp.Compare(a.Timestamp) })
-	return events, saturated, nil
-}
-
-// rebuiltCodeChanges reads the running-code changes Radar rebuilt from a
-// Deployment's ReplicaSets after it restarted. They are the only historical
-// rows the feed takes, read on their own so the many other historical rows
-// can't crowd the live candidates out of the limit. A rebuild writes at most a
-// few per Deployment, so they don't count toward saturation.
-func rebuiltCodeChanges(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, error) {
-	if len(kinds) > 0 && !slices.ContainsFunc(kinds, func(k string) bool { return canonicalKind(k) == "Deployment" }) {
-		return nil, nil
-	}
-	if len(eventTypes) > 0 && !slices.Contains(eventTypes, timeline.EventTypeUpdate) {
-		return nil, nil
-	}
-	if len(q.Groups) > 0 && !slices.Contains(q.Groups, "apps") {
-		return nil, nil
-	}
-	clusterContext := k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName())
-	query := func(sub Query) ([]timeline.TimelineEvent, error) {
-		return store.Query(ctx, timeline.QueryOptions{
-			Namespaces:        sub.Namespaces,
-			Kinds:             []string{"Deployment"},
-			Names:             compactNames(sub.Name),
-			APIGroups:         []string{"apps"},
-			RequireAPIVersion: true,
-			Since:             sub.start,
-			Until:             sub.To,
-			Sources:           []timeline.EventSource{timeline.SourceHistorical},
-			Reasons:           []string{timeline.ReasonRunningCodeChanged},
-			ClusterContext:    clusterContext,
-			Limit:             bound,
-			IncludeManaged:    true,
-		})
-	}
-	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
-		return query(q)
-	}
-	before, after := q, q
-	before.To = q.SplitAt
-	after.start = q.SplitAt.Add(time.Nanosecond)
-	early, err := query(before)
-	if err != nil {
-		return nil, err
-	}
-	late, err := query(after)
-	if err != nil {
-		return nil, err
-	}
-	return append(late, early...), nil
+	return readLiveCandidates(ctx, store, q, kinds, eventTypes, bound)
 }
 
 func readLiveCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
@@ -968,15 +896,15 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 	out := make([]issuesapi.RecentChange, 0, len(events))
 	// A running-code row holds what Pods run (digests, and commits read with
 	// registry credentials): it needs get pods, not only a read of the workload.
-	// Rebuilt rows also derive images and times from ReplicaSets, so they need
-	// get replicasets as well.
 	podReads := map[string]bool{}
-	rsReads := map[string]bool{}
 	for _, e := range events {
 		if q.Name != "" && e.Name != q.Name {
 			continue
 		}
 		if e.Reason == timeline.ReasonRunningCodeChanged {
+			if k8s.RunningCodeReconstructed(e) {
+				continue
+			}
 			allowed, checked := podReads[e.Namespace]
 			if !checked {
 				allowed = q.Viewer.canReadPods(e.Namespace)
@@ -984,16 +912,6 @@ func rankedChanges(ctx context.Context, events []timeline.TimelineEvent, q Query
 			}
 			if !allowed {
 				continue
-			}
-			if k8s.RunningCodeReconstructed(e) {
-				rsAllowed, rsChecked := rsReads[e.Namespace]
-				if !rsChecked {
-					rsAllowed = q.Viewer.canReadReplicaSets(e.Namespace)
-					rsReads[e.Namespace] = rsAllowed
-				}
-				if !rsAllowed {
-					continue
-				}
 			}
 		}
 		change := fromEvent(cache, e, q.FieldLimit)
@@ -1361,9 +1279,6 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 		ChangeCategory: category,
 		RankReason:     reason,
 	}
-	if e.Source == timeline.SourceHistorical {
-		change.Source = "replicaset_history"
-	}
 	grant := bindingGrantReason(cache, e)
 	if grant != "" {
 		change.RankReason = grant
@@ -1419,14 +1334,10 @@ func fromEvent(cache *k8s.ResourceCache, e timeline.TimelineEvent, fieldLimit in
 }
 
 func classify(e timeline.TimelineEvent) (issuesapi.ChangeCategory, string) {
-	// A rebuilt change known only to have happened after its row's time
-	// can't be ranked by recency or tied to an issue by timing; the
-	// workload's own history still lists it.
-	if k8s.RunningCodeTimeApproximate(e) {
+	// Rows rebuilt from ReplicaSet history are template history, not proof an
+	// image ran, so keep them out of ranked runtime changes and correlation.
+	if k8s.RunningCodeReconstructed(e) || k8s.RunningCodeTimeApproximate(e) {
 		return "", ""
-	}
-	if e.Source == timeline.SourceHistorical && e.Reason == timeline.ReasonRunningCodeChanged && e.Diff != nil && len(e.Diff.Fields) > 0 {
-		return issuesapi.ChangeCategoryRuntimeStatus, rebuiltCodeRankReason
 	}
 	if e.Source != timeline.SourceInformer {
 		return "", ""
@@ -1531,14 +1442,13 @@ func score(c issuesapi.RecentChange) int {
 const (
 	generationOnlyRankReason = "generation changed; specific fields were not tracked"
 	runningCodeRankReason    = "running code changed"
-	rebuiltCodeRankReason    = "running code changed (rebuilt from ReplicaSet history after Radar restarted; the image tags are known, the commit often isn't)"
 )
 
-// IsRunningCodeChange reports a live or exactly-timed rebuilt running-code
-// transition. Approximate-time rebuilt rows are dropped during classification.
+// IsRunningCodeChange reports a live running-code transition. Rebuilt
+// ReplicaSet history rows are excluded during classification.
 func IsRunningCodeChange(c issuesapi.RecentChange) bool {
 	return c.ChangeCategory == issuesapi.ChangeCategoryRuntimeStatus &&
-		(c.RankReason == runningCodeRankReason || c.RankReason == rebuiltCodeRankReason)
+		c.RankReason == runningCodeRankReason
 }
 
 // secretRankReason states only what the row establishes: a data change when

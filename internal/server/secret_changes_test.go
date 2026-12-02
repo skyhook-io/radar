@@ -57,7 +57,7 @@ func TestIssuesSecretPreviousValueRequiresPodRead(t *testing.T) {
 	perms := &auth.UserPermissions{AllowedNamespaces: []string{"shop"}}
 	perms.SetCanI("list", "", "secrets", "shop", true)
 	s.seedUserPerms("secret-reader", nil, perms)
-	if viewer := s.recentChangeViewer(context.Background()); viewer.CanReadPods != nil || viewer.CanReadReplicaSets != nil || viewer.CanReadConsumer != nil {
+	if viewer := s.recentChangeViewer(context.Background()); viewer.CanReadPods != nil || viewer.CanReadConsumer != nil {
 		t.Fatal("auth-off viewer must be unrestricted")
 	}
 	for _, readable := range []bool{true, false} {
