@@ -84,6 +84,13 @@ describe('KagentAgentSessions', () => {
     expect(html).toContain('Lower bounds')
   })
 
+  it('attributes a lower bound to unread templates when all actors were read', () => {
+    reset()
+    state.data = sessions({ complete: false, hintedEarlierRevisions: 1, coverage: { actors: { state: 'full' }, templates: { state: 'partial' }, kagentAgents: { state: 'full' } } })
+    expect(render()).toContain('Some templates were unread')
+    expect(render()).not.toContain('did not read every actor')
+  })
+
   it('keeps unproven earlier revisions out of the count, and says when another Agent shares a template', () => {
     reset()
     state.data = sessions({
@@ -113,6 +120,15 @@ describe('KagentAgentSessions', () => {
     reset()
     state.error = new ApiError('no access', 403, { error: 'no access' })
     expect(render()).toContain('You can’t list kagent Agents in namespace kagent')
+
+    reset()
+    state.data = sessions()
+    state.error = new ApiError('Kubernetes token required', 403, { error_code: 'userTokenRequired' })
+    expect(render()).toContain('Sign-in token required')
+    expect(render()).not.toContain('3 sessions')
+
+    state.error = new ApiError('Namespace is outside the pin', 403, { error_code: 'outside_namespace_pin' })
+    expect(render()).toContain('Namespace is outside the pin')
 
     reset()
     state.error = new ApiError('not read', 503, { error: 'not read', error_code: 'incomplete' })

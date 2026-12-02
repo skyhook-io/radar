@@ -13,6 +13,7 @@ import {
   type KagentAttribution,
   type SubstrateAPITier,
   type SubstrateActorRow,
+  type SubstratePoolsCoverage,
   type SubstrateActorState,
   type SubstrateActors as SubstrateActorsResponse,
   type SubstrateStatus,
@@ -44,7 +45,7 @@ import {
   type ActorSegment,
 } from './readings'
 import { SubstrateConnectNotice, SubstrateTierBanner } from './SubstrateConnect'
-import { ActorStateBadge, SUBSTRATE_WIDE, SubstrateHeader, SubstrateSourceLine, Unread, When } from './shared'
+import { ActorStateBadge, Name, SUBSTRATE_WIDE, SubstrateHeader, SubstrateSourceLine, Unread, When } from './shared'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 
 export const ACTORS_PAGE_SIZE = 50
@@ -107,7 +108,7 @@ export function kagentSupportSettled(support: 'supported' | 'unsupported' | 'unk
  * Only exact attributions name an Agent; a hint stays in the hover. The Agent's namespace is the
  * actor's atespace, shown under its name, so the cell names the Agent alone.
  */
-function AgentCell({ row, onAgent }: { row: SubstrateActorRow; onAgent?: (agent: KagentAgentRef) => void }) {
+function AgentCell({ row, onAgent, coverage }: { row: SubstrateActorRow; onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage }) {
   const k: KagentActor | undefined = row.kagent
   if (!k) return <span className="text-theme-text-tertiary">—</span>
   const session = `kagent session ${shortSessionId(k.sessionId)}`
@@ -128,7 +129,7 @@ function AgentCell({ row, onAgent }: { row: SubstrateActorRow; onAgent?: (agent:
     )
   }
   return (
-    <Line title={k.kind === 'sandbox' ? `${session}: a kagent sandbox, not an Agent’s chat.` : `${session}. ${kagentUnattributedText(k, row.atespace)}`} className="text-xs text-theme-text-tertiary">
+    <Line title={k.kind === 'sandbox' ? `${session}: a kagent sandbox, not an Agent’s chat.` : `${session}. ${kagentUnattributedText(k, row.atespace, coverage)}`} className="text-xs text-theme-text-tertiary">
       {kagentCellText(k)}
     </Line>
   )
@@ -253,7 +254,7 @@ function WorkerCell({ row }: { row: SubstrateActorRow }) {
  * whole: the atespace rides beside the name rather than in a column of its
  * own. Narrow folds the atespace and template under the name.
  */
-function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void }): TableColumn<SubstrateActorRow>[] {
+function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?: { onAgent?: (agent: KagentAgentRef) => void; coverage?: SubstratePoolsCoverage }): TableColumn<SubstrateActorRow>[] {
   return [
     {
       header: 'Actor',
@@ -267,7 +268,7 @@ function actorColumns(wide: boolean, onOpen: (ref: SubstrateRef) => void, agent?
     },
     { header: 'State', width: wide ? '24%' : '29%', cell: (r) => <StateCell row={r} /> },
     ...(wide ? [{ header: 'Template', width: '16%', cell: (r: SubstrateActorRow) => <Line title={r.template.name} className="font-mono text-[12px]">{r.template.name}</Line> }] : []),
-    ...(agent ? [{ header: 'kagent Agent', width: wide ? '13%' : '16%', cell: (r: SubstrateActorRow) => <AgentCell row={r} onAgent={agent.onAgent} /> }] : []),
+    ...(agent ? [{ header: 'kagent Agent', width: wide ? '13%' : '16%', cell: (r: SubstrateActorRow) => <AgentCell row={r} onAgent={agent.onAgent} coverage={agent.coverage} /> }] : []),
     { header: 'Worker or last node', width: wide ? '14%' : '20%', cell: (r) => <WorkerCell row={r} /> },
     { header: 'Newest snapshot', width: wide ? '15%' : '21%', cell: (r) => <SnapshotCell row={r} /> },
     ...(wide
@@ -411,11 +412,13 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   const extra = (options: SelectMenuOption[], value: string) => (value && !options.some((o) => o.value === value) ? [...options, { value, label: value }] : options)
 
   const showKagent = !!data?.kagentAgents || !!data?.rows.some((r) => r.kagent)
+  const actorsPartial = coverageInPart(data?.coverage) || !!data?.kagentUnread?.length || !!data?.kagentTemplatesPartial
+  const kagentUnread = kagentUnreadText(data?.kagentUnread, data?.kagentAgents)
   const chips = [
     ...(worker ? [{ label: `Worker: ${worker}`, onClear: () => update({ worker: '' }) }] : []),
     ...(impact ? [{ label: IMPACT_FILTER_LABEL[impact], onClear: () => update({ impact: '' }) }] : []),
     ...(node ? [{ label: `Node: ${node}`, onClear: () => update({ node: '', nodeHas: '' }) }] : []),
-    ...(kagentKind ? [{ label: KAGENT_FILTER_LABEL[kagentKind], onClear: () => update({ kagent: '' }) }] : []),
+    ...(kagentKind ? [{ label: `kagent: ${KAGENT_FILTER_LABEL[kagentKind]}`, onClear: () => update({ kagent: '' }) }] : []),
     ...(agent ? [{ label: `kagent Agent: ${agent}`, onClear: () => update({ agent: '' }) }] : []),
     ...(linkedState && linkedState in ACTOR_STATE_LABEL && (phase === 'inProgress' || phase === 'all') ? [{ label: `Phase: ${ACTOR_STATE_LABEL[linkedState as SubstrateActorState]}`, onClear: () => setSegment(phase) }] : []),
   ]
@@ -426,7 +429,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
       <ScreenBody>
         {!notConnected && data?.counts && (
           <WorkspaceCard title="Reported phases">
-            <SubstrateStateBar counts={data.counts} partial={coverageInPart(data.coverage)} onSelectState={(state) => update({ state, attention: '' })} />
+            <SubstrateStateBar counts={data.counts} partial={actorsPartial} onSelectState={(state) => update({ state, attention: '' })} />
           </WorkspaceCard>
         )}
         {node && !notConnected && (
@@ -458,7 +461,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
                 ...ACTOR_SEGMENTS.slice(1).map((s) => ({ id: s.id, label: s.label })),
               ].map((s) => {
                 const n = s.id === 'attention' ? data?.attentionCount : segmentCount(data?.counts, s.id)
-                const partial = coverageInPart(data?.coverage) || (s.id === 'attention' && coverageInPart(data?.workerCoverage))
+                const partial = actorsPartial || (s.id === 'attention' && coverageInPart(data?.workerCoverage))
                 return { ...s, count: n === undefined ? undefined : partial ? (n > 0 ? `≥${n.toLocaleString('en-US')}` : undefined) : n.toLocaleString('en-US') }
               })}
             />
@@ -487,8 +490,11 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
           </Collapse>
           <FilterChips chips={chips} />
         </div>}
-        {kagentUnreadText(data?.kagentUnread, data?.kagentAgents) && (
-          <p className="text-xs text-theme-text-secondary">{kagentUnreadText(data?.kagentUnread, data?.kagentAgents)}</p>
+        {kagentUnread && (
+          <p className="text-xs text-theme-text-secondary">{kagentUnread}</p>
+        )}
+        {data?.kagentTemplatesPartial && (
+          <p className="text-xs text-theme-text-secondary">Some templates were unread. More sessions may belong to an Agent’s earlier revisions.</p>
         )}
         {kagentRequested && !kagentFilters ? (
           <Notice>
@@ -552,7 +558,7 @@ export function ActorsTable({
   const cov = data?.coverage
   // A kagent filter judged where the Agents weren't read: an Agent's count is a lower bound.
   const agentsUnread = !!data?.kagentUnread?.length
-  const partial = coverageInPart(cov) || workerFilterPartial || agentsUnread
+  const partial = coverageInPart(cov) || workerFilterPartial || agentsUnread || data?.kagentTemplatesPartial
   const empty = loading
     ? 'Loading actors…'
     : !data
@@ -565,12 +571,12 @@ export function ActorsTable({
           ? `No actors match in what Radar could read (${coverageReason(cov, 'actors')}).`
           : agentsUnread
             ? `No actors match where Radar could read kagent’s Agents; it couldn’t read them in ${data!.kagentUnread!.join(', ')}.`
-            : 'No actors match.'
+            : data.kagentTemplatesPartial ? 'No matching sessions observed. More may match once their templates are read.' : 'No actors match.'
   const pages = total !== undefined ? Math.ceil(total / ACTORS_PAGE_SIZE) : undefined
   return (
     <div aria-busy={placeholder || undefined} className={placeholder ? 'opacity-60' : undefined}>
       <SectionTable
-        columns={actorColumns(wide, onOpenActor, data?.kagentAgents || rows.some((r) => r.kagent) ? { onAgent } : undefined)}
+        columns={actorColumns(wide, onOpenActor, data?.kagentAgents || rows.some((r) => r.kagent) ? { onAgent, coverage: data?.kagentAgents } : undefined)}
         rows={rows}
         rowKey={(r) => `${r.atespace}/${r.name}`}
         rowResource={(r) => actorRowResource(r)}

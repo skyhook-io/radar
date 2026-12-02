@@ -82,6 +82,7 @@ export type SubstrateCode =
   | 'logsUnavailable'
   /** Radar read too little to say whether the WorkerPool exists (pool detail, 503). */
   | 'incomplete'
+  | 'outside_namespace_pin'
 
 export interface SubstrateIdentity {
   /**
@@ -844,6 +845,8 @@ export interface SubstrateActors {
    * session may belong to an Agent.
    */
   kagentUnread?: string[]
+  /** Unread templates could tie more earlier-revision sessions to the filtered Agent(s). */
+  kagentTemplatesPartial?: boolean
 }
 
 export interface SubstrateEgress {
@@ -1306,7 +1309,7 @@ export function useKagentAgentSessions(agent: KagentAgentRef | null) {
   const query = useSubstrateQuery<KagentAgentSessions>(
     ['kagent-agent-sessions', agent?.namespace, agent?.name, ...kagent.gatedKey],
     `/substrate/kagent/agents/${enc(agent?.namespace ?? '')}/${enc(agent?.name ?? '')}/sessions`,
-    !!agent && kagent.support !== 'unsupported',
+    !!agent && kagent.support === 'supported',
   )
   return { ...query, kagentSupport: kagent.support, kagentUpgrade: kagent.upgrade }
 }

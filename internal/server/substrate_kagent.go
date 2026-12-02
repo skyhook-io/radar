@@ -8,12 +8,12 @@ import (
 	"github.com/go-chi/chi/v5"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
-	integration "github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/connectionruntime"
+	"github.com/skyhook-io/radar/internal/integration"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readscope"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
 	model "github.com/skyhook-io/radar/pkg/substrate"
-	"go.ate.dev/substrate/api/ateapi/v1"
 )
 
 // kagent runs every Agent's chat sessions as Substrate actors and links them
@@ -66,10 +66,11 @@ func (k substrateKagentRead) coverage() *integration.KindCoverage {
 // machinery: a namespace the caller may not list, or Radar does not hold, is
 // unread, never "no Agents". Tests replace it.
 var substrateKagentAgents = func(s *Server, r *http.Request, namespaces []string) substrateKagentRead {
-	if !substrateKagentServed() {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if !substrateapi.ServesKagent(conn) {
 		return substrateKagentRead{}
 	}
-	cache := k8s.GetResourceCache()
+	cache := conn.ResourceCache()
 	if cache == nil {
 		return substrateKagentRead{Served: true, Access: integration.KindAccess{State: integration.KindCoverageSyncing}}
 	}
@@ -98,6 +99,17 @@ func kagentAgentOf(u *unstructured.Unstructured) model.KagentAgent {
 // for the lists that attribute actors and templates.
 func (s *Server) substrateKagent(r *http.Request) substrateKagentRead {
 	return substrateKagentAgents(s, r, s.parseNamespacesForUser(r))
+}
+
+func (s *Server) substrateKagentIn(r *http.Request, namespace string) substrateKagentRead {
+	conn := k8s.BoundOrCurrent(r.Context())
+	if !substrateapi.ServesKagent(conn) {
+		return substrateKagentRead{}
+	}
+	if outsideNamespacePin(conn, namespace) != nil {
+		return substrateKagentRead{Served: true, Access: integration.KindAccess{State: integration.KindCoverageUncached}}
+	}
+	return substrateKagentAgents(s, r, s.getUserNamespaces(r, []string{namespace}))
 }
 
 // kagentRow attributes one row's actor; nil for an actor that is not a
@@ -144,23 +156,27 @@ func (s *Server) handleSubstrateKagentAgentSessions(w http.ResponseWriter, r *ht
 		return
 	}
 	ref := model.AgentRef{Namespace: chi.URLParam(r, "namespace"), Name: chi.URLParam(r, "name")}
-	if failure := outsideNamespacePin(ref.Namespace); failure != nil {
+	if failure := outsideNamespacePin(k8s.BoundOrCurrent(r.Context()), ref.Namespace); failure != nil {
 		s.writeReadFailure(w, "agents", failure, nil)
 		return
 	}
-	if !substrateKagentServed() {
+	if !substrateapi.ServesKagent(k8s.BoundOrCurrent(r.Context())) {
 		s.writeErrorCode(w, http.StatusNotFound, substrateapi.CodeNotFound, "this cluster does not serve kagent's Agents (api.kagent.dev)")
 		return
 	}
-	namespaces := s.getUserNamespaces(r, []string{ref.Namespace})
+	namespaces, namespaceCheckFailed := s.getUserNamespacesWithStatus(r, []string{ref.Namespace})
+	if namespaceCheckFailed {
+		s.writeErrorCode(w, http.StatusServiceUnavailable, substrateapi.CodeFailed, "could not check your access to namespace "+ref.Namespace)
+		return
+	}
 	if readscope.NoNamespaceAccess(namespaces) {
-		s.writeError(w, http.StatusForbidden, "no access to kagent Agents in namespace "+ref.Namespace)
+		s.writeErrorCode(w, http.StatusForbidden, substrateapi.CodeDenied, "no access to kagent Agents in namespace "+ref.Namespace)
 		return
 	}
 	agents := substrateKagentAgents(s, r, []string{ref.Namespace})
 	if !agents.Access.Covers(ref.Namespace) {
 		if agents.Access.State == integration.KindCoverageDenied || slices.Contains(agents.Access.Denied, ref.Namespace) {
-			s.writeError(w, http.StatusForbidden, "no access to list kagent Agents in namespace "+ref.Namespace)
+			s.writeErrorCode(w, http.StatusForbidden, substrateapi.CodeDenied, "no access to list kagent Agents in namespace "+ref.Namespace)
 			return
 		}
 		s.writeErrorCode(w, http.StatusServiceUnavailable, substrateapi.CodeIncomplete, "Radar has not read kagent's Agents in namespace "+ref.Namespace+" ("+agents.Access.State+")")
@@ -178,7 +194,7 @@ func (s *Server) handleSubstrateKagentAgentSessions(w http.ResponseWriter, r *ht
 	byTemplate, prefixes := snap.Index().ByTemplate, snap.Index().KagentTemplates
 	complete := !snapshotMissesAtespace(snap.Coverage.Actors, ref.Namespace)
 	if !complete {
-		direct, cov, tierErr := s.substrateManager().AtespaceActors(r.Context(), ref.Namespace)
+		direct, cov, tierErr := connectionruntime.Capture(r.Context()).Substrate.AtespaceActors(r.Context(), ref.Namespace)
 		if tierErr != nil {
 			s.writeSubstrateTier(w, *tierErr)
 			return

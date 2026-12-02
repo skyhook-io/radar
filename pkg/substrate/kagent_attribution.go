@@ -537,18 +537,16 @@ func (ix *KagentIndex) AgentSessions(agent KagentAgent, actorsOn func(Ref) []Act
 		}
 		attr := ix.Template(t)
 		mine := attr.Kind == KagentAgentSession && attr.EarlierRevision && attr.Agent != nil && *attr.Agent == agent.Ref()
-		hinted := attr.Reason == KagentEarlierRevision && slices.Contains(attr.Candidates, agent.Ref())
+		hinted := (attr.Reason == KagentEarlierRevision || attr.Reason == KagentAmbiguous) && slices.Contains(attr.Candidates, agent.Ref())
 		if !mine && !hinted {
 			continue
-		}
-		if hinted && len(attr.Candidates) > 1 {
-			out.HintShared = true
 		}
 		for _, a := range actorsOn(t) {
 			if a.Kagent == nil || a.Atespace != t.Atespace {
 				continue
 			}
 			if hinted {
+				out.HintShared = out.HintShared || len(attr.Candidates) > 1
 				out.HintedEarlierRevisions++
 				continue
 			}
@@ -595,7 +593,7 @@ func KagentAttention(rows []Attention, templates []Template, ix *KagentIndex) {
 				g := &r.Groups[j]
 				if g.Kagent && g.Subject != nil {
 					if attr := ix.Template(Ref{Atespace: g.Subject.Atespace, Name: g.Subject.Name}); attr.Kind == KagentAgentSession && attr.Agent != nil {
-						g.NextStep = strings.Replace(g.NextStep, "These actors are kagent sessions", "These actors are sessions of kagent Agent "+attr.Agent.Key(), 1)
+						g.NextStep = strings.Replace(g.NextStep, "These actors look like kagent sessions", "These actors are sessions of kagent Agent "+attr.Agent.Key(), 1)
 					}
 				}
 			}
@@ -632,5 +630,5 @@ func KagentStepForAgent(step string, k *KagentActor) string {
 	if k == nil || k.Kind != KagentAgentSession || k.Agent == nil {
 		return step
 	}
-	return strings.Replace(step, "This actor is a kagent session", "This actor is a session of kagent Agent "+k.Agent.Key(), 1)
+	return strings.Replace(step, "This actor looks like a kagent session", "This actor is a session of kagent Agent "+k.Agent.Key(), 1)
 }

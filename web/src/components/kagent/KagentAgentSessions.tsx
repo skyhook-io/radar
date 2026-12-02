@@ -1,12 +1,12 @@
 import type { ReactNode } from 'react'
 import { MessagesSquare } from 'lucide-react'
 import { RadarUpgradeNote, Section } from '@skyhook-io/k8s-ui'
-import { ApiError } from '../../api/client'
+import { isForbiddenError } from '../../api/client'
 import { substrateErrorCode, useKagentAgentSessions, type KagentAgentRef, type SubstrateRef } from '../../api/substrateWorkspace'
 import { useConnection } from '../../context/ConnectionContext'
-import { Notice } from '../workspace/layout'
+import { Notice, RefreshFailedNotice } from '../workspace/layout'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
-import { agentFilterValue, agentText, shortSessionId, tierReading } from '../substrate/readings'
+import { agentFilterValue, agentText, shortSessionId, tierReading, definitiveFailure } from '../substrate/readings'
 import { stateCellReading } from '../substrate/SubstrateActors'
 import { substrateActorPath, substrateActorsPath } from '../substrate/routes'
 import { ActorStateBadge, When } from '../substrate/shared'
@@ -40,7 +40,8 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
 
   const upgrade = query.kagentUpgrade ?? query.upgrade
   if (upgrade) return frame(<RadarUpgradeNote requirement={upgrade} />)
-  const data = query.data
+  const code = substrateErrorCode(query.error)
+  const data = definitiveFailure(code) || isForbiddenError(query.error) ? undefined : query.data
   if (!data) {
     if (query.isLoading || !query.error) return frame(<p className="text-sm text-theme-text-tertiary">Reading this Agent’s sessions from Substrate…</p>)
     return frame(<Notice>{sessionsFailure(query.error, agent)}</Notice>)
@@ -50,8 +51,11 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
   const total = data.sessions.total
   const earlier = data.onEarlierRevisions
   const current = total - earlier
+  const actorsIncomplete = data.coverage.actors.state !== 'full' && !data.coverage.actors.readAtespaces?.includes(agent.namespace) || data.coverage.actors.code === 'capExceeded'
+  const templatesIncomplete = data.hintedEarlierRevisions > 0 && data.coverage.templates.state !== 'full'
   return frame(
     <>
+      <RefreshFailedNotice queries={[query]} />
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="text-sm text-theme-text-primary">
           <span className="font-medium">{count(total, lower)}</span> {total === 1 && !lower ? 'session' : 'sessions'}
@@ -66,10 +70,12 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
       </div>
       {lower && (
         <p className="text-xs text-theme-text-tertiary">
-          Lower bounds: Radar did not read every actor in atespace {agent.namespace}{data.coverage.actors.code === 'capExceeded' ? ', which holds more than its read limit' : ''}.
+          Lower bounds apply.
+          {actorsIncomplete && <> Radar did not read every actor in atespace {agent.namespace}{data.coverage.actors.code === 'capExceeded' ? ', which holds more than its read limit' : ''}.</>}
+          {templatesIncomplete && <> Some templates were unread, so more sessions may belong to this Agent.</>}
         </p>
       )}
-      {total > 0 && <SubstrateStateBar counts={data.sessions} />}
+      {total > 0 && <SubstrateStateBar counts={data.sessions} partial={lower} />}
       {data.attention.length > 0 && (
         <ul className="space-y-1">
           {data.attention.map((row) => (
@@ -99,11 +105,12 @@ export function KagentAgentSessions({ agent, onOpenActor, onOpenSessions }: Kage
 /** Why the sessions could not be read, in a sentence. */
 export function sessionsFailure(error: unknown, agent: KagentAgentRef): string {
   const code = substrateErrorCode(error)
-  if (code === 'sharedRadar' || code === 'apiDisabled' || code === 'mintDenied' || code === 'notConfigured' || code === 'targetChanged') {
+  if (code === 'sharedRadar' || code === 'apiDisabled' || code === 'mintDenied' || code === 'userTokenRequired' || code === 'notConfigured' || code === 'targetChanged' || code === 'notInstalled' || code === 'unreachable' || code === 'unauthenticated') {
     const r = tierReading({ state: code === 'notConfigured' || code === 'targetChanged' ? 'notConfigured' : code === 'sharedRadar' || code === 'apiDisabled' ? 'disabled' : 'failed', code, reason: error instanceof Error ? error.message : undefined })
     return `Radar doesn’t read Substrate’s API here, so it can’t count this Agent’s sessions. ${r.title}${r.detail ? `: ${r.detail}` : '.'}`
   }
-  if (error instanceof ApiError && error.status === 403) {
+  if (code === 'outside_namespace_pin' && error instanceof Error) return error.message
+  if (isForbiddenError(error)) {
     return `You can’t list kagent Agents in namespace ${agent.namespace}, so Radar can’t say which actors are this Agent’s sessions.`
   }
   if (code === 'incomplete') return `Radar hasn’t read kagent’s Agents in namespace ${agent.namespace} yet. Try again shortly.`

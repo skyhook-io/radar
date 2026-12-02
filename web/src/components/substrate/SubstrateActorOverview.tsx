@@ -26,7 +26,7 @@ function crashPlan(detail: SubstrateActorDetail, kill?: SubstrateActorLogs['memo
   const remedy = kill?.current && kill.nextStep ? kill : crash
   if (remedy) return { text: remedy.nextStep, command: remedy.command, thenCommand: 'thenCommand' in remedy ? remedy.thenCommand : undefined }
   if (recovery && actor.kagent) return { text: kagentRecoverStep({ ...actor.kagent, ...detail.row.kagent }) }
-  return recovery && !actor.kagent ? { text: 'Fix the crash cause, then revert the actor.', command: revertCommand(actor) } : undefined
+  return recovery ? { text: 'Fix the crash cause, then revert the actor.', command: revertCommand(actor) } : undefined
 }
 
 function actorProblem(detail: SubstrateActorDetail, logs?: SubstrateActorLogs): { problem: WorkspaceProblem; additional: SubstrateAttention[] } | undefined {
@@ -150,9 +150,9 @@ function KagentFact({ detail, session, onOpenSubject }: { detail: SubstrateActor
       ) : k?.kind === 'sandbox' ? (
         <div className="text-xs text-theme-text-secondary">A kagent sandbox, from a SandboxTemplate: a standalone environment, not an Agent’s chat.</div>
       ) : k ? (
-        <div className="text-xs text-theme-text-secondary">{kagentUnattributedText(k, detail.actor.atespace)}</div>
+        <div className="text-xs text-theme-text-secondary">{kagentUnattributedText(k, detail.actor.atespace, detail.coverage.kagentAgents)}</div>
       ) : null}
-      {k?.kind !== 'sandbox' && <div className="text-xs text-theme-text-tertiary">{KAGENT_OUTCOME}</div>}
+      {!session.sandbox && k?.kind !== 'sandbox' && <div className="text-xs text-theme-text-tertiary">{KAGENT_OUTCOME}</div>}
     </FactRow>
   )
 }

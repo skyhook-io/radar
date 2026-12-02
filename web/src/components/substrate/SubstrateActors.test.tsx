@@ -929,7 +929,8 @@ describe('kagent sessions in the Actors list', () => {
     expect(html).toContain('earlier revision')
     // A session's actor reads as its short id, not session-<uuid> over four lines.
     expect(html).toContain('session …122d4291')
-    expect(html).not.toContain('session-01a1faa2-b3e3')
+    expect(html.replace(/<[^>]+>/g, '')).not.toContain('session-01a1faa2-b3e3')
+    expect(raw).toContain('aria-label="Open actor session-01a1faa2-b3e3-7dd3-ae2d-3114122d4291"')
     // A hint names the Agent only in the hover, never in the cell.
     state.actors = actors({ kagentAgents: { state: 'full' }, rows: [
       actorRow({ atespace: 'kagent', name: 'session-2c4e6a8b-0d1f-4a3b-8c5d-7e9f0a1b2c3d', template: { atespace: 'kagent', name: 'k8s-helper-0123456789ab' }, kagent: { sessionId: '2c4e6a8b-0d1f-4a3b-8c5d-7e9f0a1b2c3d', kind: 'unattributed', reason: 'earlierRevision', candidates: [helper] } }),
@@ -989,12 +990,12 @@ describe('kagent session on the actor page', () => {
   })
 
   it('says in words why a session is tied to no Agent', () => {
-    expect(page({ sessionId: session, kind: 'unattributed', reason: 'agentNotReadable' })).toContain('Radar can’t read kagent Agents in namespace kagent for you')
+    expect(page({ sessionId: session, kind: 'unattributed', reason: 'agentNotReadable' })).toContain('Radar didn’t read kagent Agents in namespace kagent (not read).')
     expect(page({ sessionId: session, kind: 'unattributed', reason: 'earlierRevision', candidates: [helper] })).toContain('named for kagent/k8s-helper, but for neither of its current revisions')
     // Without attribution (an older Radar), the session still shows, with kagent's step.
     const older = page(undefined)
     expect(older).toContain('session …122d4291')
-    expect(older).toContain('This actor is a kagent session.')
+    expect(older).toContain('This actor looks like a kagent session.')
   })
 })
 

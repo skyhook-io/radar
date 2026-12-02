@@ -1044,6 +1044,8 @@ type substrateActorsResponse struct {
 	// Agent's: Total and Counts for an Agent's sessions are lower bounds, and
 	// an unattributed session may belong to an Agent. Absent when none.
 	KagentUnread []string `json:"kagentUnread,omitempty"`
+	// Unread templates could establish more earlier-revision matches for the filter.
+	KagentTemplatesPartial bool `json:"kagentTemplatesPartial,omitempty"`
 }
 
 func splitRef(value string) (string, string) {
@@ -1175,6 +1177,12 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 		}
 		if agentFilter != nil || kagentFilter != "" {
 			k := kagentRow(kagentIx, a)
+			if k != nil && k.Reason == model.KagentEarlierRevision &&
+				(agentFilter == nil || slices.Contains(k.Candidates, *agentFilter)) &&
+				(kagentFilter == "" || kagentFilter == model.KagentAgentSession) &&
+				snapshotMissesAtespace(snap.Coverage.Templates, a.Template.Atespace) {
+				resp.KagentTemplatesPartial = true
+			}
 			// Where the Agents were not read, a session could be any Agent's:
 			// an Agent's count is a lower bound there, and an unattributed one
 			// may belong to an Agent. A sandbox needs no Agent.
@@ -1564,8 +1572,16 @@ func (s *Server) handleSubstrateActor(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Templates, in.TemplatesRead, in.TemplatesComplete = templates, found, templateMissing
 	resp.Attention = model.ActorDetailAttention(in, actor, worker)
-	if kagent := s.substrateKagent(r); kagent.Served {
-		ix := kagent.index(snap)
+	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
+		ix := kagent.index(snap, templates...)
+		var byTemplate map[model.Ref][]model.Actor
+		if snap != nil {
+			byTemplate = snap.Index().ByTemplate
+		}
+		cachedSessions := model.SessionsOn(byTemplate)
+		ix.WithSessions(func(t model.Ref) bool {
+			return (actor.Kagent != nil && actor.Atespace == t.Atespace && actor.Template == t) || cachedSessions(t)
+		})
 		resp.Coverage.KagentAgents = kagent.coverage()
 		resp.Row.Kagent = ix.Actor(actor)
 		if resp.Template != nil {
@@ -1945,10 +1961,10 @@ func (s *Server) kagentMemoryKill(r *http.Request, actor model.Actor, kill *subs
 	if kill == nil || kill.NextStep == "" || actor.Kagent == nil {
 		return kill
 	}
-	if kagent := s.substrateKagent(r); kagent.Served {
+	if kagent := s.substrateKagentIn(r, actor.Template.Atespace); kagent.Served {
 		// The shared read's templates prove an earlier revision; never wait
 		// for one here.
-		snap, _ := s.substrateManager().Peek(r.Context())
+		snap, _ := connectionruntime.Capture(r.Context()).Substrate.CachedSnapshot(r.Context())
 		kill.NextStep = model.KagentStepForAgent(kill.NextStep, kagent.index(snap).Actor(actor))
 	}
 	return kill

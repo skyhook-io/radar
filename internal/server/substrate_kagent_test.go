@@ -8,12 +8,16 @@ import (
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	fakediscovery "k8s.io/client-go/discovery/fake"
+	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/integration"
+	"github.com/skyhook-io/radar/internal/k8s"
 	substrateapi "github.com/skyhook-io/radar/internal/substrate"
-	"github.com/skyhook-io/radar/internal/substrate/ateapi"
 	model "github.com/skyhook-io/radar/pkg/substrate"
+	"go.ate.dev/substrate/api/ateapi/v1"
 )
 
 // Names and revisions read from a live kagent 1.0 cluster.
@@ -53,16 +57,30 @@ func kagentFake() *fakeControl {
 	return f
 }
 
+func setSubstrateKagentDiscovery(t *testing.T, served bool) {
+	t.Helper()
+	discovery := fake.NewClientset().Discovery().(*fakediscovery.FakeDiscovery)
+	if served {
+		discovery.Resources = []*metav1.APIResourceList{{GroupVersion: "api.kagent.dev/v1alpha1",
+			APIResources: []metav1.APIResource{{Name: "agents", Kind: "Agent", Namespaced: true, Verbs: metav1.Verbs{"get", "list"}}}}}
+	}
+	restore, err := k8s.SetTestResourceDiscovery(discovery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(restore)
+}
+
 // kagentServer is a local Radar on a cluster serving kagent, whose callers
 // read Agents as readers says: by username, the namespaces they may list
 // Agents in. Every read is recorded in asked.
 func kagentServer(t *testing.T, readers map[string][]string) (*Server, *[]string) {
 	t.Helper()
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	setSubstrateKagentDiscovery(t, true)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	connectFake(t, s, kagentFake(), fullToken)
-	prevServed, prevAgents := substrateKagentServed, substrateKagentAgents
-	t.Cleanup(func() { substrateKagentServed, substrateKagentAgents = prevServed, prevAgents })
-	substrateKagentServed = func() bool { return true }
+	prevAgents := substrateKagentAgents
+	t.Cleanup(func() { substrateKagentAgents = prevAgents })
 	var asked []string
 	substrateKagentAgents = func(_ *Server, r *http.Request, requested []string) substrateKagentRead {
 		user := ""
@@ -293,6 +311,12 @@ func TestSubstrateKagentAgentSessions(t *testing.T) {
 	if code := sessions(viewer, "k8s-helper", nil); code != http.StatusForbidden {
 		t.Errorf("a caller who can't list Agents there = %d", code)
 	}
+	substrateKagentAgents = func(*Server, *http.Request, []string) substrateKagentRead {
+		return substrateKagentRead{Served: true, Access: integration.KindAccess{State: integration.KindCoverageSyncing}}
+	}
+	if code := sessions(nil, "k8s-helper", nil); code != http.StatusServiceUnavailable {
+		t.Errorf("Agents still syncing = %d", code)
+	}
 }
 
 func TestSubstrateKagentAgentSessionsLowerBound(t *testing.T) {
@@ -313,10 +337,10 @@ func TestSubstrateKagentAgentSessionsLowerBound(t *testing.T) {
 // the route says so.
 func TestSubstrateKagentNotServed(t *testing.T) {
 	s, asked := kagentServer(t, map[string][]string{"": {"kagent"}})
-	substrateKagentServed = func() bool { return false }
+	setSubstrateKagentDiscovery(t, false)
 	agents := substrateKagentAgents
 	substrateKagentAgents = func(s *Server, r *http.Request, ns []string) substrateKagentRead {
-		if !substrateKagentServed() {
+		if !substrateapi.ServesKagent(k8s.BoundOrCurrent(r.Context())) {
 			return substrateKagentRead{}
 		}
 		return agents(s, r, ns)
@@ -340,19 +364,26 @@ func TestSubstrateKagentNotServed(t *testing.T) {
 // template Substrate created after the Agent counts as the Agent's: the
 // shape a kagent Helm change leaves, every Agent on a new revision.
 func TestSubstrateKagentEarlierRevisionWithCreationTimes(t *testing.T) {
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	setSubstrateKagentDiscovery(t, true)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	f := kagentFake()
 	created := time.Now().Add(-48 * time.Hour)
 	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: "k8s-helper-0123456789ab", CreateTime: timestamppb.New(created.Add(time.Minute))}})
 	connectFake(t, s, f, fullToken)
-	prevServed, prevAgents := substrateKagentServed, substrateKagentAgents
-	t.Cleanup(func() { substrateKagentServed, substrateKagentAgents = prevServed, prevAgents })
-	substrateKagentServed = func() bool { return true }
+	prevAgents := substrateKagentAgents
+	t.Cleanup(func() { substrateKagentAgents = prevAgents })
 	agent := kagentHelper
 	agent.Created = created
 	substrateKagentAgents = func(*Server, *http.Request, []string) substrateKagentRead {
 		return substrateKagentRead{Served: true, Agents: []model.KagentAgent{agent}, Access: integration.AccessFromScope(nil, false)}
 	}
+	var detail substrateActorDetail
+	call(t, s, s.handleSubstrateActor, substrateCall{path: "/a", params: map[string]string{"atespace": "kagent", "name": earlierSession}}, &detail)
+	if detail.Row.Kagent == nil || !detail.Row.Kagent.EarlierRevision || detail.Template == nil ||
+		detail.Template.Kagent == nil || !detail.Template.Kagent.EarlierRevision {
+		t.Fatalf("earlier revision in a point read = actor %+v, template %+v", detail.Row.Kagent, detail.Template)
+	}
+
 	var actors substrateActorsResponse
 	call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?agent=kagent/k8s-helper"}, &actors)
 	r := rowNamed(actors.Rows, earlierSession)
@@ -420,5 +451,10 @@ func TestSubstrateKagentAgentSessionsNeedEveryTemplateForHints(t *testing.T) {
 	}
 	if resp.HintedEarlierRevisions != 1 || resp.Complete {
 		t.Errorf("a hint over a partial template read = hinted %d complete %v", resp.HintedEarlierRevisions, resp.Complete)
+	}
+	var actors substrateActorsResponse
+	call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?agent=kagent/k8s-helper"}, &actors)
+	if !actors.KagentTemplatesPartial || actors.Total == nil || *actors.Total != 2 {
+		t.Errorf("Agent-filtered list missed its template coverage: partial %v, total %v", actors.KagentTemplatesPartial, actors.Total)
 	}
 }

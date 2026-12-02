@@ -314,22 +314,21 @@ export function SubstrateTemplatePage({ template, onOpenSubject }: { template: S
           } />}
           <WorkspaceCard title="At a glance">
             <FactGrid>
-            {kagentTemplateText(t.kagent) && (
-              <FactRow label="kagent">
-                {agent ? (
-                  <>
-                    Agent{' '}
-                    <button type="button" onClick={() => onOpenSubject({ kind: 'Agent', namespace: agent.namespace, name: agent.name })} className="font-mono text-accent-text hover:underline">
-                      {agentText(agent)}
-                    </button>
-                    <div className="text-xs text-theme-text-secondary">{kagentTemplateText(t.kagent)}. kagent creates one template per revision and owns it.</div>
-                  </>
-                ) : (
-                  <span>{kagentTemplateText(t.kagent)}</span>
-                )}
-              </FactRow>
-            )}
-
+              {kagentTemplateText(t.kagent) && (
+                <FactRow label="kagent">
+                  {agent ? (
+                    <>
+                      Agent{' '}
+                      <button type="button" onClick={() => onOpenSubject({ kind: 'Agent', namespace: agent.namespace, name: agent.name })} className="font-mono text-accent-text hover:underline">
+                        {agentText(agent)}
+                      </button>
+                      <div className="text-xs text-theme-text-secondary">{kagentTemplateText(t.kagent)}. kagent creates one template per revision and owns it.</div>
+                    </>
+                  ) : (
+                    <span>{kagentTemplateText(t.kagent)}</span>
+                  )}
+                </FactRow>
+              )}
               <FactRow label={<Term term="golden">Startup snapshot</Term>}>
                 <DimensionValue tone={declaredNoPool ? 'alert' : golden.severity === 'success' ? 'healthy' : golden.severity === 'warning' ? 'degraded' : 'neutral'}
                   source={<>Substrate template{t.golden.time && <> · <When iso={t.golden.time} prefix="updated" /></>}{t.golden.state === 'ready' && ' · New actors start from the golden snapshot'}</>}>
