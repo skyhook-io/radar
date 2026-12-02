@@ -40,6 +40,7 @@ import {
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
   isRadarAccessReason,
+  type AccessReason,
   offeredWorkloadWrites,
   type SetImageSelection,
   type WorkloadImageTarget,
@@ -88,6 +89,7 @@ import {
   useRollbackWorkload,
   useRolloutAction,
   useRolloutCapabilities,
+  type RolloutCapabilities,
   useWorkloadPods,
   useFluxReconcile,
   useFluxSyncWithSource,
@@ -348,6 +350,16 @@ interface ImageTargetOwnershipContext {
   response: ResourceWithRelationships<Record<string, unknown>>
 }
 
+// rolloutActionAccess is the capabilities endpoint's verdict for the actions
+// that may write the Rollout's workloadRef target rather than the Rollout.
+function rolloutActionAccess(caps: RolloutCapabilities) {
+  const access: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>> = {}
+  for (const action of ['setImage', 'restart', 'rollback'] as const) {
+    if (caps[action] !== undefined) access[action] = { allowed: caps[action] === true, reason: caps.reasons?.[action] }
+  }
+  return access
+}
+
 function useActionsBarProps(
   kind: string,
   namespace: string,
@@ -515,7 +527,7 @@ function useActionsBarProps(
     // Until the namespace answer arrives, the cluster-wide reasons would wrongly
     // disable actions the namespace allows.
     capabilityReasons: workloadWritesPending ? undefined : nsCaps.reasons,
-    workloadActionReasons: isRollout ? rolloutCapabilities?.reasons : undefined,
+    workloadActionAccess: isRollout && rolloutCapabilities ? rolloutActionAccess(rolloutCapabilities) : undefined,
     onDeletePreviewOpenChange: setDeletePreviewOpen,
     cascadeDetail: cascadePreview,
     cascadeDependents: cascadePreview?.dependents,

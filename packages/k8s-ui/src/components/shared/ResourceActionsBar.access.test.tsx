@@ -81,9 +81,48 @@ describe('Restart gating', () => {
 
   it('takes a per-action reason when the namespace allows the workload itself', () => {
     const data = { apiVersion: 'argoproj.io/v1alpha1', kind: 'Rollout', metadata: { name: 'web', namespace: 'shop', uid: 'u1' }, spec: {} }
-    const { container, cleanup } = mount({ kind: 'rollouts', data, extra: { workloadActionReasons: { restart: 'radar_ceiling' } } })
+    const { container, cleanup } = mount({ kind: 'rollouts', data, extra: { workloadActionAccess: { restart: { allowed: false, reason: 'radar_ceiling' } } } })
     expect(restart(container).disabled).toBe(true)
     expect(restart(container).getAttribute('aria-label')).toBe("Can't restart: Not enabled for Radar on this cluster")
+    cleanup()
+  })
+})
+
+describe('A Rollout whose actions write its workloadRef', () => {
+  const button = (c: HTMLElement, text: string) => [...c.querySelectorAll('button')].find(b => b.textContent?.trim() === text)!
+  const rollout = { apiVersion: 'argoproj.io/v1alpha1', kind: 'Rollout', metadata: { name: 'web', namespace: 'shop', uid: 'u1' }, spec: { workloadRef: { apiVersion: 'apps/v1', kind: 'Deployment', name: 'web' } } }
+  const actions = { onLoadImages: vi.fn(), onSetImages: vi.fn(), onRollback: vi.fn(), revisions: [{ revision: 1 }, { revision: 2 }] }
+  const rolloutsExcluded = { 'workloadWrites.rollouts': 'radar_ceiling' } as Record<string, AccessReason>
+
+  it.each(['Set image', 'Rollback'])('enables %s the endpoint allows despite the Rollout ceiling denial', (label) => {
+    const { container, cleanup } = mount({
+      kind: 'rollouts',
+      data: rollout,
+      capabilityReasons: rolloutsExcluded,
+      extra: { ...actions, workloadActionAccess: { setImage: { allowed: true }, rollback: { allowed: true }, restart: { allowed: false, reason: 'radar_ceiling' } } },
+    })
+    expect(button(container, label).disabled).toBe(false)
+    expect(button(container, 'Restart').disabled).toBe(true)
+    cleanup()
+  })
+
+  it.each([
+    ['Set image', "Can't set image: Not enabled for Radar on this cluster"],
+    ['Rollback', "Can't roll back: Not enabled for Radar on this cluster"],
+  ])('disables %s the endpoint refuses even when the Rollout itself is allowed', (label, aria) => {
+    const { container, cleanup } = mount({
+      kind: 'rollouts',
+      data: rollout,
+      extra: { ...actions, workloadActionAccess: { setImage: { allowed: false, reason: 'radar_ceiling' }, rollback: { allowed: false, reason: 'radar_ceiling' } } },
+    })
+    expect(button(container, label).disabled).toBe(true)
+    expect(button(container, label).getAttribute('aria-label')).toBe(aria)
+    cleanup()
+  })
+
+  it('falls back to the Rollout ceiling denial without a verdict', () => {
+    const { container, cleanup } = mount({ kind: 'rollouts', data: rollout, capabilityReasons: rolloutsExcluded, extra: actions })
+    expect(button(container, 'Set image').disabled).toBe(true)
     cleanup()
   })
 })

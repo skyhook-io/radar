@@ -124,8 +124,8 @@ interface ResourceActionsBarProps {
   impersonation?: ImpersonationCapability
   /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
   capabilityReasons?: Record<string, AccessReason>
-  /** Per-action reasons that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
-  workloadActionReasons?: Partial<Record<'setImage' | 'restart' | 'rollback', AccessReason>>
+  /** Per-action verdicts that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
+  workloadActionAccess?: Partial<Record<'setImage' | 'restart' | 'rollback', { allowed: boolean; reason?: AccessReason }>>
   cascadeDependents?: CascadeDependent[]
   cascadeLoading?: boolean
   onDeletePreviewOpenChange?: (open: boolean) => void
@@ -256,7 +256,7 @@ export function ResourceActionsBar({
   canExec, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, workloadActionReasons, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, workloadActionAccess, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -415,7 +415,9 @@ export function ResourceActionsBar({
     key ? radarCapabilityCopy({ reasons: capabilityReasons, impersonation }, key) : undefined
   const workloadWriteBlocked = radarBlocked(WORKLOAD_WRITE_KEYS[kind])
   const workloadActionBlocked = (action: 'setImage' | 'restart' | 'rollback') => {
-    const reason = workloadActionReasons?.[action]
+    const verdict = workloadActionAccess?.[action]
+    if (verdict?.allowed) return undefined
+    const reason = verdict?.reason
     return (isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined) ?? workloadWriteBlocked
   }
   const setImageBlocked = workloadActionBlocked('setImage')
