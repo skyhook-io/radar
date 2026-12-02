@@ -332,6 +332,52 @@ describe('useWorkloadSource capability gating', () => {
     invalidator.reset()
   })
 
+  it.each([401, 403, 404])('drops cached data on same-UID refresh %i instead of showing stale source', async (status) => {
+    let call = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input)
+        if (url.endsWith('/workloads/deployments/shop/web/source')) {
+          call += 1
+          if (call === 1) {
+            return Promise.resolve(
+              Response.json({
+                workload: { group: 'apps', kind: 'Deployment', namespace: 'shop', name: 'web' },
+                observedAt: '2026-11-29T00:00:00Z',
+                images: [
+                  {
+                    container: 'web',
+                    kind: 'container',
+                    image: 'ghcr.io/skyhook-io/web:v1',
+                    pods: 1,
+                    source: { revision: { value: 'aaaaaaa1111111', from: 'provenance' } },
+                    provenance: 'read',
+                  },
+                ],
+              }),
+            )
+          }
+          return Promise.resolve(Response.json({ error: `status ${status}` }, { status }))
+        }
+        return new Promise<Response>(() => {})
+      }),
+    )
+
+    client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+    client.setQueryData(['version-check', getApiBase()], {})
+
+    await render(<Probe uid="uid-1" />)
+    await vi.waitFor(() => expect(element.querySelector('[data-rev]')?.textContent).toBe('aaaaaaa1111111'))
+
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['workload-source'] })
+    })
+    await vi.waitFor(() => expect(element.querySelector('[data-status]')?.textContent).toBe('error'))
+    expect(element.querySelector('[data-rev]')).toBeNull()
+    expect(element.querySelector('[data-error]')?.textContent).toContain(`status ${status}`)
+  })
+
   it('drops cached data and refetches when workload UID changes (same-name replacement)', async () => {
     let call = 0
     vi.stubGlobal(
@@ -885,7 +931,21 @@ describe('useWorkloadSources', () => {
 
   function Probe() {
     const reads = useWorkloadSources(targets)
-    return <div data-reads>{JSON.stringify(reads ? targets.map((t) => { const r = reads.get(workloadSourceTargetKey(t)); return r?.status === 'unreadable' ? `unreadable:${r.denied}` : r?.status }) : null)}</div>
+    return (
+      <div data-reads>
+        {JSON.stringify(
+          reads
+            ? targets.map((t) => {
+                const r = reads.get(workloadSourceTargetKey(t))
+                if (!r) return null
+                if (r.status === 'unreadable') return `unreadable:${r.denied}`
+                if (r.status === 'ready') return r.stale ? 'ready:stale' : 'ready'
+                return r.status
+              })
+            : null,
+        )}
+      </div>
+    )
   }
 
   it('reads each workload, reports a refusal as denied, and keeps out of the per-Pod invalidation keys', async () => {
@@ -905,5 +965,72 @@ describe('useWorkloadSources', () => {
     await vi.waitFor(() => expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","unreadable:true"]'))
     expect(client.getQueryCache().findAll({ queryKey: ['workload-source'] })).toHaveLength(0)
     expect(client.getQueryCache().findAll({ queryKey: ['app-workload-source'] })).toHaveLength(2)
+  })
+
+  it.each([
+    [401, false],
+    [403, true],
+    [404, false],
+  ])('drops cached source data on refresh %i', async (status, expectedDenied) => {
+    let phase: 'initial' | 'refresh' = 'initial'
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/workloads/deployments/staging/api/source')) {
+        if (phase === 'refresh') {
+          return Promise.resolve(Response.json({ error: `status ${status}` }, { status }))
+        }
+        return Promise.resolve(Response.json({ workload: targets[0], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      if (url.endsWith('/workloads/deployments/prod/api/source')) {
+        return Promise.resolve(Response.json({ workload: targets[1], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      return new Promise<Response>(() => {})
+    }))
+
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+    })
+    await vi.waitFor(() => expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","ready"]'))
+
+    phase = 'refresh'
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['app-workload-source'] })
+    })
+    await vi.waitFor(() =>
+      expect(element.querySelector('[data-reads]')?.textContent).toBe(`["unreadable:${expectedDenied}","ready"]`),
+    )
+  })
+
+  it('keeps cached source data as stale on transient 5xx and network errors', async () => {
+    let phase: 'initial' | 'refresh' = 'initial'
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/workloads/deployments/staging/api/source')) {
+        if (phase === 'refresh') {
+          return Promise.resolve(Response.json({ error: 'upstream unavailable' }, { status: 503 }))
+        }
+        return Promise.resolve(Response.json({ workload: targets[0], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      if (url.endsWith('/workloads/deployments/prod/api/source')) {
+        if (phase === 'refresh') {
+          return Promise.reject(new TypeError('Failed to fetch'))
+        }
+        return Promise.resolve(Response.json({ workload: targets[1], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      return new Promise<Response>(() => {})
+    }))
+
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+    })
+    await vi.waitFor(() => expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","ready"]'))
+
+    phase = 'refresh'
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ['app-workload-source'] })
+    })
+    await vi.waitFor(() =>
+      expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready:stale","ready:stale"]'),
+    )
   })
 })

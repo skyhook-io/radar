@@ -183,6 +183,11 @@ export function createWorkloadSourceInvalidator(
   }
 }
 
+function shouldDropCachedSourceOnError(error: unknown): boolean {
+  const status = (error as { status?: number } | null)?.status
+  return status === 401 || status === 403 || status === 404
+}
+
 export type WorkloadSourceQueryResult = UseQueryResult<WorkloadSourceResponse, Error> & {
   support: RadarFeatureSupport
   upgrade: RadarUpgradeRequirement | null
@@ -235,13 +240,17 @@ export function useWorkloadSource(
     enabled: enabled && Boolean(normalizedKind && namespace && name),
   })
 
+  const dropCached = shouldDropCachedSourceOnError(query.error)
+
   useEffect(() => {
-    if (query.data && !query.isPlaceholderData) {
+    if (dropCached) {
+      lastSuccessRef.current = null
+    } else if (query.data && !query.isPlaceholderData) {
       lastSuccessRef.current = { base: workloadBase, uid: normalizedUid, data: query.data }
     } else if (lastSuccessRef.current && !sameWorkloadCached) {
       lastSuccessRef.current = null
     }
-  }, [query.data, query.isPlaceholderData, workloadBase, normalizedUid, sameWorkloadCached])
+  }, [dropCached, query.data, query.isPlaceholderData, workloadBase, normalizedUid, sameWorkloadCached])
 
   const { error, refetch } = query
   useEffect(() => {
@@ -254,7 +263,7 @@ export function useWorkloadSource(
     ...query,
     support,
     upgrade,
-    cachedData: query.data ?? sameWorkloadCached,
+    cachedData: dropCached ? undefined : (query.data ?? sameWorkloadCached),
   }
 }
 
@@ -265,7 +274,7 @@ export function toWorkloadSourceState(query: WorkloadSourceQueryResult): Workloa
       upgrade: getRadarUpgradeRequirement(query.error) ?? query.upgrade ?? undefined,
     }
   }
-  const data = query.data ?? query.cachedData
+  const data = shouldDropCachedSourceOnError(query.error) ? undefined : (query.data ?? query.cachedData)
   if (data) {
     if (query.error) {
       return {
@@ -343,9 +352,11 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
   resolved.forEach((t, i) => {
     const r = results[i]
     const key = workloadSourceTargetKey(t)
-    const denied = (r.error as { status?: number } | null)?.status === 403
-    // A refusal on refresh outranks the cached answer: the viewer lost access.
-    if (r.data && !denied) out.set(key, { status: 'ready', source: r.data, ...(r.error ? { stale: true } : {}) })
+    const status = (r.error as { status?: number } | null)?.status
+    const denied = status === 403
+    const dropCached = shouldDropCachedSourceOnError(r.error)
+    // Auth loss, refusal, or missing workload outranks the cached answer.
+    if (r.data && !dropCached) out.set(key, { status: 'ready', source: r.data, ...(r.error ? { stale: true } : {}) })
     else if (r.error) out.set(key, { status: 'unreadable', denied, message: r.error.message })
     else out.set(key, { status: 'loading' })
   })
