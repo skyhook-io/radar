@@ -134,6 +134,7 @@ type RunningCodeJob struct {
 	Binding        *timeline.StoreBinding
 	ClusterContext string
 
+	coreCache   *k8score.ResourceCache
 	skipResolve bool
 }
 
@@ -601,7 +602,7 @@ func (t *runningCodeTracker) rootIsDeletingLocked(root *runningRootState) bool {
 	if root.deleted {
 		return true
 	}
-	if objectHasDeletionTimestamp(cachedRootObject(t.cache, root.root)) {
+	if objectHasDeletionTimestamp(cachedRootObject(t.coreCache.Load(), root.root)) {
 		root.deleted = true
 		return true
 	}
@@ -1109,6 +1110,7 @@ func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container stri
 
 	return RunningCodeJob{
 		Cache:          t.cache,
+		coreCache:      t.coreCache.Load(),
 		Root:           root,
 		Container:      container,
 		OldDigests:     oldRefs,
@@ -1541,6 +1543,9 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 		return
 	}
 
+	if job.coreCache == nil {
+		job.coreCache = t.coreCache.Load()
+	}
 	event := buildRunningCodeTimelineEvent(job, resolved)
 	store := job.Binding.Store()
 	if store == nil {
@@ -1596,7 +1601,7 @@ func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeResol
 		labels        map[string]string
 		createdAt     *time.Time
 	)
-	if rootObj := cachedRootObject(job.Cache, job.Root); rootObj != nil {
+	if rootObj := cachedRootObject(job.coreCache, job.Root); rootObj != nil {
 		if entry, ok := timeline.ExtractTombstoneEntry(rootObj); ok {
 			owner = entry.Owner
 			ownerEvidence = timeline.OwnerObserved
@@ -1849,25 +1854,25 @@ func (c *ResourceCache) ClientInterface() kubernetes.Interface {
 	return c.connection().ClientInterface()
 }
 
-func cachedRootObject(cache *ResourceCache, root RunningCodeRoot) any {
-	if cache == nil || cache.ResourceCache == nil {
+func cachedRootObject(core *k8score.ResourceCache, root RunningCodeRoot) any {
+	if core == nil {
 		return nil
 	}
 	switch root.Kind {
 	case "Deployment":
-		if lister := cache.Deployments(); lister != nil {
+		if lister := core.Deployments(); lister != nil {
 			if obj, err := lister.Deployments(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
 				return obj
 			}
 		}
 	case "StatefulSet":
-		if lister := cache.StatefulSets(); lister != nil {
+		if lister := core.StatefulSets(); lister != nil {
 			if obj, err := lister.StatefulSets(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
 				return obj
 			}
 		}
 	case "DaemonSet":
-		if lister := cache.DaemonSets(); lister != nil {
+		if lister := core.DaemonSets(); lister != nil {
 			if obj, err := lister.DaemonSets(root.Namespace).Get(root.Name); err == nil && string(obj.UID) == root.UID {
 				return obj
 			}

@@ -2728,3 +2728,65 @@ func TestRunningCodeTracker_OrphanedAndDeletedPodCleanup(t *testing.T) {
 		}
 	})
 }
+
+func TestRunningCodeTracker_StartupCoreCacheNoRace(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "db", UID: "sts-db"},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default",
+			Name:      "db-0",
+			UID:       "pod-db-0",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1",
+				Kind:       "StatefulSet",
+				Name:       "db",
+				UID:        "sts-db",
+				Controller: &controller,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{Name: "db", Image: "ghcr.io/acme/db:v1"}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "db",
+				Image:   "ghcr.io/acme/db:v1",
+				ImageID: "docker-pullable://" + testDigest("a"),
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+
+	core := newTestRunningCodeCache(t, sts).ResourceCache
+	wrapped := &ResourceCache{}
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithDeps(wrapped, synced.Load, nil, "test-ctx")
+	t.Cleanup(func() {
+		tracker.stop()
+		<-tracker.done
+	})
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: string(pod.UID)}, pod, nil)
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		wrapped.ResourceCache = core
+		tracker.setCoreCache(core)
+	}()
+	close(start)
+	wg.Wait()
+}
