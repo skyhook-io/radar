@@ -25,7 +25,8 @@ import { ForceDeleteConfirmDialog, type CascadeDependent, type CascadeDetail } f
 import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
-import type { SelectedResource, WorkloadRevision } from '../../types'
+import type { AccessReason, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
+import { deniedAccessCopy, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
 import { getDefaultContainerName, getDefaultLogContainerName, getExecContainerNames, getInitContainerNames, getLogContainerNames } from '../resources/resource-utils'
@@ -63,6 +64,14 @@ type ArgoSyncRequest = {
   applicationSyncOptions?: string[]
   isErrorShownInline?: () => boolean
 } & Partial<ArgoSyncOpts>
+
+// The capability key that gates restarting each workload kind.
+const WORKLOAD_WRITE_KEYS: Record<string, string> = {
+  deployments: 'workloadWrites.deployments',
+  statefulsets: 'workloadWrites.statefulSets',
+  daemonsets: 'workloadWrites.daemonSets',
+  rollouts: 'workloadWrites.rollouts',
+}
 
 interface ResourceActionsBarProps {
   gitOpsActionDisabledReasons?: Record<string, string | undefined>
@@ -108,6 +117,12 @@ interface ResourceActionsBarProps {
   // Delete
   onDelete?: (params: { kind: string; group?: string; namespace: string; name: string; force: boolean }, callbacks?: { onSuccess?: () => void; onError?: (err: unknown) => void }) => void
   isDeleting?: boolean
+  /** The caller's delete permission for this object; absent means unknown, and Delete stays enabled. */
+  deleteAccess?: DeleteAccess
+  /** Used for the reason copy when deleteAccess denies. */
+  impersonation?: ImpersonationCapability
+  /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
+  capabilityReasons?: Record<string, AccessReason>
   cascadeDependents?: CascadeDependent[]
   cascadeLoading?: boolean
   onDeletePreviewOpenChange?: (open: boolean) => void
@@ -238,7 +253,7 @@ export function ResourceActionsBar({
   canExec, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -280,6 +295,8 @@ export function ResourceActionsBar({
 
   // Delete confirmation state
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const deleteDeniedCopy = deniedAccessCopy(deleteAccess?.delete, impersonation)
+  const forceDeleteDeniedCopy = deniedAccessCopy(deleteAccess?.forceDelete, impersonation)
   const deleteMounted = useRef(true)
   useEffect(() => {
     deleteMounted.current = true
@@ -391,6 +408,9 @@ export function ResourceActionsBar({
   const restartActionId = actionIdFor('restart')
   const restartMode = resolveReviewedActionMode(resourceActionAdapter, restartActionId)
   const restartUnknown = restartMode === 'unknown'
+  const restartBlocked = WORKLOAD_WRITE_KEYS[kind]
+    ? radarCapabilityCopy({ reasons: capabilityReasons, impersonation }, WORKLOAD_WRITE_KEYS[kind])
+    : undefined
   const pauseActionId = actionIdFor('pause')
   const resumeActionId = actionIdFor('resume')
   const deploymentPaused = data?.spec?.paused === true
@@ -619,10 +639,10 @@ export function ResourceActionsBar({
           )}
           {onRestart && (
             <>
-              <Tooltip content={supportUnknownReason} disabled={!restartUnknown} delay={150}>
+              <Tooltip content={restartBlocked ?? supportUnknownReason} disabled={!restartUnknown && !restartBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (restartUnknown) return
+                    if (restartUnknown || restartBlocked) return
                     if (restartMode === 'd4' && restartActionId) {
                       const subjectKind = displayKindName(resource.kind, data?.kind)
                       startReviewedAction({
@@ -643,7 +663,7 @@ export function ResourceActionsBar({
                       uid: data?.metadata?.uid,
                     })
                   }}
-                  disabled={effectiveRestarting || restartUnknown}
+                  disabled={effectiveRestarting || restartUnknown || !!restartBlocked}
                   aria-busy={effectiveRestarting}
                   aria-describedby={restartUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
@@ -1000,12 +1020,12 @@ export function ResourceActionsBar({
       )}
 
       {onDelete && !((kind === 'node' || kind === 'nodes') && isCoreNode(data) && data?.metadata?.deletionTimestamp) && (
-        <Tooltip content={isDeleting ? 'Deleting resource' : 'Delete resource'}>
+        <Tooltip content={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}>
           <button
-            aria-label={isDeleting ? 'Deleting resource' : 'Delete resource'}
-            disabled={isDeleting}
+            aria-label={isDeleting ? 'Deleting resource' : deleteDeniedCopy ? `Can't delete: ${deleteDeniedCopy}` : 'Delete resource'}
+            disabled={isDeleting || !!deleteDeniedCopy}
             onClick={() => setShowDeleteConfirm(true)}
-            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors"
+            className="p-1.5 text-theme-text-secondary border border-theme-border-light rounded-lg hover:text-red-400 hover:border-red-400/50 hover:bg-red-500/10 transition-colors disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:text-theme-text-secondary disabled:hover:border-theme-border-light disabled:hover:bg-transparent"
           >
             {isDeleting ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
           </button>
@@ -1028,6 +1048,7 @@ export function ResourceActionsBar({
         cascadeLoading={cascadeLoading}
         cascadeRootResolved={cascadeRootResolved}
         cascadePreviewFailed={cascadePreviewFailed}
+        forceDisabledReason={forceDeleteDeniedCopy}
       />
 
       {onLoadImages && onSetImages && (

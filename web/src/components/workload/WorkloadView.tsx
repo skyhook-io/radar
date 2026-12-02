@@ -102,6 +102,7 @@ import {
   useNodeDrainActivity,
   useDrainPlan,
   useCascadeDeletePreview,
+  useDeleteAccess,
   useResourceEvents,
   useResource,
   useWorkloadRuns,
@@ -357,7 +358,7 @@ function useActionsBarProps(
 ) {
   const [deletePreviewOpen, setDeletePreviewOpen] = useState(false)
   const { showCopied } = useToast()
-  const { features } = useCapabilitiesContext()
+  const { features, impersonation } = useCapabilitiesContext()
   const openTerminal = useOpenTerminal()
   const openLogs = useOpenLogs()
   const openWorkloadLogs = useOpenWorkloadLogs()
@@ -458,6 +459,8 @@ function useActionsBarProps(
     cascadeEnabled && deletePreviewOpen,
   )
 
+  const { data: deleteAccess } = useDeleteAccess(kind, namespace, name, group, !isVeleroBackupKind(kind, group))
+
   const canNodeWrite = useCanNodeWrite()
   const cordonMutation = useCordonNode()
   const uncordonMutation = useUncordonNode()
@@ -502,6 +505,11 @@ function useActionsBarProps(
           callbacks?: { onSuccess?: () => void },
         ) => deleteMutation.mutate(params, { onSuccess: result => { if (!result.outcomeUnknown) callbacks?.onSuccess?.() } }),
     isDeleting: deleteMutation.isPending,
+    deleteAccess,
+    impersonation,
+    // Until the namespace answer arrives, the cluster-wide reasons would wrongly
+    // disable actions the namespace allows.
+    capabilityReasons: workloadWritesPending ? undefined : nsCaps.reasons,
     onDeletePreviewOpenChange: setDeletePreviewOpen,
     cascadeDetail: cascadePreview,
     cascadeDependents: cascadePreview?.dependents,

@@ -174,8 +174,11 @@ export function useNamespacedCapabilities(namespace: string | undefined) {
     canPortForward: nsCaps?.portForward ?? globalCaps.portForward,
     canHelmWrite: nsCaps?.helmWrite ?? globalCaps.helmWrite,
     workloadWrites: nsCaps?.workloadWrites ?? globalCaps.workloadWrites,
+    // The namespace answer's reasons replace the global ones, like its values.
+    reasons: nsCaps?.reasons ?? globalCaps.reasons,
+    impersonation: globalCaps.impersonation,
     workloadWritesPending: Boolean(namespace && isPending),
     helmWriteUnknown: namespaceUnknown,
     logsUnknown: namespaceUnknown,
-  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, isPending, namespace, nsCaps, namespaceUnknown])
+  }), [error, globalCaps.exec, globalCaps.logs, globalCaps.portForward, globalCaps.helmWrite, globalCaps.workloadWrites, globalCaps.reasons, globalCaps.impersonation, isPending, namespace, nsCaps, namespaceUnknown])
 }

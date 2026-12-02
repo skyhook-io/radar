@@ -1,0 +1,74 @@
+import type { AccessAnswer, AccessReason, Capabilities, ImpersonationCapability } from '../types'
+
+export const RADAR_CEILING_COPY = 'Not enabled for Radar on this cluster'
+export const IMPERSONATION_UNAVAILABLE_COPY = "Constrained impersonation isn't available on this cluster (Kubernetes 1.36+, or the feature enabled)."
+const IDENTITY_UNSUPPORTED_COPY = "Your account can't be used through Radar on this cluster"
+
+/** Copy for why an action isn't available through Radar. */
+export function accessReasonCopy(reason: AccessReason | undefined, impersonation?: ImpersonationCapability): string | undefined {
+  switch (reason) {
+    case 'radar_ceiling':
+      return RADAR_CEILING_COPY
+    case 'identity_unsupported':
+      return impersonation?.identityRefusal?.message || IDENTITY_UNSUPPORTED_COPY
+    case 'user_denied':
+      return "You don't have permission"
+    case 'check_failed':
+      return "Couldn't check permissions"
+    case 'impersonation_unavailable':
+      return impersonation?.message || IMPERSONATION_UNAVAILABLE_COPY
+    default:
+      return undefined
+  }
+}
+
+/** True for reasons that come from how Radar runs, not from the user's own permissions. */
+export function isRadarAccessReason(reason: AccessReason | undefined): boolean {
+  return reason === 'radar_ceiling' || reason === 'identity_unsupported' || reason === 'impersonation_unavailable'
+}
+
+/** The reason a capability ("exec", "workloadWrites.deployments") is off, if the server gave one. */
+export function capabilityReason(caps: Pick<Capabilities, 'reasons'> | undefined, key: string): AccessReason | undefined {
+  return caps?.reasons?.[key]
+}
+
+/**
+ * Copy to show on a control disabled by a capability, only when the reason is
+ * about Radar (ceiling, unsupported account, unavailable check). A plain user
+ * denial keeps the control's existing behaviour.
+ */
+export function radarCapabilityCopy(caps: Pick<Capabilities, 'reasons' | 'impersonation'> | undefined, key: string): string | undefined {
+  const reason = capabilityReason(caps, key)
+  return isRadarAccessReason(reason) ? accessReasonCopy(reason, caps?.impersonation) : undefined
+}
+
+/** Copy for an access answer the user can't act on; undefined when allowed or unknown. */
+export function deniedAccessCopy(answer: AccessAnswer | undefined, impersonation?: ImpersonationCapability): string | undefined {
+  if (!answer || answer.allowed !== false) return undefined
+  return accessReasonCopy(answer.reasonCode ?? 'user_denied', impersonation)
+}
+
+export type ImpersonationNotice =
+  | { kind: 'unavailable'; message: string }
+  | { kind: 'identity'; message: string }
+  | { kind: 'legacy-supported'; message: string }
+
+export const LEGACY_SUPPORTED_COPY = 'This cluster supports constrained impersonation, which caps what Radar can do as each user. Radar still uses legacy impersonation.'
+
+/** Picks the one impersonation notice to show, or null. */
+export function impersonationNotice(impersonation: ImpersonationCapability | undefined): ImpersonationNotice | null {
+  if (!impersonation) return null
+  if (impersonation.mode === 'constrained') {
+    if (impersonation.available === false) {
+      return { kind: 'unavailable', message: impersonation.message || IMPERSONATION_UNAVAILABLE_COPY }
+    }
+    if (impersonation.identityRefusal) {
+      return { kind: 'identity', message: impersonation.identityRefusal.message || IDENTITY_UNSUPPORTED_COPY }
+    }
+    return null
+  }
+  if (impersonation.mode === 'legacy' && impersonation.clusterSupportsConstrained) {
+    return { kind: 'legacy-supported', message: LEGACY_SUPPORTED_COPY }
+  }
+  return null
+}

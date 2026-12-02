@@ -75,6 +75,13 @@ describe('rolloutActions capability gating', () => {
     const caps = { ...allCapabilities, skipStep: false, strategy: 'blueGreen' }
     expect(offered(blueGreen, caps)).toEqual(['promote', 'promote-full', 'abort'])
   })
+
+  it('shows a verb the Radar ceiling refuses, disabled with that reason', () => {
+    const caps: RolloutCapabilities = { ...allCapabilities, promoteFull: false, abort: false, reasons: { promoteFull: 'radar_ceiling', abort: 'user_denied' } }
+    const data = canaryRollout({ phase: 'Paused' })
+    expect(offered(data, caps)).toEqual(['promote', 'promote-full', 'skip-step'])
+    expect(blockedReason(data, 'promote-full', caps)).toBe('Not enabled for Radar on this cluster')
+  })
 })
 
 describe('rolloutActions state gating', () => {
