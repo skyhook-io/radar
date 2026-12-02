@@ -124,6 +124,23 @@ describe('kagent URL and argument redaction match pkg/kagent', () => {
   }
 })
 
+// Cluster text can be crafted; these inputs made the earlier patterns backtrack.
+describe('kagent redaction stays linear on crafted text', () => {
+  const n = 100_000
+  it('scheme-less user info', () => {
+    expect(redactKagentURLsInText(`${'!:'.repeat(n)}@x`)).toContain('[REDACTED]@')
+    expect(redactKagentURLsInText('(!:'.repeat(n))).toHaveLength(3 * n)
+  })
+  it('URLs with long trailing punctuation and queries', () => {
+    const text = `see https://h/p?${';'.repeat(n)}token=1${'!'.repeat(n)} now`
+    expect(redactKagentURLsInText(text)).toContain('https://h/p?[REDACTED]')
+  })
+  it('credential flags', () => {
+    const notAFlag = `-${'key'.repeat(n)}x!`
+    expect(redactKagentArgs([`-${'key'.repeat(n)}`, 'v', notAFlag])).toEqual([`-${'key'.repeat(n)}`, '[redacted: may hold a credential]', notAFlag])
+  })
+})
+
 describe('redactKagentLiterals beyond literal values', () => {
   it('strips URL fields and artifact sources, credential args and secretHash, without touching the original', () => {
     const model = { apiVersion: 'api.kagent.dev/v1alpha3', kind: 'ModelConfig', spec: { openAI: { baseUrl: 'https://u:s3cret@llm.example.com/v1' } }, status: { secretHash: 's3cret' } }

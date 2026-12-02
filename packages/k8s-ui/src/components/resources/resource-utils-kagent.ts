@@ -448,22 +448,73 @@ export function stripKagentURLCredentials(raw: string): string {
 }
 
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi
-const SENSITIVE_QUERY = /(?:^|[?&#;])[^=&#]*(?:key|token|sig|secret|passw|auth|credential|session)[^=&#]*=/i
-const SCHEMELESS_USER_INFO = /(^|[\s"'(=,<])[A-Za-z0-9._~%!$&*+-]+:[^\s@/"']+@/g
+const SENSITIVE_QUERY_WORDS = ['key', 'token', 'sig', 'secret', 'passw', 'auth', 'credential', 'session']
+
+// These read text from the cluster, so they scan it in linear time rather
+// than with regular expressions that can backtrack (pkg/kagent's Go regexps
+// can't).
+
+/** A query or fragment (starting at its ? or #) with a parameter whose name mentions a credential. */
+function sensitiveQuery(query: string): boolean {
+  return query.split(/[?&#;]/).some((part) => {
+    const eq = part.indexOf('=')
+    if (eq < 0) return false
+    const name = part.slice(0, eq).toLowerCase()
+    return SENSITIVE_QUERY_WORDS.some((w) => name.includes(w))
+  })
+}
+
+const TRAILING_PUNCTUATION = '.,;:!?)]}'
+
+function trimTrailingPunctuation(s: string): string {
+  let end = s.length
+  while (end > 0 && TRAILING_PUNCTUATION.includes(s[end - 1])) end--
+  return s.slice(0, end)
+}
+
+const USER_INFO_BOUNDARY = /[\s"'(=,<]/
+const USER_INFO_USER = /[A-Za-z0-9._~%!$&*+-]/
+const USER_INFO_PASSWORD_STOP = /[\s@/"']/
+
+/**
+ * Blanks every scheme-less user:password@ in text: a user (after the start or
+ * a boundary character), a colon, a non-empty password, and an @. Where each
+ * password would end is computed once, so the scan stays linear.
+ */
+function redactSchemelessUserInfo(text: string): string {
+  const n = text.length
+  const passwordEnd = new Array<number>(n + 1)
+  passwordEnd[n] = n
+  for (let i = n - 1; i >= 0; i--) passwordEnd[i] = USER_INFO_PASSWORD_STOP.test(text[i]) ? i : passwordEnd[i + 1]
+  let out = ''
+  let copied = 0
+  let i = 0
+  while (i < n) {
+    if (i > 0 && !USER_INFO_BOUNDARY.test(text[i - 1])) { i++; continue }
+    let u = i
+    while (u < n && USER_INFO_USER.test(text[u])) u++
+    if (u === i || text[u] !== ':') { i = Math.max(u, i + 1); continue }
+    const at = passwordEnd[u + 1]
+    if (at === u + 1 || text[at] !== '@') { i = u + 1; continue }
+    out += text.slice(copied, i) + `${REDACTED}@`
+    copied = i = at + 1
+  }
+  return out + text.slice(copied)
+}
 
 /** Mirrors pkg/kagent RedactURLsInText: user info of every URL in text, a query that names a credential, and a scheme-less user:password@host. */
 export function redactKagentURLsInText(text: string): string {
   if (text.includes('://')) text = redactURLs(text)
-  return text.includes('@') ? text.replace(SCHEMELESS_USER_INFO, `$1${REDACTED}@`) : text
+  return text.includes('@') ? redactSchemelessUserInfo(text) : text
 }
 
 function redactURLs(text: string): string {
   return text.replace(URL_IN_TEXT, (match) => {
-    const u = match.replace(/[.,;:!?)\]}]+$/, '')
+    const u = trimTrailingPunctuation(match)
     const trailing = match.slice(u.length)
     let stripped = stripKagentURLCredentials(u)
     const q = u.search(/[?#]/)
-    if (q >= 0 && !SENSITIVE_QUERY.test(u.slice(q))) {
+    if (q >= 0 && !sensitiveQuery(u.slice(q))) {
       const sq = stripped.search(/[?#]/)
       if (sq >= 0) stripped = stripped.slice(0, sq) + u.slice(q)
     }
@@ -474,7 +525,15 @@ function redactURLs(text: string): string {
 
 /** Mirrors pkg/kagent ArgRedacted. */
 export const KAGENT_ARG_REDACTED = '[redacted: may hold a credential]'
-const CREDENTIAL_FLAG = /^--?[a-z0-9_.-]*(?:token|key|secret|passw|credential|auth)[a-z0-9_.-]*$/i
+const CREDENTIAL_FLAG_SHAPE = /^--?[a-z0-9_.-]*$/i
+const CREDENTIAL_FLAG_WORDS = ['token', 'key', 'secret', 'passw', 'credential', 'auth']
+
+/** A flag such as --api-key or -token whose name mentions a credential. */
+function isCredentialFlag(arg: string): boolean {
+  if (!CREDENTIAL_FLAG_SHAPE.test(arg)) return false
+  const name = arg.toLowerCase()
+  return CREDENTIAL_FLAG_WORDS.some((w) => name.includes(w))
+}
 const CREDENTIAL_TEXT = /token|secret|password|passwd|apikey|api_key|api-key|authorization|bearer|credential|cookie|private_key|access_key/i
 const URL_USER_INFO = /\b[a-z][a-z0-9+.-]*:\/\/[^/\s?#]*@/i
 
@@ -489,13 +548,13 @@ export function redactKagentArgs(args: string[]): string[] {
   return args.map((a) => {
     let out: string
     if (blankNext) out = KAGENT_ARG_REDACTED
-    else if (CREDENTIAL_FLAG.test(a)) out = a
+    else if (isCredentialFlag(a)) out = a
     else if (CREDENTIAL_TEXT.test(a) || URL_USER_INFO.test(a)) out = KAGENT_ARG_REDACTED
     else out = a.replace(URL_IN_TEXT, (match) => {
-      const u = match.replace(/[.,;:!?)\]}]+$/, '')
+      const u = trimTrailingPunctuation(match)
       return stripKagentURLCredentials(u) + match.slice(u.length)
     })
-    blankNext = CREDENTIAL_FLAG.test(a) && !blankNext
+    blankNext = isCredentialFlag(a) && !blankNext
     return out
   })
 }
