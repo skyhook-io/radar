@@ -9,7 +9,7 @@ const renderDiagram = (spec: any) => renderToString(<NetworkPolicyDiagram spec={
 describe('NetworkPolicyRenderer', () => {
   it('shows a policy without policyTypes as isolating ingress, and says the type was defaulted', () => {
     const html = render({ podSelector: {} })
-    expect(html).toContain('All inbound denied')
+    expect(html).toContain('No inbound traffic allowed by this policy')
     expect(html).toContain('policyTypes not set')
     expect(html).not.toContain('Allowed outbound')
     expect(html).not.toContain('Ingress Rules')
@@ -17,7 +17,7 @@ describe('NetworkPolicyRenderer', () => {
 
   it('does not call an explicitly typed policy defaulted', () => {
     const html = render({ podSelector: {}, policyTypes: ['Ingress'] })
-    expect(html).toContain('All inbound denied')
+    expect(html).toContain('No inbound traffic allowed by this policy')
     expect(html).not.toContain('policyTypes not set')
   })
 

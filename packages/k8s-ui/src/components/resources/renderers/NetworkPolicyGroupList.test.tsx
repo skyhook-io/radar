@@ -66,6 +66,14 @@ describe('NetworkPolicyGroupList', () => {
     expect(element.querySelector('input[type=search]')).not.toBeNull()
   })
 
+  it('keeps the filter clearable when a live update shrinks the group under the threshold', async () => {
+    await mount(cidrGroup(13))
+    await typeFilter('nothing-matches')
+    await act(async () => root!.render(<NetworkPolicyGroupList group={cidrGroup(2)} />))
+    const input = element.querySelector('input[type=search]') as HTMLInputElement | null
+    expect(input?.value).toBe('nothing-matches')
+  })
+
   it('filters raw members, not the collapsed label', async () => {
     await mount(largeIpGroup())
     await typeFilter('10.42.250.')

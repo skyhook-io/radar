@@ -161,6 +161,12 @@ describe('summarizeNetworkPolicy', () => {
     expect(g.raw).toHaveLength(60000)
   })
 
+  it('handles a namespace list longer than the engine argument limit', () => {
+    const names = Array.from({ length: 200000 }, (_, i) => `n${i}`)
+    const spec = { ingress: [{ from: [{ namespaceSelector: { matchExpressions: [{ key: 'kubernetes.io/metadata.name', operator: 'In', values: names }] } }] }] }
+    expect(onlyGroup(spec)[0].title).toBe('Any pod in 200000 namespaces')
+  })
+
   it('orders groups inside a rule', () => {
     const g = onlyGroup({
       ingress: [{
@@ -224,6 +230,14 @@ describe('collapseCidrRuns', () => {
 
   it('keeps IPv6 and unparsable values after IPv4, in input order', () => {
     expect(collapseCidrRuns(['fd00::/64', '10.0.0.0/8', 'bogus']).map((i) => i.label)).toEqual(['10.0.0.0/8', 'fd00::/64', 'bogus'])
+  })
+
+  it('folds tens of thousands of addresses quickly', () => {
+    const cidrs = Array.from({ length: 40000 }, (_, i) => `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}/32`)
+    const start = performance.now()
+    const items = collapseCidrRuns(cidrs)
+    expect(performance.now() - start).toBeLessThan(500)
+    expect(items.reduce((n, item) => n + item.members.length, 0)).toBe(40000)
   })
 
   it('counts an exact duplicate once and never merges overlapping ranges', () => {

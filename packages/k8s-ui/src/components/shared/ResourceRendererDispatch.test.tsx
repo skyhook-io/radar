@@ -723,7 +723,7 @@ describe('Calico network policy collision handling', () => {
     }, 'default')
 
     expect(html).toContain('Applies to')
-    expect(html).toContain('All inbound denied')
+    expect(html).toContain('No inbound traffic allowed by this policy')
     expect(html).not.toContain('Calico NetworkPolicy')
   })
 
