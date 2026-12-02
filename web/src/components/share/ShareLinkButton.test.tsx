@@ -125,6 +125,36 @@ describe('ShareLinkButton', () => {
     expect(menu()?.textContent).toContain('Get a team link')
   })
 
+  it('copies once while a copy is still finishing, and uses one offer for it', async () => {
+    let finish!: (ok: boolean) => void
+    copyText.mockImplementationOnce(() => new Promise<boolean>((r) => { finish = r }))
+    render()
+    await click(trigger())
+    await click(trigger())
+    await act(async () => finish(true))
+    expect(copyText).toHaveBeenCalledTimes(1)
+    expect(window.localStorage.getItem('radar.share.cloudOption.shown')).toBe('1')
+  })
+
+  it('uses no offer when the control is gone before the copy finishes', async () => {
+    let finish!: (ok: boolean) => void
+    copyText.mockImplementationOnce(() => new Promise<boolean>((r) => { finish = r }))
+    render()
+    await click(trigger())
+    act(() => root.unmount())
+    root = createRoot(container)
+    await act(async () => finish(true))
+    expect(window.localStorage.getItem('radar.share.cloudOption.shown')).toBeNull()
+  })
+
+  it('puts focus inside the popup while the Radar Cloud item is still checking', async () => {
+    state.pending = true
+    render()
+    await click(trigger())
+    await act(async () => { await new Promise((r) => setTimeout(r, 50)) })
+    expect(menu()?.contains(document.activeElement)).toBe(true)
+  })
+
   it('offers Radar Cloud with the first three copies only', async () => {
     render()
     for (let i = 0; i < 3; i++) {

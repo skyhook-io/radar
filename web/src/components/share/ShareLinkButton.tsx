@@ -91,6 +91,16 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
+  // One copy at a time, and nothing after this control is gone: a late answer
+  // from the clipboard must not reopen a popup or use up a Radar Cloud offer.
+  const copying = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const menuId = useId()
   const { shouldRender, isOpen } = useAnimatedUnmount(open, overlayExitMs('menu'))
 
@@ -111,7 +121,11 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
     const place = () => {
       const rect = triggerRef.current?.getBoundingClientRect()
       if (!rect) return
-      setAnchor({ top: rect.bottom + 4, right: Math.max(8, window.innerWidth - rect.right) })
+      // Below the icon, or above it when the popup would run off the bottom.
+      const height = menuRef.current?.offsetHeight ?? 0
+      const below = rect.bottom + 4
+      const top = height && below + height > window.innerHeight - 8 ? Math.max(8, rect.top - 4 - height) : below
+      setAnchor({ top, right: Math.max(8, window.innerWidth - rect.right) })
     }
     place()
     window.addEventListener('resize', place)
@@ -120,7 +134,8 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
     }
-  }, [open])
+    // Placed again once the popup is in the page and its height is known.
+  }, [open, shouldRender, anchor !== null, withCloud, copyFailed])
 
   useEffect(() => {
     if (!open) return
@@ -149,12 +164,22 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
   // focus, so the first item is focused once it is live.
   useEffect(() => {
     if (!open || !isOpen) return
-    const first = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"], input')
-    first?.focus({ preventScroll: true })
+    // The first action, or the popup itself while the Radar Cloud item is still
+    // checking, so keyboard focus is inside it either way.
+    const first = menuRef.current?.querySelector<HTMLElement>('a[role="menuitem"], button[role="menuitem"], input')
+    ;(first ?? menuRef.current)?.focus({ preventScroll: true })
   }, [open, isOpen])
 
   const copy = async () => {
-    const ok = await copyText(url)
+    if (copying.current) return
+    copying.current = true
+    let ok: boolean
+    try {
+      ok = await copyText(url)
+    } finally {
+      copying.current = false
+    }
+    if (!mounted.current) return
     const offerCloud = cloud.available && cloudShareShows() < CLOUD_SHARE_SHOWS
     if (ok) {
       recordUsageEvent({ type: 'ui', name: 'share:copy-link' })
@@ -216,6 +241,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
           ref={menuRef}
           id={menuId}
           role="dialog"
+          tabIndex={-1}
           aria-label={copyFailed ? "Couldn't copy the link" : 'Link copied'}
           inert={!isOpen || undefined}
           // React events bubble through the portal to the issue row header.
