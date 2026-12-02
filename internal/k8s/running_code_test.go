@@ -2907,3 +2907,77 @@ func TestRunningCodeTracker_NoExtraChangeOnMixedArchRolloutOrReschedule(t *testi
 		}
 	})
 }
+
+func TestRunningCodeTracker_RescanSkipsPodTerminatedBeforeLock(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	controller := true
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api-rs1", UID: "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller,
+			}},
+		},
+	}
+	digestA := testDigest("a")
+	pod := testDeploymentPod("default", "api-1", "pod-1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+	client := fake.NewClientset(rs, pod)
+	core, err := k8score.NewResourceCache(k8score.CacheConfig{
+		Client: client,
+		ResourceScopes: map[string]k8score.ResourceScope{
+			"deployments": {Enabled: true},
+			"replicasets": {Enabled: true},
+			"pods":        {Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewResourceCache: %v", err)
+	}
+	t.Cleanup(core.Stop)
+
+	baseTime := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	var terminatePod atomic.Bool
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now: func() time.Time {
+			if terminatePod.CompareAndSwap(true, false) {
+				failed := pod.DeepCopy()
+				failed.Status.Phase = corev1.PodFailed
+				if _, err := client.CoreV1().Pods("default").UpdateStatus(context.Background(), failed, metav1.UpdateOptions{}); err != nil {
+					t.Errorf("UpdateStatus PodFailed: %v", err)
+				}
+				deadline := time.Now().Add(2 * time.Second)
+				for time.Now().Before(deadline) {
+					if cur, err := core.Pods().Pods("default").Get("api-1"); err == nil && cur != nil && cur.Status.Phase == corev1.PodFailed {
+						break
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+			}
+			return baseTime
+		},
+	})
+	t.Cleanup(func() {
+		tracker.stop()
+		<-tracker.done
+	})
+
+	synced.Store(true)
+	terminatePod.Store(true)
+	tracker.maybeRescanBaselineOnReplicaSetSync()
+
+	tracker.mu.Lock()
+	_, tracked := tracker.pods["pod-1"]
+	tracker.mu.Unlock()
+	if tracked {
+		t.Fatal("terminated Pod was resurrected by maybeRescanBaselineOnReplicaSetSync")
+	}
+}

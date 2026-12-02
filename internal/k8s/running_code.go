@@ -1417,9 +1417,10 @@ func (t *runningCodeTracker) maybeRescanBaselineOnReplicaSetSync() {
 		if _, exists := t.pods[c.pod.UID]; exists {
 			continue
 		}
-		// Confirm the Pod is still live in the cache before adding it so a
-		// concurrent delete is not resurrected.
-		if cur, err := core.Pods().Pods(c.pod.Namespace).Get(c.pod.Name); err != nil || cur == nil || cur.UID != c.pod.UID {
+		// Confirm the Pod is still live in the cache and still holds images
+		// before adding it so a concurrent delete or terminal phase transition
+		// is not resurrected.
+		if cur, err := core.Pods().Pods(c.pod.Namespace).Get(c.pod.Name); err != nil || cur == nil || cur.UID != c.pod.UID || !podHoldsImages(cur) {
 			continue
 		}
 		baseline := c.pod.CreationTimestamp.IsZero() || !c.pod.CreationTimestamp.Time.After(t.startedAt)
