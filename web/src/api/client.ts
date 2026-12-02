@@ -1,4 +1,4 @@
-import { hasPrometheusCharts, metricsSourceUnavailable } from './prometheusCharts'
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from './prometheusCharts'
 import type { RightsizingRow, WorkloadRightsizingEvidence } from '@skyhook-io/k8s-ui/types/rightsizing'
 import { followSwitch, switchFinished, switchInProgress, type ContextSwitchOperation } from './contextSwitch'
 import { createListRefetchInterval, normalizeResourceList, type ResourceListBody, type ResourceListResult } from './resourceLists'
@@ -4521,6 +4521,7 @@ export function useAutoPromConnect(): void {
   const { data: status, isLoading: statusLoading } = usePrometheusStatus();
   const chartsAvailable = hasPrometheusCharts(status);
   const sourceUnavailable = metricsSourceUnavailable(status);
+  const sourceChecking = metricsSourceChecking(status);
   const attemptedRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -4541,6 +4542,9 @@ export function useAutoPromConnect(): void {
     // An OpenObserve connection that can't answer is the source in use;
     // discovering Prometheus would not stand in for it.
     if (sourceUnavailable) return;
+    // Until Radar knows whether OpenObserve serves this cluster, discovering
+    // Prometheus would race the answer.
+    if (sourceChecking) return;
     if (attemptedRef.current === context) return;
     let cached: string | null = null;
     try {
@@ -4554,13 +4558,15 @@ export function useAutoPromConnect(): void {
     // Cached path probes immediately; first-time path defers briefly so the
     // initial UI render isn't competing with the cluster network call.
     const delay = cached === "1" ? 0 : PROM_FIRSTLAUNCH_PROBE_DELAY_MS;
+    // The server only reports discovering once the run has started; mark it
+    // now so the view shows progress from the start instead of the manual CTA
+    // until the request lands.
+    queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
+      prev ? { ...prev, discovering: true } : prev,
+    );
+    let sent = false;
     const timeout = window.setTimeout(() => {
-      // The server only reports discovering once the run has started; mark it
-      // here first so the view shows progress instead of the manual CTA for the
-      // whole duration of this request.
-      queryClient.setQueryData<PrometheusStatus>(["prometheus-status"], (prev) =>
-        prev ? { ...prev, discovering: true } : prev,
-      );
+      sent = true;
       // Direct apiFetch (not via the usePrometheusConnect mutation) so the
       // meta-driven toast handler stays silent — the user didn't click anything.
       apiFetch(`${getApiBase()}/prometheus/connect?optional=true`, {
@@ -4592,8 +4598,18 @@ export function useAutoPromConnect(): void {
           attemptedRef.current = null;
         });
     }, delay);
-    return () => window.clearTimeout(timeout);
-  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, statusLoading, queryClient]);
+    return () => {
+      window.clearTimeout(timeout);
+      if (sent) return;
+      // Canceled before it was sent (an OpenObserve check began, say): forget
+      // the attempt so the probe runs once this context is eligible again.
+      attemptedRef.current = null;
+      queryClient.setQueryData<PrometheusStatus>(
+        ["prometheus-status"],
+        (prev) => (prev?.discovering ? { ...prev, discovering: false } : prev),
+      );
+    };
+  }, [clusterInfo?.context, chartsAvailable, sourceUnavailable, sourceChecking, statusLoading, queryClient]);
 }
 
 // Fetch Prometheus metrics for a resource

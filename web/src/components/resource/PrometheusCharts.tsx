@@ -1,5 +1,6 @@
-import { hasPrometheusCharts, metricsSourceUnavailable } from '../../api/prometheusCharts'
+import { hasPrometheusCharts, metricsSourceChecking, metricsSourceUnavailable } from '../../api/prometheusCharts'
 import { useState, useMemo } from 'react'
+import { Loader2 } from 'lucide-react'
 import {
   PrometheusChartsView,
   MetricsSummary as BaseMetricsSummary,
@@ -119,6 +120,14 @@ export function PrometheusCharts({ kind, namespace, name, showEmptyState = false
 
   if (showEmptyState && isSupported && status) {
     if (metricsSourceUnavailable(status)) return <OpenObserveUnavailable status={status} />
+    if (metricsSourceChecking(status)) {
+      return (
+        <div className="flex items-center justify-center py-12 text-theme-text-tertiary">
+          <Loader2 className="w-5 h-5 animate-spin mr-2" />
+          Checking OpenObserve…
+        </div>
+      )
+    }
     if (status.openobserve && !isConnected && !status.discovering) {
       return <MetricsNotConnected status={status} isWorkload={['Deployment', 'StatefulSet', 'DaemonSet'].includes(kind)} />
     }
