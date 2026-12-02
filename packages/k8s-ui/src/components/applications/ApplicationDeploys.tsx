@@ -3,7 +3,7 @@ import { commitURLForRepo, compareSyncURL, gitTreeURL, shortRevisionForCommit } 
 import { ChevronRight, ExternalLink } from "lucide-react";
 import { type AppHistoryAnchor, type AppSourceRef, CHIP, CHIP_TONE } from "../../utils/applications";
 import { AlertBanner } from "../ui/drawer-components";
-import { normalizeGitOpsManager, type AppCodeChange, type GitOpsManager } from "../../utils/app-code";
+import { isAmbiguousGitOpsSetter, normalizeGitOpsManager, type AppCodeChange, type GitOpsManager } from "../../utils/app-code";
 import { formatRepoDisplayName } from "../../utils/git-provider-urls";
 import { ApproximateTimeMarker, CodeChangeBadge, CodeSetterNote } from "../code/CodeChangeBadge";
 import { Tooltip } from "../ui/Tooltip";
@@ -202,10 +202,11 @@ function groupBySync(items: DeployItem[], manager: GitOpsManager | undefined): D
         const [lo, hi] = ci < ri ? [ci, ri] : [ri, ci];
         // Another delivery (failed or in-progress ones too) or an exact-time
         // change someone else made in between means this delivery isn't the one
-        // that shipped it; the same manager's other changes from one sync and
+        // that shipped it; the same manager's other changes from one sync,
+        // ambiguous setters (older Argo CD client-side-apply), and
         // approximate-time rows (whose timestamp is only a lower bound) are not
         // barriers.
-        if (items.slice(lo + 1, hi).some((x) => x.type === "record" || (!x.change.approximateTime && x.change.setBy?.by !== manager))) return;
+        if (items.slice(lo + 1, hi).some((x) => x.type === "record" || (!x.change.approximateTime && x.change.setBy?.by !== manager && !isAmbiguousGitOpsSetter(x.change.setBy, manager)))) return;
         if (other.time <= item.time) {
           if (gap < bestEarlierGap) {
             bestEarlier = ri;

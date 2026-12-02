@@ -112,6 +112,15 @@ describe('CodeSetterNote', () => {
     expect(kubectlOnArgo).toContain('image set outside Argo CD (kubectl)')
     expect(kubectlOnArgo).toContain('amber')
 
+    const csaOnArgo = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-client-side-apply', by: 'kubectl' }} gitopsManager="argocd" />)
+    expect(csaOnArgo).toContain('image set by kubectl apply')
+    expect(csaOnArgo).not.toContain('outside')
+    expect(csaOnArgo).not.toContain('amber')
+
+    const csaOnFlux = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'kubectl-client-side-apply', by: 'kubectl' }} gitopsManager="fluxcd" />)
+    expect(csaOnFlux).toContain('image set outside Flux (kubectl)')
+    expect(csaOnFlux).toContain('amber')
+
     const helmOnFlux = renderToStaticMarkup(<CodeSetterNote setBy={{ manager: 'helm', by: 'helm' }} gitopsManager="fluxcd" />)
     expect(helmOnFlux).toContain('image set outside Flux (helm)')
     expect(helmOnFlux).toContain('amber')

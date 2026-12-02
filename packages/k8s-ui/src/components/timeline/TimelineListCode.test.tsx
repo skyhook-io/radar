@@ -125,9 +125,19 @@ it('never draws the divider inside an open fold', async () => {
 })
 
 it('flags an outside-manager image edit on a GitOps-managed workload, collapsed and expanded', async () => {
+  const outsideRow: TimelineEvent = {
+    ...codeRow,
+    diff: {
+      ...codeRow.diff!,
+      fields: [{
+        ...codeRow.diff!.fields[0],
+        newValue: { ...(codeRow.diff!.fields[0].newValue as Record<string, unknown>), setBy: { manager: 'kubectl-set' } },
+      }],
+    },
+  }
   await act(async () => root.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 800, itemHeight: 100 }}>
-      <TimelineList compact events={[codeRow]} isLoading={false} gitopsManager="argocd" />
+      <TimelineList compact events={[outsideRow]} isLoading={false} gitopsManager="argocd" />
     </VirtuosoMockContext.Provider>,
   ))
   expect(container.textContent).toContain('image set outside Argo CD (kubectl)')

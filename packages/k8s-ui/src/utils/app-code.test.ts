@@ -390,8 +390,10 @@ describe('codeSetter and codeSetterDisplay', () => {
 
     // Any client other than the GitOps manager is flagged in amber as outside <Manager> (<client>).
     const cases: Array<[string, string, string]> = [
-      ['kubectl-client-side-apply', 'kubectl', 'kubectl'],
       ['kubectl-set', 'kubectl', 'kubectl'],
+      ['kubectl-patch', 'kubectl', 'kubectl'],
+      ['kubectl-edit', 'kubectl', 'kubectl'],
+      ['kubectl-replace', 'kubectl', 'kubectl'],
       ['helm', 'helm', 'helm'],
       ['k9s', 'other', 'k9s'],
       ['radar', 'radar', 'Radar'],
@@ -405,6 +407,15 @@ describe('codeSetter and codeSetterDisplay', () => {
       expect(codeSetterDisplay(s, 'fluxcd')).toEqual({ text: `image set outside Flux (${client})`, outsideManager: true })
       expect(codeSetterDisplay(s)).toEqual({ text: `image set by ${client}`, outsideManager: false })
     }
+
+    // kubectl-client-side-apply is ambiguous under Argo CD (older Argo CD versions
+    // record client-side apply under that manager), but stays outside under Flux
+    // and plain under no manager.
+    const csa = codeSetter('kubectl-client-side-apply')!
+    expect(csa).toEqual({ manager: 'kubectl-client-side-apply', by: 'kubectl', client: 'kubectl' })
+    expect(codeSetterDisplay(csa, 'argocd')).toEqual({ text: 'image set by kubectl apply', outsideManager: false })
+    expect(codeSetterDisplay(csa, 'fluxcd')).toEqual({ text: 'image set outside Flux (kubectl)', outsideManager: true })
+    expect(codeSetterDisplay(csa)).toEqual({ text: 'image set by kubectl', outsideManager: false })
 
     expect(codeSetter(undefined)).toBeUndefined()
     expect(codeSetter('')).toBeUndefined()

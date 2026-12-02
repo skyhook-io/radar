@@ -721,6 +721,38 @@ describe('ApplicationDeploys code rows', () => {
     expect(nestedUnder(acrossApprox)[0]).toContain('image set by Argo CD')
     act(() => root?.unmount()); host?.remove()
 
+    // Under Argo CD, kubectl-client-side-apply is ambiguous: neutral wording,
+    // not nested under the delivery, and not a barrier against nesting a later
+    // argocd-controller change.
+    const csaBetween: AppCodeChange = { ...change, id: 'csa-mid', timestamp: '2026-11-23T10:01:00Z', setBy: { manager: 'kubectl-client-side-apply', by: 'kubectl', client: 'kubectl' } }
+    const acrossCsaArgo = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[sync('2026-11-23T10:00:00Z')]}
+        codeChanges={[at('after-csa', '2026-11-23T10:02:00Z', 'argocd'), csaBetween]}
+      />,
+    )
+    expect(acrossCsaArgo.textContent).toContain('image set by kubectl apply')
+    expect(acrossCsaArgo.textContent).not.toContain('outside Argo CD')
+    expect(nestedUnder(acrossCsaArgo)).toHaveLength(1)
+    expect(nestedUnder(acrossCsaArgo)[0]).toContain('image set by Argo CD')
+    expect(nestedUnder(acrossCsaArgo)[0]).not.toContain('kubectl')
+    act(() => root?.unmount()); host?.remove()
+
+    // Under Flux, kubectl-client-side-apply stays an outside edit and a barrier.
+    const fluxSrc = { type: 'gitops' as const, kind: 'Kustomization', namespace: 'flux-system', name: 'api-prod', tool: 'fluxcd' as const }
+    const fluxChange: AppCodeChange = { ...change, id: 'after-csa-flux', timestamp: '2026-11-23T10:02:00Z', setBy: { manager: 'kustomize-controller', by: 'flux', client: 'Flux' } }
+    const acrossCsaFlux = mount(
+      <ApplicationDeploys
+        source={fluxSrc}
+        records={[{ type: 'gitops', title: 'Flux reconcile', revision: 'd'.repeat(40), timestamp: '2026-11-23T10:00:00Z', status: 'Succeeded' }]}
+        codeChanges={[fluxChange, csaBetween]}
+      />,
+    )
+    expect(acrossCsaFlux.textContent).toContain('image set outside Flux (kubectl)')
+    expect(nestedUnder(acrossCsaFlux)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
     // Earlier qualifying delivery in the window (blocked by a manual edit) prevents forward attachment to a later delivery.
     const blockedEarlier = mount(
       <ApplicationDeploys

@@ -605,14 +605,36 @@ export function codeSetter(manager: string | undefined): AppCodeSetter | undefin
   return { manager, by: 'other', client: manager }
 }
 
+/** Older Argo CD versions record client-side-apply writes under
+ *  kubectl-client-side-apply, which cannot be distinguished from a manual
+ *  kubectl apply. */
+export function isAmbiguousGitOpsSetter(
+  setBy: AppCodeSetter | undefined,
+  gitopsManager?: GitOpsManager | 'fluxcd' | null,
+): boolean {
+  if (!setBy) return false
+  return (
+    normalizeGitOpsManager(gitopsManager) === 'argocd' &&
+    setBy.manager.toLowerCase() === 'kubectl-client-side-apply'
+  )
+}
+
 /** Wording and alert state for who set a workload's image.
  *  When a GitOps manager owns the workload and any other client set the image,
  *  returns "image set outside <Manager> (<client>)" with outsideManager=true;
- *  otherwise "image set by <client>". */
+ *  otherwise "image set by <client>". Under Argo CD, kubectl-client-side-apply
+ *  stays neutral ("image set by kubectl apply") because older Argo CD versions
+ *  write under that manager too. */
 export function codeSetterDisplay(
   setBy: AppCodeSetter,
   gitopsManager?: GitOpsManager | 'fluxcd' | null,
 ): { text: string; outsideManager: boolean } {
+  if (isAmbiguousGitOpsSetter(setBy, gitopsManager)) {
+    return {
+      text: 'image set by kubectl apply',
+      outsideManager: false,
+    }
+  }
   const client = setBy.client ?? SETTER_CLIENT_BY_KIND[setBy.by] ?? setBy.manager
   const manager = normalizeGitOpsManager(gitopsManager)
   if (manager && setBy.by !== manager) {
