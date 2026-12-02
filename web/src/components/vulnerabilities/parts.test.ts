@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
 import { hasVulnerabilityReports, isKindUnknown, parseWorkloadParam, vulnerabilitiesPath, workloadParam } from '../../api/vulnerabilities'
-import { exposedCountTip, exposureGapSentence, exposureLookup, exposureUnknownIn, findingsCertainty, gapSentence, imageParts, routesTip, summaryNames } from './parts'
+import { exposedCountTip, exposureGapSentence, exposureLookup, exposureUnknownIn, feedNote, feedStatusText, findingsCertainty, intelNotes, gapSentence, imageParts, routesTip, summaryNames } from './parts'
 
 describe('vulnerabilities helpers', () => {
   it('builds the request from filters', () => {
@@ -135,5 +135,34 @@ describe('vulnerabilities helpers', () => {
     expect(hidden).not.toContain("Radar couldn't read")
     expect(hidden).toContain('HTTPRoutes')
     expect(hidden).toContain('1 namespace')
+  })
+})
+
+describe('feed status', () => {
+  const age = (iso: string) => (iso === '2026-11-24T10:00:00Z' ? '3m ago' : '?')
+  it("says which of Radar Cloud's catalogs Radar holds and when it was checked", () => {
+    expect(feedStatusText({ kev: { state: 'ready', version: '2026.11.20', checkedAt: '2026-11-24T10:00:00Z' }, epss: { state: 'ready', version: '2026-11-22' } }, age))
+      .toBe("Radar Cloud's CISA catalog 2026.11.20, checked 3m ago. EPSS scores from 2026-11-22.")
+  })
+  it('says why a stale copy is stale', () => {
+    expect(feedStatusText({ kev: { state: 'ready', version: '2026.11.20', checkedAt: '2026-11-24T10:00:00Z', stale: true, error: 'the feed answered HTTP 503' }, epss: { state: 'unavailable' } }, age))
+      .toBe("Radar Cloud's CISA catalog 2026.11.20, checked 3m ago. Out of date: Radar Cloud couldn't refresh it (the feed answered HTTP 503).")
+  })
+})
+
+describe('without a feed', () => {
+  it("says why calmly, naming Radar Cloud's setting, never a cluster one", () => {
+    const missing = feedNote('KEV', { state: 'unavailable', error: "couldn't reach Radar Cloud: i/o timeout" })!
+    expect(missing).toContain("isn't available from Radar Cloud")
+    expect(missing).toContain('within the hour')
+    expect(feedNote('KEV', { state: 'disabled' })).toBe('KEV is turned off on this Radar Cloud (HUB_KEV_FEED).')
+    expect(feedNote('KEV', { state: 'disabled', downloadsOff: true })).toContain('HUB_KEV_FEED to a file')
+    for (const state of ['unavailable', 'disabled'] as const) {
+      const note = feedNote('KEV', { state })!
+      expect(note).not.toContain('--kev-feed')
+      expect(note).not.toContain('Helm')
+    }
+    expect(feedNote('KEV', { state: 'loading' })).toBe("Radar is loading CISA's Known Exploited Vulnerabilities catalog from Radar Cloud.")
+    expect(intelNotes({ kev: { state: 'unavailable' }, epss: { state: 'disabled' } })).toEqual([])
   })
 })

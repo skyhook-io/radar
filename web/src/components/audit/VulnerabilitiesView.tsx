@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { WithTooltip } from '../ui/Tooltip'
 import { useSearchParams } from 'react-router-dom'
@@ -13,6 +13,7 @@ import {
   PageHeader,
   PaneLoader,
   RadarUpgradeAction,
+  RadarUpgradeNote,
   radarUpgradeDetail,
   radarUpgradeHeadline,
   useDebouncedValue,
@@ -31,6 +32,7 @@ import { formatRelativeAgeTime } from '@skyhook-io/k8s-ui/utils/format'
 import { triggerDownload } from '@skyhook-io/k8s-ui/utils/download'
 import { ApiError, useCapabilities, useRadarFeature } from '../../api/client'
 import { useAPIResources } from '../../api/apiResources'
+import { useRadarUpgradeHost } from '../../context/RadarUpgradeHost'
 import {
   fetchVulnerabilitiesCSV,
   hasVulnerabilityReports,
@@ -47,6 +49,7 @@ import {
   type VulnerabilityFix,
   type VulnerabilityGap,
   type VulnerabilityRiskFactor,
+  type VulnerabilityIntel,
   type VulnerabilitySeverity,
   type VulnerabilityView,
   type VulnerabilityWorkload,
@@ -91,6 +94,14 @@ import {
   exposureGapSentence,
   uncheckedRoutesSentence,
   EXPOSURE,
+  KEV,
+  KevBadge,
+  KevCount,
+  EpssValue,
+  feedReady,
+  feedNote,
+  feedStatusText,
+  intelNotes,
   type ExposureLookup,
   RiskContext,
   RISK_ORDER,
@@ -121,11 +132,12 @@ const TRIVY_INSTALL_URL = 'https://aquasecurity.github.io/trivy-operator/latest/
 // detail lines up under the column it belongs to. Short values get fixed
 // tracks; the text columns take the rest.
 // The image and CVE tables have optional columns (vulnerabilities/columns),
-// so their tracks are built per render rather than fixed classes.
+// so their tracks are built per render rather than fixed classes. EPSS
+// also needs an answer that carries the feeds, whatever the setting.
 const gridOf = (tracks: (string | false | undefined)[]): React.CSSProperties => ({ gridTemplateColumns: tracks.filter(Boolean).join(' ') })
 const trackOf = (view: VulnerabilityView, name: string, on: boolean | undefined) => on && optionalColumn(view, name)?.track
 const imageGrid = (c: Record<string, boolean>) => gridOf(['minmax(220px,1.6fr)', trackOf('image', 'os', c.os), 'minmax(180px,1.2fr)', '88px', 'minmax(0,2fr)', trackOf('image', 'scanner', c.scanner), '72px'])
-const cveGrid = (c: Record<string, boolean>) => gridOf(['minmax(260px,1.6fr)', '80px', '48px', trackOf('cve', 'published', c.published), trackOf('cve', 'age', c.age), 'minmax(200px,1.6fr)', '56px', '64px', '80px'])
+const cveGrid = (c: Record<string, boolean>) => gridOf(['minmax(260px,1.6fr)', '80px', '48px', trackOf('cve', 'epss', c.epss), trackOf('cve', 'published', c.published), trackOf('cve', 'age', c.age), 'minmax(200px,1.6fr)', '56px', '64px', '80px'])
 const FIX_COLS = 'grid-cols-[minmax(200px,1.2fr)_minmax(220px,1.5fr)_120px_minmax(0,1.6fr)_64px_80px]'
 // The route column shows only when the answer reports exposure.
 const workloadGrid = (route: boolean, c: Record<string, boolean>) => gridOf(['minmax(200px,1.4fr)', trackOf('workload', 'owner', c.owner), 'minmax(180px,1.2fr)', route && 'minmax(180px,1.2fr)', route ? 'minmax(0,2fr)' : 'minmax(0,2.4fr)'])
@@ -156,6 +168,16 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   const { data: capabilities } = useCapabilities()
   const { data: resources } = useAPIResources()
   const java4ShellSupported = capabilities?.features?.runtimeAdvisoryChecks === true
+  // kev=1 goes only to a Radar that filters by it: an older one would answer
+  // every row under a shared link's Known exploited filter.
+  const { support: intelSupport, upgrade: intelUpgrade } = useRadarFeature('vulnerabilityIntel')
+  const kevOnly = params.get('kev') === '1' && intelSupport === 'supported'
+  // In Radar Cloud (the host that owns upgrades, or a Radar in Cloud mode),
+  // a cluster whose Radar predates KEV gets a quiet line where the Known
+  // exploited chip would be.
+  const { onRequestRadarUpgrade } = useRadarUpgradeHost()
+  const inRadarCloud = !!onRequestRadarUpgrade || capabilities?.deployment?.mode === 'cloud'
+  const intelUpgradeNote = inRadarCloud && capabilities?.features?.vulnerabilities === true ? intelUpgrade : null
   const reportsAbsent = java4ShellSupported && resources !== undefined && !hasVulnerabilityReports(resources)
 
   // Typing and chip toggles replace the entry; a new view or a drill-down
@@ -165,9 +187,18 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
     mutate(next)
     setParams(next, { replace: !push })
   }
-  const tableParams: VulnerabilitiesParams = { view, namespaces, severities, fixableOnly, exposed: exposedOnly, osEndOfLife: eolOnly, risk: risks, query, workload }
+  const tableParams: VulnerabilitiesParams = { view, namespaces, severities, fixableOnly, exposed: exposedOnly, osEndOfLife: eolOnly, risk: risks, kev: kevOnly, query, workload }
   const { data, isLoading, isFetching, isPlaceholderData, error, dataUpdatedAt, refetch } = useVulnerabilities(tableParams, !reportsAbsent)
   const hasReports = !reportsAbsent && (hasVulnerabilityReports(resources) || !!data)
+  // A shared link's Known exploited filter on a Radar without the catalog
+  // (no Radar Cloud, or Radar Cloud's copy isn't available) is refused with
+  // 503 kev_unavailable: drop the filter so the page shows its rows and the
+  // chip says why. While the catalog is on its way the answer is
+  // kev_loading, which is retried (readSettles) with the filter kept.
+  const kevRefused = error instanceof ApiError && error.data?.error_code === 'kev_unavailable'
+  useEffect(() => {
+    if (kevRefused) setParams((p) => { const next = new URLSearchParams(p); next.delete('kev'); return next }, { replace: true })
+  }, [kevRefused, setParams])
   const trivySearch = new URLSearchParams({ by: 'cve', q: JAVA4SHELL_CVE })
   for (const key of ['namespace', 'namespaces']) {
     const value = params.get(key)
@@ -237,7 +268,10 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // Optional filters this Radar can apply: an older one sends no end-of-life
   // count or podRisk.
   const filterAvailable = (key: string) => (key === 'eol' ? eolCount !== undefined : key === 'risk' ? !!riskCounts : true)
-  const filtered = severities.length > 0 || (fixableOnly && view !== 'fix') || (exposedOnly && !!exposure) || (eolOnly && eolCount !== undefined) || (risks.length > 0 && !!podRisk) || query !== '' || !!workload
+  // An older Radar carries no intel and ignores kev=1.
+  const intel = data.intel
+  const kevReady = feedReady(intel?.kev)
+  const filtered = severities.length > 0 || (fixableOnly && view !== 'fix') || (exposedOnly && !!exposure) || (eolOnly && eolCount !== undefined) || (risks.length > 0 && !!podRisk) || (kevOnly && !!intel) || query !== '' || !!workload
   // Narrowed only to a workload whose images are all clean or unscanned:
   // the folds below list them, so "nothing matches" would mislead.
   const workloadFolds = !!workload && (view === 'image' || view === 'workload') && severities.length === 0 && !fixableOnly && !(exposedOnly && !!exposure) && !(eolOnly && eolCount !== undefined) && query === '' &&
@@ -246,7 +280,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // The clean fold lists the scanned images (or workloads) the filters keep
   // that have no reported CVEs: they match too. A filter on findings hides
   // the fold, since a clean image has none to match.
-  const cleanShown = !severities.length && !fixableOnly
+  const cleanShown = !severities.length && !fixableOnly && !(kevOnly && data.intel)
   const cleanMatches = cleanShown ? cleanCount(data, view) : 0
 
   // With nothing scanned or readable there are no counts to show or filter.
@@ -254,7 +288,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // A new view or filter starts again from the first page of rows.
   // Every filter lives in the URL; the view and the namespace scope aren't filters.
   const clearFilters = () => update((p) => { for (const key of FILTER_KEYS) p.delete(key) }, true)
-  const pageKey = JSON.stringify([view, namespaces, severities, fixableOnly, exposedOnly, eolOnly, risks, query, workload])
+  const pageKey = JSON.stringify([view, namespaces, severities, fixableOnly, exposedOnly, eolOnly, risks, kevOnly, query, workload])
   const ownerMenu = ownerMenuNote(data)
   // A column of blanks would look broken, so with none found the menu item
   // says so instead. A column of "Not checked" says something, so it stays.
@@ -318,7 +352,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               onClick={() => toggleSeverity(s.key)}
             />
           ))}
-          {known && (fixChip || exposure || seriousChip || eolChip || riskChip) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
+          {known && (fixChip || exposure || seriousChip || eolChip || riskChip || intel) && <span aria-hidden className="mx-1.5 h-5 w-px bg-theme-border" />}
           {fixChip && <FilterPill label="Fix available" tooltip="Only findings the scanner lists a fixed release for" active={fixableOnly} onClick={() => update((p) => (fixableOnly ? p.delete('fixable') : p.set('fixable', '1')))} />}
           {exposure && (
             <FilterPill
@@ -327,6 +361,14 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
               tooltip={EXPOSURE.chipTip}
               active={exposedOnly}
               onClick={() => update((p) => (exposedOnly ? p.delete('exposed') : p.set('exposed', '1')))}
+            />
+          )}
+          {intel && (
+            <KnownExploitedChip
+              intel={intel}
+              active={kevOnly}
+              count={kevReady ? data.summary.kevCves : undefined}
+              onClick={() => update((p) => (kevOnly ? p.delete('kev') : p.set('kev', '1')))}
             />
           )}
           {seriousChip && (
@@ -379,6 +421,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
             ))}
           </div>
         </div>
+        {!intel && intelUpgradeNote && <RadarUpgradeNote requirement={intelUpgradeNote} />}
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -412,7 +455,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
         ) : view === 'fix' ? (
           <Paged key={pageKey} rows={data.fixes ?? []}>{(rows) => <FixTable fixes={rows} onOpen={(w) => onNavigateToResource(toResource(w))} onShowCVE={(id) => update((p) => { p.set('by', 'cve'); p.set('q', id) }, true)} />}</Paged>
         ) : view === 'cve' ? (
-          <Paged key={pageKey} rows={data.cves ?? []}>{(rows) => <CVETable cves={rows} columns={columnsFor('cve', optional.shown, data)} onOpen={(w) => onNavigateToResource(toResource(w))} />}</Paged>
+          <Paged key={pageKey} rows={data.cves ?? []}>{(rows) => <CVETable cves={rows} columns={columnsFor('cve', optional.shown, data)} intel={intel} onOpen={(w) => onNavigateToResource(toResource(w))} />}</Paged>
         ) : view === 'workload' ? (
           <Paged key={pageKey} rows={data.workloads ?? []}>{(rows) => <WorkloadTable
             workloads={rows}
@@ -617,14 +660,15 @@ function SummaryHeadline({ data }: { data: VulnerabilitiesResponse }) {
 }
 
 // How each view orders its rows, for the sort hint's tooltip.
-function sortRule(view: VulnerabilityView): string {
+function sortRule(view: VulnerabilityView, kev: boolean): string {
   const tiebreak = view === 'workload' ? '' : ' Then the most exposed workloads, then the most workloads.'
-  return `Most severe first. Within each severity, exposed rows come first, then those whose exposure is unknown.${tiebreak}`
+  const first = kev ? `rows with a known exploited CVE (CISA KEV) come first, then exposed rows, then` : 'exposed rows come first, then'
+  return `Most severe first. Within each severity, ${first} those whose exposure is unknown.${tiebreak}`
 }
 
 // The page's own filter keys: Clear filters removes these and leaves the
 // view, the namespace scope and app state such as an open drawer.
-const FILTER_KEYS = ['severity', 'fixable', 'exposed', 'eol', 'risk', 'q', 'workload']
+const FILTER_KEYS = ['severity', 'fixable', 'exposed', 'eol', 'risk', 'kev', 'q', 'workload']
 
 const ROW_NOUNS: Partial<Record<VulnerabilityView, [string, string]>> = {
   fix: ['fix', 'fixes'], image: ['image', 'images'], cve: ['CVE', 'CVEs'], workload: ['workload', 'workloads'],
@@ -666,10 +710,10 @@ function CoverageNotes({ data, view, matches }: {
           <Info className="h-3.5 w-3.5" aria-label="How these numbers relate to Trivy's" />
         </WithTooltip>}
         {data.exposure && data.summary.imagesScanned > 0 && (
-          <WithTooltip tip={sortRule(view)}>
-            <span className="inline-flex items-center gap-1 rounded px-1 hover:text-theme-text-secondary" tabIndex={0} aria-label={`Sort: ${sortRule(view)}`}>
+          <WithTooltip tip={sortRule(view, feedReady(data.intel?.kev))}>
+            <span className="inline-flex items-center gap-1 rounded px-1 hover:text-theme-text-secondary" tabIndex={0} aria-label={`Sort: ${sortRule(view, feedReady(data.intel?.kev))}`}>
               <ArrowDownWideNarrow className="h-3.5 w-3.5" aria-hidden />
-              Severity, then exposure
+              {feedReady(data.intel?.kev) ? 'Severity, known exploited, exposure' : 'Severity, then exposure'}
             </span>
           </WithTooltip>
         )}
@@ -681,6 +725,14 @@ function CoverageNotes({ data, view, matches }: {
             </span>
           </WithTooltip>
         )}
+        {intelNotes(data.intel).map((n) => (
+          <WithTooltip key={n.label} tip={n.tip}>
+            <span className={clsx('inline-flex items-center gap-1', n.warn ? 'text-warning-text' : 'text-theme-text-tertiary')} tabIndex={0} aria-label={n.tip}>
+              <KEV.icon className="h-3.5 w-3.5" aria-hidden />
+              {n.label}
+            </span>
+          </WithTooltip>
+        ))}
         {unscannedExposed > 0 && (
           <WithTooltip tip="Exposed workloads whose images Trivy hasn't scanned yet: their findings are unknown. They're listed under the table.">
             <span className="inline-flex items-center gap-1 text-warning-text" tabIndex={0}>
@@ -795,7 +847,12 @@ function ImageTable({ images, columns, onOpen, onOpenReport }: { images: Vulnera
                       {img.osEndOfLife && <EndOfLifeBadge />}
                     </span>
                   )}
-                  {img.findingsUnread ? <span className="text-xs text-warning-text">Findings not read</span> : <SeverityBar counts={img.counts} className="max-w-[280px]" />}
+                  {img.findingsUnread ? <span className="text-xs text-warning-text">Findings not read</span> : (
+                    <span className="flex min-w-0 items-center gap-2">
+                      <SeverityBar counts={img.counts} className="max-w-[280px] flex-1" />
+                      <KevCount count={img.kevCves} what="of its CVEs" />
+                    </span>
+                  )}
                   <WithTooltip tip={img.findingsUnread ? undefined : `${fixable} of ${total} findings have a fixed release`}>
                     <Num>{img.findingsUnread ? '—' : <>{fixable}<span className="text-theme-text-tertiary"> of {total}</span></>}</Num>
                   </WithTooltip>
@@ -859,11 +916,14 @@ function FindingsList({ findings, total, unread, packageUrl }: { findings: Vulne
       )}
       {findings.map((f, i) => (
         <div key={`${f.id}/${f.package}/${f.installedVersion}/${i}`} className={clsx('grid items-center gap-3 py-1 text-xs', packageUrl ? FINDING_COLS_PURL : FINDING_COLS)}>
-          {f.link ? (
-            <WithTooltip tip={f.title}><a href={f.link} target="_blank" rel="noreferrer" className="truncate font-mono text-accent-text hover:underline">{f.id}</a></WithTooltip>
-          ) : (
-            <WithTooltip tip={f.title}><span className="truncate font-mono text-theme-text-primary">{f.id}</span></WithTooltip>
-          )}
+          <span className="flex min-w-0 items-center gap-1">
+            {f.link ? (
+              <WithTooltip tip={f.title}><a href={f.link} target="_blank" rel="noreferrer" className="truncate font-mono text-accent-text hover:underline">{f.id}</a></WithTooltip>
+            ) : (
+              <WithTooltip tip={f.title}><span className="truncate font-mono text-theme-text-primary">{f.id}</span></WithTooltip>
+            )}
+            <KevBadge kev={f.kev} />
+          </span>
           <SeverityBadge severity={f.severity} fromScore={f.severityFromScore} score={f.score} />
           <span className="truncate font-mono text-theme-text-secondary">{f.package}</span>
           <FixVersion installed={f.installedVersion} fixed={f.fixedVersion} target={f.fixTarget} />
@@ -878,8 +938,8 @@ function FindingsList({ findings, total, unread, packageUrl }: { findings: Vulne
   )
 }
 
-const FINDING_COLS = 'grid-cols-[136px_72px_minmax(0,0.8fr)_minmax(0,1.4fr)]'
-const FINDING_COLS_PURL = 'grid-cols-[136px_72px_minmax(0,0.8fr)_minmax(0,1.4fr)_minmax(0,1fr)]'
+const FINDING_COLS = 'grid-cols-[minmax(136px,auto)_72px_minmax(0,0.8fr)_minmax(0,1.4fr)]'
+const FINDING_COLS_PURL = 'grid-cols-[minmax(136px,auto)_72px_minmax(0,0.8fr)_minmax(0,1.4fr)_minmax(0,1fr)]'
 
 function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onOpen: (w: VulnerabilityWorkloadRef) => void; onShowCVE: (id: string) => void }) {
   return (
@@ -913,7 +973,10 @@ function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onO
                           : <span className="min-w-0 truncate text-theme-text-secondary">fixed in {(f.fixedVersions ?? []).join(', ')}</span>}
                       </span>
                     </WithTooltip>
-                    <SeverityCounts counts={f.counts} />
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+                      <SeverityCounts counts={f.counts} />
+                      <KevCount count={f.kevCves} what="of the CVEs it clears" />
+                    </span>
                     <span className="flex min-w-0 flex-col gap-0.5">
                       <WorkloadSummary workloads={runners} exposure={exposure} />
                       <RiskMarks factors={f.riskFactors} />
@@ -955,16 +1018,17 @@ function FixTable({ fixes, onOpen, onShowCVE }: { fixes: VulnerabilityFix[]; onO
   )
 }
 
-function CVETable({ cves, columns, onOpen }: { cves: VulnerabilityCVE[]; columns: Record<string, boolean>; onOpen: (w: VulnerabilityWorkloadRef) => void }) {
+function CVETable({ cves, columns, intel, onOpen }: { cves: VulnerabilityCVE[]; columns: Record<string, boolean>; intel?: VulnerabilityIntel; onOpen: (w: VulnerabilityWorkloadRef) => void }) {
   const grid = cveGrid(columns)
-  const extra = (columns.published ? 1 : 0) + (columns.age ? 1 : 0)
+  const extra = (columns.published ? 1 : 0) + (columns.age ? 1 : 0) + (columns.epss ? 1 : 0)
   const now = Date.now()
   return (
     <div className="flex shrink-0 flex-col gap-2">
       <div className="shrink-0 overflow-x-auto overflow-y-hidden rounded-lg border border-theme-border bg-theme-surface">
-        <div style={{ minWidth: 960 + (columns.published ? 108 : 0) + (columns.age ? 92 : 0) }}>
+        <div style={{ minWidth: 960 + (columns.published ? 108 : 0) + (columns.age ? 92 : 0) + (columns.epss ? 80 : 0) }}>
           <div className={HEAD} style={grid}>
             <span>CVE</span><span>Severity</span><NumHead>Score</NumHead>
+            {columns.epss && <span className="justify-self-end"><OptionalHead column={optionalColumn('cve', 'epss')} /></span>}
             {columns.published && <OptionalHead column={optionalColumn('cve', 'published')} />}
             {columns.age && <OptionalHead column={optionalColumn('cve', 'age')} align="right" />}
             <span>Package</span><span>Fix</span><NumHead>Images</NumHead><NumHead>Workloads</NumHead>
@@ -978,13 +1042,17 @@ function CVETable({ cves, columns, onOpen }: { cves: VulnerabilityCVE[]; columns
               summary={
                 <div className="grid flex-1 items-center gap-4 text-sm" style={grid}>
                   <span className="flex min-w-0 flex-col">
-                    <span className="truncate font-mono text-theme-text-primary">{c.id}</span>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-mono text-theme-text-primary">{c.id}</span>
+                      <KevBadge kev={c.kev} />
+                    </span>
                     {c.title && <span className="truncate text-xs text-theme-text-tertiary">{c.title}</span>}
                     {/* Here, not under the workload count: that column is too narrow for them. */}
                     <RiskMarks factors={c.riskFactors} className="mt-0.5" />
                   </span>
                   <SeverityBadge severity={c.severity} />
                   <Num>{c.score?.toFixed(1) ?? '—'}</Num>
+                  {columns.epss && <span className="text-right text-xs"><EpssValue epss={c.epss} feed={intel?.epss} /></span>}
                   {columns.published && <PublishedDate at={c.publishedAt} now={now} />}
                   {columns.age && <CVEAge at={c.publishedAt} now={now} />}
                   <span className="truncate font-mono text-xs text-theme-text-secondary">{c.packages.join(', ')}</span>
@@ -1061,7 +1129,10 @@ function WorkloadTable({ workloads, columns, exposure, severities, query, namesp
                   <WorkloadRiskMarks workload={w} />
                 </span>
                 {columns.owner && <OwnerCell workload={w} />}
-                <WorkloadFindings workload={w} />
+                <span className="flex min-w-0 flex-col gap-1">
+                  <WorkloadFindings workload={w} />
+                  {w.kevCves ? <span className="flex"><KevCount count={w.kevCves} what="of the CVEs in its images" /></span> : null}
+                </span>
                 {exposure && <WorkloadRoute workload={w} gaps={exposure.gaps} />}
                 <ul className="flex min-w-0 flex-col gap-1">
                   {w.containers.map((c) => (
@@ -1346,5 +1417,47 @@ function UnscannedList({ data, onOpen }: { data: VulnerabilitiesResponse; onOpen
         </ul>
       </Disclosure>
     </div>
+  )
+}
+
+// The Known exploited chip, on a Radar that gets KEV from Radar Cloud.
+// Without the catalog it can't filter: it stays visible, inert, and says
+// why, so a cluster without it never reads as one with no known exploited
+// CVEs.
+function KnownExploitedChip({ intel, active, count, onClick }: { intel: VulnerabilityIntel; active: boolean; count?: number; onClick: () => void }) {
+  if (!feedReady(intel.kev)) {
+    // No catalog: a quiet, inert chip that says why, never one that reads
+    // as an error or as "none".
+    if (intel.kev.state === 'loading') {
+      return (
+        <span className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-theme-border-light px-2.5 py-1 text-xs font-medium text-theme-text-tertiary">
+          <KEV.icon className="h-3.5 w-3.5" aria-hidden />
+          {KEV.loading}
+        </span>
+      )
+    }
+    const tip = feedNote('KEV', intel.kev) ?? ''
+    return (
+      <WithTooltip tip={tip}>
+        <span tabIndex={0} aria-label={`${KEV.chip}: ${tip}`} className="inline-flex items-center gap-1.5 rounded-md border border-dashed border-theme-border-light px-2.5 py-1 text-xs font-medium text-theme-text-tertiary">
+          <KEV.icon className="h-3.5 w-3.5" aria-hidden />
+          {KEV.chip}<span className="font-normal">· {KEV.noData}</span>
+        </span>
+      </WithTooltip>
+    )
+  }
+  // A copy that couldn't be refreshed for days still filters, with a warning.
+  const status = feedStatusText(intel, (iso) => formatRelativeAgeTime(iso))
+  return (
+    <FilterPill
+      label={KEV.chip}
+      icon={intel.kev.stale ? AlertTriangle : KEV.icon}
+      tone="danger"
+      count={count}
+      tooltip={[KEV.chipTip, status].filter(Boolean).join(' ')}
+      active={active}
+      onClick={onClick}
+      className={intel.kev.stale && !active ? 'text-warning-text' : undefined}
+    />
   )
 }
