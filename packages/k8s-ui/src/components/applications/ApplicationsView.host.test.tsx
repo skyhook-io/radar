@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 //
-// Hosts can add an action next to an app and move selected apps to the top.
+// Hosts can add an action next to an app, a control before the search box, and move
+// selected apps to the top.
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -187,9 +188,46 @@ describe('ApplicationsView pinned section', () => {
     ])
   })
 
+  it('names the remaining rows with restTitle', () => {
+    const { host } = show([app('alpha'), app('zulu')], { pinnedSection: { ...pinnedSection, restTitle: 'Not following' } })
+    const rows = [...host.querySelectorAll('tbody tr')].map((row) => row.textContent)
+    expect(rows).toEqual(['Following', expect.stringContaining('zulu'), 'Not following', expect.stringContaining('alpha')])
+  })
+
   it('omits empty sections', () => {
     const { host } = show([app('alpha')], { pinnedSection })
     expect(host.querySelectorAll('tbody tr')).toHaveLength(1)
     expect(host.querySelector('tbody')?.textContent).toContain('alpha')
+  })
+})
+
+describe('ApplicationsView toolbarLeading', () => {
+  const toolbar = (host: Element) => host.querySelector('input[type="text"], input:not([type])')!.closest('div.border-b')!
+
+  it('renders before the search box in the toolbar row', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following">Following</button> })
+    const control = host.querySelector('[data-testid="following"]')!
+    const search = host.querySelector('input')!
+    expect(toolbar(host).contains(control)).toBe(true)
+    expect(control.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('leaves the toolbar as it was when the host passes nothing', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: null })
+    const withNull = toolbar(host).innerHTML
+    act(() => root?.unmount())
+    document.body.innerHTML = ''
+    const { host: plain } = show([app('checkout')])
+    expect(withNull).toBe(toolbar(plain).innerHTML)
+    expect(toolbar(plain).children).toHaveLength(1)
+  })
+
+  it('keeps Enter on the control instead of opening the highlighted row', () => {
+    const pressed = vi.fn()
+    const { host, onSelect } = show([app('checkout')], { toolbarLeading: <button type="button" data-testid="following" onClick={pressed}>Following</button> })
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', bubbles: true })) })
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(1)
+    act(() => { host.querySelector('[data-testid="following"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+    expect(onSelect).not.toHaveBeenCalled()
   })
 })

@@ -125,14 +125,15 @@ function compareEntries(a: AppEntry, b: AppEntry, key: SortKey): number {
   }
 }
 
-// Whatever a host puts here acts by itself. A click would otherwise open the row,
-// and Enter would reach the table's shortcut and open the highlighted one instead.
+// Whatever a host puts in a row or the toolbar acts by itself. A click would otherwise
+// open the row, and Enter would reach the table's shortcut and open the highlighted
+// one instead.
 // A key the control used is kept from the table too. Anything else still reaches
 // it, so j and k work after clicking something in a row. A row-moving key also
 // takes focus off the control, so the next Enter opens the highlighted row rather
 // than pressing the control on the row it came from.
 const ROW_MOVE_KEYS = new Set(['j', 'k', 'ArrowDown', 'ArrowUp', 'g', 'G'])
-function RowLeading({ children }: { children: ReactNode }) {
+function HostSlot({ children }: { children: ReactNode }) {
   if (children == null || children === false) return null
   return (
     <span
@@ -170,6 +171,9 @@ export interface ApplicationsViewProps {
   emptySlot?: ReactNode
   /** Leading element in the header actions cluster (e.g. a freshness control). */
   headerActions?: ReactNode
+  /** Rendered at the start of the toolbar row, before the search box (e.g. an
+   *  All / Following switch). The row wraps when it runs out of width. */
+  toolbarLeading?: ReactNode
   /** First fetch in flight — render the shape-stable skeleton (pulsing tiles,
    *  rail stubs, table rows) instead of collapsing the chassis. */
   loading?: boolean
@@ -179,7 +183,12 @@ export interface ApplicationsViewProps {
   renderRowLeading?: (entry: AppEntry, group?: AppEntry[]) => ReactNode
   /** Lift matching applications above the remaining results, preserving the active sort.
    *  A family moves with all its children when any visible member matches. */
-  pinnedSection?: { title: string; predicate: (entry: AppEntry) => boolean }
+  pinnedSection?: {
+    title: string
+    predicate: (entry: AppEntry) => boolean
+    /** Heading of the remaining rows. Defaults to "Other applications". */
+    restTitle?: string
+  }
 }
 
 const APPS_FILTER_SCHEMA = defineFilterSchema({
@@ -192,7 +201,7 @@ const APPS_FILTER_SCHEMA = defineFilterSchema({
   system: { param: 'system', type: 'boolean' },
 })
 
-export function ApplicationsView({ entries: allEntries, variant, onSelect, title = 'Applications', description, emptySlot, headerActions, loading, renderRowLeading, pinnedSection }: ApplicationsViewProps) {
+export function ApplicationsView({ entries: allEntries, variant, onSelect, title = 'Applications', description, emptySlot, headerActions, toolbarLeading, loading, renderRowLeading, pinnedSection }: ApplicationsViewProps) {
   // Facets + search + show-system live in the URL (shareable, bookmarkable) via
   // the shared filter-state contract. Sort stays local: it's a compound
   // {key, dir} view-preference, not a result-narrowing filter, so it isn't
@@ -468,13 +477,14 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
 
         {/* Content: toolbar (search + sort) over the scrollable table. */}
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className={clsx('flex shrink-0 items-center gap-3 border-b border-theme-border', TABLE_DENSITY.toolbarClass)}>
+          <div className={clsx('flex shrink-0 flex-wrap items-center gap-3 border-b border-theme-border', TABLE_DENSITY.toolbarClass)}>
+            <HostSlot>{toolbarLeading}</HostSlot>
             <SearchBox
               value={textFilter}
               onChange={(v) => filters.setString('q', v)}
               scope="applications"
               shortcutId="applications-search"
-              className="max-w-md flex-1"
+              className={clsx('max-w-md flex-1', toolbarLeading != null && toolbarLeading !== false && 'min-w-[12rem]')}
               onEnter={() => {
                 const key = highlightedIndex >= 0 && rowsRef.current[highlightedIndex]?.kind === 'instance'
                   ? (rowsRef.current[highlightedIndex] as Extract<FoldedRow<AppEntry>, { kind: 'instance' }>).entry.row.key
@@ -534,7 +544,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                     {pinnedCount > 0 && (idx === 0 || idx === pinnedCount) && (
                       <tr>
                         <td colSpan={8} className="border-b-subtle bg-theme-surface/60 px-3 py-1.5 text-xs font-medium text-theme-text-secondary">
-                          {idx === 0 ? pinnedSection?.title : 'Other applications'}
+                          {idx === 0 ? pinnedSection?.title : (pinnedSection?.restTitle ?? 'Other applications')}
                         </td>
                       </tr>
                     )}
@@ -556,7 +566,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                             <span className={clsx('h-8 w-1 shrink-0 rounded-full', HEALTH_META[r.health].bar)} />
                           </Tooltip>
                           <CollapseChevron open={r.expanded} className="h-3.5 w-3.5" />
-                          {renderRowLeading && <RowLeading>{renderRowLeading(r.members[0], r.members)}</RowLeading>}
+                          {renderRowLeading && <HostSlot>{renderRowLeading(r.members[0], r.members)}</HostSlot>}
                           <span className="truncate font-semibold text-theme-text-primary">{r.label}</span>
                           {isHostManagedSource(r.members[0].source) && r.members.every((member) => member.source === r.members[0].source) && (
                             <ProvenanceBadge appKey={r.members[0].row.key} source={r.members[0].source} />
@@ -638,7 +648,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
                           <Tooltip content={applicationRuntimeLabel([e.row], e.workloadClass, e.health)} delay={150}>
                             <span className={clsx('h-8 w-1 shrink-0 rounded-full', HEALTH_META[e.health].bar)} />
                           </Tooltip>
-                          {renderRowLeading && <RowLeading>{renderRowLeading(e)}</RowLeading>}
+                          {renderRowLeading && <HostSlot>{renderRowLeading(e)}</HostSlot>}
                           <span className="truncate font-medium text-theme-text-primary">{e.row.name}</span>
                           {e.workloadClass !== 'job' && <BatchSignalChip signal={batchSignalForApp(e.row)} />}
                           <ProvenanceBadge tier={e.row.tier} appKey={e.row.key} confidence={e.row.confidence} source={isHostManagedSource(e.source) ? e.source : undefined} />
