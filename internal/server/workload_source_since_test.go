@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -576,6 +577,92 @@ func TestAnnotateRunningSince_AmbiguousAndSameCommitPrevious(t *testing.T) {
 		}
 		if rows[0].Previous.Digest != oldDigest1 {
 			t.Fatalf("previous digest = %q, want %q", rows[0].Previous.Digest, oldDigest1)
+		}
+	})
+}
+
+func TestWorkloadSource_RunningSinceAcrossRestartPersistedStore(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api",
+		"org.opencontainers.image.revision": sinceTestRevision,
+	})
+	oldDigest := host + "/acme/api@sha256:" + strings.Repeat("0", 64)
+
+	sq, err := timeline.NewSQLiteStore(filepath.Join(t.TempDir(), "timeline.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = sq.Close() })
+	timeline.SetStoreForTest(sq)
+	t.Cleanup(timeline.ResetStore)
+
+	// Persisted row from an earlier Radar run, before this process started tracking.
+	persistedAt := time.Now().UTC().Truncate(time.Second).Add(-1 * time.Hour)
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1", digestRef, "")
+	if err := sq.Append(context.Background(), codeChangeRow(
+		"persisted-v1", string(dep.UID), "app", persistedAt,
+		k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1"}},
+		k8s.RunningCodeSide{Digest: oldDigest, Image: host + "/acme/api:v0", Revision: &imagesource.Fact{Value: sinceTestOldRevision, Origin: imagesource.OriginOCILabel}},
+	)); err != nil {
+		t.Fatalf("append persisted row: %v", err)
+	}
+
+	trackerStarted := persistedAt.Add(40 * time.Minute)
+
+	t.Run("omits runningSince and previous when running pod was created after persisted row (change+revert while down)", func(t *testing.T) {
+		replacedPod := pod.DeepCopy()
+		replacedPod.CreationTimestamp = metav1.NewTime(persistedAt.Add(30 * time.Minute))
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, replacedPod), nil)
+		k8s.GetResourceCache().SetRunningCodeStartedAtForTest(trackerStarted)
+
+		got := getWorkloadSource(t)
+		if len(got.Images) != 1 {
+			t.Fatalf("images = %+v", got.Images)
+		}
+		if got.Images[0].RunningSince != "" || got.Images[0].RunningSinceFrom != "" || got.Images[0].Previous != nil {
+			t.Fatalf("expected runningSince/previous omitted after restart with newer pod, got %+v", got.Images[0])
+		}
+	})
+
+	t.Run("answers runningSince and previous when a running pod with that digest predates the persisted row", func(t *testing.T) {
+		originalPod := pod.DeepCopy()
+		originalPod.CreationTimestamp = metav1.NewTime(persistedAt.Add(-5 * time.Second))
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, originalPod), nil)
+		k8s.GetResourceCache().SetRunningCodeStartedAtForTest(trackerStarted)
+
+		got := getWorkloadSource(t)
+		if len(got.Images) != 1 {
+			t.Fatalf("images = %+v", got.Images)
+		}
+		if got.Images[0].RunningSince != persistedAt.Format(time.RFC3339) || got.Images[0].RunningSinceFrom != images.RunningSinceRecorded {
+			t.Fatalf("runningSince = (%q, %q), want (%q, recorded)", got.Images[0].RunningSince, got.Images[0].RunningSinceFrom, persistedAt.Format(time.RFC3339))
+		}
+		if got.Images[0].Previous == nil || got.Images[0].Previous.Digest != oldDigest {
+			t.Fatalf("previous = %+v, want %q", got.Images[0].Previous, oldDigest)
+		}
+	})
+
+	t.Run("answers runningSince for a row recorded after this tracker started even when pods were recreated later", func(t *testing.T) {
+		liveAt := trackerStarted.Add(5 * time.Minute)
+		if err := sq.Append(context.Background(), codeChangeRow(
+			"live-after-start", string(dep.UID), "app", liveAt,
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1"}},
+			k8s.RunningCodeSide{Digest: oldDigest, Image: host + "/acme/api:v0"},
+		)); err != nil {
+			t.Fatalf("append live row: %v", err)
+		}
+		restartedPod := pod.DeepCopy()
+		restartedPod.CreationTimestamp = metav1.NewTime(liveAt.Add(10 * time.Minute))
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, restartedPod), nil)
+		k8s.GetResourceCache().SetRunningCodeStartedAtForTest(trackerStarted)
+
+		got := getWorkloadSource(t)
+		if len(got.Images) != 1 {
+			t.Fatalf("images = %+v", got.Images)
+		}
+		if got.Images[0].RunningSince != liveAt.Format(time.RFC3339) || got.Images[0].RunningSinceFrom != images.RunningSinceRecorded {
+			t.Fatalf("runningSince = (%q, %q), want (%q, recorded)", got.Images[0].RunningSince, got.Images[0].RunningSinceFrom, liveAt.Format(time.RFC3339))
 		}
 	})
 }

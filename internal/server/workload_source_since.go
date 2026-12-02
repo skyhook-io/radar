@@ -9,6 +9,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/imageid"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
@@ -59,6 +60,7 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 		}
 	}
 
+	trackerStarted := opts.Cache.RunningCodeStartedAt()
 	for i := range rows {
 		row := &rows[i]
 		if row.Digest == "" {
@@ -66,14 +68,19 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 		}
 		// Only the container's newest change may date it, and only live
 		// observations prove a digest ran (rebuilt ReplicaSet rows are
-		// template history, not runtime evidence).
+		// template history, not runtime evidence). A row older than this
+		// process's tracker can only answer when a currently running Pod with
+		// that digest was created at or before the row time, ruling out a
+		// change+revert while Radar was down.
 		if c, ok := latest[row.Container]; ok && !c.Reconstructed && !c.New.ApproximateTime && k8s.SameImageDigest(c.New.Digest, row.Digest) {
-			row.RunningSince = c.At.UTC().Format(time.RFC3339)
-			row.RunningSinceFrom = images.RunningSinceRecorded
-			if len(c.Old) == 1 && c.New.OmittedOld == 0 {
-				row.Previous = previousImageForRow(c.Old[0], *row)
+			if trackerStarted.IsZero() || !c.At.Before(trackerStarted) || hasRunningPodAtOrBefore(pods, row.Container, row.Digest, c.At) {
+				row.RunningSince = c.At.UTC().Format(time.RFC3339)
+				row.RunningSinceFrom = images.RunningSinceRecorded
+				if len(c.Old) == 1 && c.New.OmittedOld == 0 {
+					row.Previous = previousImageForRow(c.Old[0], *row)
+				}
+				continue
 			}
-			continue
 		}
 		if workload.Kind != "Deployment" || !readReplicaSets() {
 			continue
@@ -83,6 +90,28 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 			row.RunningSinceFrom = images.RunningSinceReplicaSet
 		}
 	}
+}
+
+func hasRunningPodAtOrBefore(pods []*corev1.Pod, container, digest string, at time.Time) bool {
+	for _, pod := range pods {
+		if pod == nil || pod.CreationTimestamp.IsZero() || pod.CreationTimestamp.Time.After(at) {
+			continue
+		}
+		if pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		for _, statuses := range [][]corev1.ContainerStatus{pod.Status.ContainerStatuses, pod.Status.InitContainerStatuses} {
+			for _, st := range statuses {
+				if st.Name != container || st.State.Running == nil {
+					continue
+				}
+				if _, podDigest, ok := imageid.ParsePullable(st.ImageID); ok && k8s.SameImageDigest(podDigest, digest) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func previousImageForRow(side k8s.RunningCodeSide, row images.ImageSource) *images.PreviousImage {

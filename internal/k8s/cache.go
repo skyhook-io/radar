@@ -147,6 +147,9 @@ type ResourceCache struct {
 	// runningCode tracks per-workload running container image digests and
 	// records RunningCodeChanged timeline rows asynchronously.
 	runningCode *runningCodeTracker
+	// runningCodeStartedAt overrides RunningCodeStartedAt in tests that build a
+	// cache without attaching a runningCodeTracker.
+	runningCodeStartedAt time.Time
 	// generation scopes external memos to this construction, including same-client rebuilds.
 	generation uint64
 }
@@ -172,6 +175,27 @@ func (c *ResourceCache) Stop() {
 // cache.
 func (c *ResourceCache) Generation() uint64 {
 	return c.generation
+}
+
+// RunningCodeStartedAt returns when this cache's running-code tracker began
+// tracking Pods, or zero when no tracker is attached.
+func (c *ResourceCache) RunningCodeStartedAt() time.Time {
+	if c == nil {
+		return time.Time{}
+	}
+	if c.runningCode != nil {
+		return c.runningCode.startedAt
+	}
+	return c.runningCodeStartedAt
+}
+
+// SetRunningCodeStartedAtForTest sets the tracker start boundary on a test
+// cache that has no live runningCodeTracker attached.
+func (c *ResourceCache) SetRunningCodeStartedAtForTest(at time.Time) {
+	if c == nil {
+		return
+	}
+	c.runningCodeStartedAt = at
 }
 
 type secretDataManagerWrite struct {
