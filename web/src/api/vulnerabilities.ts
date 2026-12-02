@@ -87,7 +87,49 @@ export interface RiskyWorkload {
   settings: VulnerabilityRiskSetting[]
 }
 
-export interface VulnerabilityFinding {
+/** CISA Known Exploited Vulnerabilities entry. dueDate is the BOD 22-01 federal remediation date. */
+export interface VulnerabilityKEV {
+  dateAdded: string
+  dueDate: string
+  /** "known" when CISA knows of ransomware campaigns using it; "unknown" is CISA's word for not known, not "no". */
+  ransomwareUse: 'known' | 'unknown'
+  requiredAction?: string
+  name?: string
+}
+
+/** FIRST EPSS: probability of exploitation in the next 30 days, and its percentile among scored CVEs. */
+export interface VulnerabilityEPSS {
+  score: number
+  percentile: number
+}
+
+/** One feed's copy. Only `ready` lets a missing entry mean "not listed". */
+export interface VulnerabilityFeedStatus {
+  state: 'ready' | 'loading' | 'unavailable' | 'disabled'
+  origin?: 'public' | 'mirror' | 'file'
+  version?: string
+  count?: number
+  loadedAt?: string
+  /** When Radar last tried to load the feed, whether or not that worked. */
+  checkedAt?: string
+  /** Off because feed downloads are turned off and the feed is a URL; a file would load. */
+  downloadsOff?: boolean
+  stale?: boolean
+  error?: string
+}
+
+export interface VulnerabilityIntel {
+  kev: VulnerabilityFeedStatus
+  epss: VulnerabilityFeedStatus
+}
+
+/** Rows carrying KEV and EPSS. Absent entries mean "not listed" only when the feed is ready. */
+export interface VulnerabilityIntelFields {
+  kev?: VulnerabilityKEV
+  epss?: VulnerabilityEPSS
+}
+
+export interface VulnerabilityFinding extends VulnerabilityIntelFields {
   id: string
   severity: VulnerabilitySeverity
   /** The scanner gave no severity; this is the CVSS rating of score. */
@@ -125,6 +167,8 @@ export interface VulnerableImage extends VulnerabilityExposure {
   matching: number
   /** Past the request's findings budget: counts unknown, not zero. */
   findingsUnread?: boolean
+  /** Distinct CVEs in the image that KEV lists. */
+  kevCves?: number
   workloads: VulnerabilityWorkloadRef[]
   workloadsTotal: number
   findings: VulnerabilityFinding[]
@@ -140,7 +184,7 @@ export interface VulnerabilityCVEImage {
   workloadsTotal: number
 }
 
-export interface VulnerabilityCVE extends VulnerabilityExposure {
+export interface VulnerabilityCVE extends VulnerabilityExposure, VulnerabilityIntelFields {
   id: string
   severity: VulnerabilitySeverity
   score?: number
@@ -169,6 +213,7 @@ export interface VulnerabilityFix extends VulnerabilityExposure {
   counts: VulnerabilityCounts
   cves: string[]
   cvesTotal: number
+  kevCves?: number
   images: number
   workloads: number
   affected: { imageId: string; image: string; installedVersions: string[]; workloads: VulnerabilityWorkloadRef[]; workloadsTotal: number }[]
@@ -192,6 +237,7 @@ export interface VulnerabilityWorkload {
   name: string
   counts: VulnerabilityCounts
   fixable: VulnerabilityCounts
+  kevCves?: number
   containers: VulnerabilityWorkloadContainer[]
   routes?: VulnerabilityRoute[]
   routesTotal?: number
@@ -209,10 +255,65 @@ export interface VulnerabilitySummary {
   imagesOsEndOfLife?: number
   fixableCriticalHighCves: number
   workloadsWithCriticalOrHigh: number
+  /** Distinct CVEs in scope that KEV lists; absent from an older Radar. */
+  kevCves?: number
   workloads: number
   counts: VulnerabilityCounts
   newestScan?: string
   oldestScan?: string
+}
+
+/** Where a workload's manager deploys from; credentials removed. path is in that repository. */
+export interface VulnerabilityOwnerSource {
+  repo: string
+  path?: string
+  /** A Helm source's chart in a multi-source Argo CD Application, where the manager names no single chart. */
+  chart?: string
+}
+
+/**
+ * The Helm release, Argo CD Application or Flux Kustomization / HelmRelease
+ * that deploys a workload. It names the app and the repository, never the
+ * file to change: an image tag can come from CI, an override or a values file.
+ */
+export interface VulnerabilityOwnerManager {
+  tool: 'helm' | 'argocd' | 'fluxcd'
+  kind: string
+  group?: string
+  namespace: string
+  name: string
+  /** A Helm release's helm.sh/chart label (a subchart's workload names the subchart), or the chart a Flux or Argo CD source names. */
+  chart?: string
+  /** Empty for a Helm release, which records none, and where the caller can't read the manager or its source. */
+  sources?: VulnerabilityOwnerSource[]
+  /** Two or more Argo CD or Flux objects list the workload, or what runs it; this is the one Radar leads with. */
+  shared?: boolean
+}
+
+/** What Radar knows of who owns a workload. A workload with nothing known is left out of `owners`. */
+export interface VulnerabilityWorkloadOwner {
+  kind: string
+  group: string
+  namespace: string
+  name: string
+  manager?: VulnerabilityOwnerManager
+  /** No manager could be named, but the evidence doesn't say there is none. */
+  managerUnknown?: boolean
+  /** With managerUnknown: the caller's access stopped the lookup, so "none" was never checked. */
+  managerUnchecked?: boolean
+  team?: string
+  teamFrom?: 'workload' | 'namespace'
+}
+
+/**
+ * A kind that could name an owner which the caller's access kept Radar from
+ * reading in full: an Argo CD or Flux kind, or Namespace for the team label.
+ * partial: readable in some namespaces, not every one.
+ */
+export interface VulnerabilityOwnerRead {
+  kind: string
+  group?: string
+  partial?: boolean
 }
 
 /** A shared read gap; `kinds` names what wasn't read, absent meaning the reports themselves. */
@@ -251,6 +352,15 @@ export interface VulnerabilitiesResponse {
     workloads?: RiskyWorkload[]
     counts: Record<VulnerabilityRiskFactor, number>
   }
+  /** The owners of the workloads the answer names. Present with `ownership` from a Radar that reads owners. */
+  owners?: VulnerabilityWorkloadOwner[]
+  /**
+   * Absent from an older Radar: owners are unknown there. unavailable: why none could be read this time.
+   * unchecked: what the caller's access kept Radar from reading; absent from a Radar that doesn't say.
+   */
+  ownership?: { teamLabel: string; unavailable?: string; unchecked?: VulnerabilityOwnerRead[] }
+  /** The exploit-intelligence feeds; absent from a Radar that predates them, where KEV and EPSS are unknown. */
+  intel?: VulnerabilityIntel
   coverage: {
     complete: boolean
     gaps: VulnerabilityGap[]
@@ -273,6 +383,8 @@ export interface VulnerabilitiesParams {
   osEndOfLife?: boolean
   /** Only rows affecting a workload with any of these risk factors. */
   risk?: VulnerabilityRiskFactor[]
+  /** Only CVEs in CISA's KEV catalog. Send only to a Radar whose answers carry `intel`. */
+  kev?: boolean
   query?: string
   workload?: { kind: string; group?: string; namespace: string; name: string }
 }
@@ -445,6 +557,7 @@ export function vulnerabilitiesPath(p: VulnerabilitiesParams): string {
   if (p.exposed) params.set('exposed', '1')
   if (p.osEndOfLife) params.set('eol', '1')
   if (p.risk && p.risk.length > 0) params.set('risk', p.risk.join(','))
+  if (p.kev) params.set('kev', '1')
   if (p.query?.trim()) params.set('q', p.query.trim())
   if (p.workload) {
     params.set('workloadKind', p.workload.kind)
@@ -481,6 +594,32 @@ export function vulnerabilitiesCSVFilename(view: VulnerabilityExportView, cluste
 
 // GET /api/vulnerabilities. Filters run server-side so the summary always
 // describes the unfiltered scope and every surface (REST, MCP) filters alike.
+/** Looks up a workload's owner; the container, if any, is ignored. */
+export type OwnerLookup = (w: { kind: string; group?: string; namespace: string; name: string }) => VulnerabilityWorkloadOwner | undefined
+
+export function ownerLookup(owners: VulnerabilityWorkloadOwner[] | undefined): OwnerLookup {
+  const byKey = new Map((owners ?? []).map((o) => [`${o.namespace}/${o.group}/${o.kind}/${o.name}`, o]))
+  return (w) => byKey.get(`${w.namespace}/${w.group ?? ''}/${w.kind}/${w.name}`)
+}
+
+// Radar reports a feed as loading for at most 30 seconds after it starts
+// asking Radar Cloud, then as ready or unavailable.
+const INTEL_LOADING_RECHECK = 45_000
+
+/**
+ * How soon a read refreshes. The tab's tables can run to megabytes and scans
+ * change hourly, so they refresh every five minutes; Home's totals and one
+ * workload's rows are small and stay at a minute. KEV and EPSS never make it
+ * poll: a first answer whose feeds are still loading gets one look once
+ * Radar has stopped reporting them as loading, then the usual interval.
+ */
+export function vulnerabilitiesRefetchInterval(p: Pick<VulnerabilitiesParams, 'view' | 'workload'>, data: VulnerabilitiesResponse | undefined, answers: number): number {
+  const normal = p.view === 'summary' || p.workload ? 60_000 : 300_000
+  const intel = data?.intel
+  const loading = !!intel && (intel.kev.state === 'loading' || intel.epss.state === 'loading')
+  return loading && answers <= 1 ? Math.min(normal, INTEL_LOADING_RECHECK) : normal
+}
+
 export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
   const { guard, gatedKey } = useRadarFeature('vulnerabilities')
   const path = vulnerabilitiesPath(p)
@@ -493,10 +632,7 @@ export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
     // loading state rather than an error.
     retry: (failures, error) => (readSettles(error) ? failures < 8 : shouldRetryRadarQuery(failures, error)),
     staleTime: 30_000,
-    // The tab's tables can run to megabytes and scans change hourly, so they
-    // refresh every five minutes; Home's totals and one workload's rows are
-    // small and stay at a minute.
-    refetchInterval: p.view === 'summary' || p.workload ? 60_000 : 300_000,
+    refetchInterval: (query) => vulnerabilitiesRefetchInterval(p, query.state.data, query.state.dataUpdateCount),
     refetchIntervalInBackground: false,
     // Keep showing the last answer, dimmed, while the tab's filters or view
     // change (the summary is the same in every view; a caller shows rows
@@ -506,10 +642,12 @@ export function useVulnerabilities(p: VulnerabilitiesParams, enabled = true) {
   })
 }
 
-// Whether a failed read settles by itself: Radar still loading the kind, or
-// its connection just changed. A 503 naming something to fix doesn't.
+// Whether a failed read settles by itself: Radar still loading the kind or
+// Radar Cloud's KEV catalog, or its connection just changed. A 503 naming
+// something to fix doesn't.
 export function readSettles(error: unknown): boolean {
   if (!(error instanceof ApiError)) return false
   const code = error.data?.error_code
+  if (error.status === 503 && code === 'kev_loading') return true
   return error.status === 409 || (error.status === 503 && (code === undefined || readActionFor(code) === 'retry'))
 }

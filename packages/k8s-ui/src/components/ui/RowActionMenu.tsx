@@ -20,6 +20,10 @@ export interface RowActionItem {
   /** A checked state turns this action into a menu checkbox. Clicking it
    *  leaves the menu open. */
   checked?: boolean
+  /** A short muted note after the label, such as "none found". */
+  hint?: string
+  /** Shown on hover and read as the item's description. */
+  tooltip?: string
 }
 
 interface RowActionMenuProps {
@@ -102,6 +106,8 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
       {menuItems.map((item, index) => {
         const Icon = item.icon
         const reasonId = item.disabled && item.disabledReason ? `${descriptionId}-${index}` : undefined
+        const tooltip = reasonId ? item.disabledReason : item.tooltip
+        const tooltipId = !reasonId && item.tooltip ? `${descriptionId}-${index}-tip` : undefined
         const content = (
           <button
             type="button"
@@ -109,7 +115,7 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
             aria-checked={item.checked}
             disabled={item.pending || (item.disabled && !reasonId)}
             aria-disabled={item.disabled || item.pending}
-            aria-describedby={reasonId}
+            aria-describedby={reasonId ?? tooltipId}
             onClick={(e) => {
               e.stopPropagation()
               if (item.disabled || item.pending) return
@@ -138,19 +144,23 @@ export function RowActionMenu({ items, note, ariaLabel = 'Row actions', compact 
             ) : (
               <span className="h-3.5 w-3.5 shrink-0" aria-hidden />
             )}
-            <span className="truncate">{item.label}</span>
+            {/* With a hint, neither part may shrink: the menu is as wide as its
+                widest item, and a truncatable label would collapse to nothing. */}
+            <span className={item.hint ? 'shrink-0 whitespace-nowrap' : 'truncate'}>{item.label}</span>
+            {item.hint && <span className="ml-auto shrink-0 whitespace-nowrap pl-3 text-theme-text-tertiary">{item.hint}</span>}
           </button>
         )
         return (
           <Fragment key={item.key}>
             {reasonId && <span id={reasonId} className="sr-only">{item.disabledReason}</span>}
+            {tooltipId && <span id={tooltipId} className="sr-only">{item.tooltip}</span>}
             {item.divider && <div className="my-1 h-px bg-theme-border" />}
-            {item.disabled && item.disabledReason ? (
+            {tooltip ? (
               // wrapperClassName=w-full so the disabled item fills the menu
               // like enabled items — the Tooltip wrapper is inline-flex and
               // would otherwise shrink-wrap, and the menu inherits text-right
               // from the table's actions cell, shoving the item to the edge.
-              <Tooltip preserveWords content={item.disabledReason} position="left" wrapperClassName="w-full">
+              <Tooltip preserveWords content={tooltip} position="left" wrapperClassName="w-full">
                 {content}
               </Tooltip>
             ) : (
