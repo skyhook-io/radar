@@ -155,10 +155,15 @@ func authorizeCurl(ctx context.Context, conn *k8s.Connection, namespace, name st
 		},
 	}
 	result, err := client.AuthorizationV1().SubjectAccessReviews().Create(ctx, review, metav1.CreateOptions{})
-	if err != nil {
+	if err != nil || !result.Status.Allowed {
 		return false, err
 	}
-	return result.Status.Allowed, nil
+	// Radar dials the Service itself, so in constrained mode the operator's
+	// ceiling must allow what the user would have done through the proxy.
+	if k8s.ImpersonationBlockReason(ctx, user) != "" {
+		return false, nil
+	}
+	return k8s.CeilingAllows(ctx, *attrs)
 }
 
 // Error carries the REST status; MCP renders Message as a tool error.
