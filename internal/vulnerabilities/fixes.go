@@ -168,10 +168,16 @@ func (j *rollup) fixes(ctx context.Context, f Filter) ([]Fix, error) {
 		}
 		row.ExposureUnknown = row.ExposedTotal == 0 && slices.ContainsFunc(imageIDs, func(id string) bool { return imageUnknown[id] })
 		row.RiskFactors = imageRisks(imageIDs, imageRisk)
+		markedImage := func(id string) riskBits { return m.marked(imageRisk[id]) }
 		slices.SortStableFunc(row.Affected, func(x, y FixImage) int {
-			return cmp.Or(compareBool(imageExposed[y.ImageID], imageExposed[x.ImageID]), cmp.Compare(y.WorkloadsTotal, x.WorkloadsTotal), cmp.Compare(x.Image, y.Image))
+			return cmp.Or(
+				compareBool(imageExposed[y.ImageID], imageExposed[x.ImageID]),
+				compareBool(markedImage(y.ImageID) != 0, markedImage(x.ImageID) != 0),
+				cmp.Compare(y.WorkloadsTotal, x.WorkloadsTotal),
+				cmp.Compare(x.Image, y.Image),
+			)
 		})
-		row.Affected = row.Affected[:min(len(row.Affected), j.lim.affectedPerCVE)]
+		row.Affected = capAffected(row.Affected, j.lim.affectedPerCVE, func(a FixImage) riskBits { return markedImage(a.ImageID) })
 		rows = append(rows, row)
 	}
 	// Most severe first; within each severity fixes that clear a KEV CVE,
