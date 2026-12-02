@@ -1506,14 +1506,19 @@ a rule with the same name, the file first by name wins.
 ### Rules from Radar Cloud
 
 An organization owner can save one rules document for the whole organization in
-Radar Cloud. Every connected Radar fetches it at start, on reconnect, when
-Radar Cloud announces a change, and every 15 minutes, and merges it with its
-local files by rule name; a local rule wins. A document Radar can't use leaves
-the previous rules in effect. This is how Radar installed in a cluster gets
-rules, since the chart has no setting for rule files.
+Radar Cloud, under **Settings → Relationship rules**: upload a `.yaml`, `.yml`
+or `.json` file, or paste the document. A document Radar can't use is refused
+there with each problem named by rule and field, and nothing changes. Members
+can view and download the saved document.
 
-There is no settings page for it yet. Save the document with a personal access
-token:
+Every connected Radar fetches the document at start, on reconnect, when Radar
+Cloud announces a change, and every 15 minutes, and merges it with its local
+files by rule name; a local rule wins. A document a cluster's Radar can't use
+leaves that cluster's previous rules in effect. This is how Radar installed in
+a cluster gets rules, since the chart has no setting for rule files.
+
+To save the document from a script, use a personal access token and your
+organization's ID (`current_org_id` in `GET https://api.radarhq.io/api/account`):
 
 ```bash
 jq -n --rawfile yaml rules.yaml '{yaml: $yaml}' |
@@ -1521,8 +1526,8 @@ jq -n --rawfile yaml rules.yaml '{yaml: $yaml}' |
     --data-binary @- https://api.radarhq.io/api/orgs/<org_id>/custom-relations
 ```
 
-An invalid document is refused with each problem named. `GET` on the same
-address returns the saved document, and `DELETE` removes it from every cluster.
+`GET` on the same address returns the saved document, and `DELETE` removes it
+from every cluster.
 
 ### Limits
 
