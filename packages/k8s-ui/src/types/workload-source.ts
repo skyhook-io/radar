@@ -11,7 +11,11 @@ export type ImageSourceOrigin =
 export type ImageSourceSuspect = 'may_be_inherited' | 'dirty_checkout' | 'unpaired'
 
 /** Which rule flagged a fact as may_be_inherited. */
-export type ImageSourceSuspectBecause = 'provenance_differs' | 'label_older_than_image' | 'names_base_image'
+export type ImageSourceSuspectBecause =
+  | 'provenance_differs'
+  | 'label_older_than_image'
+  | 'names_base_image'
+  | (string & {})
 
 export interface ImageSourceFact {
   value: string

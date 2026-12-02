@@ -15,7 +15,13 @@
 // - Commits compare as full SHAs, or as a prefix of at least 7 characters
 //   within the same repository.
 
-import type { WorkloadDeploymentSource, WorkloadImageSource, WorkloadSourceResponse } from '../types/workload-source'
+import type {
+  ImageSourceSuspect,
+  ImageSourceUnknownReason,
+  WorkloadDeploymentSource,
+  WorkloadImageSource,
+  WorkloadSourceResponse,
+} from '../types/workload-source'
 import { buildCommitBrowseUrl, buildForgeRepoBrowseUrl, formatRepoDisplayName, shortCommitSha } from './git-provider-urls'
 import { stripEnvAffix } from './applications'
 import { stripTrailingSlashes } from './url-path'
@@ -95,7 +101,14 @@ export interface AppCodeWorkload {
 }
 
 /** The server's image unknown reason, or why the client didn't use a value it got. */
-export type AppCodeUnknownReason = string
+export type AppCodeUnknownReason =
+  | ImageSourceUnknownReason
+  | ImageSourceSuspect
+  | 'provenance_unreadable'
+  | 'no_commit_recorded'
+  | 'tag_only'
+  | 'not_resolved'
+  | (string & {})
 
 const UNKNOWN_REASON_LABEL: Record<string, string> = {
   registry_auth_required: 'needs registry access',
@@ -488,32 +501,6 @@ export function compareEnvironments(envs: AppCodeEnv[], viewedKey: string, envTo
     })
 }
 
-/** The chip beside the environment pills. */
-/** The verdict across environments, relative to the viewed one. */
-export function codeChipLabel(comparisons: AppCodeEnvComparison[], multiWorkload: boolean, viewed?: AppCodeEnv): { label: string; verdict: AppCodeVerdict } | null {
-  if (comparisons.length === 0) return null
-  const differing = comparisons.filter((c) => c.verdict === 'differs')
-  if (differing.length > 0) {
-    if (multiWorkload) {
-      const names = new Set(
-        differing.flatMap((c) =>
-          c.workloads
-            .filter((w) => w.verdict === 'differs')
-            .map((w) => { const x = (w.viewed ?? w.other)!.workload; return `${x.namespace}/${x.group ?? ''}/${x.kind}/${x.name}` }),
-        ),
-      )
-      return { label: names.size === 1 ? '1 workload differs' : `${names.size} workloads differ`, verdict: 'differs' }
-    }
-    return { label: 'Differs', verdict: 'differs' }
-  }
-  if (comparisons.every((c) => c.verdict === 'same')) return { label: 'Same code', verdict: 'same' }
-  if ((viewed?.commits.length ?? 0) > 0 || comparisons.some((c) => c.env.commits.length > 0)) {
-    return { label: 'Code', verdict: 'unknown' }
-  }
-  return null
-}
-
-/** Short text for an environment pill: one commit, a count, or nothing. */
 /** True when an image tag is the commit it was built from (CI tagging images
  *  with the SHA), so showing both would repeat one fact. */
 export function tagIsCommit(tag: string | undefined, commits: AppCommit[]): boolean {
@@ -536,6 +523,7 @@ export function showTagsAsVersion(tags: string[], env: AppCodeEnv | undefined): 
   return !tagsAreCommits(tags, env)
 }
 
+/** Short text for an environment pill: one commit, a count, or nothing. */
 export function envCommitLabel(env: AppCodeEnv | undefined): string | null {
   if (env?.status === 'unreadable') return '—'
   if (!env || env.commits.length === 0) return null

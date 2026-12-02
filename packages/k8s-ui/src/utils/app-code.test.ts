@@ -8,7 +8,6 @@ import {
   showTagsAsVersion,
   tagIsCommit,
   tagsAreCommits,
-  codeChipLabel,
   compareCommits,
   compareEnvironments,
   envCommitLabel,
@@ -126,7 +125,6 @@ describe('compareEnvironments', () => {
     const [cmp] = compareEnvironments([staging, prod], 's', new Set(['staging', 'prod']))
     expect(cmp.verdict).toBe('differs')
     expect(cmp.compareUrl).toBe(`${REPO}/compare/${SHA_B}..${SHA_A}`)
-    expect(codeChipLabel([cmp], false)).toEqual({ label: 'Differs', verdict: 'differs' })
   })
 
   it('says Same only when every paired workload matches', () => {
@@ -184,19 +182,11 @@ describe('compareEnvironments', () => {
     const cmps = compareEnvironments([viewed, prod, qa], 's')
     expect(cmps.map((c) => [c.env.env, c.verdict])).toEqual([['prod', 'differs'], ['qa', 'same']])
     expect(cmps[0].workloads.find((w) => w.name === 'worker')?.verdict).toBe('differs')
-    expect(codeChipLabel(cmps, true)?.label).toBe('1 workload differs')
   })
 
-  it('offers a neutral chip when nothing is decided but some code is known', () => {
-    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
-    const b = env('p', 'prod', [ready('api', [row({})])])
-    expect(codeChipLabel(compareEnvironments([a, b], 's'), false, a)).toEqual({ label: 'Code', verdict: 'unknown' })
+  it('renders an em-dash commit label for an unreadable environment', () => {
     const denied = env('d', 'prod', [{ workload: { kind: 'Deployment', namespace: 'prod', name: 'api' }, status: 'unreadable' }])
-    expect(codeChipLabel(compareEnvironments([a, denied], 's'), false, a)).toEqual({ label: 'Code', verdict: 'unknown' })
     expect(envCommitLabel(denied)).toBe('—')
-    const none = env('n', 'prod', [ready('api', [row({})])])
-    const none2 = env('m', 'staging', [ready('api', [row({})])])
-    expect(codeChipLabel(compareEnvironments([none, none2], 'n'), false)).toBeNull()
   })
 })
 

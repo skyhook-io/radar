@@ -517,7 +517,7 @@ describe('AppEnvironmentsPanel', () => {
       const tip = document.body.querySelector('[role="tooltip"]')!
       expect(tip.textContent?.match(/staging › worker › app/g)).toHaveLength(1)
       expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
-      act(() => root?.unmount()); host?.remove(); root = null; host = null
+      act(() => root?.unmount()); el.remove(); root = null; host = null
 
       // AppCodeFact with duplicate workload name + container + short SHA lines across 2 and 3 commits.
       const dupBase = envInput('s', 'staging', SHA_A)
@@ -534,7 +534,7 @@ describe('AppEnvironmentsPanel', () => {
       const tip2 = document.body.querySelector('[role="tooltip"]')
       if (tip2) expect(tip2.textContent?.match(/api › app aaaaaaa/g)).toHaveLength(1)
       expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
-      act(() => root?.unmount()); host?.remove(); root = null; host = null
+      act(() => root?.unmount()); el2.remove(); root = null; host = null
 
       const third = envInput('s', 'staging', 'c'.repeat(40))
       third.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'cron' }
