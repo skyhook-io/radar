@@ -6,7 +6,6 @@ import { useResourceActionAdapter } from '../../api/resourceActions'
 import { isBadgeWorthy } from '../../utils/auditBadges'
 import { ISSUE_SEVERITY_RANK } from '@skyhook-io/k8s-ui'
 import type { Issue, AuditBadgeMessage } from '@skyhook-io/k8s-ui'
-import { builtinGroupForKind } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { stripBasename } from '../../api/config'
 import { createListRefetchInterval, listSyncPending, type ResourceListResult } from '../../api/resourceLists'
 import { useAPIResources } from '../../api/apiResources'
@@ -123,7 +122,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
   const multiNamespaceWorkloadWrites = useMemo(() => intersectWorkloadWrites(namespaceCapabilitiesList), [namespaceCapabilitiesList])
 
   // API resources discovery
-  const { data: apiResources, isPending: apiResourcesPending } = useAPIResources()
+  const { data: apiResources } = useAPIResources()
 
   // Track the selected kind from the k8s-ui component
   const [selectedKind, setSelectedKind] = useState<SelectedKindInfo>(null)
@@ -227,9 +226,7 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
     ((!countsData && (!countsIsError || syncShellActive)) || selectedCountPendingSync)
   const largeListBlocked = isSelectedKindGuarded && countsData != null && !selectedCountPendingSync && !selectedCountReadFailure &&
     (selectedCountUnavailable || (selectedCountKnown && (selectedCount ?? 0) > selectedKindRowLimit))
-  const waitingForKindDiscovery = apiResourcesPending && selectedKind?.group === '' &&
-    builtinGroupForKind(selectedKind.name) === undefined
-  const selectedKindQueryBlocked = waitingForKindDiscovery || waitingForGuardCount || largeListBlocked
+  const selectedKindQueryBlocked = waitingForGuardCount || largeListBlocked
   const podCount = countsData?.counts.Pod
   const podCountKnown = hasResourceCount(countsData?.counts, 'Pod')
   const podCountUnavailable = countsData?.unavailable?.includes('Pod') ?? false
@@ -299,12 +296,12 @@ export function ResourcesView({ namespaces, selectedResource, onResourceClick, o
       group: selectedKind.group,
       coverage: selectedKindQuery.data?.coverage,
       data: selectedKindQueryBlocked ? [] : selectedKindQuery.data?.items,
-      isLoading: waitingForKindDiscovery || waitingForGuardCount || selectedKindQuery.isLoading,
+      isLoading: waitingForGuardCount || selectedKindQuery.isLoading,
       error: selectedKindQueryBlocked ? undefined : selectedKindQuery.error,
       refetch: selectedKindQuery.refetch,
       dataUpdatedAt: selectedKindQuery.dataUpdatedAt,
     }
-  }, [selectedKind, selectedKindQueryBlocked, waitingForKindDiscovery, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
+  }, [selectedKind, selectedKindQueryBlocked, waitingForGuardCount, selectedKindQuery.data?.items, selectedKindQuery.data?.coverage, selectedKindQuery.isLoading, selectedKindQuery.error, selectedKindQuery.refetch, selectedKindQuery.dataUpdatedAt])
 
   // An empty filtered list reads as "there are none" unless it says what the
   // filter hides. Under --namespace-scope the cache holds no other namespace,

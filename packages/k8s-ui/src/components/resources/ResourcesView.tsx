@@ -57,8 +57,8 @@ import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource } from '../../types'
 import { isForbiddenError } from '../../types/fetch-error'
-import type { NavigateToResource } from '../../utils/navigation'
-import { builtinGroupForKind, categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
+import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
+import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
   getPodStatus,
@@ -4049,13 +4049,7 @@ export function canonicalizeSelectedKind(
   const match = apiResources?.find(r =>
     r.kind === selectedKind.kind && r.group === selectedKind.group
   )
-  if (match) return { name: match.name, kind: match.kind, group: match.group }
-  if (selectedKind.group || builtinGroupForKind(selectedKind.name) === '') return null
-
-  const matches = apiResources?.filter(r => r.name === selectedKind.name || r.kind === selectedKind.kind)
-  if (matches?.length !== 1) return null
-  const [{ name, kind, group }] = matches
-  return { name, kind, group }
+  return match ? { name: match.name, kind: match.kind, group: match.group } : null
 }
 
 export function deriveSidebarResourceCounts(
@@ -4947,7 +4941,7 @@ export function ResourcesView({
       kind: selectedKind.name,
       namespace: resource.metadata.namespace || '',
       name: resource.metadata.name,
-      group: selectedKind.group,
+      group: selectedKind.group || apiVersionToGroup(resource.apiVersion),
     }
     onResourceClick?.(isSelected ? null : stripped)
   }, [onRowSelect, onResourceClick, selectedKind.name, selectedKind.group])
@@ -5045,7 +5039,12 @@ export function ResourcesView({
         const res = getHighlightedResource()
         if (!res?.metadata?.name) return
         const cb = onResourceClickYaml || onResourceClick
-        cb?.({ kind: selectedKind.name, namespace: res.metadata.namespace || '', name: res.metadata.name, group: selectedKind.group })
+        cb?.({
+          kind: selectedKind.name,
+          namespace: res.metadata.namespace || '',
+          name: res.metadata.name,
+          group: selectedKind.group || apiVersionToGroup(res.apiVersion),
+        })
       },
       enabled: highlightedIndex >= 0 && !compareMode,
     },
@@ -5593,6 +5592,16 @@ export function ResourcesView({
     }))
   }, [categories])
 
+  // Correct selectedKind when apiResources loads (handles URL deep-links to CRD resources)
+  // getInitialKindFromURL can't look up CRDs, so name may be wrong (e.g., 'HTTPRoute' instead of 'httproutes')
+  useEffect(() => {
+    if (!apiResources) return
+    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
+    if (canonicalKind) {
+      setSelectedKind(canonicalKind)
+    }
+  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group])
+
   // Resource data — prefer new lightweight props over legacy resourceQueries array
   const resourceQueries = resourceQueriesProp ?? []
   const useNewCountsMode = resourceCountsProp !== undefined || selectedKindQueryProp !== undefined
@@ -5798,23 +5807,6 @@ export function ResourcesView({
     if (arrived === 'restore' || (arrived === 'url' && !kindFiltersSearch)) return
     onKindFiltersChange(selectedKind, kindFiltersSearch)
   }, [filtersKind, selectedKindIdentity, kindFiltersSearch, selectedKind, onKindFiltersChange])
-
-  // Must run after the saved-filters effect: on mount that effect clears
-  // filtersArrivedRef, and a 'url' set here first would be lost, so the
-  // resolved kind's saved filters would be overwritten with none.
-  useEffect(() => {
-    if (!apiResources) return
-    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
-    if (!canonicalKind) return
-    // Filters carried by a bare link belong to its resolved kind.
-    if (canonicalKind.group !== selectedKind.group && hasFilterIntent(locationSearch ?? window.location.search)) {
-      const identity = selectedKindIdentityOf(canonicalKind)
-      prevKindRef.current = identity
-      setFiltersKind(identity)
-      filtersArrivedRef.current = 'url'
-    }
-    setSelectedKind(canonicalKind)
-  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group, locationSearch])
 
   // Toggle sort for a column
   const handleSort = useCallback((column: string) => {

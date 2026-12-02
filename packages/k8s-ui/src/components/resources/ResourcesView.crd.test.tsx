@@ -12,7 +12,7 @@ window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: 
 Element.prototype.scrollIntoView = vi.fn()
 let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
-afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
+afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear() })
 
 it('shows definition columns and only served versions, marking deprecated ones', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -27,59 +27,36 @@ it('shows definition columns and only served versions, marking deprecated ones',
   expect(Array.from(table.querySelectorAll('th')).map(th => th.textContent).join(',')).not.toContain('Namespace')
 })
 
-it('selects the first row with its discovered group on a bare kind route', async () => {
+it.each([
+  { name: 'widgets', kind: 'Widget', apiVersion: 'example.io/v1', group: 'example.io' },
+  { name: 'pods', kind: 'Pod', apiVersion: 'v1', group: '' },
+])('opens the first $name row with its API group on a bare kind route', async ({ name, kind, apiVersion, group }) => {
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
-  const kind: APIResource = { group: 'example.io', version: 'v1', kind: 'Widget', name: 'widgets', namespaced: true, isCrd: true, verbs: ['get', 'list'] }
-  const data = { apiVersion: 'example.io/v1', kind: 'Widget', metadata: { name: 'first-widget', namespace: 'default' } }
+  const apiResource: APIResource = { name, kind, group, version: 'v1', namespaced: true, isCrd: group !== '', verbs: ['get', 'list'] }
+  const data = { apiVersion, kind, metadata: { name: 'first-row', namespace: 'default' } }
   const onResourceClick = vi.fn()
-  const onNavigate = vi.fn()
-  window.history.replaceState(null, '', '/resources/widgets?filters=namespace%3Adefault')
 
   await act(async () => root.render(
     <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
       <KeyboardShortcutProvider>
         <ResourcesView
           namespaces={[]}
-          apiResources={[kind]}
-          resourceCounts={{ 'example.io/Widget': 1 }}
-          selectedKindQuery={{ isLoading: false, data: [data], resourceName: kind.name, group: kind.group }}
+          apiResources={[apiResource]}
+          resourceCounts={{}}
+          selectedKindQuery={{ isLoading: false, data: [data], resourceName: name, group: '' }}
+          locationPathname={`/resources/${name}`}
+          locationSearch=""
           onResourceClick={onResourceClick}
-          onNavigate={onNavigate}
+          onNavigate={() => {}}
         />
       </KeyboardShortcutProvider>
     </VirtuosoMockContext.Provider>,
   ))
 
-  expect(onNavigate).toHaveBeenLastCalledWith('/resources/widgets?filters=namespace%3Adefault&apiGroup=example.io', { replace: true })
   const row = host.querySelector<HTMLTableRowElement>('tbody tr')!
-  expect(row.textContent).toContain('first-widget')
+  expect(row.textContent).toContain('first-row')
   act(() => row.querySelector('td')!.click())
-  expect(onResourceClick).toHaveBeenCalledExactlyOnceWith({ kind: 'widgets', group: 'example.io', namespace: 'default', name: 'first-widget' })
-})
-
-it('preserves saved kind filters when a bare CRD link carries only a search', async () => {
-  host = document.createElement('div')
-  document.body.append(host)
-  root = createRoot(host)
-  const kind: APIResource = { group: 'example.io', version: 'v1', kind: 'Widget', name: 'widgets', namespaced: true, isCrd: true, verbs: ['get', 'list'] }
-  const onKindFiltersChange = vi.fn()
-  const onNavigate = vi.fn()
-  window.history.replaceState(null, '', '/resources/widgets?search=foo')
-
-  await act(async () => root.render(
-    <KeyboardShortcutProvider>
-      <ResourcesView
-        namespaces={[]}
-        apiResources={[kind]}
-        rememberedKindSearch={({ group }) => group === kind.group ? 'filters=namespace%3Adefault' : undefined}
-        onKindFiltersChange={onKindFiltersChange}
-        onNavigate={onNavigate}
-      />
-    </KeyboardShortcutProvider>,
-  ))
-
-  expect(onNavigate).toHaveBeenLastCalledWith('/resources/widgets?search=foo&apiGroup=example.io', { replace: true })
-  expect(onKindFiltersChange).not.toHaveBeenCalledWith(expect.objectContaining({ name: kind.name, group: kind.group }), '')
+  expect(onResourceClick).toHaveBeenCalledExactlyOnceWith({ kind: name, group, namespace: 'default', name: 'first-row' })
 })
