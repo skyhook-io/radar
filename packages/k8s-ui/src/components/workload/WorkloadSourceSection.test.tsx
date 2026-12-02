@@ -411,6 +411,29 @@ describe('WorkloadSourceSection', () => {
     }
   })
 
+  it('shows digest instead of repeating the same commit on a same-commit rebuild', () => {
+    const sha = '3bddd44' + '0'.repeat(33)
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'web',
+          image: 'ghcr.io/acme/web:latest',
+          digest: 'ghcr.io/acme/web@sha256:' + 'b'.repeat(64),
+          runningSince: new Date(Date.now() - 3600_000).toISOString(),
+          runningSinceFrom: 'recorded',
+          previous: { revision: sha, repository: 'https://github.com/acme/web', image: 'ghcr.io/acme/web:latest', digest: 'ghcr.io/acme/web@sha256:' + 'a'.repeat(64) },
+          source: { repository: { value: 'https://github.com/acme/web', from: 'provenance' }, revision: { value: sha, from: 'provenance' } },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    const line = host.querySelector('[data-running-since]')
+    expect(line?.textContent).not.toContain('was 3bddd44')
+    expect(line?.textContent).toContain('was aaaaaaaaaaaa')
+  })
+
   it('shows no since line when an older Radar sends none of those fields', () => {
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data: makeResponse({ images: [makeImage({ source: { revision: { value: 'a'.repeat(40), from: 'provenance' } } })] }) }} />)

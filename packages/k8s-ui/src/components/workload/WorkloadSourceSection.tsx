@@ -450,7 +450,18 @@ const SINCE_FROM: Record<string, string> = {
 function RunningSinceLine({ row, setBy, gitops }: { row: WorkloadImageSource; setBy?: AppCodeSetter; gitops: boolean }) {
   const since = row.runningSince && Number.isFinite(Date.parse(row.runningSince)) ? row.runningSince : undefined
   const prev = row.previous
-  const prevText = prev && !prev.revision ? codeSideText({ image: prev.image, digest: prev.digest }).text : undefined
+  const curRev = row.source.revision && !row.source.revision.suspect ? row.source.revision.value.toLowerCase() : undefined
+  const prevRev = prev?.revision?.toLowerCase()
+  const sameCommitRebuild = Boolean(
+    curRev && prevRev && (curRev === prevRev || curRev.startsWith(prevRev) || prevRev.startsWith(curRev)),
+  )
+  const showPrevRevision = Boolean(prev?.revision && !sameCommitRebuild)
+  const prevText = prev && !showPrevRevision
+    ? codeSideText({
+      image: sameCommitRebuild && prev.image === row.image ? undefined : prev.image,
+      digest: prev.digest === row.digest ? undefined : prev.digest,
+    }).text
+    : undefined
   const pieces: ReactNode[] = []
   if (since) {
     const from = row.runningSinceFrom ? SINCE_FROM[row.runningSinceFrom] : undefined
@@ -462,7 +473,7 @@ function RunningSinceLine({ row, setBy, gitops }: { row: WorkloadImageSource; se
       </Tooltip>,
     )
   }
-  if (prev?.revision) {
+  if (showPrevRevision && prev?.revision) {
     pieces.push(<span key="was" className="inline-flex items-center gap-1">was <CommitPill revision={prev.revision} repository={prev.repository} muted /></span>)
   } else if (prevText && prevText !== 'image') {
     pieces.push(<span key="was">was <span className="font-mono">{prevText}</span></span>)

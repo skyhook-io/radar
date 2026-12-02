@@ -271,8 +271,8 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", nil)
 	created := metav1.NewTime(time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC))
 
-	t.Run("a ReplicaSet created for its revision dates the digest", func(t *testing.T) {
-		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+	t.Run("a digest-pinned ReplicaSet created for its revision dates the digest", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", digestRef, digestRef, "")
 		rs.CreationTimestamp = created
 		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "4"}
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
@@ -281,6 +281,19 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 		img := getWorkloadSource(t).Images[0]
 		if img.RunningSince != "2026-11-29T08:00:00Z" || img.RunningSinceFrom != images.RunningSinceReplicaSet || img.Previous != nil {
 			t.Fatalf("row = %+v, want runningSince from the ReplicaSet and no previous", img)
+		}
+	})
+
+	t.Run("a mutable-tag ReplicaSet omits runningSince rather than date a re-pull", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = created
+		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision": "4"}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		useMemoryTimeline(t)
+
+		img := getWorkloadSource(t).Images[0]
+		if img.RunningSince != "" || img.RunningSinceFrom != "" {
+			t.Fatalf("row = %+v, want no runningSince for mutable tag", img)
 		}
 	})
 
@@ -320,7 +333,7 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 	})
 
 	t.Run("a recorded change for another digest leaves the ReplicaSet rule", func(t *testing.T) {
-		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", digestRef, digestRef, "")
 		rs.CreationTimestamp = created
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 		store := useMemoryTimeline(t)
@@ -482,6 +495,90 @@ func TestReadCachedImageSetBy(t *testing.T) {
 		jobRef := resourceid.NewRef("batch", "Job", "prod", "api")
 		if got := readCachedImageSetBy(k8s.GetResourceCache(), jobRef, cached.UID); got != nil {
 			t.Fatalf("job imageSetBy = %+v, want nil", got)
+		}
+	})
+}
+
+func TestAnnotateRunningSince_AmbiguousAndSameCommitPrevious(t *testing.T) {
+	curDigest := "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)
+	oldDigest1 := "ghcr.io/acme/api@sha256:" + strings.Repeat("a", 64)
+	oldDigest2 := "ghcr.io/acme/api@sha256:" + strings.Repeat("c", 64)
+	changedAt := time.Date(2026, 11, 30, 9, 2, 0, 0, time.UTC)
+	dep, rs, pod := makeTestDeploymentAndPod("prod", "api", "ghcr.io/acme/api:v2", curDigest, "")
+	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+	ref := resourceid.NewRef("apps", "Deployment", "prod", "api")
+
+	t.Run("multiple old digests omit previous", func(t *testing.T) {
+		store := useMemoryTimeline(t)
+		row := codeChangeRow("multi-old", string(dep.UID), "app", changedAt,
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: curDigest}},
+			k8s.RunningCodeSide{Digest: oldDigest1, Image: "ghcr.io/acme/api:v1"},
+			k8s.RunningCodeSide{Digest: oldDigest2, Image: "ghcr.io/acme/api:v1b"},
+		)
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+		rows := []images.ImageSource{{Container: "app", Digest: curDigest, Image: "ghcr.io/acme/api:v2"}}
+		annotateRunningSince(context.Background(), WorkloadSourceOptions{Conn: k8s.Current(), Cache: k8s.GetResourceCache()}, rows, nil, ref, dep.UID)
+		if rows[0].RunningSince == "" {
+			t.Fatalf("expected runningSince to be set")
+		}
+		if rows[0].Previous != nil {
+			t.Fatalf("previous = %+v, want nil when old side had multiple digests", rows[0].Previous)
+		}
+	})
+
+	t.Run("truncated old digests (omittedOld > 0) omit previous", func(t *testing.T) {
+		store := useMemoryTimeline(t)
+		row := codeChangeRow("omitted-old", string(dep.UID), "app", changedAt,
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: curDigest}, OmittedOld: 1},
+			k8s.RunningCodeSide{Digest: oldDigest1, Image: "ghcr.io/acme/api:v1"},
+		)
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+		rows := []images.ImageSource{{Container: "app", Digest: curDigest, Image: "ghcr.io/acme/api:v2"}}
+		annotateRunningSince(context.Background(), WorkloadSourceOptions{Conn: k8s.Current(), Cache: k8s.GetResourceCache()}, rows, nil, ref, dep.UID)
+		if rows[0].Previous != nil {
+			t.Fatalf("previous = %+v, want nil when omittedOld > 0", rows[0].Previous)
+		}
+	})
+
+	t.Run("same-commit rebuild omits duplicate revision and identical tag", func(t *testing.T) {
+		store := useMemoryTimeline(t)
+		row := codeChangeRow("same-commit", string(dep.UID), "app", changedAt,
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: curDigest, Image: "ghcr.io/acme/api:latest"}},
+			k8s.RunningCodeSide{
+				Digest:     oldDigest1,
+				Image:      "ghcr.io/acme/api:latest",
+				Revision:   &imagesource.Fact{Value: sinceTestRevision, Origin: imagesource.OriginProvenance},
+				Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginProvenance},
+			},
+		)
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+		rows := []images.ImageSource{{
+			Container: "app",
+			Digest:    curDigest,
+			Image:     "ghcr.io/acme/api:latest",
+			Source: imagesource.Evidence{
+				Revision:   &imagesource.Fact{Value: sinceTestRevision, Origin: imagesource.OriginProvenance},
+				Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginProvenance},
+			},
+		}}
+		annotateRunningSince(context.Background(), WorkloadSourceOptions{Conn: k8s.Current(), Cache: k8s.GetResourceCache()}, rows, nil, ref, dep.UID)
+		if rows[0].Previous == nil {
+			t.Fatal("expected previous with differing digest on same-commit rebuild")
+		}
+		if rows[0].Previous.Revision != "" || rows[0].Previous.Repository != "" {
+			t.Fatalf("same-commit rebuild must not repeat revision/repository: %+v", rows[0].Previous)
+		}
+		if rows[0].Previous.Image != "" {
+			t.Fatalf("same-commit rebuild with identical tag must omit image so UI shows digest: %+v", rows[0].Previous)
+		}
+		if rows[0].Previous.Digest != oldDigest1 {
+			t.Fatalf("previous digest = %q, want %q", rows[0].Previous.Digest, oldDigest1)
 		}
 	})
 }

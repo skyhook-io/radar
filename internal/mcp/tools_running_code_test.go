@@ -44,6 +44,7 @@ func makeRunningCodeTestWorkload(ns, name, nodeName string, containers []running
 			State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 		})
 	}
+	rs.Spec.Template.Spec.Containers = pod.Spec.Containers
 	return dep, rs, pod
 }
 
@@ -348,7 +349,7 @@ func mustJSON(t *testing.T, v any) string {
 func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
 	digestRef := "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)
 	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
-		{name: "app", image: "registry.invalid/acme/api:v1", imageID: digestRef},
+		{name: "app", image: digestRef, imageID: digestRef},
 	})
 	dep.Spec.Template.Spec.Containers = pod.Spec.Containers
 	created := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
@@ -400,7 +401,7 @@ func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
 func TestDiagnoseRunningCode(t *testing.T) {
 	digestRef := "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)
 	dep, rs, pod := makeRunningCodeTestWorkload("prod", "api", "", []runningCodeTestContainer{
-		{name: "app", image: "registry.invalid/acme/api:v1", imageID: digestRef},
+		{name: "app", image: digestRef, imageID: digestRef},
 	})
 	rs.CreationTimestamp = metav1.NewTime(time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC))
 	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)

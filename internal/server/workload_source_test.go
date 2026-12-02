@@ -218,6 +218,9 @@ func makeTestDeploymentAndPod(ns, name, image, imageID, nodeName string, pullSec
 				Controller: &isController,
 			}},
 		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: dep.Spec.Template,
+		},
 	}
 	var refs []corev1.LocalObjectReference
 	for _, s := range pullSecrets {

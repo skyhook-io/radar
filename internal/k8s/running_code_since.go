@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
@@ -165,5 +166,31 @@ func DeploymentReplicaSetSince(cache *ResourceCache, deploymentUID types.UID, po
 	if _, reused := rs.Annotations[deploymentRevisionHistoryAnnotation]; reused || rs.CreationTimestamp.IsZero() {
 		return time.Time{}, false
 	}
+	// A mutable tag can move and be re-pulled under the same ReplicaSet long
+	// after it was created, so only a digest-pinned template image may be dated
+	// by the ReplicaSet's creation timestamp.
+	if !replicaSetContainerPinnedByDigest(&rs.Spec.Template.Spec, container) {
+		return time.Time{}, false
+	}
 	return rs.CreationTimestamp.UTC(), true
+}
+
+func replicaSetContainerPinnedByDigest(spec *corev1.PodSpec, container string) bool {
+	if spec == nil {
+		return false
+	}
+	for _, list := range [][]corev1.Container{spec.Containers, spec.InitContainers} {
+		for _, c := range list {
+			if c.Name != container {
+				continue
+			}
+			ref, err := name.ParseReference(c.Image)
+			if err != nil {
+				return false
+			}
+			_, pinned := ref.(name.Digest)
+			return pinned
+		}
+	}
+	return false
 }

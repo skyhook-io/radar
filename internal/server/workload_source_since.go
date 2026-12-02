@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -67,8 +68,8 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 		if c, ok := latest[row.Container]; ok && !c.New.ApproximateTime && k8s.SameImageDigest(c.New.Digest, row.Digest) {
 			row.RunningSince = c.At.UTC().Format(time.RFC3339)
 			row.RunningSinceFrom = images.RunningSinceRecorded
-			if len(c.Old) > 0 {
-				row.Previous = previousImage(c.Old[0])
+			if len(c.Old) == 1 && c.New.OmittedOld == 0 {
+				row.Previous = previousImageForRow(c.Old[0], *row)
 			}
 			continue
 		}
@@ -82,7 +83,7 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 	}
 }
 
-func previousImage(side k8s.RunningCodeSide) *images.PreviousImage {
+func previousImageForRow(side k8s.RunningCodeSide, row images.ImageSource) *images.PreviousImage {
 	prev := images.PreviousImage{Image: side.Image, Digest: side.Digest}
 	if side.Revision != nil && side.Revision.Suspect == "" {
 		prev.Revision = side.Revision.Value
@@ -90,10 +91,50 @@ func previousImage(side k8s.RunningCodeSide) *images.PreviousImage {
 	if side.Repository != nil && side.Repository.Suspect == "" {
 		prev.Repository = side.Repository.Value
 	}
+	if samePreviousCommit(prev, row) {
+		prev.Revision = ""
+		prev.Repository = ""
+		if prev.Image == row.Image {
+			prev.Image = ""
+		}
+		if k8s.SameImageDigest(prev.Digest, row.Digest) {
+			prev.Digest = ""
+		}
+	}
 	if prev == (images.PreviousImage{}) {
 		return nil
 	}
 	return &prev
+}
+
+func samePreviousCommit(prev images.PreviousImage, row images.ImageSource) bool {
+	if prev.Revision == "" || row.Source.Revision == nil || row.Source.Revision.Suspect != "" || row.Source.Revision.Value == "" {
+		return false
+	}
+	a := strings.ToLower(prev.Revision)
+	b := strings.ToLower(row.Source.Revision.Value)
+	if a != b && !strings.HasPrefix(a, b) && !strings.HasPrefix(b, a) {
+		return false
+	}
+	prevRepo := normalizePreviousRepo(prev.Repository)
+	curRepo := ""
+	if row.Source.Repository != nil && row.Source.Repository.Suspect == "" {
+		curRepo = normalizePreviousRepo(row.Source.Repository.Value)
+	}
+	return prevRepo == "" || curRepo == "" || prevRepo == curRepo
+}
+
+func normalizePreviousRepo(raw string) string {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return ""
+	}
+	if _, rest, ok := strings.Cut(v, "://"); ok {
+		v = rest
+	}
+	v = strings.ToLower(strings.TrimRight(v, "/"))
+	v = strings.TrimSuffix(v, ".git")
+	return strings.TrimRight(v, "/")
 }
 
 // readCachedImageSetBy returns the per-container image field managers captured

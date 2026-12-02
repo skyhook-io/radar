@@ -19,14 +19,23 @@ import (
 
 func sinceDigest(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 
-func sinceReplicaSet(name string, created time.Time, annotations map[string]string) *appsv1.ReplicaSet {
+func sinceReplicaSet(name string, created time.Time, image string, annotations map[string]string) *appsv1.ReplicaSet {
 	isController := true
-	return &appsv1.ReplicaSet{ObjectMeta: metav1.ObjectMeta{
-		Namespace: "prod", Name: name, UID: types.UID(name + "-uid"),
-		CreationTimestamp: metav1.NewTime(created),
-		Annotations:       annotations,
-		OwnerReferences:   []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-uid", Controller: &isController}},
-	}}
+	return &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod", Name: name, UID: types.UID(name + "-uid"),
+			CreationTimestamp: metav1.NewTime(created),
+			Annotations:       annotations,
+			OwnerReferences:   []metav1.OwnerReference{{APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-uid", Controller: &isController}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{
+					Containers: []corev1.Container{{Name: "app", Image: image}},
+				},
+			},
+		},
+	}
 }
 
 func sincePod(name string, rs *appsv1.ReplicaSet, digest string) *corev1.Pod {
@@ -41,22 +50,24 @@ func sincePod(name string, rs *appsv1.ReplicaSet, digest string) *corev1.Pod {
 
 func TestDeploymentReplicaSetSince(t *testing.T) {
 	created := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
-	fresh := sinceReplicaSet("api-new", created, map[string]string{deploymentRevisionAnnotation: "5"})
-	older := sinceReplicaSet("api-old", created.Add(-time.Hour), nil)
-	reused := sinceReplicaSet("api-reused", created.Add(-2*time.Hour), map[string]string{deploymentRevisionHistoryAnnotation: "1,3"})
-	if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{fresh, older, reused}...)); err != nil {
+	want := "ghcr.io/acme/api@" + sinceDigest("a")
+	fresh := sinceReplicaSet("api-new", created, want, map[string]string{deploymentRevisionAnnotation: "5"})
+	mutableTag := sinceReplicaSet("api-tag", created, "ghcr.io/acme/api:v1.2.3", map[string]string{deploymentRevisionAnnotation: "5"})
+	older := sinceReplicaSet("api-old", created.Add(-time.Hour), "ghcr.io/acme/api@"+sinceDigest("b"), nil)
+	reused := sinceReplicaSet("api-reused", created.Add(-2*time.Hour), want, map[string]string{deploymentRevisionHistoryAnnotation: "1,3"})
+	if err := InitTestResourceCache(fake.NewClientset([]runtime.Object{fresh, mutableTag, older, reused}...)); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(ResetResourceCache)
 	cache := GetResourceCache()
-	want := "ghcr.io/acme/api@" + sinceDigest("a")
 
 	cases := []struct {
 		name string
 		pods []*corev1.Pod
 		ok   bool
 	}{
-		{"one fresh ReplicaSet runs it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("b"))}, true},
+		{"one fresh digest-pinned ReplicaSet runs it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("b"))}, true},
+		{"mutable tag ReplicaSet omits runningSince", []*corev1.Pod{sincePod("a", mutableTag, sinceDigest("a"))}, false},
 		{"two ReplicaSets run it", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", older, sinceDigest("a"))}, false},
 		{"a Pod of the ReplicaSet runs another digest", []*corev1.Pod{sincePod("a", fresh, sinceDigest("a")), sincePod("b", fresh, sinceDigest("b"))}, false},
 		{"a reused ReplicaSet", []*corev1.Pod{sincePod("a", reused, sinceDigest("a"))}, false},
