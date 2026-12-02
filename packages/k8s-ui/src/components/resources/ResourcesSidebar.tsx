@@ -157,10 +157,11 @@ export function sidebarDestinationsMatching(
   destinations: SidebarCategoryDestination[],
   term: string,
   label?: string,
+  tools?: string,
 ): SidebarCategoryDestination[] {
   const normalized = term.trim().toLowerCase()
   if (!normalized) return destinations
-  if (categoryName.toLowerCase().includes(normalized) || label?.toLowerCase().includes(normalized) || resources.some((r) => r.group.toLowerCase().includes(normalized))) return destinations
+  if (categoryName.toLowerCase().includes(normalized) || label?.toLowerCase().includes(normalized) || tools?.toLowerCase().includes(normalized) || resources.some((r) => r.group.toLowerCase().includes(normalized))) return destinations
   // A destination is also found by the kind it lists ("BackupStorageLocation" or "bsl" finds Storage locations).
   return destinations.filter((d) => {
     if ([d.label, d.section, d.kind?.kind, d.kind?.name].some((s) => s?.toLowerCase().includes(normalized))) return true
@@ -547,7 +548,7 @@ export function ResourcesSidebar({
         if (categoryMatches || rawGroupMatches) return category
         const matchingResources = category.visibleResources.filter((resource: APIResource) => resourceMatchesSidebarFilter(resource, term))
         const ws = categoryWorkspaces?.[category.name]
-        const matchingViews = ws ? sidebarDestinationsMatching(category.name, category.resources, ws.destinations, term, ws.label) : []
+        const matchingViews = ws ? sidebarDestinationsMatching(category.name, category.resources, ws.destinations, term, ws.label, ws.tools) : []
         if (matchingResources.length === 0 && matchingViews.length === 0) return null
         return {
           ...category,
@@ -595,7 +596,7 @@ export function ResourcesSidebar({
     for (const cat of integrationCategories) {
       if (!integrationOpen(cat.name)) continue
       const workspace = categoryWorkspaces![cat.name]
-      for (const destination of sidebarDestinationsMatching(cat.name, cat.resources, workspace.destinations, kindFilter, workspace.label)) {
+      for (const destination of sidebarDestinationsMatching(cat.name, cat.resources, workspace.destinations, kindFilter, workspace.label, workspace.tools)) {
         results.push({ type: 'view', category: cat.name, destination })
       }
       if (isKindFiltering || kindsOpen(cat.name)) {
@@ -796,7 +797,7 @@ export function ResourcesSidebar({
                     <Collapse open={open} id={panelId}>
                       <IntegrationContents
                         workspace={workspace}
-                        destinations={sidebarDestinationsMatching(category.name, category.resources, workspace.destinations, kindFilter, workspace.label)}
+                        destinations={sidebarDestinationsMatching(category.name, category.resources, workspace.destinations, kindFilter, workspace.label, workspace.tools)}
                         isActive={destinationActive}
                         onSelect={selectDestination}
                         isPinned={(k) => isPinned(k.name, k.group)}

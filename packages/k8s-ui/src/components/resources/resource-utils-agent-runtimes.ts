@@ -276,9 +276,31 @@ export function getSandboxNode(resource: any): string {
   return resource?.status?.nodeName || '-'
 }
 
+/**
+ * When the object expires: the earlier of its shutdownTime and, once its
+ * Finished condition is true, that transition plus
+ * spec.lifecycle.ttlSecondsAfterFinished (the controller's lifecycle.ExpireAt).
+ */
 export function getSandboxExpiry(resource: any): string | undefined {
-  const value = resource?.spec?.shutdownTime ?? resource?.spec?.lifecycle?.shutdownTime
-  return typeof value === 'string' && value ? value : undefined
+  const raw = resource?.spec?.shutdownTime ?? resource?.spec?.lifecycle?.shutdownTime
+  const shutdown = typeof raw === 'string' && raw ? raw : undefined
+  const ttl = resource?.spec?.lifecycle?.ttlSecondsAfterFinished
+  const finished = (resource?.status?.conditions ?? []).find((c: any) => c?.type === 'Finished' && c?.status === 'True')
+  const finishedAt = Date.parse(finished?.lastTransitionTime ?? '')
+  if (typeof ttl === 'number' && Number.isFinite(finishedAt)) {
+    const at = finishedAt + ttl * 1000
+    const shutdownAt = Date.parse(shutdown ?? '')
+    if (!Number.isFinite(shutdownAt) || at < shutdownAt) return new Date(at).toISOString()
+  }
+  return shutdown
+}
+
+/** A claim's ttlSecondsAfterFinished while it has not finished, so its expiry has no date yet. */
+export function getSandboxTTLAfterFinished(resource: any): number | undefined {
+  const ttl = resource?.spec?.lifecycle?.ttlSecondsAfterFinished
+  if (typeof ttl !== 'number') return undefined
+  const finished = (resource?.status?.conditions ?? []).some((c: any) => c?.type === 'Finished' && c?.status === 'True')
+  return finished ? undefined : ttl
 }
 
 export function getSandboxClaimWarmPool(resource: any): string {

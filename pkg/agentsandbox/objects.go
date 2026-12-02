@@ -129,14 +129,23 @@ func WarmPoolTemplate(pool *unstructured.Unstructured) string {
 	return nestedString(pool, "spec", "sandboxTemplateRef", "name")
 }
 
-// ShutdownTime is a Sandbox's or claim's configured expiry, if any.
-func ShutdownTime(u *unstructured.Unstructured) (time.Time, bool) {
+// ExpiryTime is a Sandbox's or claim's expiry, if any: the earlier of its
+// shutdownTime and, once its Finished condition is true, that transition plus
+// spec.lifecycle.ttlSecondsAfterFinished, as the controller's lifecycle.ExpireAt.
+func ExpiryTime(u *unstructured.Unstructured) (time.Time, bool) {
 	value := nestedString(u, "spec", "shutdownTime")
 	if value == "" {
 		value = nestedString(u, "spec", "lifecycle", "shutdownTime")
 	}
 	t, err := time.Parse(time.RFC3339, value)
-	return t, err == nil
+	ok := err == nil
+	ttl, hasTTL, _ := unstructured.NestedInt64(u.Object, "spec", "lifecycle", "ttlSecondsAfterFinished")
+	if finished, found := condition(u, "Finished"); hasTTL && found && finished.status == "True" && !finished.at.IsZero() {
+		if at := finished.at.Add(time.Duration(ttl) * time.Second); !ok || at.Before(t) {
+			return at, true
+		}
+	}
+	return t, ok
 }
 
 // sandboxOwner is the warm pool or claim that controls a Sandbox, by its

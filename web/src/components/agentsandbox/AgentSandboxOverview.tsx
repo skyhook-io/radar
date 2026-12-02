@@ -33,6 +33,7 @@ import { notReadyMembers, schedulerReason } from './labels'
 import { SANDBOXES_PATH, SANDBOX_CLAIMS_PATH, SANDBOX_WARM_POOLS_PATH } from './routes'
 import { AGENT_SANDBOX_WHAT_IT_IS, AgentSandboxHeader, SourceText } from './shared'
 import { PRESENCE_TEXT, WorkspaceCoverageNotice, attentionAge, attentionDetail, attentionProblem, controllerValue, leftOutText, relationLabel, severityTone } from './workspace'
+import { useNavCustomization } from '../../context/NavCustomization'
 
 export const NOTHING_NEEDS_ATTENTION = 'Nothing needs attention.'
 /** The same, when part of Agent Sandbox could not be read: an empty list there proves less. */
@@ -275,18 +276,18 @@ function Impact({ a, onNavigate }: { a: AgentSandboxAttention; onNavigate: (ref:
   if (a.rule === 'controllerNotRunning' && a.related) return <span>{a.related.lead.replace(/:$/, '')}</span>
   const w = a.waitingClaims
   if (w && w.count !== null) {
-    if (w.count === 0) return <span>no claim waits on it</span>
+    if (w.count === 0) return <span>no unbound claim uses it</span>
     return (
       <span>
         {w.lowerBound ? 'at least ' : ''}
-        {plural(w.count, 'claim', 'claims')} waiting with no warm sandbox ready
+        {plural(w.count, 'unbound claim uses', 'unbound claims use')} this pool
       </span>
     )
   }
   if (a.emptyPool) {
     return (
       <span>
-        waiting: warm pool <RefLink refTo={toRef(a.emptyPool)} onNavigate={onNavigate} mono /> has no sandbox ready
+        its warm pool <RefLink refTo={toRef(a.emptyPool)} onNavigate={onNavigate} mono /> has no sandbox ready
       </span>
     )
   }
@@ -454,6 +455,7 @@ function factLink(f: SummaryFact, navigateTo: (path: string) => void, navigate: 
 
 export function AgentSandboxOverview({ data, onClearNamespaces, onInspect }: AgentSandboxOverviewProps) {
   const navigateTo = useWorkspaceNavigate()
+  const issuesTakenOver = !!useNavCustomization().fleetTakeoverHref?.('issues')
   const [params] = useSearchParams()
   const navigate = (ref: ResourceRef) => onInspect(refToSelectedResource(ref))
 
@@ -471,7 +473,7 @@ export function AgentSandboxOverview({ data, onClearNamespaces, onInspect }: Age
   const expiredNote = `Expired in the last 7 days. Sandboxes with shutdownPolicy Retain stay until deleted; Delete removes them on expiry.${data.expired.lowerBound ? ' Some namespaces weren’t read, so there may be more.' : ''}`
 
   return (
-    <OpenIssueContext.Provider value={(p) => navigateTo(issuesPathForSubject(p.subject, params.get('namespaces')))}>
+    <OpenIssueContext.Provider value={issuesTakenOver ? undefined : (p) => navigateTo(issuesPathForSubject(p.subject, params.get('namespaces')))}>
       <div className="flex min-h-0 flex-1 flex-col">
         <AgentSandboxHeader
           title="Overview"

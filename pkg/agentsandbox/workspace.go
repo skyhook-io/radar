@@ -149,12 +149,13 @@ type Attention struct {
 	// Since is when the state began, where that is known.
 	Since *time.Time `json:"since,omitempty"`
 	// WaitingClaims, on a warm pool's reserve row when no sandbox in it is
-	// ready: its unbound claims still in progress, which wait while none is
-	// (the controller may hand one a sandbox still starting). A lower bound where the namespace's claims were read in part;
-	// absent when none were read.
+	// ready: the unbound claims still in progress that use the pool. They are
+	// not held by the empty reserve (the controller cold-starts a claim after a
+	// short wait), so this is context, not a cause. A lower bound where the
+	// namespace's claims were read in part; absent when none were read.
 	WaitingClaims *Count `json:"waitingClaims,omitempty"`
 	// EmptyPool, on an unbound claim's row: the warm pool it names, read, with
-	// no sandbox ready, which the claim waits on.
+	// no sandbox ready. Context for the claim's own reading, not its cause.
 	EmptyPool *Ref `json:"emptyPool,omitempty"`
 	// Issue: Radar's Issues list the subject for the same state. It is the
 	// authoritative parity bit; no rule implies it.
@@ -196,12 +197,14 @@ type ClaimCounts struct {
 // WarmPoolCounts sums ready and desired sandboxes across pools; desired counts
 // only pools that set spec.replicas.
 type WarmPoolCounts struct {
-	Total             int   `json:"total"`
-	LowerBound        bool  `json:"lowerBound"`
-	Ready             int64 `json:"ready"`
-	Desired           int64 `json:"desired"`
-	ReadyLowerBound   bool  `json:"readyLowerBound,omitempty"`
-	DesiredLowerBound bool  `json:"desiredLowerBound,omitempty"`
+	Total      int   `json:"total"`
+	LowerBound bool  `json:"lowerBound"`
+	Ready      int64 `json:"ready"`
+	Desired    int64 `json:"desired"`
+	// ReadyLowerBound: some pool reports no ready count, so Ready may be higher.
+	ReadyLowerBound bool `json:"readyLowerBound,omitempty"`
+	// DesiredLowerBound: some pool sets no spec.replicas, so Desired may be higher.
+	DesiredLowerBound bool `json:"desiredLowerBound,omitempty"`
 }
 
 // Counts is the status line. A kind is absent when nothing of it was read.
@@ -658,8 +661,7 @@ func (b *builder) reserveEmpty(namespace, name string) bool {
 	return reported && ready == 0
 }
 
-// waitingClaims counts a pool's unbound claims still in progress, waiting
-// while no sandbox is ready. Nil when the namespace's claims
+// waitingClaims counts a pool's unbound claims still in progress. Nil when the namespace's claims
 // were read in part and none of them waits: zero would claim too much.
 func (b *builder) waitingClaims(namespace, pool string) *Count {
 	n := 0
@@ -794,7 +796,7 @@ func (b *builder) poolRow(u *unstructured.Unstructured) (*Attention, []string) {
 	// Only an empty reserve says anything about claims: with any sandbox
 	// ready, the next claim can still take a warm one.
 	if ready == 0 {
-		parts = append(parts, "No sandbox is ready in reserve, so a new claim waits for one to finish starting.")
+		parts = append(parts, "No sandbox is ready in reserve, so new claims start their own from the template instead (a slower, cold start).")
 		row.WaitingClaims = b.waitingClaims(ns, u.GetName())
 	}
 	row.Reading = strings.Join(parts, " ")
@@ -904,6 +906,12 @@ func badge(n int, lowerBound bool) Count {
 	return Count{Count: &n, LowerBound: lowerBound}
 }
 
+// late: a state still in progress needs attention only once the Overview
+// would raise it (SlowAfter), so a sandbox starting now is not counted.
+func (b *builder) late(r health.AgentSandboxReadiness) bool {
+	return !r.InProgress || ProgressOf(r, b.in.Now) != ProgressOnTime
+}
+
 func inventoryAttention(items index, findings []Attention, needsAttention func(*unstructured.Unstructured) bool) []string {
 	objects := make(map[string]bool, len(findings))
 	for _, row := range findings {
@@ -975,17 +983,16 @@ func Summarize(in Input) Summary {
 	out.Attention = append(out.Attention, rows...)
 	out.AttentionObjects = AttentionObjects{
 		Sandboxes: inventoryAttention(b.sandboxes, sandboxRows, func(u *unstructured.Unstructured) bool {
-			level := health.ReadAgentSandbox(u).Verdict.Level
-			return level != health.LevelHealthy && level != health.LevelNeutral
+			r := health.ReadAgentSandbox(u)
+			return r.Verdict.Level != health.LevelHealthy && r.Verdict.Level != health.LevelNeutral && b.late(r)
 		}),
 		Claims: inventoryAttention(b.claims, claimRows, func(u *unstructured.Unstructured) bool {
-			level := health.ReadAgentSandbox(u).Verdict.Level
-			return level == health.LevelDegraded || level == health.LevelUnhealthy
+			r := health.ReadAgentSandbox(u)
+			return (r.Verdict.Level == health.LevelDegraded || r.Verdict.Level == health.LevelUnhealthy) && b.late(r)
 		}),
-		WarmPools: inventoryAttention(b.pools, poolRows, func(u *unstructured.Unstructured) bool {
-			level := ReadWarmPool(u).Level
-			return level != health.LevelHealthy && level != health.LevelNeutral
-		}),
+		// A pool counts only through its own row, which leaves a refilling
+		// reserve alone for its first minutes.
+		WarmPools: inventoryAttention(b.pools, poolRows, func(*unstructured.Unstructured) bool { return false }),
 	}
 
 	controllerUnread := in.Controller.State == ControllerUnread
@@ -1149,7 +1156,7 @@ func expired(in Input) Expired {
 			if !r.Settled || r.Verdict.Reason != "Expired" {
 				continue
 			}
-			if t, ok := ShutdownTime(u); ok && !t.After(in.Now) && in.Now.Sub(t) <= RecentExpiry {
+			if t, ok := ExpiryTime(u); ok && !t.After(in.Now) && in.Now.Sub(t) <= RecentExpiry {
 				entries = append(entries, ExpiredEntry{Ref: ref(u), At: t.UTC()})
 			}
 		}

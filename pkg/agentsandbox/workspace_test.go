@@ -199,7 +199,7 @@ func TestLiveNamespace(t *testing.T) {
 	if warm.Title != "Warm reserve below target: 0/2 ready" {
 		t.Errorf("warm title %q", warm.Title)
 	}
-	if !strings.Contains(warm.Reading, "Its 2 sandboxes can’t be scheduled.") || !strings.Contains(warm.Reading, "a new claim waits for one to finish starting") {
+	if !strings.Contains(warm.Reading, "Its 2 sandboxes can’t be scheduled.") || !strings.Contains(warm.Reading, "new claims start their own from the template instead") {
 		t.Errorf("warm reading %q", warm.Reading)
 	}
 	if warm.RawDetailSource != DetailScheduler || !strings.HasPrefix(warm.RawDetail, "0/4 nodes are available") {
@@ -841,5 +841,28 @@ func TestUnreportedWarmPoolReserve(t *testing.T) {
 				t.Fatalf("expected controller-reported empty reserve: %+v", row)
 			}
 		}
+	}
+}
+
+// The badges and the lists' Needs attention segment wait as long as the
+// Overview does: a sandbox or claim starting now, and a pool refilling, are
+// not counted; the same states past SlowAfter are.
+func TestInventoryAttentionWaitsLikeTheOverview(t *testing.T) {
+	in := liveInput()
+	starting := cnd("Ready", "False", "DependenciesNotReady", "", 30*time.Second)
+	late := cnd("Ready", "False", "DependenciesNotReady", "", 10*time.Minute)
+	in.Sandboxes = full(append(liveSandboxes(),
+		sandbox("just-started", 30*time.Second, conds(starting)),
+		sandbox("slow-start", 10*time.Minute, conds(late)))...)
+	in.WarmPools = full(append(in.WarmPools.Items, pool("refilling", "tmpl", 2, 0, 2*time.Minute))...)
+	s := Summarize(in)
+	if slices.Contains(s.AttentionObjects.Sandboxes, ns+"/just-started") {
+		t.Errorf("a sandbox starting now counts as needing attention: %v", s.AttentionObjects.Sandboxes)
+	}
+	if !slices.Contains(s.AttentionObjects.Sandboxes, ns+"/slow-start") {
+		t.Errorf("a sandbox past SlowAfter is missing: %v", s.AttentionObjects.Sandboxes)
+	}
+	if slices.Contains(s.AttentionObjects.WarmPools, ns+"/refilling") {
+		t.Errorf("a pool refilling for 2 minutes counts as needing attention: %v", s.AttentionObjects.WarmPools)
 	}
 }

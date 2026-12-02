@@ -5,6 +5,8 @@ import {
   getAgentRuntimeSortValue,
   getAgentRuntimeStatus,
   getSandboxClaimStatus,
+  getSandboxExpiry,
+  getSandboxTTLAfterFinished,
   getSandboxStatus,
   getSandboxWarmPoolStatus,
   getWorkerPoolSandboxConfig,
@@ -219,6 +221,22 @@ describe('agent runtime column filter and sort values', () => {
     expect(getAgentRuntimeSortValue(s, 'expires')).toBe(Date.parse('2026-11-15T14:00:00Z'))
     expect(getAgentRuntimeSortValue(sandbox([]), 'expires')).toBe(Number.MAX_SAFE_INTEGER)
     expect(getAgentRuntimeSortValue({ apiVersion: 'example.io/v1', kind: 'Sandbox' }, 'expires')).toBeUndefined()
+  })
+})
+
+describe('getSandboxExpiry', () => {
+  const finished = (status: string) => ({ status: { conditions: [{ type: 'Finished', status, lastTransitionTime: '2026-12-01T10:00:00Z' }] } })
+  it('is the Finished transition plus ttlSecondsAfterFinished once the claim finishes', () => {
+    expect(getSandboxExpiry({ spec: { lifecycle: { ttlSecondsAfterFinished: 3600 } }, ...finished('True') })).toBe('2026-12-01T11:00:00.000Z')
+    expect(getSandboxTTLAfterFinished({ spec: { lifecycle: { ttlSecondsAfterFinished: 3600 } }, ...finished('True') })).toBeUndefined()
+  })
+  it('keeps an earlier shutdownTime', () => {
+    expect(getSandboxExpiry({ spec: { lifecycle: { ttlSecondsAfterFinished: 7200, shutdownTime: '2026-12-01T10:30:00Z' } }, ...finished('True') })).toBe('2026-12-01T10:30:00Z')
+  })
+  it('has no date before the claim finishes, and reports the pending TTL', () => {
+    const claim = { spec: { lifecycle: { ttlSecondsAfterFinished: 3600 } }, ...finished('False') }
+    expect(getSandboxExpiry(claim)).toBeUndefined()
+    expect(getSandboxTTLAfterFinished(claim)).toBe(3600)
   })
 })
 

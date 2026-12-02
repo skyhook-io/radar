@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Boxes } from 'lucide-react'
 import { Badge, PaneLoader, Tooltip, healthToSeverity, type StatusBadge } from '@skyhook-io/k8s-ui'
-import { formatSandboxExpiry, getSandboxExpiry } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
+import { formatSandboxExpiry, getSandboxExpiry, getSandboxTTLAfterFinished } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import { resourceCoverageNotice, resourceEmptyMessage, resourceNarrowedNotice } from '@skyhook-io/k8s-ui/utils/resource-coverage'
 import type { SelectedResource } from '../../types'
 import { useConnection } from '../../context/ConnectionContext'
@@ -274,8 +274,15 @@ export function expiryText(value: string | undefined, now = Date.now()): string 
   return `${at >= now ? 'expires' : 'expired'} ${formatSandboxExpiry(value, now)}`
 }
 
+function ttlText(seconds: number): string {
+  if (seconds < 60) return `${seconds}s`
+  if (seconds < 3600) return `${Math.round(seconds / 60)}m`
+  if (seconds < 86400) return `${Math.round(seconds / 3600)}h`
+  return `${Math.round(seconds / 86400)}d`
+}
+
 /**
- * The object's own spec.shutdownTime. With none set, a claim or a Sandbox
+ * The object's own expiry (getSandboxExpiry). With none set, a claim or a Sandbox
  * nothing claims has no expiry; a claimed Sandbox may still end with its
  * claim, so it says only that it sets none of its own.
  */
@@ -283,6 +290,8 @@ export function ExpiryCell({ resource, claimed }: { resource: any; claimed?: boo
   const value = getSandboxExpiry(resource)
   const text = expiryText(value)
   if (!text || !value) {
+    const ttl = getSandboxTTLAfterFinished(resource)
+    if (ttl !== undefined) return <span className="text-sm text-theme-text-secondary">{ttlText(ttl)} after it finishes</span>
     return claimed ? <Absent title="This Sandbox sets no shutdownTime; its claim’s expiry can still end it.">none of its own</Absent> : <Absent>no expiry</Absent>
   }
   return (

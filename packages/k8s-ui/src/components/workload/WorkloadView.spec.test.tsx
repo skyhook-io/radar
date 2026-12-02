@@ -59,14 +59,16 @@ it('still opens the original Spec & status in a drawer when a page replacement i
   act(() => root.unmount())
 })
 
-it('omits duplicate operational issues on Spec & status when a composed Overview is present', () => {
+// Not every composed Overview shows the object's Issues (a WorkerPool summary without Substrate's API has none),
+// so Spec & status keeps them.
+it('keeps operational issues on Spec & status when a composed Overview is present', () => {
   const lead = vi.fn(() => <div>OPERATIONAL ISSUES</div>)
   const host = document.createElement('div')
   const root = createRoot(host)
   act(() => root.render(<WorkloadView {...props} expanded={false} hasOperationalIssues renderOverviewLead={lead} />))
   const tab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find((b) => b.textContent === 'Spec & status')!
   act(() => tab.click())
-  expect(host.textContent).not.toContain('OPERATIONAL ISSUES')
+  expect(host.textContent).toContain('OPERATIONAL ISSUES')
   act(() => root.unmount())
 })
 
@@ -436,4 +438,18 @@ it('uses the singular replica label for a single replica', () => {
   const html = renderToStaticMarkup(<WorkloadView {...base} />)
   expect(html).toContain('1 replica<')
   expect(html).not.toContain('1 replicas')
+})
+
+// A drill-in such as the Sandbox drawer's "Pod logs" opens /workload/pods/…?tab=logs
+// before the Pod's pod list exists; the Logs tab must not fall back to Overview.
+it('keeps a Pod on its Logs tab before its pod list has loaded', () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onTabChange = vi.fn()
+  const pod = { ...resource, kind: 'Pod', apiVersion: 'v1' }
+  act(() => root.render(<WorkloadView {...props} kind="pods" group="" resource={pod} activeTab="logs"
+    onTabChange={onTabChange} renderLogsTab={() => <div>Pod log lines</div>} renderSummary={undefined} />))
+  expect(host.textContent).toContain('Pod log lines')
+  expect(onTabChange).not.toHaveBeenCalledWith('overview', expect.anything())
+  act(() => root.unmount())
 })

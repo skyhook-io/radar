@@ -40,5 +40,12 @@ export function sandboxPod(relationships: Relationships | undefined, loading: bo
   if (!relationships) return loading ? { state: 'loading' } : { state: 'unknown' }
   const pods = (relationships.children ?? []).filter((r) => r.kind === 'Pod' && !r.group)
   if (pods.length > 0) return { state: 'found', pods }
-  return relationships.ownership?.children.complete ? { state: 'none' } : { state: 'unknown' }
+  // Gaps in other kinds (Leases, EndpointSlices, …) say nothing about Pods, so
+  // only a Pod gap, an unnamed one, a truncated or unavailable answer is unknown.
+  const ownership = relationships.ownership
+  if (!ownership || ownership.unavailableReason || ownership.children.truncated) return { state: 'unknown' }
+  if (ownership.children.complete) return { state: 'none' }
+  const gaps = ownership.children.notChecked ?? []
+  const onlyOtherKinds = !ownership.children.narrowed && gaps.length > 0 && gaps.every((gap) => gap.kind && !(gap.kind === 'Pod' && !gap.group))
+  return onlyOtherKinds ? { state: 'none' } : { state: 'unknown' }
 }

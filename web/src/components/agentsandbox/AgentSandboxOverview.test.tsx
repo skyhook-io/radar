@@ -20,6 +20,16 @@ import { AgentSandboxOverview, NOTHING_IN_WHAT_WAS_READ, NOTHING_NEEDS_ATTENTION
 import { AgentSandboxWorkspaceGate, attentionAge, attentionDetail, attentionTitle, ceilingDuration, sidebarCount } from './workspace'
 import { emptyWorkspace, liveAttention, liveWorkspace, minutesAgo } from './workspace.fixtures'
 
+// Repeats until stable, so a tag split across another tag can't survive one pass.
+function stripTags(html: string): string {
+  let prev: string
+  do {
+    prev = html
+    html = html.replace(/<[^>]*>/g, '')
+  } while (html !== prev)
+  return html
+}
+
 // renderToStaticMarkup escapes apostrophes; compare against the text a reader sees.
 // Source messages wrap at spaces only, a span per word (wrapAtSpaces); read them as running text.
 const text = (html: string) =>
@@ -162,7 +172,7 @@ describe('Agent Sandbox overview, from the server summary', () => {
 
   it('puts the scheduler’s verdict plainly beside the server’s reading', () => {
     const pool = liveAttention().find((a) => a.rule === 'reserveBelowTarget')!
-    expect(attentionDetail(pool)).toBe('Its 2 sandboxes can’t be scheduled. No sandbox is ready in reserve, so a new claim waits for one to finish starting. Scheduler: all nodes have reached their Pod limit.')
+    expect(attentionDetail(pool)).toBe('Its 2 sandboxes can’t be scheduled. No sandbox is ready in reserve, so new claims start their own from the template instead (a slower, cold start). Scheduler: all nodes have reached their Pod limit.')
   })
 
   it('links Pod logs directly on failed Pods and "See in Issues" only on rows Radar’s Issues list too', () => {
@@ -232,8 +242,8 @@ describe('Agent Sandbox overview, from the server summary', () => {
       expect(i, t).toBeGreaterThanOrEqual(0)
       return i
     }
-    expect(atPos('SandboxWarmPool')).toBeLessThan(atPos('no claim waits on it'))
-    expect(atPos('no claim waits on it')).toBeLessThan(atPos('Show all members that aren’t ready'))
+    expect(atPos('SandboxWarmPool')).toBeLessThan(atPos('no unbound claim uses it'))
+    expect(atPos('no unbound claim uses it')).toBeLessThan(atPos('Show all members that aren’t ready'))
     expect(atPos('Its 2 sandboxes can’t be scheduled.')).toBeLessThan(atPos('>Details<'))
     expect(atPos('>Details<')).toBeLessThan(atPos('Next step: '))
     expect(atPos('>Details<')).toBeLessThan(atPos('Not ready:'))
@@ -256,10 +266,10 @@ describe('Agent Sandbox overview, from the server summary', () => {
   it('says how many claims an empty reserve leaves without a warm sandbox, and only what the server counted', () => {
     const pool = liveAttention().find((a) => a.rule === 'reserveBelowTarget')!
     const one = (w: AgentSandboxAttention['waitingClaims']) => row(overview(liveWorkspace({ attention: [{ ...pool, waitingClaims: w }], attentionTotal: 1 })), 'Warm reserve below target')
-    expect(one({ count: 2, lowerBound: false })).toContain('2 claims waiting with no warm sandbox ready')
-    expect(one({ count: 1, lowerBound: true })).toContain('at least 1 claim waiting with no warm sandbox ready')
+    expect(one({ count: 2, lowerBound: false })).toContain('2 unbound claims use this pool')
+    expect(one({ count: 1, lowerBound: true })).toContain('at least 1 unbound claim uses this pool')
     const unread = one(undefined)
-    expect(unread).not.toContain('waiting with no warm sandbox ready')
+    expect(unread).not.toContain('this pool')
     expect(unread).not.toContain('no claim waits')
     const claim: AgentSandboxAttention = {
       id: 'claim:radar-agents-live/a', category: 'claim', rule: 'stalled', severity: 'alert', title: 'Still binding', nextStep: 'Check the SandboxClaim’s Pod and its events for what it waits on',
@@ -267,7 +277,7 @@ describe('Agent Sandbox overview, from the server summary', () => {
       relations: [{ role: 'warmPool', ref: pool.subject, presence: 'present' }], emptyPool: pool.subject, issue: true,
     }
     const html = row(overview(liveWorkspace({ attention: [claim], attentionTotal: 1 })), 'Still binding')
-    expect(html).toMatch(/waiting: warm pool <button[^>]*>warm<\/button> has no sandbox ready/)
+    expect(html).toMatch(/its warm pool <button[^>]*>warm<\/button> has no sandbox ready/)
     expect(html.match(/>warm<\/button>/g)).toHaveLength(1)
   })
 
@@ -283,7 +293,7 @@ describe('Agent Sandbox overview, from the server summary', () => {
   it('links the conflicting Pod directly on Suspension blocked and folds the kubectl command under Details', () => {
     const html = row(overview(liveWorkspace()), 'Suspension blocked')
     const cmd = "kubectl get pod foreign -n radar-agents-live -o jsonpath='{.metadata.ownerReferences}'"
-    const plain = html.replace(/<[^>]+>/g, '')
+    const plain = stripTags(html)
     expect(html).toContain('Conflicting Pod')
     expect(plain).toContain('Next step: Check who owns Pod foreign before removing it, or recreate the Sandbox under another name')
     expect(plain).not.toContain(`(${cmd})`)

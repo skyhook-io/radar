@@ -50,6 +50,16 @@ import { sandboxPod } from './lists'
 import { NS, claim, liveClaims, liveData, liveSandboxes, warmPool } from './agentsandbox.fixtures'
 import { liveAttention, liveWorkspace } from './workspace.fixtures'
 
+// Repeats until stable, so a tag split across another tag can't survive one pass.
+function stripTags(html: string): string {
+  let prev: string
+  do {
+    prev = html
+    html = html.replace(/<[^>]*>/g, '')
+  } while (html !== prev)
+  return html
+}
+
 // renderToStaticMarkup escapes apostrophes; compare against the text a reader sees.
 // Source messages wrap at spaces only, a span per word (wrapAtSpaces); read them as running text.
 const text = (html: string) =>
@@ -60,7 +70,7 @@ const text = (html: string) =>
     .replace(/<!-- -->/g, '')
     .replace(/<span class="inline-block max-w-full align-top">([^<]*)<\/span>/g, '$1')
 const page = (node: ReactNode) => text(renderToStaticMarkup(<MemoryRouter>{node}</MemoryRouter>))
-const words = (html: string) => html.replace(/<[^>]+>/g, '')
+const words = (html: string) => stripTags(html)
 const byName = (name: string) => liveSandboxes().find((s) => s.metadata.name === name)
 const ISSUES = <div>OPERATIONAL ISSUES (2)</div>
 
@@ -393,6 +403,12 @@ describe('Agent Sandbox drawer reading, its parts', () => {
     expect(sandboxPod(undefined, false)).toEqual({ state: 'unknown' })
     expect(sandboxPod({ children: [{ kind: 'Pod', namespace: NS, name: 'p' }] }, false)).toEqual({ state: 'found', pods: [{ kind: 'Pod', namespace: NS, name: 'p' }] })
     expect(sandboxPod({ children: [{ kind: 'Pod', namespace: NS, name: 'p', group: 'example.com' }], ownership: { children: { complete: true } } }, false)).toEqual({ state: 'none' })
+    // Uncollected kinds that can't be a Sandbox's Pod leave the answer "none".
+    const otherGaps = { children: { complete: false, notChecked: [{ group: 'coordination.k8s.io', kind: 'Lease', reason: 'radar_kind_not_collected' }] } }
+    expect(sandboxPod({ ownership: otherGaps }, false)).toEqual({ state: 'none' })
+    expect(sandboxPod({ ownership: { children: { complete: false, notChecked: [{ kind: 'Pod', reason: 'user_forbidden' }] } } }, false)).toEqual({ state: 'unknown' })
+    expect(sandboxPod({ ownership: { children: { complete: false, notChecked: [{ reason: 'read_error' }] } } }, false)).toEqual({ state: 'unknown' })
+    expect(sandboxPod({ ownership: { children: { complete: true, truncated: true } } }, false)).toEqual({ state: 'unknown' })
   })
 
   it('lists only conditions that report a problem the reading doesn’t explain; NotSuspended is not one', () => {

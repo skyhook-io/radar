@@ -354,8 +354,8 @@ export function AgentSandboxSummary({
   const subject = { kind, namespace, name }
   const status = statusOf(kind, resource)
   const server = useMemo(() => serverReadings(query.data), [query.data])
-  const readings = query.data ? objectReadings(query.data, subject) : undefined
-  const own = readings?.own ?? []
+  const readings = useMemo(() => (query.data ? objectReadings(query.data, { kind, namespace, name }) : undefined), [query.data, kind, namespace, name])
+  const own = useMemo(() => readings?.own ?? [], [readings])
   const folded = readings?.folded ?? []
   const pending = support !== 'unsupported' && query.isLoading
   const showIssues = own.length === 0 && !pending
