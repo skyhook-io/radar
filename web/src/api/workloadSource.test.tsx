@@ -1136,4 +1136,37 @@ describe('useWorkloadSources', () => {
       expect(element.querySelector('[data-reads]')?.textContent).toBe('["unreadable:false","ready"]'),
     )
   })
+
+  it('does not fetch while workloadSource support is unknown, and fetches once capabilities report supported', async () => {
+    client.removeQueries({ queryKey: ['capabilities'] })
+    const fetched: string[] = []
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL) => {
+      const url = String(input)
+      fetched.push(url)
+      if (url.endsWith('/workloads/deployments/staging/api/source')) {
+        return Promise.resolve(Response.json({ workload: targets[0], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      if (url.endsWith('/workloads/deployments/prod/api/source')) {
+        return Promise.resolve(Response.json({ workload: targets[1], observedAt: '2026-11-29T00:00:00Z', images: [] }))
+      }
+      return new Promise<Response>(() => {})
+    }))
+
+    await act(async () => {
+      root.render(<QueryClientProvider client={client}><Probe /></QueryClientProvider>)
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
+    expect(fetched.filter((u) => u.includes('/source'))).toEqual([])
+    expect(element.querySelector('[data-reads]')?.textContent).toBe('null')
+
+    await act(async () => {
+      client.setQueryData(['capabilities'], { features: { workloadSource: true } })
+    })
+    await vi.waitFor(() =>
+      expect(element.querySelector('[data-reads]')?.textContent).toBe('["ready","ready"]'),
+    )
+    expect(fetched.filter((u) => u.includes('/source'))).toHaveLength(2)
+  })
 })

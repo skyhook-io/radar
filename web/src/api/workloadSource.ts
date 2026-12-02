@@ -344,7 +344,7 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
   const apiBase = getApiBase()
   const queryClient = useQueryClient()
   const { guard, gatedKey, support } = useRadarFeature('workloadSource')
-  const usable = enabled && support !== 'unsupported' && targets.length > 0 && targets.length <= WORKLOAD_SOURCES_MAX
+  const usable = enabled && support === 'supported' && targets.length > 0 && targets.length <= WORKLOAD_SOURCES_MAX
   const resolved = targets.map((t) => ({ ...t, plural: kindToPluralWithGroup(t.kind, t.group ?? '').toLowerCase() }))
   const results = useQueries({
     queries: resolved.map((t) => ({
@@ -375,6 +375,17 @@ export function useWorkloadSources(targets: WorkloadSourceTargetRef[], enabled =
       enabled: usable && supportsWorkloadSource(t.plural, t.group),
     })),
   })
+  const resultsRef = useRef(results)
+  resultsRef.current = results
+  const hasUnsupportedError = results.some((r) => r.error instanceof RadarFeatureUnsupportedError)
+  useEffect(() => {
+    if (support !== 'supported' || !hasUnsupportedError) return
+    for (const r of resultsRef.current) {
+      if (r.error instanceof RadarFeatureUnsupportedError) {
+        void r.refetch()
+      }
+    }
+  }, [support, hasUnsupportedError])
   if (!usable) return null
   if (results.some((r) => isRadarFeatureUnsupported(r.error, 'workloadSource'))) return null
   const out = new Map<string, WorkloadSourcesRead>()
