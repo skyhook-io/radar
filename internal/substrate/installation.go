@@ -20,18 +20,16 @@ type InstallationConfig struct {
 
 func InstallationFromEnv() InstallationConfig { return ParseInstallation(os.LookupEnv) }
 
-// ParseInstallation reads RADAR_SUBSTRATE_API, _ENDPOINT, _SERVER_NAME,
+// ParseInstallation reads RADAR_SUBSTRATE_API_ENABLED, _ENDPOINT, _SERVER_NAME,
 // _CA_FILE and _ATESPACES. Error text names the variable, never the CA path.
 func ParseInstallation(lookup func(string) (string, bool)) InstallationConfig {
 	c := InstallationConfig{Enabled: true, Settings: DefaultInstallationSettings()}
-	if v, ok := lookup("RADAR_SUBSTRATE_API"); ok {
-		switch v {
-		case "enabled":
-		case "disabled":
-			c.Enabled = false
-		default:
-			c.Err = fmt.Errorf("RADAR_SUBSTRATE_API must be enabled or disabled")
+	if v, ok := lookup("RADAR_SUBSTRATE_API_ENABLED"); ok && v != "" {
+		enabled, err := strconv.ParseBool(v)
+		if err != nil {
+			c.Err = fmt.Errorf("RADAR_SUBSTRATE_API_ENABLED must be a boolean")
 		}
+		c.Enabled = enabled || err != nil
 	}
 	// RADAR_SUBSTRATE_SERVER_NAME controls the name verified on the TLS
 	// certificate. RADAR_SUBSTRATE_ENDPOINT supplies the dial address.

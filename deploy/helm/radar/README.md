@@ -930,7 +930,7 @@ no shared/Cloud settings writes or operator token Secrets.
 | `substrate.api.caConfigMap.name` | `""` | Public PEM CA ConfigMap, mounted read-only when API access is enabled. Unset uses Substrate's live ClusterTrustBundle |
 | `substrate.api.caConfigMap.key` | `ca.crt` | ConfigMap key containing the PEM certificates |
 
-The values map to `RADAR_SUBSTRATE_API` (`enabled`/`disabled`),
+The values map to `RADAR_SUBSTRATE_API_ENABLED` (`true`/`false`),
 `RADAR_SUBSTRATE_ENDPOINT`, `RADAR_SUBSTRATE_SERVER_NAME`,
 `RADAR_SUBSTRATE_ATESPACES` (comma list) and, when mounted,
 `RADAR_SUBSTRATE_CA_FILE=/etc/radar/substrate-ca/ca.crt`. The volume is optional so Radar starts if the ConfigMap or key is missing. An eligible caller sees `invalidSettings` for the missing CA file.

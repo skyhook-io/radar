@@ -17,7 +17,7 @@ const (
 	// so it refuses API reads and private-local connection edits.
 	CodeSharedRadar = "sharedRadar"
 	// CodeAPIDisabled: the operator turned Substrate's API off for this
-	// installation (RADAR_SUBSTRATE_API=disabled).
+	// installation (RADAR_SUBSTRATE_API_ENABLED=false).
 	CodeAPIDisabled = "apiDisabled"
 	// CodeConflict: the saved connection revision changed, or another process
 	// is updating the file.

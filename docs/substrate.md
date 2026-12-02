@@ -89,10 +89,9 @@ The newest logged memory-limit kill attempt is returned as `memoryKill`. `curren
 - **Private local Radar** (CLI or Desktop, authentication off, loopback listener): the identity saved in **Settings → Agent Substrate** for this kube context.
 - **Signed-in OSS Radar and Radar Hub:** every signed-in person whose own Kubernetes client can create a token for `ate-system/ate-client`. This includes Hub owners, members and viewers; the Cloud role does not decide this access. Radar uses their impersonated access (proxy/OIDC) or their own Kubernetes token (user-token mode), never a ServiceAccount fallback. A request with no user or no usable user client is refused with `mintDenied`. In user-token mode, a non-system user must include a Kubernetes token on every request, including reads with a recent proof. Radar reports `userTokenRequired` before consulting the cache. It appears in the 200 response as `apiTier.code` on `GET /status` and `GET /workspace`, and as `access.code` on `GET /connection`. API-tier routes return HTTP 403.
 - **Shared Radar without sign-in**, including Docker, in-cluster and local non-loopback listeners: disabled with `sharedRadar` before any saved file, mint, dial or API cache is accessed. Sign-in lets Radar establish who is asking. Port-forwarding a shared Pod does not make it private local Radar.
-- **Operator off switch:** `substrate.api.enabled=false` (`RADAR_SUBSTRATE_API=disabled`) disables managed API reads for everyone with `apiDisabled`. Private local settings are independent of installation configuration.
+- **Operator off switch:** `substrate.api.enabled=false` (`RADAR_SUBSTRATE_API_ENABLED=false`) disables managed API reads for everyone with `apiDisabled`. Private local settings are independent of installation configuration.
 
 Signed-in reads use `sharedAsCaller`, the principal `system:serviceaccount:ate-system:ate-client`. Each caller proves their own access with a TokenRequest (audience `api.ate-system.svc`, one-hour lifetime) before any warm-cache read. A successful proof lasts at most 50 minutes; another person's proof never authorizes the caller. A TokenRequest refused with Kubernetes 401 or 403 gets `mintDenied` even while another user's snapshot is warm. Radar reuses that refusal for the same identity for one minute. The token and proofs are retired with the cluster connection. Reads share one connection and one token. Warm callers can read while another caller mints. After Substrate rejects the shared token, the next signed-in request can mint a replacement. Rejection can force at most one mint attempt per 30 seconds for the current cluster connection. Per-caller refusals do not consume that retry window. Installing a replacement clears a cached `unauthenticated` snapshot failure so Radar can read again immediately. Background refreshes never mint. During normal operation Kubernetes audit logs show roughly one TokenRequest per active authorized person per hour and at most one per minute for each identity that keeps getting refused. The token is never logged or returned. `ate-client` is usually a global owner in Substrate; Radar calls only its read RPCs, pinned by `TestRadarCallsOnlyReadRPCs`.
-
 
 Kubernetes's built-in `edit` role includes `create serviceaccounts/token`, and
 `admin` inherits it. With Radar Hub's default role bindings, members and owners
@@ -110,7 +109,7 @@ kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
 
 | Helm value | Environment | Default |
 |---|---|---|
-| `substrate.api.enabled` | `RADAR_SUBSTRATE_API` (`enabled` or `disabled`) | `true` / `enabled` |
+| `substrate.api.enabled` | `RADAR_SUBSTRATE_API_ENABLED` (boolean) | `true` |
 | `substrate.api.endpoint` | `RADAR_SUBSTRATE_ENDPOINT` | `api.ate-system.svc:443`, direct dial |
 | `substrate.api.serverName` | `RADAR_SUBSTRATE_SERVER_NAME` | `api.ate-system.svc` |
 | `substrate.api.caConfigMap` (`name`, `key`, default `ca.crt`) | `RADAR_SUBSTRATE_CA_FILE`, a PEM path mounted read-only | Live ClusterTrustBundle |

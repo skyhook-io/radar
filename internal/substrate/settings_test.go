@@ -130,10 +130,10 @@ func TestExternalEditInvalidatesSelectedSettings(t *testing.T) {
 
 func TestInstallationEnvironment(t *testing.T) {
 	for name, env := range map[string]map[string]string{
-		"defaults": {}, "disabled": {"RADAR_SUBSTRATE_API": "disabled"},
-		"disabled with unused settings": {"RADAR_SUBSTRATE_API": "disabled", "RADAR_SUBSTRATE_ENDPOINT": "", "RADAR_SUBSTRATE_SERVER_NAME": "INVALID", "RADAR_SUBSTRATE_CA_FILE": "/nonexistent/ca.pem"},
+		"defaults": {}, "disabled": {"RADAR_SUBSTRATE_API_ENABLED": "false"},
+		"disabled with unused settings": {"RADAR_SUBSTRATE_API_ENABLED": "false", "RADAR_SUBSTRATE_ENDPOINT": "", "RADAR_SUBSTRATE_SERVER_NAME": "INVALID", "RADAR_SUBSTRATE_CA_FILE": "/nonexistent/ca.pem"},
 		"endpoint":                      {"RADAR_SUBSTRATE_ENDPOINT": "other.example:8443", "RADAR_SUBSTRATE_SERVER_NAME": "other.example", "RADAR_SUBSTRATE_ATESPACES": "team-a,team-b"},
-		"bad api":                       {"RADAR_SUBSTRATE_API": "auto"}, "empty api": {"RADAR_SUBSTRATE_API": ""}, "bad endpoint": {"RADAR_SUBSTRATE_ENDPOINT": "https://api:443"},
+		"bad api":                       {"RADAR_SUBSTRATE_API_ENABLED": "auto"}, "empty api": {"RADAR_SUBSTRATE_API_ENABLED": ""}, "enabled": {"RADAR_SUBSTRATE_API_ENABLED": "true"}, "bad endpoint": {"RADAR_SUBSTRATE_ENDPOINT": "https://api:443"},
 		"port": {"RADAR_SUBSTRATE_ENDPOINT": "api:65536"}, "empty endpoint": {"RADAR_SUBSTRATE_ENDPOINT": ""}, "server name": {"RADAR_SUBSTRATE_SERVER_NAME": "INVALID"},
 		"CA": {"RADAR_SUBSTRATE_CA_FILE": "/nonexistent/ca.pem"}, "relative CA": {"RADAR_SUBSTRATE_CA_FILE": "ca.pem"}, "empty CA": {"RADAR_SUBSTRATE_CA_FILE": ""},
 		"atespace": {"RADAR_SUBSTRATE_ATESPACES": "bad_name"}, "duplicate": {"RADAR_SUBSTRATE_ATESPACES": "team,team"}, "empty entry": {"RADAR_SUBSTRATE_ATESPACES": "team,"},
@@ -141,8 +141,8 @@ func TestInstallationEnvironment(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := ParseInstallation(func(k string) (string, bool) { v, ok := env[k]; return v, ok })
-			disabled := env["RADAR_SUBSTRATE_API"] == "disabled"
-			valid := name == "defaults" || disabled || name == "endpoint"
+			disabled := env["RADAR_SUBSTRATE_API_ENABLED"] == "false"
+			valid := name == "defaults" || disabled || name == "endpoint" || name == "empty api" || name == "enabled"
 			if (c.Err == nil) != valid {
 				t.Fatalf("%+v", c)
 			}

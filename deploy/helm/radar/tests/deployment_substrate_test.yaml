@@ -6,7 +6,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: RADAR_SUBSTRATE_API, value: enabled}
+          content: {name: RADAR_SUBSTRATE_API_ENABLED, value: "true"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: RADAR_SUBSTRATE_ENDPOINT, value: 'api.ate-system.svc:443'}
@@ -27,7 +27,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: RADAR_SUBSTRATE_API, value: enabled}
+          content: {name: RADAR_SUBSTRATE_API_ENABLED, value: "true"}
       - contains:
           path: spec.template.spec.containers[0].env
           content: {name: RADAR_SUBSTRATE_ENDPOINT, value: 'api.ate-system.svc:443'}
@@ -49,7 +49,7 @@ tests:
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env
-          content: {name: RADAR_SUBSTRATE_API, value: disabled}
+          content: {name: RADAR_SUBSTRATE_API_ENABLED, value: "false"}
       - notContains:
           path: spec.template.spec.containers[0].env
           content: {name: RADAR_SUBSTRATE_CA_FILE}

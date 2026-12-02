@@ -89,7 +89,7 @@ func TestSubstrateGateMatrix(t *testing.T) {
 				t.Setenv("RADAR_CLOUD_MODE", "true")
 			}
 			if tc.disabled {
-				t.Setenv("RADAR_SUBSTRATE_API", "disabled")
+				t.Setenv("RADAR_SUBSTRATE_API_ENABLED", "false")
 			}
 			s.integrationRuntime.SubstrateInstallation = substrateapi.InstallationFromEnv()
 			mints := &mintRecorder{t: t, expires: time.Now().Add(time.Hour), deny: map[string]bool{"caller": tc.deny}}
@@ -167,7 +167,7 @@ func TestSubstrateManagedViewAndInvalidInstallation(t *testing.T) {
 }
 
 func TestSubstrateDisabledConnectionOmitsEndpointAndServerName(t *testing.T) {
-	t.Setenv("RADAR_SUBSTRATE_API", "disabled")
+	t.Setenv("RADAR_SUBSTRATE_API_ENABLED", "false")
 	t.Setenv("RADAR_SUBSTRATE_ENDPOINT", "internal-endpoint")
 	t.Setenv("RADAR_SUBSTRATE_SERVER_NAME", "internal-server-name")
 	s := &Server{listenAddress: "0.0.0.0", integrationRuntime: connectionruntime.New(nil, connectionruntime.Settings{})}

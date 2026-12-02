@@ -365,8 +365,8 @@ spec:
               containerPort: {{ .Values.service.port }}
               protocol: TCP
           env:
-            - name: RADAR_SUBSTRATE_API
-              value: {{ ternary "enabled" "disabled" $substrateEnabled | quote }}
+            - name: RADAR_SUBSTRATE_API_ENABLED
+              value: {{ $substrateEnabled | toString | quote }}
             - name: RADAR_SUBSTRATE_ENDPOINT
               value: {{ $substrateEndpoint | quote }}
             - name: RADAR_SUBSTRATE_SERVER_NAME
