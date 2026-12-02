@@ -29,12 +29,12 @@ type Handlers struct {
 	authorize       func(*http.Request, string) (allowed, authoritative bool)
 	authorizeExec   func(*http.Request, string) (allowed, authoritative bool)
 	authorizeSecret func(*http.Request, string, string) (allowed, authoritative bool)
-	// SharedWithoutAuth reports a listener other users can reach with
-	// authentication off. A request there has no user, but it is not the
-	// machine's owner either: it gets the signed-in rules (a Pod's image, the
-	// network guard, the Pod's pull Secrets) and never Radar's own registry
-	// credentials, which can be the host's or the cloud identity's.
-	SharedWithoutAuth func() bool
+	// SharedWithoutAuth reports whether a request arrived on a shared listener
+	// or tunnel with authentication off. A request there has no user, but it is
+	// not the machine's owner either: it gets the signed-in rules (a Pod's
+	// image, the network guard, the Pod's pull Secrets) and never Radar's own
+	// registry credentials, which can be the host's or the cloud identity's.
+	SharedWithoutAuth func(*http.Request) bool
 }
 
 // NewHandlers creates a new Handlers instance
@@ -209,7 +209,7 @@ func (h *Handlers) inspectionRequest(w http.ResponseWriter, r *http.Request, ima
 	}
 	conn := k8s.BoundOrCurrent(r.Context())
 	noUser := auth.UserFromContext(r.Context()) == nil
-	shared := noUser && h.SharedWithoutAuth != nil && h.SharedWithoutAuth()
+	shared := noUser && h.SharedWithoutAuth != nil && h.SharedWithoutAuth(r)
 	if noUser && !shared {
 		if pullSecrets := r.URL.Query().Get("pullSecrets"); pullSecrets != "" {
 			req.PullSecretNames = strings.Split(pullSecrets, ",")

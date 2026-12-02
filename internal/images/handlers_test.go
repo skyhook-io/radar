@@ -1328,7 +1328,7 @@ func TestImageRoutesSharedWithoutAuth(t *testing.T) {
 		imageTestSecret("team", "pod-secret", "gcr.io", "pod-user"),
 		imageTestSecret("team", "other-secret", "other.example", "query-user"),
 	)
-	shared := func() bool { return true }
+	shared := func(*http.Request) bool { return true }
 	for _, route := range []string{"metadata", "inspect", "file"} {
 		t.Run(route+"/requires a Pod", func(t *testing.T) {
 			f := &fakeImageInspector{}
@@ -1388,7 +1388,7 @@ func TestImageRoutesLoopbackRefusedWhenGuarded(t *testing.T) {
 			}
 			h := &Handlers{
 				inspector:         NewInspector(),
-				SharedWithoutAuth: func() bool { return tc.shared },
+				SharedWithoutAuth: func(*http.Request) bool { return tc.shared },
 				authorize:         func(*http.Request, string) (bool, bool) { return true, true },
 				authorizeSecret:   func(*http.Request, string, string) (bool, bool) { return true, true },
 			}

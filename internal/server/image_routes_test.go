@@ -19,6 +19,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/types"
 	"github.com/skyhook-io/radar/internal/auth"
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/pkg/k8score"
@@ -299,11 +300,13 @@ func TestImageRoutesSharedListenerWithoutAuth(t *testing.T) {
 		name           string
 		listenAddress  string
 		cloudTunnel    bool
+		viaTunnel      bool
 		wantPodRefusal bool
 	}{
-		{"shared 0.0.0.0 requires Pod", "0.0.0.0", false, true},
-		{"cloud tunnel requires Pod", "127.0.0.1", true, true},
-		{"loopback 127.0.0.1 keeps local behavior", "127.0.0.1", false, false},
+		{"shared 0.0.0.0 requires Pod", "0.0.0.0", false, false, true},
+		{"cloud tunnel requires Pod", "127.0.0.1", true, false, true},
+		{"authenticated tunnel request requires Pod", "127.0.0.1", false, true, true},
+		{"loopback 127.0.0.1 keeps local behavior", "127.0.0.1", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hits.Store(0)
@@ -315,6 +318,10 @@ func TestImageRoutesSharedListenerWithoutAuth(t *testing.T) {
 			s.authConfig.Defaults()
 			router := chi.NewRouter()
 			s.setupAppRoutes(router)
+			var handler http.Handler = router
+			if tc.viaTunnel {
+				handler = cloud.AuthenticatedTunnelHandler(handler)
+			}
 
 			routes := []string{"metadata", "inspect", "file"}
 			if !tc.wantPodRefusal {
@@ -324,7 +331,7 @@ func TestImageRoutesSharedListenerWithoutAuth(t *testing.T) {
 				r := httptest.NewRequest(http.MethodGet, "/api/images/"+route+"?image="+image+"&path=/file.txt", nil)
 				r.Host = "127.0.0.1:9280"
 				w := httptest.NewRecorder()
-				router.ServeHTTP(w, r)
+				handler.ServeHTTP(w, r)
 				if tc.wantPodRefusal {
 					if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "pod and namespace are required") || hits.Load() != 0 {
 						t.Fatalf("%s: got %d %s, hits=%d", route, w.Code, w.Body.String(), hits.Load())

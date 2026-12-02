@@ -937,7 +937,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 
 			// Image inspection routes
 			imageHandlers := images.NewHandlers(s.imagePodReadDecision, s.imageExecDecision, s.imagePullSecretDecision)
-			imageHandlers.SharedWithoutAuth = func() bool { return !s.authConfig.Enabled() && s.sharedListener() }
+			imageHandlers.SharedWithoutAuth = func(r *http.Request) bool {
+				return !s.authConfig.Enabled() && (s.sharedListener() || cloud.IsAuthenticatedTunnelRequest(r.Context()))
+			}
 			imageHandlers.RegisterRoutes(r)
 
 			// Prometheus metrics routes. Every metrics read runs with Radar's
