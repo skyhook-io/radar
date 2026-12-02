@@ -468,11 +468,11 @@ export function compareEnvironments(envs: AppCodeEnv[], viewedKey: string, envTo
   return envs
     .filter((e) => e.appKey !== viewedKey)
     .map((env) => {
-      if (viewed.status === 'loading' || env.status === 'loading' || env.status === 'unreadable') {
+      if (viewed.status === 'loading' || env.status === 'loading') {
         return { env, verdict: 'unknown' as const, workloads: [] }
       }
       const workloads = pairWorkloads(viewed.workloads, env.workloads, envTokens).map(([v, o]) => compareWorkloads(v, o))
-      if (viewed.status === 'unreadable') {
+      if (viewed.status === 'unreadable' || env.status === 'unreadable') {
         return { env, verdict: 'unknown' as const, workloads }
       }
       const complete = viewed.complete && env.complete

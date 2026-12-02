@@ -47,17 +47,32 @@ function sameUnknownImages(a: AppCodeWorkload, b: AppCodeWorkload, container: st
   return !!ua && !!ub && ua.digests.length > 0 && ua.digests.join() === ub.digests.join();
 }
 
+function dedupeReasonLines(lines: ReasonLine[]): ReasonLine[] {
+  const byKey = new Map<string, ReasonLine>();
+  for (const line of lines) {
+    const key = `${line.where}\0${line.reason}`;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, line.images ? { ...line, images: [...new Set(line.images)] } : line);
+    } else if (line.images?.length) {
+      existing.images = [...new Set([...(existing.images ?? []), ...line.images])];
+    }
+  }
+  return [...byKey.values()];
+}
+
 function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string }) {
   const howToFor = useRegistryAccessHowTo();
-  if (lines.length === 0) return <span>{fallback}</span>;
+  const unique = dedupeReasonLines(lines);
+  if (unique.length === 0) return <span>{fallback}</span>;
   // Only when every image that needs access is served by the same fix.
-  const needsAccess = lines.filter((l) => l.reason === unknownReasonLabel("registry_auth_required"));
+  const needsAccess = unique.filter((l) => l.reason === unknownReasonLabel("registry_auth_required"));
   const howTo = needsAccess.length > 0 && needsAccess.every((l) => l.images?.length) ? howToFor(needsAccess.flatMap((l) => l.images!)) : null;
   const registry = !!howTo;
   return (
     <span className="block space-y-0.5">
-      {lines.map((l) => (
-        <span key={`${l.where}:${l.reason}`} className="block">
+      {unique.map((l) => (
+        <span key={`${l.where}\0${l.reason}`} className="block">
           <span className="font-mono">{l.where}</span>: {l.reason}
         </span>
       ))}
@@ -70,8 +85,9 @@ function ReasonList({ lines, fallback }: { lines: ReasonLine[]; fallback: string
  *  workload (whose Source block has the full reason and fix) or switches to
  *  its environment, as the hint says. */
 function Explained({ text, lines, fallback, onOpen }: { text: string; lines: ReasonLine[]; fallback: string; onOpen?: OpenTarget }) {
-  const spoken = lines.length > 0 ? lines.map((l) => `${l.where}: ${l.reason}`).join("; ") : fallback;
-  const tip = <ReasonList lines={lines} fallback={fallback} />;
+  const unique = dedupeReasonLines(lines);
+  const spoken = unique.length > 0 ? unique.map((l) => `${l.where}: ${l.reason}`).join("; ") : fallback;
+  const tip = <ReasonList lines={unique} fallback={fallback} />;
   if (onOpen) {
     return (
       <Tooltip content={<span className="block space-y-1">{tip}<span className="block text-theme-text-tertiary">{onOpen.hint}</span></span>}>
@@ -391,13 +407,24 @@ function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload, onSwitch }: {
   const pairFor = (cmp: AppCodeEnvComparison | undefined, key: string) =>
     cmp?.workloads.find((x) => (x.viewed ? rowKey(x.viewed) === key : !!x.other && rowKey(x.other) === key));
   const cell = (env: AppCodeEnv, key: string, row: AppCodeWorkload): ReactNode => {
-    if (env.status === "unreadable") return <MutedOpen text="can't read" where={`${row.workload.name} in ${env.env}`} onOpen={openIn(env, row.workload)} />;
-    if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     const cmp = comparisons.find((c) => c.env.appKey === env.appKey);
     const w =
       env.appKey === viewed.appKey
         ? viewed.workloads.find((x) => rowKey(x) === key)
         : pairFor(cmp, key)?.other ?? env.workloads.find((x) => rowKey(x) === key);
+    if (env.status === "unreadable") {
+      // Only offer an action when this environment's own workload ref is known;
+      // otherwise another environment's ref would be passed on click.
+      const ownRef = w?.workload;
+      return (
+        <MutedOpen
+          text="can't read"
+          where={`${(ownRef ?? row.workload).name} in ${env.env}`}
+          onOpen={ownRef ? openIn(env, ownRef) : undefined}
+        />
+      );
+    }
+    if (env.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
     if (!w) return <span className="text-theme-text-tertiary">—</span>;
     if (w.status === "unreadable") return <MutedOpen text="can't read" where={`${w.workload.name} in ${env.env}`} onOpen={openIn(env, w.workload)} />;
     if (w.status === "loading") return <span className="text-theme-text-tertiary">Reading…</span>;
@@ -431,7 +458,7 @@ function WorkloadGrid({ envs, viewed, comparisons, onOpenWorkload, onSwitch }: {
                 aria-label={`Compare ${viewed.env} with ${d.env.env}`}
                 className="inline-flex items-center gap-0.5 text-accent-text hover:underline"
               >
-                {linked.length === 1 && n === 0 ? "compare" : d.env.env}
+                {linked.length === 1 && n === 0 ? `compare ${d.env.env}` : d.env.env}
                 <ExternalLink aria-hidden className="h-3 w-3" />
               </a>
             </span>
@@ -600,9 +627,13 @@ export function AppCodeFact({ env }: { env: AppCodeEnv | undefined }) {
       </span>
     );
   }
-  const lines = env.workloads.flatMap((w) =>
-    w.containers.flatMap((c) => c.commits.map((commit) => `${w.workload.name} › ${c.container} ${shortCommitSha(commit.revision)}`)),
-  );
+  const lines = [
+    ...new Set(
+      env.workloads.flatMap((w) =>
+        w.containers.flatMap((c) => c.commits.map((commit) => `${w.workload.name} › ${c.container} ${shortCommitSha(commit.revision)}`)),
+      ),
+    ),
+  ];
   if (env.commits.length === 2) {
     // Two commits read better than "2 commits"; the hover still says which is which.
     return (

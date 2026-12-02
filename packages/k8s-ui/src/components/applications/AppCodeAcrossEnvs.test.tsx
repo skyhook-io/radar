@@ -403,6 +403,156 @@ describe('AppEnvironmentsPanel', () => {
     }
   })
 
+  it('opens an unreadable cell using only that environment\'s own workload ref, or offers no action when unknown', () => {
+    const prodApi = envInput('p', 'prod', SHA_A)
+    const prodWorker = envInput('p', 'prod', SHA_B)
+    prodWorker.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'worker' }
+    prodWorker.workloads[0].source = { ...prodWorker.workloads[0].source, workload: { group: 'apps', kind: 'Deployment', namespace: 'prod', name: 'worker' } }
+    const prod = summarizeEnv({ ...prodApi, workloads: [...prodApi.workloads, ...prodWorker.workloads] })
+    const viewedUnreadable = summarizeEnv({
+      appKey: 's',
+      env: 'staging',
+      workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'api' }, status: 'unreadable', denied: true }],
+    })
+
+    const opened: string[] = []
+    const el = mount(
+      <AppEnvironmentsPanel
+        envs={[viewedUnreadable, prod]}
+        viewedKey="s"
+        envTokens={new Set()}
+        onOpenWorkload={(_env, ref) => opened.push(`${ref.namespace}/${ref.name}`)}
+      />,
+    )
+    const rows = [...el.querySelectorAll('tbody tr')]
+    const apiRow = rows.find((tr) => tr.querySelector('td')?.textContent === 'api')!
+    const workerRow = rows.find((tr) => tr.querySelector('td')?.textContent === 'worker')!
+    const apiStagingBtn = apiRow.querySelectorAll('td')[1].querySelector('button')
+    expect(apiStagingBtn).not.toBeNull()
+    act(() => apiStagingBtn!.click())
+    expect(opened).toEqual(['staging/api'])
+
+    // worker is only in prod: staging's unreadable cell must NOT offer an action pointing at prod/worker.
+    const workerStagingCell = workerRow.querySelectorAll('td')[1]
+    expect(workerStagingCell.textContent).toBe("can't read")
+    expect(workerStagingCell.querySelector('button')).toBeNull()
+    act(() => root?.unmount()); host?.remove()
+
+    // Conversely, when another env is unreadable and has an env-affixed workload ref (api-prod) and no worker:
+    const stgApi = envInput('s', 'staging', SHA_A)
+    stgApi.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'api-staging' }
+    stgApi.workloads[0].source = { ...stgApi.workloads[0].source, workload: { group: 'apps', kind: 'Deployment', namespace: 'staging', name: 'api-staging' } }
+    const stgWorker = envInput('s', 'staging', SHA_B)
+    stgWorker.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'worker-staging' }
+    stgWorker.workloads[0].source = { ...stgWorker.workloads[0].source, workload: { group: 'apps', kind: 'Deployment', namespace: 'staging', name: 'worker-staging' } }
+    const stg = summarizeEnv({ ...stgApi, workloads: [...stgApi.workloads, ...stgWorker.workloads] })
+    const prodUnreadable = summarizeEnv({
+      appKey: 'p',
+      env: 'prod',
+      workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api-prod' }, status: 'unreadable', denied: true }],
+    })
+    const el2 = mount(
+      <AppEnvironmentsPanel
+        envs={[stg, prodUnreadable]}
+        viewedKey="s"
+        envTokens={new Set(['staging', 'prod'])}
+        onSwitch={() => {}}
+      />,
+    )
+    const rows2 = [...el2.querySelectorAll('tbody tr')]
+    const apiRow2 = rows2.find((tr) => tr.querySelector('td')?.textContent === 'api-staging')!
+    const workerRow2 = rows2.find((tr) => tr.querySelector('td')?.textContent === 'worker-staging')!
+    const prodApiBtn = apiRow2.querySelectorAll('td')[2].querySelector('button')
+    expect(prodApiBtn?.getAttribute('aria-label')).toBe("can't read: api-prod in prod. Switch to prod")
+    const prodWorkerCell = workerRow2.querySelectorAll('td')[2]
+    expect(prodWorkerCell.querySelector('button')).toBeNull()
+  })
+
+  it('names the compared environment on a lone compare link in a multi-env grid row', () => {
+    const pair = (appKey: string, name: string, apiSha: string) => {
+      const a = envInput(appKey, name, apiSha)
+      const w = envInput(appKey, name, SHA_A)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    // prod has full SHA (gets compareUrl), qa has short SHA (no compareUrl): both differ, only one link.
+    const el = mount(
+      <AppEnvironmentsPanel
+        envs={[pair('s', 'staging', SHA_A), pair('p', 'prod', SHA_B), pair('q', 'qa', 'ccccccc')]}
+        viewedKey="s"
+        envTokens={new Set()}
+      />,
+    )
+    const apiRow = [...el.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td')?.textContent === 'api')!
+    expect(apiRow.textContent).toContain('prod, qa differ')
+    const link = apiRow.querySelector('a[aria-label^="Compare"]')!
+    expect(link.textContent).toBe('compare prod')
+  })
+
+  it('dedupes duplicate reason lines in ReasonList and commit lines in AppCodeFact without duplicate React keys', () => {
+    const pair = (appKey: string, name: string, workerSha: string | undefined) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, workerSha)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      if (!workerSha) w.workloads[0].source.images[0].unknown = { reason: 'registry_auth_required' }
+      return summarizeEnv({ ...a, workloads: [...a.workloads, ...w.workloads] })
+    }
+    vi.useFakeTimers()
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      // staging (viewed) has unknown worker; both prod and qa comparisons emit staging › worker › app.
+      const el = mount(
+        <AppEnvironmentsPanel
+          envs={[pair('s', 'staging', undefined), pair('p', 'prod', SHA_A), pair('q', 'qa', SHA_A)]}
+          viewedKey="s"
+          envTokens={new Set()}
+        />,
+      )
+      const workerRow = [...el.querySelectorAll('tbody tr')].find((tr) => tr.querySelector('td')?.textContent === 'worker')!
+      const trigger = workerRow.querySelector<HTMLElement>('[aria-label^="can\'t compare"]')!
+      act(() => trigger.focus())
+      act(() => { vi.advanceTimersByTime(350) })
+      const tip = document.body.querySelector('[role="tooltip"]')!
+      expect(tip.textContent?.match(/staging › worker › app/g)).toHaveLength(1)
+      expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
+      act(() => root?.unmount()); host?.remove(); root = null; host = null
+
+      // AppCodeFact with duplicate workload name + container + short SHA lines across 2 and 3 commits.
+      const dupBase = envInput('s', 'staging', SHA_A)
+      const dupSameName = envInput('s', 'staging', SHA_A)
+      dupSameName.workloads[0].workload = { kind: 'CronJob', group: 'batch', namespace: 'staging', name: 'api' }
+      const other = envInput('s', 'staging', SHA_B)
+      other.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'worker' }
+      const el2 = mount(
+        <AppCodeFact env={summarizeEnv({ ...dupBase, workloads: [...dupBase.workloads, ...dupSameName.workloads, ...other.workloads] })} />,
+      )
+      const span2 = el2.querySelector<HTMLElement>('span > span')!
+      act(() => { span2.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+      act(() => { vi.advanceTimersByTime(350) })
+      const tip2 = document.body.querySelector('[role="tooltip"]')
+      if (tip2) expect(tip2.textContent?.match(/api › app aaaaaaa/g)).toHaveLength(1)
+      expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
+      act(() => root?.unmount()); host?.remove(); root = null; host = null
+
+      const third = envInput('s', 'staging', 'c'.repeat(40))
+      third.workloads[0].workload = { kind: 'Deployment', group: 'apps', namespace: 'staging', name: 'cron' }
+      const el3 = mount(
+        <AppCodeFact env={summarizeEnv({ ...dupBase, workloads: [...dupBase.workloads, ...dupSameName.workloads, ...other.workloads, ...third.workloads] })} />,
+      )
+      const trigger3 = el3.querySelector<HTMLElement>('[tabindex="0"]')!
+      act(() => trigger3.focus())
+      act(() => { vi.advanceTimersByTime(350) })
+      const tip3 = document.body.querySelector('[role="tooltip"]')!
+      expect(tip3.textContent?.match(/api › app aaaaaaa/g)).toHaveLength(1)
+      expect(errSpy.mock.calls.flat().join(' ')).not.toContain('same key')
+    } finally {
+      errSpy.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('renders nothing for a single environment', () => {
     expect(renderToStaticMarkup(<AppEnvironmentsPanel envs={[env('s', 'staging', SHA_A)]} viewedKey="s" envTokens={new Set()} />)).toBe('')
   })
