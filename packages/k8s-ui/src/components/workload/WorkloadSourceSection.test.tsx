@@ -234,6 +234,32 @@ describe('WorkloadSourceSection', () => {
     expect(reproPill?.getAttribute('data-commit-pill')).toBe('unverified')
   })
 
+  it('does not render "was <same tag>" on a mutable-tag re-push without a verified commit', () => {
+    const data = makeResponse({
+      images: [
+        makeImage({
+          container: 'api',
+          image: 'ghcr.io/acme/api:latest',
+          digest: 'sha256:' + '2'.repeat(64),
+          source: {},
+          unknown: { reason: 'no_source_metadata' },
+          runningSince: '2026-11-30T10:00:00Z',
+          runningSinceFrom: 'recorded',
+          previous: {
+            image: 'ghcr.io/acme/api:latest',
+            digest: 'sha256:' + '1'.repeat(64),
+          },
+        }),
+      ],
+    })
+    act(() => {
+      root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
+    })
+    const sinceLine = host.querySelector('[data-running-since]')?.textContent ?? ''
+    expect(sinceLine).not.toContain('was latest')
+    expect(sinceLine).toContain('was 111111111111')
+  })
+
   it('names the rule that flagged an inherited commit, and offers the fix for it', () => {
     const inherited = (because?: 'provenance_differs' | 'label_older_than_image' | 'names_base_image') =>
       makeResponse({

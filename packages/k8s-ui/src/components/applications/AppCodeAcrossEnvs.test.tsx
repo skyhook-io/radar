@@ -315,6 +315,29 @@ describe('AppEnvironmentsPanel', () => {
     expect(cant?.getAttribute('aria-label')).not.toContain('proxy')
   })
 
+  it("says sidecar image can't be compared (not differs) when platform is assumed and digests are missing", () => {
+    const withAssumedProxy = (appKey: string, name: string) => {
+      const e = envInput(appKey, name, SHA_A)
+      e.workloads[0].source.images.push({
+        container: 'proxy',
+        kind: 'sidecar',
+        image: 'vendor/proxy:1',
+        digest: 'sha256:proxy',
+        platform: 'linux/amd64',
+        platformAssumed: true,
+        pods: 1,
+        provenance: 'none',
+        source: {},
+        unknown: { reason: 'no_source_metadata' },
+      })
+      return summarizeEnv(e)
+    }
+    const el = mount(<AppEnvironmentsPanel envs={[withAssumedProxy('s', 'staging'), withAssumedProxy('p', 'prod')]} viewedKey="s" envTokens={new Set()} />)
+    const cant = [...el.querySelectorAll('[aria-label]')].find((n) => n.getAttribute('aria-label')?.startsWith("can't compare"))
+    expect(cant?.getAttribute('aria-label')).toContain("sidecar image can't be compared")
+    expect(cant?.getAttribute('aria-label')).not.toContain('sidecar image differs')
+  })
+
   it('names the real cause when a workload has no Pods, a container is only in one env, or a container is mid-rollout', () => {
     // 1. Workload with no Pods in one environment.
     const two = (appKey: string, name: string, workerHasPods: boolean) => {

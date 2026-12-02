@@ -460,9 +460,14 @@ function RunningSinceLine({ row, setBy, gitopsManager }: { row: WorkloadImageSou
     curRev && prevRev && (curRev === prevRev || curRev.startsWith(prevRev) || prevRev.startsWith(curRev)),
   )
   const showPrevRevision = Boolean(prev?.revision && !sameCommitRebuild)
+  const sameImageText = Boolean(
+    prev?.image &&
+      row.image &&
+      (prev.image === row.image || codeSideText({ image: prev.image }).text === codeSideText({ image: row.image }).text),
+  )
   const prevText = prev && !showPrevRevision
     ? codeSideText({
-      image: sameCommitRebuild && prev.image === row.image ? undefined : prev.image,
+      image: sameImageText ? undefined : prev.image,
       digest: prev.digest === row.digest ? undefined : prev.digest,
     }).text
     : undefined

@@ -243,7 +243,12 @@ function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, othe
     const qa = a.quietContainers.find((x) => x.container === c);
     const qb = b.quietContainers.find((x) => x.container === c);
     const same = !!qa && !!qb && qa.digests.length > 0 && qa.digests.length === qb.digests.length && qa.digests.every((d, i) => d === qb.digests[i]);
-    if (!same) return [{ where: w.name, reason: "sidecar image differs" }];
+    if (!same) {
+      if (qa && qb && (qa.digests.length === 0 || qb.digests.length === 0)) {
+        return [{ where: w.name, reason: "sidecar image can't be compared" }];
+      }
+      return [{ where: w.name, reason: "sidecar image differs" }];
+    }
   }
 
   return [{ where: w.name, reason: "commits can't be matched (short SHAs without a repository)" }];
