@@ -519,9 +519,10 @@ function ImageSourceRow({
   const repoUnpaired = repo?.suspect === 'unpaired'
   const revUnpaired = rev?.suspect === 'unpaired'
   const { crossOriginSuspect } = crossOriginPairingState(row)
-  // A repository the base image may have set is not offered as this image's own.
+  // A repository or revision the base image may have set is not linked as this image's own.
   const repoInherited = repo?.suspect === 'may_be_inherited'
-  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect || repoInherited
+  const revInherited = rev?.suspect === 'may_be_inherited'
+  const blockCommitLink = repoUnpaired || revUnpaired || crossOriginSuspect || repoInherited || revInherited
   const repoDisplay = repo ? formatRepoDisplayName(repo.value) : ''
   const repoUrl = repo && !repoUnpaired && !repoInherited ? buildForgeRepoBrowseUrl(repo.value) : null
   const hasCodeFacts = Boolean(repo || rev || candidate)

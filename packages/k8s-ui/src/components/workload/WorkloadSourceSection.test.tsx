@@ -439,6 +439,36 @@ describe('WorkloadSourceSection', () => {
     expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
   })
 
+  it('does not link the commit when the revision is flagged may_be_inherited even if repository is not', () => {
+    const sha = '4ceee55' + '0'.repeat(33)
+    act(() => {
+      root.render(
+        <WorkloadSourceSection
+          state={{
+            status: 'ready',
+            data: makeResponse({
+              images: [
+                makeImage({
+                  container: 'app',
+                  source: {
+                    repository: { value: 'https://github.com/argoproj/argo-cd', from: 'oci-label' },
+                    revision: { value: sha, from: 'oci-label', suspect: 'may_be_inherited', suspectBecause: 'label_older_than_image' },
+                  },
+                }),
+              ],
+            }),
+          }}
+        />,
+      )
+    })
+    const pill = host.querySelector('[data-commit-pill]')
+    expect(pill).not.toBeNull()
+    expect(pill?.tagName).not.toBe('A')
+    expect(host.querySelector(`a[href*="${sha}"]`)).toBeNull()
+    // The non-inherited repository still links to the repo itself.
+    expect(host.querySelector('a[href="https://github.com/argoproj/argo-cd"]')).not.toBeNull()
+  })
+
   it('shows setBy on the template-matching newest cohort mid-rollout, not on index 0', () => {
     const data = makeResponse({
       deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
