@@ -159,6 +159,21 @@ func TestDeclaredSkipsMissingAndReportsMalformed(t *testing.T) {
 	if err != nil || len(got) != 1 {
 		t.Fatalf(`"shop/api" in its own namespace: got %q, err %v`, got, err)
 	}
+	ns := family(t, mustCompile(t, `
+version: 1
+rules:
+- name: app-namespace
+  source: {group: platform.acme.io, kind: InternalApp}
+  ref:
+    path: .spec.home
+    target: {group: "", kind: Namespace}
+`), "app-namespace")
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": "shop/x"})); err == nil {
+		t.Fatalf(`"shop/x" for a cluster-scoped target must not link Namespace x: got %q`, got)
+	}
+	if got, err := declared(t, ns, internalApp(map[string]any{"home": "x"})); err != nil || len(got) != 1 {
+		t.Fatalf(`"x" names Namespace x: got %q, err %v`, got, err)
+	}
 }
 
 func TestPolymorphicGroupResolution(t *testing.T) {

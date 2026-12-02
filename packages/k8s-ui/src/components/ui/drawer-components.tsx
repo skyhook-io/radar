@@ -871,6 +871,22 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
 
   const configRefs = omitResourceRefs(relationships.configRefs ?? [], relationships.dependencies ?? [])
   const consumers = omitResourceRefs(relationships.consumers ?? [], relationships.dependents ?? [])
+  // A rule that restates a link Radar already shows elsewhere (a ScaledObject
+  // naming its Deployment) would list the same object twice.
+  const shownElsewhere = [
+    relationships.owner, relationships.deployment, relationships.node, relationships.scaleTarget,
+    ...(relationships.owners ?? []), ...(relationships.managers ?? []), ...(relationships.manages ?? []),
+    ...(relationships.children ?? []), ...(relationships.services ?? []), ...(relationships.ingresses ?? []),
+    ...(relationships.gateways ?? []), ...(relationships.routes ?? []), ...(relationships.pods ?? []),
+    ...(relationships.configRefs ?? []), ...(relationships.consumers ?? []), ...(relationships.scalers ?? []),
+    ...(relationships.storageRefs ?? []), ...(relationships.pdbs ?? []), ...(relationships.networkPolicies ?? []),
+    ...(relationships.resourceClaims ?? []), ...(relationships.dependencies ?? []), ...(relationships.dependents ?? []),
+    ...(relationships.monitors ?? []), ...(relationships.monitorTargets ?? []), ...(relationships.backends ?? []),
+    ...(relationships.routedFrom ?? []), ...(relationships.protects ?? []), ...(relationships.healthChecks ?? []),
+    ...(relationships.stagedPolicies ?? []),
+  ].filter((r): r is ResourceRef => !!r)
+  const references = omitResourceRefs(relationships.references ?? [], shownElsewhere)
+  const referencedBy = omitResourceRefs(relationships.referencedBy ?? [], shownElsewhere)
   const alsoOwnedBy = omitResourceRefs(relationships.owners ?? [], relationships.owner ? [relationships.owner] : [])
   const managesNote = membersNote(relationships.ownership?.manages, (relationships.manages?.length ?? 0) > 0)
   const managers = dedupeResourceRefs(relationships.managers ?? [])
@@ -913,8 +929,8 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
     (relationships.resourceClaims && relationships.resourceClaims.length > 0) ||
     (relationships.dependencies && relationships.dependencies.length > 0) ||
     (relationships.dependents && relationships.dependents.length > 0) ||
-    (relationships.references && relationships.references.length > 0) ||
-    (relationships.referencedBy && relationships.referencedBy.length > 0) ||
+    references.length > 0 ||
+    referencedBy.length > 0 ||
     (relationships.monitors && relationships.monitors.length > 0) ||
     (relationships.monitorTargets && relationships.monitorTargets.length > 0) ||
     (relationships.backends && relationships.backends.length > 0) ||
@@ -1005,11 +1021,11 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
         {relationships.dependents && relationships.dependents.length > 0 && (
           <RelationshipGroup label="Required By" refs={dedupeResourceRefs(relationships.dependents)} onNavigate={onNavigate} />
         )}
-        {relationships.references && relationships.references.length > 0 && (
-          <RelationshipGroup label="References" refs={dedupeResourceRefs(relationships.references)} onNavigate={onNavigate} />
+        {references.length > 0 && (
+          <RelationshipGroup label="References" refs={dedupeResourceRefs(references)} onNavigate={onNavigate} />
         )}
-        {relationships.referencedBy && relationships.referencedBy.length > 0 && (
-          <RelationshipGroup label="Referenced By" refs={dedupeResourceRefs(relationships.referencedBy)} onNavigate={onNavigate} />
+        {referencedBy.length > 0 && (
+          <RelationshipGroup label="Referenced By" refs={dedupeResourceRefs(referencedBy)} onNavigate={onNavigate} />
         )}
         {relationships.monitors && relationships.monitors.length > 0 && (
           <RelationshipGroup label="Monitored By" refs={dedupeResourceRefs(relationships.monitors)} onNavigate={onNavigate} />

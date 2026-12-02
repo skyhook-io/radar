@@ -57,6 +57,14 @@ describe('RelatedResourcesSection relationship rules', () => {
     expect(html).toContain('Referenced By')
     expect(html).toContain('checkout')
   })
+
+  it('leaves out a referrer another group already lists', () => {
+    const scaler = { kind: 'ScaledObject', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
+    expect(html).toContain('Autoscaler')
+    expect(html).not.toContain('Referenced By')
+    expect(html.match(/web-scaler/g)).toHaveLength(1)
+  })
 })
 
 describe('RelatedResourcesSection ownership', () => {

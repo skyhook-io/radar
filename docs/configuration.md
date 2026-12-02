@@ -1451,8 +1451,10 @@ shown on the link in the topology.
 ### Where links appear
 
 - **Related Resources**: References on the source, Referenced By on the
-  target.
-- **The resources topology.** A CRD object is drawn when it links to something
+  target. An object Radar already lists in another section, such as a
+  ScaledObject under Autoscaler, isn't listed again.
+- **The resources topology**, as a dotted teal edge with the rule's label. A
+  CRD object is drawn when it links to something
   already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
   view doesn't draw these links yet, and neither does the resources topology
   for a rule whose source is a built-in kind such as a Deployment.

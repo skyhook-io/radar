@@ -166,6 +166,9 @@ func (x *extractor) resolve(v any, sourceNamespace string) (resourceid.Ref, bool
 		if (namespace == "" && name != val) || name == "" || strings.Contains(name, "/") {
 			return resourceid.Ref{}, false, fmt.Errorf("value %q is not a name or namespace/name", val)
 		}
+		if namespace != "" && ref.Target.clusterScoped() {
+			return resourceid.Ref{}, false, fmt.Errorf("value %q names a namespace, but %s is cluster-scoped", val, ref.Target.Kind)
+		}
 		return x.place(*ref.Target, namespace, name, sourceNamespace)
 	case map[string]any:
 		fields := ref.Fields

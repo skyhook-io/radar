@@ -171,8 +171,16 @@ func rootOnlyEdgeTypes(profile Profile, rootKind NodeKind) map[EdgeType]bool {
 
 // edgeTypesForAuto picks profile edge-types based on the root's kind. The
 // goal is "the agent asked about a workload — show the management chain
-// plus the network and policy attachments, not the whole graph."
+// plus the network and policy attachments, not the whole graph." Links the
+// org's relationship rules declare are followed from every root: someone
+// wrote each one down because it matters for that kind.
 func edgeTypesForAuto(rootKind NodeKind) map[EdgeType]bool {
+	types := autoEdgeTypesForKind(rootKind)
+	types[EdgeReferences] = true
+	return types
+}
+
+func autoEdgeTypesForKind(rootKind NodeKind) map[EdgeType]bool {
 	switch rootKind {
 	// Workloads / pods: management chain + network exposure + protection.
 	case KindPod, KindPodGroup, KindDeployment, KindStatefulSet, KindDaemonSet,
