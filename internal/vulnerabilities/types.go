@@ -235,8 +235,8 @@ type Image struct {
 	Fixable Counts `json:"fixable"`
 	// Matching is how many findings pass the request's filters.
 	Matching int `json:"matching"`
-	// KEVCVEs counts the distinct CVE IDs among every finding that CISA's
-	// KEV catalog lists (see Response.Intel).
+	// KEVCVEs counts the distinct CVE IDs among the findings the filters
+	// keep that CISA's KEV catalog lists (see Response.Intel).
 	KEVCVEs int `json:"kevCves,omitempty"`
 	// FindingsUnread is true when the request's findings budget ran out
 	// before this image: its counts are unknown, not zero.
@@ -334,8 +334,9 @@ type Workload struct {
 	Name      string `json:"name"`
 	Counts    Counts `json:"counts"`
 	Fixable   Counts `json:"fixable"`
-	// KEVCVEs counts the distinct CVE IDs its scanned images carry that
-	// CISA's KEV catalog lists (see Response.Intel).
+	// KEVCVEs counts the distinct CVE IDs, among the findings the filters
+	// keep in its scanned images, that CISA's KEV catalog lists (see
+	// Response.Intel).
 	KEVCVEs    int                 `json:"kevCves,omitempty"`
 	Containers []WorkloadContainer `json:"containers"`
 	// Routes are its routes from outside the cluster, at most

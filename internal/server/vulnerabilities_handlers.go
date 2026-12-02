@@ -46,6 +46,7 @@ import (
 // doesn't reach every Argo CD or Flux manager, a workload with no manager
 // found reads as not checked, never none (ownership.unchecked says which
 // kinds), decided from the caller's access, not from what exists.
+//
 // KEV and EPSS come from Radar Cloud, on a Radar connected to it: Radar asks
 // for Radar Cloud's copy on the first read of a cluster with Trivy Operator,
 // then hourly. It is public data, the same for every caller, and a request

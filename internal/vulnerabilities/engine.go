@@ -382,8 +382,9 @@ func (j *rollup) epss(id string) *vulnintel.EPSS {
 
 func (j *rollup) inKEV(id string) bool { return j.kev(id) != nil }
 
-// kevCVEs counts the distinct IDs among findings that KEV lists.
-func (j *rollup) kevCVEs(findings []Finding, seen map[string]bool) int {
+// kevCVEs counts the distinct IDs among findings that KEV lists, of those
+// keep keeps (nil keeps every one).
+func (j *rollup) kevCVEs(findings []Finding, seen map[string]bool, keep func(Finding) bool) int {
 	if j.intel == nil || j.intel.KEV == nil {
 		return 0
 	}
@@ -392,7 +393,7 @@ func (j *rollup) kevCVEs(findings []Finding, seen map[string]bool) int {
 	}
 	n := 0
 	for _, f := range findings {
-		if !seen[f.ID] && j.inKEV(f.ID) {
+		if !seen[f.ID] && (keep == nil || keep(f)) && j.inKEV(f.ID) {
 			seen[f.ID] = true
 			n++
 		}
@@ -725,7 +726,7 @@ func (j *rollup) summary() Summary {
 		if r.osEOL {
 			s.ImagesOSEndOfLife++
 		}
-		s.KEVCVEs += j.kevCVEs(r.findings, kevSeen)
+		s.KEVCVEs += j.kevCVEs(r.findings, kevSeen, nil)
 		for _, f := range r.findings {
 			if (f.Severity == SeverityCritical || f.Severity == SeverityHigh) && f.FixedVersion != "" {
 				fixableCH[f.ID] = true
@@ -1037,8 +1038,6 @@ func (j *rollup) imageRows(f Filter) (rows []Image, clean []CleanImage) {
 	m := j.match(f)
 	rows = []Image{}
 	clean = []CleanImage{}
-	// kevKept is whether a row's kept findings include a KEV CVE.
-	kevKept := map[string]bool{}
 	for _, agg := range j.sortedImages() {
 		r := agg.report
 		workloads := sortedWorkloads(agg.workloads)
@@ -1091,8 +1090,7 @@ func (j *rollup) imageRows(f Filter) (rows []Image, clean []CleanImage) {
 		for i := range row.Findings {
 			row.Findings[i].KEV, row.Findings[i].EPSS = j.kev(row.Findings[i].ID), j.epss(row.Findings[i].ID)
 		}
-		row.KEVCVEs = j.kevCVEs(r.findings, nil)
-		kevKept[row.ID] = slices.ContainsFunc(matching, func(fd Finding) bool { return j.inKEV(fd.ID) })
+		row.KEVCVEs = j.kevCVEs(matching, nil, nil)
 		if !j.charge(len(row.Workloads)) {
 			return rows, clean
 		}
@@ -1110,7 +1108,7 @@ func (j *rollup) imageRows(f Filter) (rows []Image, clean []CleanImage) {
 	slices.SortStableFunc(rows, func(a, b Image) int {
 		return cmp.Or(
 			cmp.Compare(worstRank(b.Findings), worstRank(a.Findings)),
-			compareBool(kevKept[b.ID], kevKept[a.ID]),
+			compareBool(b.KEVCVEs > 0, a.KEVCVEs > 0),
 			cmp.Compare(exposureTier(b.ExposedTotal > 0, b.ExposureUnknown), exposureTier(a.ExposedTotal > 0, a.ExposureUnknown)),
 			cmp.Compare(b.ExposedTotal, a.ExposedTotal),
 			cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal),
@@ -1408,7 +1406,6 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 	rows = []Workload{}
 	clean = []Workload{}
 	worst := map[WorkloadRef]int{}
-	kevKept := map[WorkloadRef]bool{}
 	for _, ref := range order {
 		a := byRef[ref]
 		if !m.workloadKept([]WorkloadRef{ref}) {
@@ -1471,10 +1468,9 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 		}
 		kevSeen := map[string]bool{}
 		for id := range a.images {
-			a.row.KEVCVEs += j.kevCVEs(j.images[id].report.findings, kevSeen)
+			a.row.KEVCVEs += j.kevCVEs(j.images[id].report.findings, kevSeen, func(fd Finding) bool { return m.findingMatches(fd, rowMatched) })
 		}
-		// The worst finding the filters keep, from each image's worst first,
-		// and whether a kept finding is in KEV.
+		// The worst finding the filters keep, from each image's worst first.
 		worst[ref] = -1
 		for id := range a.images {
 			for _, fd := range j.images[id].report.findings {
@@ -1482,9 +1478,6 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 					worst[ref] = max(worst[ref], severityRank(fd.Severity))
 					break
 				}
-			}
-			if !kevKept[ref] && a.row.KEVCVEs > 0 {
-				kevKept[ref] = slices.ContainsFunc(j.images[id].report.findings, func(fd Finding) bool { return j.inKEV(fd.ID) && m.findingMatches(fd, rowMatched) })
 			}
 		}
 		rows = append(rows, a.row)
@@ -1500,7 +1493,7 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 	slices.SortStableFunc(rows, func(a, b Workload) int {
 		return cmp.Or(
 			cmp.Compare(rank(b), rank(a)),
-			compareBool(kevKept[WorkloadRef{Kind: b.Kind, Group: b.Group, Namespace: b.Namespace, Name: b.Name}], kevKept[WorkloadRef{Kind: a.Kind, Group: a.Group, Namespace: a.Namespace, Name: a.Name}]),
+			compareBool(b.KEVCVEs > 0, a.KEVCVEs > 0),
 			cmp.Compare(exposureTier(len(b.Routes) > 0, b.ExposureUnknown), exposureTier(len(a.Routes) > 0, a.ExposureUnknown)),
 			compareCounts(b.Counts, a.Counts), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name),
 		)

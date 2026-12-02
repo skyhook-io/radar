@@ -35,19 +35,26 @@ var exportLead = []string{"cluster", "scanned", "status"}
 // intelColumns are a CVE's KEV and EPSS cells: kev is "yes", "no" or
 // "unavailable" (no catalog: never read that as "no"), kev_ransomware
 // CISA's "known" or "unknown", and epss "unavailable" without the scores.
-var intelColumns = []string{"kev", "kev_date_added", "kev_due_date", "kev_ransomware", "epss", "epss_percentile"}
+// kev_catalog_version and epss_score_date name the copy the row was
+// checked against, on every row the feed was ready for: a "no" holds only
+// for that catalog version.
+var intelColumns = []string{"kev", "kev_date_added", "kev_due_date", "kev_ransomware", "kev_catalog_version", "epss", "epss_percentile", "epss_score_date"}
+
+// kevCountColumns are an image's, upgrade's or workload's count of KEV
+// CVEs and the catalog version it was counted against.
+var kevCountColumns = []string{"kev_cves", "kev_catalog_version"}
 
 // ExportColumns are each view's CSV header. Radar Cloud maps an agent's
 // columns by these names, so renaming one is a breaking change there. A
 // Radar without KEV and EPSS (one not connected to Radar Cloud) leaves out
-// intelColumns and kev_cves; see exportColumns.
+// intelColumns and kevCountColumns; see exportColumns.
 var ExportColumns = map[View][]string{
-	ViewImage: slices.Concat(exportLead, []string{"image", "digest", "os", "critical", "high", "medium", "low", "unrated", "with_a_fix", "running_in", "exposed_workloads", "os_end_of_life", "scanner", "scanner_version", "risk_factors", "kev_cves"}),
-	ViewFix:   slices.Concat(exportLead, []string{"package", "type", "installed", "upgrade_to", "fixed_versions", "critical", "high", "medium", "low", "unrated", "cves", "images", "workloads", "image_names", "running_in", "exposed_workloads", "risk_factors", "kev_cves"}),
+	ViewImage: slices.Concat(exportLead, []string{"image", "digest", "os", "critical", "high", "medium", "low", "unrated", "with_a_fix", "running_in", "exposed_workloads", "os_end_of_life", "scanner", "scanner_version", "risk_factors"}, kevCountColumns),
+	ViewFix:   slices.Concat(exportLead, []string{"package", "type", "installed", "upgrade_to", "fixed_versions", "critical", "high", "medium", "low", "unrated", "cves", "images", "workloads", "image_names", "running_in", "exposed_workloads", "risk_factors"}, kevCountColumns),
 	// published, last_modified and days_since_published are the scanner
 	// database's dates for the CVE, not when it was found here.
 	ViewCVE:      slices.Concat(exportLead, []string{"cve", "title", "severity", "score", "packages", "installed", "fixed_versions", "fix", "images", "workloads", "image_names", "running_in", "link", "exposed_workloads", "published", "last_modified", "days_since_published", "risk_factors"}, intelColumns),
-	ViewWorkload: slices.Concat(exportLead, []string{"kind", "namespace", "workload", "critical", "high", "medium", "low", "unrated", "with_a_fix", "containers", "exposed_workloads", "risk_factors"}, ownerColumns, []string{"kev_cves"}),
+	ViewWorkload: slices.Concat(exportLead, []string{"kind", "namespace", "workload", "critical", "high", "medium", "low", "unrated", "with_a_fix", "containers", "exposed_workloads", "risk_factors"}, ownerColumns, kevCountColumns),
 	// One row per finding, image and workload container, for a compliance
 	// tracker (a POA&M): exposure is "exposed", "unknown", or empty when
 	// Radar sees no route. risk_factors, in every view, are the risky Pod
@@ -311,22 +318,22 @@ func WriteCSV(ctx context.Context, resp Response, f Filter, cluster string) ([]b
 			status := StatusOK
 			kev := kevCount(img.KEVCVEs)
 			if img.FindingsUnread {
-				status, counts, kev = StatusNotRead, blank(6), ""
+				status, counts, kev = StatusNotRead, blank(6), blank(len(kevCountColumns))
 			}
-			if err := put(meta.scanned, status, slices.Concat([]string{img.Image, meta.digest, meta.os}, counts, []string{join(workloadCells(img.Workloads, true)), exposedCell(img.Exposed, img.Workloads)}, meta.imageTail(), []string{riskCell(img.RiskFactors), kev})...); err != nil {
+			if err := put(meta.scanned, status, slices.Concat([]string{img.Image, meta.digest, meta.os}, counts, []string{join(workloadCells(img.Workloads, true)), exposedCell(img.Exposed, img.Workloads)}, meta.imageTail(), []string{riskCell(img.RiskFactors)}, kev)...); err != nil {
 				return nil, err
 			}
 		}
 		if unfiltered {
 			for _, c := range resp.Clean {
 				meta := x.images[c.ID]
-				if err := put(meta.scanned, StatusOK, slices.Concat([]string{c.Image, meta.digest, meta.os}, countCells(Counts{}, Counts{}), []string{join(workloadCells(c.Workloads, true)), exposedCell(c.Exposed, c.Workloads)}, meta.imageTail(), []string{riskCell(c.RiskFactors), kevCount(0)})...); err != nil {
+				if err := put(meta.scanned, StatusOK, slices.Concat([]string{c.Image, meta.digest, meta.os}, countCells(Counts{}, Counts{}), []string{join(workloadCells(c.Workloads, true)), exposedCell(c.Exposed, c.Workloads)}, meta.imageTail(), []string{riskCell(c.RiskFactors)}, kevCount(0))...); err != nil {
 					return nil, err
 				}
 			}
 		}
 		for _, u := range resp.Unscanned {
-			if err := put(time.Time{}, StatusNotScanned, slices.Concat([]string{u.Image}, blank(8), []string{join(workloadCells(u.Workloads, true)), exposedCell(u.Exposed, u.Workloads)}, blank(3), []string{riskCell(u.RiskFactors), ""})...); err != nil {
+			if err := put(time.Time{}, StatusNotScanned, slices.Concat([]string{u.Image}, blank(8), []string{join(workloadCells(u.Workloads, true)), exposedCell(u.Exposed, u.Workloads)}, blank(3), []string{riskCell(u.RiskFactors)}, blank(len(kevCountColumns)))...); err != nil {
 				return nil, err
 			}
 		}
@@ -340,7 +347,7 @@ func WriteCSV(ctx context.Context, resp Response, f Filter, cluster string) ([]b
 				continue
 			}
 			meta := x.images[u.id]
-			if err := put(meta.scanned, StatusNotRead, slices.Concat([]string{u.image, meta.digest, meta.os}, blank(6), []string{join(workloadCells(u.workloads, true)), exposedCell(u.exposed, u.workloads)}, meta.imageTail(), []string{riskCell(u.risk), ""})...); err != nil {
+			if err := put(meta.scanned, StatusNotRead, slices.Concat([]string{u.image, meta.digest, meta.os}, blank(6), []string{join(workloadCells(u.workloads, true)), exposedCell(u.exposed, u.workloads)}, meta.imageTail(), []string{riskCell(u.risk)}, blank(len(kevCountColumns)))...); err != nil {
 				return nil, err
 			}
 		}
@@ -357,7 +364,7 @@ func WriteCSV(ctx context.Context, resp Response, f Filter, cluster string) ([]b
 			if err := put(scanned, StatusOK, slices.Concat(
 				[]string{fx.Package, ecosystemLabel(fx.PackageType), join(fx.From), fx.To, join(fx.FixedVersions)},
 				countCells(fx.Counts, Counts{})[:5],
-				[]string{join(fx.CVEs), strconv.Itoa(fx.Images), strconv.Itoa(fx.Workloads), join(images), join(distinctWorkloadCells(workloads)), exposedCell(fx.Exposed, workloads), riskCell(fx.RiskFactors), kevCount(fx.KEVCVEs)},
+				[]string{join(fx.CVEs), strconv.Itoa(fx.Images), strconv.Itoa(fx.Workloads), join(images), join(distinctWorkloadCells(workloads)), exposedCell(fx.Exposed, workloads), riskCell(fx.RiskFactors)}, kevCount(fx.KEVCVEs),
 			)...); err != nil {
 				return nil, err
 			}
@@ -412,14 +419,14 @@ func WriteCSV(ctx context.Context, resp Response, f Filter, cluster string) ([]b
 			counts := countCells(wl.Counts, wl.Fixable)
 			kev := kevCount(wl.KEVCVEs)
 			if status == StatusNotScanned || status == StatusNotRead {
-				counts, kev = blank(6), ""
+				counts, kev = blank(6), blank(len(kevCountColumns))
 			}
 			ref := WorkloadRef{Kind: wl.Kind, Group: wl.Group, Namespace: wl.Namespace, Name: wl.Name}
 			var exposed []ExposedWorkload
 			if len(wl.Routes) > 0 {
 				exposed = []ExposedWorkload{{WorkloadRef: ref, Routes: wl.Routes}}
 			}
-			if err := put(scanned, status, slices.Concat([]string{wl.Kind, wl.Namespace, wl.Name}, counts, []string{join(containers), exposedCell(exposed, []WorkloadRef{ref}), riskCell(wl.RiskFactors)}, ownerCells(owners(ref), join), []string{kev})...); err != nil {
+			if err := put(scanned, status, slices.Concat([]string{wl.Kind, wl.Namespace, wl.Name}, counts, []string{join(containers), exposedCell(exposed, []WorkloadRef{ref}), riskCell(wl.RiskFactors)}, ownerCells(owners(ref), join), kev)...); err != nil {
 				return nil, err
 			}
 		}
@@ -889,7 +896,7 @@ func exportColumns(all []string, intel *Intel) (cols []string, keep func([]strin
 	}
 	drop := map[int]bool{}
 	for i, c := range all {
-		if c == "kev_cves" || slices.Contains(intelColumns, c) {
+		if slices.Contains(kevCountColumns, c) || slices.Contains(intelColumns, c) {
 			drop[i] = true
 		} else {
 			cols = append(cols, c)
@@ -906,17 +913,18 @@ func exportColumns(all []string, intel *Intel) (cols []string, keep func([]strin
 	}
 }
 
-// intelCellWriters returns the cell writers for KEV and EPSS: a row's count
-// of KEV CVEs, and a CVE's intelColumns. Without a feed its cells read
-// "unavailable", never as "no" or a blank that passes for "not listed".
-func intelCellWriters(intel *Intel) (kevCount func(int) string, cells func(k *vulnintel.KEV, e *vulnintel.EPSS) []string) {
+// intelCellWriters returns the cell writers for KEV and EPSS: a row's
+// kevCountColumns, and a CVE's intelColumns. Without a feed its cells read
+// "unavailable", never as "no" or a blank that passes for "not listed"; with
+// it each row names the feed's version.
+func intelCellWriters(intel *Intel) (kevCount func(int) []string, cells func(k *vulnintel.KEV, e *vulnintel.EPSS) []string) {
 	kevReady := intel != nil && intel.KEV.State == vulnintel.StateReady
 	epssReady := intel != nil && intel.EPSS.State == vulnintel.StateReady
-	kevCount = func(n int) string {
+	kevCount = func(n int) []string {
 		if !kevReady {
-			return "unavailable"
+			return []string{"unavailable", ""}
 		}
-		return strconv.Itoa(n)
+		return []string{strconv.Itoa(n), intel.KEV.Version}
 	}
 	cells = func(k *vulnintel.KEV, e *vulnintel.EPSS) []string {
 		out := make([]string, len(intelColumns))
@@ -924,15 +932,17 @@ func intelCellWriters(intel *Intel) (kevCount func(int) string, cells func(k *vu
 		case !kevReady:
 			out[0] = "unavailable"
 		case k != nil:
-			out[0], out[1], out[2], out[3] = "yes", k.DateAdded, k.DueDate, k.RansomwareUse
+			out[0], out[1], out[2], out[3], out[4] = "yes", k.DateAdded, k.DueDate, k.RansomwareUse, intel.KEV.Version
 		default:
-			out[0] = "no"
+			out[0], out[4] = "no", intel.KEV.Version
 		}
 		switch {
 		case !epssReady:
-			out[4], out[5] = "unavailable", "unavailable"
+			out[5], out[6] = "unavailable", "unavailable"
 		case e != nil:
-			out[4], out[5] = strconv.FormatFloat(e.Score, 'f', -1, 64), strconv.FormatFloat(e.Percentile, 'f', -1, 64)
+			out[5], out[6], out[7] = strconv.FormatFloat(e.Score, 'f', -1, 64), strconv.FormatFloat(e.Percentile, 'f', -1, 64), intel.EPSS.Version
+		default:
+			out[7] = intel.EPSS.Version
 		}
 		return out
 	}

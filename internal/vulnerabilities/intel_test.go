@@ -32,8 +32,8 @@ func readyIntel(t *testing.T) *vulnintel.Snapshot {
 	now := time.Now()
 	return &vulnintel.Snapshot{
 		KEV: k, EPSS: e,
-		KEVStatus:  vulnintel.FeedStatus{State: vulnintel.StateReady, Count: k.Len(), LoadedAt: &now},
-		EPSSStatus: vulnintel.FeedStatus{State: vulnintel.StateReady, Count: e.Len(), LoadedAt: &now},
+		KEVStatus:  vulnintel.FeedStatus{State: vulnintel.StateReady, Version: k.Version, Count: k.Len(), LoadedAt: &now},
+		EPSSStatus: vulnintel.FeedStatus{State: vulnintel.StateReady, Version: "2026-11-22", Count: e.Len(), LoadedAt: &now},
 	}
 }
 
@@ -264,6 +264,64 @@ func TestKEVExportLeavesOutCleanRows(t *testing.T) {
 		for _, r := range exportRows(t, resp, f) {
 			if r["image"] == "acme/quiet:1" || r["workload"] == "quiet" {
 				t.Fatalf("%s: a clean row under Known exploited: %v", view, r)
+			}
+		}
+	}
+}
+
+// A row's KEV count follows the filters, as its findings and the sort do.
+func TestKEVCountsFollowTheFilters(t *testing.T) {
+	intel := readyIntel(t)
+	for name, tc := range map[string]struct {
+		f    Filter
+		want map[string]int
+	}{
+		"none":     {Filter{}, map[string]int{"acme/worker:1": 2, "acme/checkout:2": 1}},
+		"high":     {Filter{Severities: []Severity{SeverityHigh}}, map[string]int{"acme/worker:1": 1, "acme/checkout:2": 1}},
+		"critical": {Filter{Severities: []Severity{SeverityCritical}}, map[string]int{"acme/worker:1": 1, "acme/checkout:2": 0}},
+		"fixable":  {Filter{FixableOnly: true}, map[string]int{"acme/worker:1": 1, "acme/checkout:2": 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			byImage := buildIntel(t, ViewImage, tc.f, false, intel)
+			if len(byImage.Images) != len(tc.want) {
+				t.Fatalf("images %+v", byImage.Images)
+			}
+			for _, img := range byImage.Images {
+				if img.KEVCVEs != tc.want[img.Image] {
+					t.Fatalf("%s KEV CVEs %d, want %d", img.Image, img.KEVCVEs, tc.want[img.Image])
+				}
+			}
+			byWorkload := buildIntel(t, ViewWorkload, tc.f, false, intel)
+			image := map[string]string{"worker": "acme/worker:1", "checkout": "acme/checkout:2"}
+			for _, w := range byWorkload.Workloads {
+				if want := tc.want[image[w.Name]]; w.KEVCVEs != want {
+					t.Fatalf("%s KEV CVEs %d, want %d", w.Name, w.KEVCVEs, want)
+				}
+			}
+		})
+	}
+}
+
+// Every row with KEV or EPSS cells names the catalog version and score date
+// it was checked against, so a file says how current its "no" is.
+func TestExportNamesTheFeedVersions(t *testing.T) {
+	intel := readyIntel(t)
+	for _, view := range []View{ViewCVE, ViewFindings, ViewImage, ViewFix, ViewWorkload} {
+		rows := withStatus(exportRows(t, buildIntel(t, view, Filter{}, true, intel), Filter{}), StatusOK)
+		if len(rows) == 0 {
+			t.Fatalf("%s: no rows", view)
+		}
+		for _, r := range rows {
+			if r["kev_catalog_version"] != "2026.11.20" {
+				t.Fatalf("%s catalog version: %v", view, r)
+			}
+			if _, ok := r["epss"]; ok && r["epss_score_date"] != "2026-11-22" {
+				t.Fatalf("%s score date: %v", view, r)
+			}
+		}
+		for _, r := range exportRows(t, buildIntel(t, view, Filter{}, true, unavailableIntel()), Filter{}) {
+			if r["kev_catalog_version"] != "" || r["epss_score_date"] != "" {
+				t.Fatalf("%s without the feeds names a version: %v", view, r)
 			}
 		}
 	}
