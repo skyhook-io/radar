@@ -131,8 +131,10 @@ function compareEntries(a: AppEntry, b: AppEntry, key: SortKey): number {
 // A key the control used is kept from the table too. Anything else still reaches
 // it, so j and k work after clicking something in a row. A row-moving key also
 // takes focus off the control, so the next Enter opens the highlighted row rather
-// than pressing the control on the row it came from.
+// than pressing the control on the row it came from. A field the user types in
+// keeps focus: the table ignores keys from fields, so those keys are just typing.
 const ROW_MOVE_KEYS = new Set(['j', 'k', 'ArrowDown', 'ArrowUp', 'g', 'G'])
+const isTextEntry = (el: HTMLElement) => el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || el.isContentEditable
 function HostSlot({ children }: { children: ReactNode }) {
   if (children == null || children === false) return null
   return (
@@ -141,7 +143,7 @@ function HostSlot({ children }: { children: ReactNode }) {
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.defaultPrevented) event.stopPropagation()
-        else if (ROW_MOVE_KEYS.has(event.key) && event.target instanceof HTMLElement) event.target.blur()
+        else if (ROW_MOVE_KEYS.has(event.key) && event.target instanceof HTMLElement && !isTextEntry(event.target)) event.target.blur()
       }}
     >
       {children}
@@ -484,7 +486,7 @@ export function ApplicationsView({ entries: allEntries, variant, onSelect, title
               onChange={(v) => filters.setString('q', v)}
               scope="applications"
               shortcutId="applications-search"
-              className={clsx('max-w-md flex-1', toolbarLeading != null && toolbarLeading !== false && 'min-w-[12rem]')}
+              className={clsx('max-w-md flex-1', toolbarLeading != null && toolbarLeading !== false && 'min-w-[min(12rem,100%)]')}
               onEnter={() => {
                 const key = highlightedIndex >= 0 && rowsRef.current[highlightedIndex]?.kind === 'instance'
                   ? (rowsRef.current[highlightedIndex] as Extract<FoldedRow<AppEntry>, { kind: 'instance' }>).entry.row.key

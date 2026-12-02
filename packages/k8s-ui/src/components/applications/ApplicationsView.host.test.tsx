@@ -202,6 +202,31 @@ describe('ApplicationsView pinned section', () => {
 })
 
 describe('ApplicationsView toolbarLeading', () => {
+  it('keeps focus in a field while the user types j or presses an arrow', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: (
+        <>
+          <input data-testid="field" />
+          <select data-testid="choice"><option>a</option><option>b</option></select>
+        </>
+      ),
+    })
+    for (const id of ['field', 'choice']) {
+      const control = host.querySelector<HTMLElement>(`[data-testid="${id}"]`)!
+      act(() => control.focus())
+      for (const key of ['j', 'ArrowDown']) {
+        act(() => { control.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+        expect(document.activeElement).toBe(control)
+      }
+    }
+    expect(host.querySelectorAll('tbody tr.selection')).toHaveLength(0)
+  })
+
+  it('lets the search box shrink below its minimum in a narrow pane', () => {
+    const { host } = show([app('checkout')], { toolbarLeading: <button type="button">Following</button> })
+    expect(host.querySelector('input')!.closest('.relative')!.className).toContain('min-w-[min(12rem,100%)]')
+  })
+
   const toolbar = (host: Element) => host.querySelector('input[type="text"], input:not([type])')!.closest('div.border-b')!
 
   it('renders before the search box in the toolbar row', () => {
