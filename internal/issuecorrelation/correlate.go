@@ -166,6 +166,26 @@ func isNativeHelm(iss *issuesapi.Issue) bool {
 	return iss.Kind == "HelmRelease" && iss.Group == issues.NativeHelmGroup
 }
 
+func tracksRunningCode(kind, group string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "deployment", "deployments", "statefulset", "statefulsets", "daemonset", "daemonsets":
+		return group == "" || group == "apps"
+	case "pod", "pods":
+		return group == ""
+	default:
+		return false
+	}
+}
+
+func tracksRebuiltRunningCode(kind, group string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "deployment", "deployments":
+		return group == "" || group == "apps"
+	default:
+		return false
+	}
+}
+
 // Correlate reads one issue's correlated changes. It does not modify iss.
 // Requests run sequentially, and slices it returns are its own.
 func Correlate(ctx context.Context, iss issuesapi.Issue, opts Options, access Access) Result {
@@ -236,6 +256,19 @@ func (c *run) correlate() Result {
 				log.Printf("[issuecorrelation] Failed to read changes for %s %s/%s: %v", iss.Kind, iss.Namespace, iss.Name, err)
 				c.addUnknown(issuesapi.CorrelationUnknownReadError, iss.Group, iss.Kind)
 				return res
+			}
+			// Running-code rows on tracked workloads are hidden without get
+			// pods (and rebuilt Deployment rows without get replicasets), so
+			// absence cannot be claimed regardless of whether hidden rows exist.
+			if tracksRunningCode(iss.Kind, iss.Group) {
+				if c.access.Viewer.CanReadPods != nil && !c.access.Viewer.CanReadPods(iss.Namespace) {
+					sourcesKnown = false
+					c.addUnknown(issuesapi.CorrelationUnknownUserForbidden, "", "Pod")
+				}
+				if tracksRebuiltRunningCode(iss.Kind, iss.Group) && c.access.Viewer.CanReadReplicaSets != nil && !c.access.Viewer.CanReadReplicaSets(iss.Namespace) {
+					sourcesKnown = false
+					c.addUnknown(issuesapi.CorrelationUnknownUserForbidden, "apps", "ReplicaSet")
+				}
 			}
 		}
 		changes = c.visible(result.Changes)

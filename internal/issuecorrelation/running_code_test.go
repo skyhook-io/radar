@@ -2,14 +2,20 @@ package issuecorrelation
 
 import (
 	"context"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/imagesource"
+	"github.com/skyhook-io/radar/pkg/issuesapi"
 )
 
 func liveRunningCodeEvent(id string, at time.Time) timeline.TimelineEvent {
@@ -193,6 +199,105 @@ func TestCorrelate_RunningCodeChanged(t *testing.T) {
 		}
 		if len(res.Changes) != 0 {
 			t.Fatalf("user without get pods should not receive RunningCodeChanged, got %+v", res.Changes)
+		}
+		if res.NoChanges {
+			t.Fatalf("user without get pods must not receive NoChanges=true: %+v", res)
+		}
+	})
+}
+
+func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
+	now := time.Now().UTC()
+	firstSeen := now.Add(-5 * time.Minute)
+
+	t.Run("pod-denied viewer gets no NoChanges claim on Deployment regardless of hidden rows; pod-allowed gets it", func(t *testing.T) {
+		run := func(withHiddenRow, canPods, canRS bool) Result {
+			initCache(t, webDeployment())
+			store := initStore(t)
+			if withHiddenRow {
+				if err := store.Append(context.Background(), liveRunningCodeEvent("live-code", firstSeen.Add(-2*time.Minute))); err != nil {
+					t.Fatalf("append live code: %v", err)
+				}
+			}
+			iss := webIssue(firstSeen)
+			return Correlate(context.Background(), iss, anchoredOptions(iss), Access{
+				Viewer: meaningfulchanges.Viewer{
+					CanReadPods:        func(string) bool { return canPods },
+					CanReadReplicaSets: func(string) bool { return canRS },
+				},
+			})
+		}
+
+		deniedQuiet := run(false, false, true)
+		deniedHidden := run(true, false, true)
+		if deniedQuiet.NoChanges || deniedHidden.NoChanges {
+			t.Fatalf("pod-denied viewer must not get NoChanges: quiet=%+v hidden=%+v", deniedQuiet, deniedHidden)
+		}
+		if deniedQuiet.Unknown == nil || deniedQuiet.Unknown.Reason != issuesapi.CorrelationUnknownUserForbidden {
+			t.Fatalf("pod-denied unknown = %+v, want user_forbidden", deniedQuiet.Unknown)
+		}
+		if !reflect.DeepEqual(deniedQuiet.Unknown, deniedHidden.Unknown) {
+			t.Fatalf("pod-denied answer must not depend on hidden row existence: quiet=%+v hidden=%+v", deniedQuiet.Unknown, deniedHidden.Unknown)
+		}
+
+		allowedQuiet := run(false, true, true)
+		if !allowedQuiet.NoChanges || allowedQuiet.Unknown != nil {
+			t.Fatalf("pod-allowed viewer with no changes should get NoChanges=true, got %+v", allowedQuiet)
+		}
+	})
+
+	t.Run("replicaset-denied viewer gets no NoChanges on Deployment but still gets it on StatefulSet", func(t *testing.T) {
+		sts := &appsv1.StatefulSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "db", Namespace: "shop", CreationTimestamp: metav1.NewTime(watchedLongAgo)},
+			Spec: appsv1.StatefulSetSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "db", Image: "postgres:16"}}},
+				},
+			},
+		}
+		initCache(t, webDeployment(), sts)
+		initStore(t)
+
+		access := Access{
+			Viewer: meaningfulchanges.Viewer{
+				CanReadPods:        func(string) bool { return true },
+				CanReadReplicaSets: func(string) bool { return false },
+			},
+		}
+
+		depIss := webIssue(firstSeen)
+		depRes := Correlate(context.Background(), depIss, anchoredOptions(depIss), access)
+		if depRes.NoChanges || depRes.Unknown == nil || depRes.Unknown.Reason != issuesapi.CorrelationUnknownUserForbidden {
+			t.Fatalf("Deployment without get replicasets must withhold NoChanges, got %+v", depRes)
+		}
+
+		stsIss := issuesapi.Issue{
+			ID: "sts-1", Severity: issuesapi.SeverityCritical, Category: issuesapi.CategoryCrashLoop,
+			Kind: "StatefulSet", Group: "apps", Namespace: "shop", Name: "db", FirstSeen: firstSeen,
+		}
+		stsRes := Correlate(context.Background(), stsIss, anchoredOptions(stsIss), access)
+		if !stsRes.NoChanges || stsRes.Unknown != nil {
+			t.Fatalf("StatefulSet without get replicasets should still get NoChanges, got %+v", stsRes)
+		}
+	})
+
+	t.Run("pod-denied viewer still gets NoChanges on non-running-code kinds like Service", func(t *testing.T) {
+		svc := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "cart", Namespace: "shop", CreationTimestamp: metav1.NewTime(watchedLongAgo)}}
+		initCache(t, svc)
+		initStore(t)
+
+		svcIss := issuesapi.Issue{
+			ID: "svc-1", Severity: issuesapi.SeverityWarning, Category: issuesapi.CategoryServiceNoEndpoints,
+			Kind: "Service", Group: "", Namespace: "shop", Name: "cart", FirstSeen: firstSeen,
+		}
+		res := Correlate(context.Background(), svcIss, anchoredOptions(svcIss), Access{
+			Viewer: meaningfulchanges.Viewer{
+				CanReadPods:        func(string) bool { return false },
+				CanReadReplicaSets: func(string) bool { return false },
+			},
+		})
+		if !res.NoChanges || res.Unknown != nil {
+			t.Fatalf("Service without get pods should still get NoChanges, got %+v", res)
 		}
 	})
 }
