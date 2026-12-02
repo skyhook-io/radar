@@ -154,6 +154,37 @@ Two consequences worth knowing before you deploy:
 - A Role scoped with `resourceNames` doesn't pass the check, which needs the whole kind. It fails closed, so the user sees less rather than more.
 - Radar queries Prometheus with its own credentials; only the *authorization* is per user. If several tenants share one Prometheus, that backend needs its own isolation — Radar's gate isn't what separates them.
 
+## Agent Substrate API
+
+Agent Substrate's actors, templates and workers come from Substrate's own API,
+which authorizes by its own roles. With sign-in, Radar reads it as
+`ate-system/ate-client`, and only for a person whose own Kubernetes access can
+create a token for that ServiceAccount. Radar creates the token as that person
+(impersonated, or with their own token in user-token mode) and never falls back
+to its own ServiceAccount, so the chart grants Radar no token permission.
+Radar Hub roles don't decide this access; Kubernetes RBAC does.
+
+`ate-client` is usually a global owner in Substrate. Radar calls only
+Substrate's read APIs, but anyone who can create its token can also use it
+directly with `kubectl ate`, so grant that access accordingly.
+
+Kubernetes's built-in `edit` role includes `create serviceaccounts/token`, and
+`admin` inherits it, so people with either role in `ate-system` already qualify.
+Under Radar Hub's default role bindings that includes members and owners,
+wherever those bindings cover `ate-system`. The `view` role does not. To let
+someone read without `edit`, bind a Role in `ate-system` granting `create` on
+`serviceaccounts/token` with `resourceNames: [ate-client]`. Check a person's
+access, adding `--as-group` for each of their groups:
+
+```bash
+kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
+  -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
+```
+
+To turn Substrate API reads off for everyone on an in-cluster Radar or Radar Hub,
+set `substrate.api.enabled=false`. A private local Radar's saved connection is not
+affected.
+
 ## Without authentication
 
 Radar runs without authentication unless you configure it. Where it listens
@@ -178,6 +209,7 @@ Two things still hold on a shared listener without authentication:
    connections and `/mcp`.
 2. **Radar grants no more than its Kubernetes identity.** It gives no access to
    the machine or process it runs in:
+   - Agent Substrate API reads are off: without sign-in, Radar cannot tell who is asking, and it never lends its own access;
    - the host local terminal is unavailable;
    - profiling is off unless `RADAR_PPROF` turns it on;
    - in a cluster, integration settings are set by the operator (Helm values or

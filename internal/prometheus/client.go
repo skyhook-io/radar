@@ -26,19 +26,20 @@ import (
 // with a pkg/prom.Client that performs the actual HTTP calls once an
 // endpoint has been discovered.
 type Client struct {
-	sourceNote    *prom.MetricsSource
-	lifetime      context.Context
-	cancel        context.CancelFunc
-	handles       portforward.Handles
-	discoveryOnce sync.Once
-	discoveryGate chan struct{}
-	gkeSF         singleflight.Group
-	gkeServices   *serviceInventory
-	gke           *gkeMetrics
-	gkeGeneration uint64
-	gkeRevision   uint64
-	gkeChecked    time.Time
-	mu            sync.RWMutex
+	substrateSummary substrateSummary
+	sourceNote       *prom.MetricsSource
+	lifetime         context.Context
+	cancel           context.CancelFunc
+	handles          portforward.Handles
+	discoveryOnce    sync.Once
+	discoveryGate    chan struct{}
+	gkeSF            singleflight.Group
+	gkeServices      *serviceInventory
+	gke              *gkeMetrics
+	gkeGeneration    uint64
+	gkeRevision      uint64
+	gkeChecked       time.Time
+	mu               sync.RWMutex
 
 	// Effective connection (populated after discover succeeds).
 	baseURL  string
@@ -311,6 +312,9 @@ func (c *Client) Close() error {
 		c.discoveryCancel()
 	}
 	c.mu.Unlock()
+	c.substrateSummary.mu.Lock()
+	c.substrateSummary.clearLocked()
+	c.substrateSummary.mu.Unlock()
 	c.handles.Close()
 	if c.scans != nil {
 		c.scans.Close()

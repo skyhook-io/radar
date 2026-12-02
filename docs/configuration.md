@@ -29,7 +29,7 @@ installed version. Several flags also take a persistent default from `~/.radar/c
 | `--disable-exec` | `false` | Disable pod terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP `exec_pod` |
 | `--disable-helm-write` | `false` | Disable release writes, per-release source updates, values previews and `manage_helm`; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue |
 | `--disable-local-terminal` | `false` | Disable the host local terminal |
-| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost and Argo CD discovery). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
+| `--disable-auto-port-forward` | `false` | Never open a port-forward on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate). Port-forwards you start still work. See [Automatic port-forwarding](#automatic-port-forwarding) |
 | `--debug-image` | `busybox:latest` | Default image for ephemeral debug containers and node debug pods. On a running Pod, **Debug** opens a target container and image chooser. The chooser shows this default. Leave it unchanged or clear the field to use the server setting. If built-in restricted PodSecurity rejects the default pod debug container, Radar retries with a restricted-compatible Linux security context using the target/pod non-root UID, or UID `65532` by default; point at a compatible mirror for air-gapped / private-registry clusters. |
 | `--list-page-size` | `0` (off) | Paginate the initial LIST of high-cardinality kinds (Pods, ReplicaSets) at this size. Helps very large clusters that fail to sync; only used when WatchList streaming is unavailable. Try `2000`. |
 | `--context-switch-timeout` | See description | Overrides the target connectivity check (normally 5s, or 11s with a kubeconfig exec credential plugin). Synchronous switches and in-cluster recovery use a 30s initialization deadline by default. Setting this option overrides that deadline too. Widen on high-latency control planes — see [Tuning for slow clusters](#tuning-for-slow-or-high-latency-clusters). Env: `RADAR_CONTEXT_SWITCH_TIMEOUT`. |
@@ -387,8 +387,9 @@ restarted. The startup line names the path.
 ## Persistent Configuration
 
 Local CLI and Desktop Radar store machine defaults (`config.json`), personal
-preferences (`settings.json`), and per-context integration connections
-(`clusters.json`) under `~/.radar/`.
+preferences (`settings.json`), per-context integration connections
+(`clusters.json`) and Agent Substrate connections (`substrate.json`, see
+[below](#agent-substrate-connection)) under `~/.radar/`.
 Shared OSS installations (in-cluster or authentication-enabled) expose these
 installation settings read-only; configure them through Helm values or startup
 configuration instead. See [installation settings](in-cluster.md#installation-settings)
@@ -937,6 +938,10 @@ For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the U
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
 direct route to the `hubble-relay` Service.
 
+Agent Substrate's API is reached through a port-forward whenever no endpoint is
+saved; there is no direct attempt first. With port-forwarding off, save an endpoint
+in [Settings → Agent Substrate](#agent-substrate-connection).
+
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
 
@@ -1105,6 +1110,53 @@ dedicated one for Radar; Radar only reads.
 Settings, ignores the entry and logs
 `Ignoring the OpenObserve entry in ~/.radar/config.json: OpenObserve connections are local only`.
 For Radar Cloud, connect OpenObserve in Radar Hub instead.
+
+### Agent Substrate connection
+
+Agent Substrate keeps its actors, templates and workers in its own API server,
+not in Kubernetes. A private local Radar (CLI or Desktop, authentication off,
+loopback listener) reads that API once you choose who it reads as, in
+**Settings → Agent Substrate**. The section appears for clusters that serve
+Substrate (`ate.dev`), and for clusters that still have a saved connection so
+you can disconnect it.
+
+- **Shared** reads as `ate-system/ate-client`, minting its token the way
+  `kubectl ate` does without `--token-file`. You need `create
+  serviceaccounts/token` in `ate-system`.
+- **Token file** sends the bearer token from a file on your machine. Radar reads
+  the file on every call, so a rotated token is picked up without reconnecting.
+- **Atespaces** (optional) names up to 64 atespaces to read one by one, for an
+  identity that may read them but not list them.
+- **Advanced:** by default Radar port-forwards to Service `ate-system/api`, which
+  needs your Kubernetes access to forward to its Pod, and verifies the server's
+  certificate against Substrate's ClusterTrustBundles in the cluster, which you
+  need access to list. An **Endpoint** (`host:port`) dials directly instead.
+  It still verifies against those bundles unless you give a **CA file** (PEM),
+  and checks the name `api.ate-system.svc` unless you set a **Server name**.
+  With `--disable-auto-port-forward`, set an endpoint.
+
+The choice is saved per context in `~/.radar/substrate.json`. It is a separate
+file from `clusters.json` because older Radar versions reject integration types
+they don't know in `clusters.json`, which CLI and Desktop share. It holds file
+paths, never a token. Save it from Settings rather than editing it by hand.
+
+Each saved connection records the cluster it was saved for. If the context later
+points at a different cluster, the connection pauses until you review the new
+target in Settings and reconfirm it, or disconnect. Changing where a saved
+credential is sent (endpoint, CA file or server name) also asks you to confirm
+before Radar sends it.
+
+On in-cluster Radar and Radar Hub, **Settings → Agent Substrate** is read-only:
+it shows the installation's settings and whether you can read. Operators set
+`substrate.api.*` in the Helm chart (see
+[installation settings](in-cluster.md#installation-settings)) or the matching
+environment variables: `RADAR_SUBSTRATE_API_ENABLED` (default `true`),
+`RADAR_SUBSTRATE_ENDPOINT` (default `api.ate-system.svc:443`),
+`RADAR_SUBSTRATE_SERVER_NAME` (default `api.ate-system.svc`),
+`RADAR_SUBSTRATE_CA_FILE` (a PEM file; unset uses Substrate's ClusterTrustBundles)
+and `RADAR_SUBSTRATE_ATESPACES` (a comma-separated fallback for when listing
+atespaces is denied). Who may read is described in
+[Authentication](authentication.md#agent-substrate-api).
 
 ## Workload metrics overrides by run mode
 
