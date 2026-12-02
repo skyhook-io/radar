@@ -63,15 +63,15 @@ const CONTAINER_KIND_BADGE: Partial<Record<ImageSourceContainerKind, string>> = 
 export function originLabel(from: ImageSourceOrigin): string {
   switch (from) {
     case 'provenance':
-      return 'build provenance'
+      return 'from build provenance'
     case 'oci-label':
-      return 'image label'
+      return "from the image's labels"
     case 'label-schema':
-      return 'image label (label-schema)'
+      return "from the image's label-schema labels"
     case 'pod-env':
-      return 'Pod DD_GIT_* variable'
+      return "from the Pod's DD_GIT_* variables"
     case 'image-env':
-      return 'image DD_GIT_* variable'
+      return "from the image's DD_GIT_* variables"
     case 'image-tag':
       return 'tag looks like a commit (unverified)'
   }
@@ -258,6 +258,10 @@ function orderImageRows(images: WorkloadImageSource[]): WorkloadImageSource[] {
     .map((entry) => entry.row)
 }
 
+function qualifiedOrigin(label: 'repo' | 'commit', origin: string): string {
+  return origin.startsWith('from ') ? `${label} ${origin}` : `${label}: ${origin}`
+}
+
 function rowOriginSummary(row: WorkloadImageSource): string | null {
   const repo = row.source.repository
   const rev = row.source.revision
@@ -268,10 +272,10 @@ function rowOriginSummary(row: WorkloadImageSource): string | null {
     const revOrigin = originLabel(rev.from)
     return repoOrigin === revOrigin
       ? repoOrigin
-      : `repo: ${repoOrigin} · commit: ${revOrigin}`
+      : `${qualifiedOrigin('repo', repoOrigin)} · ${qualifiedOrigin('commit', revOrigin)}`
   }
   if (repo && candidate) {
-    return `repo: ${originLabel(repo.from)} · ${originLabel(candidate.from)}`
+    return `${qualifiedOrigin('repo', originLabel(repo.from))} · ${originLabel(candidate.from)}`
   }
   if (repo) return originLabel(repo.from)
   if (rev) return originLabel(rev.from)
@@ -1152,7 +1156,7 @@ function resolveSetByPlacement(
     }
 
     const tmpl = templateImages?.[container]?.trim()
-    let targetIndices: number[] | null = null
+    let targetIndices: number[] | null
     if (tmpl) {
       const matched = containerIndices.filter((idx) => rowMatchesTemplateImage(orderedImages[idx], tmpl))
       targetIndices = matched.length > 0 ? pickNewestCohortIndices(orderedImages, matched) : null

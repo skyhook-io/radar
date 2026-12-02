@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WorkloadImageSource, WorkloadSourceResponse, WorkloadSourceState } from '../../types/workload-source'
-import { WorkloadSourceSection } from './WorkloadSourceSection'
+import { WorkloadSourceSection, originLabel } from './WorkloadSourceSection'
 import { RegistryAccessModeContext } from '../code/RegistryAccessContext'
 import { WorkloadView } from './WorkloadView'
 import { WorkloadRenderer } from '../resources/renderers/WorkloadRenderer'
@@ -111,7 +111,7 @@ describe('WorkloadSourceSection', () => {
     ])
     expect(host.textContent).toContain('skyhook-io/radar')
     expect(host.textContent).toContain('a1b2c3d')
-    expect(host.textContent).toContain('build provenance')
+    expect(host.textContent).toContain('· from build provenance')
   })
 
   it('renders repo + commit unknown when only a repository label exists', () => {
@@ -127,7 +127,7 @@ describe('WorkloadSourceSection', () => {
     const html = renderToStaticMarkup(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     expect(html).toContain('skyhook-io/radar')
     expect(html).toContain('commit unknown')
-    expect(html).toContain('image label')
+    expect(html).toContain('· from the image&#x27;s labels')
   })
 
   it('renders plain-word origins for label-schema, DD_GIT_* env, and unverified image-tag candidates', () => {
@@ -156,17 +156,33 @@ describe('WorkloadSourceSection', () => {
             revisionCandidate: { value: 'feedface99', from: 'image-tag' },
           },
         }),
+        makeImage({
+          container: 'repo-and-tag',
+          digest: 'sha256:ddd',
+          source: {
+            repository: { value: 'https://github.com/acme/repo-and-tag', from: 'oci-label' },
+            revisionCandidate: { value: 'abcdef99', from: 'image-tag' },
+          },
+        }),
       ],
     })
     act(() => {
       root.render(<WorkloadSourceSection state={{ status: 'ready', data }} />)
     })
-    expect(host.textContent).toContain('image label (label-schema)')
-    expect(host.textContent).toContain('repo: Pod DD_GIT_* variable · commit: image DD_GIT_* variable')
+    expect(host.textContent).toContain("· from the image's label-schema labels")
+    expect(host.textContent).toContain("· repo from the Pod's DD_GIT_* variables · commit from the image's DD_GIT_* variables")
     expect(host.textContent).toContain('feedfac')
-    expect(host.textContent).toContain('tag looks like a commit (unverified)')
+    expect(host.textContent).toContain('· tag looks like a commit (unverified)')
+    expect(host.textContent).toContain("· repo from the image's labels · tag looks like a commit (unverified)")
     // Unverified tag candidate must never be linked as a confirmed commit.
     expect(host.querySelector('a[href*="feedface99"]')).toBeNull()
+
+    expect(originLabel('provenance')).toBe('from build provenance')
+    expect(originLabel('oci-label')).toBe("from the image's labels")
+    expect(originLabel('label-schema')).toBe("from the image's label-schema labels")
+    expect(originLabel('pod-env')).toBe("from the Pod's DD_GIT_* variables")
+    expect(originLabel('image-env')).toBe("from the image's DD_GIT_* variables")
+    expect(originLabel('image-tag')).toBe('tag looks like a commit (unverified)')
   })
 
   it('renders suspect warnings visibly for inherited values and dirty checkouts', () => {
@@ -923,11 +939,11 @@ describe('WorkloadSourceSection', () => {
     expect(groups.map((g) => g.getAttribute('data-alternative-group'))).toEqual(['repository', 'revision'])
     expect(groups[0].textContent).toContain('Repository')
     expect(groups[0].textContent).toContain('base/image')
-    expect(groups[0].textContent).toContain('image label')
+    expect(groups[0].textContent).toContain("(from the image's labels)")
     expect(groups[1].textContent).toContain('Commit')
     expect(groups[1].textContent).toContain('2222222')
     expect(groups[1].textContent).toContain('3333333')
-    expect(groups[1].textContent).toContain('image DD_GIT_* variable')
+    expect(groups[1].textContent).toContain("(from the image's DD_GIT_* variables)")
   })
 
   it('keeps distinct rows and shows platform badges when the same digest runs on multiple platforms', () => {
