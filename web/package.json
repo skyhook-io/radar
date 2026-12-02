@@ -72,7 +72,7 @@
     "eslint-plugin-react-refresh": "^0.5.7",
     "globals": "^17.14.0",
     "lucide-react": "^1.48.0",
-    "postcss": "^8.5.33",
+    "postcss": "^8.5.34",
     "prettier": "^3.10.1",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
