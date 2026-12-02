@@ -169,14 +169,26 @@ func sameRunningCodeEntry(a, b mcpRunningCodeEntry) bool {
 	return ua == nil || *ua == *ub
 }
 
+func imageMatchesTemplate(img images.ImageSource, tmplImg string) bool {
+	tmplImg = strings.TrimSpace(tmplImg)
+	if tmplImg == "" {
+		return false
+	}
+	if strings.TrimSpace(img.Image) == tmplImg {
+		return true
+	}
+	return strings.Contains(tmplImg, "@") && img.Digest != "" && k8s.SameImageDigest(tmplImg, img.Digest)
+}
+
 // projectMCPRunningCode keeps the containers that run for the workload's
 // lifetime (regular and sidecar); init and ephemeral containers stay in
 // include=source.
 func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode {
 	type slot struct {
-		entry  mcpRunningCodeEntry
-		pods   int
-		newest string
+		entry           mcpRunningCodeEntry
+		pods            int
+		newest          string
+		matchesTemplate bool
 	}
 	var order []string
 	byName := map[string][]*slot{}
@@ -185,6 +197,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 			continue
 		}
 		e := runningCodeEntry(img)
+		matches := imageMatchesTemplate(img, resp.TemplateImages[e.Name])
 		slots, seen := byName[e.Name]
 		if !seen {
 			order = append(order, e.Name)
@@ -197,12 +210,13 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 				}
 				s.pods += img.Pods
 				s.newest = max(s.newest, img.NewestPodAt)
+				s.matchesTemplate = s.matchesTemplate || matches
 				merged = true
 				break
 			}
 		}
 		if !merged {
-			byName[e.Name] = append(slots, &slot{entry: e, pods: img.Pods, newest: img.NewestPodAt})
+			byName[e.Name] = append(slots, &slot{entry: e, pods: img.Pods, newest: img.NewestPodAt, matchesTemplate: matches})
 		}
 	}
 
@@ -214,7 +228,11 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		newest := ""
 		ties := 0
 		allTimed := true
+		matchedSlots := 0
 		for _, s := range slots {
+			if s.matchesTemplate {
+				matchedSlots++
+			}
 			if s.newest == "" {
 				allTimed = false
 				continue
@@ -226,16 +244,31 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 				ties++
 			}
 		}
+		tmplImg := strings.TrimSpace(resp.TemplateImages[name])
+		setter := resp.ImageSetBy[name].Manager
 		for _, s := range slots {
 			if len(out.Containers) >= mcpRunningCodeMaxEntries {
 				out.Omitted++
 				continue
 			}
 			e := s.entry
-			e.SetBy = resp.ImageSetBy[name].Manager
 			if len(slots) > 1 {
 				e.Pods = s.pods
 				e.Newest = allTimed && newest != "" && ties == 1 && s.newest == newest
+			}
+			if setter != "" {
+				// Attach the template's current field manager only to the slot
+				// matching the current template image (and on a mutable-tag
+				// rollout where multiple slots share that tag, only the newest
+				// cohort), never to an older running cohort.
+				switch {
+				case tmplImg != "":
+					if s.matchesTemplate && (matchedSlots == 1 || e.Newest) {
+						e.SetBy = setter
+					}
+				case len(slots) == 1 || e.Newest:
+					e.SetBy = setter
+				}
 			}
 			out.Containers = append(out.Containers, e)
 		}

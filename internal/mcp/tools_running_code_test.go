@@ -318,6 +318,178 @@ func TestProjectMCPRunningCode_SinceAndSetBy(t *testing.T) {
 	}
 }
 
+func TestGetResourceRunningCode_SetByOnlyOnCurrentTemplateCohort(t *testing.T) {
+	isController := true
+	oldImg := "registry.invalid/acme/api:v1"
+	newImg := "registry.invalid/acme/api:v2"
+	oldDigest := "registry.invalid/acme/api@sha256:" + strings.Repeat("1", 64)
+	newDigest := "registry.invalid/acme/api@sha256:" + strings.Repeat("2", 64)
+
+	setAt := metav1.NewTime(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api",
+			UID:       "rc-rollout-dep-uid",
+			ManagedFields: []metav1.ManagedFieldsEntry{{
+				Manager:    "kubectl-set-image",
+				Operation:  metav1.ManagedFieldsOperationUpdate,
+				Time:       &setAt,
+				FieldsType: "FieldsV1",
+				FieldsV1:   &metav1.FieldsV1{Raw: []byte(`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"app\"}":{"f:image":{}}}}}}}`)},
+			}},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: newImg}}},
+			},
+		},
+	}
+	oldRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api-old",
+			UID:       "rc-rollout-rs-old",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: dep.UID, Controller: &isController,
+			}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: oldImg}}}},
+		},
+	}
+	newRS := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api-new",
+			UID:       "rc-rollout-rs-new",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: dep.UID, Controller: &isController,
+			}},
+		},
+		Spec: appsv1.ReplicaSetSpec{
+			Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: newImg}}}},
+		},
+	}
+	oldPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         "prod",
+			Name:              "api-old-1",
+			UID:               "rc-rollout-pod-old",
+			CreationTimestamp: metav1.NewTime(time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "ReplicaSet", Name: oldRS.Name, UID: oldRS.UID, Controller: &isController,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:  "app",
+				Image: oldImg,
+				Env:   []corev1.EnvVar{{Name: "DD_GIT_COMMIT_SHA", Value: strings.Repeat("a", 40)}},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "app",
+				Image:   oldImg,
+				ImageID: oldDigest,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+	newPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace:         "prod",
+			Name:              "api-new-1",
+			UID:               "rc-rollout-pod-new",
+			CreationTimestamp: metav1.NewTime(time.Date(2026, 12, 1, 9, 1, 0, 0, time.UTC)),
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "ReplicaSet", Name: newRS.Name, UID: newRS.UID, Controller: &isController,
+			}},
+		},
+		Spec: corev1.PodSpec{
+			Containers: []corev1.Container{{
+				Name:  "app",
+				Image: newImg,
+				Env:   []corev1.EnvVar{{Name: "DD_GIT_COMMIT_SHA", Value: strings.Repeat("b", 40)}},
+			}},
+		},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:    "app",
+				Image:   newImg,
+				ImageID: newDigest,
+				State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+			}},
+		},
+	}
+
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, oldRS, newRS, oldPod, newPod}, nil)
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	got, raw := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api"})
+	if got.RunningCode == nil || len(got.RunningCode.Containers) != 2 {
+		t.Fatalf("expected 2 mid-rollout slots, got %s", raw)
+	}
+	byCommit := map[string]mcpRunningCodeEntry{}
+	for _, c := range got.RunningCode.Containers {
+		byCommit[c.Commit] = c
+	}
+	oldEntry, okOld := byCommit["aaaaaaa"]
+	newEntry, okNew := byCommit["bbbbbbb"]
+	if !okOld || !okNew {
+		t.Fatalf("expected commits aaaaaaa and bbbbbbb, got %+v", got.RunningCode.Containers)
+	}
+	if oldEntry.SetBy != "" {
+		t.Fatalf("older cohort inherited setBy=%q, want empty (%+v)", oldEntry.SetBy, oldEntry)
+	}
+	if newEntry.SetBy != "kubectl-set-image" || !newEntry.Newest {
+		t.Fatalf("newest template-matching cohort = %+v, want setBy=kubectl-set-image and newest=true", newEntry)
+	}
+}
+
+func TestProjectMCPRunningCode_SetByCohortMatching(t *testing.T) {
+	rev := func(ch string) imagesource.Evidence {
+		return imagesource.Evidence{Revision: &imagesource.Fact{Value: strings.Repeat(ch, 40), Origin: imagesource.OriginProvenance}}
+	}
+
+	t.Run("mutable tag two slots attaches setBy only to newest", func(t *testing.T) {
+		got := projectMCPRunningCode(&server.WorkloadSourceResponse{
+			Images: []images.ImageSource{
+				{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/api:latest", Digest: "ghcr.io/acme/api@sha256:1", Pods: 2, NewestPodAt: "2026-12-01T08:00:00Z", Source: rev("a")},
+				{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/api:latest", Digest: "ghcr.io/acme/api@sha256:2", Pods: 1, NewestPodAt: "2026-12-01T09:00:00Z", Source: rev("b")},
+			},
+			TemplateImages: map[string]string{"app": "ghcr.io/acme/api:latest"},
+			ImageSetBy:     map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller"}},
+		})
+		if len(got.Containers) != 2 {
+			t.Fatalf("containers = %+v", got.Containers)
+		}
+		if got.Containers[0].SetBy != "" {
+			t.Fatalf("older mutable-tag cohort got setBy=%q, want empty", got.Containers[0].SetBy)
+		}
+		if got.Containers[1].SetBy != "argocd-controller" || !got.Containers[1].Newest {
+			t.Fatalf("newest mutable-tag cohort = %+v, want setBy=argocd-controller and newest=true", got.Containers[1])
+		}
+	})
+
+	t.Run("sole surviving old cohort does not inherit new template setBy", func(t *testing.T) {
+		got := projectMCPRunningCode(&server.WorkloadSourceResponse{
+			Images: []images.ImageSource{
+				{Container: "app", Kind: images.ContainerKindContainer, Image: "ghcr.io/acme/api:v1", Digest: "ghcr.io/acme/api@sha256:1", Pods: 2, Source: rev("a")},
+			},
+			TemplateImages: map[string]string{"app": "ghcr.io/acme/api:v2"},
+			ImageSetBy:     map[string]k8s.RunningCodeSetter{"app": {Manager: "kubectl-set-image"}},
+		})
+		if len(got.Containers) != 1 || got.Containers[0].SetBy != "" {
+			t.Fatalf("sole old cohort = %+v, want empty setBy", got.Containers)
+		}
+	})
+}
+
 func TestProjectMCPConfigRevision(t *testing.T) {
 	mgr := resourceid.NewRef("argoproj.io", "Application", "argocd", "shop")
 	cases := []struct {

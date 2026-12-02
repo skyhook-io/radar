@@ -240,6 +240,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	}
 
 	templateContainers, _ := k8s.WorkloadTemplateContainers(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
+	templateImages, _ := k8s.WorkloadTemplateImages(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
 
 	annotateRunningSince(ctx, opts, imgSources, pods, workloadRef, workloadUID)
 	imageSetBy := readCachedImageSetBy(opts.Cache, workloadRef, workloadUID)
@@ -254,6 +255,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 		Deployment:         deployment,
 		DeploymentUnknown:  deploymentUnknown,
 		TemplateContainers: templateContainers,
+		TemplateImages:     templateImages,
 		ImageSetBy:         imageSetBy,
 	}, nil
 }
@@ -272,6 +274,10 @@ type WorkloadSourceResponse struct {
 	// injector. Omitted when the template can't be read (Workflows, Rollouts
 	// that reference another workload).
 	TemplateContainers []string `json:"templateContainers,omitempty"`
+	// TemplateImages maps each template container name to its current declared
+	// image string for internal consumers (e.g. MCP runningCode cohort matching);
+	// not emitted on the REST wire.
+	TemplateImages map[string]string `json:"-"`
 	// ImageSetBy names, per container in the template, the field manager that
 	// owns its image on the workload, captured from managedFields by the
 	// informer transform. Deployments, StatefulSets and DaemonSets only.
