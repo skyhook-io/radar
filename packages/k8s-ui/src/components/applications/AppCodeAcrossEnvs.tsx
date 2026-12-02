@@ -194,6 +194,8 @@ function workloadHasNoPods(w: AppCodeWorkload): boolean {
   );
 }
 
+const STALE_SOURCE_REASON = "source refresh failed; cached code may be out of date";
+
 /** Why one workload pair can't be compared. */
 function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, other: AppCodeEnv): ReasonLine[] {
   if (!w.viewed || !w.other) {
@@ -206,6 +208,10 @@ function unknownPairLines(w: AppCodeWorkloadComparison, viewed: AppCodeEnv, othe
     ...reasonLines([a], `${viewed.env} › `, (x, c) => sameUnknownImages(x, b, c)),
     ...reasonLines([b], `${other.env} › `, (x, c) => sameUnknownImages(a, x, c)),
   ];
+  if (a.stale) lines.push({ where: `${viewed.env} › ${a.workload.name}`, reason: STALE_SOURCE_REASON });
+  else if (viewed.stale) lines.push({ where: viewed.env, reason: STALE_SOURCE_REASON });
+  if (b.stale) lines.push({ where: `${other.env} › ${b.workload.name}`, reason: STALE_SOURCE_REASON });
+  else if (other.stale) lines.push({ where: other.env, reason: STALE_SOURCE_REASON });
   if (workloadHasNoPods(a)) lines.push({ where: `${viewed.env} › ${a.workload.name}`, reason: "no running Pods" });
   if (workloadHasNoPods(b)) lines.push({ where: `${other.env} › ${b.workload.name}`, reason: "no running Pods" });
   if (lines.length > 0) return lines;
@@ -272,7 +278,7 @@ function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv):
   if (sides.some((e) => e.status === "unreadable" || e.commits.length === 0)) return null;
   const staleLines: ReasonLine[] = sides
     .filter((e) => e.stale)
-    .map((e) => ({ where: e.env, reason: "source refresh failed; cached code may be out of date" }));
+    .map((e) => ({ where: e.env, reason: STALE_SOURCE_REASON }));
   if (staleLines.length > 0) {
     return <Explained text="can't compare" lines={staleLines} fallback="Source refresh failed; cached code may be out of date." />;
   }

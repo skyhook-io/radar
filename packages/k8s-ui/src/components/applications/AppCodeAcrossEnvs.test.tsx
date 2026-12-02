@@ -379,6 +379,30 @@ describe('AppEnvironmentsPanel', () => {
     expect(cant?.getAttribute('aria-label')).not.toContain('short SHAs')
   })
 
+  it('says a workload pair cannot be compared because a source snapshot is stale rather than blaming short SHAs', () => {
+    const two = (appKey: string, name: string, staleApi: boolean) => {
+      const a = envInput(appKey, name, SHA_A)
+      const w = envInput(appKey, name, SHA_A)
+      w.workloads[0].workload = { ...w.workloads[0].workload, name: 'worker' }
+      w.workloads[0].source = { ...w.workloads[0].source, workload: { ...w.workloads[0].source.workload, name: 'worker' } }
+      return summarizeEnv({
+        ...a,
+        workloads: [
+          { ...a.workloads[0], ...(staleApi ? { stale: true } : {}) },
+          ...w.workloads,
+        ],
+      })
+    }
+    const el = mount(<AppEnvironmentsPanel envs={[two('s', 'staging', false), two('p', 'prod', true)]} viewedKey="s" envTokens={new Set()} />)
+    const rows = [...el.querySelectorAll('tbody tr')]
+    const apiVerdict = rows.find((tr) => tr.querySelector('td')?.textContent === 'api')?.querySelector('td:last-child [aria-label]')
+    const workerVerdict = rows.find((tr) => tr.querySelector('td')?.textContent === 'worker')?.querySelector('td:last-child [aria-label]')
+    expect(apiVerdict?.getAttribute('aria-label')).toContain('prod › api: source refresh failed; cached code may be out of date')
+    expect(apiVerdict?.getAttribute('aria-label')).not.toContain('short SHAs')
+    expect(workerVerdict?.getAttribute('aria-label')).toContain('prod: source refresh failed; cached code may be out of date')
+    expect(workerVerdict?.getAttribute('aria-label')).not.toContain('short SHAs')
+  })
+
   it('says when the header commit covers only part of the environment', () => {
     const a = envInput('p', 'prod', SHA_A)
     const w = envInput('p', 'prod')
