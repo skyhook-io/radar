@@ -183,7 +183,7 @@ tier role with the namespaces it is bound in.
 {{- fail (printf "%s needs auth.mode=proxy or oidc, or cloud.enabled=true: without sign-in Radar acts as its ServiceAccount and never impersonates anyone, so there is nothing to constrain." $p) -}}
 {{- end -}}
 {{- $tag := toString .Values.image.tag -}}
-{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+" $tag) (semverCompare "<1.23.0-0" $tag) -}}
+{{- if and (regexMatch "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$" $tag) (semverCompare "<1.23.0-0" $tag) -}}
 {{- fail (printf "%s requires Radar 1.23.0 or later, but image.tag pins %s. Unset image.tag to use the chart's version, or pin 1.23.0 or later." $p $tag) -}}
 {{- end -}}
 {{- if not (has (toString $imp.profile) (list "read" "operate")) -}}
@@ -245,7 +245,7 @@ tier role with the namespaces it is bound in.
 {{- $coreOrAll := or (has "" $groups) (has "*" $groups) -}}
 {{- range .resources -}}
 {{- $r := toString . -}}
-{{- if or (and $coreOrAll (contains "*" $r)) (regexMatch "/(exec|attach|portforward|proxy)$" $r) -}}
+{{- if and $coreOrAll (or (eq $r "*") (regexMatch "/(exec|attach|portforward|proxy)$" $r)) -}}
 {{- fail (printf "rbac.additionalRules has a rule on %q: it gives Radar's ServiceAccount pod terminals, port-forward or proxy access outside the ceiling under %s. Use the shell, probes or node-runtime tiers." $r $p) -}}
 {{- end -}}
 {{- end -}}

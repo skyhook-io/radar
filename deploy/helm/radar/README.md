@@ -715,7 +715,7 @@ The read profile is an exact list of what Radar's code reads as a person, kept w
 
 - `auth.kubernetesCredentials: user-token`, or no sign-in and no Radar Cloud.
 - A rule with the verb `impersonate` or a wildcard verb in `rbac.additionalRules` or `extraRules`; any other `impersonate…` verb in `rbac.additionalRules`; an `extraRules` verb that isn't `impersonate-on:user-info:<verb>`.
-- An `rbac.additionalRules` rule on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource of the core group or of every group. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
+- An `rbac.additionalRules` rule in the core group or every group on an `exec`, `attach`, `portforward` or `proxy` subresource, or on every resource. Other `rbac.additionalRules` are Radar's own access and sit outside the ceiling.
 - A `crdGroups` entry that is empty, a wildcard or a built-in group; a `helmRestricted.resources` entry with a wildcard or a subresource.
 - A `clusterScoped` entry naming a built-in namespaced type or a subresource of one.
 - A write, shell, GitOps or node-debug namespace that is Radar's own namespace or outside `rbac.namespaces`.

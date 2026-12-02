@@ -52,6 +52,12 @@ tests:
     asserts:
       - notFailedTemplate: {}
 
+  - it: accepts a tag that only starts like a version
+    set:
+      image.tag: 1.22.0_custom
+    asserts:
+      - notFailedTemplate: {}
+
   - it: accepts a non-release tag
     set:
       image.tag: "main-abc123"
@@ -169,6 +175,34 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "rbac.additionalRules has a rule on \"\\*\""
+
+  - it: refuses a wildcard exec subresource in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["*"]
+          resources: ["*/exec"]
+          verbs: ["get"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule on \"\\*/exec\""
+
+  - it: keeps a CRD subresource named like exec in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets/exec"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: keeps a status wildcard in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["*/status"]
+          verbs: ["get"]
+    asserts:
+      - notFailedTemplate: {}
 
   - it: keeps every resource of a named group in rbac.additionalRules
     set:
