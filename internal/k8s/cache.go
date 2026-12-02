@@ -533,7 +533,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			workloadImageSetters:        workloadImageSetters,
 			generation:                  clusterBuildSequence.Add(1),
 		}
-		runningCode := newRunningCodeTracker(wrapped, state, timeline.CaptureStore(), TimelineClusterContext(conn.ContextName()))
+		runningCode := newRunningCodeTracker(wrapped, state, conn.captureTimeline(), TimelineClusterContext(conn.ContextName()))
 		wrapped.runningCode = runningCode
 		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, runningCode.observeChange, wrapped.notifyObservedChanges))
 		// OnInformersStarted runs synchronously inside NewResourceCache, so

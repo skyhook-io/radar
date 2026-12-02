@@ -184,6 +184,11 @@ func (t *runningCodeTracker) maybeStartReconstruction() {
 	if t.reconstructStarted.Load() || !t.isSynced() || t.coreCache.Load() == nil {
 		return
 	}
+	// Wait until the timeline store is attached rather than burning the startup
+	// pass while the store is still initializing.
+	if t.binding == nil || t.binding.Retired() || t.binding.Store() == nil {
+		return
+	}
 	// ReplicaSets sync in the background after the initial sync; a pass that ran
 	// before them would find no history and never run again.
 	for _, key := range []string{"deployments", "replicasets"} {
@@ -340,8 +345,8 @@ func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deploy
 			return
 		}
 		event := t.buildReconstructedEvent(p.dep, p.change)
-		if err := store.Append(context.Background(), event); err != nil {
-			if !t.binding.Retired() {
+		if err := store.Append(t.ctx, event); err != nil {
+			if t.ctx.Err() == nil && !t.binding.Retired() {
 				log.Printf("[running-code] failed to record rebuilt change for Deployment %s/%s: %v", p.dep.Namespace, p.dep.Name, err)
 			}
 			t.binding.RecordDrop("Deployment", p.dep.Namespace, p.dep.Name, timeline.DropReasonStoreFailed, "update", t.clusterContext)
@@ -372,7 +377,7 @@ func (t *runningCodeTracker) recordedImageChanges(store timeline.EventStore, sco
 		if t.ctx.Err() != nil {
 			return nil, false
 		}
-		events, err := store.Query(context.Background(), opts)
+		events, err := store.Query(t.ctx, opts)
 		if err != nil {
 			return nil, false
 		}

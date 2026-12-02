@@ -387,6 +387,7 @@ func (t *runningCodeTracker) stop() {
 		t.stopped.Store(true)
 		t.cancel()
 	})
+	<-t.done
 }
 
 func (t *runningCodeTracker) observeChange(_ kubernetes.Interface, change ResourceChange, obj, oldObj any) {
@@ -1305,8 +1306,8 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 		job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonStoreDown, "update", job.ClusterContext)
 		return
 	}
-	if err := store.Append(context.Background(), event); err != nil {
-		if !job.Binding.Retired() {
+	if err := store.Append(t.ctx, event); err != nil {
+		if t.ctx.Err() == nil && !job.Binding.Retired() {
 			log.Printf("[running-code] failed to record timeline event for %s %s/%s: %v", job.Root.Kind, job.Root.Namespace, job.Root.Name, err)
 		}
 		job.Binding.RecordDrop(job.Root.Kind, job.Root.Namespace, job.Root.Name, timeline.DropReasonStoreFailed, "update", job.ClusterContext)

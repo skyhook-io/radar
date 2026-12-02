@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -17,7 +19,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	"github.com/skyhook-io/radar/internal/timeline"
 	"github.com/skyhook-io/radar/pkg/imagesource"
@@ -1998,5 +2002,137 @@ func TestRunningCodeTracker_BlockedResolverDoesNotDelayTicker(t *testing.T) {
 	case <-tracker.done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("tracker did not shut down cleanly")
+	}
+}
+
+type blockingAppendStore struct {
+	timeline.EventStore
+	entered chan struct{}
+	exited  atomic.Bool
+	gotCtx  atomic.Bool
+}
+
+func (s *blockingAppendStore) Append(ctx context.Context, event timeline.TimelineEvent) error {
+	if ctx.Done() != nil {
+		s.gotCtx.Store(true)
+	}
+	select {
+	case <-s.entered:
+	default:
+		close(s.entered)
+	}
+	select {
+	case <-ctx.Done():
+		time.Sleep(25 * time.Millisecond)
+		s.exited.Store(true)
+		return ctx.Err()
+	case <-time.After(2 * time.Second):
+		s.exited.Store(true)
+		return errors.New("append context was not cancelled")
+	}
+}
+
+func TestRunningCodeTracker_StopWaitsAndCancelsStoreOps(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+
+	spy := &blockingAppendStore{EventStore: timeline.GetStore(), entered: make(chan struct{})}
+	timeline.SetStoreForTest(spy)
+	binding := timeline.CaptureStore()
+
+	cache := newTestRunningCodeCache(t)
+	var synced atomic.Bool
+	clock := newTestClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+	tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   clock.Now,
+		rollbackCheckInterval: 5 * time.Millisecond,
+	})
+
+	tracker.enqueueJob(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:      "api",
+		OldDigests:     []string{testDigest("a")},
+		NewDigest:      testDigest("b"),
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     clock.Now(),
+		Binding:        binding,
+		ClusterContext: "test-ctx",
+	})
+
+	select {
+	case <-spy.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("store.Append was not called")
+	}
+
+	tracker.stop()
+	if !spy.exited.Load() {
+		t.Fatal("stop() returned before tracker goroutines finished")
+	}
+	if !spy.gotCtx.Load() {
+		t.Fatal("store.Append did not receive tracker's cancellable context")
+	}
+	select {
+	case <-tracker.done:
+	default:
+		t.Fatal("tracker.done was not closed when stop() returned")
+	}
+}
+
+type emptyListRoundTripper struct{}
+
+func (emptyListRoundTripper) RoundTrip(*http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(`{"apiVersion":"v1","kind":"List","items":[]}`)),
+	}, nil
+}
+
+func TestRunningCodeTracker_UsesConnectionTimelineBinding(t *testing.T) {
+	t.Cleanup(ResetTestState)
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+
+	reqClient, err := kubernetes.NewForConfig(&rest.Config{
+		Host:      "http://in-memory.invalid",
+		Transport: emptyListRoundTripper{},
+	})
+	if err != nil {
+		t.Fatalf("NewForConfig: %v", err)
+	}
+	conn := &Connection{
+		clients:     &sharedKubernetesClients{clientset: reqClient, informerClientset: fake.NewClientset()},
+		contextName: "conn-binding-test",
+	}
+	wantBinding := conn.captureTimeline()
+	// Reset global store so timeline.CaptureStore() would return a different binding.
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 100}); err != nil {
+		t.Fatalf("re-InitStore: %v", err)
+	}
+	if timeline.CaptureStore() == wantBinding {
+		t.Fatal("expected global CaptureStore to differ from connection's captured binding")
+	}
+
+	if err := conn.initResourceCache(context.Background()); err != nil {
+		t.Fatalf("initResourceCache: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	cache := conn.ResourceCache()
+	if cache == nil || cache.runningCode == nil {
+		t.Fatal("expected runningCode tracker on cache")
+	}
+	if cache.runningCode.binding != wantBinding {
+		t.Fatalf("tracker binding = %p, want connection's binding %p (global is %p)", cache.runningCode.binding, wantBinding, timeline.CaptureStore())
 	}
 }

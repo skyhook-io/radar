@@ -591,3 +591,48 @@ func TestRunningCodeReconstruct_SkipsChangesOlderThanTheWindow(t *testing.T) {
 		t.Fatalf("a memory store must not take a change from before the window: %+v", rows)
 	}
 }
+
+func TestRunningCodeReconstruct_WaitsUntilStoreAttached(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	timeline.ResetStore()
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+	if binding.Store() != nil {
+		t.Fatal("expected nil store before InitStore")
+	}
+
+	cache := newTestRunningCodeCache(t,
+		reconstructDeployment(),
+		reconstructRS("api-1", "rs-1", 1, reconstructBase, 0, apiContainer("ghcr.io/acme/api:v1")),
+		reconstructRS("api-2", "rs-2", 2, reconstructBase.Add(time.Hour), 2, apiContainer("ghcr.io/acme/api:v2")),
+	)
+	var synced atomic.Bool
+	synced.Store(true)
+	tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   func() time.Time { return reconstructNow },
+		rollbackCheckInterval: 5 * time.Millisecond,
+	})
+	t.Cleanup(tracker.stop)
+
+	// Let several ticks pass while the store is still unattached.
+	time.Sleep(40 * time.Millisecond)
+
+	// Attach the store now; the startup rebuild must run instead of having burned its pass.
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !tracker.reconstructPassDone.Load() {
+		if time.Now().After(deadline) {
+			t.Fatal("reconstruction did not run after store was attached")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	rows := runningCodeRows(t, binding)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 reconstructed row after late store attach: %+v", len(rows), rows)
+	}
+}
