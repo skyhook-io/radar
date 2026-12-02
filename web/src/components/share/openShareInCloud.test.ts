@@ -17,7 +17,13 @@ describe('openShareInCloud', () => {
     expect(seen).toHaveLength(1)
     expect(readOpenRequest(seen[0]!)).toMatchObject({
       entry: 'share',
-      alert: { intent: 'share', kind: 'services', namespace: 'ledger', name: 'cache-lb', context: 'kind-test' },
+      subject: { intent: 'share', kind: 'services', namespace: 'ledger', name: 'cache-lb', context: 'kind-test' },
     })
+  })
+
+  it('opens the general pitch when the context is unknown', () => {
+    window.addEventListener(OPEN_CLOUD_FUNNEL_EVENT, listener)
+    openShareInCloud({ kind: 'Service', namespace: 'ledger', name: 'cache-lb' })
+    expect(readOpenRequest(seen[0]!)).toMatchObject({ entry: 'share', subject: null })
   })
 })

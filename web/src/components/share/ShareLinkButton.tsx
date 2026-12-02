@@ -247,13 +247,21 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
   const capabilities = useCapabilities()
   const clusterInfo = useClusterInfo()
   const clusterConnected = useConnection().connection.state === 'connected'
-  const discovered = useCloudInstallDiscover(capabilities.data?.cloudConnect?.lane === 'driver' && clusterConnected, clusterInfo.data?.context)
-  const clusterUrl = discovered.isError ? undefined : discovered.data?.connected[0]?.clusterUrl
-  const cloudHref = clusterUrl ? cloudViewUrl(clusterUrl, path) : null
+  const lookup = capabilities.data?.cloudConnect?.lane === 'driver' && clusterConnected
+  const discovered = useCloudInstallDiscover(lookup, clusterInfo.data?.context)
+  const connected = discovered.isError ? undefined : discovered.data?.connected[0]
+  const cloudHref = connected?.clusterUrl ? cloudViewUrl(connected.clusterUrl, path) : null
 
   return (
     <div className="relative">
-      {cloudHref ? (
+      {lookup && discovered.isPending ? (
+        // Held still until the lookup answers, so the item a click lands on
+        // is the one that was read.
+        <div role="menuitem" aria-disabled="true" className={clsx(ITEM_CLASS, 'pr-9 cursor-default hover:bg-transparent')}>
+          <span className="block text-sm font-medium text-theme-text-tertiary">Radar Cloud</span>
+          <span className="block text-xs text-theme-text-tertiary">Checking whether this cluster is connected…</span>
+        </div>
+      ) : cloudHref ? (
         <a role="menuitem" href={cloudHref} target="_blank" rel="noopener noreferrer" onClick={onOpenCloud} className={clsx(ITEM_CLASS, 'pr-9')}>
           <span className="flex items-center gap-1.5 text-sm font-medium text-theme-text-primary">
             Open in Radar Cloud <ExternalLink className="h-3 w-3 text-theme-text-tertiary" aria-hidden />
@@ -270,8 +278,19 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
           }}
           className={clsx(ITEM_CLASS, 'pr-9')}
         >
-          <span className="block text-sm font-medium text-theme-text-primary">Get a team link</span>
-          <span className="block text-xs text-theme-text-tertiary">Connect this cluster to Radar Cloud to share any view</span>
+          {connected ? (
+            // Connected, but Radar has no page link for it (another Radar
+            // Cloud, or an id it can't read): the dialog says where to go.
+            <>
+              <span className="block text-sm font-medium text-theme-text-primary">Share from Radar Cloud</span>
+              <span className="block text-xs text-theme-text-tertiary">This cluster is already connected to Radar Cloud</span>
+            </>
+          ) : (
+            <>
+              <span className="block text-sm font-medium text-theme-text-primary">Get a team link</span>
+              <span className="block text-xs text-theme-text-tertiary">Connect this cluster to Radar Cloud to share any view</span>
+            </>
+          )}
         </button>
       )}
       <Tooltip content="Don't show this again" delay={150} position="left" wrapperClassName="absolute right-1.5 top-2">

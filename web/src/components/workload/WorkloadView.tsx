@@ -1413,7 +1413,7 @@ export function WorkloadView({
         expanded={expanded}
         {...rest}
         renderShareAction={() => (
-          <ShareLinkButton path={sharePath} subject={{ kind: apiKind, group: effectiveGroup, namespace, name }} />
+          <ShareLinkButton path={sharePath} subject={{ kind: resource?.kind ?? pluralToKind(apiKind), group: effectiveGroup, namespace, name }} />
         )}
         group={effectiveGroup}
         // Data

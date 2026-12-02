@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   capabilities: undefined as Record<string, unknown> | undefined,
   embedded: false,
   connected: [] as { clusterUrl?: string }[],
+  pending: false,
   discoverEnabled: [] as boolean[],
   copyOk: true,
 }))
@@ -22,7 +23,8 @@ vi.mock('../../api/client', () => ({
   useClusterInfo: () => ({ data: { context: 'kind-test' } }),
   useCloudInstallDiscover: (enabled: boolean) => {
     state.discoverEnabled.push(enabled)
-    return { data: enabled ? { connected: state.connected, partialScan: false } : undefined, isError: false }
+    const pending = enabled && state.pending
+    return { data: enabled && !pending ? { connected: state.connected, partialScan: false } : undefined, isError: false, isPending: pending }
   },
 }))
 vi.mock('../../api/usage-data', () => ({ recordUsageEvent }))
@@ -45,6 +47,7 @@ beforeEach(() => {
   state.capabilities = LOCAL
   state.embedded = false
   state.connected = []
+  state.pending = false
   state.discoverEnabled = []
   state.copyOk = true
   copyText.mockClear()
@@ -143,6 +146,26 @@ describe('ShareLinkButton', () => {
     const link = item('Open in Radar Cloud') as HTMLAnchorElement
     expect(link.getAttribute('href')).toBe('https://cloud.example/c/abc/resources/pods?namespaces=shop&resource=shop%2Fcheckout-0')
     expect(link.getAttribute('target')).toBe('_blank')
+  })
+
+  it('holds the Radar Cloud item still while the lookup runs', async () => {
+    state.pending = true
+    render()
+    await click(trigger())
+    expect(menu()?.textContent).toContain('Checking whether this cluster is connected')
+    expect(menu()?.textContent).not.toContain('Get a team link')
+    expect(menu()?.textContent).not.toContain('Open in Radar Cloud')
+    await click(item('Checking whether this cluster is connected'))
+    expect(openShareInCloud).not.toHaveBeenCalled()
+  })
+
+  it('does not ask a connected cluster without a page link to connect', async () => {
+    state.connected = [{}]
+    render()
+    await click(trigger())
+    expect(menu()?.textContent).not.toContain('Connect this cluster')
+    await click(item('Share from Radar Cloud'))
+    expect(openShareInCloud).toHaveBeenCalledWith(SUBJECT, 'kind-test')
   })
 
   it('asks whether the cluster is connected only once the menu is open', async () => {
