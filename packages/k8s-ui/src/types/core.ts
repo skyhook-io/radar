@@ -188,6 +188,7 @@ export interface CloudConnectCapability {
 export interface FeatureCapabilities {
   gitopsActionCapabilities?: boolean
   ownerAccessGrantReview?: boolean
+  cloudClusterAccess?: boolean
  helmSourceIdentity?: boolean
   helmInventory?: boolean
   datadogRightsizing?: boolean
