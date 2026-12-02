@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -414,9 +415,7 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 				rel.Protects = append(rel.Protects, *ref)
 			}
 		case EdgeReferences:
-			r := *ref
-			r.Label = edge.Label
-			rel.References = append(rel.References, r)
+			rel.References = appendRuleRef(rel.References, *ref, edge.Label)
 		case EdgeConfigures:
 			if source := refForNodeID(edge.Source); source != nil && source.Group == "monitoring.coreos.com" && (source.Kind == "ServiceMonitor" || source.Kind == "PodMonitor") {
 				rel.MonitorTargets = append(rel.MonitorTargets, *ref)
@@ -515,9 +514,7 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 				}
 			}
 		case EdgeReferences:
-			r := *ref
-			r.Label = edge.Label
-			rel.Referrers = append(rel.Referrers, r)
+			rel.Referrers = appendRuleRef(rel.Referrers, *ref, edge.Label)
 		case EdgeConfigures:
 			if isConfigurationDependency(ref) {
 				rel.Dependencies = appendResourceRef(rel.Dependencies, *ref)
@@ -912,6 +909,25 @@ func objectGVK(obj any) (kind, group string) {
 		return gvk.Kind, gvk.Group
 	}
 	return "", ""
+}
+
+// appendRuleRef adds an object a relationship rule links, once per object:
+// when several rules link it, their labels are joined, so no rule's meaning
+// is dropped.
+func appendRuleRef(refs []ResourceRef, candidate ResourceRef, label string) []ResourceRef {
+	for i, ref := range refs {
+		if strings.EqualFold(ref.Kind, candidate.Kind) && ref.Namespace == candidate.Namespace && ref.Name == candidate.Name && ref.Group == candidate.Group {
+			labels := strings.Split(ref.Label, ", ")
+			if label != "" && !slices.Contains(labels, label) {
+				labels = slices.DeleteFunc(append(labels, label), func(l string) bool { return l == "" })
+				slices.Sort(labels)
+				refs[i].Label = strings.Join(labels, ", ")
+			}
+			return refs
+		}
+	}
+	candidate.Label = label
+	return append(refs, candidate)
 }
 
 func appendResourceRef(refs []ResourceRef, candidate ResourceRef) []ResourceRef {

@@ -1454,7 +1454,8 @@ Resources, and to AI agents.
 ### Where links appear
 
 - **Related Resources**: References on the source and Referenced By on the
-  target, named by the rule's label, such as "References · backend". An
+  target, named by the rule's label, such as "References · backend" (both
+  labels when two rules link the same pair). An
   object Radar already lists in another section, such as a ScaledObject
   under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A

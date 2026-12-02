@@ -318,3 +318,36 @@ func TestWalkNeighborhoodFollowsRuleReferences(t *testing.T) {
 		t.Fatalf("from the Service, the app is missing: %+v", sub.Nodes)
 	}
 }
+
+// Two rules linking the same pair keep both meanings: the object is listed
+// once, with both labels.
+func TestRuleReferencesKeepEveryLabelForOnePair(t *testing.T) {
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: primary
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: primary
+  ref: {path: .spec.primary, target: {group: "", kind: Service}}
+- name: fallback
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: fallback
+  ref: {path: .spec.fallback, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCustomFamilies(t, set.Families())
+	app := customTestApp("checkout", "shop", map[string]any{"primary": "checkout-svc", "fallback": "checkout-svc"})
+	svc := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "checkout-svc"}}, "", "Service")
+	s := newProjectionSession(t, app, svc)
+	access := ownership.Unrestricted()
+	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(app), app, nil, nil)
+	if len(rel.References) != 1 || rel.References[0].Label != "fallback, primary" {
+		t.Fatalf("app references = %+v, want the Service once with both labels", rel.References)
+	}
+	rel, _ = RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(svc), svc, nil, nil)
+	if len(rel.Referrers) != 1 || rel.Referrers[0].Label != "fallback, primary" {
+		t.Fatalf("service referrers = %+v, want the app once with both labels", rel.Referrers)
+	}
+}
