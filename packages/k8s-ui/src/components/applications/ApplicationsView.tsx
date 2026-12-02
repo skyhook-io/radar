@@ -143,7 +143,16 @@ function HostSlot({ children }: { children: ReactNode }) {
       onClick={(event) => event.stopPropagation()}
       onKeyDown={(event) => {
         if (event.key === 'Enter' || event.defaultPrevented) event.stopPropagation()
-        else if (ROW_MOVE_KEYS.has(event.key) && event.target instanceof HTMLElement && !isTextEntry(event.target)) event.target.blur()
+        else if (
+          ROW_MOVE_KEYS.has(event.key) &&
+          !event.altKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          event.target instanceof HTMLElement &&
+          !isTextEntry(event.target)
+        ) {
+          event.target.blur()
+        }
       }}
     >
       {children}

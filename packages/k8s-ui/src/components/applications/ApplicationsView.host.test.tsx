@@ -255,4 +255,16 @@ describe('ApplicationsView toolbarLeading', () => {
     act(() => { host.querySelector('[data-testid="following"]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
     expect(onSelect).not.toHaveBeenCalled()
   })
+
+  it('keeps focus on a toolbar button when a modifier key is held with a row-move key', () => {
+    const { host } = show([app('checkout'), app('orders')], {
+      toolbarLeading: <button type="button" data-testid="following">Following</button>,
+    })
+    const btn = host.querySelector<HTMLElement>('[data-testid="following"]')!
+    act(() => btn.focus())
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
+    act(() => { btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', ctrlKey: true, bubbles: true, cancelable: true })) })
+    expect(document.activeElement).toBe(btn)
+  })
 })
