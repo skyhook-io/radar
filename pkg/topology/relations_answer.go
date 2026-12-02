@@ -185,8 +185,9 @@ func (n *neighborhood) edge(from, to resourceid.Ref, e relationEdge) {
 	id := s + "-" + string(e.edge) + "-" + t
 	if e.edge == EdgeReferences && e.label != "" {
 		// Two rules can link the same pair with different meanings; each
-		// keeps its edge so neither label is lost.
-		id += "-" + e.label
+		// keeps its edge so neither label is lost. Node IDs never contain
+		// "#", so the label can't run into the target's ID.
+		id += "#" + e.label
 	}
 	if n.edges[id] {
 		return

@@ -351,3 +351,32 @@ rules:
 		t.Fatalf("service referrers = %+v, want the app once with both labels", rel.Referrers)
 	}
 }
+
+// A label never makes two different targets' edges look alike.
+func TestRuleReferenceLabelsNeverMergeDifferentTargets(t *testing.T) {
+	set, err := custom.Compile([]byte(`
+version: 1
+rules:
+- name: a
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: backup-blue
+  ref: {path: .spec.a, target: {group: "", kind: Service}}
+- name: b
+  source: {group: platform.acme.io, kind: InternalApp}
+  label: blue
+  ref: {path: .spec.b, target: {group: "", kind: Service}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	useCustomFamilies(t, set.Families())
+	app := customTestApp("checkout", "shop", map[string]any{"a": "api", "b": "api-backup"})
+	api := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api"}}, "", "Service")
+	backup := projectionObject(&corev1.Service{ObjectMeta: metav1.ObjectMeta{Namespace: "shop", Name: "api-backup"}}, "", "Service")
+	s := newProjectionSession(t, app, api, backup)
+	access := ownership.Unrestricted()
+	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), projectionRef(app), app, nil, nil)
+	if len(rel.References) != 2 {
+		t.Fatalf("app references = %+v, want both Services", rel.References)
+	}
+}
