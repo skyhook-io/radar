@@ -90,6 +90,7 @@ import {
   uncheckedRoutesSentence,
   EXPOSURE,
   KEV,
+  InsideButton,
   KevBadge,
   KevCount,
   EpssValue,
@@ -102,6 +103,7 @@ import {
   RISK_ORDER,
   SERIOUS_RISKS,
   WorkloadRiskBadge,
+  useTipTarget,
   WorkloadsCell,
   riskLookup,
 } from '../vulnerabilities/parts'
@@ -760,7 +762,7 @@ function Disclosure({ summary, children, flush = false }: { summary: React.React
     <div className="border-b border-theme-border last:border-0">
       <button {...buttonProps} type="button" onClick={() => setOpen(!open)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-theme-hover">
         <CollapseChevron open={open} className="h-4 w-4 shrink-0 text-theme-text-tertiary" />
-        {summary}
+        <InsideButton>{summary}</InsideButton>
       </button>
       <Collapse open={open} id={panelId} mountLazily>
         <div className={clsx('border-t border-theme-border bg-theme-base', flush ? 'py-2' : 'px-3 py-3 pl-10')}>{typeof children === 'function' ? children(open) : children}</div>
@@ -817,6 +819,7 @@ function WorkloadContainers({ containers }: { containers: VulnerabilityWorkload[
   const shown = containers.length > MAX_CONTAINER_LINES ? containers.slice(0, 1) : containers
   const rest = containers.slice(shown.length)
   const restTip = rest.map(containerText).join('. ')
+  const restTarget = useTipTarget(`${rest.length} more containers: ${restTip}`)
   return (
     <ul className="flex min-w-0 flex-col gap-1">
       {shown.map((c) => (
@@ -829,7 +832,7 @@ function WorkloadContainers({ containers }: { containers: VulnerabilityWorkload[
       {rest.length > 0 && (
         <li className="flex text-xs">
           <WithTooltip tip={restTip}>
-            <span className="text-theme-text-tertiary underline decoration-dotted underline-offset-2" tabIndex={0} aria-label={`${rest.length} more containers: ${restTip}`}>
+            <span className="text-theme-text-tertiary underline decoration-dotted underline-offset-2" {...restTarget}>
               and {rest.length} more {rest.length === 1 ? 'container' : 'containers'}
             </span>
           </WithTooltip>

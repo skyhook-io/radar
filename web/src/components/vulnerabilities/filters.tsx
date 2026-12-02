@@ -26,12 +26,20 @@ export function moreFiltersLabel(on: number): string {
 }
 
 const ENABLED = 'input:not([disabled]), button:not([disabled])'
+const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+
+// A checkbox first: a disabled Clear all can't take focus.
+const firstControl = (panel: HTMLElement | null) => panel?.querySelector<HTMLElement>('input:not([disabled])') ?? panel?.querySelector<HTMLElement>(ENABLED) ?? null
 
 /**
  * A chip that opens a panel of filters below it, in the popover the
  * timeline's Kinds filter uses. The panel takes focus when it opens and
  * gives it back to the chip on Escape, Done, or tabbing past either end,
  * since it is drawn at the end of the page rather than after the chip.
+ * A change made in the panel can take away the control that had focus:
+ * Clear all disables itself, and a filter offered only while on drops out
+ * once off. Focus then goes to the panel's first checkbox, or, when the
+ * chip itself goes, to the control before it, rather than to the page.
  */
 function FilterDropdown({ label, active, panelLabel, width = 272, children }: {
   label: string
@@ -71,12 +79,32 @@ function FilterDropdown({ label, active, panelLabel, width = 272, children }: {
   }, [open, width])
 
   const placed = anchor !== null
+  // On a reopen after the exit finished, the panel mounts a render after
+  // open turns true, so this waits for shouldRender too.
   useEffect(() => {
-    if (!open || !placed) return
+    if (!open || !placed || !shouldRender) return
+    firstControl(panelRef.current)?.focus()
+  }, [open, placed, shouldRender])
+
+  const focusInPanel = useRef(false)
+  useLayoutEffect(() => {
+    if (!open) focusInPanel.current = false
     const panel = panelRef.current
-    // A checkbox first: a disabled Clear all can't take focus.
-    ;(panel?.querySelector<HTMLElement>('input:not([disabled])') ?? panel?.querySelector<HTMLElement>(ENABLED))?.focus()
-  }, [open, placed])
+    if (!open || !panel || !focusInPanel.current) return
+    const active = document.activeElement
+    const lost = !active || active === document.body || (panel.contains(active) && active.matches(':disabled'))
+    if (lost) (firstControl(panel) ?? buttonRef.current)?.focus()
+  })
+
+  useLayoutEffect(() => {
+    const root = rootRef.current
+    return () => {
+      if (!root || !(focusInPanel.current || root.contains(document.activeElement))) return
+      const row = Array.from(root.parentElement?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []).filter((el) => !root.contains(el))
+      const before = row.filter((el) => root.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+      ;(before.at(-1) ?? row[0])?.focus()
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) return
@@ -141,6 +169,9 @@ function FilterDropdown({ label, active, panelLabel, width = 272, children }: {
           aria-label={panelLabel}
           inert={!open}
           onKeyDown={onPanelKey}
+          onFocus={() => { focusInPanel.current = true }}
+          // Null when focus goes to nothing, as when its control is removed.
+          onBlur={(e) => { if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) focusInPanel.current = false }}
           style={{ position: 'fixed', left: anchor.left, top: anchor.top, width, ...overlayTransitionStyle(isOpen, 'menu') }}
           className={clsx(
             'z-50 origin-top-left rounded-md border border-theme-border bg-theme-surface shadow-theme-lg',

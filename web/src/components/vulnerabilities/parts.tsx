@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import type { ReactNode } from 'react'
 import { clsx } from 'clsx'
 import { Flame, Globe, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -30,6 +31,24 @@ export const SEVERITIES: { key: VulnerabilitySeverity; label: string; letter: st
 ]
 
 const upper = (s: VulnerabilitySeverity) => s.toUpperCase()
+
+const InsideButtonContext = createContext(false)
+
+/**
+ * Marks content drawn inside a button, such as a row's toggle. A tooltip's
+ * trigger there must not take focus, which nests one control in another and
+ * stops Tab inside the row, nor carry its tip as a label, which would become
+ * part of the button's name. The tip still shows on hover.
+ */
+export function InsideButton({ children }: { children: ReactNode }) {
+  return <InsideButtonContext.Provider value>{children}</InsideButtonContext.Provider>
+}
+
+/** A tooltip trigger's focus and label: none inside a button, where its text alone counts. */
+export function useTipTarget(label?: string): { tabIndex?: number; 'aria-label'?: string } {
+  if (useContext(InsideButtonContext)) return {}
+  return label ? { tabIndex: 0, 'aria-label': label } : { tabIndex: 0 }
+}
 
 export function totalFindings(c: VulnerabilityCounts): number {
   return c.critical + c.high + c.medium + c.low + c.unknown
@@ -266,19 +285,20 @@ export function exposedCountTip(exposed: ExposedWorkload[], exposedTotal: number
  */
 export function ExposedCount({ exposed, total, workloads, unknown }: { exposed?: ExposedWorkload[]; total?: number; workloads?: number; unknown?: boolean }) {
   const Icon = EXPOSURE.icon
+  const tip = total ? exposedCountTip(exposed ?? [], total, workloads) : `${EXPOSURE.unknown}. ${EXPOSURE.unknownTip}`
+  const target = useTipTarget(tip)
   if (!total) {
     if (!unknown) return null
     return (
       <WithTooltip tip={EXPOSURE.unknownTip}>
-        <span className="whitespace-nowrap text-xs text-theme-text-tertiary" tabIndex={0} aria-label={`${EXPOSURE.unknown}. ${EXPOSURE.unknownTip}`}>{EXPOSURE.unknown.toLowerCase()}</span>
+        <span className="whitespace-nowrap text-xs text-theme-text-tertiary" {...target}>{EXPOSURE.unknown.toLowerCase()}</span>
       </WithTooltip>
     )
   }
-  const tip = exposedCountTip(exposed ?? [], total, workloads)
   const text = `${total} exposed`
   return (
     <WithTooltip tip={tip}>
-      <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-theme-text-secondary" tabIndex={0} aria-label={tip}>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-theme-text-secondary" {...target}>
         <Icon className="h-3 w-3 shrink-0" aria-hidden />
         {text}
       </span>
@@ -354,13 +374,13 @@ export function riskBadgeLabel(factors: VulnerabilityRiskFactor[] | undefined, s
 export function RiskBadge({ factors, settings, className }: { factors?: VulnerabilityRiskFactor[]; settings?: RiskyWorkload['settings']; className?: string }) {
   const selected = useContext(RiskContext)?.selected
   const label = riskBadgeLabel(factors, selected)
-  if (!label) return null
   const lines = RISK_ORDER.filter((f) => factors?.includes(f)).map((f) => {
     const { label: name, tip } = RISK_FACTORS[f]
     const said = (settings ?? []).filter((s) => s.factor === f).map((s) => s.message)
     return { f, name, text: said.length > 0 ? `${said.join('. ')}. ${tip}` : tip }
   })
-  const text = `Risk factors: ${lines.map((l) => `${l.name}: ${l.text}`).join(' ')}`
+  const target = useTipTarget(`Risk factors: ${lines.map((l) => `${l.name}: ${l.text}`).join(' ')}`)
+  if (!label) return null
   return (
     <Tooltip
       delay={300}
@@ -370,7 +390,7 @@ export function RiskBadge({ factors, settings, className }: { factors?: Vulnerab
         </ul>
       }
     >
-      <span className={clsx('inline-flex min-w-0 shrink-0 font-sans', className)} tabIndex={0} aria-label={text}>
+      <span className={clsx('inline-flex min-w-0 shrink-0 font-sans', className)} data-risk-badge {...target}>
         <Badge severity="neutral" size="sm" className="min-w-0 whitespace-nowrap">
           <ShieldAlert className="h-3 w-3" aria-hidden />
           <span className="truncate">{label}</span>
@@ -416,13 +436,13 @@ export function WorkloadsCell({ workloads, total, capped = false, exposed, expos
   const count = total ?? distinctWorkloads(workloads).length
   const exposure = !!exposedTotal || !!exposureUnknown
   const shown = `${atLeast ? '≥ ' : ''}${count}`
+  const target = useTipTarget(`${atLeast ? 'At least ' : ''}${count} ${count === 1 ? 'workload' : 'workloads'}: ${names}`)
   return (
     <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs">
       <WithTooltip tip={names}>
         <span
           className={clsx('font-mono font-medium tabular-nums text-theme-text-primary', names && 'underline decoration-dotted underline-offset-2')}
-          tabIndex={names ? 0 : undefined}
-          aria-label={names ? `${atLeast ? 'At least ' : ''}${count} ${count === 1 ? 'workload' : 'workloads'}: ${names}` : undefined}
+          {...(names ? target : {})}
         >
           {shown}
         </span>
@@ -682,10 +702,11 @@ export function kevTip(kev: VulnerabilityKEV): string {
 
 /** The KEV mark on a CVE; absence gets none, and the page says when the catalog is missing. */
 export function KevBadge({ kev }: { kev?: VulnerabilityKEV }) {
+  const target = useTipTarget(kev && `Known exploited. ${kevTip(kev)}`)
   if (!kev) return null
   return (
     <WithTooltip tip={kevTip(kev)}>
-      <span className="inline-flex shrink-0" tabIndex={0} aria-label={`Known exploited. ${kevTip(kev)}`}>
+      <span className="inline-flex shrink-0" {...target}>
         <Badge severity="error" size="sm">{KEV.badge}{kev.ransomwareUse === 'known' ? ' · ransomware' : ''}</Badge>
       </span>
     </WithTooltip>
@@ -694,11 +715,12 @@ export function KevBadge({ kev }: { kev?: VulnerabilityKEV }) {
 
 /** How many of a row's CVEs KEV lists, as a mark beside its counts. */
 export function KevCount({ count, what = 'of these CVEs' }: { count?: number; what?: string }) {
-  if (!count) return null
   const tip = `${count} ${what} ${count === 1 ? 'is' : 'are'} in CISA's Known Exploited Vulnerabilities catalog.`
+  const target = useTipTarget(tip)
+  if (!count) return null
   return (
     <WithTooltip tip={tip}>
-      <span className="inline-flex shrink-0" tabIndex={0} aria-label={tip}>
+      <span className="inline-flex shrink-0" {...target}>
         <Badge severity="error" size="sm">{count} {KEV.badge}</Badge>
       </span>
     </WithTooltip>
@@ -713,17 +735,19 @@ function ordinal(n: number): string {
 
 /** EPSS as a percent with its percentile; "?" when the scores couldn't be loaded. */
 export function EpssValue({ epss, feed }: { epss?: VulnerabilityEPSS; feed?: VulnerabilityFeedStatus }) {
-  if (!feedReady(feed)) {
-    return <WithTooltip tip={feedNote('EPSS', feed) ?? undefined}><span className="text-theme-text-tertiary" tabIndex={0}>?</span></WithTooltip>
-  }
-  if (!epss) return <WithTooltip tip="FIRST scores CVE IDs only, and not this one."><span className="text-theme-text-tertiary" tabIndex={0}>—</span></WithTooltip>
-  const pct = epss.score * 100
+  const pct = (epss?.score ?? 0) * 100
   const label = pct >= 10 ? `${pct.toFixed(0)}%` : pct >= 1 ? `${pct.toFixed(1)}%` : `${pct.toFixed(2)}%`
+  const tip = epss && `EPSS by FIRST: a ${label} chance of exploitation activity in the next 30 days, scored at or above ${Math.floor(epss.percentile * 100)}% of CVEs.`
+  const scored = useTipTarget(tip)
+  const unscored = useTipTarget()
+  if (!feedReady(feed)) {
+    return <WithTooltip tip={feedNote('EPSS', feed) ?? undefined}><span className="text-theme-text-tertiary" {...unscored}>?</span></WithTooltip>
+  }
+  if (!epss) return <WithTooltip tip="FIRST scores CVE IDs only, and not this one."><span className="text-theme-text-tertiary" {...unscored}>—</span></WithTooltip>
   const percentile = ordinal(Math.min(99, Math.floor(epss.percentile * 100)))
-  const tip = `EPSS by FIRST: a ${label} chance of exploitation activity in the next 30 days, scored at or above ${Math.floor(epss.percentile * 100)}% of CVEs.`
   return (
     <WithTooltip tip={tip}>
-      <span className="flex flex-col items-end tabular-nums" tabIndex={0} aria-label={tip}>
+      <span className="flex flex-col items-end tabular-nums" {...scored}>
         <span className="text-theme-text-primary">{label}</span>
         <span className="text-[11px] text-theme-text-tertiary">{percentile} pct</span>
       </span>

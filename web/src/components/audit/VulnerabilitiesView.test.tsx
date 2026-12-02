@@ -103,6 +103,21 @@ const marks = () => container.querySelectorAll('svg[aria-label^="Exposed via"]')
 const rowButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
 const panelLabels = () => Array.from(document.body.querySelectorAll('[role="dialog"] label')).map((l) => l.textContent)
 const check = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+// What a tooltip says, brought up the way a pointer does.
+function tipOf(el: Element): string | undefined {
+  vi.useFakeTimers()
+  try {
+    act(() => { el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1_000) })
+    return document.body.querySelector('[role="tooltip"]')?.textContent ?? undefined
+  } finally {
+    act(() => { el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1_000) })
+    vi.useRealTimers()
+  }
+}
+// Elements Tab stops on inside an element: none may sit inside a row's toggle.
+const tabStops = (el: Element) => Array.from(el.querySelectorAll<HTMLElement>('*')).filter((e) => e.tabIndex >= 0)
 const chip = (prefix: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith(prefix))
 
 beforeEach(() => {
@@ -145,8 +160,8 @@ describe('VulnerabilitiesView', () => {
   it('puts a row\'s workloads on one line, the names on hover, and marks only the exposed one when expanded', () => {
     render('/checks/vulnerabilities?by=image')
     // Collapsed: how many, how many exposed, and no names or per-name marks.
-    const count = container.querySelector('[aria-label^="2 workloads:"]')!
-    expect(count.getAttribute('aria-label')).toBe('2 workloads: web and worker, in 1 namespace')
+    const count = Array.from(rowButtons()[0].querySelectorAll('span.font-mono')).find((e) => e.textContent === '2')!
+    expect(tipOf(count)).toBe('web and worker, in 1 namespace')
     const cell = count.closest('span.flex')!
     expect(cell.textContent).toBe('2·1 exposed')
     expect(marks()).toHaveLength(0)
@@ -193,6 +208,74 @@ describe('VulnerabilitiesView', () => {
     // Escape closes it and gives focus back to the chip.
     act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
     expect(document.activeElement).toBe(chip('Severity: 2'))
+  })
+
+  it('moves focus into the severity panel on every open, and back to its first checkbox after Clear all', () => {
+    render('/checks/vulnerabilities?by=cve&severity=critical')
+    vi.useFakeTimers()
+    try {
+      act(() => chip('Critical')!.click())
+      expect(document.activeElement).toBe(check('Critical'))
+      act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+      // Let the exit finish, so the panel unmounts before the next open.
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull()
+      act(() => chip('Critical')!.click())
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(document.activeElement).toBe(check('Critical'))
+
+      const clear = document.body.querySelector<HTMLButtonElement>('button[aria-label="Clear severities"]')!
+      act(() => clear.focus())
+      act(() => clear.click())
+      expect(urlParams().has('severity')).toBe(false)
+      expect(clear.disabled).toBe(true)
+      expect(document.activeElement).toBe(check('Critical'))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('puts nothing Tab stops on inside a collapsed row\'s toggle, in every view', () => {
+    localStorage.setItem('radar-vulnerability-columns', JSON.stringify(['cve.epss']))
+    const container3 = (name: string) => ({ name, image: `example.com/shop/${name}:1`, scanned: true, counts: { ...zero, critical: 1 } })
+    vi.mocked(useVulnerabilities).mockImplementation((p) => {
+      const data = response(p.view, true, readyIntel)
+      data.images = data.images!.map((i) => ({ ...i, kevCves: 1, riskFactors: ['privileged' as const] }))
+      data.cves = data.cves!.map((c) => ({ ...c, exposureUnknown: true, riskFactors: ['privileged' as const] }))
+      data.fixes = data.fixes!.map((f) => ({ ...f, kevCves: 1, riskFactors: ['privileged' as const] }))
+      data.workloads = data.workloads!.map((w) => ({ ...w, kevCves: 1, riskFactors: ['privileged' as const], containers: [container3('a'), container3('b'), container3('c')] }))
+      data.podRisk = {
+        counts: { privileged: 1, hostAccess: 0, runsAsRoot: 0, mayRunAsRoot: 0, dangerousCapabilities: 0, privilegeEscalation: 0, hostPort: 0 },
+        workloads: data.workloads.map((w) => ({ kind: w.kind, group: w.group, namespace: w.namespace, name: w.name, factors: ['privileged' as const], settings: [] })),
+      }
+      return { data, isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() } as unknown as ReturnType<typeof useVulnerabilities>
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    try {
+      for (const by of ['image', 'fix', 'cve', 'workload']) {
+        act(() => root.render(
+          <QueryClientProvider client={client}>
+            <MemoryRouter key={by} initialEntries={[`/checks/vulnerabilities?by=${by}`]}>
+              <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+            </MemoryRouter>
+          </QueryClientProvider>,
+        ))
+        const rows = rowButtons()
+        expect(rows.length).toBeGreaterThan(0)
+        for (const row of rows) expect(tabStops(row), by).toEqual([])
+        // The row's name is its text, not every tooltip in it.
+        expect(rows[0].textContent).toContain(by === 'workload' ? 'and 2 more containers' : by === 'cve' ? 'KEV' : 'Privileged')
+        for (const row of rows) expect(row.querySelector('[aria-label]:not(svg)'), by).toBeNull()
+        if (by === 'image') {
+          // Expanded, a workload's badge is outside the toggle and takes focus again.
+          act(() => rows[0].click())
+          const expanded = document.getElementById(rows[0].getAttribute('aria-controls')!)!
+          expect(tabStops(expanded).some((e) => e.hasAttribute('data-risk-badge'))).toBe(true)
+        }
+      }
+    } finally {
+      localStorage.removeItem('radar-vulnerability-columns')
+    }
   })
 
   it('reads a shared link\'s severities into the dropdown', () => {
@@ -268,9 +351,10 @@ describe('VulnerabilitiesView', () => {
     act(() => button('Known exploited')!.click())
     expect(urlParams().get('kev')).toBe('1')
     expect(lastParams().kev).toBe(true)
-    const badge = container.querySelector('[aria-label^="Known exploited."]')
-    expect(badge?.getAttribute('aria-label')).toContain('Federal due date')
-    expect(badge?.getAttribute('aria-label')).toContain('Ransomware use: not known')
+    const badge = Array.from(rowButtons()[0].querySelectorAll('.badge-sm')).find((b) => b.textContent === 'KEV')!
+    const tip = tipOf(badge)
+    expect(tip).toContain('Federal due date')
+    expect(tip).toContain('Ransomware use: not known')
     // EPSS is an optional column, off until turned on in Columns.
     expect(container.textContent).not.toContain('94%')
   })

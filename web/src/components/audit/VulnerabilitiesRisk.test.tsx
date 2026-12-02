@@ -95,7 +95,20 @@ const pick = (label: string) => Array.from(document.body.querySelectorAll('[role
 const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
 // The one risk badge in an element: its words, or none.
-const badgesIn = (el: Element) => Array.from(el.querySelectorAll('[aria-label^="Risk factors:"]')).map((m) => m.textContent)
+const badgesIn = (el: Element) => Array.from(el.querySelectorAll('[data-risk-badge]')).map((m) => m.textContent)
+// What a tooltip says, brought up the way a pointer does.
+function tipOf(el: Element): string | undefined {
+  vi.useFakeTimers()
+  try {
+    act(() => { el.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1_000) })
+    return document.body.querySelector('[role="tooltip"]')?.textContent ?? undefined
+  } finally {
+    act(() => { el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true })) })
+    act(() => { vi.advanceTimersByTime(1_000) })
+    vi.useRealTimers()
+  }
+}
 
 beforeEach(() => {
   localStorage.clear()
@@ -139,11 +152,11 @@ describe('risky Pod settings', () => {
     const row = rows()[0]
     expect(badgesIn(row)).toEqual(['Privileged +2'])
     // Gray with a mark: never a status colour.
-    const badge = row.querySelector('[aria-label^="Risk factors:"] .badge-sm')!
+    const badge = row.querySelector('[data-risk-badge] .badge-sm')!
     expect(badge.className).toContain('text-theme-text-secondary')
     expect(badge.querySelector('svg')).not.toBeNull()
     // Its tooltip lists every factor, not only the one it names.
-    const label = row.querySelector('[aria-label^="Risk factors:"]')!.getAttribute('aria-label')!
+    const label = tipOf(badge)!
     expect(label).toContain('Privileged: ')
     expect(label).toContain('May run as root: ')
     expect(label).toContain('Host port: ')
@@ -160,7 +173,7 @@ describe('risky Pod settings', () => {
 
   it('puts the risk badge on the one-line workloads cell', () => {
     render('/checks/vulnerabilities?by=image')
-    const cell = rows()[0].querySelector('[aria-label^="2 workloads:"]')!.closest('span.flex')!
+    const cell = Array.from(rows()[0].querySelectorAll('span.font-mono')).find((e) => e.textContent === '2')!.closest('span.flex')!
     expect(badgesIn(cell)).toEqual(['Privileged +2'])
   })
 

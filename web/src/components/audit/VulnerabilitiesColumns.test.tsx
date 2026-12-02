@@ -253,11 +253,29 @@ describe('More filters', () => {
   it('clears only its own filters with Clear all', () => {
     render('/checks/vulnerabilities?by=image&eol=1&fixable=1&severity=critical&q=nginx')
     openMore()
-    act(() => Array.from(document.body.querySelectorAll('button')).find((b) => b.getAttribute('aria-label') === 'Clear more filters')!.click())
+    const clear = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.getAttribute('aria-label') === 'Clear more filters')!
+    act(() => clear.focus())
+    act(() => clear.click())
     expect(urlParams().has('eol')).toBe(false)
     expect(urlParams().has('fixable')).toBe(false)
     expect(urlParams().get('severity')).toBe('critical')
     expect(urlParams().get('q')).toBe('nginx')
+    // The button disables itself, so focus goes to the panel's first checkbox.
+    expect(document.activeElement).toBe(panelCheck('Fix available'))
+  })
+
+  it('hands focus to the chip before it when Clear all takes away the last filter More filters offers', () => {
+    // By fix offers only the end-of-life filter, and only while a link sets it.
+    render('/checks/vulnerabilities?by=fix&eol=1', 0)
+    openMore()
+    const clear = Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.getAttribute('aria-label') === 'Clear more filters')!
+    act(() => clear.focus())
+    act(() => clear.click())
+    expect(urlParams().has('eol')).toBe(false)
+    expect(moreChip()).toBeUndefined()
+    const severity = Array.from(container.querySelectorAll('button[aria-haspopup="dialog"]')).find((b) => b.textContent === 'Severity')
+    expect(severity).toBeDefined()
+    expect(document.activeElement).toBe(severity)
   })
 
   it('shows a link\'s end-of-life filter as on, with no menu item to hide it', () => {
