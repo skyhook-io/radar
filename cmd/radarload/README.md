@@ -65,8 +65,9 @@ QPS is combined across workers. A slot without a free worker is dropped and
 counted, with no growing queue. Compare achieved QPS, drops and errors alongside
 latency; overload can change the successful request mix. Latencies include full
 body consumption and errors, including in-flight requests canceled at run end.
-SSE consumers discard arbitrarily large frames, count dispatched data events,
-and reconnect after errors. The tool does **not** mutate the cluster: a quiet
+SSE consumers ask for topology frames (`?topology=1`, as the Topology screen
+does), discard arbitrarily large frames, count dispatched data events, and
+reconnect after errors. The tool does **not** mutate the cluster: a quiet
 cluster has fewer change-driven topology broadcasts. Keep the external change
 workload fixed when comparing builds.
 

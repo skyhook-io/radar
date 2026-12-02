@@ -12,7 +12,7 @@ func TestLocalTCPHandlerCloudModeExposesExactHealthOnly(t *testing.T) {
 	handler := localTCPHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reached = append(reached, r.URL.Path)
 		w.WriteHeader(http.StatusNoContent)
-	}))
+	}), http.NotFoundHandler())
 
 	for _, tc := range []struct {
 		path string
@@ -47,7 +47,7 @@ func TestLocalTCPHandlerNonCloudPreservesApplication(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "false")
 	handler := localTCPHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
-	}))
+	}), http.NotFoundHandler())
 
 	for _, path := range []string{"/api/health", "/auth/login", "/api/topology", "/"} {
 		req := httptest.NewRequest(http.MethodGet, path, nil)

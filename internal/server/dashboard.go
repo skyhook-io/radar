@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -193,6 +194,10 @@ type DashboardMetrics struct {
 	// from metrics-server. When false, only RequestsMillis/CapacityMillis are
 	// meaningful — usage fields are zero.
 	UsageAvailable bool `json:"usageAvailable"`
+	// RequestsNamespaces names the namespaces whose pods were summed into
+	// RequestsMillis/RequestPercent. Omitted when requests cover the whole
+	// cluster (matching usage and capacity).
+	RequestsNamespaces *resourceapi.NameSet `json:"requestsNamespaces,omitempty"`
 }
 
 type MetricSummary struct {
@@ -1373,10 +1378,6 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 	// computation (node_metrics.go). Namespace scoping keeps restricted users
 	// from seeing aggregate totals of namespaces they can't read.
 	cr := computeCapacityRequests(nodes, readscope.ListPodsScoped(cache.Pods(), allowedNamespaces))
-	cpuCapacityMillis := cr.cpuCapMillis
-	memCapacityBytes := cr.memCapBytes
-	cpuRequestsMillis := cr.cpuReqMillis
-	memRequestsBytes := cr.memReqBytes
 
 	// Live usage from metrics-server — best-effort. Query via raw REST to avoid
 	// adding k8s.io/metrics dependency; metrics-server forwards impersonation
@@ -1384,29 +1385,15 @@ func (s *Server) getDashboardMetrics(ctx context.Context, allowedNamespaces []st
 	// missing, forbidden, or slow metrics-server leaves usageAvailable false
 	// rather than discarding the capacity/request data computed above.
 	cpuUsageMillis, memUsageBytes, usageAvailable := s.fetchNodeUsage(ctx)
+	cpu, mem := buildMetricSummaries(cr, cpuUsageMillis, memUsageBytes)
 
-	metrics := &DashboardMetrics{UsageAvailable: usageAvailable}
-	if cpuCapacityMillis > 0 {
-		metrics.CPU = &MetricSummary{
-			UsageMillis:    cpuUsageMillis,
-			RequestsMillis: cpuRequestsMillis,
-			CapacityMillis: cpuCapacityMillis,
-			UsagePercent:   int(cpuUsageMillis * 100 / cpuCapacityMillis),
-			RequestPercent: int(cpuRequestsMillis * 100 / cpuCapacityMillis),
-		}
+	metrics := &DashboardMetrics{
+		CPU:            cpu,
+		Memory:         mem,
+		UsageAvailable: usageAvailable,
 	}
-	if memCapacityBytes > 0 {
-		// Convert bytes to MiB for the "millis" fields (repurposed as MiB)
-		memUsageMiB := memUsageBytes / (1024 * 1024)
-		memRequestsMiB := memRequestsBytes / (1024 * 1024)
-		memCapacityMiB := memCapacityBytes / (1024 * 1024)
-		metrics.Memory = &MetricSummary{
-			UsageMillis:    memUsageMiB,
-			RequestsMillis: memRequestsMiB,
-			CapacityMillis: memCapacityMiB,
-			UsagePercent:   int(memUsageMiB * 100 / memCapacityMiB),
-			RequestPercent: int(memRequestsMiB * 100 / memCapacityMiB),
-		}
+	if cpu != nil || mem != nil {
+		metrics.RequestsNamespaces = requestsScopeNamespaces(cache, allowedNamespaces)
 	}
 
 	return metrics
@@ -1577,6 +1564,15 @@ type DashboardNetworkPolicyCoverage struct {
 	// Workloads left out of TotalWorkloads, so the card can say what it skipped.
 	IgnoredNamespaceWorkloads int `json:"ignoredNamespaceWorkloads,omitempty"`
 	HostNetworkWorkloads      int `json:"hostNetworkWorkloads,omitempty"`
+	// The kinds the counted policies are, so the card can open the one list
+	// that holds them all when there is only one.
+	PolicyKinds []DashboardPolicyKind `json:"policyKinds,omitempty"`
+}
+
+// DashboardPolicyKind is one policy API: its Kubernetes kind and API group.
+type DashboardPolicyKind struct {
+	Kind  string `json:"kind"`
+	Group string `json:"group"`
 }
 
 type npSelector struct {
@@ -1593,6 +1589,9 @@ type dashboardCalicoPolicy struct {
 	policy     *unstructured.Unstructured
 	matcher    *netpol.CalicoPolicyMatcher
 	definition topology.CalicoPolicyKind
+	// group is the API group the policy was read from, which a listed item's
+	// own apiVersion may leave out.
+	group string
 	// previewsProtection is false for the staged actions that describe removing
 	// or ignoring a policy rather than adding one.
 	previewsProtection bool
@@ -1790,6 +1789,7 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 							policy:             policy,
 							matcher:            netpol.CompileCalicoPolicyMatcher(policy),
 							definition:         definition,
+							group:              group,
 							previewsProtection: !definition.Staged || netpol.CalicoStagedActionPreviewsProtection(policy),
 							stagesRemoval:      definition.Staged && netpol.CalicoStagedActionStagesRemoval(policy),
 						})
@@ -1957,6 +1957,7 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 	}
 
 	return &DashboardNetworkPolicyCoverage{
+		PolicyKinds:               dashboardPolicyKinds(allNPs, calicoPolicies),
 		TotalPolicies:             len(allNPs) + len(calicoPolicies),
 		StagedPolicies:            stagedPolicies,
 		CoveredWorkloads:          len(covered),
@@ -1965,6 +1966,28 @@ func (s *Server) getDashboardNetworkPolicyCoverage(r *http.Request, cache *k8s.R
 		IgnoredNamespaceWorkloads: ignoredNamespaceWorkloads,
 		HostNetworkWorkloads:      hostNetworkWorkloads,
 	}
+}
+
+func dashboardPolicyKinds(nps []npSelector, calico []dashboardCalicoPolicy) []DashboardPolicyKind {
+	seen := make(map[DashboardPolicyKind]struct{})
+	for _, np := range nps {
+		if np.cilium {
+			seen[DashboardPolicyKind{Kind: "CiliumNetworkPolicy", Group: "cilium.io"}] = struct{}{}
+		} else {
+			seen[DashboardPolicyKind{Kind: "NetworkPolicy", Group: "networking.k8s.io"}] = struct{}{}
+		}
+	}
+	for _, policy := range calico {
+		seen[DashboardPolicyKind{Kind: policy.definition.Kind, Group: policy.group}] = struct{}{}
+	}
+	kinds := make([]DashboardPolicyKind, 0, len(seen))
+	for kind := range seen {
+		kinds = append(kinds, kind)
+	}
+	slices.SortFunc(kinds, func(a, b DashboardPolicyKind) int {
+		return cmp.Or(cmp.Compare(a.Group, b.Group), cmp.Compare(a.Kind, b.Kind))
+	})
+	return kinds
 }
 
 // DashboardAudit is the audit summary in the dashboard response.

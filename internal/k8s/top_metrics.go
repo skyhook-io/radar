@@ -651,24 +651,68 @@ func controllerTopOwner(refs []metav1.OwnerReference) (group, kind, name string)
 // the object itself. Returns empty strings when there is no controller owner or
 // the object can't be resolved.
 func workloadControllerOwner(cache *ResourceCache, kind, namespace, name string) (group, ownerKind, ownerName string) {
-	if cache == nil {
+	if kind != "ReplicaSet" && kind != "Job" {
 		return "", "", ""
+	}
+	refs, _ := cachedOwnerRefs(cache, kind, namespace, name)
+	return controllerTopOwner(refs)
+}
+
+// CachedWorkloadTopOwner resolves a ReplicaSet, StatefulSet, DaemonSet or Job
+// held in the cache to the workload its pods belong to, the way TopOwnerForPod
+// does for a pod: a ReplicaSet or Job to its controller (a Deployment, a
+// CronJob) when it has one, anything else to itself. ok is false when the
+// object is not in the cache.
+func CachedWorkloadTopOwner(cache *ResourceCache, kind, namespace, name string) (*TopOwnerInfo, bool) {
+	refs, ok := cachedOwnerRefs(cache, kind, namespace, name)
+	if !ok {
+		return nil, false
+	}
+	if kind == "ReplicaSet" || kind == "Job" {
+		if group, ownerKind, ownerName := controllerTopOwner(refs); ownerKind != "" {
+			return &TopOwnerInfo{Group: group, Kind: ownerKind, Name: ownerName}, true
+		}
+	}
+	group := "apps"
+	if kind == "Job" {
+		group = "batch"
+	}
+	return &TopOwnerInfo{Group: group, Kind: kind, Name: name}, true
+}
+
+// cachedOwnerRefs returns the owner references of a cached workload object,
+// and whether the cache holds it.
+func cachedOwnerRefs(cache *ResourceCache, kind, namespace, name string) ([]metav1.OwnerReference, bool) {
+	if cache == nil {
+		return nil, false
 	}
 	switch kind {
 	case "ReplicaSet":
 		if l := cache.ReplicaSets(); l != nil {
 			if rs, err := l.ReplicaSets(namespace).Get(name); err == nil && rs != nil {
-				return controllerTopOwner(rs.OwnerReferences)
+				return rs.OwnerReferences, true
+			}
+		}
+	case "StatefulSet":
+		if l := cache.StatefulSets(); l != nil {
+			if ss, err := l.StatefulSets(namespace).Get(name); err == nil && ss != nil {
+				return ss.OwnerReferences, true
+			}
+		}
+	case "DaemonSet":
+		if l := cache.DaemonSets(); l != nil {
+			if ds, err := l.DaemonSets(namespace).Get(name); err == nil && ds != nil {
+				return ds.OwnerReferences, true
 			}
 		}
 	case "Job":
 		if l := cache.Jobs(); l != nil {
 			if job, err := l.Jobs(namespace).Get(name); err == nil && job != nil {
-				return controllerTopOwner(job.OwnerReferences)
+				return job.OwnerReferences, true
 			}
 		}
 	}
-	return "", "", ""
+	return nil, false
 }
 
 func topOwnerForPod(pod *corev1.Pod) *TopOwnerInfo {

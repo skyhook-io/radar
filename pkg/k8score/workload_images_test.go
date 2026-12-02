@@ -5,14 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
+	appsv1 "k8s.io/api/apps/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/util/strategicpatch"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	clienttesting "k8s.io/client-go/testing"
@@ -522,5 +525,271 @@ func TestValidateImageUpdates(t *testing.T) {
 				t.Fatalf("error = %v, want ErrInvalidImageUpdate", err)
 			}
 		})
+	}
+}
+
+func TestInspectNativeWorkloadImages(t *testing.T) {
+	dep := imageWorkload("apps/v1", "Deployment", "prod", "web",
+		[]any{imageContainer("app", "repo/app:v1")},
+		[]any{imageContainer("init", "repo/init:v1")},
+	)
+	inv, err := InspectNativeWorkloadImages(dep)
+	if err != nil {
+		t.Fatalf("InspectNativeWorkloadImages(Deployment): %v", err)
+	}
+	if len(inv.Containers) != 2 || inv.Behavior.Type != "rolling" || inv.Target.Resource != "deployments" {
+		t.Fatalf("inventory = %+v", inv)
+	}
+
+	// Rejects Rollout and unknown kinds.
+	ro := imageWorkload("argoproj.io/v1alpha1", "Rollout", "prod", "web",
+		[]any{imageContainer("app", "repo/app:v1")}, nil)
+	if _, err := InspectNativeWorkloadImages(ro); !errors.Is(err, ErrUnsupportedImageWorkload) {
+		t.Fatalf("Rollout err = %v, want ErrUnsupportedImageWorkload", err)
+	}
+	job := imageWorkload("batch/v1", "Job", "prod", "run",
+		[]any{imageContainer("job", "busybox:1.36")}, nil)
+	if _, err := InspectNativeWorkloadImages(job); !errors.Is(err, ErrUnsupportedImageWorkload) {
+		t.Fatalf("Job err = %v, want ErrUnsupportedImageWorkload", err)
+	}
+
+	// Rejects terminating workload.
+	now := metav1.Now()
+	dep.SetDeletionTimestamp(&now)
+	if _, err := InspectNativeWorkloadImages(dep); !errors.Is(err, ErrImageWorkloadTerminating) {
+		t.Fatalf("terminating err = %v, want ErrImageWorkloadTerminating", err)
+	}
+}
+
+func TestBuildWorkloadImagesStrategicMergePatch(t *testing.T) {
+	// Preserves caller order within containers and initContainers (no lexical sort).
+	body, err := BuildWorkloadImagesStrategicMergePatch("uid-1", "42", []WorkloadContainerImage{
+		{Type: WorkloadContainerTypeInit, Name: "zeta-init", Image: "repo/zeta:v2"},
+		{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "repo/sidecar:v2"},
+		{Type: WorkloadContainerTypeRegular, Name: "app", Image: "repo/app:v2"},
+		{Type: WorkloadContainerTypeInit, Name: "alpha-init", Image: "repo/alpha:v2"},
+	})
+	if err != nil {
+		t.Fatalf("BuildWorkloadImagesStrategicMergePatch: %v", err)
+	}
+	want := `{"metadata":{"resourceVersion":"42","uid":"uid-1"},"spec":{"template":{"spec":{"containers":[{"image":"repo/sidecar:v2","name":"sidecar"},{"image":"repo/app:v2","name":"app"}],"initContainers":[{"image":"repo/zeta:v2","name":"zeta-init"},{"image":"repo/alpha:v2","name":"alpha-init"}]}}}}`
+	if string(body) != want {
+		t.Fatalf("patch =\n%s\nwant:\n%s", body, want)
+	}
+
+	// Regular-only omits initContainers cleanly.
+	regularOnly, err := BuildWorkloadImagesStrategicMergePatch("uid-1", "42", []WorkloadContainerImage{
+		{Type: WorkloadContainerTypeRegular, Name: "app", Image: "repo/app:v2"},
+	})
+	if err != nil {
+		t.Fatalf("regular-only patch: %v", err)
+	}
+	if strings.Contains(string(regularOnly), "initContainers") {
+		t.Fatalf("regular-only patch unexpectedly included initContainers: %s", regularOnly)
+	}
+
+	// Rejects missing preconditions, empty updates, unknown type, or duplicate.
+	for _, tc := range []struct {
+		name    string
+		uid, rv string
+		updates []WorkloadContainerImage
+	}{
+		{"missing_uid", "", "42", []WorkloadContainerImage{{Type: WorkloadContainerTypeRegular, Name: "app", Image: "a:2"}}},
+		{"missing_rv", "uid-1", "", []WorkloadContainerImage{{Type: WorkloadContainerTypeRegular, Name: "app", Image: "a:2"}}},
+		{"empty_updates", "uid-1", "42", nil},
+		{"bad_type", "uid-1", "42", []WorkloadContainerImage{{Type: "ephemeralContainer", Name: "app", Image: "a:2"}}},
+		{"duplicate", "uid-1", "42", []WorkloadContainerImage{
+			{Type: WorkloadContainerTypeRegular, Name: "app", Image: "a:2"},
+			{Type: WorkloadContainerTypeRegular, Name: "app", Image: "a:3"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := BuildWorkloadImagesStrategicMergePatch(tc.uid, tc.rv, tc.updates); !errors.Is(err, ErrInvalidImageUpdate) {
+				t.Fatalf("err = %v, want ErrInvalidImageUpdate", err)
+			}
+		})
+	}
+}
+
+func TestBuildWorkloadImagesStrategicMergePatchRealKubernetesMergePreservesOrder(t *testing.T) {
+	for _, tc := range []struct {
+		kind  string
+		typed any
+	}{
+		{"Deployment", &appsv1.Deployment{}},
+		{"StatefulSet", &appsv1.StatefulSet{}},
+		{"DaemonSet", &appsv1.DaemonSet{}},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			liveObj := imageWorkload("apps/v1", tc.kind, "prod", "web",
+				[]any{
+					imageContainer("sidecar", "repo/sidecar:v1"),
+					imageContainer("app", "repo/app:v1"),
+				},
+				[]any{
+					map[string]any{"name": "zeta-setup", "image": "repo/zeta:v1", "command": []any{"/bin/setup"}},
+					map[string]any{"name": "mid-check", "image": "repo/mid:v1"},
+					map[string]any{"name": "alpha-migrate", "image": "repo/alpha:v1", "args": []any{"--up"}},
+				},
+			)
+			liveObj.SetUID("uid-1")
+			liveObj.SetResourceVersion("42")
+			liveJSON, err := json.Marshal(liveObj.Object)
+			if err != nil {
+				t.Fatalf("marshal live object: %v", err)
+			}
+
+			// Live-ordered patch editing two non-alphabetical initContainers (skipping mid-check) and one container.
+			patch, err := BuildWorkloadImagesStrategicMergePatch("uid-1", "42", []WorkloadContainerImage{
+				{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "repo/sidecar:v2"},
+				{Type: WorkloadContainerTypeInit, Name: "zeta-setup", Image: "repo/zeta:v2"},
+				{Type: WorkloadContainerTypeInit, Name: "alpha-migrate", Image: "repo/alpha:v2"},
+			})
+			if err != nil {
+				t.Fatalf("BuildWorkloadImagesStrategicMergePatch: %v", err)
+			}
+
+			mergedJSON, err := strategicpatch.StrategicMergePatch(liveJSON, patch, tc.typed)
+			if err != nil {
+				t.Fatalf("StrategicMergePatch: %v", err)
+			}
+			var mergedObj unstructured.Unstructured
+			if err := json.Unmarshal(mergedJSON, &mergedObj.Object); err != nil {
+				t.Fatalf("unmarshal merged: %v", err)
+			}
+
+			wantInventory := []WorkloadContainerImage{
+				{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "repo/sidecar:v2"},
+				{Type: WorkloadContainerTypeRegular, Name: "app", Image: "repo/app:v1"},
+				{Type: WorkloadContainerTypeInit, Name: "zeta-setup", Image: "repo/zeta:v2"},
+				{Type: WorkloadContainerTypeInit, Name: "mid-check", Image: "repo/mid:v1"},
+				{Type: WorkloadContainerTypeInit, Name: "alpha-migrate", Image: "repo/alpha:v2"},
+			}
+			gotInventory, err := inventoryContainerImages(&mergedObj, []string{"spec", "template"})
+			if err != nil {
+				t.Fatalf("inventoryContainerImages: %v", err)
+			}
+			if !slices.Equal(gotInventory, wantInventory) {
+				t.Fatalf("merged inventory =\n%+v\nwant:\n%+v", gotInventory, wantInventory)
+			}
+			if !ConfirmWorkloadImagesStored(&mergedObj, "uid-1", tc.kind, "prod", "web", wantInventory) {
+				t.Fatal("ConfirmWorkloadImagesStored rejected valid order-preserving merge")
+			}
+
+			// Verify extra fields on patched initContainers were preserved by SMP.
+			inits, _, _ := unstructured.NestedSlice(mergedObj.Object, "spec", "template", "spec", "initContainers")
+			firstInit := inits[0].(map[string]any)
+			if cmds, ok := firstInit["command"].([]any); !ok || len(cmds) != 1 || cmds[0] != "/bin/setup" {
+				t.Fatalf("zeta-setup command lost after SMP: %#v", firstInit)
+			}
+
+			// Regression proof: passing alphabetically sorted init updates to real SMP reorders initContainers
+			// and ConfirmWorkloadImagesStored fails closed on the reordered result.
+			badPatch, err := BuildWorkloadImagesStrategicMergePatch("uid-1", "42", []WorkloadContainerImage{
+				{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "repo/sidecar:v2"},
+				{Type: WorkloadContainerTypeInit, Name: "alpha-migrate", Image: "repo/alpha:v2"},
+				{Type: WorkloadContainerTypeInit, Name: "zeta-setup", Image: "repo/zeta:v2"},
+			})
+			if err != nil {
+				t.Fatalf("BuildWorkloadImagesStrategicMergePatch(bad order): %v", err)
+			}
+			reorderedJSON, err := strategicpatch.StrategicMergePatch(liveJSON, badPatch, tc.typed)
+			if err != nil {
+				t.Fatalf("StrategicMergePatch(bad order): %v", err)
+			}
+			var reorderedObj unstructured.Unstructured
+			if err := json.Unmarshal(reorderedJSON, &reorderedObj.Object); err != nil {
+				t.Fatalf("unmarshal reordered: %v", err)
+			}
+			reorderedInv, err := inventoryContainerImages(&reorderedObj, []string{"spec", "template"})
+			if err != nil {
+				t.Fatalf("inventoryContainerImages(reordered): %v", err)
+			}
+			if slices.Equal(reorderedInv, wantInventory) {
+				t.Fatalf("expected alphabetical patch order to reorder live initContainers, got unchanged %+v", reorderedInv)
+			}
+			if ConfirmWorkloadImagesStored(&reorderedObj, "uid-1", tc.kind, "prod", "web", wantInventory) {
+				t.Fatal("ConfirmWorkloadImagesStored unexpectedly confirmed reordered initContainers")
+			}
+		})
+	}
+}
+
+func TestConfirmWorkloadImagesStored(t *testing.T) {
+	dep := imageWorkload("apps/v1", "Deployment", "prod", "web",
+		[]any{imageContainer("app", "repo/app:v2"), imageContainer("sidecar", "repo/sidecar:v1")},
+		[]any{imageContainer("zeta", "repo/zeta:v2"), imageContainer("mid", "repo/mid:v1"), imageContainer("alpha", "repo/alpha:v2")},
+	)
+	dep.SetUID("uid-1")
+
+	want := []WorkloadContainerImage{
+		{Type: WorkloadContainerTypeRegular, Name: "app", Image: "repo/app:v2"},
+		{Type: WorkloadContainerTypeRegular, Name: "sidecar", Image: "repo/sidecar:v1"},
+		{Type: WorkloadContainerTypeInit, Name: "zeta", Image: "repo/zeta:v2"},
+		{Type: WorkloadContainerTypeInit, Name: "mid", Image: "repo/mid:v1"},
+		{Type: WorkloadContainerTypeInit, Name: "alpha", Image: "repo/alpha:v2"},
+	}
+	if !ConfirmWorkloadImagesStored(dep, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("exact stored images and order did not confirm")
+	}
+	if ConfirmWorkloadImagesStored(dep, "uid-other", "Deployment", "prod", "web", want) {
+		t.Fatal("mismatched UID unexpectedly confirmed")
+	}
+	if ConfirmWorkloadImagesStored(dep, "uid-1", "StatefulSet", "prod", "web", want) {
+		t.Fatal("mismatched Kind unexpectedly confirmed")
+	}
+
+	// Admission rewrite on an updated container must NOT confirm.
+	rewritten := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(rewritten.Object,
+		[]any{imageContainer("app", "mirror.internal/repo/app:v2"), imageContainer("sidecar", "repo/sidecar:v1")},
+		"spec", "template", "spec", "containers")
+	if ConfirmWorkloadImagesStored(rewritten, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("admission-rewritten updated image unexpectedly confirmed")
+	}
+
+	// Admission rewrite on an untouched container must NOT confirm.
+	untouchedRewritten := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(untouchedRewritten.Object,
+		[]any{imageContainer("app", "repo/app:v2"), imageContainer("sidecar", "mirror.internal/repo/sidecar:v1")},
+		"spec", "template", "spec", "containers")
+	if ConfirmWorkloadImagesStored(untouchedRewritten, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("admission-rewritten untouched image unexpectedly confirmed")
+	}
+
+	// Reordered initContainers must NOT confirm.
+	reorderedInits := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(reorderedInits.Object,
+		[]any{imageContainer("mid", "repo/mid:v1"), imageContainer("alpha", "repo/alpha:v2"), imageContainer("zeta", "repo/zeta:v2")},
+		"spec", "template", "spec", "initContainers")
+	if ConfirmWorkloadImagesStored(reorderedInits, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("reordered initContainers unexpectedly confirmed")
+	}
+
+	// Reordered regular containers must NOT confirm.
+	reorderedContainers := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(reorderedContainers.Object,
+		[]any{imageContainer("sidecar", "repo/sidecar:v1"), imageContainer("app", "repo/app:v2")},
+		"spec", "template", "spec", "containers")
+	if ConfirmWorkloadImagesStored(reorderedContainers, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("reordered containers unexpectedly confirmed")
+	}
+
+	// Injected extra container must NOT confirm.
+	extraContainer := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(extraContainer.Object,
+		[]any{imageContainer("app", "repo/app:v2"), imageContainer("sidecar", "repo/sidecar:v1"), imageContainer("injected", "repo/injected:v1")},
+		"spec", "template", "spec", "containers")
+	if ConfirmWorkloadImagesStored(extraContainer, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("extra injected container unexpectedly confirmed")
+	}
+
+	// Duplicate container name in response must fail closed.
+	dup := dep.DeepCopy()
+	_ = unstructured.SetNestedSlice(dup.Object,
+		[]any{imageContainer("app", "repo/app:v2"), imageContainer("app", "repo/app:v1")},
+		"spec", "template", "spec", "containers")
+	if ConfirmWorkloadImagesStored(dup, "uid-1", "Deployment", "prod", "web", want) {
+		t.Fatal("duplicate container name unexpectedly confirmed")
 	}
 }

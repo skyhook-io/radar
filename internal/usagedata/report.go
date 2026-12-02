@@ -58,8 +58,8 @@ type Setup struct {
 	// agent is installed and its disclosure was accepted. An installed agent CLI
 	// alone is false.
 	AIConfigured bool `json:"aiConfigured"`
-	// TrafficSource is the traffic source in use (hubble, caretta, istio,
-	// beyla) or "none".
+	// TrafficSource is the traffic source in use (hubble, calico, caretta,
+	// istio, beyla) or "none".
 	TrafficSource string `json:"trafficSource"`
 }
 

@@ -103,7 +103,7 @@ var fluxReconcileRequestKinds = map[string]bool{
 // doesn't is worth seeing, and the UI shows it as not picked up rather than
 // as work.
 func fluxReconcileRequestPending(obj *unstructured.Unstructured, now time.Time) (string, bool) {
-	requested := obj.GetAnnotations()["reconcile.fluxcd.io/requestedAt"]
+	requested := obj.GetAnnotations()[FluxReconcileRequestedAtAnnotation]
 	if requested == "" || !fluxReconcileRequestKinds[obj.GetKind()] {
 		return "", false
 	}

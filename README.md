@@ -375,14 +375,14 @@ See the [GitOps guide](docs/gitops.md) for the full feature matrix, RBAC require
 
 ### Traffic
 
-Visualize live network traffic between services using Hubble, Caretta, Istio, or Beyla.
+Visualize live network traffic between services using Hubble, Calico, Caretta, Istio, or Beyla.
 
 <p align="center">
   <img src="docs/screenshots/traffic-view.png" alt="Traffic View" width="800">
   <br><em>Traffic View — See how services communicate in real-time</em>
 </p>
 
-- Auto-detects Hubble (Cilium), Istio, Caretta, or Grafana Beyla as traffic data sources, with a setup wizard to install one if none is detected
+- Auto-detects Hubble (Cilium), Istio, Calico (Goldmane, Calico 3.30+), Caretta, or Grafana Beyla as traffic data sources, with a setup wizard to install one if none is detected. On GKE's built-in Calico, one manifest adds the missing piece: see [Live Traffic from Calico](docs/traffic-calico.md)
 - Beyla needs its `network` feature enabled, and per-port edges additionally need `dst.port` and `transport` named in `attributes.select` — both are off by default, and Radar says so in the Traffic view rather than showing partial edges silently
 - Animated flow graph showing requests per second between services, filterable by namespace, protocol, or status code
 - Focus on a workload to see only it and what it talks to; the focus is in the URL, so it can be shared

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,6 +16,7 @@ import (
 	"github.com/skyhook-io/radar/internal/settings"
 	"github.com/skyhook-io/radar/pkg/helmhistory"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	"github.com/skyhook-io/radar/pkg/topology"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
@@ -227,6 +229,12 @@ func TestDashboardCalicoCoverageUsesNamespaceAwareReadsAndCalicoFallback(t *test
 	if filtered.TotalWorkloads != 3 || filtered.CoveredWorkloads != 2 || filtered.CoveredWorkloadsIfStaged != 3 {
 		t.Fatalf("filtered coverage = %+v, want denied legacy policy excluded from coverage", filtered)
 	}
+	// Kinds come only from policies the caller could read.
+	for _, kind := range filtered.PolicyKinds {
+		if kind.Group == legacyNetworkPolicy.Group {
+			t.Fatalf("PolicyKinds = %+v names the denied legacy API", filtered.PolicyKinds)
+		}
+	}
 }
 
 func dashboardTestDeployment(namespace, name, app string) *appsv1.Deployment {
@@ -365,6 +373,10 @@ func TestDashboardStagedIgnoreLeavesCoverageAlone(t *testing.T) {
 	}
 	if got.CoveredWorkloads != 1 || got.CoveredWorkloadsIfStaged != 1 {
 		t.Fatalf("coverage = %d/%d covered/projected, want 1/1 — an ignored staged policy removes nothing", got.CoveredWorkloads, got.CoveredWorkloadsIfStaged)
+	}
+	wantKinds := []DashboardPolicyKind{{Kind: "NetworkPolicy", Group: "projectcalico.org"}, {Kind: "StagedNetworkPolicy", Group: "projectcalico.org"}}
+	if !slices.Equal(got.PolicyKinds, wantKinds) {
+		t.Fatalf("PolicyKinds = %+v, want %+v", got.PolicyKinds, wantKinds)
 	}
 }
 
@@ -600,5 +612,26 @@ func TestDashboardNetworkPolicyCoverageSkipsHostNetworkWorkloads(t *testing.T) {
 	}
 	if got.TotalWorkloads != 1 || got.CoveredWorkloads != 0 || got.HostNetworkWorkloads != 1 || got.IgnoredNamespaceWorkloads != 0 {
 		t.Fatalf("coverage = %+v, want only grafana counted and node-exporter reported as host network", got)
+	}
+}
+
+// A listed Calico item may carry no apiVersion, so the group a kind is named
+// under is the one it was read from.
+func TestDashboardPolicyKindsUseTheGroupThePolicyWasReadFrom(t *testing.T) {
+	bare := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "allow", "namespace": "ns-a"}}}
+	got := dashboardPolicyKinds(
+		[]npSelector{{namespace: "ns-a", name: "core"}, {namespace: "ns-a", name: "cilium", cilium: true}},
+		[]dashboardCalicoPolicy{
+			{policy: bare, definition: topology.CalicoPolicyKind{Kind: "NetworkPolicy"}, group: "projectcalico.org"},
+			{policy: bare, definition: topology.CalicoPolicyKind{Kind: "NetworkPolicy"}, group: "projectcalico.org"},
+		},
+	)
+	want := []DashboardPolicyKind{
+		{Kind: "CiliumNetworkPolicy", Group: "cilium.io"},
+		{Kind: "NetworkPolicy", Group: "networking.k8s.io"},
+		{Kind: "NetworkPolicy", Group: "projectcalico.org"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("PolicyKinds = %+v, want %+v", got, want)
 	}
 }

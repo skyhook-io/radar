@@ -415,6 +415,13 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	follow, ok := followUntilRetired(r)
+	if !ok {
+		sendSSEError(w, flusher, logStreamConnectionChanging)
+		return
+	}
+	defer follow.stop()
+
 	cache := k8s.BoundOrCurrent(r.Context()).ResourceCache()
 	if cache == nil {
 		sendSSEError(w, flusher, "resource cache not available")
@@ -461,7 +468,7 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 	}
 
 	// Context for managing goroutines
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancel(follow.ctx)
 	defer cancel()
 
 	// Channel for aggregated log lines
@@ -548,8 +555,14 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 
 	// Main loop: forward logs and handle pod discovery
 	for {
+		if follow.endIfRetired(w, flusher) {
+			return
+		}
 		select {
 		case <-ctx.Done():
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
 			sendSSEEvent(w, flusher, "end", map[string]string{"reason": "client disconnected"})
 			return
 
@@ -581,12 +594,18 @@ func (s *Server) handleWorkloadLogsStream(w http.ResponseWriter, r *http.Request
 			generation++
 			// Re-discover pods
 			currentPods, awaitingPods, err := listPods()
+			if follow.endIfRetired(w, flusher) {
+				return
+			}
 			if err != nil {
 				sendSSEError(w, flusher, err.Error())
 				return
 			}
 			if len(currentPods) == 0 {
 				metadata := s.describeWorkloadLogEmpty(ctx, kind, namespace, name)
+				if follow.endIfRetired(w, flusher) {
+					return
+				}
 				if !awaitingPods && !shouldWaitForPodsInLogStream(kind, metadata) {
 					sendSSEEvent(w, flusher, "end", workloadLogEndPayload(metadata))
 					return

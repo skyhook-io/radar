@@ -129,12 +129,8 @@ type Run struct {
 	// assessedAt is when the turn behind preview finished; zero until a turn
 	// produced an assessment Findings shows.
 	assessedAt time.Time
-	// issueID is the issue the run was started from ("" = started from the
-	// resource itself, or asked for by more than one issue). Radar never reads
-	// it; the UI uses it to offer an alert on that exact issue.
-	issueID   string
-	updatedAt time.Time
-	events    []RunEvent
+	updatedAt  time.Time
+	events     []RunEvent
 	// hydrated marks that r.events holds the run's full log. Runs created live
 	// are born hydrated; runs loaded from the store hydrate lazily on first
 	// read/mutation (ensureHydrated) so startup doesn't pay for old transcripts.
@@ -164,7 +160,6 @@ type RunSummary struct {
 	Model     string                `json:"model,omitempty"`
 	Effort    string                `json:"effort,omitempty"`
 	ManagedBy string                `json:"managedBy,omitempty"`
-	IssueID   string                `json:"issueId,omitempty"`
 	Health    *ResourceHealthSignal `json:"health,omitempty"`
 	// Question is the run's opening question, not a later turn's.
 	Question   string     `json:"question,omitempty"`
@@ -328,7 +323,7 @@ func (m *RunManager) loadPersisted() {
 			AskedAt:   derefTime(s.AskedAt),
 			CreatedAt: s.CreatedAt, OwnerPID: s.OwnerPID,
 			store:  m.store,
-			status: s.Status, sessionID: s.SessionID, preview: s.Preview, issueID: s.IssueID,
+			status: s.Status, sessionID: s.SessionID, preview: s.Preview,
 			assessedAt: derefTime(s.AssessedAt),
 			updatedAt:  s.UpdatedAt,
 			subs:       map[int]chan RunEvent{},
@@ -564,11 +559,8 @@ type StartSpec struct {
 	Profile                      ExecutionProfile
 	Model, Effort                string
 	ManagedBy                    string
-	// IssueID is the issue the run was started from, recorded only so the UI
-	// can offer an alert on it.
-	IssueID string
-	Health  *ResourceHealthSignal
-	Lease   ConnectionLease
+	Health                       *ResourceHealthSignal
+	Lease                        ConnectionLease
 }
 
 // Start creates and launches an investigation, or focuses an existing live run for
@@ -587,7 +579,7 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 		if r.matchesTarget(spec.Kind, spec.Group, spec.Namespace, spec.Name, cur, spec.Agent, spec.Profile, spec.Model, spec.Effort) &&
 			r.snapshotStatus() == "running" {
 			m.mu.Unlock()
-			return r.focusFor(spec.IssueID), nil
+			return r.Summary(), nil
 		}
 	}
 	if m.countInFlightLocked() >= m.maxConcurrent {
@@ -607,7 +599,7 @@ func (m *RunManager) Start(spec StartSpec) (RunSummary, error) {
 		AskedAt: spec.AskedAt, CreatedAt: nowUTC(),
 		OwnerPID: os.Getpid(),
 		store:    m.store,
-		status:   "running", inFlight: true, updatedAt: nowUTC(), issueID: spec.IssueID,
+		status:   "running", inFlight: true, updatedAt: nowUTC(),
 		hydrated: true, // born live — its full log is in memory by construction
 		subs:     map[int]chan RunEvent{},
 	}
@@ -1458,7 +1450,7 @@ func (r *Run) summaryLocked() RunSummary {
 	return RunSummary{
 		ID: r.ID, Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name,
 		Context: r.Context, Agent: r.Agent, Profile: r.Profile,
-		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy, IssueID: r.issueID,
+		Model: r.Model, Effort: r.Effort, ManagedBy: r.ManagedBy,
 		Health: r.Health, Question: r.Question, Namespaces: r.Namespaces, LookBack: r.LookBack,
 		AskedAt: optionalTime(r.AskedAt),
 		Status:  r.status, SessionID: r.sessionID, OwnerPID: r.OwnerPID,
@@ -1605,22 +1597,6 @@ func (r *Run) matchesTarget(kind, group, namespace, name, ctx, agent string, pro
 		r.Kind == kind && r.Group == group && r.Namespace == namespace && r.Name == name &&
 		r.Context == ctx && r.Agent == agent && r.Profile == profile &&
 		r.Model == model && r.Effort == effort
-}
-
-// focusFor returns a live run that a new start request is joining. The run
-// keeps one issue attribution, so a request from a different issue drops it:
-// Findings then offers no alert rather than one for the wrong issue. A request
-// from the resource itself names no issue and leaves it as it is.
-func (r *Run) focusFor(issueID string) RunSummary {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if issueID != "" && r.issueID != "" && r.issueID != issueID {
-		r.issueID = ""
-		if r.store != nil {
-			r.store.SaveRun(r.summaryLocked())
-		}
-	}
-	return r.summaryLocked()
 }
 
 func (r *Run) snapshotStatus() string {

@@ -1116,16 +1116,6 @@ func ClusterSafetySnapshot(ctx context.Context) (display, binding string) {
 	return display, binding
 }
 
-// ActiveClusterContext is the cluster-identity stamp for timeline events and
-// the filter value for cluster-scoped timeline reads. In-cluster mode has no
-// kubeconfig context name; the sentinel keeps those events distinguishable
-// from legacy rows recorded before provenance was tracked (empty string).
-func ActiveClusterContext() string {
-	clientMu.RLock()
-	defer clientMu.RUnlock()
-	return TimelineClusterContext(contextName)
-}
-
 // TimelineClusterContext maps a captured kubeconfig context to the identity stamped on timeline records.
 func TimelineClusterContext(contextName string) string {
 	if contextName != "" {

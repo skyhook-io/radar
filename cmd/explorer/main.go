@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
@@ -27,6 +28,8 @@ import (
 	"github.com/skyhook-io/radar/internal/reachability"
 	"github.com/skyhook-io/radar/internal/server"
 	versionpkg "github.com/skyhook-io/radar/internal/version"
+	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	"github.com/skyhook-io/radar/internal/vulnintel"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/prom"
 	"golang.org/x/net/http/httpguts"
@@ -111,7 +114,7 @@ func main() {
 	disableHelmWrite := flag.Bool("disable-helm-write", false, "Disable Helm release writes, per-release source updates, values previews and manage_helm; also global repository/OCI changes without auth. Signed-in global source management and Cloud install/upgrade continue")
 	disableExec := flag.Bool("disable-exec", false, "Disable pod exec: terminal, debug shells, pod file browsing, CloudNativePG sessions and MCP exec_pod")
 	disableLocalTerminal := flag.Bool("disable-local-terminal", false, "Disable the host local terminal")
-	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost and Argo CD discovery); port-forwards you start still work")
+	disableAutoPortForward := flag.Bool("disable-auto-port-forward", fileCfg.DisableAutoPortForward, "Never open port-forwards on Radar's own initiative (metrics, traffic, cost, Argo CD and Agent Substrate); port-forwards you start still work")
 	podShellDefault := flag.String("pod-shell-default", "", "Override the default pod exec shell command (runs as 'sh -c <value>'; empty = built-in bash -il → ash → sh cascade)")
 	debugImage := flag.String("debug-image", fileCfg.DebugImage, "Image for ephemeral debug containers and node debug pods (empty = busybox:latest; point at a mirror for air-gapped/private-registry clusters)")
 	reachabilityImage := flag.String("reachability-image", fileCfg.ReachabilityImage, "Image for the in-cluster reachability probe Job (empty = RADAR_IMAGE env, then the version-matched published Radar image; point at a mirror for air-gapped clusters)")
@@ -260,6 +263,14 @@ func main() {
 		log.Printf("[cloud] WARNING: %s", warning)
 	}
 	cloudTunnelConfigured := cloudStart.mode != cloudOff
+	if cloudTunnelConfigured {
+		// KEV and EPSS come from Radar Cloud: once the tunnel connects,
+		// Radar asks it for its copy. A Radar without Radar Cloud has none.
+		vulnerabilities.ConfigureIntel(vulnintel.Config{Hub: func() (vulnintel.Hub, bool) {
+			h, ok := cloud.CurrentHubAPI()
+			return vulnintel.Hub{Origin: h.Origin, Token: h.Token, Client: h.Client}, ok
+		}})
+	}
 
 	cloudMode := cloud.Mode()
 	if cloudMode {
@@ -493,6 +504,9 @@ func main() {
 		HubAPIURL:                   hubAPIURL,
 		HubAppURL:                   hubAppURL,
 		CloudTunnelConfigured:       cloudTunnelConfigured,
+		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
+		// when unset, and a derived value must not override the joined Hub.
+		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
@@ -567,6 +581,8 @@ func main() {
 		MaxScopeCandidates:   *maxScopeCandidates,
 	})
 
+	app.LoadCustomRelations()
+
 	// Initialize K8s client (local only — parses kubeconfig, no network)
 	t := time.Now()
 	if err := app.InitializeK8s(cfg); err != nil {
@@ -587,6 +603,7 @@ func main() {
 	t = time.Now()
 	srv := app.CreateServer(cfg)
 	k8s.LogTiming(" Server created: %v", time.Since(t))
+	app.WatchCustomRelations(srv)
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
@@ -644,6 +661,10 @@ func main() {
 				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
 				Handler:              srv.Handler(),
 				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
+					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
+				},
+				CustomRelationsRevision: customrelations.Default.HubRevision,
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {

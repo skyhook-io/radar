@@ -85,6 +85,10 @@ type RelatedIssueOptions struct {
 	CanReadEvidence         func(EvidenceRead) bool
 	AllowUnfilteredEvidence bool
 	OnEvidenceWithheld      func(Issue)
+	// OwnRunOnly matches a Job series issue only for runs with evidence of
+	// their own, for callers asking whether this run is broken (resource
+	// health), not whether its series is.
+	OwnRunOnly bool
 	// OnUnchecked, when set, receives the checks Radar couldn't make that
 	// name the resource, so an empty answer isn't read as none.
 	OnUnchecked func([]issuesapi.UncheckedSource)

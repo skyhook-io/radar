@@ -26,4 +26,3 @@ export function clearHintMemory() {
 }
 
 export const local = () => window.localStorage
-export const session = () => window.sessionStorage

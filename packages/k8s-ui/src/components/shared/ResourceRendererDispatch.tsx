@@ -362,7 +362,7 @@ export interface RendererOverrides {
 
   OpenTelemetryCollectorRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void; active?: boolean }>
   FluxHelmReleaseRenderer?: React.ComponentType<React.ComponentProps<typeof FluxHelmReleaseRenderer>>
-  JobRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
+  JobRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void; sourceSection?: React.ReactNode }>
   JobSetRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   RayJobRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
   RayClusterRenderer?: React.ComponentType<{ data: any; onNavigate?: (ref: ResourceRef) => void }>
@@ -375,6 +375,7 @@ export interface RendererOverrides {
     onNavigate?: (ref: ResourceRef) => void
     onOpenLogs?: (podName: string, containerName: string) => void
     resolvedEnvFrom?: ResolvedEnvFrom
+    expanded?: boolean
   }>
   NodeRenderer?: React.ComponentType<{
     data: any; relationships?: Relationships
@@ -395,6 +396,7 @@ export interface RendererOverrides {
     scaleBlockedBy?: ResourceRef[]
     scalerDiagnostics?: ScalerDiagnosis[]
     workloadPods?: WorkloadPodInfo[]
+    sourceSection?: React.ReactNode
   }>
   // Optional override for Crossplane Composite / Claim — host wraps the
   // package renderer to fan out per-composed-ref status fetches via React Query.
@@ -525,6 +527,7 @@ export interface RendererOverrides {
   RolloutRenderer?: React.ComponentType<{
     data: any
     onNavigate?: (ref: ResourceRef) => void
+    sourceSection?: React.ReactNode
   }>
   ValidatingAdmissionPolicyRenderer?: React.ComponentType<{
     data: any
@@ -662,6 +665,7 @@ function isCAPITopologyGroup(apiVersion?: string): boolean {
 // ============================================================================
 
 interface ResourceRendererDispatchProps {
+  expanded?: boolean
   /** Whether the containing resource view is active; hosts can pause their reads. */
   active?: boolean
   resource: SelectedResource
@@ -695,6 +699,8 @@ interface ResourceRendererDispatchProps {
   renderSidebar?: (sections: React.ReactNode) => React.ReactNode
   /** Additional overview content that belongs in the main content column after the resource renderer sections. */
   mainFooter?: React.ReactNode
+  /** Workload source section rendered directly after the resource's Status section (before Policy / Vulnerabilities). */
+  sourceSection?: React.ReactNode
   /** K8s events for the focused resource — always shown (no toggle hides them)
    *  so resource history can't go missing. */
   events?: TimelineEvent[]
@@ -714,6 +720,7 @@ interface ResourceRendererDispatchProps {
 
 export function ResourceRendererDispatch({
   active = true,
+  expanded = false,
   resource,
   data,
   relationships,
@@ -734,6 +741,7 @@ export function ResourceRendererDispatch({
   eventsHint,
   renderSidebar,
   mainFooter,
+  sourceSection,
   events,
   eventsLoading,
   updates,
@@ -991,6 +999,10 @@ export function ResourceRendererDispatch({
   const withoutReflection = (refs: ResourceRef[] | undefined) => refs?.filter(ref => !reflectionRefs.some(mirror => mirror.kind === ref.kind && mirror.namespace === ref.namespace && mirror.name === ref.name && (mirror.group ?? '') === (ref.group ?? '')))
   const sidebarRelationships = showsReflection && relationships ? { ...relationships, configRefs: withoutReflection(relationships.configRefs), consumers: withoutReflection(relationships.consumers) } : relationships
   const scaleBlockedBy = replicaScalers(relationships?.scalers)
+  const sourceHandledByRenderer =
+    ['deployments', 'statefulsets', 'daemonsets', 'replicasets', 'cronjobs', 'workflows'].includes(kind) ||
+    (kind === 'jobs' && !nonCoreJobFallthrough) ||
+    (kind === 'rollouts' && isArgoRolloutResource(data))
 
   const sidebarContent = showCommonSections && (
     <>
@@ -1006,7 +1018,7 @@ export function ResourceRendererDispatch({
     <div className={renderSidebar ? 'lg:flex' : ''}>
       <div className={clsx('p-4 space-y-4', renderSidebar && 'lg:flex-1 lg:min-w-0')}>
         {/* Kind-specific content - delegates to modular renderers */}
-        {kind === 'pods' && <PodComp data={data} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
+        {kind === 'pods' && <PodComp data={data} expanded={expanded} onCopy={onCopy} copied={copied} onNavigate={onNavigate} onOpenLogs={onOpenLogs} resolvedEnvFrom={resolvedEnvFrom} />}
         {['deployments', 'statefulsets', 'daemonsets'].includes(kind) && (
           <WorkloadComp
             kind={kind}
@@ -1016,15 +1028,16 @@ export function ResourceRendererDispatch({
             scaleBlockedBy={scaleBlockedBy}
             scalerDiagnostics={scalerDiagnostics}
             workloadPods={workloadPods}
+            sourceSection={sourceSection}
           />
         )}
-        {kind === 'replicasets' && <ReplicaSetRenderer data={data} />}
+        {kind === 'replicasets' && <ReplicaSetRenderer data={data} sourceSection={sourceSection} />}
         {kind === 'services' && data?.apiVersion === 'v1' && <ServiceComp data={data} onCopy={onCopy} copied={copied} onNavigate={onNavigate} />}
         {kind === 'endpointslices' && <EndpointSliceRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'ingresses' && (isApiGroup(data?.apiVersion, 'networking.k8s.io') || isApiGroup(data?.apiVersion, 'extensions')) && <IngressRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'configmaps' && <ConfigMapRenderer data={data} relationships={relationships} onNavigate={onNavigate} />}
         {kind === 'secrets' && <SecretRenderer data={data} relationships={relationships} onNavigate={onNavigate} certificateInfo={certificateInfo} resourceData={data} onSaveSecretValue={onSaveSecretValue} isSaving={isSavingSecret} />}
-        {kind === 'jobs' && !nonCoreJobFallthrough && <JobComp data={data} onNavigate={onNavigate} />}
+        {kind === 'jobs' && !nonCoreJobFallthrough && <JobComp data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'rayjobs' && data?.apiVersion === 'ray.io/v1' && <RayJobComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayclusters' && data?.apiVersion === 'ray.io/v1' && <RayClusterComp data={data} onNavigate={onNavigate} />}
         {kind === 'rayservices' && data?.apiVersion === 'ray.io/v1' && <RayServiceComp data={data} onNavigate={onNavigate} />}
@@ -1034,18 +1047,18 @@ export function ResourceRendererDispatch({
         {kind === 'localqueues' && isKueueQueueResource(data) && <LocalQueueComp data={data} onNavigate={onNavigate} />}
         {kind === 'clusterqueues' && isKueueQueueResource(data) && <ClusterQueueComp data={data} onNavigate={onNavigate} />}
         {kind === 'jobsets' && isJobSetV1Alpha2(data) && <JobSetComp data={data} onNavigate={onNavigate} />}
-        {kind === 'cronjobs' && <CronJobRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'cronjobs' && <CronJobRenderer data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'cronworkflows' && <CronWorkflowRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'hpas' || kind === 'horizontalpodautoscalers') && <HPAComp data={data} onNavigate={onNavigate} hpaDiagnosis={hpaDiagnosis} />}
         {kind === 'nodes' && groupGatedMatched && <NodeComp data={data} relationships={relationships} />}
         {kind === 'volumes' && groupGatedMatched && <LonghornVolumeComp data={data} />}
         {kind === 'persistentvolumeclaims' && <PVCComp data={data} onNavigate={onNavigate} />}
-        {kind === 'rollouts' && isArgoRolloutResource(data) && <RolloutComp data={data} onNavigate={onNavigate} />}
+        {kind === 'rollouts' && isArgoRolloutResource(data) && <RolloutComp data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'analysisruns' && <AnalysisRunRenderer data={data} onNavigate={onNavigate} />}
         {(kind === 'analysistemplates' || kind === 'clusteranalysistemplates') && <AnalysisTemplateRenderer data={data} />}
         {kind === 'experiments' && isApiGroup(data?.apiVersion, 'argoproj.io') && <ExperimentRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'certificates' && isApiGroup(data?.apiVersion, 'cert-manager.io') && <CertificateRenderer data={data} />}
-        {kind === 'workflows' && <WorkflowRenderer data={data} onNavigate={onNavigate} />}
+        {kind === 'workflows' && <WorkflowRenderer data={data} onNavigate={onNavigate} sourceSection={sourceSection} />}
         {kind === 'persistentvolumes' && <PersistentVolumeRenderer data={data} onNavigate={onNavigate} />}
         {kind === 'storageclasses' && <StorageClassRenderer data={data} />}
         {kind === 'certificaterequests' && <CertificateRequestRenderer data={data} />}
@@ -1273,6 +1286,7 @@ export function ResourceRendererDispatch({
             matched (e.g. a Knative Configuration sharing the `configurations`
             plural with Crossplane Configuration). */}
         {(!isKnownKind || crossplaneCollisionFallthrough || kyvernoCollisionFallthrough || veleroCollisionFallthrough || groupGatedFallthrough || calicoCollisionFallthrough || nonCoreJobFallthrough) && <GenericRenderer data={data} />}
+        {sourceSection && !sourceHandledByRenderer && sourceSection}
 
         {/* Common sections - can be disabled when parent handles them separately */}
         {showCommonSections && (

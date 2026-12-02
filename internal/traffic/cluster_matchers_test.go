@@ -130,7 +130,7 @@ func TestCarettaWarnsWhileARelayServesMetrics(t *testing.T) {
 	if *calls != 0 {
 		t.Error("the relay's cluster check was used for Caretta's direct store")
 	}
-	if got := sent(); len(got) != 1 || got[0] != "caretta_links_observed" {
+	if got := sent(); len(got) != 1 || got[0] != "increase(caretta_links_observed[5m])" {
 		t.Errorf("queries = %q, want the unfiltered query", got)
 	}
 	if !strings.Contains(resp.Warning, mixedClustersNote) {
@@ -157,7 +157,7 @@ func TestCarettaKeepsTheOperatorScopeWhileARelayServesMetrics(t *testing.T) {
 	if *calls != 0 {
 		t.Error("the relay's cluster check was used for Caretta's direct store")
 	}
-	if got := sent(); len(got) != 1 || got[0] != `caretta_links_observed{cluster="prod"}` {
+	if got := sent(); len(got) != 1 || got[0] != `increase(caretta_links_observed{cluster="prod"}[5m])` {
 		t.Errorf("queries = %q, want the operator's cluster filter", got)
 	}
 	if strings.Contains(resp.Warning, mixedClustersNote) {
@@ -180,7 +180,7 @@ func TestCarettaOwnStoreIsNotFiltered(t *testing.T) {
 	if *calls != 0 {
 		t.Errorf("cluster scope resolved for Caretta's own store")
 	}
-	if got := sent(); len(got) != 1 || got[0] != "caretta_links_observed" {
+	if got := sent(); len(got) != 1 || got[0] != "increase(caretta_links_observed[5m])" {
 		t.Errorf("queries = %q, want the unfiltered query", got)
 	}
 }

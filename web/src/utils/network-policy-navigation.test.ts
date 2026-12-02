@@ -1,68 +1,53 @@
 import { describe, expect, it } from 'vitest'
-import type { Topology, TopologyNode } from '@skyhook-io/k8s-ui/types/core'
 import { getNetworkPolicyResourceTarget } from './navigation'
 
-function node(kind: string, apiVersion?: string): TopologyNode {
-  return {
-    id: `${kind}/default/policy`,
-    kind,
-    name: 'policy',
-    status: 'healthy',
-    data: { namespace: 'default', ...(apiVersion ? { apiVersion } : {}) },
-  } as TopologyNode
-}
-
-function topology(...nodes: TopologyNode[]): Topology {
-  return { nodes, edges: [] }
-}
+const coverage = (...policyKinds: { kind: string; group: string }[]) => ({ policyKinds })
 
 describe('getNetworkPolicyResourceTarget', () => {
   it('routes a Calico policy to its API group instead of the native policy list', () => {
-    expect(getNetworkPolicyResourceTarget(topology(node('CalicoNetworkPolicy', 'projectcalico.org/v3')))).toEqual({
+    expect(getNetworkPolicyResourceTarget(coverage({ kind: 'NetworkPolicy', group: 'projectcalico.org' }))).toEqual({
       kind: 'networkpolicies',
       group: 'projectcalico.org',
     })
   })
 
-  it('uses the Calico policy kind when the aggregate only contains global policies', () => {
-    expect(getNetworkPolicyResourceTarget(topology(node('CalicoGlobalNetworkPolicy', 'crd.projectcalico.org/v1')))).toEqual({
+  it('uses the Calico kind when the policies are all global', () => {
+    expect(getNetworkPolicyResourceTarget(coverage({ kind: 'GlobalNetworkPolicy', group: 'crd.projectcalico.org' }))).toEqual({
       kind: 'globalnetworkpolicies',
       group: 'crd.projectcalico.org',
     })
   })
 
   it('routes staged Kubernetes Calico policies to their exact API group', () => {
-    expect(getNetworkPolicyResourceTarget(topology(node('CalicoStagedKubernetesNetworkPolicy', 'crd.projectcalico.org/v1')))).toEqual({
+    expect(getNetworkPolicyResourceTarget(coverage({ kind: 'StagedKubernetesNetworkPolicy', group: 'crd.projectcalico.org' }))).toEqual({
       kind: 'stagedkubernetesnetworkpolicies',
       group: 'crd.projectcalico.org',
     })
   })
 
-  it('uses the generic resources view when the aggregate contains multiple policy targets', () => {
-    expect(getNetworkPolicyResourceTarget(topology(
-      node('NetworkPolicy', 'networking.k8s.io/v1'),
-      node('CalicoNetworkPolicy', 'crd.projectcalico.org/v1'),
-    ))).toBeUndefined()
-  })
-
-  it('keeps a stable route when multiple policies share one kind and group', () => {
-    expect(getNetworkPolicyResourceTarget(topology(
-      node('CalicoNetworkPolicy', 'crd.projectcalico.org/v1'),
-      node('CalicoNetworkPolicy', 'crd.projectcalico.org/v1'),
-    ))).toEqual({
-      kind: 'networkpolicies',
-      group: 'crd.projectcalico.org',
+  it('routes Cilium policies to their own list', () => {
+    expect(getNetworkPolicyResourceTarget(coverage({ kind: 'CiliumNetworkPolicy', group: 'cilium.io' }))).toEqual({
+      kind: 'ciliumnetworkpolicies',
+      group: 'cilium.io',
     })
   })
 
-  it('preserves the native NetworkPolicy API group when apiVersion is absent', () => {
-    expect(getNetworkPolicyResourceTarget(topology(node('NetworkPolicy')))).toEqual({
+  it('keeps the native NetworkPolicy API group', () => {
+    expect(getNetworkPolicyResourceTarget(coverage({ kind: 'NetworkPolicy', group: 'networking.k8s.io' }))).toEqual({
       kind: 'networkpolicies',
       group: 'networking.k8s.io',
     })
   })
 
-  it('returns no targeted route when topology has not identified a policy', () => {
-    expect(getNetworkPolicyResourceTarget(topology(node('Deployment')))).toBeUndefined()
+  it('uses the generic resources view when the policies span several lists', () => {
+    expect(getNetworkPolicyResourceTarget(coverage(
+      { kind: 'NetworkPolicy', group: 'networking.k8s.io' },
+      { kind: 'NetworkPolicy', group: 'crd.projectcalico.org' },
+    ))).toBeUndefined()
+  })
+
+  it('uses the generic resources view when the Radar does not say which kinds it counted', () => {
+    expect(getNetworkPolicyResourceTarget({})).toBeUndefined()
+    expect(getNetworkPolicyResourceTarget(null)).toBeUndefined()
   })
 })

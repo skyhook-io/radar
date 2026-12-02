@@ -225,14 +225,10 @@ describe('issues started since the last visit', () => {
       state.aiSetup = 'off'
       await render()
       expect(container.textContent).not.toContain('AI investigations')
-      const toggle = container.querySelector<HTMLElement>('[data-app-issue-row=":new-a"] [role=button][aria-expanded]')!
-      await act(async () => toggle.click())
-      expect(container.textContent).not.toContain('Get alerted when this happens again')
 
-      // Once the row is closed, the other hints come back.
+      // Once the row is closed, the shared-install line comes back.
       await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Hide until your next visit"]')!.click())
       expect(container.textContent).toContain('AI investigations')
-      expect(container.textContent).toContain('Get alerted when this happens again')
     })
 
     it('is left out when Cloud is off, keeping the count and the filter', async () => {

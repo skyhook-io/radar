@@ -47,24 +47,33 @@ export interface SidebarCategoryDestination {
   /** The kind whose list this destination is. While that kind is selected the
    *  destination is highlighted, and the kind is not listed again under Other kinds. */
   kind?: SelectedKindInfo
+  /** The tool this destination belongs to, when several share one row (e.g.
+   *  "Substrate"). Headings show only when the destinations span two or more. */
+  section?: string
   onSelect: () => void
 }
 
 /**
  * An integration with screens of its own. It is listed under Integrations, one
  * row until opened, named by the job it does with the tool beneath (the
- * category name), and opens to its destinations with its remaining kinds
- * folded under "Other kinds".
+ * category name, or `tools`), and opens to its destinations with its
+ * remaining kinds folded under "Other kinds".
  */
 export interface SidebarCategoryWorkspace {
   destinations: SidebarCategoryDestination[]
   /** The job the integration does, e.g. "Backups". Defaults to the category name. */
   label?: string
+  /** The tools present, shown beneath the label, for a row that names its job
+   *  by the category, e.g. "Agent Substrate · Agent Sandbox" under "Agents".
+   *  Defaults to the category name when `label` is set, and to nothing otherwise. */
+  tools?: string
   icon?: ComponentType<{ className?: string }>
   /** What needs attention across the integration, on its row. Same rendering as a destination's count. */
   count?: number | null
   countLowerBound?: boolean
   countTitle?: string
+  /** Scope of the row's count (e.g. "cluster-wide", "namespace payments"), used in combined hover breakdowns. */
+  countScope?: string
   /** Explains what the destination counts are scoped to. */
   scopeNote?: string
 }
@@ -148,13 +157,14 @@ export function sidebarDestinationsMatching(
   destinations: SidebarCategoryDestination[],
   term: string,
   label?: string,
+  tools?: string,
 ): SidebarCategoryDestination[] {
   const normalized = term.trim().toLowerCase()
   if (!normalized) return destinations
-  if (categoryName.toLowerCase().includes(normalized) || label?.toLowerCase().includes(normalized) || resources.some((r) => r.group.toLowerCase().includes(normalized))) return destinations
+  if (categoryName.toLowerCase().includes(normalized) || label?.toLowerCase().includes(normalized) || tools?.toLowerCase().includes(normalized) || resources.some((r) => r.group.toLowerCase().includes(normalized))) return destinations
   // A destination is also found by the kind it lists ("BackupStorageLocation" or "bsl" finds Storage locations).
   return destinations.filter((d) => {
-    if ([d.label, d.kind?.kind, d.kind?.name].some((s) => s?.toLowerCase().includes(normalized))) return true
+    if ([d.label, d.section, d.kind?.kind, d.kind?.name].some((s) => s?.toLowerCase().includes(normalized))) return true
     if (!d.kind) return false
     const resource = resources.find((r) => r.name === d.kind!.name && r.group === d.kind!.group)
     return resourceSearchAliases({ group: d.kind.group, kind: d.kind.kind, shortNames: resource?.shortNames }).some((alias) => alias.includes(normalized))
@@ -196,11 +206,14 @@ interface ResourceTypeButtonProps {
   onTogglePin?: () => void
   onClick: () => void
   indent?: boolean
+  /** Optional muted runtime/owner suffix shown after the kind name (e.g. "Sandbox" or "Substrate"). */
+  suffix?: string
 }
 
 const ResourceTypeButton = forwardRef<HTMLButtonElement, ResourceTypeButtonProps>(
-  function ResourceTypeButton({ resource, count, coverage, isSelected, isHighlighted, isForbidden: forbidden, isPinned, onTogglePin, onClick, indent }, ref) {
+  function ResourceTypeButton({ resource, count, coverage, isSelected, isHighlighted, isForbidden: forbidden, isPinned, onTogglePin, onClick, indent, suffix }, ref) {
     const Icon = getResourceIcon(resource.kind, resource.group)
+    const tooltipLabel = suffix ? `${resource.kind} · ${suffix}` : resource.kind
     return (
       <button
         ref={ref}
@@ -218,9 +231,10 @@ const ResourceTypeButton = forwardRef<HTMLButtonElement, ResourceTypeButtonProps
         )}
       >
         <Icon className="w-4 h-4 shrink-0" />
-        <Tooltip content={forbidden ? `${resource.kind} (no access)` : resource.kind} position="right" wrapperClassName="min-w-0 flex-1 overflow-hidden">
+        <Tooltip content={forbidden ? `${tooltipLabel} (no access)` : tooltipLabel} position="right" wrapperClassName="min-w-0 flex-1 overflow-hidden">
           <span className="text-left truncate block">
             {resource.kind}
+            {suffix && <span className="text-theme-text-tertiary font-normal"> · {suffix}</span>}
           </span>
         </Tooltip>
         <div className="ml-auto flex items-center gap-1 shrink-0">
@@ -534,7 +548,7 @@ export function ResourcesSidebar({
         if (categoryMatches || rawGroupMatches) return category
         const matchingResources = category.visibleResources.filter((resource: APIResource) => resourceMatchesSidebarFilter(resource, term))
         const ws = categoryWorkspaces?.[category.name]
-        const matchingViews = ws ? sidebarDestinationsMatching(category.name, category.resources, ws.destinations, term, ws.label) : []
+        const matchingViews = ws ? sidebarDestinationsMatching(category.name, category.resources, ws.destinations, term, ws.label, ws.tools) : []
         if (matchingResources.length === 0 && matchingViews.length === 0) return null
         return {
           ...category,
@@ -582,7 +596,7 @@ export function ResourcesSidebar({
     for (const cat of integrationCategories) {
       if (!integrationOpen(cat.name)) continue
       const workspace = categoryWorkspaces![cat.name]
-      for (const destination of sidebarDestinationsMatching(cat.name, cat.resources, workspace.destinations, kindFilter, workspace.label)) {
+      for (const destination of sidebarDestinationsMatching(cat.name, cat.resources, workspace.destinations, kindFilter, workspace.label, workspace.tools)) {
         results.push({ type: 'view', category: cat.name, destination })
       }
       if (isKindFiltering || kindsOpen(cat.name)) {
@@ -746,6 +760,7 @@ export function ResourcesSidebar({
                 const workspace = categoryWorkspaces![category.name]
                 const open = integrationOpen(category.name)
                 const label = workspace.label ?? category.name
+                const beneath = workspace.tools ?? (workspace.label ? category.name : undefined)
                 const panelId = disclosurePanelId(categoryPanelBase, category.name)
                 const Icon = workspace.icon
                 return (
@@ -774,7 +789,7 @@ export function ResourcesSidebar({
                         {Icon && <Icon className="w-4 h-4 shrink-0" />}
                         <span className="flex-1 min-w-0 text-left leading-tight">
                           <span className="block truncate">{label}</span>
-                          {workspace.label && <span className="block truncate text-xs font-normal text-theme-text-tertiary">{category.name}</span>}
+                          {beneath && <span className="block line-clamp-2 text-xs font-normal text-theme-text-tertiary">{beneath}</span>}
                         </span>
                         <AttentionCount count={workspace.count} lowerBound={workspace.countLowerBound} title={workspace.countTitle} />
                       </button>
@@ -782,7 +797,7 @@ export function ResourcesSidebar({
                     <Collapse open={open} id={panelId}>
                       <IntegrationContents
                         workspace={workspace}
-                        destinations={sidebarDestinationsMatching(category.name, category.resources, workspace.destinations, kindFilter, workspace.label)}
+                        destinations={sidebarDestinationsMatching(category.name, category.resources, workspace.destinations, kindFilter, workspace.label, workspace.tools)}
                         isActive={destinationActive}
                         onSelect={selectDestination}
                         isPinned={(k) => isPinned(k.name, k.group)}
@@ -801,7 +816,8 @@ export function ResourcesSidebar({
                             const resourceIsPinned = isPinned(resource.name, resource.group)
                             const isResourceSelected = isSelectedKind(resource)
                             const highlighted = isKindHighlighted(resource.name, resource.group)
-                            const groupLabel = groupHeaderBefore(list, index)
+                            const runtimeSuffix = category.name === 'Agents' ? agentRuntimeSuffix(resource.group) : undefined
+                            const groupLabel = category.name === 'Agents' && runtimeSuffix ? null : groupHeaderBefore(list, index)
                             return (
                               <div key={`${resource.group}/${resource.name}`}>
                                 {groupLabel && (
@@ -819,6 +835,7 @@ export function ResourcesSidebar({
                                   onTogglePin={() => togglePin({ name: resource.name, kind: resource.kind, group: resource.group })}
                                   onClick={() => selectKind({ name: resource.name, kind: resource.kind, group: resource.group })}
                                   indent
+                                  suffix={runtimeSuffix}
                                 />
                               </div>
                             )
@@ -974,6 +991,17 @@ function sortByGroup(resources: APIResource[]): APIResource[] {
   )
 }
 
+const AGENT_RUNTIME_GROUP_SUFFIX: Record<string, string> = {
+  'ate.dev': 'Substrate',
+  'agents.x-k8s.io': 'Sandbox',
+  'extensions.agents.x-k8s.io': 'Sandbox',
+  'api.kagent.dev': 'kagent',
+}
+
+function agentRuntimeSuffix(group: string): string | undefined {
+  return AGENT_RUNTIME_GROUP_SUFFIX[group]
+}
+
 function groupHeaderBefore(resources: APIResource[], index: number): string | null {
   const groups = new Set(resources.map(r => r.group))
   if (groups.size < 2) return null
@@ -1033,13 +1061,20 @@ function IntegrationContents({
   highlightedId?: string
   highlightedRef: React.RefObject<HTMLButtonElement | null>
 }) {
+  const sectioned = new Set(workspace.destinations.map((d) => d.section).filter(Boolean)).size > 1
   return (
     <div className="space-y-0.5 pt-0.5">
-      {destinations.map((d) => {
+      {destinations.map((d, index) => {
         const active = isActive(d)
         const pinned = !!d.kind && isPinned(d.kind)
+        const heading = sectioned && d.section && (index === 0 || destinations[index - 1].section !== d.section) ? d.section : undefined
         return (
           <div key={d.id}>
+            {heading && (
+              <div className={clsx('pl-9 xl:pl-10 pr-2 pb-0.5 text-[10.5px] font-semibold uppercase tracking-wide text-theme-text-tertiary', index === 0 ? 'pt-1' : 'pt-2')}>
+                {heading}
+              </div>
+            )}
             <button
               ref={highlightedId === d.id ? highlightedRef : undefined}
               onClick={() => onSelect(d)}
