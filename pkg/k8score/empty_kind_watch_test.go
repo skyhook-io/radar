@@ -27,6 +27,7 @@ type emptyKindAPI struct {
 	rv       string
 	objects  []unstructured.Unstructured
 	listErr  error
+	lists    int
 	watches  []*watch.FakeWatcher
 	watchRVs []string
 }
@@ -39,6 +40,7 @@ func newEmptyKindCache(t *testing.T, lazy bool) (*DynamicResourceCache, *emptyKi
 	dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
 		api.mu.Lock()
 		defer api.mu.Unlock()
+		api.lists++
 		if api.listErr != nil {
 			return true, nil, api.listErr
 		}
@@ -62,6 +64,12 @@ func newEmptyKindCache(t *testing.T, lazy bool) (*DynamicResourceCache, *emptyKi
 	}
 	t.Cleanup(d.Stop)
 	return d, api, changes
+}
+
+func (a *emptyKindAPI) listCount() int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.lists
 }
 
 func (a *emptyKindAPI) watchCount() int {
@@ -149,6 +157,10 @@ func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 		t.Fatalf("AddGVRChangeHandler: %v", err)
 	}
 	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	since, ok := d.WatchedSince(emptyKindGVR)
+	if !ok {
+		t.Fatal("an empty kind should report since when it is watched")
+	}
 
 	w, _ := api.lastWatch()
 	w.Add(api.add("first"))
@@ -156,6 +168,9 @@ func TestEmptyKindPromotesOnFirstObjectAndSendsItLive(t *testing.T) {
 	waitUntilTrue(t, "the informer", func() bool { return informerHeld(d) && d.IsClusterWideSynced(emptyKindGVR) })
 	if _, err := d.Get(emptyKindGVR, "team", "first"); err != nil {
 		t.Fatalf("Get after promotion: %v", err)
+	}
+	if got, _ := d.WatchedSince(emptyKindGVR); !got.Equal(since) {
+		t.Fatalf("WatchedSince = %v after promotion, want %v: the kind was watched all along", got, since)
 	}
 	select {
 	case c := <-changes:
@@ -209,9 +224,10 @@ func TestEmptyKindKeepsWatchWhileListFails(t *testing.T) {
 	api.mu.Lock()
 	api.listErr = apierrors.NewGenericServerResponse(http.StatusServiceUnavailable, "list", emptyKindGVR.GroupResource(), "", "down", 1, true)
 	api.mu.Unlock()
+	lists := api.listCount()
 	w, _ := api.lastWatch()
 	w.Stop()
-	time.Sleep(1500 * time.Millisecond)
+	waitUntilTrue(t, "a relist", func() bool { return api.listCount() > lists })
 	if !emptyWatchHeld(d) {
 		t.Fatal("a failing list is no reason to start the informer")
 	}
@@ -219,6 +235,23 @@ func TestEmptyKindKeepsWatchWhileListFails(t *testing.T) {
 	api.listErr = nil
 	api.mu.Unlock()
 	waitUntilTrue(t, "a new watch", func() bool { return api.watchCount() >= 2 })
+}
+
+// A watch that keeps ending at once without an error may be dropping
+// events, so each such end is followed by a list.
+func TestEmptyKindFindsObjectWhileWatchesEndSilently(t *testing.T) {
+	d, api, _ := newEmptyKindCache(t, true)
+	if err := d.EnsureWatching(emptyKindGVR); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	api.add("unseen")
+	w, _ := api.lastWatch()
+	w.Stop()
+	waitUntilTrue(t, "the informer", func() bool { return informerHeld(d) && d.IsClusterWideSynced(emptyKindGVR) })
+	if _, err := d.Get(emptyKindGVR, "team", "unseen"); err != nil {
+		t.Fatalf("Get after promotion: %v", err)
+	}
 }
 
 func TestEmptyKindWatchEndsWithCache(t *testing.T) {

@@ -63,19 +63,19 @@ func (d *DynamicResourceCache) startEmptyKindWatchLocked(gvr schema.GroupVersion
 	entry := &informerEntry{
 		informer:  &emptyKindWatch{indexer: cache.NewIndexer(cache.MetaNamespaceKeyFunc, indexers)},
 		cancel:    cancel,
-		synced:    true,
 		startedAt: time.Now().UTC(),
 	}
+	entry.watchingSince = entry.startedAt
 	d.informerGeneration++
 	d.informers[informerKey{gvr: gvr}] = entry
 	delete(d.observations, gvr)
 	go d.runEmptyKindWatch(ctx, gvr, entry, rv)
 }
 
-// runEmptyKindWatch watches until the first object appears. After a failed
-// watch it lists again, since the version may have expired or events may
-// have been missed; any failure is retried with backoff, as an informer
-// would.
+// runEmptyKindWatch watches until the first object appears. After a watch
+// that failed or ended early it lists again, since the version may have
+// expired or the watch may be dropping events; any failure is retried with
+// backoff, as an informer would.
 func (d *DynamicResourceCache) runEmptyKindWatch(ctx context.Context, gvr schema.GroupVersionResource, entry *informerEntry, rv string) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -88,17 +88,16 @@ func (d *DynamicResourceCache) runEmptyKindWatch(ctx context.Context, gvr schema
 		if lastRV != "" {
 			rv = lastRV
 		}
-		if err == nil && time.Since(started) > 10*time.Second {
+		if time.Since(started) > 10*time.Second {
 			backoff = time.Second
-			continue
+			if err == nil {
+				continue
+			}
 		}
 		if !waitFor(ctx, backoff) {
 			return
 		}
 		backoff = min(2*backoff, time.Minute)
-		if err == nil {
-			continue
-		}
 		list, err := d.config.DynamicClient.Resource(gvr).List(ctx, metav1.ListOptions{Limit: 1})
 		if err != nil {
 			continue
@@ -156,7 +155,6 @@ func (d *DynamicResourceCache) promoteEmptyKind(gvr schema.GroupVersionResource,
 		return
 	}
 	entry.cancel()
-	delete(d.informers, key)
 	log.Printf("[dynamic cache] First %s.%s object appeared; starting its informer", gvr.Resource, gvr.Group)
-	d.startInformerLocked(gvr, "", true)
+	d.startInformerLocked(gvr, "", entry)
 }

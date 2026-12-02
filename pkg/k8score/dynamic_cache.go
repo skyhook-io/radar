@@ -60,6 +60,9 @@ type informerEntry struct {
 	cancel    context.CancelFunc
 	synced    bool
 	startedAt time.Time
+	// watchingSince is when the cache began observing this scope: startedAt,
+	// or for an informer that replaced an emptyKindWatch, when that watch began.
+	watchingSince time.Time
 }
 
 // entryInformer is what reads use of an entry's informer: a client-go
@@ -677,15 +680,15 @@ func (d *DynamicResourceCache) startWatchingScope(gvr schema.GroupVersionResourc
 			return nil
 		}
 	}
-	d.startInformerLocked(gvr, scopeNS, false)
+	d.startInformerLocked(gvr, scopeNS, nil)
 	return nil
 }
 
-// startInformerLocked starts the informer for key (gvr, scopeNS), which must
-// be free. promoted marks one replacing an emptyKindWatch: everything its
-// first list delivers was created after the kind was seen empty, so those
-// adds go out as live changes. Caller holds d.mu.
-func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, promoted bool) {
+// startInformerLocked starts the informer for key (gvr, scopeNS), replacing
+// the emptyKindWatch entry replaces when it is non-nil. Everything such an
+// informer's first list delivers was created after the kind was seen empty,
+// so those adds go out as live changes. Caller holds d.mu.
+func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResource, scopeNS string, replaces *informerEntry) {
 	key := informerKey{gvr: gvr, ns: scopeNS}
 	factory := d.factoryForNs(scopeNS)
 	informer := factory.ForResource(gvr).Informer()
@@ -714,12 +717,17 @@ func (d *DynamicResourceCache) startInformerLocked(gvr schema.GroupVersionResour
 
 	ctx, cancel := context.WithCancel(d.stopCtx)
 	d.informerGeneration++
-	d.informers[key] = &informerEntry{
+	entry := &informerEntry{
 		informer:  informer,
 		cancel:    cancel,
-		synced:    promoted,
 		startedAt: time.Now().UTC(),
 	}
+	entry.watchingSince = entry.startedAt
+	if replaces != nil {
+		entry.synced = true
+		entry.watchingSince = replaces.watchingSince
+	}
+	d.informers[key] = entry
 	delete(d.observations, gvr)
 
 	kind := d.gvrToKind(gvr)
@@ -3233,8 +3241,8 @@ func (d *DynamicResourceCache) watchedSince(entries []*informerEntry) (since tim
 		return time.Time{}, false
 	}
 	for _, e := range entries {
-		if e.startedAt.After(since) {
-			since = e.startedAt
+		if e.watchingSince.After(since) {
+			since = e.watchingSince
 		}
 	}
 	return since, true
