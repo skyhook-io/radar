@@ -20,6 +20,7 @@ export interface AgentSandboxScreenProps {
   onClearNamespaces: () => void
   onInspect: (resource: SelectedResource) => void
   inspected: SelectedResource | null
+  attentionPending?: boolean
 }
 
 export const AGENT_SANDBOX_LABEL = 'Agent Sandbox'
@@ -289,15 +290,16 @@ function ttlText(seconds: number): string {
 export function ExpiryCell({ resource, claimed }: { resource: any; claimed?: boolean }) {
   const value = getSandboxExpiry(resource)
   const text = expiryText(value)
+  const ttl = getSandboxTTLAfterFinished(resource)
   if (!text || !value) {
-    const ttl = getSandboxTTLAfterFinished(resource)
     if (ttl !== undefined) return <span className="text-sm text-theme-text-secondary">{ttlText(ttl)} after it finishes</span>
     return claimed ? <Absent title="This Sandbox sets no shutdownTime; its claim’s expiry can still end it.">none of its own</Absent> : <Absent>no expiry</Absent>
   }
   return (
-    <Tooltip content={new Date(value).toLocaleString()}>
-      <span className="text-sm text-theme-text-secondary">{text}</span>
-    </Tooltip>
+    <span className="text-sm text-theme-text-secondary">
+      <Tooltip content={new Date(value).toLocaleString()}>{text}</Tooltip>
+      {ttl !== undefined && `, or ${ttlText(ttl)} after it finishes if sooner`}
+    </span>
   )
 }
 

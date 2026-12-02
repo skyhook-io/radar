@@ -253,6 +253,20 @@ describe('Agent Sandbox drawer and expanded reading', () => {
     expect(html).not.toContain('Controller initiated cleanup')
   })
 
+  it('shows both claim expiry rules before finish and the earlier deadline after finish', () => {
+    const now = Date.now()
+    const shutdownTime = new Date(now + 2.5 * 3_600_000).toISOString()
+    const resource = claim('with-expiry', { shutdownTime })
+    resource.spec.lifecycle.ttlSecondsAfterFinished = 3600
+    expect(words(drawer('SandboxClaim', resource))).toContain('expires in 2h, or 1h after it finishes if sooner')
+
+    resource.status.conditions.push({ type: 'Finished', status: 'True', lastTransitionTime: new Date(now - 29.5 * 60_000).toISOString() })
+    const finished = words(drawer('SandboxClaim', resource))
+    expect(finished).toContain('expires in 30m')
+    expect(finished).not.toContain('after it finishes')
+    expect(finished).not.toContain('expires in 2h')
+  })
+
   it('gives a warm pool one reserve verdict, members sorted failures-first, referencing claims, and controller warning events', () => {
     state.events = [
       {

@@ -24,11 +24,12 @@ function kindList(Screen: ComponentType<AgentSandboxScreenProps & { onCreate?: (
     // their sandboxes; an older Radar has none, and the readings stand.
     const { support } = useRadarFeature('agentSandboxWorkspace')
     const summary = useAgentSandboxWorkspace(namespaces, { enabled: discovered && support !== 'unsupported' })
+    const attentionPending = support !== 'unsupported' && summary.isPending
     const server = useMemo(() => serverReadings(summary.data), [summary.data])
     return (
       <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-theme-base">
         <AgentSandboxGate data={query.data} keys={keys} discoveryPending={isPending} discovered={discovered} isFetching={query.isFetching} refetch={query.refetch} refreshQueries={query.refreshQueries}>
-          <Screen data={query.data} namespaces={namespaces} onClearNamespaces={onClearNamespaces} onInspect={onInspect} inspected={inspected} onCreate={() => onCreate(kind)} server={server} />
+          <Screen data={query.data} namespaces={namespaces} onClearNamespaces={onClearNamespaces} onInspect={onInspect} inspected={inspected} onCreate={() => onCreate(kind)} server={server} attentionPending={attentionPending} />
         </AgentSandboxGate>
       </div>
     )

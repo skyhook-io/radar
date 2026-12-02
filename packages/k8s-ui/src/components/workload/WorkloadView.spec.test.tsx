@@ -414,6 +414,45 @@ it.each([['Timeline', 'timeline'], ['Logs', 'logs'], ['Topology', 'topology']] a
   },
 )
 
+it.each([[404, 'Resource not found'], [403, 'Access denied']])('falls back to Overview when a requested Pod Logs tab has a first-read %i', (status, headline) => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onTabChange = vi.fn()
+  const podProps = { kind: 'pods', namespace: 'shop', name: 'web-1', onBack: () => {}, activeTab: 'logs' as const, onTabChange, renderLogsTab: () => <div>Pod logs viewer</div> }
+
+  act(() => root.render(<WorkloadView {...podProps} isLoading />))
+  expect(onTabChange).not.toHaveBeenCalled()
+  expect(host.textContent).not.toContain('Pod logs viewer')
+
+  const resourceError = Object.assign(new Error('Pod read failed'), { status })
+  act(() => root.render(<WorkloadView {...podProps} resourceError={resourceError} />))
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Overview')
+  expect(host.textContent).toContain(headline)
+  expect(host.textContent).not.toContain('Pod logs viewer')
+  expect(onTabChange).toHaveBeenCalledExactlyOnceWith('overview', { replace: true })
+  act(() => root.unmount())
+})
+
+it('opens a requested Pod Logs tab when the Pod loads and keeps it after deletion', () => {
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  const onTabChange = vi.fn()
+  const pod = { kind: 'Pod', apiVersion: 'v1', metadata: { name: 'web-1', namespace: 'shop' } }
+  const podProps = { kind: 'pods', group: '', namespace: 'shop', name: 'web-1', onBack: () => {}, activeTab: 'logs' as const, onTabChange, renderLogsTab: () => <div>Pod logs viewer</div> }
+
+  act(() => root.render(<WorkloadView {...podProps} isLoading />))
+  act(() => root.render(<WorkloadView {...podProps} resource={pod} />))
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Logs')
+  expect(host.textContent).toContain('Pod logs viewer')
+
+  const resourceError = Object.assign(new Error('Pod not found'), { status: 404 })
+  act(() => root.render(<WorkloadView {...podProps} resource={pod} resourceError={resourceError} />))
+  expect(host.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe('Logs')
+  expect(host.textContent).toContain('Pod logs viewer')
+  expect(onTabChange).not.toHaveBeenCalled()
+  act(() => root.unmount())
+})
+
 it('restores an uncontrolled workload tab when its data becomes available again', () => {
   const host = document.createElement('div')
   const root = createRoot(host)

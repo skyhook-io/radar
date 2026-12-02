@@ -3,11 +3,24 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
+const summaryQuery = vi.hoisted(() => ({ support: 'supported', isPending: true }))
+
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'kind-demo' } }) }))
+vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [{ group: 'agents.x-k8s.io' }], isPending: false, isError: false }) }))
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../api/client')>()),
+  useRadarFeature: () => ({ support: summaryQuery.support }),
+}))
+vi.mock('../../api/agentSandbox', () => ({ useAgentSandboxWorkspace: () => ({ isPending: summaryQuery.isPending }) }))
+vi.mock('./data', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./data')>()),
+  useAgentSandboxLists: () => ({ data: liveData(), isFetching: false, refetch: () => {}, refreshQueries: [] }),
+}))
 
 import { getSandboxClaimStatus, getSandboxStatus, getSandboxWarmPoolStatus } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
 import type { AgentSandboxLists } from './data'
 import { ClaimsScreen, SandboxesScreen, WarmPoolsScreen, filterSandboxes, poolNotReadyPath, requestedMode, stateMessage } from './AgentSandboxTables'
+import { SandboxClaimsKindList, SandboxesKindList, SandboxWarmPoolsKindList } from './AgentSandboxKindLists'
 import { AgentSandboxGate } from './shared'
 import { NS, PARTIAL, claim, emptyData, liveClaims, liveData, liveSandboxes, read, sandbox, warmPool } from './agentsandbox.fixtures'
 import { liveWorkspace } from './workspace.fixtures'
@@ -74,6 +87,37 @@ describe('Agent Sandbox kind list gate', () => {
 })
 
 describe('Agent Sandbox kind lists', () => {
+  it.each([
+    ['sandboxes', SandboxesKindList, 'bad-image'],
+    ['sandboxclaims', SandboxClaimsKindList, 'claim-missing-pool'],
+    ['sandboxwarmpools', SandboxWarmPoolsKindList, 'warm'],
+  ] as const)('waits for the server summary only on the %s attention segment', (kind, KindList, row) => {
+    const list = <KindList namespaces={[]} inspected={null} onClearNamespaces={() => {}} onInspect={() => {}} onCreate={() => {}} />
+    const path = `/resources/${kind}`
+    const attentionPath = `${path}?segment=attention`
+    summaryQuery.support = 'supported'
+    summaryQuery.isPending = true
+
+    const pending = page(list, attentionPath)
+    expect(pending).toContain('Loading Agent Sandbox…')
+    expect(pending).toContain('Needs attention</button>')
+    expect(pending).not.toContain(' need attention')
+    expect(pending).not.toContain(`>${row}<`)
+
+    const all = page(list, path)
+    expect(all).not.toContain('Loading Agent Sandbox…')
+    expect(all).toContain('Needs attention</button>')
+    expect(all).toContain(`>${row}<`)
+
+    for (const [support, isPending] of [['unsupported', true], ['supported', false]] as const) {
+      Object.assign(summaryQuery, { support, isPending })
+      const fallback = page(list, attentionPath)
+      expect(fallback).not.toContain('Loading Agent Sandbox…')
+      expect(fallback).toMatch(/Needs attention<span[^>]*>[1-9]\d*<\/span>/)
+      expect(fallback).toContain(`>${row}<`)
+    }
+  })
+
   it('lists sandboxes with their reading, concise reason, owner, expiry, and visible Open affordance, failures first', () => {
     const html = page(<SandboxesScreen {...screenProps(liveData())} />)
     expect(html).toContain('Agent Sandbox')

@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Plus } from 'lucide-react'
-import { SearchBox, Tooltip, toneTextClass, type StatusBadge } from '@skyhook-io/k8s-ui'
+import { PaneLoader, SearchBox, Tooltip, toneTextClass, type StatusBadge } from '@skyhook-io/k8s-ui'
 import { formatAge, summarizeSchedulerMessage } from '@skyhook-io/k8s-ui/components/resources/resource-utils'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import {
@@ -648,10 +648,10 @@ function PoolSelect({
   )
 }
 
-function listSubtitle(count: number, noun: [string, string], partial: boolean, namespaces: string[], items: any[], attentionCount: number, attentionPartial: boolean): string {
+function listSubtitle(count: number, noun: [string, string], partial: boolean, namespaces: string[], items: any[], attentionCount: number | undefined, attentionPartial: boolean): string {
   const prefix = partial ? '≥' : ''
   const parts = [`${prefix}${count} ${count === 1 ? noun[0] : noun[1]}`]
-  if (attentionCount > 0) parts.push(`${attentionPartial ? '≥' : ''}${attentionCount} need attention`)
+  if (attentionCount !== undefined && attentionCount > 0) parts.push(`${attentionPartial ? '≥' : ''}${attentionCount} need attention`)
   if (namespaces.length > 0) parts.push(`in ${namespaces.join(', ')}`)
   else {
     const single = singleNamespaceOf(items)
@@ -669,7 +669,7 @@ function isSandboxAttention(o: any, server?: ServerReadings): boolean {
   return level !== 'healthy' && level !== 'neutral'
 }
 
-export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
+export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server, attentionPending }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
   const [params, setParams] = useSearchParams()
   const [search, setSearch] = useNameSearch()
   const [segment, setSegment] = useUrlParam<SandboxSegment>('segment', SANDBOX_SEGMENTS, 'all')
@@ -744,7 +744,8 @@ export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect
   const narrowed = !!pool || !!state || segment !== 'all' || listFilters.narrows
   const empty = noMatchText('Sandboxes', search, narrowed, sandboxes)
   const showSegmentCounts = !(search || pool || state || listFilters.narrows)
-  const subtitle = data.sandboxes.state === 'read' ? listSubtitle(counts.all, ['sandbox', 'sandboxes'], partial, namespaces, baseItems, counts.attention, attentionPartial) : undefined
+  const attentionCount = attentionPending ? undefined : counts.attention
+  const subtitle = data.sandboxes.state === 'read' ? listSubtitle(counts.all, ['sandbox', 'sandboxes'], partial, namespaces, baseItems, attentionCount, attentionPartial) : undefined
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -757,7 +758,7 @@ export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect
             onChange={setSegment}
             options={[
               { id: 'all', label: 'All', count: showSegmentCounts ? countBadge(counts.all, partial) : undefined },
-              { id: 'attention', label: 'Needs attention', count: showSegmentCounts ? countBadge(counts.attention, attentionPartial) : undefined },
+              { id: 'attention', label: 'Needs attention', count: showSegmentCounts && attentionCount !== undefined ? countBadge(attentionCount, attentionPartial) : undefined },
               { id: 'ready', label: 'Ready', count: showSegmentCounts ? countBadge(counts.ready, partial) : undefined },
               { id: 'settled', label: 'Settled', count: showSegmentCounts ? countBadge(counts.settled, partial) : undefined },
             ]}
@@ -768,7 +769,9 @@ export function SandboxesScreen({ data, namespaces, onClearNamespaces, onInspect
           </div>
         </div>
         <AgentSandboxCoverageNotice data={data} kinds={['sandboxes', 'claims']} />
-        <SandboxesTable read={sandboxes} claims={data.claims} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        {segment === 'attention' && attentionPending ? <PaneLoader label="Loading Agent Sandbox…" className="h-32" /> : (
+          <SandboxesTable read={sandboxes} claims={data.claims} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        )}
       </ScreenBody>
     </div>
   )
@@ -789,7 +792,7 @@ function isClaimAttention(o: any, server?: ServerReadings): boolean {
   return level === 'unhealthy' || level === 'alert' || level === 'degraded'
 }
 
-export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
+export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server, attentionPending }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
   const [params, setParams] = useSearchParams()
   const [search, setSearch] = useNameSearch()
   const [segment, setSegment] = useUrlParam<ClaimSegment>('segment', CLAIM_SEGMENTS, 'all')
@@ -859,7 +862,8 @@ export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, i
   const claims = useMemo(() => filterByName(apply(narrowedRead), search), [narrowedRead, search, apply])
   const empty = noMatchText('SandboxClaims', search, narrows || !!pool || recent || segment !== 'all', claims)
   const showSegmentCounts = !(search || pool || recent || narrows)
-  const subtitle = data.claims.state === 'read' ? listSubtitle(counts.all, ['claim', 'claims'], partial, namespaces, baseItems, counts.attention, attentionPartial) : undefined
+  const attentionCount = attentionPending ? undefined : counts.attention
+  const subtitle = data.claims.state === 'read' ? listSubtitle(counts.all, ['claim', 'claims'], partial, namespaces, baseItems, attentionCount, attentionPartial) : undefined
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -872,7 +876,7 @@ export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, i
             onChange={setSegment}
             options={[
               { id: 'all', label: 'All', count: showSegmentCounts ? countBadge(counts.all, partial) : undefined },
-              { id: 'attention', label: 'Needs attention', count: showSegmentCounts ? countBadge(counts.attention, attentionPartial) : undefined },
+              { id: 'attention', label: 'Needs attention', count: showSegmentCounts && attentionCount !== undefined ? countBadge(attentionCount, attentionPartial) : undefined },
               { id: 'bound', label: 'Bound', count: showSegmentCounts ? countBadge(counts.bound, partial) : undefined },
               { id: 'expired', label: 'Expired', count: showSegmentCounts ? countBadge(counts.expired, partial) : undefined },
             ]}
@@ -883,7 +887,9 @@ export function ClaimsScreen({ data, namespaces, onClearNamespaces, onInspect, i
           </div>
         </div>
         <AgentSandboxCoverageNotice data={data} kinds={['claims', 'warmPools']} />
-        <ClaimsTable read={claims} warmPools={data.warmPools} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        {segment === 'attention' && attentionPending ? <PaneLoader label="Loading Agent Sandbox…" className="h-32" /> : (
+          <ClaimsTable read={claims} warmPools={data.warmPools} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        )}
       </ScreenBody>
     </div>
   )
@@ -900,7 +906,7 @@ function isWarmPoolAttention(o: any, server?: ServerReadings): boolean {
   return level !== 'healthy' && level !== 'neutral'
 }
 
-export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
+export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect, inspected, onCreate, server, attentionPending }: AgentSandboxScreenProps & { onCreate?: () => void; server?: ServerReadings }) {
   const [search, setSearch] = useNameSearch()
   const [segment, setSegment] = useUrlParam<WarmPoolSegment>('segment', WARM_POOL_SEGMENTS, 'all')
   const { apply, narrows, chips } = useListFilters(SANDBOX_WARM_POOL_KIND)
@@ -928,7 +934,8 @@ export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect
   const pools = useMemo(() => filterByName(apply(bySegment), search), [bySegment, search, apply])
   const empty = noMatchText('SandboxWarmPools', search, narrows || segment !== 'all', pools)
   const showSegmentCounts = !(search || narrows)
-  const subtitle = data.warmPools.state === 'read' ? listSubtitle(counts.all, ['warm pool', 'warm pools'], partial, namespaces, baseItems, counts.attention, attentionPartial) : undefined
+  const attentionCount = attentionPending ? undefined : counts.attention
+  const subtitle = data.warmPools.state === 'read' ? listSubtitle(counts.all, ['warm pool', 'warm pools'], partial, namespaces, baseItems, attentionCount, attentionPartial) : undefined
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -941,7 +948,7 @@ export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect
             onChange={setSegment}
             options={[
               { id: 'all', label: 'All', count: showSegmentCounts ? countBadge(counts.all, partial) : undefined },
-              { id: 'attention', label: 'Needs attention', count: showSegmentCounts ? countBadge(counts.attention, attentionPartial) : undefined },
+              { id: 'attention', label: 'Needs attention', count: showSegmentCounts && attentionCount !== undefined ? countBadge(attentionCount, attentionPartial) : undefined },
               { id: 'ready', label: 'Ready', count: showSegmentCounts ? countBadge(counts.ready, partial) : undefined },
             ]}
           />
@@ -950,7 +957,9 @@ export function WarmPoolsScreen({ data, namespaces, onClearNamespaces, onInspect
           </div>
         </div>
         <AgentSandboxCoverageNotice data={data} kinds={['warmPools', 'claims']} />
-        <WarmPoolsTable read={pools} claims={readItems(data.claims)} claimsRead={data.claims} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        {segment === 'attention' && attentionPending ? <PaneLoader label="Loading Agent Sandbox…" className="h-32" /> : (
+          <WarmPoolsTable read={pools} claims={readItems(data.claims)} claimsRead={data.claims} onInspect={onInspect} inspected={inspected} server={server} empty={empty} />
+        )}
       </ScreenBody>
     </div>
   )
