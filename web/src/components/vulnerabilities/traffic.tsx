@@ -32,7 +32,7 @@ export function SeeTrafficLink({ workload }: { workload: VulnerabilityWorkloadRe
         e.stopPropagation()
         navigate({ pathname: '/traffic', search: liveTrafficSearch(workload, searchParams.get('namespaces')) })
       }}
-      className="self-start text-xs text-accent-text hover:underline"
+      className="text-accent-text hover:underline"
     >
       See traffic
     </button>

@@ -23,6 +23,7 @@ vi.mock('../../api/client', async (importOriginal) => ({
 vi.mock('../../api/apiResources', () => ({ useAPIResources: () => ({ data: [{ group: 'aquasecurity.github.io', name: 'vulnerabilityreports' }] }) }))
 vi.mock('../../context/ConnectionContext', () => ({ useConnection: () => ({ connection: { context: 'test', clusterName: 'test', state: 'connected' } }) }))
 vi.mock('../../hooks/useDesktopDownload', () => ({ useDesktopDownload: () => undefined }))
+vi.mock('../../api/traffic', () => ({ useTrafficAvailable: (enabled = true) => enabled }))
 vi.mock('./ChecksViewTabs', () => ({ ChecksViewTabs: () => null }))
 vi.mock('../../api/vulnerabilities', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../api/vulnerabilities')>(),
@@ -165,6 +166,16 @@ describe('VulnerabilitiesView', () => {
     expect(cell(0)).toBe('LoadBalancer shop/web and 1 more')
     expect(cell(1)).toBe('Exposure unknown')
     expect(cell(2)).toBe('')
+  })
+
+  it('offers See traffic in an exposed workload\'s expanded row, never inside the row\'s toggle', () => {
+    render('/checks/vulnerabilities?by=workload')
+    expect(button('See traffic')).toBeUndefined()
+    const row = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!
+    act(() => row.click())
+    const link = button('See traffic')
+    expect(link).toBeDefined()
+    expect(link!.parentElement!.closest('button')).toBeNull()
   })
 
   it('leaves out the chip, sort hint, mark and route column when Radar reports no exposure', () => {

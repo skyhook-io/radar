@@ -1187,15 +1187,12 @@ function WorkloadRoute({ workload: w, gaps }: { workload: VulnerabilityWorkload;
   const total = w.routesTotal ?? routes.length
   if (routes.length > 0) {
     return (
-      <span className="flex min-w-0 flex-col gap-0.5">
-        <WithTooltip tip={routesTip(routes, total)}>
-          <span className="flex min-w-0 items-center gap-1 truncate text-xs text-theme-text-secondary">
-            <ExposedMark tip={routesTip(routes, total)} />
-            {routeText(routes[0])}{total > 1 && <span className="text-theme-text-tertiary"> and {total - 1} more</span>}
-          </span>
-        </WithTooltip>
-        <SeeTrafficLink workload={w} />
-      </span>
+      <WithTooltip tip={routesTip(routes, total)}>
+        <span className="flex min-w-0 items-center gap-1 truncate text-xs text-theme-text-secondary">
+          <ExposedMark tip={routesTip(routes, total)} />
+          {routeText(routes[0])}{total > 1 && <span className="text-theme-text-tertiary"> and {total - 1} more</span>}
+        </span>
+      </WithTooltip>
     )
   }
   if (w.exposureUnknown || exposureUnknownIn(gaps, w.namespace)) {
@@ -1277,6 +1274,9 @@ function WorkloadUpgrades({ workload: w, grid, ownerColumn, routeColumn, active,
       <button type="button" onClick={() => onOpen(ref)} className="text-accent-text hover:underline">Open {w.name}</button>
       {total > 0 && <button type="button" onClick={() => onShow(ref, 'cve')} className="text-accent-text hover:underline">{filtered ? 'Its CVEs' : 'All its CVEs'}</button>}
       {fixes.length > MAX_WORKLOAD_UPGRADES && <button type="button" onClick={() => onShow(ref, 'fix')} className="text-accent-text hover:underline">All {fixes.length} upgrades</button>}
+      {/* Here, not on the row: the row is the toggle's button, and a link
+          inside it would be unreachable as a control. */}
+      {(w.routes?.length ?? 0) > 0 && <SeeTrafficLink workload={ref} />}
     </span>
   )
   let lead: React.ReactNode
