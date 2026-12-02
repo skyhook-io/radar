@@ -102,6 +102,13 @@ const (
 	ServiceAccountRefusalMessage = "Radar can't act for Kubernetes service accounts on this cluster. Sign in with a user account."
 )
 
+// The Status reasons of refusals by the operator's ceiling and by a cluster
+// without constrained impersonation.
+const (
+	RadarCeilingErrorCode             = "radar_ceiling"
+	ImpersonationUnavailableErrorCode = "impersonation_unavailable"
+)
+
 // ConstrainedIdentityRefusal returns the refusal for an identity Radar must
 // not impersonate in constrained mode, or "" when the identity is fine or the
 // mode is not constrained. Kubernetes always refuses system:masters under

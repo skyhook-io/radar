@@ -28,9 +28,9 @@ import (
 // Error codes Radar returns for refusals that come from constrained
 // impersonation rather than from the user's own permissions.
 const (
-	ErrorCodeRadarCeiling             = "radar_ceiling"
+	ErrorCodeRadarCeiling             = pkgauth.RadarCeilingErrorCode
 	ErrorCodeIdentityUnsupported      = pkgauth.IdentityUnsupportedErrorCode
-	ErrorCodeImpersonationUnavailable = "impersonation_unavailable"
+	ErrorCodeImpersonationUnavailable = pkgauth.ImpersonationUnavailableErrorCode
 )
 
 // RadarCeilingMessage starts every refusal by the operator's ceiling.
