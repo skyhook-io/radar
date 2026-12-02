@@ -295,3 +295,106 @@ func TestCorrelate_NoChangesWithheldWhenRunningCodeUnreadable(t *testing.T) {
 		}
 	})
 }
+
+func TestAdmissionChangeOrder_SkipsRunningCodeRows(t *testing.T) {
+	base := time.Now().UTC().Truncate(time.Second).Add(-5 * time.Minute)
+	specEditAt := base
+	quotaAt := base.Add(15 * time.Second)
+	runningCodeAt := base.Add(30 * time.Second)
+	firstSeen := base.Add(35 * time.Second)
+
+	quotaMsg := `pods "web-x" is forbidden: exceeded quota: compute, requested: pods=1, used: pods=3, limited: pods=3`
+
+	t.Run("spec edit then quota then running-code row attributes last change to quota and withdraws creation timing", func(t *testing.T) {
+		quota := &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "compute",
+				Namespace:         "shop",
+				CreationTimestamp: metav1.NewTime(quotaAt),
+			},
+		}
+		initCache(t, webDeployment(), quota)
+		store := initStore(t)
+
+		appendChange(t, store, timeline.TimelineEvent{
+			ID:         "spec-edit",
+			Timestamp:  specEditAt,
+			Kind:       "Deployment",
+			APIVersion: "apps/v1",
+			Namespace:  "shop",
+			Name:       "web",
+			EventType:  timeline.EventTypeUpdate,
+			Diff: &timeline.DiffInfo{
+				Summary: "spec.replicas: 2 -> 4",
+				Fields:  []timeline.FieldChange{{Path: "spec.replicas", OldValue: 2, NewValue: 4}},
+			},
+		})
+		appendChange(t, store, timeline.TimelineEvent{
+			ID:         "quota-add",
+			Timestamp:  quotaAt,
+			Kind:       "ResourceQuota",
+			APIVersion: "v1",
+			Namespace:  "shop",
+			Name:       "compute",
+			EventType:  timeline.EventTypeAdd,
+		})
+		appendChange(t, store, liveRunningCodeEvent("pod-start-code", runningCodeAt))
+
+		iss := issuesapi.Issue{
+			ID:               "quota-1",
+			Severity:         issuesapi.SeverityCritical,
+			Category:         issuesapi.CategoryQuotaExceeded,
+			Kind:             "Deployment",
+			Group:            "apps",
+			Namespace:        "shop",
+			Name:             "web",
+			Message:          quotaMsg,
+			FirstSeen:        firstSeen,
+			IssueTiming:      "started_at_resource_creation",
+			IssueTimingBasis: "resource_created_at_issue_onset",
+		}
+		res := Correlate(context.Background(), iss, anchoredOptions(iss), Access{
+			Viewer: meaningfulchanges.Viewer{CanReadPods: func(string) bool { return true }},
+		})
+		if strings.Contains(res.Timing.TimingSummary, "the workload changed last") {
+			t.Fatalf("running-code row treated as workload spec update: %q", res.Timing.TimingSummary)
+		}
+		if !strings.Contains(res.Timing.TimingSummary, "the ResourceQuota changed last.") {
+			t.Fatalf("expected ResourceQuota changed last, got %q", res.Timing.TimingSummary)
+		}
+		if res.Timing.IssueTiming == "started_at_resource_creation" {
+			t.Fatalf("expected started_at_resource_creation withdrawn when quota was created after spec edit, got %+v", res.Timing)
+		}
+	})
+
+	t.Run("running-code row alone under standing policy does not say workload changed last", func(t *testing.T) {
+		quota := &corev1.ResourceQuota{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "compute",
+				Namespace:         "shop",
+				CreationTimestamp: metav1.NewTime(watchedLongAgo),
+			},
+		}
+		initCache(t, webDeployment(), quota)
+		store := initStore(t)
+		appendChange(t, store, liveRunningCodeEvent("mutable-restart", runningCodeAt))
+
+		iss := issuesapi.Issue{
+			ID:        "quota-2",
+			Severity:  issuesapi.SeverityCritical,
+			Category:  issuesapi.CategoryQuotaExceeded,
+			Kind:      "Deployment",
+			Group:     "apps",
+			Namespace: "shop",
+			Name:      "web",
+			Message:   quotaMsg,
+			FirstSeen: firstSeen,
+		}
+		res := Correlate(context.Background(), iss, anchoredOptions(iss), Access{
+			Viewer: meaningfulchanges.Viewer{CanReadPods: func(string) bool { return true }},
+		})
+		if strings.Contains(res.Timing.TimingSummary, "the workload changed last") {
+			t.Fatalf("running-code row alone must not say workload changed last: %q", res.Timing.TimingSummary)
+		}
+	})
+}
