@@ -13,12 +13,22 @@ vi.mock('./ui/Tooltip', () => ({ Tooltip: ({ children }: { children: ReactNode }
 const toast = vi.hoisted(() => ({ showApiError: vi.fn() }))
 vi.mock('./ui/Toast', () => toast)
 vi.mock('./CloudConnectFlow', () => ({
-  CloudConnectFlow: ({ status, blocked, onExit }: { status: { state: string; prepareStep?: string }; blocked: unknown; onExit: () => void }) => (
-    <div>
-      Install flow [{blocked ? 'blocked' : status.state} {status.prepareStep ?? '-'}]
-      <button onClick={onExit}>Leave flow</button>
-    </div>
-  ),
+  CloudConnectFlow: ({ status, blocked, onExit, connectedAction }: {
+    status: { state: string; prepareStep?: string; connected?: { clusterUrl: string } }
+    blocked: unknown
+    onExit: () => void
+    connectedAction?: (connected: { clusterUrl: string }) => { label: string; href: string } | null
+  }) => {
+    // The connected card's main link, as the real one picks it.
+    const action = status.connected && connectedAction?.(status.connected)
+    return (
+      <div>
+        Install flow [{blocked ? 'blocked' : status.state} {status.prepareStep ?? '-'}]
+        {status.connected && <a href={action?.href ?? status.connected.clusterUrl}>{action?.label ?? 'Open in Radar Cloud'}</a>}
+        <button onClick={onExit}>Leave flow</button>
+      </div>
+    )
+  },
 }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
@@ -453,5 +463,38 @@ describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
     const links = Array.from(document.querySelectorAll('a'))
     expect(links.find((a) => a.textContent === 'Open checkout-api in Radar Cloud')).toBeUndefined()
     expect(new URL(links.find((a) => a.textContent === 'Open in Radar Cloud')!.href).pathname).toBe('/c/cl_123')
+  })
+  // An install flow keeps the cluster it started on across a context switch,
+  // so its Cloud cluster is the subject's only when the flow ran on the
+  // subject's context, whatever context Radar is on now.
+  const connectedFlow = (contextName: string) => ({
+    state: 'connected',
+    flowId: 'f1',
+    plan: { mode: 'fresh', contextName, namespace: 'radar', release: 'radar', defaultClusterName: 'a', targetChartVersion: '1.0.0' },
+    connected: { clusterId: 'cl_a', clusterUrl: 'https://cloud.example/c/cl_a', trackCommand: 'kubectl get pods -n radar' },
+  })
+  const share = { intent: 'share' as const, kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'test-cluster' }
+  const cloudLinks = () => Array.from(document.querySelectorAll('a')).filter((a) => a.href.startsWith('https://cloud.example/c/'))
+
+  it('links the resource from an install that ran on its cluster', async () => {
+    connection.state = 'connected'
+    statusBody = connectedFlow('test-cluster')
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('share', share))
+    await until(() => expect(cloudLinks().length).toBeGreaterThan(0))
+    const link = Array.from(document.querySelectorAll('a')).find((a) => a.textContent?.includes('Open checkout-api in Radar Cloud'))
+    expect(new URL(link!.href).pathname).toBe('/c/cl_a/resources/deployments')
+  })
+
+  it('links only the cluster when the install ran on another cluster', async () => {
+    connection.state = 'connected'
+    statusBody = connectedFlow('cluster-a')
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () => openCloudFunnel('share', share))
+    await until(() => expect(cloudLinks().length).toBeGreaterThan(0))
+    expect(cloudLinks().some((a) => new URL(a.href).pathname.includes('/resources/'))).toBe(false)
+    expect(document.body.textContent).not.toContain('Open checkout-api in Radar Cloud')
   })
 })

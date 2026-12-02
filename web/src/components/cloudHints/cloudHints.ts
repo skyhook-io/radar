@@ -28,14 +28,15 @@ export function isCloudHintEntry(value: unknown): value is CloudHintEntry {
 
 // What a hint was looking at, shown back in the Cloud dialog and used to build
 // the Radar Cloud link that picks up where the person left off: this resource,
-// for the team to open ("share").
+// for the team to open ("share"). The kubeconfig context names the cluster the
+// resource lives in; a link is built only from that cluster's Radar Cloud URL.
 export interface CloudHintSubject {
   intent?: 'share'
   kind: string
   group?: string
   name: string
   namespace?: string
-  context?: string
+  context: string
 }
 
 function isHintSubject(value: unknown): value is CloudHintSubject {
@@ -48,7 +49,8 @@ function isHintSubject(value: unknown): value is CloudHintSubject {
     typeof v.kind === 'string' &&
     typeof v.name === 'string' &&
     optionalString(v.namespace) &&
-    optionalString(v.context)
+    typeof v.context === 'string' &&
+    v.context !== ''
   )
 }
 
@@ -75,7 +77,7 @@ export function openCloudFunnel(entry?: CloudHintEntry, subject?: CloudHintSubje
 export function readOpenRequest(event: Event): CloudFunnelOpenRequest {
   const detail = event instanceof CustomEvent ? (event.detail as Record<string, unknown> | null) : null
   const entry = isCloudHintEntry(detail?.entry) ? detail.entry : null
-  const subject = entry && isHintSubject(detail?.subject) ? detail.subject : null
+  const subject = entry === 'share' && isHintSubject(detail?.subject) ? detail.subject : null
   const view = detail?.view === 'self-managed' ? 'self-managed' : 'pitch'
   return { entry, subject, view }
 }

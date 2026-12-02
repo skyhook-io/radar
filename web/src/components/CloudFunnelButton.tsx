@@ -326,16 +326,21 @@ export function CloudFunnelButton() {
   const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
   // Opened to share one resource: once Radar knows the Radar Cloud cluster
   // (already connected, or connected just now), the main action goes straight
-  // to that resource in Cloud instead of the cluster's front page. Only while
-  // Radar is still on the subject's context: after a switch, the cluster Radar
-  // knows is another one, and the same name there is a different resource.
-  const intentAction = (clusterUrl: string | undefined): { label: string; href: string } | null => {
-    if (!subject || !clusterUrl) return null
-    if (subject.context && subject.context !== contextName) return null
+  // to that resource in Cloud instead of the cluster's front page. Only when
+  // that Cloud cluster is the subject's own: the same name on another cluster
+  // is a different resource. clusterContext is where clusterUrl came from:
+  // discovery runs on the current context, but an install flow keeps the
+  // context it started on across a switch.
+  const intentAction = (
+    clusterUrl: string | undefined,
+    clusterContext: string | undefined,
+  ): { label: string; href: string } | null => {
+    if (!subject || !clusterUrl || !clusterContext) return null
+    if (subject.context !== clusterContext) return null
     const href = cloudResourceUrl(clusterUrl, subject)
     return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
   }
-  const connectedIntent = intentAction(alreadyConnected?.clusterUrl)
+  const connectedIntent = intentAction(alreadyConnected?.clusterUrl, contextName)
 
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
@@ -410,7 +415,7 @@ export function CloudFunnelButton() {
               blocked={blocked}
               exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
               tagUrl={tag}
-              connectedAction={(connected) => intentAction(connected.clusterUrl)}
+              connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
               where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
               onStatus={applyStatus}
               onExit={() => exitFlow(outcomeOf(flowForView))}

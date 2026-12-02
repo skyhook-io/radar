@@ -22,11 +22,11 @@ afterEach(() => {
 describe('open request', () => {
   it('accepts a known entry and its subject', () => {
     const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, {
-      detail: { entry: 'share', subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' } },
+      detail: { entry: 'share', subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'prod' } },
     })
     expect(readOpenRequest(event)).toEqual({
       entry: 'share',
-      subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' },
+      subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'prod' },
       view: 'pitch',
     })
   })
@@ -41,6 +41,14 @@ describe('open request', () => {
   it('drops a malformed subject but keeps the entry', () => {
     const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry: 'share', subject: { kind: 3 } } })
     expect(readOpenRequest(event)).toEqual({ entry: 'share', subject: null, view: 'pitch' })
+  })
+
+  it('drops a subject that names no cluster, or comes with another entry', () => {
+    const read = (detail: unknown) => readOpenRequest(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail }))
+    const pod = { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' }
+    expect(read({ entry: 'share', subject: pod }).subject).toBeNull()
+    expect(read({ entry: 'share', subject: { ...pod, context: '' } }).subject).toBeNull()
+    expect(read({ entry: 'ai-setup', subject: { ...pod, context: 'prod' } })).toEqual({ entry: 'ai-setup', subject: null, view: 'pitch' })
   })
 
   it('drops a subject with an intent it does not know', () => {
