@@ -107,6 +107,7 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 	maps.Copy(deferred, deferredResources)
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
+	workloadImageSetters := newWorkloadImageSetterIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 	cfg := k8score.CacheConfig{
 		Client:        client,
@@ -114,8 +115,9 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 		DeferredTypes: deferred,
 		OnTransform: func(obj any) {
 			secretWriteTimes.capture(obj)
+			workloadImageSetters.capture(obj)
 		},
-		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange),
+		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange),
 		Clock:            testWatchClock,
 	}
 
@@ -129,6 +131,7 @@ func InitLoadTestResourceCache(client kubernetes.Interface) error {
 		secretsEnabled:              true,
 		cronJobScheduleObservations: cronJobScheduleObservations,
 		secretWriteTimes:            secretWriteTimes,
+		workloadImageSetters:        workloadImageSetters,
 	}, core.IsSyncComplete())
 }
 
@@ -213,11 +216,13 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 	}
 
 	secretWriteTimes := newSecretDataManagerWriteIndex()
+	workloadImageSetters := newWorkloadImageSetterIndex()
 	cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 	cache := &ResourceCache{
 		secretsEnabled:              true,
 		cronJobScheduleObservations: cronJobScheduleObservations,
 		secretWriteTimes:            secretWriteTimes,
+		workloadImageSetters:        workloadImageSetters,
 	}
 	cfg := k8score.CacheConfig{
 		Client:        client,
@@ -228,8 +233,9 @@ func initTestResourceCache(client kubernetes.Interface, scopes map[string]k8scor
 		ResourceScopeNamespaces: scopeNamespaces,
 		OnTransform: func(obj any) {
 			secretWriteTimes.capture(obj)
+			workloadImageSetters.capture(obj)
 		},
-		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
+		OnObservedChange: observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, cache.notifyObservedChanges),
 		Clock:            testWatchClock,
 	}
 

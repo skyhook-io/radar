@@ -2,24 +2,17 @@ package server
 
 import (
 	"context"
-	"slices"
-	"strings"
-	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/timeline"
-	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
-
-const imageSetByCacheSize = 256
 
 // annotateRunningSince dates each image row's digest and names what the
 // container ran before it. The recorded change the Pods were seen starting
@@ -103,67 +96,11 @@ func previousImage(side k8s.RunningCodeSide) *images.PreviousImage {
 	return &prev
 }
 
-type imageSetByKey struct {
-	// The requesting identity: an entry is the answer to one user's GET, so
-	// another user (who may be denied that GET) never reads it.
-	identity        string
-	uid             types.UID
-	resourceVersion string
-}
-
-// imageSetByIdentity names who the read is made as; empty without a user
-// (auth off), where every read is Radar's own.
-func imageSetByIdentity(ctx context.Context) string {
-	user := pkgauth.UserFromContext(ctx)
-	if user == nil {
-		return ""
-	}
-	groups := slices.Clone(user.Groups)
-	slices.Sort(groups)
-	return strings.Join([]string{"u", user.Username, user.UID, strings.Join(groups, "\x01")}, "\x00")
-}
-
-// imageSetByCache holds the image field managers of recently read workload
-// versions. A version's managedFields never change, so an entry stays right
-// for as long as the object keeps that resourceVersion.
-type imageSetByCache struct {
-	mu      sync.Mutex
-	entries map[imageSetByKey]map[string]k8s.RunningCodeSetter
-	order   []imageSetByKey
-}
-
-var workloadImageSetBy = &imageSetByCache{entries: map[imageSetByKey]map[string]k8s.RunningCodeSetter{}}
-
-func (c *imageSetByCache) get(key imageSetByKey) (map[string]k8s.RunningCodeSetter, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	v, ok := c.entries[key]
-	return v, ok
-}
-
-func (c *imageSetByCache) put(key imageSetByKey, v map[string]k8s.RunningCodeSetter) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if _, ok := c.entries[key]; ok {
-		c.entries[key] = v
-		return
-	}
-	if len(c.order) >= imageSetByCacheSize {
-		delete(c.entries, c.order[0])
-		c.order = c.order[1:]
-	}
-	c.entries[key] = v
-	c.order = append(c.order, key)
-}
-
-// readImageSetBy names, per template container, the field manager that owns
-// its image on the workload now. The informer cache drops managedFields, so a
-// version not yet cached costs one GET through client, which the caller
-// supplies as the requesting user's: the answer never rests on Radar's own
-// access when a user is signed in. Any failure, or an object other than the
-// one the response describes, answers nil.
-func readImageSetBy(ctx context.Context, cache *k8s.ResourceCache, client kubernetes.Interface, workload resourceid.Ref, workloadUID types.UID) map[string]k8s.RunningCodeSetter {
-	if client == nil || workloadUID == "" {
+// readCachedImageSetBy returns the per-container image field managers captured
+// during the informer transform for the cached workload version matching
+// workloadUID. Deployments, StatefulSets and DaemonSets only.
+func readCachedImageSetBy(cache *k8s.ResourceCache, workload resourceid.Ref, workloadUID types.UID) map[string]k8s.RunningCodeSetter {
+	if cache == nil || workloadUID == "" {
 		return nil
 	}
 	switch workload.Kind {
@@ -171,36 +108,13 @@ func readImageSetBy(ctx context.Context, cache *k8s.ResourceCache, client kubern
 	default:
 		return nil
 	}
-	identity := imageSetByIdentity(ctx)
-	if cached, err := k8s.FetchResource(cache, workload.Kind, workload.Namespace, workload.Name); err == nil && cached != nil {
-		if m, err := meta.Accessor(cached); err == nil && m.GetUID() == workloadUID && m.GetResourceVersion() != "" {
-			if v, ok := workloadImageSetBy.get(imageSetByKey{identity, m.GetUID(), m.GetResourceVersion()}); ok {
-				return nonEmptySetters(v)
-			}
-		}
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, runningCodeSetterReadTimeout)
-	defer cancel()
-	obj, template, err := readWorkloadTemplate(ctx, client, workload.Kind, workload.Namespace, workload.Name)
-	if err != nil || obj.GetUID() != workloadUID {
+	cached, err := k8s.FetchResource(cache, workload.Kind, workload.Namespace, workload.Name)
+	if err != nil || cached == nil {
 		return nil
 	}
-	out := map[string]k8s.RunningCodeSetter{}
-	for _, c := range template.Spec.Containers {
-		if setter := imageFieldManager(obj, c.Name); setter != nil {
-			out[c.Name] = *setter
-		}
-	}
-	if obj.GetResourceVersion() != "" {
-		workloadImageSetBy.put(imageSetByKey{identity, obj.GetUID(), obj.GetResourceVersion()}, out)
-	}
-	return nonEmptySetters(out)
-}
-
-func nonEmptySetters(v map[string]k8s.RunningCodeSetter) map[string]k8s.RunningCodeSetter {
-	if len(v) == 0 {
+	m, err := meta.Accessor(cached)
+	if err != nil || m == nil || m.GetUID() != workloadUID {
 		return nil
 	}
-	return v
+	return cache.WorkloadImageSetBy(m.GetUID(), m.GetResourceVersion())
 }

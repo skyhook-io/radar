@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -22,6 +21,10 @@ const (
 	// moved tag, say. The bound covers an image pull and a rollout that waited
 	// out the default 10-minute progress deadline, with room to spare.
 	runningCodeSetterMaxLead = 30 * time.Minute
+	// runningCodeSetterMaxFutureSkew bounds how far after observation a
+	// manager write timestamp may sit and still be credited with this change;
+	// beyond small clock skew, a later write cannot have caused an earlier Pod.
+	runningCodeSetterMaxFutureSkew = time.Minute
 )
 
 // readImageSetter names the field manager that last wrote the container's
@@ -30,7 +33,8 @@ const (
 // cannot answer for this change: the read failed, the object was replaced, or
 // the template no longer carries the image the new Pods run (a later write
 // would be credited with this change), or the manager's last write is too long
-// before the change was seen to have started it, or carries no time.
+// before the change was seen to have started it, later than the observation
+// plus clock skew, or carries no time.
 func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.RunningCodeRoot, container, image string, observedAt time.Time) *k8s.RunningCodeSetter {
 	if client == nil || root.Namespace == "" || root.Name == "" || container == "" || observedAt.IsZero() {
 		return nil
@@ -56,8 +60,10 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 		return nil
 	}
 
-	setter := imageFieldManager(obj, container)
-	if setter == nil || setter.Time == nil || setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) {
+	setter := k8s.ImageFieldManager(obj, container)
+	if setter == nil || setter.Time == nil ||
+		setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) ||
+		setter.Time.After(observedAt.Add(runningCodeSetterMaxFutureSkew)) {
 		return nil
 	}
 	return setter
@@ -90,54 +96,5 @@ func readWorkloadTemplate(ctx context.Context, client kubernetes.Interface, kind
 		return d, d.Spec.Template, nil
 	default:
 		return nil, corev1.PodTemplateSpec{}, errUnsupportedSetterKind
-	}
-}
-
-// imageFieldManager names the field manager that owns the container's image in
-// the object's pod template, from its managedFields. Several managers can
-// share a field a server-side apply set to the same value; the latest write is
-// the one that set it.
-func imageFieldManager(obj metav1.Object, container string) *k8s.RunningCodeSetter {
-	path := []fieldPathSegment{
-		{typ: segKey, key: "spec"},
-		{typ: segKey, key: "template"},
-		{typ: segKey, key: "spec"},
-		{typ: segKey, key: "containers"},
-		{typ: segMatch, key: "name", value: container},
-		{typ: segKey, key: "image"},
-	}
-	var setter *k8s.RunningCodeSetter
-	for _, mf := range obj.GetManagedFields() {
-		if mf.Subresource != "" || mf.Manager == "" || mf.FieldsV1 == nil || len(mf.FieldsV1.Raw) == 0 {
-			continue
-		}
-		var fields map[string]any
-		if json.Unmarshal(mf.FieldsV1.Raw, &fields) != nil {
-			continue
-		}
-		if owned, _ := newFieldsTree(fields).owns(path); !owned {
-			continue
-		}
-		var at *time.Time
-		if mf.Time != nil {
-			t := mf.Time.UTC()
-			at = &t
-		}
-		if setter != nil && !laterSetter(at, mf.Manager, setter) {
-			continue
-		}
-		setter = &k8s.RunningCodeSetter{Manager: mf.Manager, Operation: string(mf.Operation), Time: at}
-	}
-	return setter
-}
-
-func laterSetter(at *time.Time, manager string, than *k8s.RunningCodeSetter) bool {
-	switch {
-	case at != nil && than.Time != nil && !at.Equal(*than.Time):
-		return at.After(*than.Time)
-	case (at == nil) != (than.Time == nil):
-		return at != nil
-	default:
-		return manager < than.Manager
 	}
 }

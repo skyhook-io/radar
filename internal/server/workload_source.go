@@ -14,7 +14,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
@@ -96,10 +95,6 @@ type WorkloadSourceOptions struct {
 	// CanReadReplicaSets gates rebuilt ReplicaSet history rows and dating a
 	// Deployment's digest by its ReplicaSet's creation; nil skips both.
 	CanReadReplicaSets func(ctx context.Context) bool
-	// UserClient returns the client that reads the workload's managedFields
-	// for imageSetBy: the requesting user's when one is signed in. Nil, or a
-	// nil client, omits imageSetBy.
-	UserClient func(ctx context.Context) kubernetes.Interface
 }
 
 // AssembleWorkloadSource builds WorkloadSourceResponse (container image source
@@ -247,10 +242,7 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	templateContainers, _ := k8s.WorkloadTemplateContainers(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
 
 	annotateRunningSince(ctx, opts, imgSources, pods, workloadRef, workloadUID)
-	var imageSetBy map[string]k8s.RunningCodeSetter
-	if opts.UserClient != nil {
-		imageSetBy = readImageSetBy(ctx, opts.Cache, opts.UserClient(ctx), workloadRef, workloadUID)
-	}
+	imageSetBy := readCachedImageSetBy(opts.Cache, workloadRef, workloadUID)
 	if !current() {
 		return nil, ErrWorkloadSourceChanged
 	}
@@ -281,9 +273,8 @@ type WorkloadSourceResponse struct {
 	// that reference another workload).
 	TemplateContainers []string `json:"templateContainers,omitempty"`
 	// ImageSetBy names, per container in the template, the field manager that
-	// owns its image on the workload now, read as the requesting user.
-	// Deployments, StatefulSets and DaemonSets only; omitted when the read
-	// fails or is denied.
+	// owns its image on the workload, captured from managedFields by the
+	// informer transform. Deployments, StatefulSets and DaemonSets only.
 	ImageSetBy map[string]k8s.RunningCodeSetter `json:"imageSetBy,omitempty"`
 }
 
@@ -443,7 +434,6 @@ func (s *Server) handleWorkloadSource(w http.ResponseWriter, r *http.Request) {
 			allowed, _ := s.canReadDecision(r.WithContext(ctx), "apps", "replicasets", namespace, "get")
 			return allowed
 		},
-		UserClient: k8s.ClientFromContext,
 	})
 	if err != nil {
 		if errors.Is(err, ErrWorkloadSourceChanged) || !current() {

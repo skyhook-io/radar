@@ -392,8 +392,8 @@ func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
 	if e.Since != "2026-11-29T08:00:00Z" || e.SetBy != "argocd-controller" {
 		t.Fatalf("app = %+v, want since from the ReplicaSet and setBy argocd-controller (%s)", e, raw)
 	}
-	if gets.Load() != 1 {
-		t.Fatalf("workload GETs = %d, want 1", gets.Load())
+	if gets.Load() != 0 {
+		t.Fatalf("workload GETs = %d, want 0", gets.Load())
 	}
 }
 

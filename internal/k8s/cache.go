@@ -141,6 +141,9 @@ type ResourceCache struct {
 	// secretWriteTimes preserves verified Secret data-owner write times that
 	// the shared informer transform intentionally strips before caching.
 	secretWriteTimes *secretDataManagerWriteIndex
+	// workloadImageSetters preserves per-container template image field
+	// managers captured before the informer transform strips managedFields.
+	workloadImageSetters *workloadImageSetterIndex
 	// runningCode tracks per-workload running container image digests and
 	// records RunningCodeChanged timeline rows asynchronously.
 	runningCode *runningCodeTracker
@@ -497,6 +500,7 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 		}
 
 		secretWriteTimes := newSecretDataManagerWriteIndex()
+		workloadImageSetters := newWorkloadImageSetterIndex()
 		cronJobScheduleObservations := newCronJobScheduleObservationTracker()
 
 		cfg := k8score.CacheConfig{
@@ -512,7 +516,10 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			DeferredSyncTimeout:     3 * time.Minute,
 			ListPageSize:            ListPageSize,
 
-			OnTransform:     secretWriteTimes.capture,
+			OnTransform: func(obj any) {
+				secretWriteTimes.capture(obj)
+				workloadImageSetters.capture(obj)
+			},
 			IsNoisyResource: isNoisyResource,
 		}
 
@@ -523,11 +530,12 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 			argoDrift:                   newArgoDriftTracker(),
 			cronJobScheduleObservations: cronJobScheduleObservations,
 			secretWriteTimes:            secretWriteTimes,
+			workloadImageSetters:        workloadImageSetters,
 			generation:                  clusterBuildSequence.Add(1),
 		}
 		runningCode := newRunningCodeTracker(wrapped, state, timeline.CaptureStore(), TimelineClusterContext(conn.ContextName()))
 		wrapped.runningCode = runningCode
-		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, cronJobScheduleObservations.observeChange, runningCode.observeChange, wrapped.notifyObservedChanges))
+		conn.configureTypedCallbacks(&cfg, observedChangeHandler(client, secretWriteTimes.observeChange, workloadImageSetters.observeChange, cronJobScheduleObservations.observeChange, runningCode.observeChange, wrapped.notifyObservedChanges))
 		// OnInformersStarted runs synchronously inside NewResourceCache, so
 		// wrapped.ResourceCache is visible-before-publication under the lifecycle lock.
 		var stopOnCancel func() bool

@@ -13,7 +13,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes"
 
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
@@ -384,12 +383,6 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 	inCluster := k8s.IsInCluster()
 	strictPolicy := inCluster || authEnabled || sharedListener || userPresent
 
-	// runningCode names who set each image; the full source view doesn't.
-	var userClient func(context.Context) kubernetes.Interface
-	if cacheOnly {
-		userClient = k8s.ClientFromContext
-	}
-
 	resp, err := server.AssembleWorkloadSource(facetCtx, server.WorkloadSourceOptions{
 		Conn:                conn,
 		Cache:               cache,
@@ -418,7 +411,6 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 		CanReadReplicaSets: func(rsCtx context.Context) bool {
 			return canReadInNamespace(rsCtx, "apps", "replicasets", namespace, "get")
 		},
-		UserClient: userClient,
 	})
 	if err != nil {
 		switch {

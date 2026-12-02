@@ -124,6 +124,19 @@ func TestReadImageSetter(t *testing.T) {
 		}
 	})
 
+	t.Run("a manager that last wrote after observation plus skew is rejected", func(t *testing.T) {
+		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", managed...))
+		// t1 is the manager write time; an observation 2 minutes before t1 means
+		// this write happened after the observed change (beyond 1m clock skew).
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", t1.Add(-2*time.Minute)); got != nil {
+			t.Fatalf("setter = %+v, want nil for a write after observation + 1m skew", got)
+		}
+		// Within 1m clock skew is still accepted.
+		if got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", t1.Add(-30*time.Second)); got == nil || got.Manager != "argocd-controller" {
+			t.Fatalf("setter = %+v, want argocd-controller within 1m skew", got)
+		}
+	})
+
 	t.Run("an owner entry with no time answers nothing", func(t *testing.T) {
 		entry := managedEntry("argocd-controller", metav1.ManagedFieldsOperationUpdate, t1, imageFields("api"), "")
 		entry.Time = nil
