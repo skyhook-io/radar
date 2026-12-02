@@ -68,14 +68,16 @@ describe('CodeChangeBadge', () => {
     expect(html).not.toContain('Compare')
   })
 
-  it('says rolled back to the commit, without the old side', () => {
+  it('shows Rolled back with old struck through, new commit, and Compare', () => {
     const html = renderToStaticMarkup(
       <CodeChangeBadge from={[{ revision: NEW, repository: REPO }]} to={{ revision: OLD, repository: REPO }} rolledBack />,
     )
-    expect(html).toContain('rolled back to')
-    expect(html).toContain('>8d2a797<')
-    expect(html).not.toContain('3bddd44')
-    expect(html).not.toContain('Compare')
+    expect(html.match(/rolled back/gi)).toHaveLength(2) // aria-label + visible label
+    expect(html).toContain('>Rolled back<')
+    expect(html).toMatch(/line-through[^>]*>3bddd44</)
+    expect(html).toMatch(/font-semibold[^>]*>8d2a797</)
+    expect(html).toContain(`href="${REPO}/compare/${NEW}..${OLD}"`)
+    expect(html).toContain('aria-label="Code rolled back from 3bddd44 to 8d2a797"')
   })
 
   it('adds digests when both sides would read the same (a rebuild)', () => {

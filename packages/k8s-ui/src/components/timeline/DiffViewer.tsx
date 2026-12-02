@@ -250,13 +250,13 @@ function RunningCodeRow({ change, gitops }: { change: RunningCodeFieldChange; gi
   // The badge shows the first old side and a count; expanded, every recorded
   // old side is named, with why its commit isn't known.
   const several = change.from.length > 1
-  const reasons: Array<{ which: string; text: string | null }> = change.rolledBack ? [] : change.from.map((side) => ({
+  const reasons: Array<{ which: string; text: string | null }> = change.from.map((side) => ({
     which: several ? `Old image ${codeSideText(side).text}` : 'Old image',
     text: codeSideUnknownText(side),
   })).filter((r) => several || r.text !== null)
   const newReason = codeSideUnknownText(change.to)
   if (newReason) reasons.push({ which: 'New image', text: newReason })
-  if (!change.rolledBack && change.omittedFrom > 0) {
+  if (change.omittedFrom > 0) {
     reasons.push({ which: `${change.omittedFrom} more old ${change.omittedFrom === 1 ? 'image' : 'images'}`, text: null })
   }
   return (

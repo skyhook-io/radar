@@ -515,7 +515,7 @@ describe('ApplicationDeploys code rows', () => {
         source={src}
         records={[syncRev('2026-11-23T10:10:00Z', 'b'), syncRev('2026-11-23T10:00:00Z', 'a')]}
         codeChanges={[
-          { ...at('c-rollback', '2026-11-23T10:10:15Z', 'argocd'), to: { revision: SHA_A, repository: REPO, digest: 'r@sha256:3' }, rolledBack: true },
+          { ...at('c-rollback', '2026-11-23T10:10:15Z', 'argocd'), from: [{ revision: SHA_B, repository: REPO, digest: 'r@sha256:2' }], to: { revision: SHA_A, repository: REPO, digest: 'r@sha256:3' }, rolledBack: true },
           { ...at('c-bad', '2026-11-23T10:09:45Z', 'argocd'), to: { revision: SHA_B, repository: REPO, digest: 'r@sha256:2' } },
         ]}
       />,
@@ -524,7 +524,10 @@ describe('ApplicationDeploys code rows', () => {
     expect(deployGroups).toHaveLength(2)
     expect(deployGroups[0].textContent).toContain('bbbbbbb')
     expect(deployGroups[0].querySelectorAll('div.ml-8')).toHaveLength(1)
-    expect(deployGroups[0].querySelector('div.ml-8')?.textContent).toContain('Rolled back')
+    const rollbackRow = deployGroups[0].querySelector('div.ml-8')!
+    expect(rollbackRow.textContent?.match(/rolled back/gi)).toHaveLength(1)
+    expect(rollbackRow.innerHTML).toMatch(/line-through[^>]*>bbbbbbb</)
+    expect(rollbackRow.textContent).toContain('Compare')
     expect(deployGroups[1].textContent).toContain('aaaaaaa')
     expect(deployGroups[1].querySelectorAll('div.ml-8')).toHaveLength(1)
     expect(deployGroups[1].querySelector('div.ml-8')?.textContent).not.toContain('Rolled back')

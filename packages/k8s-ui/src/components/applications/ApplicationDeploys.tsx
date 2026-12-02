@@ -134,7 +134,6 @@ export function CodeChangeRow({ change, multiWorkload, showContainer = false, gi
           {change.container && (multiWorkload || showContainer) && `${repo ? " " : ""}· ${change.container}`}
         </span>
       )}
-      {change.rolledBack && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>Rolled back</span>}
       {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
       {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
       {change.approximateTime && <ApproximateTimeMarker />}

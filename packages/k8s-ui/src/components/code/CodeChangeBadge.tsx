@@ -84,12 +84,14 @@ export function codeChangeCompareUrl(from: AppCodeSide[], to: AppCodeSide, omitt
 export function CodeChangeBadge({ from, omittedFrom = 0, to, rolledBack = false, className }: CodeChangeBadgeProps) {
   const first = from[0]
   const more = Math.max(0, from.length - 1) + omittedFrom
-  const compare = rolledBack ? undefined : codeChangeCompareUrl(from, to, omittedFrom)
+  const compare = codeChangeCompareUrl(from, to, omittedFrom)
   // A rebuild (same commit) or a re-pushed tag would read "x → x"; the digests
   // keep the change visible.
   const disambiguate = !!first && codeSideText(first).text === codeSideText(to).text
   const spoken = rolledBack
-    ? `Code rolled back to ${codeSideText(to).text}`
+    ? first
+      ? `Code rolled back from ${codeSideText(first).text}${more ? ` and ${more} more` : ''} to ${codeSideText(to).text}`
+      : `Code rolled back to ${codeSideText(to).text}`
     : first
       ? `Code changed from ${codeSideText(first).text}${more ? ` and ${more} more` : ''} to ${codeSideText(to).text}`
       : `Code started at ${codeSideText(to).text}`
@@ -107,25 +109,17 @@ export function CodeChangeBadge({ from, omittedFrom = 0, to, rolledBack = false,
         <GitCommitHorizontal aria-hidden className="h-3.5 w-3.5" />
       </span>
       <span className="inline-flex min-w-0 flex-wrap items-center gap-x-1.5 px-2">
-        {rolledBack ? (
+        {rolledBack && <span className="font-sans text-theme-text-tertiary">Rolled back</span>}
+        {first ? (
           <>
-            <span className="font-sans text-theme-text-tertiary">rolled back to</span>
-            <Side side={to} role="to" disambiguate={false} />
+            <Side side={first} role="from" disambiguate={disambiguate} />
+            {more > 0 && <span className="font-sans text-theme-text-tertiary">+{more}</span>}
+            <span aria-hidden className="text-theme-text-tertiary">→</span>
           </>
-        ) : (
-          <>
-            {first ? (
-              <>
-                <Side side={first} role="from" disambiguate={disambiguate} />
-                {more > 0 && <span className="font-sans text-theme-text-tertiary">+{more}</span>}
-                <span aria-hidden className="text-theme-text-tertiary">→</span>
-              </>
-            ) : (
-              <span className="font-sans text-theme-text-tertiary">started</span>
-            )}
-            <Side side={to} role="to" disambiguate={disambiguate} />
-          </>
-        )}
+        ) : !rolledBack ? (
+          <span className="font-sans text-theme-text-tertiary">started</span>
+        ) : null}
+        <Side side={to} role="to" disambiguate={disambiguate} />
       </span>
       {compare && (
         <a

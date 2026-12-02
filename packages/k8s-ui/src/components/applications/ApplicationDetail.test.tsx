@@ -403,6 +403,38 @@ describe("ApplicationDetail shell", () => {
     expect(plain).not.toContain('not from Git')
   })
 
+  it('shows the From ReplicaSet history marker for rebuilt rows in the application timeline', () => {
+    const rebuiltItem = {
+      id: 'event:rebuilt',
+      category: 'change' as const,
+      title: 'Running code changed',
+      timestamp: '2026-07-13T09:00:00.000Z',
+      resource: { kind: 'Deployment', namespace: 'prod', name: 'checkout-api' },
+      codeChanges: [{
+        id: 'rebuilt/running.app',
+        timestamp: '2026-07-13T09:00:00.000Z',
+        workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' },
+        container: 'app',
+        from: [{ image: 'ghcr.io/acme/api:v41' }],
+        omittedFrom: 0,
+        to: { image: 'ghcr.io/acme/api:v42' },
+        rolledBack: false,
+        reconstructed: true,
+      }],
+    }
+    const html = renderDetail({
+      selectedView: 'history',
+      onSelectView: () => {},
+      selectedWorkloadKey: null,
+      onSelectWorkload: () => {},
+      historyMode: 'local',
+      historyRange: 'all',
+      historyRangeOptions: [{ value: 'all', label: 'All observed' }],
+      historyItems: [rebuiltItem],
+    })
+    expect(html).toContain('From ReplicaSet history')
+  })
+
   it('holds back a SHA-like Version while the viewed environment\'s code is loading', () => {
     const loading = summarizeEnv({ appKey: app.key, env: 'prod', workloads: [{ workload: { kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'checkout-api' }, status: 'loading' }] })
     const versionFact = (html: string) => html.includes('3bddd44') || html.includes('v2.4.0')

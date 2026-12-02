@@ -2919,6 +2919,7 @@ function ApplicationHistoryLine({
             {item.codeChanges!.length > 1 && <span className="font-mono text-xs text-theme-text-tertiary">{change.container}</span>}
             <CodeChangeBadge from={change.from} omittedFrom={change.omittedFrom} to={change.to} rolledBack={change.rolledBack} />
             {change.to.repository && <span className="text-xs text-theme-text-tertiary">{formatRepoDisplayName(change.to.repository)}</span>}
+            {change.reconstructed && <span className={`${CHIP} ${CHIP_TONE.neutral}`}>From ReplicaSet history</span>}
             {change.setBy && <CodeSetterNote setBy={change.setBy} gitops={gitops} />}
             {change.approximateTime && <ApproximateTimeMarker />}
           </div>
