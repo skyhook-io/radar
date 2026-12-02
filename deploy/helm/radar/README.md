@@ -708,6 +708,7 @@ The read profile is an exact list of what Radar's code reads as a person, kept w
 - `<release>-ceiling-cluster` (ClusterRole and ClusterRoleBinding): who Radar may act as (`impersonate:user-info` on users and groups), discovery and API schema, the startup check (a SelfSubjectReview as `radar:impersonation-probe`), cluster-scoped reads, `nodes`, `node-runtime`, `upgrade-metrics`, `clusterScoped` and `extraRules`.
 - `<release>-ceiling-read`: namespaced reads, bound like Radar's own role (cluster-wide, or in `rbac.namespaces`).
 - `<release>-ceiling-write`, `-shell`, `-gitops`, `-node-debug`, `-velero`: ClusterRoles bound by one RoleBinding per listed namespace. Every listed namespace must exist, or the install fails.
+- Every write grant (operate, the write tiers, `clusterScoped`, `crdGroups`, helm-restricted) also allows `get` on the same types and namespaces: Radar reads an object before it changes or deletes it.
 - The Radar container gets `RADAR_IMPERSONATION_MODE`, `RADAR_IMPERSONATION_PROFILE` and `RADAR_IMPERSONATION_TIERS`.
 
 #### What the chart refuses in constrained mode

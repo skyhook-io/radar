@@ -217,21 +217,21 @@ tests:
           content:
             apiGroups: ["apps"]
             resources: ["deployments", "statefulsets", "daemonsets"]
-            verbs: ["impersonate-on:user-info:patch"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
       - documentIndex: 4
         contains:
           path: rules
           content:
             apiGroups: ["argoproj.io"]
             resources: ["rollouts", "rollouts/status"]
-            verbs: ["impersonate-on:user-info:patch"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
       - documentIndex: 4
         contains:
           path: rules
           content:
             apiGroups: ["batch"]
             resources: ["jobs"]
-            verbs: ["impersonate-on:user-info:create"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
       - documentIndex: 4
         notMatchRegex:
           path: rules[*].verbs[*]
@@ -269,7 +269,7 @@ tests:
           value:
             - apiGroups: ["apps"]
               resources: ["deployments", "statefulsets"]
-              verbs: ["impersonate-on:user-info:patch"]
+              verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
 
   - it: edit acts on the catalogue and crdGroups with the chosen actions
     template: templates/clusterrole-impersonation.yaml
@@ -314,7 +314,7 @@ tests:
               verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
             - apiGroups: [""]
               resources: ["pods/ephemeralcontainers"]
-              verbs: ["impersonate-on:user-info:update"]
+              verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:update"]
 
   - it: shell binds exec and debug containers in shell namespaces only (bindings)
     template: templates/clusterrole-impersonation.yaml
@@ -369,14 +369,14 @@ tests:
           content:
             apiGroups: [""]
             resources: ["nodes"]
-            verbs: ["impersonate-on:user-info:patch"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
       - documentIndex: 0
         contains:
           path: rules
           content:
             apiGroups: [""]
             resources: ["pods/eviction"]
-            verbs: ["impersonate-on:user-info:create"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
       - documentIndex: 0
         contains:
           path: rules
@@ -476,6 +476,13 @@ tests:
             apiGroups: [""]
             resources: ["services/proxy", "pods/proxy"]
             verbs: ["impersonate-on:user-info:get"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["batch"]
+            resources: ["jobs"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create", "impersonate-on:user-info:delete"]
 
   - it: node-debug binds debug pods in the debug namespace
     template: templates/clusterrole-impersonation.yaml
@@ -516,7 +523,7 @@ tests:
           content:
             apiGroups: [""]
             resources: ["namespaces"]
-            verbs: ["impersonate-on:user-info:delete"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:delete"]
 
   - it: extraRules go in the cluster role verbatim
     template: templates/clusterrole-impersonation.yaml
@@ -635,3 +642,50 @@ tests:
             apiGroups: [""]
             resources: ["namespaces"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list"]
+
+  - it: a clusterScoped write without get gets get on the same type
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: clusterissuers.cert-manager.io
+          verbs: [patch, delete]
+        - resource: storageclasses.storage.k8s.io
+          verbs: [list]
+    asserts:
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["cert-manager.io"]
+            resources: ["clusterissuers"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch", "impersonate-on:user-info:delete"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: ["storage.k8s.io"]
+            resources: ["storageclasses"]
+            verbs: ["impersonate-on:user-info:list"]
+
+  - it: edit and helm-restricted keep get when actions omit it
+    template: templates/clusterrole-impersonation.yaml
+    set:
+      auth.impersonation.tiers: [edit, helm-restricted]
+      auth.impersonation.namespaces: [shop]
+      auth.impersonation.actions: [delete]
+      auth.impersonation.crdGroups: [postgresql.cnpg.io]
+    asserts:
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["apps"]
+            resources: ["deployments", "daemonsets", "replicasets", "statefulsets"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:delete"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["postgresql.cnpg.io"]
+            resources: ["*"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:list", "impersonate-on:user-info:watch", "impersonate-on:user-info:delete"]

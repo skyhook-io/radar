@@ -28,10 +28,24 @@ false
 {{- toJson (dict "resource" (first $parts) "group" (rest $parts | join "")) -}}
 {{- end -}}
 
-{{- /* Data-file rule -> RBAC rule with each verb as impersonate-on:user-info:<verb>. */ -}}
+{{- /* Write verbs with get added: Radar reads an object before it changes or
+       deletes it (MCP delete, reviewed-action previews), so a write without
+       get fails at the read. */ -}}
+{{- define "radar.withGet" -}}
+{{- $verbs := . -}}
+{{- if and (not (has "get" $verbs)) (without $verbs "list" "watch") -}}
+{{- $verbs = prepend $verbs "get" -}}
+{{- end -}}
+{{- toJson $verbs -}}
+{{- end -}}
+
+{{- /* Data-file rule -> RBAC rule with each verb as impersonate-on:user-info:<verb>.
+       A write rule (.write) also gets get on the same resources. */ -}}
 {{- define "radar.ceilingRule" -}}
+{{- $raw := .verbs -}}
+{{- if and .write (not .nonResourceURLs) }}{{ $raw = include "radar.withGet" .verbs | fromJsonArray }}{{ end -}}
 {{- $verbs := list -}}
-{{- range .verbs }}{{ $verbs = append $verbs (printf "impersonate-on:user-info:%s" .) }}{{ end -}}
+{{- range $raw }}{{ $verbs = append $verbs (printf "impersonate-on:user-info:%s" .) }}{{ end -}}
 {{- if .nonResourceURLs -}}
 {{- toJson (dict "nonResourceURLs" .nonResourceURLs "verbs" $verbs) -}}
 {{- else -}}
@@ -44,16 +58,17 @@ false
 {{- /* Data-file rules whose integration Radar collects (rbac.crdGroups), as ceiling rules. */ -}}
 {{- define "radar.ceilingRules" -}}
 {{- $root := .root -}}
+{{- $write := .write -}}
 {{- $out := list -}}
 {{- range .rules -}}
 {{- if or (not .collection) (eq (toString (index $root.Values.rbac.crdGroups .collection)) "true") -}}
-{{- $out = append $out (include "radar.ceilingRule" . | fromJson) -}}
+{{- $out = append $out (include "radar.ceilingRule" (merge (dict "write" $write) .) | fromJson) -}}
 {{- end -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
 
-{{- /* A list of <resource>.<group> types -> one rule per group with the given verbs. */ -}}
+{{- /* A list of <resource>.<group> types -> one write rule per group with the given verbs. */ -}}
 {{- define "radar.ceilingTypeRules" -}}
 {{- $byGroup := dict -}}
 {{- range .types -}}
@@ -62,7 +77,7 @@ false
 {{- end -}}
 {{- $out := list -}}
 {{- range $group := keys $byGroup | sortAlpha -}}
-{{- $out = append $out (include "radar.ceilingRule" (dict "groups" (list $group) "resources" (index $byGroup $group | uniq) "verbs" $.verbs) | fromJson) -}}
+{{- $out = append $out (include "radar.ceilingRule" (dict "groups" (list $group) "resources" (index $byGroup $group | uniq) "verbs" $.verbs "write" true) | fromJson) -}}
 {{- end -}}
 {{- toJson $out -}}
 {{- end -}}
@@ -84,9 +99,9 @@ tier role with the namespaces it is bound in.
 {{- $cluster = append $cluster (dict "apiGroups" (list "authentication.k8s.io") "resources" (list "users" "groups") "verbs" (list "impersonate:user-info")) -}}
 {{- $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.always) | fromJsonArray) -}}
 {{- $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.read.cluster) | fromJsonArray) -}}
-{{- if has "nodes" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodes) | fromJsonArray) }}{{ end -}}
-{{- if has "node-runtime" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeRuntime) | fromJsonArray) }}{{ end -}}
-{{- if has "upgrade-metrics" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.upgradeMetrics) | fromJsonArray) }}{{ end -}}
+{{- if has "nodes" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodes "write" true) | fromJsonArray) }}{{ end -}}
+{{- if has "node-runtime" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeRuntime "write" true) | fromJsonArray) }}{{ end -}}
+{{- if has "upgrade-metrics" $tiers }}{{ $cluster = concat $cluster (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.upgradeMetrics "write" true) | fromJsonArray) }}{{ end -}}
 {{- range $imp.clusterScoped -}}
 {{- $cluster = concat $cluster (include "radar.ceilingTypeRules" (dict "types" (list .resource) "verbs" .verbs) | fromJsonArray) -}}
 {{- end -}}
@@ -110,7 +125,7 @@ tier role with the namespaces it is bound in.
 {{- $verbs := list -}}
 {{- range .verbs }}{{ if or (has . $actions) (has . (list "get" "list" "watch")) }}{{ $verbs = append $verbs . }}{{ end }}{{ end -}}
 {{- if and $resources $verbs -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" .groups "resources" $resources "verbs" $verbs) | fromJson) -}}
+{{- $write = append $write (include "radar.ceilingRule" (dict "groups" .groups "resources" $resources "verbs" $verbs "write" true) | fromJson) -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}
@@ -119,7 +134,7 @@ tier role with the namespaces it is bound in.
 {{- $editVerbs := concat (list "get" "list" "watch") $actions -}}
 {{- $write = concat $write (include "radar.ceilingTypeRules" (dict "types" $catalogue "verbs" $editVerbs) | fromJsonArray) -}}
 {{- with $imp.crdGroups -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $editVerbs) | fromJson) -}}
+{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $editVerbs "write" true) | fromJson) -}}
 {{- end -}}
 {{- end -}}
 {{- if has "helm-admin" $tiers -}}
@@ -131,25 +146,25 @@ tier role with the namespaces it is bound in.
 {{- else -}}
 {{- $write = concat $write (include "radar.ceilingTypeRules" (dict "types" $catalogue "verbs" $helmVerbs) | fromJsonArray) -}}
 {{- with $imp.crdGroups -}}
-{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $helmVerbs) | fromJson) -}}
+{{- $write = append $write (include "radar.ceilingRule" (dict "groups" . "resources" (list "*") "verbs" $helmVerbs "write" true) | fromJson) -}}
 {{- end -}}
 {{- end -}}
-{{- $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.helmStorage) | fromJsonArray) -}}
+{{- $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.helmStorage "write" true) | fromJsonArray) -}}
 {{- end -}}
-{{- if has "probes" $tiers }}{{ $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.probes) | fromJsonArray) }}{{ end -}}
+{{- if has "probes" $tiers }}{{ $write = concat $write (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.probes "write" true) | fromJsonArray) }}{{ end -}}
 
 {{- $velero := list -}}
 {{- $veleroNamespaces := list -}}
 {{- if eq (toString .Values.rbac.crdGroups.velero) "true" -}}
-{{- $velero = include "radar.ceilingRules" (dict "root" . "rules" $data.read.veleroDownload) | fromJsonArray -}}
+{{- $velero = include "radar.ceilingRules" (dict "root" . "rules" $data.read.veleroDownload "write" true) | fromJsonArray -}}
 {{- range $imp.velero.namespaces }}{{ if or (not $scoped) (has . $scoped) }}{{ $veleroNamespaces = append $veleroNamespaces . }}{{ end }}{{ end -}}
 {{- end -}}
 
 {{- $roles := list -}}
 {{- $roles = append $roles (dict "suffix" "write" "rules" $write "namespaces" ($imp.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "shell" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.shell) | fromJsonArray) list (has "shell" $tiers)) "namespaces" ($imp.shell.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "gitops" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.gitops) | fromJsonArray) list (has "gitops" $tiers)) "namespaces" ($imp.gitops.namespaces | default list)) -}}
-{{- $roles = append $roles (dict "suffix" "node-debug" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeDebug) | fromJsonArray) list (has "node-debug" $tiers)) "namespaces" (compact (list $imp.nodeDebug.namespace))) -}}
+{{- $roles = append $roles (dict "suffix" "shell" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.shell "write" true) | fromJsonArray) list (has "shell" $tiers)) "namespaces" ($imp.shell.namespaces | default list)) -}}
+{{- $roles = append $roles (dict "suffix" "gitops" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.gitops "write" true) | fromJsonArray) list (has "gitops" $tiers)) "namespaces" ($imp.gitops.namespaces | default list)) -}}
+{{- $roles = append $roles (dict "suffix" "node-debug" "rules" (ternary (include "radar.ceilingRules" (dict "root" . "rules" $data.tiers.nodeDebug "write" true) | fromJsonArray) list (has "node-debug" $tiers)) "namespaces" (compact (list $imp.nodeDebug.namespace))) -}}
 {{- $roles = append $roles (dict "suffix" "velero" "rules" $velero "namespaces" $veleroNamespaces) -}}
 {{- toJson (dict "cluster" $cluster "read" $read "roles" $roles) -}}
 {{- end -}}
