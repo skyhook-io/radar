@@ -48,18 +48,19 @@ func liveRunningCodeEvent(id string, at time.Time) timeline.TimelineEvent {
 						Origin: imagesource.OriginOCILabel,
 					},
 				}},
-				NewValue: k8s.RunningCodeSide{
-					Image:  "ghcr.io/acme/web:latest",
-					Digest: "ghcr.io/acme/web@sha256:" + strings.Repeat("b", 64),
-					Repository: &imagesource.Fact{
-						Value:  "https://github.com/acme/web",
-						Origin: imagesource.OriginOCILabel,
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{
+						Image:  "ghcr.io/acme/web:latest",
+						Digest: "ghcr.io/acme/web@sha256:" + strings.Repeat("b", 64),
+						Repository: &imagesource.Fact{
+							Value:  "https://github.com/acme/web",
+							Origin: imagesource.OriginOCILabel,
+						},
+						Revision: &imagesource.Fact{
+							Value:  "9e01d7a000000000000000000000000000000000",
+							Origin: imagesource.OriginOCILabel,
+						},
 					},
-					Revision: &imagesource.Fact{
-						Value:  "9e01d7a000000000000000000000000000000000",
-						Origin: imagesource.OriginOCILabel,
-					},
-					Transition: string(k8s.RunningCodeTransitionStarted),
 				},
 			}},
 		},
@@ -89,11 +90,10 @@ func rebuiltRunningCodeEvent(id string, at time.Time, approximate bool) timeline
 			Fields: []timeline.FieldChange{{
 				Path:     "running.web",
 				OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/web:v1"}},
-				NewValue: k8s.RunningCodeSide{
-					Image:           "ghcr.io/acme/web:v2",
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/web:v2"},
 					Reconstructed:   true,
 					ApproximateTime: approximate,
-					Transition:      string(k8s.RunningCodeTransitionStarted),
 				},
 			}},
 		},

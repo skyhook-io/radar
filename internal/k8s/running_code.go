@@ -50,10 +50,12 @@ const (
 const RunningCodeUnknownNotResolved = "not_resolved"
 
 // RunningCodeTransition describes how a container's running digest set moved.
+// Ordinary changes leave the field empty (omitted on the wire); only
+// rolled_back is serialized.
 type RunningCodeTransition string
 
 const (
-	RunningCodeTransitionStarted    RunningCodeTransition = "started"
+	RunningCodeTransitionStarted    RunningCodeTransition = ""
 	RunningCodeTransitionRolledBack RunningCodeTransition = "rolled_back"
 )
 
@@ -71,16 +73,23 @@ type RunningCodeRoot struct {
 // RunningCodeSide is the recorded image and source identity for one digest on
 // a RunningCodeChanged timeline row.
 type RunningCodeSide struct {
-	Digest            string             `json:"digest"`
-	Image             string             `json:"image,omitempty"`
-	Repository        *imagesource.Fact  `json:"repository,omitempty"`
-	Revision          *imagesource.Fact  `json:"revision,omitempty"`
-	RevisionCandidate *imagesource.Fact  `json:"revisionCandidate,omitempty"`
-	Provenance        string             `json:"provenance,omitempty"`
-	Unknown           string             `json:"unknown,omitempty"`
-	Transition        string             `json:"transition,omitempty"`
-	OmittedOld        int                `json:"omittedOld,omitempty"`
-	SetBy             *RunningCodeSetter `json:"setBy,omitempty"`
+	Digest            string            `json:"digest,omitempty"`
+	Image             string            `json:"image,omitempty"`
+	Repository        *imagesource.Fact `json:"repository,omitempty"`
+	Revision          *imagesource.Fact `json:"revision,omitempty"`
+	RevisionCandidate *imagesource.Fact `json:"revisionCandidate,omitempty"`
+	Provenance        string            `json:"provenance,omitempty"`
+	Unknown           string            `json:"unknown,omitempty"`
+}
+
+// RunningCodeNewSide is the newValue of a RunningCodeChanged field, combining
+// the new image's RunningCodeSide with event-level transition metadata.
+// Embedding RunningCodeSide preserves the flat JSON keys and positions.
+type RunningCodeNewSide struct {
+	RunningCodeSide
+	Transition RunningCodeTransition `json:"transition,omitempty"`
+	OmittedOld int                   `json:"omittedOld,omitempty"`
+	SetBy      *RunningCodeSetter    `json:"setBy,omitempty"`
 	// Reconstructed marks a change rebuilt from a Deployment's ReplicaSets
 	// rather than observed as its Pods started.
 	Reconstructed bool `json:"reconstructed,omitempty"`
@@ -99,6 +108,12 @@ type RunningCodeSetter struct {
 // RunningCodeSides maps normalized image digests (repo@sha256:...) to resolved
 // source sides.
 type RunningCodeSides map[string]RunningCodeSide
+
+// RunningCodeResolution is the resolver's output for one transition job.
+type RunningCodeResolution struct {
+	Sides RunningCodeSides
+	SetBy *RunningCodeSetter
+}
 
 // RunningCodeJob carries the immutable snapshots and metadata for one running
 // container digest transition to be resolved and written asynchronously.
@@ -120,7 +135,7 @@ type RunningCodeJob struct {
 }
 
 // RunningCodeResolver resolves source metadata for the digests in a job.
-type RunningCodeResolver func(ctx context.Context, job RunningCodeJob) (RunningCodeSides, error)
+type RunningCodeResolver func(ctx context.Context, job RunningCodeJob) (RunningCodeResolution, error)
 
 var (
 	runningCodeResolverMu sync.RWMutex
@@ -1260,7 +1275,7 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 		return
 	}
 
-	var resolved RunningCodeSides
+	var resolved RunningCodeResolution
 	resolver := getRunningCodeResolver()
 	if !job.skipResolve && resolver != nil && t.now().Sub(job.ObservedAt) <= runningCodeMaxJobAge {
 		budget := t.resolveBudget
@@ -1268,7 +1283,7 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 			budget = runningCodeResolveBudget
 		}
 		resolveCtx, cancel := context.WithTimeout(t.ctx, budget)
-		sides, err := resolver(resolveCtx, job)
+		res, err := resolver(resolveCtx, job)
 		cancel()
 
 		if t.ctx.Err() != nil {
@@ -1276,7 +1291,7 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 		}
 		// A resolver that ran out of time returns the sides it read; keep them.
 		if err == nil {
-			resolved = sides
+			resolved = res
 		}
 	}
 
@@ -1300,10 +1315,10 @@ func (t *runningCodeTracker) handleJob(job RunningCodeJob) {
 	job.Binding.IncrementRecorded(job.Root.Kind)
 }
 
-func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeSides) timeline.TimelineEvent {
+func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeResolution) timeline.TimelineEvent {
 	sideFor := func(digest string) RunningCodeSide {
-		if resolved != nil {
-			if side, ok := resolved[digest]; ok {
+		if resolved.Sides != nil {
+			if side, ok := resolved.Sides[digest]; ok {
 				if side.Digest == "" {
 					side.Digest = digest
 				}
@@ -1323,12 +1338,13 @@ func buildRunningCodeTimelineEvent(job RunningCodeJob, resolved RunningCodeSides
 	oldSides := make([]RunningCodeSide, len(job.OldDigests))
 	for i, d := range job.OldDigests {
 		oldSides[i] = sideFor(d)
-		oldSides[i].Transition = ""
-		oldSides[i].OmittedOld = 0
 	}
-	newSide := sideFor(job.NewDigest)
-	newSide.Transition = string(job.Transition)
-	newSide.OmittedOld = job.OmittedOld
+	newSide := RunningCodeNewSide{
+		RunningCodeSide: sideFor(job.NewDigest),
+		Transition:      job.Transition,
+		OmittedOld:      job.OmittedOld,
+		SetBy:           resolved.SetBy,
+	}
 
 	summary := formatRunningCodeSummary(job.Container, job.Transition, oldSides, newSide)
 
@@ -1504,23 +1520,24 @@ func shortRepoLabel(side RunningCodeSide) string {
 	}
 }
 
-func formatRunningCodeSummary(container string, transition RunningCodeTransition, oldSides []RunningCodeSide, newSide RunningCodeSide) string {
-	newCommit := shortCommit(newSide)
-	newLabel := runningCodeSideLabel(newSide)
+func formatRunningCodeSummary(container string, transition RunningCodeTransition, oldSides []RunningCodeSide, newSide RunningCodeNewSide) string {
+	ns := newSide.RunningCodeSide
+	newCommit := shortCommit(ns)
+	newLabel := runningCodeSideLabel(ns)
 
 	if transition == RunningCodeTransitionRolledBack {
 		if newCommit != "" {
-			if len(oldSides) == 1 && sameRunningCodeRepoAndRevision(oldSides[0], newSide) {
-				return fmt.Sprintf("%s: rolled back to %s (%s → %s)", container, newCommit, shortDigestLabel(oldSides[0].Digest), shortDigestLabel(newSide.Digest))
+			if len(oldSides) == 1 && sameRunningCodeRepoAndRevision(oldSides[0], ns) {
+				return fmt.Sprintf("%s: rolled back to %s (%s → %s)", container, newCommit, shortDigestLabel(oldSides[0].Digest), shortDigestLabel(ns.Digest))
 			}
 			if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
-				return sameRunningCodeRepoAndRevision(old, newSide)
+				return sameRunningCodeRepoAndRevision(old, ns)
 			}) {
-				return fmt.Sprintf("%s: rolled back to %s (%s)", container, newCommit, shortDigestLabel(newSide.Digest))
+				return fmt.Sprintf("%s: rolled back to %s (%s)", container, newCommit, shortDigestLabel(ns.Digest))
 			}
 			return fmt.Sprintf("%s: rolled back to %s", container, newCommit)
 		}
-		return fmt.Sprintf("%s: rolled back to %s%s", container, newLabel, commitUnknownSuffix(newSide))
+		return fmt.Sprintf("%s: rolled back to %s%s", container, newLabel, commitUnknownSuffix(ns))
 	}
 
 	if len(oldSides) > 1 || newSide.OmittedOld > 0 {
@@ -1532,12 +1549,12 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 			versionCount = fmt.Sprintf("%s (+%d more)", versionCount, newSide.OmittedOld)
 		}
 		if newCommit == "" {
-			return fmt.Sprintf("%s: %s → %s%s", container, versionCount, newLabel, commitUnknownSuffix(newSide))
+			return fmt.Sprintf("%s: %s → %s%s", container, versionCount, newLabel, commitUnknownSuffix(ns))
 		}
 		if slices.ContainsFunc(oldSides, func(old RunningCodeSide) bool {
-			return sameRunningCodeRepoAndRevision(old, newSide)
+			return sameRunningCodeRepoAndRevision(old, ns)
 		}) {
-			return fmt.Sprintf("%s: %s → %s (%s)", container, versionCount, newCommit, shortDigestLabel(newSide.Digest))
+			return fmt.Sprintf("%s: %s → %s (%s)", container, versionCount, newCommit, shortDigestLabel(ns.Digest))
 		}
 		return fmt.Sprintf("%s: %s → %s", container, versionCount, newLabel)
 	}
@@ -1550,25 +1567,25 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 			if oldLabel == newLabel {
 				// The same tag re-pushed to a new image: the digests are the change.
 				oldLabel += " (" + shortDigestLabel(oldSide.Digest) + ")"
-				newLabel += " (" + shortDigestLabel(newSide.Digest) + ")"
+				newLabel += " (" + shortDigestLabel(ns.Digest) + ")"
 			}
-			return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, commitUnknownSuffix(newSide))
+			return fmt.Sprintf("%s: %s → %s%s", container, oldLabel, newLabel, commitUnknownSuffix(ns))
 		}
 		oldRepo := shortRepoLabel(oldSide)
-		newRepo := shortRepoLabel(newSide)
-		sameRepo := sameRunningCodeRepo(oldSide, newSide)
-		if sameRunningCodeRevision(oldSide, newSide) && sameRepo {
+		newRepo := shortRepoLabel(ns)
+		sameRepo := sameRunningCodeRepo(oldSide, ns)
+		if sameRunningCodeRevision(oldSide, ns) && sameRepo {
 			if newRepo != "" {
-				return fmt.Sprintf("%s: %s %s rebuilt (%s → %s)", container, newRepo, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
+				return fmt.Sprintf("%s: %s %s rebuilt (%s → %s)", container, newRepo, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(ns.Digest))
 			}
-			return fmt.Sprintf("%s: %s rebuilt (%s → %s)", container, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(newSide.Digest))
+			return fmt.Sprintf("%s: %s rebuilt (%s → %s)", container, newCommit, shortDigestLabel(oldSide.Digest), shortDigestLabel(ns.Digest))
 		}
 		switch {
 		case newRepo != "" && (oldRepo == "" || sameRepo):
 			return fmt.Sprintf("%s: %s %s → %s", container, newRepo, oldLabel, newLabel)
 		case oldRepo != "" && newRepo != "":
 			if strings.EqualFold(oldRepo, newRepo) {
-				return fmt.Sprintf("%s: %s %s → %s %s", container, normalizedRunningCodeRepo(oldSide), oldLabel, normalizedRunningCodeRepo(newSide), newLabel)
+				return fmt.Sprintf("%s: %s %s → %s %s", container, normalizedRunningCodeRepo(oldSide), oldLabel, normalizedRunningCodeRepo(ns), newLabel)
 			}
 			return fmt.Sprintf("%s: %s %s → %s %s", container, oldRepo, oldLabel, newRepo, newLabel)
 		case oldRepo != "":
@@ -1579,7 +1596,7 @@ func formatRunningCodeSummary(container string, transition RunningCodeTransition
 	}
 
 	if newCommit == "" {
-		return fmt.Sprintf("%s: %s%s", container, newLabel, commitUnknownSuffix(newSide))
+		return fmt.Sprintf("%s: %s%s", container, newLabel, commitUnknownSuffix(ns))
 	}
 	return fmt.Sprintf("%s: %s", container, newLabel)
 }

@@ -63,11 +63,12 @@ func TestRecentClassifiesRunningCodeChangedAsRuntimeChange(t *testing.T) {
 					Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
 					Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
 				}},
-				NewValue: k8s.RunningCodeSide{
-					Digest:     "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64),
-					Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
-					Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
-					Transition: string(k8s.RunningCodeTransitionStarted),
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{
+						Digest:     "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64),
+						Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+						Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
+					},
 				},
 			}},
 		},
@@ -149,7 +150,7 @@ func TestRecentIncludesRebuiltCodeChangesButNoOtherHistoricalRows(t *testing.T) 
 		Fields: []timeline.FieldChange{{
 			Path:     "running.api",
 			OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:v41"}},
-			NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v42", Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+			NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v42"}, Reconstructed: true},
 		}},
 	}
 	churn := base
@@ -216,7 +217,7 @@ func TestRecentLeavesOutRebuiltChangesWithApproximateTime(t *testing.T) {
 			Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{
 				Path:     "running.api",
 				OldValue: []k8s.RunningCodeSide{{Image: oldImage}},
-				NewValue: k8s.RunningCodeSide{Image: newImage, Reconstructed: true, ApproximateTime: approximate},
+				NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: newImage}, Reconstructed: true, ApproximateTime: approximate},
 			}}},
 		}
 	}
@@ -273,7 +274,7 @@ func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
 			Fields: []timeline.FieldChange{{
 				Path:     "running.api",
 				OldValue: []k8s.RunningCodeSide{{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("a", 64)}},
-				NewValue: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64), Transition: string(k8s.RunningCodeTransitionStarted)},
+				NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)}},
 			}},
 		},
 	}
@@ -296,7 +297,7 @@ func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
 				Fields: []timeline.FieldChange{{
 					Path:     "running.api",
 					OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:prev"}},
-					NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag, Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+					NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag}, Reconstructed: true},
 				}},
 			},
 		}
@@ -377,7 +378,7 @@ func TestRebuiltCodeChangesHonoursGroupsAPIVersionAndSplitAt(t *testing.T) {
 				Fields: []timeline.FieldChange{{
 					Path:     "running.api",
 					OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:prev"}},
-					NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag, Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+					NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag}, Reconstructed: true},
 				}},
 			},
 		}

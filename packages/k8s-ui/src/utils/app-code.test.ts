@@ -210,6 +210,22 @@ describe('appCodeChangesFromEvents', () => {
     expect(c.rolledBack).toBe(true)
   })
 
+  it('parses ordinary changes with omitted transition and tag-only rebuilt rows with omitted digest', () => {
+    const [c] = appCodeChangesFromEvents([event({
+      diff: {
+        fields: [{
+          path: 'running.app',
+          oldValue: [{ image: 'ghcr.io/acme/api:v1', unknown: 'not_resolved' }],
+          newValue: { image: 'ghcr.io/acme/api:v2', unknown: 'not_resolved', reconstructed: true },
+        }],
+      },
+    })], [{ kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' }])
+    expect(c.rolledBack).toBe(false)
+    expect(c.reconstructed).toBe(true)
+    expect(c.from[0]).toEqual({ digest: undefined, image: 'ghcr.io/acme/api:v1', repository: undefined, revision: undefined, unknown: 'not_resolved' })
+    expect(c.to).toEqual({ digest: undefined, image: 'ghcr.io/acme/api:v2', repository: undefined, revision: undefined, unknown: 'not_resolved' })
+  })
+
   it('matches workloads by group, kind, namespace and name only', () => {
     const wl = [{ kind: 'Deployment', group: 'apps', namespace: 'prod', name: 'api' }]
     expect(appCodeChangesFromEvents([event({ name: 'other' })], wl)).toHaveLength(0)

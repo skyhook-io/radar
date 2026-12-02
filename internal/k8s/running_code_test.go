@@ -225,7 +225,7 @@ func assertNoRunningCodeEvents(t *testing.T, binding *timeline.StoreBinding) {
 	}
 }
 
-func decodeFieldSides(t *testing.T, event timeline.TimelineEvent) (string, []RunningCodeSide, RunningCodeSide) {
+func decodeFieldSides(t *testing.T, event timeline.TimelineEvent) (string, []RunningCodeSide, RunningCodeNewSide) {
 	t.Helper()
 	if event.Diff == nil || len(event.Diff.Fields) != 1 {
 		t.Fatalf("expected 1 diff field, got %+v", event.Diff)
@@ -243,7 +243,7 @@ func decodeFieldSides(t *testing.T, event timeline.TimelineEvent) (string, []Run
 	if err != nil {
 		t.Fatalf("marshal NewValue: %v", err)
 	}
-	var newSide RunningCodeSide
+	var newSide RunningCodeNewSide
 	if err := json.Unmarshal(rawNew, &newSide); err != nil {
 		t.Fatalf("unmarshal NewValue: %v", err)
 	}
@@ -339,7 +339,7 @@ func TestRunningCodeTracker_TransitionsAndEdgeCases(t *testing.T) {
 	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Digest != digestA || oldSides[0].Unknown != "not_resolved" {
 		t.Fatalf("unexpected old side: path=%q old=%+v", path, oldSides)
 	}
-	if newSide.Digest != digestB || newSide.Transition != string(RunningCodeTransitionStarted) || newSide.Unknown != "not_resolved" {
+	if newSide.Digest != digestB || newSide.Transition != RunningCodeTransitionStarted || newSide.Unknown != "not_resolved" {
 		t.Fatalf("unexpected new side: %+v", newSide)
 	}
 
@@ -373,7 +373,7 @@ func TestRunningCodeTracker_TransitionsAndEdgeCases(t *testing.T) {
 	clock.Advance(defaultRollbackGrace + time.Second)
 	events = waitRunningCodeEvents(t, binding, 3)
 	_, oldSides, newSide = decodeFieldSides(t, events[0])
-	if len(oldSides) != 1 || oldSides[0].Digest != digestC || newSide.Digest != digestA || newSide.Transition != string(RunningCodeTransitionRolledBack) {
+	if len(oldSides) != 1 || oldSides[0].Digest != digestC || newSide.Digest != digestA || newSide.Transition != RunningCodeTransitionRolledBack {
 		t.Fatalf("rollback mismatch: old=%+v new=%+v", oldSides, newSide)
 	}
 	if !strings.Contains(events[0].Diff.Summary, "rolled back to") {
@@ -392,7 +392,7 @@ func TestRunningCodeTracker_TransitionsAndEdgeCases(t *testing.T) {
 	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-b3"}, podB3, nil)
 	events = waitRunningCodeEvents(t, binding, 4)
 	_, oldSides, newSide = decodeFieldSides(t, events[0])
-	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB || newSide.Transition != string(RunningCodeTransitionStarted) {
+	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB || newSide.Transition != RunningCodeTransitionStarted {
 		t.Fatalf("recreate mismatch: old=%+v new=%+v", oldSides, newSide)
 	}
 
@@ -531,11 +531,11 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 	t.Run("snapshot trimmed to single container and resolver error falls back", func(t *testing.T) {
 		var capturedJob RunningCodeJob
 		var mu sync.Mutex
-		prev := SetRunningCodeResolver(func(_ context.Context, job RunningCodeJob) (RunningCodeSides, error) {
+		prev := SetRunningCodeResolver(func(_ context.Context, job RunningCodeJob) (RunningCodeResolution, error) {
 			mu.Lock()
 			capturedJob = job
 			mu.Unlock()
-			return nil, errors.New("boom")
+			return RunningCodeResolution{}, errors.New("boom")
 		})
 		t.Cleanup(func() { SetRunningCodeResolver(prev) })
 
@@ -616,9 +616,9 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 
 	t.Run("stale job older than 5 minutes skips resolver", func(t *testing.T) {
 		var called atomic.Bool
-		prev := SetRunningCodeResolver(func(_ context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+		prev := SetRunningCodeResolver(func(_ context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
 			called.Store(true)
-			return nil, nil
+			return RunningCodeResolution{}, nil
 		})
 		t.Cleanup(func() { SetRunningCodeResolver(prev) })
 
@@ -647,9 +647,9 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 	})
 
 	t.Run("resolver timeout falls back to not_resolved", func(t *testing.T) {
-		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return RunningCodeResolution{}, ctx.Err()
 		})
 		t.Cleanup(func() { SetRunningCodeResolver(prev) })
 
@@ -679,13 +679,13 @@ func TestRunningCodeTracker_ResolverErrorTimeoutRetiredAndSnapshotTrim(t *testin
 		var closeGate sync.Once
 		release := func() { closeGate.Do(func() { close(gate) }) }
 		var entered atomic.Bool
-		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+		prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
 			entered.Store(true)
 			select {
 			case <-gate:
 			case <-ctx.Done():
 			}
-			return nil, nil
+			return RunningCodeResolution{}, nil
 		})
 		t.Cleanup(func() {
 			release()
@@ -1000,7 +1000,7 @@ func TestFormatRunningCodeSummary(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := formatRunningCodeSummary("api", tc.transition, tc.oldSides, tc.newSide); got != tc.want {
+			if got := formatRunningCodeSummary("api", tc.transition, tc.oldSides, RunningCodeNewSide{RunningCodeSide: tc.newSide}); got != tc.want {
 				t.Fatalf("summary = %q, want %q", got, tc.want)
 			}
 		})
@@ -1026,20 +1026,22 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 		ObservedAt:     time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
 		ClusterContext: "ctx-1",
 	}
-	resolved := RunningCodeSides{
-		digestA: {
-			Digest:     digestA,
-			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginProvenance},
-			Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginProvenance},
-			Provenance: "read",
+	resolved := RunningCodeResolution{
+		Sides: RunningCodeSides{
+			digestA: {
+				Digest:     digestA,
+				Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginProvenance},
+				Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginProvenance},
+				Provenance: "read",
+			},
+			digestB: {
+				Digest:     digestB,
+				Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+				Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
+				Provenance: "none",
+			},
 		},
-		digestB: {
-			Digest:     digestB,
-			Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
-			Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
-			Provenance: "none",
-			SetBy:      &RunningCodeSetter{Manager: "argocd-controller"},
-		},
+		SetBy: &RunningCodeSetter{Manager: "argocd-controller"},
 	}
 
 	ev := buildRunningCodeTimelineEvent(job, resolved)
@@ -1054,8 +1056,101 @@ func TestRunningCodeEvent_SQLiteRoundTrip(t *testing.T) {
 	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Revision.Value != "3f2a1bc000000000000000000000000000000000" || newSide.Revision.Value != "9e01d7a000000000000000000000000000000000" {
 		t.Fatalf("round-trip mismatch: path=%q old=%+v new=%+v", path, oldSides, newSide)
 	}
-	if newSide.SetBy == nil || newSide.SetBy.Manager != "argocd-controller" || oldSides[0].SetBy != nil {
-		t.Fatalf("setBy round-trip mismatch: old=%+v new=%+v", oldSides[0].SetBy, newSide.SetBy)
+	if newSide.SetBy == nil || newSide.SetBy.Manager != "argocd-controller" {
+		t.Fatalf("setBy round-trip mismatch: new=%+v", newSide.SetBy)
+	}
+}
+
+func TestRunningCodeSide_JSONGolden(t *testing.T) {
+	digestA := testDigest("a")
+	digestB := testDigest("b")
+
+	ordinary := buildRunningCodeTimelineEvent(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:      "api",
+		OldDigests:     []string{digestA},
+		NewDigest:      digestB,
+		Images:         map[string]string{digestA: "ghcr.io/acme/api:v1", digestB: "ghcr.io/acme/api:v2"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+		ClusterContext: "ctx-1",
+	}, RunningCodeResolution{
+		Sides: RunningCodeSides{
+			digestB: {Digest: digestB, Image: "ghcr.io/acme/api:v2"},
+		},
+		SetBy: &RunningCodeSetter{Manager: "argocd-controller"},
+	})
+	rawOld, err := json.Marshal(ordinary.Diff.Fields[0].OldValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrdinaryOld := `[{"digest":"` + digestA + `","image":"ghcr.io/acme/api:v1","unknown":"not_resolved"}]`
+	if string(rawOld) != wantOrdinaryOld {
+		t.Fatalf("ordinary oldValue JSON:\n got: %s\nwant: %s", rawOld, wantOrdinaryOld)
+	}
+	rawNew, err := json.Marshal(ordinary.Diff.Fields[0].NewValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantOrdinaryNew := `{"digest":"` + digestB + `","image":"ghcr.io/acme/api:v2","setBy":{"manager":"argocd-controller"}}`
+	if string(rawNew) != wantOrdinaryNew {
+		t.Fatalf("ordinary newValue JSON:\n got: %s\nwant: %s", rawNew, wantOrdinaryNew)
+	}
+	var roundTrippedNew RunningCodeNewSide
+	if err := json.Unmarshal(rawNew, &roundTrippedNew); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrippedNew.Digest != digestB || roundTrippedNew.Transition != RunningCodeTransitionStarted || roundTrippedNew.SetBy == nil || roundTrippedNew.SetBy.Manager != "argocd-controller" {
+		t.Fatalf("round-trip ordinary newSide = %+v", roundTrippedNew)
+	}
+
+	rollback := buildRunningCodeTimelineEvent(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:      "api",
+		OldDigests:     []string{digestB},
+		OmittedOld:     2,
+		NewDigest:      digestA,
+		Images:         map[string]string{digestB: "ghcr.io/acme/api:v2", digestA: "ghcr.io/acme/api:v1"},
+		Transition:     RunningCodeTransitionRolledBack,
+		ObservedAt:     time.Date(2026, 11, 29, 10, 5, 0, 0, time.UTC),
+		ClusterContext: "ctx-1",
+	}, RunningCodeResolution{})
+	rawRollback, err := json.Marshal(rollback.Diff.Fields[0].NewValue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRollback := `{"digest":"` + digestA + `","image":"ghcr.io/acme/api:v1","unknown":"not_resolved","transition":"rolled_back","omittedOld":2}`
+	if string(rawRollback) != wantRollback {
+		t.Fatalf("rollback newValue JSON:\n got: %s\nwant: %s", rawRollback, wantRollback)
+	}
+	var roundTrippedRB RunningCodeNewSide
+	if err := json.Unmarshal(rawRollback, &roundTrippedRB); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrippedRB.Transition != RunningCodeTransitionRolledBack || roundTrippedRB.OmittedOld != 2 {
+		t.Fatalf("round-trip rollback newSide = %+v", roundTrippedRB)
+	}
+
+	tagOnly, err := json.Marshal(RunningCodeSide{Image: "ghcr.io/acme/api:v2", Unknown: RunningCodeUnknownNotResolved})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTagOnly := `{"image":"ghcr.io/acme/api:v2","unknown":"not_resolved"}`
+	if string(tagOnly) != wantTagOnly {
+		t.Fatalf("tag-only side JSON:\n got: %s\nwant: %s", tagOnly, wantTagOnly)
+	}
+
+	rebuiltNew, err := json.Marshal(RunningCodeNewSide{
+		RunningCodeSide: RunningCodeSide{Image: "ghcr.io/acme/api:v2", Unknown: RunningCodeUnknownNotResolved},
+		Reconstructed:   true,
+		ApproximateTime: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRebuiltNew := `{"image":"ghcr.io/acme/api:v2","unknown":"not_resolved","reconstructed":true,"approximateTime":true}`
+	if string(rebuiltNew) != wantRebuiltNew {
+		t.Fatalf("rebuilt newValue JSON:\n got: %s\nwant: %s", rebuiltNew, wantRebuiltNew)
 	}
 }
 
@@ -1265,7 +1360,7 @@ func TestRunningCodeTracker_RollbackGrace(t *testing.T) {
 		clock.Advance(31 * time.Second)
 		events := waitRunningCodeEvents(t, binding, 2)
 		_, oldSides, newSide := decodeFieldSides(t, events[0])
-		if len(oldSides) != 1 || oldSides[0].Digest != digestB || newSide.Digest != digestA || newSide.Transition != string(RunningCodeTransitionRolledBack) {
+		if len(oldSides) != 1 || oldSides[0].Digest != digestB || newSide.Digest != digestA || newSide.Transition != RunningCodeTransitionRolledBack {
 			t.Fatalf("expected rolled_back B -> A, got old=%+v new=%+v", oldSides, newSide)
 		}
 		// The row is dated when the old version became the only one running,
@@ -1299,10 +1394,10 @@ func TestRunningCodeTracker_RollbackGrace(t *testing.T) {
 		// Query returns newest first.
 		_, old1, new1 := decodeFieldSides(t, events[1])
 		_, old2, new2 := decodeFieldSides(t, events[0])
-		if old1[0].Digest != digestA || new1.Digest != digestB || new1.Transition != string(RunningCodeTransitionStarted) {
+		if old1[0].Digest != digestA || new1.Digest != digestB || new1.Transition != RunningCodeTransitionStarted {
 			t.Fatalf("first rollout mismatch: old=%+v new=%+v", old1, new1)
 		}
-		if old2[0].Digest != digestB || new2.Digest != digestA || new2.Transition != string(RunningCodeTransitionStarted) {
+		if old2[0].Digest != digestB || new2.Digest != digestA || new2.Transition != RunningCodeTransitionStarted {
 			t.Fatalf("second rollout mismatch: old=%+v new=%+v", old2, new2)
 		}
 	})
@@ -1462,15 +1557,17 @@ func TestRunningCodeTracker_BurstOverflowNoDrops(t *testing.T) {
 	var closeGate sync.Once
 	release := func() { closeGate.Do(func() { close(gate) }) }
 	var entered atomic.Bool
-	prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+	prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
 		entered.Store(true)
 		select {
 		case <-gate:
 		case <-ctx.Done():
 		}
-		return RunningCodeSides{
-			testDigest("a"): {Digest: testDigest("a"), Revision: &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginOCILabel}},
-			testDigest("b"): {Digest: testDigest("b"), Revision: &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel}},
+		return RunningCodeResolution{
+			Sides: RunningCodeSides{
+				testDigest("a"): {Digest: testDigest("a"), Revision: &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginOCILabel}},
+				testDigest("b"): {Digest: testDigest("b"), Revision: &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel}},
+			},
 		}, nil
 	})
 	t.Cleanup(func() {
@@ -1644,11 +1741,11 @@ func TestRunningCodeTracker_RollbackMaturedBeforeTickerWhenVersionReturns(t *tes
 	events := waitRunningCodeEvents(t, binding, 3)
 	// Query returns newest-first: events[0] is started (A->B), events[1] is rolled_back (B->A), events[2] is initial started (A->B).
 	_, rbOld, rbNew := decodeFieldSides(t, events[1])
-	if len(rbOld) != 1 || rbOld[0].Digest != digestB || rbNew.Digest != digestA || rbNew.Transition != string(RunningCodeTransitionRolledBack) {
+	if len(rbOld) != 1 || rbOld[0].Digest != digestB || rbNew.Digest != digestA || rbNew.Transition != RunningCodeTransitionRolledBack {
 		t.Fatalf("expected rolled_back B -> A, got old=%+v new=%+v", rbOld, rbNew)
 	}
 	_, stOld, stNew := decodeFieldSides(t, events[0])
-	if len(stOld) != 1 || stOld[0].Digest != digestA || stNew.Digest != digestB || stNew.Transition != string(RunningCodeTransitionStarted) {
+	if len(stOld) != 1 || stOld[0].Digest != digestA || stNew.Digest != digestB || stNew.Transition != RunningCodeTransitionStarted {
 		t.Fatalf("expected started A -> B, got old=%+v new=%+v", stOld, stNew)
 	}
 }
@@ -1780,7 +1877,7 @@ func TestRunningCodeTracker_ScaleToZeroKeepsHistoryAcrossContainerIdleTTL(t *tes
 
 	events := waitRunningCodeEvents(t, binding, 1)
 	_, oldSides, newSide := decodeFieldSides(t, events[0])
-	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB || newSide.Transition != string(RunningCodeTransitionStarted) {
+	if len(oldSides) != 1 || oldSides[0].Digest != digestA || newSide.Digest != digestB || newSide.Transition != RunningCodeTransitionStarted {
 		t.Fatalf("expected A -> B after 2h scale-to-zero, got old=%+v new=%+v", oldSides, newSide)
 	}
 }
@@ -1788,11 +1885,11 @@ func TestRunningCodeTracker_ScaleToZeroKeepsHistoryAcrossContainerIdleTTL(t *tes
 func TestRunningCodeTracker_BoundedJobMetadataForLargeCohort(t *testing.T) {
 	var capturedJob RunningCodeJob
 	var mu sync.Mutex
-	prev := SetRunningCodeResolver(func(_ context.Context, job RunningCodeJob) (RunningCodeSides, error) {
+	prev := SetRunningCodeResolver(func(_ context.Context, job RunningCodeJob) (RunningCodeResolution, error) {
 		mu.Lock()
 		capturedJob = job
 		mu.Unlock()
-		return RunningCodeSides{}, nil
+		return RunningCodeResolution{}, nil
 	})
 	t.Cleanup(func() { SetRunningCodeResolver(prev) })
 
@@ -1848,13 +1945,13 @@ func TestRunningCodeTracker_BlockedResolverDoesNotDelayTicker(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var enterOnce sync.Once
-	prevResolver := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeSides, error) {
+	prevResolver := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
 		enterOnce.Do(func() { close(entered) })
 		select {
 		case <-release:
-			return RunningCodeSides{}, nil
+			return RunningCodeResolution{}, nil
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return RunningCodeResolution{}, ctx.Err()
 		}
 	})
 	t.Cleanup(func() {

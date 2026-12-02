@@ -25,7 +25,7 @@ func TestRunningCodeRowsRequireGetPods(t *testing.T) {
 	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 	store := useMemoryTimeline(t)
 	now := time.Now().Add(-time.Minute)
-	code := codeChangeRow("code-row", string(dep.UID), "app", now, k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)})
+	code := codeChangeRow("code-row", string(dep.UID), "app", now, k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)}})
 	code.Diff.Summary = "app: running-code-marker"
 	plain := timeline.TimelineEvent{
 		ID: "plain-row", Timestamp: now.Add(-time.Second), Source: timeline.SourceInformer, ClusterContext: k8s.ActiveClusterContext(),
@@ -119,7 +119,7 @@ func TestDebugEventsDiagnose_RunningCodeRequiresGetPods(t *testing.T) {
 	initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 	store := useMemoryTimeline(t)
 	now := time.Now().Add(-time.Minute)
-	code := codeChangeRow("code-only", string(dep.UID), "app", now, k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)})
+	code := codeChangeRow("code-only", string(dep.UID), "app", now, k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)}})
 	code.Owner = &timeline.OwnerInfo{Kind: "Application", Name: "my-app"}
 	code.Diff.Summary = "app: secret-commit-digest"
 	if err := store.Append(context.Background(), code); err != nil {
@@ -197,13 +197,12 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSets(t *testing.T) {
 	store := useMemoryTimeline(t)
 	now := time.Now().Add(-time.Minute)
 
-	live := codeChangeRow("live-code-row", string(dep.UID), "app", now, k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)})
+	live := codeChangeRow("live-code-row", string(dep.UID), "app", now, k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64)}})
 	live.Diff.Summary = "app: live-code-marker"
 
-	rebuilt := codeChangeRow("rebuilt-code-row", string(dep.UID), "app", now.Add(-10*time.Second), k8s.RunningCodeSide{
-		Image:         "ghcr.io/acme/api:v2",
-		Reconstructed: true,
-		Transition:    string(k8s.RunningCodeTransitionStarted),
+	rebuilt := codeChangeRow("rebuilt-code-row", string(dep.UID), "app", now.Add(-10*time.Second), k8s.RunningCodeNewSide{
+		RunningCodeSide: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:v2"},
+		Reconstructed:   true,
 	})
 	rebuilt.Source = timeline.SourceHistorical
 	rebuilt.Message = "app: rebuilt-code-marker (from ReplicaSet history)"

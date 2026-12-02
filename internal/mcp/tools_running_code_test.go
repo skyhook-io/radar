@@ -498,7 +498,7 @@ func TestRunningCodeRowsRequireGetPodsOverMCP(t *testing.T) {
 			Fields: []timeline.FieldChange{{
 				Path:     "running.app",
 				OldValue: []k8s.RunningCodeSide{{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)}},
-				NewValue: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64), Transition: "started"},
+				NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)}},
 			}},
 		},
 	}
@@ -562,7 +562,7 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSetsOverMCP(t *testing.T) {
 			Fields: []timeline.FieldChange{{
 				Path:     "running.app",
 				OldValue: []k8s.RunningCodeSide{{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("a", 64)}},
-				NewValue: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64), Transition: "started"},
+				NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: "registry.invalid/acme/api@sha256:" + strings.Repeat("b", 64)}},
 			}},
 		},
 	}
@@ -576,7 +576,7 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSetsOverMCP(t *testing.T) {
 			Fields: []timeline.FieldChange{{
 				Path:     "running.app",
 				OldValue: []k8s.RunningCodeSide{{Image: "registry.invalid/acme/api:v1"}},
-				NewValue: k8s.RunningCodeSide{Image: "registry.invalid/acme/api:v2", Reconstructed: true, Transition: "started"},
+				NewValue: k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: "registry.invalid/acme/api:v2"}, Reconstructed: true},
 			}},
 		},
 	}

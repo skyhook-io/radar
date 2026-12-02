@@ -235,8 +235,8 @@ describe("DiffViewer", () => {
           fields: [
             {
               path: "running.api",
-              oldValue: [{ digest: "", image: "ghcr.io/acme/api:v41", unknown: "not_resolved" }],
-              newValue: { digest: "", image: "ghcr.io/acme/api:v42", unknown: "not_resolved", transition: "started", reconstructed: true },
+              oldValue: [{ image: "ghcr.io/acme/api:v41", unknown: "not_resolved" }],
+              newValue: { image: "ghcr.io/acme/api:v42", unknown: "not_resolved", reconstructed: true },
             },
           ],
         }}

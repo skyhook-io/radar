@@ -162,11 +162,11 @@ func TestRunningCodeResolver_RegistryLabelsAndUnresolvable(t *testing.T) {
 			ObservedAt: time.Now().UTC(),
 		}
 
-		sides, err := resolver(context.Background(), job)
+		res, err := resolver(context.Background(), job)
 		if err != nil {
 			t.Fatalf("resolver error: %v", err)
 		}
-		s1, ok := sides[digest1]
+		s1, ok := res.Sides[digest1]
 		if !ok || s1.Revision == nil || s1.Revision.Value != rev1 || s1.Repository == nil || s1.Repository.Value != "https://github.com/acme/api" {
 			t.Fatalf("v1 side mismatch: %+v", s1)
 		}
@@ -177,7 +177,7 @@ func TestRunningCodeResolver_RegistryLabelsAndUnresolvable(t *testing.T) {
 		if raw, _ := json.Marshal(s1); strings.Contains(string(raw), "platform") {
 			t.Fatalf("v1 side stores a platform: %s", raw)
 		}
-		s2, ok := sides[digest2]
+		s2, ok := res.Sides[digest2]
 		if !ok || s2.Revision == nil || s2.Revision.Value != rev2 || s2.Repository == nil || s2.Repository.Value != "https://github.com/acme/api" {
 			t.Fatalf("v2 side mismatch: %+v", s2)
 		}
@@ -203,13 +203,13 @@ func TestRunningCodeResolver_RegistryLabelsAndUnresolvable(t *testing.T) {
 			ObservedAt: time.Now().UTC(),
 		}
 
-		sides, err := resolver(context.Background(), job)
+		res, err := resolver(context.Background(), job)
 		if err != nil {
 			t.Fatalf("resolver error: %v", err)
 		}
-		missing, ok := sides[missingDigest]
+		missing, ok := res.Sides[missingDigest]
 		if !ok {
-			t.Fatalf("missing side absent from result: %+v", sides)
+			t.Fatalf("missing side absent from result: %+v", res.Sides)
 		}
 		if missing.Digest != missingDigest || missing.Unknown == "" {
 			t.Fatalf("expected digest + unknown reason, got %+v", missing)
@@ -284,31 +284,31 @@ func TestRunningCodeResolver_CredentialEnforcementAgainstRegistry(t *testing.T) 
 
 	// Shared listener without auth must NOT use Radar ambient credentials.
 	sharedNoAuth := newRunningCodeResolver(false, false, true)
-	sides, err := sharedNoAuth(context.Background(), job)
+	res, err := sharedNoAuth(context.Background(), job)
 	if err != nil {
 		t.Fatalf("sharedNoAuth error: %v", err)
 	}
-	if s := sides[digest]; s.Revision != nil || s.Unknown != images.SourceUnknownAuthRequired {
+	if s := res.Sides[digest]; s.Revision != nil || s.Unknown != images.SourceUnknownAuthRequired {
 		t.Fatalf("shared listener without auth must not use Radar creds; got %+v", s)
 	}
 
 	// In-cluster without auth must NOT use Radar ambient credentials.
 	inClusterNoAuth := newRunningCodeResolver(false, true, false)
-	sides, err = inClusterNoAuth(context.Background(), job)
+	res, err = inClusterNoAuth(context.Background(), job)
 	if err != nil {
 		t.Fatalf("inClusterNoAuth error: %v", err)
 	}
-	if s := sides[digest]; s.Revision != nil || s.Unknown != images.SourceUnknownAuthRequired {
+	if s := res.Sides[digest]; s.Revision != nil || s.Unknown != images.SourceUnknownAuthRequired {
 		t.Fatalf("in-cluster without auth must not use Radar creds; got %+v", s)
 	}
 
 	// Auth enabled (even in-cluster + shared listener) MAY use Radar ambient credentials.
 	authEnabled := newRunningCodeResolver(true, true, true)
-	sides, err = authEnabled(context.Background(), job)
+	res, err = authEnabled(context.Background(), job)
 	if err != nil {
 		t.Fatalf("authEnabled error: %v", err)
 	}
-	if s := sides[digest]; s.Unknown != "" || s.Revision == nil || s.Revision.Value != rev {
+	if s := res.Sides[digest]; s.Unknown != "" || s.Revision == nil || s.Revision.Value != rev {
 		t.Fatalf("auth-enabled resolver should resolve with Radar creds; got %+v", s)
 	}
 }
@@ -346,11 +346,12 @@ func TestWorkloadHistory_IncludesRunningCodeChangedOnlyForOwner(t *testing.T) {
 					Repository: &imagesource.Fact{Value: "https://github.com/acme/web", Origin: imagesource.OriginOCILabel},
 					Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
 				}},
-				NewValue: k8s.RunningCodeSide{
-					Digest:     "ghcr.io/acme/web@sha256:" + strings.Repeat("b", 64),
-					Repository: &imagesource.Fact{Value: "https://github.com/acme/web", Origin: imagesource.OriginOCILabel},
-					Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
-					Transition: string(k8s.RunningCodeTransitionStarted),
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{
+						Digest:     "ghcr.io/acme/web@sha256:" + strings.Repeat("b", 64),
+						Repository: &imagesource.Fact{Value: "https://github.com/acme/web", Origin: imagesource.OriginOCILabel},
+						Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
+					},
 				},
 			}},
 		},
@@ -367,7 +368,7 @@ func TestWorkloadHistory_IncludesRunningCodeChangedOnlyForOwner(t *testing.T) {
 		t.Fatalf("web history = %+v, want [%s]", webResp.Events, webEvent.ID)
 	}
 	rawDiff, _ := json.Marshal(webResp.Events[0].Diff)
-	if !strings.Contains(string(rawDiff), `"transition":"started"`) {
+	if strings.Contains(string(rawDiff), `"transition"`) || !strings.Contains(string(rawDiff), `"9e01d7a000000000000000000000000000000000"`) {
 		t.Fatalf("expected structured transition in diff JSON, got %s", rawDiff)
 	}
 

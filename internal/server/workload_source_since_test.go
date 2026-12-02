@@ -30,7 +30,7 @@ const (
 	sinceTestRevision    = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 )
 
-func codeChangeRow(id, uid, container string, at time.Time, newSide k8s.RunningCodeSide, oldSides ...k8s.RunningCodeSide) timeline.TimelineEvent {
+func codeChangeRow(id, uid, container string, at time.Time, newSide k8s.RunningCodeNewSide, oldSides ...k8s.RunningCodeSide) timeline.TimelineEvent {
 	return timeline.TimelineEvent{
 		ID:             id,
 		Timestamp:      at,
@@ -86,10 +86,10 @@ func TestWorkloadSource_RunningSinceFromRecordedChange(t *testing.T) {
 	}
 	for _, row := range []timeline.TimelineEvent{
 		// An earlier time this digest ran: the newest change decides.
-		codeChangeRow("older", string(dep.UID), "app", changedAt.Add(-48*time.Hour), k8s.RunningCodeSide{Digest: digestRef}),
-		codeChangeRow("current", string(dep.UID), "app", changedAt, k8s.RunningCodeSide{Digest: digestRef}, oldSide),
+		codeChangeRow("older", string(dep.UID), "app", changedAt.Add(-48*time.Hour), k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef}}),
+		codeChangeRow("current", string(dep.UID), "app", changedAt, k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef}}, oldSide),
 		// A previous Deployment of the same name is a different workload.
-		codeChangeRow("other-incarnation", "old-uid", "app", changedAt.Add(time.Hour), k8s.RunningCodeSide{Digest: digestRef}),
+		codeChangeRow("other-incarnation", "old-uid", "app", changedAt.Add(time.Hour), k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef}}),
 	} {
 		if err := store.Append(context.Background(), row); err != nil {
 			t.Fatalf("append: %v", err)
@@ -126,13 +126,13 @@ func TestWorkloadSource_RunningSinceAfterRestartAndTaggedRollback(t *testing.T) 
 	liveAt := time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC)
 	for _, row := range []timeline.TimelineEvent{
 		// Seen live: this digest started.
-		codeChangeRow("live", string(dep.UID), "app", liveAt, k8s.RunningCodeSide{Digest: digestRef}),
+		codeChangeRow("live", string(dep.UID), "app", liveAt, k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef}}),
 		// Rebuilt after a restart, by tag: moved away, then rolled back to it.
 		codeChangeRow("rebuilt-away", string(dep.UID), "app", liveAt.Add(24*time.Hour),
-			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4", Reconstructed: true},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4"}, Reconstructed: true},
 			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3"}),
 		codeChangeRow("rebuilt-back", string(dep.UID), "app", liveAt.Add(30*time.Hour),
-			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3", Reconstructed: true, ApproximateTime: true},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3"}, Reconstructed: true, ApproximateTime: true},
 			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4"}),
 	} {
 		if err := store.Append(context.Background(), row); err != nil {
@@ -307,7 +307,7 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 		store := useMemoryTimeline(t)
 		row := codeChangeRow("rebuilt", string(dep.UID), "app", created.Add(time.Hour),
-			k8s.RunningCodeSide{Digest: digestRef, Reconstructed: true, ApproximateTime: true},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef}, Reconstructed: true, ApproximateTime: true},
 			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.2"})
 		row.Source = timeline.SourceHistorical
 		if err := store.Append(context.Background(), row); err != nil {
@@ -325,7 +325,7 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 		store := useMemoryTimeline(t)
 		other := host + "/acme/api@sha256:" + strings.Repeat("1", 64)
-		if err := store.Append(context.Background(), codeChangeRow("other", string(dep.UID), "app", created.Add(time.Hour), k8s.RunningCodeSide{Digest: other})); err != nil {
+		if err := store.Append(context.Background(), codeChangeRow("other", string(dep.UID), "app", created.Add(time.Hour), k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: other}})); err != nil {
 			t.Fatal(err)
 		}
 		img := getWorkloadSource(t).Images[0]
@@ -379,7 +379,7 @@ func TestWorkloadSource_RebuiltRunningSinceRequiresGetReplicaSets(t *testing.T) 
 		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
 		store := useMemoryTimeline(t)
 		row := codeChangeRow("rebuilt-current", string(dep.UID), "app", rebuiltAt,
-			k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3", Reconstructed: true},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3"}, Reconstructed: true},
 			k8s.RunningCodeSide{
 				Digest:   prevDigest,
 				Image:    host + "/acme/api:v1.2.2",
@@ -414,10 +414,10 @@ func TestWorkloadSource_RebuiltRunningSinceRequiresGetReplicaSets(t *testing.T) 
 
 		liveAt := rebuiltAt.Add(-time.Hour)
 		live := codeChangeRow("live-row", string(dep.UID), "app", liveAt,
-			k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3"},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3"}},
 			k8s.RunningCodeSide{Digest: prevDigest, Image: host + "/acme/api:v1.2.2"})
 		rebuilt := codeChangeRow("rebuilt-newer", string(dep.UID), "app", rebuiltAt,
-			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4", Reconstructed: true},
+			k8s.RunningCodeNewSide{RunningCodeSide: k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4"}, Reconstructed: true},
 			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3"})
 		rebuilt.Source = timeline.SourceHistorical
 		for _, row := range []timeline.TimelineEvent{live, rebuilt} {

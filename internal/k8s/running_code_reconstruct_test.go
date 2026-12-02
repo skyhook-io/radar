@@ -113,8 +113,8 @@ func TestRunningCodeReconstruct_TagChangeBecomesOneRow(t *testing.T) {
 	if path != "running.api" || len(oldSides) != 1 || oldSides[0].Image != "ghcr.io/acme/api:v41" || newSide.Image != "ghcr.io/acme/api:v42" {
 		t.Fatalf("sides: path=%q old=%+v new=%+v", path, oldSides, newSide)
 	}
-	if !newSide.Reconstructed || oldSides[0].Reconstructed || newSide.Transition != string(RunningCodeTransitionStarted) {
-		t.Fatalf("new side must carry reconstructed and started: %+v", newSide)
+	if !newSide.Reconstructed || newSide.Transition != RunningCodeTransitionStarted {
+		t.Fatalf("new side must carry reconstructed and omit transition: %+v", newSide)
 	}
 	if newSide.Digest != "" || newSide.Revision != nil || newSide.Unknown != RunningCodeUnknownNotResolved {
 		t.Fatalf("a tag must never be resolved to a digest or a commit: %+v", newSide)
@@ -229,7 +229,7 @@ func TestRunningCodeReconstruct_LiveRowAlreadyCoversTheChange(t *testing.T) {
 		Transition:     RunningCodeTransitionStarted,
 		ObservedAt:     reconstructBase.Add(time.Hour + time.Minute),
 		ClusterContext: "test-ctx",
-	}, nil)
+	}, RunningCodeResolution{})
 	if err := binding.Store().Append(context.Background(), live); err != nil {
 		t.Fatalf("Append: %v", err)
 	}
@@ -559,7 +559,7 @@ func TestRunningCodeReconstruct_OneIndexCoversEveryDeployment(t *testing.T) {
 		Transition:     RunningCodeTransitionStarted,
 		ObservedAt:     reconstructBase.Add(time.Hour + time.Minute),
 		ClusterContext: "test-ctx",
-	}, nil)
+	}, RunningCodeResolution{})
 	if err := binding.Store().Append(context.Background(), live); err != nil {
 		t.Fatalf("Append: %v", err)
 	}

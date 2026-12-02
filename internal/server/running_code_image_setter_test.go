@@ -180,29 +180,25 @@ func TestRunningCodeResolver_RecordsImageSetterOnNewSide(t *testing.T) {
 	}
 
 	resolver := newRunningCodeResolverWithClient(false, false, false, func(k8s.RunningCodeJob) kubernetes.Interface { return client })
-	sides, err := resolver(context.Background(), job)
+	res, err := resolver(context.Background(), job)
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	side := sides[newDigest]
-	if side.SetBy == nil || side.SetBy.Manager != "argocd-controller" {
-		t.Fatalf("new side = %+v, want setBy argocd-controller", side)
+	if res.SetBy == nil || res.SetBy.Manager != "argocd-controller" {
+		t.Fatalf("resolution = %+v, want setBy argocd-controller", res)
 	}
-	if side.Unknown != k8s.RunningCodeUnknownNotResolved {
-		t.Fatalf("a side with only setBy must still read as unresolved, got %q", side.Unknown)
+	if len(res.Sides) != 0 {
+		t.Fatalf("sides must not be invented when no snapshots exist: %+v", res.Sides)
 	}
-	if _, ok := sides["ghcr.io/acme/api@sha256:a1"]; ok {
-		t.Fatalf("old side must not be invented: %+v", sides)
-	}
-	raw, _ := json.Marshal(side.SetBy)
+	raw, _ := json.Marshal(res.SetBy)
 	if string(raw) != `{"manager":"argocd-controller"}` {
 		t.Fatalf("setBy JSON = %s, want manager-only", raw)
 	}
 
 	denied := newRunningCodeResolverWithClient(false, false, false, func(k8s.RunningCodeJob) kubernetes.Interface { return nil })
-	sides, err = denied(context.Background(), job)
-	if err != nil || len(sides) != 0 {
-		t.Fatalf("without a client the resolver must answer as before, got %+v, %v", sides, err)
+	res, err = denied(context.Background(), job)
+	if err != nil || len(res.Sides) != 0 || res.SetBy != nil {
+		t.Fatalf("without a client the resolver must answer as before, got %+v, %v", res, err)
 	}
 }
 
@@ -221,7 +217,7 @@ func TestRunningCodeResolver_SkipsSetterWhenImageTagUnchanged(t *testing.T) {
 
 	// Moved tag re-pulled during an unrelated sync: same template image string on
 	// old and new digests, so setBy must not credit the unrelated sync.
-	sides, err := resolver(context.Background(), k8s.RunningCodeJob{
+	res, err := resolver(context.Background(), k8s.RunningCodeJob{
 		Root:       setterRoot,
 		Container:  "api",
 		OldDigests: []string{oldDigest},
@@ -236,15 +232,15 @@ func TestRunningCodeResolver_SkipsSetterWhenImageTagUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
-	if sides[newDigest].SetBy != nil {
-		t.Fatalf("unchanged image tag must not record setBy, got %+v", sides[newDigest].SetBy)
+	if res.SetBy != nil {
+		t.Fatalf("unchanged image tag must not record setBy, got %+v", res.SetBy)
 	}
 	if called != 0 {
 		t.Fatalf("clientFor called %d times, want 0 when image string did not change", called)
 	}
 
 	// Unknown old image string also skips setBy rather than guessing.
-	sides, err = resolver(context.Background(), k8s.RunningCodeJob{
+	res, err = resolver(context.Background(), k8s.RunningCodeJob{
 		Root:       setterRoot,
 		Container:  "api",
 		OldDigests: []string{oldDigest},
@@ -256,7 +252,7 @@ func TestRunningCodeResolver_SkipsSetterWhenImageTagUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve missing old image: %v", err)
 	}
-	if sides[newDigest].SetBy != nil {
-		t.Fatalf("missing old image string must not record setBy, got %+v", sides[newDigest].SetBy)
+	if res.SetBy != nil {
+		t.Fatalf("missing old image string must not record setBy, got %+v", res.SetBy)
 	}
 }

@@ -604,14 +604,17 @@ export const RUNNING_CODE_CHANGED_REASON = 'RunningCodeChanged'
 interface RecordedSide {
   digest?: string
   image?: string
-  setBy?: { manager?: string }
-  reconstructed?: boolean
   repository?: { value?: string; suspect?: string }
   revision?: { value?: string; suspect?: string }
   revisionCandidate?: { value?: string }
   unknown?: string
-  transition?: string
   omittedOld?: number
+}
+
+interface RecordedNewSide extends RecordedSide {
+  setBy?: { manager?: string }
+  reconstructed?: boolean
+  transition?: 'rolled_back' | (string & {})
   approximateTime?: boolean
 }
 
@@ -654,7 +657,7 @@ export type RunningCodeFieldChange = Omit<AppCodeChange, 'id' | 'timestamp' | 'w
 /** One recorded running.<container> field, parsed; null for any other path. */
 export function parseRunningCodeField(field: { path: string; oldValue: unknown; newValue: unknown }): RunningCodeFieldChange | null {
   if (!field.path.startsWith('running.')) return null
-  const to = sides(field.newValue)[0]
+  const to = sides(field.newValue)[0] as RecordedNewSide | undefined
   if (!to) return null
   const from = sides(field.oldValue)
   return {

@@ -29,7 +29,7 @@ const (
 type RunningCodeChange struct {
 	Container     string
 	At            time.Time
-	New           RunningCodeSide
+	New           RunningCodeNewSide
 	Old           []RunningCodeSide
 	Reconstructed bool
 }

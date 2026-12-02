@@ -37,11 +37,12 @@ func TestGetChangesIncludesRunningCodeChangedForWorkload(t *testing.T) {
 					Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
 					Revision:   &imagesource.Fact{Value: "3f2a1bc000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
 				}},
-				NewValue: k8s.RunningCodeSide{
-					Digest:     "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64),
-					Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
-					Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
-					Transition: string(k8s.RunningCodeTransitionStarted),
+				NewValue: k8s.RunningCodeNewSide{
+					RunningCodeSide: k8s.RunningCodeSide{
+						Digest:     "ghcr.io/acme/api@sha256:" + strings.Repeat("b", 64),
+						Repository: &imagesource.Fact{Value: "https://github.com/acme/api", Origin: imagesource.OriginOCILabel},
+						Revision:   &imagesource.Fact{Value: "9e01d7a000000000000000000000000000000000", Origin: imagesource.OriginOCILabel},
+					},
 				},
 			}},
 		},

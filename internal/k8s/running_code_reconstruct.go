@@ -400,7 +400,7 @@ func indexRecordedImageChanges(out map[string]map[string]bool, event timeline.Ti
 		if !ok {
 			continue
 		}
-		var newSide RunningCodeSide
+		var newSide RunningCodeNewSide
 		if !remarshal(field.NewValue, &newSide) || newSide.Image == "" {
 			continue
 		}
@@ -459,10 +459,11 @@ func (t *runningCodeTracker) reconstructedSide(dep *appsv1.Deployment, rs *appsv
 
 func (t *runningCodeTracker) buildReconstructedEvent(dep *appsv1.Deployment, change reconstructedImageChange) timeline.TimelineEvent {
 	oldSide := t.reconstructedSide(dep, change.older, change.oldImage)
-	newSide := t.reconstructedSide(dep, change.newer, change.newImage)
-	newSide.Transition = string(RunningCodeTransitionStarted)
-	newSide.Reconstructed = true
-	newSide.ApproximateTime = change.approximate
+	newSide := RunningCodeNewSide{
+		RunningCodeSide: t.reconstructedSide(dep, change.newer, change.newImage),
+		Reconstructed:   true,
+		ApproximateTime: change.approximate,
+	}
 
 	summary := formatReconstructedSummary(change.container, oldSide, newSide)
 	id := fmt.Sprintf("running-code/replicaset/%s/%s/%s", dep.UID, change.container, change.newer.UID)
@@ -538,8 +539,8 @@ func imageTagOf(image string) string {
 	return ""
 }
 
-func formatReconstructedSummary(container string, oldSide, newSide RunningCodeSide) string {
-	oldLabel, newLabel := reconstructedSideLabel(oldSide), reconstructedSideLabel(newSide)
+func formatReconstructedSummary(container string, oldSide RunningCodeSide, newSide RunningCodeNewSide) string {
+	oldLabel, newLabel := reconstructedSideLabel(oldSide), reconstructedSideLabel(newSide.RunningCodeSide)
 	if oldLabel == newLabel {
 		oldLabel, newLabel = oldSide.Image, newSide.Image
 	}

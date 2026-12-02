@@ -59,7 +59,7 @@ func imageStringChanged(job k8s.RunningCodeJob) bool {
 // for who set the image, so tests can supply a fake one.
 func newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener bool, clientFor func(k8s.RunningCodeJob) kubernetes.Interface) k8s.RunningCodeResolver {
 	resolveSources := newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener)
-	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
+	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeResolution, error) {
 		var setBy chan *k8s.RunningCodeSetter
 		if imageStringChanged(job) {
 			setBy = make(chan *k8s.RunningCodeSetter, 1)
@@ -72,23 +72,14 @@ func newRunningCodeResolverWithClient(authEnabled, inCluster, sharedListener boo
 		if setBy != nil {
 			setter = <-setBy
 		}
-		if err != nil || setter == nil {
-			return sides, err
+		if err != nil {
+			return k8s.RunningCodeResolution{Sides: sides}, err
 		}
-		if sides == nil {
-			sides = k8s.RunningCodeSides{}
-		}
-		side, ok := sides[job.NewDigest]
-		if !ok {
-			side = k8s.RunningCodeSide{Digest: job.NewDigest, Unknown: k8s.RunningCodeUnknownNotResolved}
-		}
-		side.SetBy = setter
-		sides[job.NewDigest] = side
-		return sides, nil
+		return k8s.RunningCodeResolution{Sides: sides, SetBy: setter}, nil
 	}
 }
 
-func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) k8s.RunningCodeResolver {
+func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
 	strictPolicy := inCluster || authEnabled || sharedListener
 	return func(ctx context.Context, job k8s.RunningCodeJob) (k8s.RunningCodeSides, error) {
 		pods := collectJobSnapshots(job)
