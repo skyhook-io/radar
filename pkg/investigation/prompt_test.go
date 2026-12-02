@@ -73,6 +73,7 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		"`may_be_inherited`",
 		"`unpaired`",
 		"`dirty_checkout`",
+		"`no_build_timestamp`",
 		"`image-tag`",
 		"manager's last recorded deployment (not per-Pod proof)",
 	} {
@@ -92,7 +93,7 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		"if `get_resource` lists `source` among its `include` values",
 		"on the Pod's verified owning workload (not the Pod)",
 		"observed at collection time",
-		"`may_be_inherited`", "`unpaired`", "`dirty_checkout`", "`image-tag`",
+		"`may_be_inherited`", "`unpaired`", "`dirty_checkout`", "`no_build_timestamp`", "`image-tag`",
 		"manager's last recorded deployment (not per-Pod proof)",
 	} {
 		if !strings.Contains(auditOnly, want) {

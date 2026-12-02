@@ -167,13 +167,13 @@ func TaskPrompt(target Target, health *HealthSignal, opts Options) string {
 		toolGuidance = " Start with Radar's `diagnose` tool for this workload, then use targeted Radar tools only where you need to deepen or verify its evidence."
 	}
 	if isPod, isWorkload, supportsDiagnose := workloadSourcePromptRole(target.Kind, target.Group); isPod {
-		toolGuidance += " `diagnose` already carries cached `runningCode` (the Pod's owning workload cohorts) and `configRevision` when readable. When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` on the Pod's verified owning workload (not the Pod) for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, or `dirty_checkout` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
+		toolGuidance += " `diagnose` already carries cached `runningCode` (the Pod's owning workload cohorts) and `configRevision` when readable. When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` on the Pod's verified owning workload (not the Pod) for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
 	} else if isWorkload {
 		prefix := " `get_resource` already carries cached `runningCode` and `configRevision` when readable."
 		if supportsDiagnose {
 			prefix = " `diagnose` and `get_resource` already carry cached `runningCode` and `configRevision` when readable."
 		}
-		toolGuidance += prefix + " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, or `dirty_checkout` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
+		toolGuidance += prefix + " When a problem started around a rollout, if `get_resource` lists `source` among its `include` values, call it with `include=source` for image-source and GitOps evidence observed at collection time; treat `may_be_inherited`, `unpaired`, `dirty_checkout`, or `no_build_timestamp` suspects and `image-tag` candidates as unverified, and treat the `deployment` block as the manager's last recorded deployment (not per-Pod proof)."
 	}
 	if target.Group != "" {
 		toolGuidance += fmt.Sprintf(" Pass `group=%s` to every Radar tool that accepts an API group so same-kind resources cannot be confused.", target.Group)
