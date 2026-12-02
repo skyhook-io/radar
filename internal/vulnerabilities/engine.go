@@ -3,6 +3,7 @@ package vulnerabilities
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/skyhook-io/radar/internal/vulnintel"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -344,6 +346,59 @@ type rollup struct {
 	// risk are the workloads (without a container) with risky Pod
 	// settings, and what they set.
 	risk map[WorkloadRef]*workloadRisk
+	// intel is the exploit-intelligence feeds the rows carry; nil carries
+	// none.
+	intel *vulnintel.Snapshot
+}
+
+// ErrKEVUnavailable: the Known exploited filter was asked for without the
+// KEV catalog, which would read as "no known exploited CVEs".
+var ErrKEVUnavailable = errors.New("known exploited CVEs aren't available on this Radar, so it can't tell which CVEs are known exploited")
+
+// ErrKEVLoading: the Known exploited filter was asked for while the KEV
+// catalog is on its way; asking again shortly will work.
+var ErrKEVLoading = errors.New("the known exploited CVE catalog is still loading; try again in a few seconds")
+
+// kev is a CVE's KEV entry, nil when it has none or there is no catalog.
+func (j *rollup) kev(id string) *vulnintel.KEV {
+	if j.intel == nil || j.intel.KEV == nil {
+		return nil
+	}
+	if k, ok := j.intel.KEV.Lookup(id); ok {
+		return &k
+	}
+	return nil
+}
+
+func (j *rollup) epss(id string) *vulnintel.EPSS {
+	if j.intel == nil || j.intel.EPSS == nil {
+		return nil
+	}
+	if e, ok := j.intel.EPSS.Lookup(id); ok {
+		return &e
+	}
+	return nil
+}
+
+func (j *rollup) inKEV(id string) bool { return j.kev(id) != nil }
+
+// kevCVEs counts the distinct IDs among findings that KEV lists, of those
+// keep keeps (nil keeps every one).
+func (j *rollup) kevCVEs(findings []Finding, seen map[string]bool, keep func(Finding) bool) int {
+	if j.intel == nil || j.intel.KEV == nil {
+		return 0
+	}
+	if seen == nil {
+		seen = map[string]bool{}
+	}
+	n := 0
+	for _, f := range findings {
+		if !seen[f.ID] && (keep == nil || keep(f)) && j.inKEV(f.ID) {
+			seen[f.ID] = true
+			n++
+		}
+	}
+	return n
 }
 
 // join matches reports to what runs. A report counts when its scanned object
@@ -552,6 +607,16 @@ func build(ctx context.Context, items []*unstructured.Unstructured, targets []ta
 // sorts above those with none (see exposureTier). Nil reads as every route
 // read.
 func buildWithExposure(ctx context.Context, items []*unstructured.Unstructured, targets []target, view View, f Filter, export bool, exposure *Exposure) (Response, error) {
+	return buildWithIntel(ctx, items, targets, view, f, export, exposure, nil)
+}
+
+// buildWithIntel is buildWithExposure whose rows carry KEV and EPSS from
+// intel. A Known exploited filter without the KEV catalog is
+// ErrKEVLoading or ErrKEVUnavailable.
+func buildWithIntel(ctx context.Context, items []*unstructured.Unstructured, targets []target, view View, f Filter, export bool, exposure *Exposure, intel *vulnintel.Snapshot) (Response, error) {
+	if f.KEVOnly && (intel == nil || intel.KEV == nil) {
+		return Response{}, kevMissing(intel)
+	}
 	var first func(WorkloadRef) bool
 	if f.Workload != nil {
 		first = newMatcher(f).wanted
@@ -566,6 +631,7 @@ func buildWithExposure(ctx context.Context, items []*unstructured.Unstructured, 
 	}
 	j.refsLeft, j.budgeted = maxExportRefs, export
 	j.exposureGaps, j.unknownIn = exposure, map[string]bool{}
+	j.intel = intel
 	resp := Response{Source: SourceTrivyOperator, View: view, Summary: j.summary(), Exposure: &Exposure{},
 		PodRisk: &PodRisk{}, risk: j.risk}
 	resp.PodRisk.Counts = riskCounts(j.risk)
@@ -640,6 +706,7 @@ func capRows[T any](rows []T, n int) ([]T, int) {
 func (j *rollup) summary() Summary {
 	var s Summary
 	fixableCH := map[string]bool{}
+	kevSeen := map[string]bool{}
 	affected := map[WorkloadRef]bool{}
 	running := map[WorkloadRef]bool{}
 	for _, t := range j.targets {
@@ -659,6 +726,7 @@ func (j *rollup) summary() Summary {
 		if r.osEOL {
 			s.ImagesOSEndOfLife++
 		}
+		s.KEVCVEs += j.kevCVEs(r.findings, kevSeen, nil)
 		for _, f := range r.findings {
 			if (f.Severity == SeverityCritical || f.Severity == SeverityHigh) && f.FixedVersion != "" {
 				fixableCH[f.ID] = true
@@ -699,6 +767,8 @@ type matcher struct {
 	// filter's.
 	risk     func(WorkloadRef) riskBits
 	riskMask riskBits
+	// kev reports whether a CVE is in KEV; nil reads as none.
+	kev func(id string) bool
 }
 
 func newMatcher(f Filter) matcher {
@@ -712,7 +782,7 @@ func newMatcher(f Filter) matcher {
 	return m
 }
 
-func (m matcher) narrowsFindings() bool { return m.severity != nil || m.f.FixableOnly }
+func (m matcher) narrowsFindings() bool { return m.severity != nil || m.f.FixableOnly || m.f.KEVOnly }
 
 func (m matcher) rowMatches(image string, workloads []WorkloadRef) bool {
 	if m.query == "" || strings.Contains(strings.ToLower(image), m.query) {
@@ -731,6 +801,9 @@ func (m matcher) findingMatches(f Finding, rowMatched bool) bool {
 		return false
 	}
 	if m.f.FixableOnly && f.FixedVersion == "" {
+		return false
+	}
+	if m.f.KEVOnly && (m.kev == nil || !m.kev(f.ID)) {
 		return false
 	}
 	return rowMatched || strings.Contains(strings.ToLower(f.ID), m.query) || strings.Contains(strings.ToLower(f.Package), m.query)
@@ -761,6 +834,44 @@ func (m matcher) riskOf(w WorkloadRef) riskBits {
 		return 0
 	}
 	return m.risk(w)
+}
+
+// marked is the factors of b the screen marks: the serious ones and those
+// the risk filter selects.
+func (m matcher) marked(b riskBits) riskBits { return b.normalized() & (shown | m.riskMask) }
+
+// capAffected keeps the first n of a row's ranked images. Where that would
+// leave a factor the row marks with no image carrying it, the first image
+// past the cap that carries it takes the place of the lowest-ranked kept
+// image whose marked factors another kept image also carries.
+func capAffected[T any](items []T, n int, marked func(T) riskBits) []T {
+	if len(items) <= n {
+		return items
+	}
+	kept := slices.Clone(items[:n])
+	var carried riskBits
+	for _, x := range kept {
+		carried |= marked(x)
+	}
+	for _, x := range items[n:] {
+		if marked(x)&^carried == 0 {
+			continue
+		}
+		for i := len(kept) - 1; i >= 0; i-- {
+			var others riskBits
+			for k, y := range kept {
+				if k != i {
+					others |= marked(y)
+				}
+			}
+			if marked(kept[i])&^others == 0 {
+				kept[i] = x
+				carried = others | marked(x)
+				break
+			}
+		}
+	}
+	return kept
 }
 
 // imageKept is whether an image passes the image filters: the OS end of
@@ -893,8 +1004,9 @@ func (j *rollup) exposureUnknown(workloads []WorkloadRef) bool {
 // exposureTier is how a row ranks by exposure, highest first: 2 when one of
 // its workloads has a route from outside the cluster, 1 when none does but
 // one's exposure is unknown (ExposureUnknown), 0 otherwise. Every view sorts
-// most severe first and by this tier within each severity, then by exposed
-// workloads and workloads: among Criticals, the exposed ones lead, then
+// most severe first; within each severity rows with a CVE in CISA's KEV
+// catalog lead, then by this tier, then by exposed workloads and workloads:
+// among Criticals, known exploited ones lead, then the exposed ones, then
 // those Radar couldn't check, then those it found no route to.
 func exposureTier(exposed, unknown bool) int {
 	switch {
@@ -911,6 +1023,7 @@ func (j *rollup) match(f Filter) matcher {
 	m := newMatcher(f)
 	m.exposed = j.exposed
 	m.risk = j.riskOf
+	m.kev = j.inKEV
 	return m
 }
 
@@ -1011,6 +1124,11 @@ func (j *rollup) imageRows(f Filter) (rows []Image, clean []CleanImage) {
 		if row.Findings == nil {
 			row.Findings = []Finding{}
 		}
+		// matching holds copies, so this doesn't reach the parsed reports.
+		for i := range row.Findings {
+			row.Findings[i].KEV, row.Findings[i].EPSS = j.kev(row.Findings[i].ID), j.epss(row.Findings[i].ID)
+		}
+		row.KEVCVEs = j.kevCVEs(matching, nil, nil)
 		if !j.charge(len(row.Workloads)) {
 			return rows, clean
 		}
@@ -1022,12 +1140,13 @@ func (j *rollup) imageRows(f Filter) (rows []Image, clean []CleanImage) {
 		row.RiskFactors = j.risksAcross(workloads)
 		rows = append(rows, row)
 	}
-	// Most severe first (of what the filters keep), exposed first within
-	// each severity (see exposureTier), then most exposed workloads, then
-	// most workloads; the counts break ties.
+	// Most severe first (of what the filters keep); within each severity
+	// those with a KEV CVE, then exposed first (see exposureTier), then most
+	// exposed workloads, then most workloads; the counts break ties.
 	slices.SortStableFunc(rows, func(a, b Image) int {
 		return cmp.Or(
 			cmp.Compare(worstRank(b.Findings), worstRank(a.Findings)),
+			compareBool(b.KEVCVEs > 0, a.KEVCVEs > 0),
 			cmp.Compare(exposureTier(b.ExposedTotal > 0, b.ExposureUnknown), exposureTier(a.ExposedTotal > 0, a.ExposureUnknown)),
 			cmp.Compare(b.ExposedTotal, a.ExposedTotal),
 			cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal),
@@ -1050,10 +1169,12 @@ type cveAgg struct {
 }
 
 // keepAffected keeps n images (MaxAffectedPerCVE for a list read): those an
-// exposed workload runs, then the most widely run, so a CVE in thousands of
-// images holds a bounded list that still shows why it sorts where it does
-// and where it runs most.
-func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bool) {
+// exposed workload runs, then those carrying a factor the screen marks, then
+// the most widely run, so a CVE in thousands of images holds a bounded list
+// that still shows why it sorts where it does and where it runs most. The
+// last kept image carrying a marked factor is never dropped, so the row's
+// mark always names an image and a workload.
+func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bool, marked func(imageID string) riskBits) {
 	// An image's findings arrive together, so a second package of the same
 	// image joins its entry.
 	if n := len(c.row.Affected); n > 0 && c.row.Affected[n-1].ImageID == a.ImageID {
@@ -1070,15 +1191,44 @@ func (c *cveAgg) keepAffected(a CVEImage, n int, exposed func(imageID string) bo
 		return
 	}
 	wider := func(x, y CVEImage) int {
-		return cmp.Or(compareBool(exposed(x.ImageID), exposed(y.ImageID)), cmp.Compare(x.WorkloadsTotal, y.WorkloadsTotal))
+		return cmp.Or(
+			compareBool(exposed(x.ImageID), exposed(y.ImageID)),
+			compareBool(marked(x.ImageID) != 0, marked(y.ImageID) != 0),
+			cmp.Compare(x.WorkloadsTotal, y.WorkloadsTotal),
+		)
 	}
-	least := 0
+	var carriers [8]int
+	var carried riskBits
+	for _, x := range c.row.Affected {
+		b := marked(x.ImageID)
+		carried |= b
+		for i := range carriers {
+			if b&(1<<i) != 0 {
+				carriers[i]++
+			}
+		}
+	}
+	soleCarrier := func(b riskBits) bool {
+		for i := range carriers {
+			if b&(1<<i) != 0 && carriers[i] == 1 {
+				return true
+			}
+		}
+		return false
+	}
+	least := -1
 	for i, x := range c.row.Affected {
-		if wider(x, c.row.Affected[least]) < 0 {
+		if soleCarrier(marked(x.ImageID)) {
+			continue
+		}
+		if least < 0 || wider(x, c.row.Affected[least]) < 0 {
 			least = i
 		}
 	}
-	if wider(a, c.row.Affected[least]) > 0 {
+	if least < 0 {
+		return
+	}
+	if wider(a, c.row.Affected[least]) > 0 || marked(a.ImageID)&^carried != 0 {
 		delete(c.at, c.row.Affected[least].ImageID)
 		c.at[a.ImageID] = least
 		c.row.Affected[least] = a
@@ -1158,6 +1308,7 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 	imageUnknown := map[string]bool{}
 	imageRisk := map[string]riskBits{}
 	exposedImage := func(id string) bool { return imageExposed[id] }
+	markedImage := func(id string) riskBits { return m.marked(imageRisk[id]) }
 	for _, agg := range j.sortedImages() {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -1189,7 +1340,7 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 			}
 			c := byID[fd.ID]
 			if c == nil {
-				c = &cveAgg{row: CVE{ID: fd.ID, Severity: fd.Severity}, packages: map[string]bool{}, images: map[string]bool{}, at: map[string]int{}}
+				c = &cveAgg{row: CVE{ID: fd.ID, Severity: fd.Severity, KEV: j.kev(fd.ID), EPSS: j.epss(fd.ID)}, packages: map[string]bool{}, images: map[string]bool{}, at: map[string]int{}}
 				byID[fd.ID] = c
 			}
 			if severityRank(fd.Severity) > severityRank(c.row.Severity) {
@@ -1217,7 +1368,7 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 				ImageID: r.imageID, Image: cmp.Or(r.image, r.digest),
 				Packages:  []AffectedPackage{{Package: fd.Package, InstalledVersion: fd.InstalledVersion, FixedVersion: fd.FixedVersion, FixTarget: fd.FixTarget}},
 				Workloads: listed, WorkloadsTotal: len(distinct),
-			}, j.lim.affectedPerCVE, exposedImage)
+			}, j.lim.affectedPerCVE, exposedImage, markedImage)
 		}
 	}
 	workloadsBySet := map[string]int{}
@@ -1243,16 +1394,22 @@ func (j *rollup) cves(ctx context.Context, f Filter) ([]CVE, error) {
 		c.row.Images = len(ids)
 		c.row.Packages = sortedKeys(c.packages)
 		slices.SortStableFunc(c.row.Affected, func(a, b CVEImage) int {
-			return cmp.Or(compareBool(imageExposed[b.ImageID], imageExposed[a.ImageID]), cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal), cmp.Compare(a.Image, b.Image))
+			return cmp.Or(
+				compareBool(imageExposed[b.ImageID], imageExposed[a.ImageID]),
+				compareBool(markedImage(b.ImageID) != 0, markedImage(a.ImageID) != 0),
+				cmp.Compare(b.WorkloadsTotal, a.WorkloadsTotal),
+				cmp.Compare(a.Image, b.Image),
+			)
 		})
-		c.row.Affected = c.row.Affected[:min(len(c.row.Affected), j.lim.affectedPerCVE)]
+		c.row.Affected = capAffected(c.row.Affected, j.lim.affectedPerCVE, func(a CVEImage) riskBits { return markedImage(a.ImageID) })
 		rows = append(rows, c.row)
 	}
-	// Most severe first, exposed first within each severity (see
-	// exposureTier), then most exposed workloads, then most workloads.
+	// Most severe first; within each severity KEV CVEs, then exposed first
+	// (see exposureTier), then most exposed workloads, then most workloads.
 	slices.SortFunc(rows, func(a, b CVE) int {
 		return cmp.Or(
 			cmp.Compare(severityRank(b.Severity), severityRank(a.Severity)),
+			compareBool(b.KEV != nil, a.KEV != nil),
 			cmp.Compare(exposureTier(b.ExposedTotal > 0, b.ExposureUnknown), exposureTier(a.ExposedTotal > 0, a.ExposureUnknown)),
 			cmp.Compare(b.ExposedTotal, a.ExposedTotal),
 			cmp.Compare(b.Workloads, a.Workloads),
@@ -1384,6 +1541,10 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 			}
 			continue
 		}
+		kevSeen := map[string]bool{}
+		for id := range a.images {
+			a.row.KEVCVEs += j.kevCVEs(j.images[id].report.findings, kevSeen, func(fd Finding) bool { return m.findingMatches(fd, rowMatched) })
+		}
 		// The worst finding the filters keep, from each image's worst first.
 		worst[ref] = -1
 		for id := range a.images {
@@ -1396,8 +1557,9 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 		}
 		rows = append(rows, a.row)
 	}
-	// Most severe first, exposed first within each severity (see
-	// exposureTier); the counts break ties. A workload with no finding read
+	// Most severe first; within each severity those with a KEV CVE, then
+	// exposed first (see exposureTier); the counts break ties. A workload
+	// with no finding read
 	// ranks -1, below Low: an exposed one that isn't scanned yet sorts after
 	// every workload with findings, first among those without.
 	rank := func(w Workload) int {
@@ -1406,6 +1568,7 @@ func (j *rollup) workloads(f Filter) (rows, clean, unscanned []Workload) {
 	slices.SortStableFunc(rows, func(a, b Workload) int {
 		return cmp.Or(
 			cmp.Compare(rank(b), rank(a)),
+			compareBool(b.KEVCVEs > 0, a.KEVCVEs > 0),
 			cmp.Compare(exposureTier(len(b.Routes) > 0, b.ExposureUnknown), exposureTier(len(a.Routes) > 0, a.ExposureUnknown)),
 			compareCounts(b.Counts, a.Counts), cmp.Compare(a.Namespace, b.Namespace), cmp.Compare(a.Name, b.Name),
 		)

@@ -177,7 +177,7 @@ func TestVulnerabilitiesExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, body)
 	}
-	if !slices.Equal(records[0], vulnerabilities.ExportColumns[vulnerabilities.ViewCVE]) || len(records) != 3 {
+	if !slices.Equal(records[0], vulnerabilities.ExportHeader(vulnerabilities.ViewCVE, nil)) || len(records) != 3 {
 		t.Fatalf("records: %q", records)
 	}
 	col := func(row []string, name string) string { return row[slices.Index(records[0], name)] }
@@ -195,7 +195,7 @@ func TestVulnerabilitiesExport(t *testing.T) {
 	body = readBody(t, resp)
 	// After status, the gap row fills only namespace, the second of the
 	// workload view's own columns.
-	cols := vulnerabilities.ExportColumns[vulnerabilities.ViewWorkload]
+	cols := vulnerabilities.ExportHeader(vulnerabilities.ViewWorkload, nil)
 	gapRow := k8s.GetClusterName() + ",,no access,,*" + strings.Repeat(",", len(cols)-5)
 	if resp.StatusCode != http.StatusOK || body != strings.Join(cols, ",")+"\r\n"+gapRow+"\r\n" {
 		t.Fatalf("carol: %d %q", resp.StatusCode, body)
@@ -230,7 +230,7 @@ func TestVulnerabilitiesExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, body)
 	}
-	if !slices.Equal(records[0], vulnerabilities.ExportColumns[vulnerabilities.ViewFindings]) || len(records) != 3 {
+	if !slices.Equal(records[0], vulnerabilities.ExportHeader(vulnerabilities.ViewFindings, nil)) || len(records) != 3 {
 		t.Fatalf("findings records: %q", records)
 	}
 	if col(records[1], "cve") != "CVE-2026-0001" || col(records[1], "workload_kind") != "Pod" || col(records[1], "namespace") != "legacy" || col(records[1], "workload") != "web" {

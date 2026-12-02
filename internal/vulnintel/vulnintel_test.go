@@ -100,6 +100,7 @@ type fakeHub struct {
 	bodies     map[string]string
 	bodyCode   int
 	downloads  atomic.Int32
+	checks     atomic.Int32
 	auth       atomic.Value
 	// bodyETag, when set, is the tag a body is served under instead of the
 	// status's (an older replica); gzip serves bodies gzipped.
@@ -126,6 +127,7 @@ func (h *fakeHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if r.URL.Path == statusPath {
+		h.checks.Add(1)
 		if h.statusCode != http.StatusOK {
 			w.WriteHeader(h.statusCode)
 			return
@@ -558,5 +560,61 @@ func TestStoreUnansweredCheckStopsLoading(t *testing.T) {
 			t.Fatalf("%+v", got.KEVStatus)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// Radar asks Radar Cloud only when a read finds its last check older than
+// Poll: never between reads, and once however many reads come within Poll.
+func TestStoreAsksOnlyWhenReadAndDue(t *testing.T) {
+	hub := newFakeHub()
+	srv := httptest.NewServer(hub)
+	t.Cleanup(srv.Close)
+	var mu sync.Mutex
+	now := time.Now()
+	clock := func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
+	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
+	s := NewStore(Config{Hub: func() (Hub, bool) {
+		return Hub{Origin: srv.URL, Token: "rhc_test", Client: srv.Client()}, true
+	}, clock: clock})
+	t.Cleanup(s.Close)
+	// Made but never read: nothing is asked.
+	time.Sleep(50 * time.Millisecond)
+	if n := hub.checks.Load(); n != 0 {
+		t.Fatalf("%d checks before any read", n)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.WaitLoaded(ctx)
+	if got := s.Snapshot(); got.KEV == nil {
+		t.Fatalf("first read: %+v", got.KEVStatus)
+	}
+	for range 20 {
+		s.Snapshot()
+	}
+	advance(s.cfg.Poll - time.Second)
+	s.Snapshot()
+	time.Sleep(50 * time.Millisecond)
+	if n := hub.checks.Load(); n != 1 {
+		t.Fatalf("%d checks within one Poll, want 1", n)
+	}
+	// Past Poll the next read asks once more, and an unchanged copy isn't
+	// downloaded again.
+	advance(2 * time.Second)
+	s.Snapshot()
+	deadline := time.Now().Add(5 * time.Second)
+	for hub.checks.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := hub.checks.Load(); n != 2 {
+		t.Fatalf("%d checks after Poll, want 2", n)
+	}
+	if n := hub.downloads.Load(); n != 2 {
+		t.Fatalf("%d downloads, want 2", n)
+	}
+	// Long after, with no read, nothing more is asked.
+	advance(24 * time.Hour)
+	time.Sleep(50 * time.Millisecond)
+	if n := hub.checks.Load(); n != 2 {
+		t.Fatalf("%d checks without a read", n)
 	}
 }
