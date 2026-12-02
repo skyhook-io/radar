@@ -99,6 +99,11 @@ describe('NetworkPolicyGraphView', () => {
     expect(egress[0].textContent).toContain('not restricted by this policy')
   })
 
+  it('says nothing is denied when a rule allows any source on any port', async () => {
+    await mount({ podSelector: {}, ingress: [{}] })
+    expect(element.querySelector('[data-graph-target]')!.textContent).not.toContain('denied')
+  })
+
   it('draws a deny-all direction as one node', async () => {
     await mount({ podSelector: {} })
     const ingress = nodes('ingress')

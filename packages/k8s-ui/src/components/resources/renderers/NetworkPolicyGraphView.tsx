@@ -80,7 +80,7 @@ export function NetworkPolicyGraphView({ summary, staged = false }: { summary: N
           <div className="text-[10px] uppercase tracking-wider text-theme-text-tertiary">Selected pods</div>
           <div className="mt-0.5 text-xs font-medium text-theme-text-primary break-words">{summary.target}</div>
           {(['ingress', 'egress'] as const)
-            .filter((dir) => summary[dir].restricted && !summary[dir].denyAll)
+            .filter((dir) => summary[dir].restricted && !summary[dir].denyAll && !summary[dir].allowsAll)
             .map((dir) => (
               <div key={dir} className="mt-1.5 text-[10.5px] text-red-600 dark:text-red-400">{`other ${FLOW[dir]}: denied unless another policy allows it`}</div>
             ))}
