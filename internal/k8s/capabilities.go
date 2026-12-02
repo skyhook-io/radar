@@ -1918,6 +1918,8 @@ func MergeCapabilityReasons(caps *Capabilities, ns *NamespaceCapabilities) {
 	for _, w := range workloadWriteChecks {
 		flags[w.key] = *w.permission(&caps.WorkloadWrites)
 	}
+	// caps is a copy of a cached result, and the map is shared with it.
+	caps.Reasons = maps.Clone(caps.Reasons)
 	if caps.Reasons == nil {
 		caps.Reasons = map[string]AccessReason{}
 	}

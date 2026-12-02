@@ -319,7 +319,7 @@ func describeAttributes(a authv1.ResourceAttributes) string {
 	if a.Name != "" {
 		out += " " + strconv.Quote(a.Name)
 	}
-	if a.Namespace != "" {
+	if a.Namespace != "" && !(a.Resource == "namespaces" && a.Namespace == a.Name) {
 		out += " in namespace " + strconv.Quote(a.Namespace)
 	}
 	return out

@@ -186,3 +186,16 @@ func TestUserCapabilitiesRefuseUnsupportedIdentities(t *testing.T) {
 		t.Fatalf("service account = %+v reasons %v", ns.WorkloadWrites, ns.Reasons)
 	}
 }
+
+func TestMergeCapabilityReasonsLeavesTheCachedAnswerAlone(t *testing.T) {
+	cached := &Capabilities{Reasons: map[string]AccessReason{"workloadWrites.deployments": ReasonRadarCeiling}}
+	merged := *cached
+	merged.WorkloadWrites.Deployments = true
+	MergeCapabilityReasons(&merged, &NamespaceCapabilities{Reasons: map[string]AccessReason{}})
+	if _, ok := merged.Reasons["workloadWrites.deployments"]; ok {
+		t.Fatal("an allowed capability keeps no reason")
+	}
+	if cached.Reasons["workloadWrites.deployments"] != ReasonRadarCeiling {
+		t.Fatal("merging a namespace changed the cached cluster-wide reasons")
+	}
+}
