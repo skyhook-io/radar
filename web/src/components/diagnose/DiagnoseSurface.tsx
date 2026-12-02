@@ -701,6 +701,23 @@ export function DiagnoseSurface({
           dismissHistory();
         }
       }}
+      // Bubble phase, so a menu or picker inside the panel that consumes its
+      // own Escape keeps the panel open. React also bubbles events from
+      // portaled children (dialogs), which the DOM check leaves to them. The
+      // maximized surface is the workspace page, where close() navigates away.
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          maximized ||
+          !surfaceRef.current?.contains(event.target as Node)
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        d.close();
+      }}
       className={DIAGNOSE_SURFACE_FRAME_CLASS}
       style={{
         ...positionStyle,
