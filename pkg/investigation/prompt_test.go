@@ -144,6 +144,34 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 			t.Errorf("colliding CRD %s must not receive include=source guidance:\n%s", tc.Label(), p)
 		}
 	}
+
+	// Kinds rejected by diagnose (ReplicaSet, CronJob, Workflow) must not be
+	// told to use diagnose, while kinds accepted by diagnose keep that guidance.
+	for _, tc := range []Target{
+		{Kind: "ReplicaSet", Group: "apps", Namespace: "prod", Name: "api-abc"},
+		{Kind: "CronJob", Group: "batch", Namespace: "prod", Name: "nightly"},
+		{Kind: "Workflow", Group: "argoproj.io", Namespace: "prod", Name: "etl"},
+	} {
+		p := TaskPrompt(tc, nil, Options{})
+		if strings.Contains(p, "`diagnose`") {
+			t.Errorf("%s prompt must not suggest `diagnose`:\n%s", tc.Kind, p)
+		}
+		if !strings.Contains(p, "`get_resource` already carries cached `runningCode` and `configRevision`") {
+			t.Errorf("%s prompt should still mention `get_resource` cached runningCode:\n%s", tc.Kind, p)
+		}
+	}
+	for _, tc := range []Target{
+		{Kind: "Deployment", Group: "apps", Namespace: "prod", Name: "api"},
+		{Kind: "StatefulSet", Group: "apps", Namespace: "prod", Name: "db"},
+		{Kind: "DaemonSet", Group: "apps", Namespace: "prod", Name: "agent"},
+		{Kind: "Rollout", Group: "argoproj.io", Namespace: "prod", Name: "web"},
+		{Kind: "Job", Group: "batch", Namespace: "prod", Name: "migrate"},
+	} {
+		p := TaskPrompt(tc, nil, Options{})
+		if !strings.Contains(p, "`diagnose` and `get_resource` already carry cached `runningCode` and `configRevision`") {
+			t.Errorf("%s prompt missing diagnose+get_resource runningCode guidance:\n%s", tc.Kind, p)
+		}
+	}
 }
 
 func TestHealthFrameDisclosesMissingAuditInputsWithoutFindings(t *testing.T) {

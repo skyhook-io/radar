@@ -49,8 +49,9 @@ type mcpWorkloadSource struct {
 	// TemplateContainers lets an agent tell the workload's own containers from
 	// ones injected into its Pods (a mesh proxy) when comparing environments.
 	TemplateContainers []string `json:"templateContainers,omitempty"`
-	// ImageSetBy maps each template container name to the field manager that
-	// owns its image on the workload now.
+	// ImageSetBy maps each regular template container name to the field manager
+	// that owns its image on the workload now (init containers and native
+	// sidecars are not included).
 	ImageSetBy map[string]string `json:"imageSetBy,omitempty"`
 }
 
