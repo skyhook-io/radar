@@ -206,8 +206,12 @@ type indexQuery []string
 // (LacksIndex). The objects are the cached ones: callers must not modify or
 // keep them.
 func (d *DynamicResourceCache) ReadableIndexed(gvr schema.GroupVersionResource, namespace, index string, keys ...string) (objs []*unstructured.Unstructured, ok bool) {
-	entries, ok := d.servedEntries(gvr, namespace)
+	entries, bare, ok := d.servedScope(gvr, namespace)
 	if !ok {
+		return nil, false
+	}
+	if len(bare) > 0 && !gvrHasIndex(gvr, index) {
+		log.Printf("[k8score] Store lacks index %q", index)
 		return nil, false
 	}
 	keys = slices.Compact(slices.Sorted(slices.Values(keys)))
@@ -233,11 +237,14 @@ func (d *DynamicResourceCache) LacksIndex(gvr schema.GroupVersionResource, names
 	if index == "" {
 		return false
 	}
-	entries, _ := d.servedEntries(gvr, namespace)
+	entries, bare, _ := d.servedScope(gvr, namespace)
 	for _, e := range entries {
 		if e.informer.GetIndexer().GetIndexers()[index] == nil {
 			return true
 		}
+	}
+	if len(bare) > 0 && !gvrHasIndex(gvr, index) {
+		return true
 	}
 	return false
 }

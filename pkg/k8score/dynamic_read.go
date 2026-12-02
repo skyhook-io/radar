@@ -27,15 +27,21 @@ func ReadWithSourceCheck[T any](cache *DynamicResourceCache, gvr schema.GroupVer
 // answered by stores that were complete throughout.
 type DynamicReadSource struct {
 	entries []*informerEntry
+	bare    []*bareWatchEntry
 }
 
 // Same reports whether s and other are the same informers, in any order.
 func (s DynamicReadSource) Same(other DynamicReadSource) bool {
-	if len(s.entries) != len(other.entries) {
+	if len(s.entries) != len(other.entries) || len(s.bare) != len(other.bare) {
 		return false
 	}
 	for _, e := range s.entries {
 		if !slices.Contains(other.entries, e) {
+			return false
+		}
+	}
+	for _, bw := range s.bare {
+		if !slices.Contains(other.bare, bw) {
 			return false
 		}
 	}
@@ -48,6 +54,6 @@ func (s DynamicReadSource) Same(other DynamicReadSource) bool {
 // come from the same informers, so a replacement between them cannot mix them.
 // A nil cache returns an empty source and false: never authoritative.
 func (d *DynamicResourceCache) ReadSource(gvr schema.GroupVersionResource, namespace string) (DynamicReadSource, bool) {
-	entries, ok := d.servedEntries(gvr, namespace)
-	return DynamicReadSource{entries: entries}, ok
+	entries, bare, ok := d.servedScope(gvr, namespace)
+	return DynamicReadSource{entries: entries, bare: bare}, ok
 }

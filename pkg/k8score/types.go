@@ -75,6 +75,11 @@ type ResourceChange struct {
 	// Resource is the plural REST name (e.g. "secrets", "deployments").
 	Group    string
 	Resource string
+
+	// Live marks an add known to have occurred after the cache started watching
+	// the kind (such as a lazy bare-watch promotion or an object created during
+	// its handoff), so consumers do not classify it as a sync add by age.
+	Live bool
 }
 
 // DiffInfo contains the diff details for an update operation.
@@ -431,6 +436,11 @@ type DynamicCacheConfig struct {
 	// informer that hasn't finished its first list before answering from what
 	// has loaded. Zero means 2 seconds.
 	ObjectReadSyncWait time.Duration
+
+	// WatchEmptyKindsLazily replaces full dynamic informers with lightweight
+	// bare watches for scopes whose initial limit=1 list returns zero items,
+	// promoting to a full informer on the first event or non-empty re-list.
+	WatchEmptyKindsLazily bool
 
 	// DebugEvents enables verbose debug logging.
 	DebugEvents bool

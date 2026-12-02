@@ -1083,6 +1083,10 @@ func timelineUpdateDiff(kind string, oldObj, newObj any, precomputedDiff *DiffIn
 // per-update path; callers without one (tests, non-cache paths) pass nil +
 // false and the diff is computed here.
 func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBinding, clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool) {
+	state.recordToTimelineStoreWithLive(binding, clusterContext, kind, namespace, name, uid, op, oldObj, newObj, precomputedDiff, diffPrecomputed, false)
+}
+
+func (state *connectionCache) recordToTimelineStoreWithLive(binding *timeline.StoreBinding, clusterContext, kind, namespace, name, uid, op string, oldObj, newObj any, precomputedDiff *DiffInfo, diffPrecomputed bool, forceLiveAdd bool) {
 	obj := newObj
 	if obj == nil {
 		obj = oldObj
@@ -1129,7 +1133,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 		// watches. Objects listed at startup and updates with nothing to record
 		// (heartbeats) would not have been recorded either, so they are not
 		// counted as lost.
-		if op == "add" && state.isSyncAdd(obj) {
+		if op == "add" && !forceLiveAdd && state.isSyncAdd(obj) {
 			return
 		}
 		if op == "update" && oldObj != nil && newObj != nil {
@@ -1219,8 +1223,8 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	// (namespace re-apply) would otherwise emit a status-only "recreated
 	// with changes" entry that reads as a config change.
 	recreated := false
-	if op == "add" && newObj != nil && state.initialSyncComplete.Load() {
-		if meta, ok := newObj.(metav1.Object); ok && time.Since(meta.GetCreationTimestamp().Time) <= 30*time.Second {
+	if op == "add" && newObj != nil && (forceLiveAdd || state.initialSyncComplete.Load()) {
+		if meta, ok := newObj.(metav1.Object); ok && (forceLiveAdd || time.Since(meta.GetCreationTimestamp().Time) <= 30*time.Second) {
 			if stashed, ok := state.recreates.takeRecreateMatch(apiGroup, kind, namespace, name, uid); ok {
 				if localDiff := ComputeDiff(kind, stripStatusForRecreateDiff(stashed), stripStatusForRecreateDiff(newObj)); localDiff != nil && len(localDiff.Fields) > 0 {
 					diff = toTimelineDiff(withRecreatedBindingSnapshot(kind, newObj, localDiff))
@@ -1260,7 +1264,7 @@ func (state *connectionCache) recordToTimelineStore(binding *timeline.StoreBindi
 	}
 
 	if op == "add" {
-		if state.isSyncAdd(obj) {
+		if !forceLiveAdd && state.isSyncAdd(obj) {
 			if DebugEvents {
 				log.Printf("[DEBUG] Skipping sync add event: %s/%s/%s (extracted %d historical events)", kind, namespace, name, len(events))
 			}

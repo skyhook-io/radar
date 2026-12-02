@@ -8,6 +8,7 @@ import (
 
 type dynamicObservationScope struct {
 	entries     []*informerEntry
+	bare        []*bareWatchEntry
 	namespaces  []string
 	clusterWide bool
 }
@@ -46,6 +47,19 @@ func (v *DynamicObservationView) rebuildLocked() {
 			continue
 		}
 		scope.entries = append(scope.entries, entry)
+		if key.ns == "" {
+			scope.clusterWide = true
+		} else {
+			scope.namespaces = append(scope.namespaces, key.ns)
+		}
+		v.scopes[key.gvr] = scope
+	}
+	for key, bw := range v.cache.bareWatches {
+		scope, selected := v.scopes[key.gvr]
+		if !selected {
+			continue
+		}
+		scope.bare = append(scope.bare, bw)
 		if key.ns == "" {
 			scope.clusterWide = true
 		} else {

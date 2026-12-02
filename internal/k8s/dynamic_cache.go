@@ -113,6 +113,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			Namespace:                   scope.target,
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
+			WatchEmptyKindsLazily:       true,
 			DebugEvents:                 DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)
@@ -146,7 +147,7 @@ func (conn *Connection) configureDynamicCallbacks(cfg *k8score.DynamicCacheConfi
 	}
 	cfg.OnChange = func(change ResourceChange, obj, oldObj any) {
 		if lifetime.Err() == nil && extractUnstructured(obj) != nil {
-			history.recordToTimelineStore(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true)
+			history.recordToTimelineStoreWithLive(binding, cluster, change.Kind, change.Namespace, change.Name, change.UID, change.Operation, oldObj, obj, change.Diff, true, change.Live)
 		}
 	}
 	cfg.OnDrop = func(kind, ns, name, reason, op string) {
