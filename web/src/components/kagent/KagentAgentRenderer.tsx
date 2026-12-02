@@ -10,8 +10,8 @@ import { KAGENT_GROUP } from './routes'
 export function toRelatedRead(query: { data?: unknown; error: unknown; isLoading: boolean }, requested: boolean): KagentRelatedRead | undefined {
   if (!requested) return undefined
   if (isForbiddenError(query.error)) return { state: 'denied' }
-  if (query.data) return { state: 'read', object: query.data }
   if (isNotFoundError(query.error)) return { state: 'notFound' }
+  if (query.data) return { state: 'read', object: query.data }
   if (query.error) return { state: 'failed', message: query.error instanceof Error ? query.error.message : undefined }
   return { state: 'loading' }
 }
@@ -63,7 +63,8 @@ export function KagentAgentRenderer({ data, onNavigate }: { data: any; onNavigat
   const harnessName = getKagentAgentHarness(data)
   const template = useResource<any>('agenttemplates', namespace, templateName ?? '', KAGENT_GROUP, { enabled: !!templateName })
   const harness = useResource<any>('harnesses', namespace, harnessName ?? '', KAGENT_GROUP, { enabled: !!harnessName })
-  const templateSpec = data?.spec?.template?.inline ?? template.data?.spec
+  const templateRead = toRelatedRead(template, !!templateName)
+  const templateSpec = data?.spec?.template?.inline ?? (templateRead?.state === 'read' ? templateRead.object.spec : undefined)
   const declared = templateSpec ? getKagentTemplateDeclarations(templateSpec, namespace) : undefined
   const harnessRead = toRelatedRead(harness, !!harnessName)
   const harnessModels = harnessRead?.state === 'read' ? getKagentHarnessDeclarations(harnessRead.object) : undefined
@@ -74,7 +75,7 @@ export function KagentAgentRenderer({ data, onNavigate }: { data: any; onNavigat
       data={data}
       onNavigate={onNavigate}
       related={{
-        template: toRelatedRead(template, !!templateName),
+        template: templateRead,
         harness: harnessRead,
         mcpServers,
         modelConfigs,

@@ -9,6 +9,8 @@ describe('toRelatedRead', () => {
     expect(toRelatedRead({ error: new ApiError('gone', 404), isLoading: false }, true)).toEqual({ state: 'notFound' })
     expect(toRelatedRead({ error: new ApiError('no', 403), isLoading: false }, true)).toEqual({ state: 'denied' })
     expect(toRelatedRead({ data: { spec: {} }, error: new ApiError('no', 403), isLoading: false }, true)).toEqual({ state: 'denied' })
+    expect(toRelatedRead({ data: { spec: {} }, error: new ApiError('gone', 404), isLoading: false }, true)).toEqual({ state: 'notFound' })
+    expect(toRelatedRead({ data: { spec: {} }, error: new ApiError('boom', 500), isLoading: false }, true)).toEqual({ state: 'read', object: { spec: {} } })
     expect(toRelatedRead({ error: new ApiError('boom', 500), isLoading: false }, true)).toMatchObject({ state: 'failed', message: 'boom' })
     expect(toRelatedRead({ error: null, isLoading: true }, true)).toEqual({ state: 'loading' })
   })
