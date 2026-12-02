@@ -55,6 +55,7 @@ func TestCloudClusterAccessRequiresTunneledOwner(t *testing.T) {
 
 func TestCloudClusterAccessReportsConfigWithoutCheckingSecrets(t *testing.T) {
 	t.Setenv("RADAR_CLOUD_MODE", "true")
+	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateDisconnected}))
 	oldNamespaces := k8s.RBACNamespaces()
 	oldScope, oldExec := k8s.ForceNamespaceScope, k8s.ForceDisableExec
 	k8s.SetRBACNamespaces([]string{"checkout", "payments"})
@@ -66,12 +67,19 @@ func TestCloudClusterAccessReportsConfigWithoutCheckingSecrets(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodGet, "/api/cloud/cluster-access", nil)
 	req = req.WithContext(auth.ContextWithUser(req.Context(), &auth.User{Username: "owner", Groups: []string{"radar:owner"}}))
+	handler := cloud.AuthenticatedTunnelHandler(http.HandlerFunc((&Server{}).handleCloudClusterAccess))
 	rec := httptest.NewRecorder()
-	cloud.AuthenticatedTunnelHandler(http.HandlerFunc((&Server{}).handleCloudClusterAccess)).ServeHTTP(rec, req)
+	handler.ServeHTTP(rec, req)
 	var report cloudClusterAccess
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &report) != nil ||
 		!report.ExecDisabled || !reflect.DeepEqual(report.ConfiguredNamespaces, []string{"checkout", "payments"}) ||
 		report.AgentSecretReads != nil {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	req.URL.RawQuery = "checkSecrets=true"
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }
@@ -126,6 +134,7 @@ func TestCloudClusterAccessSecretReviewsUseConnectionCredential(t *testing.T) {
 	k8s.ResetTestDynamicState()
 	t.Cleanup(k8s.ResetTestDynamicState)
 	conn := k8s.InstallTestConnection("cluster-access-check", cfg, client, nil)
+	t.Cleanup(k8s.SetTestConnectionStatus(k8s.ConnectionStatus{State: k8s.StateConnected}))
 	for _, user := range []*auth.User{
 		{Username: "owner", Groups: []string{"radar:owner"}},
 		{Username: "token-owner", Groups: []string{"developers"}, HubGroups: []string{"radar:owner"}, Token: "personal-test-token"},

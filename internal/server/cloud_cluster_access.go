@@ -33,7 +33,7 @@ type clusterSecretReads struct {
 func (s *Server) handleCloudClusterAccess(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !cloudMode() || !cloud.IsAuthenticatedTunnelRequest(r.Context()) {
-		http.NotFound(w, r)
+		s.writeError(w, http.StatusNotFound, "Not found")
 		return
 	}
 	user := auth.UserFromContext(r.Context())
@@ -56,6 +56,9 @@ func (s *Server) handleCloudClusterAccess(w http.ResponseWriter, r *http.Request
 	}
 	out := cloudClusterAccess{ExecDisabled: k8s.ForceDisableExec, ConfiguredNamespaces: namespaces}
 	if r.URL.Query().Get("checkSecrets") == "true" {
+		if !s.requireConnected(w) {
+			return
+		}
 		// ClientInterface owns the install credential. ClientFromContext would
 		// use the requesting person's identity instead.
 		client := conn.ClientInterface()
