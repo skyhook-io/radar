@@ -51,6 +51,7 @@ const EDGE_COLORS = {
   'configures': '#f59e0b', // Amber for config
   'uses': '#ec4899',       // Pink: autoscalers, mounted claims, dependencies
   'protects': '#8b5cf6',   // Violet for policies and disruption budgets
+  'references': '#14b8a6', // Teal: links the org's relationship rules declare
 } as const
 
 function getEdgeColor(type: string, isTrafficView: boolean): string {
@@ -69,6 +70,7 @@ const EDGE_LEGEND: { label: string; color: string }[] = [
   { label: 'uses', color: EDGE_COLORS['uses'] },
   { label: 'protects', color: EDGE_COLORS['protects'] },
   { label: 'routes to', color: EDGE_COLORS['routes-to'] },
+  { label: 'references', color: EDGE_COLORS['references'] },
 ]
 
 // Memoized edge style cache to avoid creating new objects on every render
@@ -469,6 +471,9 @@ export function TopologyGraph({
   const [fitViewCounter, setFitViewCounter] = useState(0)
   const [isExporting, setIsExporting] = useState(false)
   const [showLegend, setShowLegend] = useState(false)
+  // Only clusters with relationship rules draw references; the legend lists
+  // the color only where the graph has one.
+  const drawsReferences = useMemo(() => topology?.edges.some((e) => e.type === 'references') ?? false, [topology])
   const [warningsOpen, setWarningsOpen] = useState(false)
   const warningsDisclosure = useDisclosure(warningsOpen)
   const prevStructureRef = useRef<string>('')
@@ -1248,7 +1253,7 @@ export function TopologyGraph({
                 <div className="rounded-md border border-theme-border bg-theme-surface/95 px-3 py-2 shadow-theme-md backdrop-blur">
                   <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-theme-text-tertiary">Edge colors</div>
                   <div className="flex flex-col gap-1">
-                    {EDGE_LEGEND.map((e) => (
+                    {EDGE_LEGEND.filter((e) => e.label !== 'references' || drawsReferences).map((e) => (
                       <div key={e.label} className="flex items-center gap-2 text-[11px] text-theme-text-secondary">
                         <span className="inline-block h-0.5 w-5 rounded-full" style={{ background: e.color }} />
                         {e.label}

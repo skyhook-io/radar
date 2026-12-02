@@ -46,22 +46,6 @@ const (
 	FamilyPrefix = "custom:"
 )
 
-// Edge types a rule may declare. protects is not one: Radar reads every
-// protects edge as network-policy coverage.
-const (
-	EdgeUses       = "uses"
-	EdgeConfigures = "configures"
-	EdgeManages    = "manages"
-	EdgeExposes    = "exposes"
-	EdgeRoutesTo   = "routes-to"
-)
-
-// Reference formats for a string value.
-const (
-	FormatName          = "name"
-	FormatNamespaceName = "namespace/name"
-)
-
 // Target scopes.
 const (
 	ScopeNamespaced = "namespaced"
@@ -80,9 +64,8 @@ type Rule struct {
 	// that defines the same name replaces the rule from a lower layer.
 	Name   string    `json:"name"`
 	Source GroupKind `json:"source"`
-	// Edge is how the link is drawn and which relationship fields it fills.
-	// Empty means uses.
-	Edge  string `json:"edge,omitempty"`
+	// Label names the link where Radar draws it. Every rule's link reads as a
+	// reference, so the label is what says what kind.
 	Label string `json:"label,omitempty"`
 	Ref   *Ref   `json:"ref"`
 }
@@ -102,8 +85,6 @@ type Ref struct {
 	// Path is a client-go JSONPath without braces, such as .spec.serviceName
 	// or .spec.dependencies[*].serviceRef.
 	Path string `json:"path"`
-	// Format reads a string value: "name" (the default) or "namespace/name".
-	Format string `json:"format,omitempty"`
 	// CrossNamespace lets a value name a namespaced target outside the
 	// source's namespace.
 	CrossNamespace bool `json:"crossNamespace,omitempty"`
@@ -239,7 +220,6 @@ type RuleInfo struct {
 	Name   string `json:"name"`
 	Origin string `json:"origin"`
 	Source string `json:"source"`
-	Edge   string `json:"edge"`
 	Wide   bool   `json:"wide,omitempty"`
 }
 
@@ -306,7 +286,7 @@ func (s *RuleSet) Rules() []RuleInfo {
 	}
 	out := make([]RuleInfo, len(s.rules))
 	for i, r := range s.rules {
-		out[i] = RuleInfo{Name: r.Name, Origin: r.origin, Source: kindString(r.Source.resourceID()), Edge: edgeOf(r.Rule), Wide: r.wide}
+		out[i] = RuleInfo{Name: r.Name, Origin: r.origin, Source: kindString(r.Source.resourceID()), Wide: r.wide}
 	}
 	return out
 }
@@ -377,13 +357,6 @@ func validateSet(rules []Rule) Errors {
 		if strings.Contains(r.Source.Group, "/") {
 			add("source.group", "is an API group without a version, such as apps")
 		}
-		switch r.Edge {
-		case "", EdgeUses, EdgeConfigures, EdgeManages, EdgeExposes, EdgeRoutesTo:
-		case "protects":
-			add("edge", "protects is not supported: Radar reads it as network-policy coverage")
-		default:
-			add("edge", "must be uses, configures, manages, exposes or routes-to")
-		}
 		if utf8.RuneCountInString(r.Label) > maxLabelLen {
 			add("label", fmt.Sprintf("is longer than %d characters", maxLabelLen))
 		}
@@ -394,19 +367,11 @@ func validateSet(rules []Rule) Errors {
 		if err := validatePath(r.Ref.Path); err != "" {
 			add("ref.path", err)
 		}
-		switch r.Ref.Format {
-		case "", FormatName, FormatNamespaceName:
-		default:
-			add("ref.format", `must be "name" or "namespace/name"`)
-		}
 		switch {
 		case r.Ref.Target != nil && len(r.Ref.Targets) > 0:
 			add("ref", "set target or targets, not both")
 		case r.Ref.Target == nil && len(r.Ref.Targets) == 0:
 			add("ref", "set target or targets")
-		}
-		if len(r.Ref.Targets) > 0 && r.Ref.Format != "" {
-			add("ref.format", "applies to string values, which only a single target can read")
 		}
 		var seen []resourceid.GroupKind
 		for j, t := range targets(r) {
@@ -509,13 +474,6 @@ func wide(r Rule) bool {
 		return true
 	}
 	return slices.ContainsFunc(targets(r), Target.clusterScoped)
-}
-
-func edgeOf(r Rule) string {
-	if r.Edge == "" {
-		return EdgeUses
-	}
-	return r.Edge
 }
 
 func kindString(gk resourceid.GroupKind) string {

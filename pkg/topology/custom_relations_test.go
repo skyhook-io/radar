@@ -75,8 +75,8 @@ func TestCustomRelationEdgesDrawSourceAndEdges(t *testing.T) {
 	}
 	var ids []string
 	for _, e := range edges[1:] {
-		if e.Type != EdgeUses || e.Source != app.ID {
-			t.Errorf("edge %+v: want uses from %s", e, app.ID)
+		if e.Type != EdgeReferences || e.Source != app.ID {
+			t.Errorf("edge %+v: want references from %s", e, app.ID)
 		}
 		ids = append(ids, e.ID)
 	}
@@ -148,37 +148,40 @@ func TestRelatedResourcesAnswerCustomRules(t *testing.T) {
 	appRef, svcRef := projectionRef(app), projectionRef(svc)
 
 	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), appRef, app, nil, nil)
-	if !slices.ContainsFunc(rel.Dependencies, func(r ResourceRef) bool { return r.Kind == "Service" && r.Name == "checkout-svc" }) {
-		t.Fatalf("app dependencies = %+v, want the Service", rel.Dependencies)
+	if !slices.ContainsFunc(rel.References, func(r ResourceRef) bool { return r.Kind == "Service" && r.Name == "checkout-svc" }) {
+		t.Fatalf("app references = %+v, want the Service", rel.References)
+	}
+	if len(rel.Dependencies) > 0 {
+		t.Fatalf("a rule's link is a reference, not a dependency: %+v", rel.Dependencies)
 	}
 	rel, _ = RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), svcRef, svc, nil, nil)
-	if !slices.ContainsFunc(rel.Dependents, func(r ResourceRef) bool { return r.Kind == "InternalApp" && r.Name == "checkout" }) {
-		t.Fatalf("service dependents = %+v, want the InternalApp", rel.Dependents)
+	if !slices.ContainsFunc(rel.Referrers, func(r ResourceRef) bool { return r.Kind == "InternalApp" && r.Name == "checkout" }) {
+		t.Fatalf("service referrers = %+v, want the InternalApp", rel.Referrers)
+	}
+	if len(rel.Dependents) > 0 {
+		t.Fatalf("a rule's link is a reference, not a dependency: %+v", rel.Dependents)
 	}
 }
 
-// Each edge type's declared fields are the ones the relationship graph
-// fills, for a CRD naming another CRD and a CRD naming a Service.
-func TestCustomEdgeTypesProjectTheirDeclaredFields(t *testing.T) {
-	for _, edge := range []string{custom.EdgeUses, custom.EdgeConfigures, custom.EdgeManages, custom.EdgeExposes, custom.EdgeRoutesTo} {
-		set, err := custom.Compile([]byte(`
+// A rule's declared fields are the ones the relationship graph fills, for a
+// CRD naming another CRD and a CRD naming a Service.
+func TestCustomRulesProjectTheirDeclaredFields(t *testing.T) {
+	set, err := custom.Compile([]byte(`
 version: 1
 rules:
 - name: r
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: ` + edge + `
   ref:
     path: .spec.target
     targets: [{group: platform.acme.io, kind: WorkerPool}, {group: "", kind: Service}]
 `))
-		if err != nil {
-			t.Fatal(err)
-		}
-		f := set.Families()[0]
-		hits := make([]bool, len(f.Projection.Rules))
-		for _, target := range f.Targets {
-			checkDispositionPair(t, f.Name, f.Projection, f.Sources[0].Kind, target, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f, s, d) })
-		}
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := set.Families()[0]
+	hits := make([]bool, len(f.Projection.Rules))
+	for _, target := range f.Targets {
+		checkDispositionPair(t, f.Name, f.Projection, f.Sources[0].Kind, target, hits, func(s, d resourceid.Ref) (relationEdge, bool) { return edgeFor(f, s, d) })
 	}
 }
 

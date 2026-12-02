@@ -913,6 +913,8 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
     (relationships.resourceClaims && relationships.resourceClaims.length > 0) ||
     (relationships.dependencies && relationships.dependencies.length > 0) ||
     (relationships.dependents && relationships.dependents.length > 0) ||
+    (relationships.references && relationships.references.length > 0) ||
+    (relationships.referencedBy && relationships.referencedBy.length > 0) ||
     (relationships.monitors && relationships.monitors.length > 0) ||
     (relationships.monitorTargets && relationships.monitorTargets.length > 0) ||
     (relationships.backends && relationships.backends.length > 0) ||
@@ -1002,6 +1004,12 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
         )}
         {relationships.dependents && relationships.dependents.length > 0 && (
           <RelationshipGroup label="Required By" refs={dedupeResourceRefs(relationships.dependents)} onNavigate={onNavigate} />
+        )}
+        {relationships.references && relationships.references.length > 0 && (
+          <RelationshipGroup label="References" refs={dedupeResourceRefs(relationships.references)} onNavigate={onNavigate} />
+        )}
+        {relationships.referencedBy && relationships.referencedBy.length > 0 && (
+          <RelationshipGroup label="Referenced By" refs={dedupeResourceRefs(relationships.referencedBy)} onNavigate={onNavigate} />
         )}
         {relationships.monitors && relationships.monitors.length > 0 && (
           <RelationshipGroup label="Monitored By" refs={dedupeResourceRefs(relationships.monitors)} onNavigate={onNavigate} />

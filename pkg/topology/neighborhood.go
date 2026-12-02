@@ -150,6 +150,7 @@ func allEdgeTypes() map[EdgeType]bool {
 		EdgeUses:       true,
 		EdgeProtects:   true,
 		EdgeConfigures: true,
+		EdgeReferences: true,
 	}
 }
 

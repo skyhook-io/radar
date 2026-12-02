@@ -1403,8 +1403,7 @@ version: 1
 rules:
 - name: app-backing-service          # unique; lowercase letters, digits, dashes
   source: {group: platform.acme.io, kind: InternalApp}
-  edge: uses                         # uses (default), configures, manages, exposes, routes-to
-  label: backend                     # optional edge label, up to 40 characters
+  label: backend                     # optional link label, up to 40 characters
   ref:
     path: .spec.serviceName          # client-go JSONPath, without braces
     target: {group: "", kind: Service}
@@ -1416,7 +1415,7 @@ rules:
     target: {group: "", kind: Service}
 - name: pipeline-outputs
   source: {group: platform.acme.io, kind: Pipeline}
-  edge: manages
+  label: outputs
   ref:
     path: .spec.outputs[*]           # objects naming their own kind
     targets:                         # the kinds a value may name; others are skipped
@@ -1429,7 +1428,8 @@ rules:
 finds can be:
 
 - a bare name, looked up in the source's namespace;
-- a `namespace/name` string, when the rule sets `format: namespace/name`;
+- a `namespace/name` string (object names can't contain `/`, so a value with
+  one always names a namespace);
 - an object with `name` and an optional `namespace` (`fields` renames the keys
   read from it);
 - with `targets`, an object that also carries `kind`, and `group` or
@@ -1441,28 +1441,23 @@ always needs it. Radar treats a target kind that isn't built in as namespaced;
 for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
 names are looked up in the source's namespace and never match.
 
-`edge` decides the arrow's direction and where the link is listed:
-
-| `edge` | Drawn | Related Resources on the source | on the target |
-|---|---|---|---|
-| `uses` | source → target | Dependencies | Dependents |
-| `configures` | target → source | Config | Consumers |
-| `manages` | source → target | Manages | Managed by |
-| `exposes` | source → target | Backends | Routed from |
-| `routes-to` | source → target | Backends | Routed from |
-
-`protects` isn't accepted, because Radar reads it as network-policy coverage.
+A rule records only that a field of the source names the target. Radar
+draws the link from source to target and lists it as **References** on the
+source and **Referenced By** on the target. It doesn't read more into it: a
+rule's link never appears as a dependency, a backend or management, and it
+never takes part in ownership. Use `label` to say what the link means; it is
+shown on the link in the topology.
 
 ### Where links appear
 
-- **Related Resources** on the source and on the target, in the sections the
-  table names.
+- **Related Resources**: References on the source, Referenced By on the
+  target.
 - **The resources topology.** A CRD object is drawn when it links to something
   already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
   view doesn't draw these links yet, and neither does the resources topology
   for a rule whose source is a built-in kind such as a Deployment.
-- **The AI resource context and MCP tools.** `uses` links are listed as
-  dependencies and dependents; `configures` links aren't included.
+- **The AI resource context and MCP tools**, as `ruleReferences` on the source
+  and `ruleReferrers` on the target.
 
 Application grouping doesn't use these rules.
 

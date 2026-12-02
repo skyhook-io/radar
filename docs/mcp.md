@@ -1601,10 +1601,16 @@ it does not scale it. These references carry API group and namespace identity,
 are filtered by the caller's reference permissions, and do not establish that
 a controller has successfully reconciled the dependency.
 
+`ruleReferences` and `ruleReferrers` are the links the org's
+[relationship rules](configuration.md#custom-relationship-rules) declare: what
+the resource names through a rule, and what names it through one. A rule
+records only that a field names an object, so these never stand for a
+dependency, routing or management.
+
 In MCP and REST AI resource context, `dependencies`, `dependents`,
 `exposedBy`, `backends`, `selectedBy`, `protects`, `healthChecks`,
 `stagedPolicies`, `monitors`, `monitorTargets`, `scaledBy`, `managedBy`,
-`ingressSummary.backendServices` and `cronJobSummary.activeJobs` each preview up
+`ruleReferences`, `ruleReferrers`, `ingressSummary.backendServices` and `cronJobSummary.activeJobs` each preview up
 to 20 distinct readable references. Radar samples API groups and kinds in turn.
 A readable top controller has a reserved place in `managedBy`. A field marked
 `budget_exceeded` in `resourceContext.omitted` has an unknown total. Radar

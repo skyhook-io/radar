@@ -413,6 +413,8 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 			} else {
 				rel.Protects = append(rel.Protects, *ref)
 			}
+		case EdgeReferences:
+			rel.References = append(rel.References, *ref)
 		case EdgeConfigures:
 			if source := refForNodeID(edge.Source); source != nil && source.Group == "monitoring.coreos.com" && (source.Kind == "ServiceMonitor" || source.Kind == "PodMonitor") {
 				rel.MonitorTargets = append(rel.MonitorTargets, *ref)
@@ -510,6 +512,8 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 					rel.HealthChecks = append(rel.HealthChecks, *ref)
 				}
 			}
+		case EdgeReferences:
+			rel.Referrers = append(rel.Referrers, *ref)
 		case EdgeConfigures:
 			if isConfigurationDependency(ref) {
 				rel.Dependencies = appendResourceRef(rel.Dependencies, *ref)
@@ -801,7 +805,7 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 	// Return nil if no relationships found
 	// Collected without per-append checks: a PVC shared by thousands of
 	// workloads would make a linear duplicate scan quadratic.
-	for _, refs := range []*[]ResourceRef{&rel.Monitors, &rel.MonitorTargets, &rel.Backends, &rel.RoutedFrom, &rel.Protects, &rel.HealthChecks, &rel.StagedPolicies, &rel.ConfigRefs, &rel.Consumers, &rel.Dependencies, &rel.Dependents, &rel.Scalers, &rel.StorageRefs} {
+	for _, refs := range []*[]ResourceRef{&rel.Monitors, &rel.MonitorTargets, &rel.Backends, &rel.RoutedFrom, &rel.Protects, &rel.HealthChecks, &rel.StagedPolicies, &rel.ConfigRefs, &rel.Consumers, &rel.Dependencies, &rel.Dependents, &rel.References, &rel.Referrers, &rel.Scalers, &rel.StorageRefs} {
 		*refs = uniqueResourceRefs(*refs)
 	}
 
@@ -809,6 +813,7 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 		len(rel.Ingresses) == 0 && len(rel.Gateways) == 0 && len(rel.Routes) == 0 &&
 		len(rel.ConfigRefs) == 0 && len(rel.Consumers) == 0 && len(rel.Scalers) == 0 &&
 		len(rel.StorageRefs) == 0 && len(rel.Dependencies) == 0 && len(rel.Dependents) == 0 &&
+		len(rel.References) == 0 && len(rel.Referrers) == 0 &&
 		len(rel.PDBs) == 0 && len(rel.NetworkPolicies) == 0 && rel.IstioServiceDomain == "" &&
 		len(rel.Monitors) == 0 && len(rel.MonitorTargets) == 0 && len(rel.Backends) == 0 && len(rel.RoutedFrom) == 0 && len(rel.Protects) == 0 && len(rel.HealthChecks) == 0 && len(rel.StagedPolicies) == 0 && rel.ScaleTarget == nil && len(rel.Pods) == 0 &&
 		rel.ServiceAccount == nil && rel.Node == nil && len(rel.ResourceClaims) == 0 && len(rel.ManagedBy) == 0 && !rel.PodPlacementObserved {

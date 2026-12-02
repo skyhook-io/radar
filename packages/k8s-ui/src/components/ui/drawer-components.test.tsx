@@ -47,6 +47,18 @@ function RelationshipsWithTruncatedChildren() {
   return <RelatedResourcesSection relationships={{ children: [{ kind: 'Pod', namespace: 'shop', name: 'web-0' }], ownership: { children: { complete: false, truncated: true } } }} />
 }
 
+describe('RelatedResourcesSection relationship rules', () => {
+  it('lists what a rule links as References and Referenced By', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc' }
+    const app = { kind: 'InternalApp', group: 'platform.acme.io', namespace: 'shop', name: 'checkout' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc], referencedBy: [app] }} onNavigate={() => {}} />)
+    expect(html).toContain('References')
+    expect(html).toContain('checkout-svc')
+    expect(html).toContain('Referenced By')
+    expect(html).toContain('checkout')
+  })
+})
+
 describe('RelatedResourcesSection ownership', () => {
   const rs = { kind: 'ReplicaSet', group: 'apps', namespace: 'shop', name: 'web-7d9f8' }
   const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'web-config' }

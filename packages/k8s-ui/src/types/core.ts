@@ -402,7 +402,7 @@ export function displayKind(kind: string): string {
 
 export type HealthStatus = 'healthy' | 'degraded' | 'unhealthy' | 'neutral' | 'unknown'
 
-export type EdgeType = 'routes-to' | 'exposes' | 'manages' | 'uses' | 'configures' | 'protects'
+export type EdgeType = 'routes-to' | 'exposes' | 'manages' | 'uses' | 'configures' | 'protects' | 'references'
 
 export interface TopologyNode {
   id: string
@@ -788,6 +788,10 @@ export interface Relationships {
   storageRefs?: ResourceRef[]
   dependencies?: ResourceRef[]
   dependents?: ResourceRef[]
+  // Links the org's relationship rules declare: what this object names, and
+  // what names it. A rule says only that a field names an object.
+  references?: ResourceRef[]
+  referencedBy?: ResourceRef[]
   monitors?: ResourceRef[]
   monitorTargets?: ResourceRef[]
   backends?: ResourceRef[]

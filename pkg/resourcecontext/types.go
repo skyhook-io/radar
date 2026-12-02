@@ -57,21 +57,27 @@ type ResourceContext struct {
 	// Manager is what manages the resource, weighed from GitOps managers'
 	// status lists and the resource's own tracking metadata, or its
 	// controller's when its own doesn't settle it.
-	Manager               *ManagerContext        `json:"manager,omitempty"`
-	Exposes               []ContextRef           `json:"exposes,omitempty"`        // Union of upstream routing resources and backends; retained for compatibility.
-	ExposedBy             []ContextRef           `json:"exposedBy,omitempty"`      // Upstream resources routing to this resource.
-	Backends              []ContextRef           `json:"backends,omitempty"`       // Resources this routes to.
-	Monitors              []ContextRef           `json:"monitors,omitempty"`       // Prometheus Operator monitors scraping this resource.
-	MonitorTargets        []ContextRef           `json:"monitorTargets,omitempty"` // Targets scraped by this monitor.
-	Protects              []ContextRef           `json:"protects,omitempty"`       // Targets selected by this budget or policy.
-	HealthChecks          []ContextRef           `json:"healthChecks,omitempty"`   // MachineHealthChecks associated with this Cluster.
-	StagedPolicies        []ContextRef           `json:"stagedPolicies,omitempty"` // Non-enforcing staged policy selectors.
-	SelectedBy            []ContextRef           `json:"selectedBy,omitempty"`
-	ReferencedBy          *ReferencedBy          `json:"referencedBy,omitempty"`
-	Uses                  *UsesBlock             `json:"uses,omitempty"`
-	RunsOn                *ContextRef            `json:"runsOn,omitempty"`
-	Dependencies          []ContextRef           `json:"dependencies,omitempty"`
-	Dependents            []ContextRef           `json:"dependents,omitempty"`
+	Manager        *ManagerContext `json:"manager,omitempty"`
+	Exposes        []ContextRef    `json:"exposes,omitempty"`        // Union of upstream routing resources and backends; retained for compatibility.
+	ExposedBy      []ContextRef    `json:"exposedBy,omitempty"`      // Upstream resources routing to this resource.
+	Backends       []ContextRef    `json:"backends,omitempty"`       // Resources this routes to.
+	Monitors       []ContextRef    `json:"monitors,omitempty"`       // Prometheus Operator monitors scraping this resource.
+	MonitorTargets []ContextRef    `json:"monitorTargets,omitempty"` // Targets scraped by this monitor.
+	Protects       []ContextRef    `json:"protects,omitempty"`       // Targets selected by this budget or policy.
+	HealthChecks   []ContextRef    `json:"healthChecks,omitempty"`   // MachineHealthChecks associated with this Cluster.
+	StagedPolicies []ContextRef    `json:"stagedPolicies,omitempty"` // Non-enforcing staged policy selectors.
+	SelectedBy     []ContextRef    `json:"selectedBy,omitempty"`
+	ReferencedBy   *ReferencedBy   `json:"referencedBy,omitempty"`
+	Uses           *UsesBlock      `json:"uses,omitempty"`
+	RunsOn         *ContextRef     `json:"runsOn,omitempty"`
+	Dependencies   []ContextRef    `json:"dependencies,omitempty"`
+	Dependents     []ContextRef    `json:"dependents,omitempty"`
+	// RuleReferences are what this resource names through one of the org's
+	// relationship rules, and RuleReferrers the resources that name it
+	// through one. A rule records only that a field names an object; its
+	// meaning is the rule's, not Radar's.
+	RuleReferences        []ContextRef           `json:"ruleReferences,omitempty"`
+	RuleReferrers         []ContextRef           `json:"ruleReferrers,omitempty"`
 	ScaledBy              []ScalerRef            `json:"scaledBy,omitempty"`
 	StatusSummary         *StatusSummary         `json:"statusSummary,omitempty"`
 	Scheduling            *SchedulingSummary     `json:"scheduling,omitempty"`
