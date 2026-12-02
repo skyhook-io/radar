@@ -472,6 +472,9 @@ func TestSubstrateKagentSessionsUnion(t *testing.T) {
 		{"kagent=sessions&atespace=other", 0},
 		{"kagent=sessions&state=crashed", 1},
 		{"kagent=sessions&agent=kagent/k8s-helper", 2},
+		{"kagent=agentSession&namespaces=kagent", 2},
+		{"kagent=agentSession&namespaces=kagent&state=crashed", 1},
+		{"kagent=agentSession&namespaces=other", 0},
 	} {
 		var got substrateActorsResponse
 		rec := call(t, s, s.handleSubstrateActors, substrateCall{path: "/api/substrate/actors?" + tc.query}, &got)
@@ -509,12 +512,24 @@ func TestSubstrateKagentSummaryPerCallerAndPaging(t *testing.T) {
 }
 
 func TestSubstrateKagentSummarySharesAPITierGate(t *testing.T) {
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	s := substrateTestServer(t, substrateapi.Kube{})
 	s.listenAddress = "0.0.0.0"
 	for _, handler := range []func(http.ResponseWriter, *http.Request){s.handleSubstrateKagentSummary, s.handleSubstrateActors} {
 		if rec := call(t, s, handler, substrateCall{path: "/api/substrate/kagent/summary?kagent=sessions"}, nil); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), substrateapi.CodeSharedRadar) {
 			t.Fatalf("shared no-auth: %d %s", rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestSubstrateKagentSummaryRefusesOutsideNamespacePin(t *testing.T) {
+	s, _ := kagentServer(t, map[string][]string{"": {"kagent"}})
+	oldForce, oldTarget := k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+	k8s.ForceNamespaceScope = true
+	k8s.SetFallbackNamespace("kagent")
+	t.Cleanup(func() { k8s.ForceNamespaceScope = oldForce; k8s.SetFallbackNamespace(oldTarget) })
+	rec := call(t, s, s.handleSubstrateKagentSummary, substrateCall{path: "/api/substrate/kagent/summary?namespaces=other"}, nil)
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "outside_namespace_pin") {
+		t.Fatalf("outside pin summary=%d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -546,15 +561,15 @@ func TestSubstrateKagentSummaryPartialActorsRemainLowerBounds(t *testing.T) {
 }
 
 func TestSubstrateKagentSummaryAmbiguousTemplateIsNotUnread(t *testing.T) {
-	s := substrateTestServer(t, substrateapi.Kube{KagentServed: true})
+	setSubstrateKagentDiscovery(t, true)
+	s := substrateTestServer(t, substrateapi.Kube{})
 	prefix := strings.Repeat("a", 50)
 	template := prefix + "-" + helperRevision[:12]
 	f := kagentFake()
 	f.templates = append(f.templates, &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "kagent", Name: template}})
 	connectFake(t, s, f, fullToken)
-	oldServed, oldAgents := substrateKagentServed, substrateKagentAgents
-	t.Cleanup(func() { substrateKagentServed, substrateKagentAgents = oldServed, oldAgents })
-	substrateKagentServed = func() bool { return true }
+	oldAgents := substrateKagentAgents
+	t.Cleanup(func() { substrateKagentAgents = oldAgents })
 	substrateKagentAgents = func(*Server, *http.Request, []string) substrateKagentRead {
 		return substrateKagentRead{Served: true, Access: integration.KindAccess{State: integration.KindCoverageFull, All: true}, Agents: []model.KagentAgent{
 			{Namespace: "kagent", Name: prefix + "-one", LatestSuccessfulRevision: helperRevision},

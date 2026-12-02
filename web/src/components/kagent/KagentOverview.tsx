@@ -146,12 +146,14 @@ export function KagentOverview({
   const rows = runtime.rows
   const runtimePartial = runtime.lowerBound || !runtime.completePage || rows.some((r) => !r.complete)
   const totalSessions = rows.reduce((n, r) => n + r.sessions.total, 0)
-  const sessionsPath = substrateActorsPath({ kagent: 'sessions', namespaces: namespaces.join(',') })
+  const scope = namespaces.join(',')
+  const actorsPath = (kagent: 'agentSession' | 'sessions', state?: 'crashed') =>
+    withCrossViewParams(substrateActorsPath({ kagent, atespaces: scope, state, namespaces: scope }), search)
   const cardClass = 'block rounded-xl border border-theme-border bg-theme-surface px-4 py-3 shadow-theme-sm hover:bg-theme-hover'
   const numberClass = 'block text-2xl font-semibold tabular-nums'
   const sessionCount = <>
     <span className={numberClass}>{rows.length || runtime.completePage ? `${runtimePartial ? '≥' : ''}${totalSessions}` : 'Unknown'}</span>
-    <span className="text-theme-text-secondary">Sessions in Agent Substrate{sessionFeature.support === 'supported' ? ' →' : ''}</span>
+    <span className="text-theme-text-secondary">Attributed sessions{sessionFeature.support === 'supported' ? ' →' : ''}</span>
   </>
   return (
     <>
@@ -172,8 +174,9 @@ export function KagentOverview({
           <span className="text-theme-text-secondary">Models with credential problems</span>
         </Link>
         <div className={cardClass}>
-          {sessionFeature.support === 'supported' ? <Link to={sessionsPath} className="block hover:underline" aria-label="Sessions in Agent Substrate">{sessionCount}</Link> : <div>{sessionCount}</div>}
-          {sessionFeature.support === 'supported' && (rows.length || runtime.completePage) ? <Link to={`${sessionsPath}&state=crashed`} className={`mt-1 block text-xs hover:underline ${rows.some(r => r.crashed) ? toneTextClass('unhealthy') : 'text-theme-text-secondary'}`} aria-label="Crashed sessions in Agent Substrate">{runtimePartial ? '≥' : ''}{rows.reduce((n, r) => n + r.crashed, 0)} crashed →</Link> : <span className="text-xs text-theme-text-tertiary">{runtime.unavailable}</span>}
+          {sessionFeature.support === 'supported' ? <Link to={actorsPath('agentSession')} className="block hover:underline" aria-label="Attributed sessions in Agent Substrate">{sessionCount}</Link> : <div>{sessionCount}</div>}
+          {sessionFeature.support === 'supported' && (rows.length || runtime.completePage) ? <Link to={actorsPath('agentSession', 'crashed')} className={`mt-1 block text-xs hover:underline ${rows.some(r => r.crashed) ? toneTextClass('unhealthy') : 'text-theme-text-secondary'}`} aria-label="Crashed attributed sessions in Agent Substrate">{runtimePartial ? '≥' : ''}{rows.reduce((n, r) => n + r.crashed, 0)} crashed →</Link> : <span className="text-xs text-theme-text-tertiary">{runtime.unavailable}</span>}
+          {sessionFeature.support === 'supported' && <Link to={actorsPath('sessions')} className="mt-1 block text-xs text-accent-text hover:underline">All kagent sessions →</Link>}
           <KagentRuntimeRead runtime={runtime} />
         </div>
       </div>

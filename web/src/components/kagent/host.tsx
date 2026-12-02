@@ -73,6 +73,7 @@ function KagentKindList({ screen, namespaces, onInspect }: KindListProps & { scr
 export const kagentResourceHost: ResourceHost = {
   id: 'kagent',
   feature: 'kagentWorkspace',
+  waitForFeature: true,
   renderers: { KagentAgentRenderer },
   resources: Object.keys(KAGENT_KINDS).map((name) => ({ name, group: KAGENT_GROUP })),
   detailOwnership: ['summary', 'destination'],

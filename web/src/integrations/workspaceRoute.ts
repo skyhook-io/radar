@@ -14,7 +14,6 @@ export interface WorkspaceRoute {
   label: string
   navView: 'resources' | 'capacity'
   namespaceScope: 'view' | 'cluster'
-  namespaceScopeForSearch?: (pathname: string, search: URLSearchParams) => 'view' | 'cluster'
   namespaceFilterTooltip?: string
   pageTitle: (pathname: string) => string
   contextSwitchSearch?: (pathname: string, search: URLSearchParams) => URLSearchParams

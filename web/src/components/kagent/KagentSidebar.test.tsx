@@ -90,7 +90,7 @@ describe('kagent in the sidebar', () => {
       'kagent/MCP servers',
       'kagent/Models',
     ])
-    expect(agents?.count).toBe(7)
+    expect(agents?.count).toBe(9)
   })
 
   it('keeps the existing destination when the workspace is unsupported', () => {

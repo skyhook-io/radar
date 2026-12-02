@@ -50,6 +50,7 @@ func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
 	if !s.requireConnected(w) {
 		return
 	}
+	conn := k8s.BoundOrCurrent(r.Context())
 	var cache *k8s.ResourceCache
 	var discovery *k8s.ResourceDiscovery
 	var dynamic *k8s.DynamicResourceCache
@@ -57,9 +58,12 @@ func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
 	var cluster, pin string
 	var forced bool
 	if !k8s.CaptureClusterReads(func() {
-		cache, discovery, dynamic = k8s.GetResourceCache(), k8s.GetResourceDiscovery(), k8s.GetDynamicResourceCache()
-		operation, cluster = k8s.OperationContext(), k8s.ActiveClusterContext()
-		forced, pin = k8s.ForceNamespaceScope, k8s.GetNamespaceScopeTarget()
+		if !k8s.StillBound(r.Context()) {
+			return
+		}
+		cache, discovery, dynamic = conn.ResourceCache(), conn.Discovery(), conn.DynamicResourceCache()
+		operation, cluster = k8s.OperationContext(), k8s.TimelineClusterContext(conn.ContextName())
+		forced, pin = k8s.ForceNamespaceScope, conn.NamespaceScopeTarget()
 	}) || cache == nil || operation == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster connection is changing; try again")
 		return
@@ -69,11 +73,11 @@ func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
 	if forced {
 		scope = []string{}
 		if pin != "" {
+			if view != nil && !slices.Contains(view, pin) {
+				s.writeReadFailure(w, "agents", outsideNamespacePin(conn, view[0]), nil)
+				return
+			}
 			scope = []string{pin}
-		}
-		if view != nil && !slices.Contains(view, pin) {
-			s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
-			return
 		}
 		view = scope
 	}
@@ -163,7 +167,7 @@ func (s *Server) handleKagentWorkspace(w http.ResponseWriter, r *http.Request) {
 	resp.Workspace = kagent.Compose(inv).In(view)
 	resp.Groups = kagent.Fold(resp.Findings)
 	resp.Counts = kagent.CountsOf(resp.Workspace, resp.Groups, func(kind string) bool { return complete[kind] })
-	if operation.Err() != nil {
+	if operation.Err() != nil || !k8s.StillBound(r.Context()) {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster connection changed; try again")
 		return
 	}

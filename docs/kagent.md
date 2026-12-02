@@ -37,11 +37,12 @@ get grant. The two capabilities are negotiated independently: older Radars keep
 the generic Agents destination, tables and drawer, and never receive unsupported
 workspace, summary or Sessions-filter requests.
 
-The Overview’s session and crashed counts link explicitly to **Agent Substrate → Actors**
-with `kagent=sessions` (and `state=crashed` for crashes), preserving the namespace
-view selection. This list includes attributed sessions and unattributed kagent-shaped
-actors, excluding standalone sandboxes. Substrate’s Actors entry is highlighted;
-kagent has no cross-workspace sidebar destination.
+The Overview’s session and crash counts open the attributed sessions in
+**Agent Substrate → Actors**. The separate **All kagent sessions** link includes
+unattributed kagent-shaped actors and excludes standalone sandboxes. Both carry
+the selected namespaces into a removable Atespaces filter. Clearing that
+filter preserves the tab’s namespace selection. Substrate’s Actors entry is
+highlighted on both lists.
 
 The Agent Sessions tab pages attributed actors and retains unattributed hints
 without adding them to counts. **List its sessions in Agent Substrate →** opens
@@ -195,10 +196,11 @@ return `mayFit` with `complete:false` when an observed worker has room; without
 that positive evidence it returns `unknown`.
 
 The Sessions filter includes attributed Agent sessions and unattributed
-kagent-shaped actors, excluding standalone sandboxes. `namespace` / `namespaces`
-map to the actor's **atespace**, so they narrow unattributed actors too, before
-counts and paging. An explicit `atespace` intersects that selection. The process
-namespace pin also applies. `agent=ns/name` still requires proven attribution.
+kagent-shaped actors, excluding standalone sandboxes. In `kagent=sessions`
+and `kagent=agentSession` queries, `namespace` / `namespaces` narrow the actor's
+**atespace** before counts and paging. An explicit `atespace` intersects that
+selection. The process namespace pin also applies. `agent=ns/name` requires
+proven attribution.
 
 ## Run modes
 

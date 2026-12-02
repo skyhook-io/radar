@@ -1120,15 +1120,23 @@ func (s *Server) handleSubstrateActors(w http.ResponseWriter, r *http.Request) {
 	}
 	atespace := q.Get("atespace")
 	var sessionNamespaces []string
-	if kagentFilter == "sessions" {
+	if kagentFilter == "sessions" || kagentFilter == model.KagentAgentSession {
 		sessionNamespaces = parseNamespaces(q)
-		if k8s.ForceNamespaceScope {
-			pin := k8s.GetNamespaceScopeTarget()
-			if sessionNamespaces != nil && !slices.Contains(sessionNamespaces, pin) || atespace != "" && atespace != pin {
-				s.writeError(w, http.StatusForbidden, "namespace is outside Radar's namespace scope")
+		if k8s.ForceNamespaceScope && (kagentFilter == "sessions" || sessionNamespaces != nil) {
+			conn := k8s.BoundOrCurrent(r.Context())
+			pin := conn.NamespaceScopeTarget()
+			if failure := outsideNamespacePin(conn, atespace); failure != nil {
+				s.writeReadFailure(w, "actors", failure, nil)
 				return
 			}
-			sessionNamespaces = []string{pin}
+			if pin != "" && sessionNamespaces != nil && !slices.Contains(sessionNamespaces, pin) {
+				s.writeReadFailure(w, "actors", outsideNamespacePin(conn, sessionNamespaces[0]), nil)
+				return
+			}
+			sessionNamespaces = []string{}
+			if pin != "" {
+				sessionNamespaces = []string{pin}
+			}
 		}
 	}
 	rawSearch := strings.TrimSpace(q.Get("q"))

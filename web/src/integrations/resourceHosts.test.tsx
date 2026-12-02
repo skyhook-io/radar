@@ -187,9 +187,11 @@ it('registers one CRD renderer and one Schema tab for the exact group', () => {
 
 it('gates kagent destinations and composed summaries while keeping the generic renderer', () => {
   const agent = { kind: 'Agent', group: 'api.kagent.dev', namespace: 'agents', name: 'helper' }
-  expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace: 'unsupported' })).toBeNull()
-  expect(resourceDetailRedirect(agent, new URLSearchParams(), { kagentWorkspace: 'unsupported' })).toBeNull()
-  expect(resourceDetailSlots(agent, [], { kagentWorkspace: 'unsupported' }).renderSummary).toBeUndefined()
+  for (const kagentWorkspace of ['unknown', 'unsupported'] as const) {
+    expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace })).toBeNull()
+    expect(resourceDetailRedirect(agent, new URLSearchParams(), { kagentWorkspace })).toBeNull()
+    expect(resourceDetailSlots(agent, [], { kagentWorkspace }).renderSummary).toBeUndefined()
+  }
   expect(resourceExpandedPath(agent, 'test', undefined, { kagentWorkspace: 'supported' })).toBe('/kagent/agents/agents/helper?ctx=test')
   expect(resourceExpandedPath({ ...agent, group: 'agent.k8s.elastic.co' }, 'test', undefined, { kagentWorkspace: 'supported' })).toBeNull()
 })

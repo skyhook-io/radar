@@ -110,11 +110,7 @@ export function resourceIssueDetail(resource: HostResource, props: { issue: { ki
 
 export function resourceDetailSlots(resource: HostResource, inheritedTabs?: WorkloadExtraTab[], features?: HostFeatures): DetailSlots {
   const slots = hostsForResource(resourceHosts, resource, features)
-    .map(host => {
-      const support = features && host.feature === 'kagentWorkspace' ? hostSupport(host, features) : 'supported'
-      const slots = support === 'unsupported' ? undefined : host.detailSlots?.(resource)
-      return { id: host.id, slots: support === 'unknown' ? undefined : slots }
-    })
+    .map(host => ({ id: host.id, slots: host.detailSlots?.(resource) }))
   return composeDetailSlots(slots, inheritedTabs)
 }
 

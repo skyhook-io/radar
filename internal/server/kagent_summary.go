@@ -45,13 +45,25 @@ func (s *Server) handleSubstrateKagentSummary(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var operation context.Context
-	if !k8s.CaptureClusterReads(func() { operation = k8s.OperationContext() }) || operation == nil {
+	if !k8s.CaptureClusterReads(func() {
+		if k8s.StillBound(r.Context()) {
+			operation = k8s.OperationContext()
+		}
+	}) || operation == nil {
 		s.writeError(w, http.StatusServiceUnavailable, "cluster connection is changing; try again")
 		return
 	}
 	snap, tier, r, ok := s.substrateSnapshot(w, r)
 	if !ok {
 		return
+	}
+	if k8s.ForceNamespaceScope {
+		conn := k8s.BoundOrCurrent(r.Context())
+		namespaces := parseNamespaces(r.URL.Query())
+		if len(namespaces) > 0 && !slices.Contains(namespaces, conn.NamespaceScopeTarget()) {
+			s.writeReadFailure(w, "agents", outsideNamespacePin(conn, namespaces[0]), nil)
+			return
+		}
 	}
 	if !snap.Coverage.Actors.Usable() {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, snap.Coverage.Actors.Code, "Radar could not read Substrate's actors")
@@ -71,7 +83,7 @@ func (s *Server) handleSubstrateKagentSummary(w http.ResponseWriter, r *http.Req
 	resp.Coverage.SnapshotCoverage, resp.Coverage.KagentAgents = &snap.Coverage, agents.Access.Coverage()
 	ix := agents.index(snap)
 	byTemplate, prefixes := snap.Index().ByTemplate, snap.Index().KagentTemplates
-	rc := model.NewResumeContext(templateUIDs(snap), snap.Workers, snap.Coverage.Workers.State == substrateapi.CoverageFull)
+	rc := model.NewResumeContext(snap.Templates, snap.Workers, snap.Coverage.Workers.State == substrateapi.CoverageFull)
 	sorted := slices.Clone(agents.Agents)
 	slices.SortFunc(sorted, func(a, b model.KagentAgent) int { return strings.Compare(a.Ref().Key(), b.Ref().Key()) })
 	templates := map[model.Ref]model.Template{}
@@ -109,7 +121,7 @@ func (s *Server) handleSubstrateKagentSummary(w http.ResponseWriter, r *http.Req
 		}
 		resp.Rows = append(resp.Rows, row)
 	}
-	if operation.Err() != nil {
+	if operation.Err() != nil || !k8s.StillBound(r.Context()) {
 		s.writeErrorCode(w, http.StatusServiceUnavailable, substrateapi.CodeContextChanged, "cluster connection changed; try again")
 		return
 	}

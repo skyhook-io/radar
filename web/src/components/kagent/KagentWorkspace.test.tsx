@@ -129,10 +129,11 @@ describe('Overview evidence and folding', () => {
     r.lowerBound = partial
     r.rows = [{ agent: { namespace: 'team-a', name: 'helper' }, sessions: { total: 26 }, crashed: 2, complete: !partial }] as KagentRuntime['rows']
     const out = html(<KagentOverview data={workspace()} runtime={r} namespaces={['team-a', 'team-b']} onOpen={open} />)
-    expect(out).toContain(`${partial ? '≥' : ''}26</span><span class="text-theme-text-secondary">Sessions in Agent Substrate →</span></a>`)
+    expect(out).toContain(`${partial ? '≥' : ''}26</span><span class="text-theme-text-secondary">Attributed sessions →</span></a>`)
     expect(out).toContain(`${partial ? '≥' : ''}2 crashed →</a>`)
-    expect(out).toContain('href="/substrate/actors?kagent=sessions&amp;namespaces=team-a%2Cteam-b"')
-    expect(out).toContain('href="/substrate/actors?kagent=sessions&amp;namespaces=team-a%2Cteam-b&amp;state=crashed"')
+    expect(out).toContain('href="/substrate/actors?kagent=agentSession&amp;atespaces=team-a%2Cteam-b&amp;namespaces=team-a%2Cteam-b"')
+    expect(out).toContain('href="/substrate/actors?kagent=agentSession&amp;atespaces=team-a%2Cteam-b&amp;state=crashed&amp;namespaces=team-a%2Cteam-b"')
+    expect(out).toContain('href="/substrate/actors?kagent=sessions&amp;atespaces=team-a%2Cteam-b&amp;namespaces=team-a%2Cteam-b"')
   })
   it('qualifies failed, processing and per-role consumer counts over a partial read', () => {
     const w = blockedWorkspace()

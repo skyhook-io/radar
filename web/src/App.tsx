@@ -232,7 +232,7 @@ function namespaceFilterDisabled(
     }
   }
   const workspace = workspaceForView(view)
-  if ((workspace?.namespaceScopeForSearch?.(pathname, new URLSearchParams(search)) ?? workspace?.namespaceScope) === 'cluster') return { disabled: true, tooltip: workspace?.namespaceFilterTooltip }
+  if (workspace?.namespaceScope === 'cluster') return { disabled: true, tooltip: workspace.namespaceFilterTooltip }
   if (view === 'checks' && pathname.startsWith('/checks/upgrade')) {
     return {
       disabled: true,

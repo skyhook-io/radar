@@ -104,7 +104,7 @@ func TestKagentWorkspaceExactKindAccessAndGetOnlyDependency(t *testing.T) {
 		}
 	}
 	perms.SetCanI("get", kagent.Group, "modelconfigs", "models", true)
-	env.srv.permCache.Set("agent-reader", nil, perms)
+	env.srv.seedUserPerms("agent-reader", nil, perms)
 	got := getKagentWorkspace(t, env.authGet(t, "/api/kagent/workspace?namespaces=agents", "agent-reader", ""))
 	if len(got.Models) != 0 || len(got.MCPServers) != 0 || got.Agents[0].Model.State != kagent.RefUnread || got.Agents[0].Model.Unread != integration.KindCoverageDenied || len(got.Groups) != 1 || len(got.Groups[0].Folded) != 0 || !got.Counts.Findings.LowerBound {
 		t.Fatalf("denied dependency %+v", got)
@@ -130,7 +130,7 @@ func TestKagentWorkspaceNamespacePinRefusesOutsideDependencies(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusForbidden {
+	if resp.StatusCode != http.StatusConflict {
 		t.Fatalf("outside pin=%d", resp.StatusCode)
 	}
 }
@@ -157,7 +157,7 @@ func TestKagentWorkspaceSelectedCoverageIsSeparateFromReferences(t *testing.T) {
 			allow(perms, kind.Group, kind.Resource, ns, kind.Kind != kagent.KindModelConfig || ns == "models")
 		}
 	}
-	env.srv.permCache.Set("split-reader", nil, perms)
+	env.srv.seedUserPerms("split-reader", nil, perms)
 	got := getKagentWorkspace(t, env.authGet(t, "/api/kagent/workspace?namespaces=agents", "split-reader", ""))
 	if got.Coverage["models"].State != integration.KindCoverageDenied || got.ReferenceCoverage["models"].State != integration.KindCoveragePartial || got.Agents[0].Model.State != kagent.RefPresent || len(got.Models) != 0 {
 		t.Fatalf("selected=%+v references=%+v Agent=%+v", got.Coverage["models"], got.ReferenceCoverage["models"], got.Agents[0])

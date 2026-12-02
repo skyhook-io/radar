@@ -320,10 +320,11 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
   const agent = params.get('agent') ?? ''
   const rawKagent = params.get('kagent')
   const kagentKind = rawKagent && rawKagent in KAGENT_FILTER_LABEL ? (rawKagent as KagentAttribution['kind'] | 'sessions') : undefined
+  const sessionAtespaces = kagentKind === 'sessions' || kagentKind === 'agentSession' ? params.get('atespaces') || undefined : undefined
   // An older Radar ignores the agent and kagent filters and lists every actor, so they are sent only to one that serves them.
   const attributionFeature = useRadarFeature('kagentAttribution')
   const summaryFeature = useRadarFeature('kagentSessionSummary')
-  const kagentFeature = kagentKind === 'sessions' ? summaryFeature : attributionFeature
+  const kagentFeature = kagentKind === 'sessions' || sessionAtespaces ? summaryFeature : attributionFeature
   const kagentFilters = kagentFeature.support === 'supported'
   const kagentRequested = !!(agent || kagentKind)
   const sort = (params.get('sort') as ActorSort | null) ?? 'attention'
@@ -367,7 +368,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
     q: q || undefined,
     agent: kagentFilters ? agent || undefined : undefined,
     kagent: kagentFilters ? kagentKind : undefined,
-    namespaces: kagentKind === 'sessions' ? params.get('namespaces') ?? undefined : undefined,
+    namespaces: kagentFilters ? sessionAtespaces : undefined,
     sort,
     limit: ACTORS_PAGE_SIZE,
     offset: page * ACTORS_PAGE_SIZE,
@@ -425,14 +426,15 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
     ...(worker ? [{ label: `Worker: ${worker}`, onClear: () => update({ worker: '' }) }] : []),
     ...(impact ? [{ label: IMPACT_FILTER_LABEL[impact], onClear: () => update({ impact: '' }) }] : []),
     ...(node ? [{ label: `Node: ${node}`, onClear: () => update({ node: '', nodeHas: '' }) }] : []),
-    ...(kagentKind ? [{ label: `kagent: ${KAGENT_FILTER_LABEL[kagentKind]}`, onClear: () => update({ kagent: '' }) }] : []),
+    ...(kagentKind ? [{ label: `kagent: ${KAGENT_FILTER_LABEL[kagentKind]}`, onClear: () => update({ kagent: '', atespaces: '' }) }] : []),
+    ...(sessionAtespaces ? [{ label: `Atespaces: ${sessionAtespaces}`, onClear: () => update({ atespaces: '' }) }] : []),
     ...(agent ? [{ label: `kagent Agent: ${agent}`, onClear: () => update({ agent: '' }) }] : []),
     ...(linkedState && linkedState in ACTOR_STATE_LABEL && (phase === 'inProgress' || phase === 'all') ? [{ label: `Phase: ${ACTOR_STATE_LABEL[linkedState as SubstrateActorState]}`, onClear: () => setSegment(phase) }] : []),
   ]
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <SubstrateHeader title="Actors" intro={atespace ? <>Atespace: {atespace}</> : 'Cluster-wide · all atespaces'} />
+      <SubstrateHeader title="Actors" intro={atespace ? <>Atespace: {atespace}</> : sessionAtespaces ? <>Atespaces: {sessionAtespaces}</> : 'Cluster-wide · all atespaces'} />
       <ScreenBody>
         {!notConnected && data?.counts && (
           <WorkspaceCard title="Reported phases">
@@ -490,7 +492,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
               <SelectMenu ariaLabel="Template" value={template} options={extra(templateOptions, template)} onChange={(v) => update({ template: v })} className="min-w-[12rem]" searchPlaceholder="Search templates" />
               <SelectMenu ariaLabel="Pool" value={pool} options={extra(poolOptions, pool)} onChange={(v) => update({ pool: v })} className="min-w-[10rem]" />
               {(showKagent || kagentRequested) && kagentFilters && (
-                <SelectMenu ariaLabel="kagent" value={kagentKind ?? ''} options={KAGENT_OPTIONS.filter(o => o.value !== 'sessions' || summaryFeature.support === 'supported')} onChange={(v) => update({ kagent: v, agent: '' })} className="min-w-[12rem]" />
+                <SelectMenu ariaLabel="kagent" value={kagentKind ?? ''} options={KAGENT_OPTIONS.filter(o => o.value !== 'sessions' || summaryFeature.support === 'supported')} onChange={(v) => update({ kagent: v, agent: '', atespaces: v === 'sessions' || v === 'agentSession' ? sessionAtespaces ?? '' : '' })} className="min-w-[12rem]" />
               )}
               <SelectMenu ariaLabel="Sort" value={sort} options={SORT_OPTIONS} onChange={(v) => update({ sort: v === 'attention' ? '' : v })} className="min-w-[11rem]" />
             </div>
@@ -522,7 +524,7 @@ export function SubstrateActorsScreen({ workspace, status, onOpenActor, openActo
         ) : (
           <>
             <RefreshFailedNotice queries={[query]} />
-            <ActorsTable sort={sort} data={data} workerFilterPartial={(attentionOnly || !!impact) && coverageInPart(data?.workerCoverage)} loading={query.isLoading} placeholder={query.isPlaceholderData} page={page} onPage={setPage} onOpenActor={onOpenActor} openActor={openActor} onAgent={kagentFilters ? (a) => update({ agent: agentFilterValue(a), kagent: '' }) : undefined} />
+            <ActorsTable sort={sort} data={data} workerFilterPartial={(attentionOnly || !!impact) && coverageInPart(data?.workerCoverage)} loading={query.isLoading} placeholder={query.isPlaceholderData} page={page} onPage={setPage} onOpenActor={onOpenActor} openActor={openActor} onAgent={kagentFilters ? (a) => update({ agent: agentFilterValue(a), kagent: '', atespaces: '' }) : undefined} />
           </>
         )}
         {attentionOnly && <p className="text-xs text-theme-text-tertiary">Includes reported crashes, lost sandboxes, unavailable workers and stuck transitions. Failed golden builds also have a template finding.</p>}

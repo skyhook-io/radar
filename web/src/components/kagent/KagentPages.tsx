@@ -275,7 +275,7 @@ function ReferenceLine({
                 : undefined
               : poolQuery.isLoading
                 ? undefined
-                : poolReadFailure(poolCode, poolQuery.error instanceof Error ? poolQuery.error.message : undefined)}
+                : poolReadFailure(poolQuery.error, ref.namespace)}
           </Sub>
         )}
         {reference.policyUnknown && (

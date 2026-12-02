@@ -82,8 +82,12 @@ describe('Actors list', () => {
   it('sends the kagent sessions union and namespace scope only with its capability', () => {
     state.kagentSupport = 'supported'
     state.actors = actors()
-    expect(screen('/substrate/actors?kagent=sessions&namespaces=research')).toContain('kagent sessions')
+    expect(screen('/substrate/actors?kagent=sessions&atespaces=research&namespaces=other')).toContain('Atespaces: research')
     expect(state.lastQuery).toMatchObject({ kagent: 'sessions', namespaces: 'research' })
+    screen('/substrate/actors?kagent=agentSession&atespaces=research&namespaces=other')
+    expect(state.lastQuery).toMatchObject({ kagent: 'agentSession', namespaces: 'research' })
+    screen('/substrate/actors?kagent=sessions&namespaces=other')
+    expect(state.lastQuery?.namespaces).toBeUndefined()
     state.kagentSupport = 'unsupported'
     screen('/substrate/actors?kagent=sessions')
     expect(state.queryEnabled).toBe(false)
