@@ -321,10 +321,24 @@ Radar binary (including Radar Cloud self-upgrade) does not update RBAC. Missing 
 on an older `--reuse-values` installation default to enabled; set explicit false
 before upgrading if the added visibility is unwanted.
 
+### Reviewing cluster access in Cloud
+
+Open **Manage access** on a cluster row to review how that install is
+configured, including the namespace limit and whether Radar disables pod
+exec. Configure these through the Radar install. For an install managed by
+GitOps, update the values or manifests in Git.
+
+**Check permissions** asks Kubernetes whether the Radar agent can list or
+watch Secrets across all namespaces, or get any Secret. It does not read
+Secret objects. A denied check does not rule out grants in particular
+namespaces or on particular names. People and background identities have
+separate authorization. Older agents can still use supported managed grants
+while the installed settings and Secret checks show as unavailable.
+
 ### Cloud Owner permissions
 
 Helm approves the grants available on each cluster. Organization Owners turn
-the approved permissions for each integration on or off in **Settings → Access**.
+the approved permissions for each integration on or off from **Clusters → Manage access**.
 Changes apply on the next
 request without a Helm upgrade. Access verifies the permissions of each grant
 in its reported scope. **Check my access** previews the effect for the signed-in
@@ -379,7 +393,7 @@ including MCP. See the [exact grant rules](files/integration-write-baseline.yaml
 **Upgrading.** Older values that omit these settings inherit the table defaults,
 including with `--reuse-values`. Set unwanted grants to `false` before applying
 the chart. For self-managed deployments, upgrade Hub to a version with
-**Settings → Access** first. Upgrading the chart before Hub interrupts the
+per-cluster **Manage access** controls first. Upgrading the chart before Hub interrupts the
 chart-managed Argo CD grant until Hub can send its dedicated group.
 
 ### Radar Cloud background services (`radar:system`)
