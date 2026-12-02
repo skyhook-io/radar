@@ -152,6 +152,10 @@ type Capabilities struct {
 	Karpenter              IntegrationCapability                 `json:"karpenter"`                 // Per-request Karpenter discovery + NodePool read state; populated by the HTTP layer after user SAR.
 	PolicyReports          *PolicyReportStatus                   `json:"policyReports,omitempty"`   // Why the Kyverno PolicyReport index is (or is not) populated, so an empty policy view can say which.
 	CloudConnect           *CloudConnectCapability               `json:"cloudConnect,omitempty"`
+
+	// SubstrateLocalConnection allows reading and editing the saved connection on a private local Radar.
+	SubstrateLocalConnection bool `json:"substrateLocalConnection"`
+
 	// ChecksIncomplete: an access check errored, so a false above may be a
 	// failed check rather than a denial. The server re-checks after a short
 	// TTL; the UI should refetch soon.
@@ -221,6 +225,8 @@ type FeatureCapabilities struct {
 	PolicyResource   bool `json:"policyResource"`  // GET /api/policy/resource/{kind}/{namespace}/{name}
 	WorkloadHistory  bool `json:"workloadHistory"` // GET /api/workloads/{kind}/{namespace}/{name}/history
 	WorkloadSource   bool `json:"workloadSource"`  // GET /api/workloads/{kind}/{ns}/{name}/source
+	// Substrate workspace routes, including /api/substrate/workerpools/{namespace}/{name}.
+	SubstrateWorkspace bool `json:"substrateWorkspace"`
 	// The workspace and its read/action surfaces, excluding protection setup.
 	CNPGWorkspace       bool `json:"cnpgWorkspace"`
 	CNPGProtectionSetup bool `json:"cnpgProtectionSetup"`
@@ -280,6 +286,7 @@ type FeatureCapabilities struct {
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
 	RuntimeAdvisoryProgress bool `json:"runtimeAdvisoryProgress"` // GET /api/vulnerabilities/java4shell/stream
+	VulnerabilityIntel      bool `json:"vulnerabilityIntel"`      // /api/vulnerabilities carries KEV and EPSS when Radar Cloud provides them, and answers kev=1
 	// GET /api/sealedsecrets/controller
 	SealedSecretsController bool `json:"sealedSecretsController"`
 	// GET /api/traefik/routes

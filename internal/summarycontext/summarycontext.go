@@ -296,7 +296,14 @@ func (i *IssueIndex) omissions(group, kind, namespace, name string) []resourceco
 }
 
 func issueIndexKey(group, kind, namespace, name string) string {
-	return group + "|" + strings.ToLower(CanonicalSingular(kind)) + "|" + namespace + "|" + name
+	kind = strings.ToLower(CanonicalSingular(kind))
+	// Every run of a Job series shares the series issue, as its own page does.
+	if kind == "job" {
+		if series, ok := issues.JobSeriesName(name); ok {
+			kind, name = "jobseries", series
+		}
+	}
+	return group + "|" + kind + "|" + namespace + "|" + name
 }
 
 // CanonicalSingular collapses common plural forms back to the singular

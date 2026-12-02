@@ -35,6 +35,12 @@ func previewFactsScope(def resourceactions.ActionDefinition) facts.Scope {
 		pkgactions.ActionDeploymentPause,
 		pkgactions.ActionDeploymentResume,
 		pkgactions.ActionDeploymentRollback,
+		pkgactions.ActionStatefulSetRollback,
+		pkgactions.ActionDaemonSetRollback,
+		pkgactions.ActionRolloutRollback,
+		pkgactions.ActionDeploymentSetImages,
+		pkgactions.ActionStatefulSetSetImages,
+		pkgactions.ActionDaemonSetSetImages,
 		pkgactions.ActionCronJobSuspend,
 		pkgactions.ActionCronJobResume:
 		return facts.Scope{GitOps: true}

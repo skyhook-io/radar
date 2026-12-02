@@ -268,6 +268,9 @@ func (t *Topology) StripNodeIDs(deny map[string]bool) {
 		keptEdges = append(keptEdges, e)
 	}
 	t.Edges = keptEdges
+	if orphans := t.customRelationOrphans(); len(orphans) > 0 {
+		t.StripNodeIDs(orphans)
+	}
 	// Coverage metadata also contains graph references. Do not serialize names
 	// of hidden workloads through a readable clusterwide policy's Data.
 	for i := range t.Nodes {
@@ -295,6 +298,54 @@ func (t *Topology) StripNodeIDs(deny map[string]bool) {
 			delete(node.Data, "policyStatus")
 		}
 	}
+}
+
+// customRelationOrphans are nodes drawn only for user-declared rules that no
+// path of edges joins to a node drawn for its own sake. Two such nodes linked
+// to each other don't keep each other.
+func (t *Topology) customRelationOrphans() map[string]bool {
+	only := map[string]bool{}
+	for _, n := range t.Nodes {
+		if v, _ := n.Data[customRelationOnlyKey].(bool); v {
+			only[n.ID] = true
+		}
+	}
+	if len(only) == 0 {
+		return nil
+	}
+	adjacent := map[string][]string{}
+	for _, e := range t.Edges {
+		adjacent[e.Source] = append(adjacent[e.Source], e.Target)
+		adjacent[e.Target] = append(adjacent[e.Target], e.Source)
+	}
+	reached := map[string]bool{}
+	var queue []string
+	for _, n := range t.Nodes {
+		if !only[n.ID] {
+			reached[n.ID] = true
+			queue = append(queue, n.ID)
+		}
+	}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, next := range adjacent[id] {
+			if !reached[next] {
+				reached[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	var orphans map[string]bool
+	for id := range only {
+		if !reached[id] {
+			if orphans == nil {
+				orphans = map[string]bool{}
+			}
+			orphans[id] = true
+		}
+	}
+	return orphans
 }
 
 // NodeClassRBACTuples returns the distinct exact provider resources present

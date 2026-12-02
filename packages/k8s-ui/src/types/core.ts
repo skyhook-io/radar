@@ -128,6 +128,7 @@ export interface IntegrationCapability {
 // Feature capabilities based on RBAC permissions
 export interface Capabilities {
   configManagement?: 'local' | 'operator' | 'cloud'
+  substrateLocalConnection?: boolean
   podExecUID?: boolean
   podDebugImage?: string
   podDebug?: boolean
@@ -203,6 +204,8 @@ export interface FeatureCapabilities {
   workloadImages?: boolean
   deploymentPause?: boolean
   substrateHealthMetrics?: boolean
+  /** GET /api/substrate/* and PUT /api/substrate/connection. */
+  substrateWorkspace?: boolean
   resourceIssues?: boolean
   resourceIssueCoverage?: boolean
   // GET /api/issues/resource/... with ?correlate=<issueID>
@@ -253,6 +256,7 @@ export interface FeatureCapabilities {
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
   runtimeAdvisoryProgress?: boolean
+  vulnerabilityIntel?: boolean // KEV and EPSS on /api/vulnerabilities when Radar Cloud provides them; kev=1
   sealedSecretsController?: boolean // GET /api/sealedsecrets/controller
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
@@ -1719,6 +1723,8 @@ export interface TrafficEndpoint {
   /** Deployment, StatefulSet, CronJob, … when resolved from the pod's owners. */
   workloadKind?: string
   port?: number
+  /** Set when the plugin classifies an outside address. Absent when it did not. */
+  network?: 'public' | 'private'
 }
 
 // Traffic flow between two endpoints
@@ -1764,15 +1770,28 @@ export interface TrafficFlow {
   errorRate?: number
   verdict: string // forwarded, dropped, error; empty when the source reports none
   /** The network plugin's own account of which policies decided this flow
-   *  (Hubble reports it). Absent when the plugin said nothing. */
+   *  (Hubble and Calico report it). Absent when the plugin said nothing. */
   policyVerdict?: {
-    allowedBy?: { kind: string; namespace?: string; name: string }[]
-    deniedBy?: { kind: string; namespace?: string; name: string }[]
+    allowedBy?: TrafficPolicyRef[]
+    deniedBy?: TrafficPolicyRef[]
     /** Denying references removed before delivery because the viewer may not
      *  read policies of that kind there; the plugin still named a policy. */
     withheld?: number
   }
   lastSeen: string // ISO date string
+}
+
+/** A policy a network plugin names as having decided a flow. */
+export interface TrafficPolicyRef {
+  /** API group; absent for Kubernetes NetworkPolicy and Cilium kinds.
+   *  `projectcalico.org` for Calico's own policies. */
+  group?: string
+  kind: string
+  namespace?: string
+  name: string
+  /** Calico: the deny came from the end of the policy's tier, where no rule
+   *  matched, rather than from one of its rules. */
+  tierDefault?: boolean
 }
 
 // HTTP path statistics for aggregated flows
@@ -1918,9 +1937,11 @@ export interface TrafficFlowsResponse {
   /** Set when the warning includes a reason tied to keeping the map to this
    *  cluster in a shared metrics store, so the view links to how that works. */
   warningClusterScope?: boolean
+  /** Links to the docs that explain how to fix what the warning describes. */
+  warningDocsUrl?: string
 }
 
-export type TrafficWarningKind = 'transient' | 'partial' | 'incomplete' | 'cluster'
+export type TrafficWarningKind = 'transient' | 'partial' | 'incomplete' | 'cluster' | 'setup'
 
 // Response from GET /api/traffic/flows/records — the newest records behind
 // one graph selection.

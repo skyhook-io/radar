@@ -1,4 +1,7 @@
 import { podDebugAccessKey } from '../../api/podDebug'
+import { SUBSTRATE_WORKER_POOL_LABEL } from '@skyhook-io/k8s-ui/components/resources/resource-utils-agent-runtimes'
+import { SubstrateWorkerPodScope } from '../substrate/SubstrateWorkerPodContext'
+import { PoolSpecStatus } from '../substrate/SubstratePoolSummary'
 import { supportsWorkloadRevisions, WorkloadRevisionsButton } from './WorkloadRevisionsButton'
 import { RelatedFindingsSection } from './RelatedFindingsSection'
 import { decorateResourceDiagnose, resourceDetailRedirect, resourceDetailSlots, resourceIssueDetail, resourceLogs, resourceRendererOverrides } from '../../integrations/resourceHosts'
@@ -10,6 +13,7 @@ import { workloadPodAwaitsScheduling } from '../capacity/podDemandGate'
 import { Stethoscope } from 'lucide-react'
 import {
   WorkloadView as BaseWorkloadView,
+  WorkloadSourceSection,
   EditableYamlView,
   FetchResult,
   Section,
@@ -120,6 +124,12 @@ import { WorkloadCostTab } from '../cost/WorkloadCostTab'
 import { isOpenCostWorkloadKind } from '../cost/kinds'
 import { isRadarFeatureUnsupported } from '../../api/radarFeatures'
 import { useResourceActionAdapter } from '../../api/resourceActions'
+import { getApiBase } from '../../api/config'
+import {
+  supportsWorkloadSource,
+  toWorkloadSourceState,
+  useWorkloadSource,
+} from '../../api/workloadSource'
 import { useTrafficAvailable } from '../../api/traffic'
 import { useIssueExpansion, useIssueRowNotes } from '../issues/useIssueExpansion'
 import { isNotFoundError, useResourceAudit, useResourceIssues, useSubjectIssues, useRadarFeature, useTrace, fetchTraceWithProbes, fetchInClusterCapability, runInClusterMerged } from '../../api/client'
@@ -212,6 +222,7 @@ interface WorkloadViewRouteProps {
 }
 
 export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRouteProps) {
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
   const location = useLocation()
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
@@ -271,7 +282,7 @@ export function WorkloadViewRoute({ onNavigateToResource }: WorkloadViewRoutePro
     )
   }
 
-  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams)
+  const detailPath = resourceDetailRedirect({ kind, group, namespace, name }, searchParams, { substrateWorkspace })
   if (detailPath) return <Navigate replace to={detailPath} state={location.state} />
 
   return (
@@ -707,6 +718,8 @@ export function WorkloadView({
   // '' whenever a link left ?apiGroup out.
   const identityGroup = resource?.apiVersion ? resourceGroup : effectiveGroup
   const isNode = apiKind === 'nodes' && !effectiveGroup
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
+  const substratePodPool = apiKind === 'pods' && substrateWorkspace !== 'unsupported' ? resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL] : undefined
   const isSubstrateWorkerPool = apiKind === 'workerpools' && effectiveGroup === SUBSTRATE_GROUP
   // Substrate's node charts are asked of Prometheus only on a cluster that serves it.
   const { data: apiResources } = useAPIResources()
@@ -752,6 +765,10 @@ export function WorkloadView({
       queryClient.refetchQueries({
         queryKey: ['workload-pods', apiKind, namespace, name],
         ...(apiKind === 'rayclusters' ? { type: 'active' as const } : {}),
+      }),
+      queryClient.refetchQueries({
+        queryKey: ['workload-source', getApiBase(), apiKind.toLowerCase(), namespace, name],
+        type: 'active',
       }),
     ])
   }, [apiKind, effectiveGroup, name, namespace, queryClient, refetchResource, resource?.metadata?.uid, resource?.spec?.clusterSelector, onRefresh])
@@ -1289,8 +1306,52 @@ export function WorkloadView({
     [],
   )
 
+  const drawerScopeKey = `${apiKind}|${namespace}|${name}|${rest.initialTab ?? 'detail'}`
+  const [drawerViewState, setDrawerViewState] = useState<{
+    scope: string
+    view: 'overview' | 'yaml' | 'spec'
+  }>(() => ({
+    scope: drawerScopeKey,
+    view: rest.initialTab === 'yaml' ? 'yaml' : 'overview',
+  }))
+  const drawerView: 'overview' | 'yaml' | 'spec' =
+    drawerViewState.scope === drawerScopeKey
+      ? drawerViewState.view
+      : rest.initialTab === 'yaml'
+        ? 'yaml'
+        : 'overview'
+  const handleDrawerViewChange = useCallback(
+    (view: 'overview' | 'yaml' | 'spec') => {
+      setDrawerViewState({ scope: drawerScopeKey, view })
+    },
+    [drawerScopeKey],
+  )
+
   const supportsWorkloadPods = ['deployments', 'statefulsets', 'daemonsets', 'rollouts'].includes(apiKind)
   const workloadPodsQuery = useWorkloadPods(supportsWorkloadPods ? apiKind : '', namespace, name)
+  const workloadSourceSupported = Boolean(namespace) && supportsWorkloadSource(apiKind, effectiveGroup)
+  const workloadSourceVisible = expanded ? migratedTab === 'overview' : drawerView === 'overview'
+  const workloadSourceEnabled =
+    workloadSourceSupported &&
+    Boolean(resource) &&
+    rest.active !== false &&
+    !isNotFoundError(resourceError) &&
+    workloadSourceVisible
+  const workloadSourceUid =
+    typeof resource?.metadata?.uid === 'string' && resource.metadata.uid ? resource.metadata.uid : undefined
+  const workloadSourceQuery = useWorkloadSource(
+    apiKind,
+    namespace,
+    name,
+    workloadSourceEnabled,
+    workloadSourceUid,
+  )
+  const workloadSource =
+    workloadSourceSupported &&
+    !isNotFoundError(resourceError) &&
+    (workloadSourceEnabled || workloadSourceQuery.data || workloadSourceQuery.cachedData)
+      ? toWorkloadSourceState(workloadSourceQuery)
+      : undefined
   const workloadAwaitsCapacity =
     karpenter?.state === 'available' &&
     (workloadPodsQuery.data?.pods ?? []).some(workloadPodAwaitsScheduling)
@@ -1356,6 +1417,7 @@ export function WorkloadView({
         }
         workloadPodsLoading={supportsWorkloadPods ? workloadPodsQuery.isLoading : false}
         workloadPodsError={supportsWorkloadPods ? (workloadPodsQuery.error as Error | null) : null}
+        workloadSource={workloadSource}
         servingResources={servingResources}
         renderServicePortAction={renderServicePortAction}
         renderServicePortPanel={renderServicePortPanel}
@@ -1398,6 +1460,7 @@ export function WorkloadView({
         activeTab={migratedTab}
         extraTabsComplete={migratedTab === 'deploys' ? true : undefined}
         onTabChange={handleTabChange}
+        onDrawerViewChange={handleDrawerViewChange}
         // Render props
         renderLogsTab={(props) => (
           <LogsTabContent
@@ -1411,7 +1474,7 @@ export function WorkloadView({
             viewNamespaces={viewNamespaces}
           />
         )}
-        {...resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs)}
+        {...resourceDetailSlots({ kind: apiKind, group: identityGroup, namespace, name }, rest.extraTabs, { substrateWorkspace })}
         onSelectTopologyMember={batchExecution && batchKind === 'JobSet' ? handleSelectTopologyMember : undefined}
         renderExpandedOverview={({ kind: k, apiKind, namespace: ns, name: n, resource: res, leadContent }) =>
           supportsBatchExecution(k, apiKind, effectiveGroup, res?.apiVersion) &&
@@ -1423,7 +1486,16 @@ export function WorkloadView({
               name={n}
               resource={res}
               selectedRunKey={selectedRunKey}
-              leadContent={leadContent}
+              leadContent={
+                workloadSource ? (
+                  <>
+                    {leadContent}
+                    <WorkloadSourceSection state={workloadSource} variant="card" />
+                  </>
+                ) : (
+                  leadContent
+                )
+              }
               canViewLogs={baseActionsBarProps.canViewLogs}
               onSelectRun={handleSelectedRunChange}
               onSwitchToLogs={() => handleTabChange('logs')}
@@ -1443,6 +1515,11 @@ export function WorkloadView({
             collapsible={!expanded}
             workerPods={typeof resource?.status?.replicas === 'number' ? resource.status.replicas : undefined}
           />
+        ) : substratePodPool ? (
+          <div className="flex h-full min-h-0 flex-col gap-2">
+            <SubstrateWorkerPodScope namespace={ns} pool={substratePodPool} pod={n} tab="metrics" />
+            <div className="min-h-0 flex-1 overflow-auto"><MetricsTabContent kind={kind} namespace={ns} name={n} resource={resource} expanded={expanded} /></div>
+          </div>
         ) : (
           <>
             <MetricsTabContent
@@ -1491,7 +1568,8 @@ export function WorkloadView({
         onDownload={desktopDownload}
         actionsBarProps={actionsBarProps}
         rendererOverrides={resourceRendererOverrides}
-        renderOverviewIntro={isSubstrateWorkerPool
+        specTab={isSubstrateWorkerPool && resource ? { render: () => <PoolSpecStatus resource={resource} onNavigate={rest.onNavigateToResource} /> } : rest.specTab}
+        renderOverviewIntro={isSubstrateWorkerPool && substrateWorkspace === 'unsupported'
           ? ({ namespace: ns, name: n }) => <SubstrateVerdictLine target={{ kind: 'workerpool', namespace: ns, name: n }} onOpenMetrics={expanded ? () => handleTabChange('metrics') : undefined} />
           : isNode && resource?.metadata?.uid
             ? () => (
@@ -1860,16 +1938,21 @@ function PodLogsTab({
     }
   }, [initialContainer, containers, onConsumeInitialContainer])
 
+  const { support: substrateWorkspace } = useRadarFeature('substrateWorkspace')
+  const pool = resource?.metadata?.labels?.[SUBSTRATE_WORKER_POOL_LABEL]
   return (
-    <div className="h-full">
-      <LogsViewer
-        namespace={namespace}
-        podName={name}
-        containers={containers}
-        initialContainer={initialContainer || getDefaultLogContainerName(resource)}
-        initContainers={initContainers}
-        autoStream={autoStream}
-      />
+    <div className="flex h-full min-h-0 flex-col">
+      {pool && substrateWorkspace !== 'unsupported' && <div className="border-b-subtle px-4 py-2"><SubstrateWorkerPodScope namespace={namespace} pool={pool} pod={name} tab="logs" /></div>}
+      <div className="min-h-0 flex-1">
+        <LogsViewer
+          namespace={namespace}
+          podName={name}
+          containers={containers}
+          initialContainer={initialContainer || getDefaultLogContainerName(resource)}
+          initContainers={initContainers}
+          autoStream={autoStream}
+        />
+      </div>
     </div>
   )
 }

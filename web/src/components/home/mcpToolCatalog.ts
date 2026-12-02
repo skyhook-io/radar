@@ -27,9 +27,9 @@ export interface MCPToolInfo {
 
 export const MCP_TOOL_CATALOG: MCPToolInfo[] = [
   {
-    name: 'get_dashboard',
-    desc: 'Cluster or namespace health overview: resource counts, failing pods, unhealthy workloads, recent warning events, and Helm status. Start here before drilling into specific resources.',
-    params: [{ arg: 'namespace', desc: 'filter to a specific namespace' }],
+    name: 'get_cluster_overview',
+    desc: 'Where am I and where should I look: which cluster this is, its nodes and workload counts, what you can see, and live issue counts by severity, category and namespace with a few headlines. Start here, then call issues for the problems themselves.',
+    params: [{ arg: 'namespace', desc: 'orient on one namespace' }],
   },
   {
     name: 'top_resources',

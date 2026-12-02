@@ -497,6 +497,42 @@
       },
       "canonicalJson": "{\"actionId\":\"core/Pod/evict\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"evict\",\"deltas\":[],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"}}],\"inputs\":{\"bypassesPdb\":true,\"controllerKind\":\"ReplicaSet\",\"controllerName\":\"checkout-rs\",\"controllerUid\":\"uid-rs-1\",\"phase\":\"Pending\"},\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Pod\",\"name\":\"checkout-abc\",\"namespace\":\"shop\",\"uid\":\"uid-pod-1\"},\"v\":1}",
       "digest": "v1:sha256:77e6d41cd87a37a17270cd62dd8ca26f2100a9658819d457e7d20945793b4565"
+    },
+    {
+      "name": "node_cordon_cluster_scope",
+      "input": {
+        "v": 1,
+        "actionId": "core/Node/cordon",
+        "actionVersion": 1,
+        "target": {
+          "group": "",
+          "kind": "Node",
+          "name": "worker-1",
+          "uid": "uid-node-1",
+          "apiVersion": "v1"
+        },
+        "parameters": {},
+        "changes": [
+          {
+            "object": {
+              "apiVersion": "v1",
+              "kind": "Node",
+              "name": "worker-1",
+              "uid": "uid-node-1"
+            },
+            "changeType": "update",
+            "deltas": [
+              {
+                "path": "/spec/unschedulable",
+                "before": false,
+                "after": true
+              }
+            ]
+          }
+        ]
+      },
+      "canonicalJson": "{\"actionId\":\"core/Node/cordon\",\"actionVersion\":1,\"changes\":[{\"changeType\":\"update\",\"deltas\":[{\"after\":true,\"before\":false,\"path\":\"/spec/unschedulable\"}],\"object\":{\"apiVersion\":\"v1\",\"kind\":\"Node\",\"name\":\"worker-1\",\"uid\":\"uid-node-1\"}}],\"parameters\":{},\"target\":{\"apiVersion\":\"v1\",\"group\":\"\",\"kind\":\"Node\",\"name\":\"worker-1\",\"uid\":\"uid-node-1\"},\"v\":1}",
+      "digest": "v1:sha256:d3ff4be6fd6ecf0ec32959b08b1b69359cfc6991f37e496a95a4af096b57f44b"
     }
   ]
 }

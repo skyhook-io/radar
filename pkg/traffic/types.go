@@ -74,13 +74,28 @@ type PolicyVerdict struct {
 	Withheld int `json:"withheld,omitempty"`
 }
 
-// PolicyRef identifies a policy by kind, namespace and name; a cluster-scoped
-// kind has an empty namespace.
+// PolicyRef identifies a policy by API group, kind, namespace and name; a
+// cluster-scoped kind has an empty namespace. An empty group is a Kubernetes
+// NetworkPolicy or a Cilium policy, the kinds whose names do not collide.
 type PolicyRef struct {
+	Group     string `json:"group,omitempty"`
 	Kind      string `json:"kind"`
 	Namespace string `json:"namespace,omitempty"`
 	Name      string `json:"name"`
+	// TierDefault marks a deny by the default action at the end of a Calico
+	// tier: no rule of the named policy matched, and that policy is the first
+	// in the tier that selected the endpoint.
+	TierDefault bool `json:"tierDefault,omitempty"`
 }
+
+// PolicyRef.Group values for policies whose kind alone is ambiguous or not
+// a Kubernetes or Cilium one.
+const (
+	// PolicyGroupCalico is Calico's API group. The same policies are also
+	// served as crd.projectcalico.org, which names the same objects.
+	PolicyGroupCalico             = "projectcalico.org"
+	PolicyGroupAdminNetworkPolicy = "policy.networking.k8s.io"
+)
 
 // Endpoint kinds. Only Pod carries labels and a namespace a policy can
 // select; the others say what kind of non-pod the plugin identified, which
@@ -109,7 +124,17 @@ type Endpoint struct {
 	// CronJob, … — when it was resolved from the pod's owners.
 	WorkloadKind string `json:"workloadKind,omitempty"`
 	Port         int    `json:"port,omitempty"` // Port number
+	// Network is set when the plugin classifies an outside address:
+	// EndpointNetworkPublic or EndpointNetworkPrivate. Empty when the plugin
+	// did not classify it.
+	Network string `json:"network,omitempty"`
 }
+
+// Endpoint.Network values.
+const (
+	EndpointNetworkPublic  = "public"
+	EndpointNetworkPrivate = "private"
+)
 
 // graphEndpoint is the endpoint as the graph draws it: a pod with a known
 // workload becomes that workload, so a Deployment with fifty replicas is one
@@ -264,6 +289,9 @@ type FlowsResponse struct {
 	// the map to this cluster in a metrics store shared by several, so a client
 	// can link to how that works and how to set this cluster's label.
 	WarningClusterScope bool `json:"warningClusterScope,omitempty"`
+	// WarningDocsURL links to the docs that explain how to fix what Warning
+	// describes, for a source that knows the fix.
+	WarningDocsURL string `json:"warningDocsUrl,omitempty"`
 	// CoveredSince is when Flows start being complete, set when a source read
 	// only its newest records and some of the window did not fit: Hubble
 	// returns at most NodeFlowLimit flows per node. Before it, traffic may be
@@ -298,6 +326,10 @@ const (
 	// cluster, or that the flows shown may include other clusters'. It holds
 	// until the store or Radar's cluster labels change, so it is not retried.
 	WarningCluster = "cluster"
+	// WarningSetup says the source is installed but not set up to report
+	// traffic, or set up for an older release, and names the fix. It holds
+	// until someone applies the fix, so it is not retried.
+	WarningSetup = "setup"
 )
 
 type ProtocolBytes struct {

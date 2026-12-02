@@ -113,7 +113,7 @@ func hashPodTemplate(obj map[string]any, desc string, path ...string) (string, e
 	return hash, nil
 }
 
-func addRestartSpecInputs(inputs map[string]any, kind string, obj map[string]any, targetDesc string) error {
+func addWorkloadSpecInputs(inputs map[string]any, kind string, obj map[string]any, targetDesc string) error {
 	switch kind {
 	case "Deployment", "Rollout":
 		replicas, err := readNormalizedReplicas(obj, targetDesc)
@@ -213,7 +213,7 @@ func buildNativeRestartAction(e *Engine, id ActionID, resource string) (ActionDe
 			"operation":       "restart",
 			"podTemplateHash": podTemplateHash,
 		}
-		if err := addRestartSpecInputs(inputs, def.Key.Kind, live.Object, targetDesc); err != nil {
+		if err := addWorkloadSpecInputs(inputs, def.Key.Kind, live.Object, targetDesc); err != nil {
 			return nil, err
 		}
 
@@ -364,7 +364,7 @@ func buildRolloutRestartAction(e *Engine) (ActionDefinition, error) {
 			"operation":      "restart",
 			"alreadyCovered": alreadyCovered,
 		}
-		if err := addRestartSpecInputs(inputs, "Rollout", live.Object, targetDesc); err != nil {
+		if err := addWorkloadSpecInputs(inputs, "Rollout", live.Object, targetDesc); err != nil {
 			return nil, err
 		}
 

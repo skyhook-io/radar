@@ -7,6 +7,7 @@ interface JobRendererProps {
   data: any
   admissionContent?: ReactNode
   kueueManaged?: boolean
+  sourceSection?: ReactNode
 }
 
 // Extract problems from Job status and conditions
@@ -45,7 +46,7 @@ function getJobProblems(data: any): string[] {
   return problems
 }
 
-export function JobRenderer({ data, admissionContent, kueueManaged = false }: JobRendererProps) {
+export function JobRenderer({ data, admissionContent, kueueManaged = false, sourceSection }: JobRendererProps) {
   const status = data.status || {}
   const spec = data.spec || {}
   const conditions = status.conditions || []
@@ -100,6 +101,8 @@ export function JobRenderer({ data, admissionContent, kueueManaged = false }: Jo
           {duration && <Property label="Duration" value={duration} />}
         </PropertyList>
       </Section>
+
+      {sourceSection}
 
       <Section title="Configuration">
         <PropertyList>

@@ -23,7 +23,7 @@ import (
 // custom resources; workload and resource-actions routes also accept Argo
 // Rollouts (and any future integration actions registered in the D4 engine).
 var (
-	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions"}
+	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions", "substrate"}
 	// Built-in kinds (cronjobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
@@ -41,6 +41,7 @@ var (
 		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
+		"PUT /api/substrate/connection",
 	}
 )
 
@@ -149,7 +150,10 @@ func TestIntegrationWriteActionClassification(t *testing.T) {
 		t.Fatalf("execute: unexpected error: %v", err)
 	}
 	for _, wantAction := range []string{
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback",
 		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
 	} {
 		if !slices.Contains(execActions, wantAction) {

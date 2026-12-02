@@ -55,7 +55,7 @@ The list comes from `GET /api/helm/inventory`, which returns `{releases, observe
 
 Objects are read through the same walk and per-user gates as search (`internal/search.Scan`): the namespaces the caller can see, exact-kind checks for Roles and RoleBindings, and per-kind checks for cluster-scoped kinds. The namespace picker filters rows by the release's namespace after that read, so a release keeps its cluster-scoped objects and those in other namespaces. Nothing is cached across callers. Without authentication the caller is Radar's own identity, so a default chart install with `rbac.secrets=false` gets this view too, and it shows nothing `/api/resources` doesn't.
 
-Home's Helm card (`GET /api/dashboard/helm`) and the MCP `get_dashboard` tool still read Helm's storage only. When some namespaces couldn't be read they return `unreadNamespaces`, in the same shape as `storageDenied`, and the card says where Helm's records weren't read, so a partial count doesn't pass for the whole. When none could be read, the card says Helm's records are restricted and points to the Helm view.
+Home's Helm card (`GET /api/dashboard/helm`) still reads Helm's storage only. When some namespaces couldn't be read it returns `unreadNamespaces`, in the same shape as `storageDenied`, and the card says where Helm's records weren't read, so a partial count doesn't pass for the whole. When none could be read, the card says Helm's records are restricted and points to the Helm view.
 
 A Radar too old to serve the inventory doesn't advertise `helmInventory`, so the UI reads `/api/helm/releases` and keeps its "Access Restricted" state.
 
@@ -106,7 +106,7 @@ When that read fails, for example because the API server returns an error or Rad
 
 When the read covers several namespaces and only some fail, the issues from the others are kept, and the entry names the ones that failed: `{"source": "helm", "reason": "read_failed", "namespaces": ["payments"]}`. When Radar's ServiceAccount is not allowed to impersonate the user, every user is refused the same way. That is Radar's own access failing, not the user's permissions, so the entry says `"reason": "collector_access_denied"` instead of the read counting as a denial.
 
-The Home Helm card and the MCP `get_dashboard` tool make the same split: they say access is restricted only when Kubernetes denied the caller's own read. Rejected credentials (401) and a missing `impersonate` permission show as a failed read, with the error.
+The Home Helm card makes the same split: it says access is restricted only when Kubernetes denied the caller's own read. Rejected credentials (401) and a missing `impersonate` permission show as a failed read, with the error.
 
 ## Failed Upgrades And Rollback Inference
 

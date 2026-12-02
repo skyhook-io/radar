@@ -500,7 +500,9 @@ func buildPlannedAppRelationBatch(ctx context.Context, session relations.Session
 		}
 		return configrefs.IstioServiceDomain(controllerDeployments)
 	})
-	families := relations.FamiliesIn(istioDomain)
+	// Application membership is cached across requests and must not change
+	// with user-declared relationship rules.
+	families := relations.BuiltinFamiliesIn(istioDomain)
 	evaluation := plan(families, relations.Compositions())
 	for _, f := range families {
 		if len(evaluation.sources[f]) == 0 {

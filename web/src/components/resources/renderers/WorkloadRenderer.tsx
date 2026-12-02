@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { WorkloadRenderer as BaseWorkloadRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { useNavigate } from 'react-router-dom'
 import { useScaleWorkload, fetchJSON } from '../../../api/client'
@@ -34,9 +35,10 @@ interface WorkloadRendererProps {
   relationships?: Relationships
   scaleBlockedBy?: ResourceRef[]
   workloadPods?: WorkloadPodInfo[]
+  sourceSection?: ReactNode
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workloadPods }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workloadPods, sourceSection }: WorkloadRendererProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const scaleMutation = useScaleWorkload()
@@ -102,6 +104,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
       rbacData={rbacData ?? null}
       rbacLoading={rbacLoading}
       rbacError={rbacError as Error | null}
+      sourceSection={sourceSection}
       policyData={policyData ?? null}
       policyLoading={policyLoading}
       policyError={policyError as Error | null}

@@ -447,6 +447,14 @@ func SetTestContextName(name string) string {
 	return prev
 }
 
+// ActiveClusterContext is the cluster identity timeline readers filter on for
+// the installed connection, for tests that seed timeline rows. It reads the
+// connection rather than the package-level context name, which a test can
+// leave set after restoring a different connection.
+func ActiveClusterContext() string {
+	return TimelineClusterContext(Current().ContextName())
+}
+
 // HoldTestClientWriteLock simulates kubeconfig file I/O under the writer lock.
 func HoldTestClientWriteLock() func() {
 	clientMu.Lock()
