@@ -341,6 +341,9 @@ export function CloudFunnelButton() {
     return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
   }
   const connectedIntent = intentAction(alreadyConnected?.clusterUrl, contextName)
+  // The share body describes the subject's cluster while the footer connects
+  // the current one, so after a switch the dialog falls back to the pitch.
+  const shareSubject = subject && subject.context === contextName ? subject : null
 
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
@@ -433,8 +436,8 @@ export function CloudFunnelButton() {
         ) : (
           <>
             <div className="min-h-0 overflow-y-auto">
-              {subject ? (
-                <ShareBody subject={subject} connected={lane === 'driver' && !!alreadyConnected} />
+              {shareSubject ? (
+                <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
                 <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
               )}
@@ -455,7 +458,7 @@ export function CloudFunnelButton() {
               clusterName={clusterInfo.data?.context}
               alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
               connectedIntent={connectedIntent}
-              quiet={!!subject}
+              quiet={!!shareSubject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
               clustersUrl={tag(`${appUrl}/clusters`)}

@@ -430,7 +430,7 @@ describe('Cloud dialog opened from an in-context hint', () => {
     lane = 'wizard'
     await renderReady()
     await act(async () =>
-      openCloudFunnel('share', { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'prod' }),
+      openCloudFunnel('share', { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop', context: 'test-cluster' }),
     )
     await until(() => expect(document.body.textContent).toContain('Share api-1 with your team'))
     const text = document.body.textContent ?? ''
@@ -474,6 +474,8 @@ describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
     await until(() => expect(document.body.textContent).toContain('This cluster is already connected to Radar Cloud.'))
     const links = Array.from(document.querySelectorAll('a'))
     expect(links.find((a) => a.textContent === 'Open checkout-api in Radar Cloud')).toBeUndefined()
+    // The share body names the other cluster's resource, so it gives way to the pitch.
+    expect(document.body.textContent).not.toContain('Share checkout-api with your team')
     expect(new URL(links.find((a) => a.textContent === 'Open in Radar Cloud')!.href).pathname).toBe('/c/cl_123')
   })
   // An install flow keeps the cluster it started on across a context switch,

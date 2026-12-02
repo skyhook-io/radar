@@ -2,10 +2,12 @@ import { useCapabilities } from '../../api/client'
 import { useNavCustomization } from '../../context/NavCustomization'
 import { local, safeGet, safeSet } from './hintStorage'
 
-// In-context pointers to Radar Cloud. Each names the surface it came from so
-// the links the person opens from the Cloud dialog can say so (utm_term).
-// Nothing here is sent anywhere on its own: the entry only rides in URLs the
-// person clicks.
+// In-context pointers to Radar Cloud. Each names the surface it came from,
+// one of the fixed names below, and nothing about the cluster or the person.
+// The name goes out twice: on the dialog's copy fetch to Radar Cloud when the
+// dialog opens, and as utm_term on the Radar Cloud links the person clicks. A
+// share also puts the resource's kind, namespace and name in the one link that
+// opens it in Radar Cloud.
 export const CLOUD_HINT_ENTRIES = [
   'ai-setup',
   'ai-shared',
