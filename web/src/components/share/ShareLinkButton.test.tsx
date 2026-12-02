@@ -39,7 +39,8 @@ vi.mock('@skyhook-io/k8s-ui/utils/clipboard', () => ({ copyText }))
 vi.mock('./openShareInCloud', () => ({ openShareInCloud }))
 const openExternal = vi.hoisted(() => vi.fn())
 vi.mock('../../utils/navigation', () => ({ openExternal }))
-vi.mock('../../utils/desktop-download', () => ({ isDesktopApp: async () => state.desktop }))
+let desktopAnswer: Promise<boolean> | null = null
+vi.mock('../../utils/desktop-download', () => ({ isDesktopApp: () => desktopAnswer ?? Promise.resolve(state.desktop) }))
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
 
@@ -57,6 +58,7 @@ beforeEach(() => {
   state.pending = false
   state.fetching = false
   state.desktop = false
+  desktopAnswer = null
   state.discoverError = false
   state.partialScan = false
   openExternal.mockClear()
@@ -178,6 +180,17 @@ describe('ShareLinkButton', () => {
     await click(trigger())
     expect(menu()?.textContent).toContain('Checking whether this cluster is connected')
     expect(menu()?.querySelector('a[href^="https://cloud.example"]')).toBeNull()
+  })
+
+  it('holds the item until Radar knows whether it runs in the desktop app', async () => {
+    let answer!: (d: boolean) => void
+    desktopAnswer = new Promise<boolean>((r) => { answer = r })
+    state.connected = [{ clusterUrl: 'https://cloud.example/c/abc' }]
+    render()
+    await click(trigger())
+    expect(menu()?.textContent).toContain('Checking whether this cluster is connected')
+    await act(async () => { answer(false) })
+    expect(item('Open in Radar Cloud')).toBeTruthy()
   })
 
   it('opens Radar Cloud in the system browser from the desktop app', async () => {

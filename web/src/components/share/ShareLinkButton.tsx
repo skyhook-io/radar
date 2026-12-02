@@ -62,7 +62,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
   // desktop app's window handler that sends links to the system browser, so
   // the Cloud link does that itself. Asked when the button renders, long
   // before anyone can click inside the menu.
-  const [desktop, setDesktop] = useState(false)
+  const [desktop, setDesktop] = useState<boolean | undefined>(undefined)
   useEffect(() => {
     if (!cloud.available) return
     let live = true
@@ -259,7 +259,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
  * runs when someone opens it: the same one the Radar Cloud dialog makes, which
  * lets a cluster that is already connected open this view there directly.
  */
-function CloudShareItem({ path, desktop, onOpenCloud, onConnect, onHide }: { path: string; desktop: boolean; onOpenCloud: () => void; onConnect: (context?: string) => void; onHide: () => void }) {
+function CloudShareItem({ path, desktop, onOpenCloud, onConnect, onHide }: { path: string; desktop: boolean | undefined; onOpenCloud: () => void; onConnect: (context?: string) => void; onHide: () => void }) {
   const capabilities = useCapabilities()
   const clusterInfo = useClusterInfo()
   const clusterConnected = useConnection().connection.state === 'connected'
@@ -273,7 +273,7 @@ function CloudShareItem({ path, desktop, onOpenCloud, onConnect, onHide }: { pat
 
   return (
     <div className="relative">
-      {lookup && (discovered.isPending || discovered.isFetching) ? (
+      {(lookup && (discovered.isPending || discovered.isFetching)) || desktop === undefined ? (
         // Held still until the lookup answers, so the item a click lands on
         // is the one that was read.
         <div role="menuitem" aria-disabled="true" className={clsx(ITEM_CLASS, 'pr-9 cursor-default hover:bg-transparent')}>
