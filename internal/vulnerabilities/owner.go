@@ -29,6 +29,21 @@ type Ownership struct {
 	// still loading or were replaced), as a read code. Owners are then
 	// unknown, not absent.
 	Unavailable readreason.Code `json:"unavailable,omitempty"`
+	// Unchecked are the kinds that could name an owner which the caller's
+	// access doesn't let Radar read everywhere: the Argo CD and Flux kinds
+	// whose lists name what they deploy, and Namespace for the team label.
+	// Only kinds the cluster serves are named, and naming one says nothing
+	// of whether any such object exists. With a manager kind here, a
+	// workload Radar names no manager for is ManagerUnchecked, never none.
+	Unchecked []OwnerRead `json:"unchecked,omitempty"`
+}
+
+// OwnerRead is a kind the caller's access kept Radar from reading in full.
+type OwnerRead struct {
+	Kind  string `json:"kind"`
+	Group string `json:"group,omitempty"`
+	// Partial: the caller may read it in some namespaces, not every one.
+	Partial bool `json:"partial,omitempty"`
 }
 
 // WorkloadOwner is what Radar knows about who owns one workload the answer
@@ -44,6 +59,10 @@ type WorkloadOwner struct {
 	// say there is none (it disagrees, names a manager that can't be
 	// checked, or Radar couldn't look everywhere).
 	ManagerUnknown bool `json:"managerUnknown,omitempty"`
+	// ManagerUnchecked: ManagerUnknown because the caller's access stopped
+	// the lookup: the workload itself, the manager its metadata names, or a
+	// manager kind in Ownership.Unchecked can't be read with it.
+	ManagerUnchecked bool `json:"managerUnchecked,omitempty"`
 	// Team is the team label's value, and TeamFrom where it was read:
 	// "workload" or "namespace".
 	Team     string `json:"team,omitempty"`
@@ -95,32 +114,44 @@ const helmChartLabel = "helm.sh/chart"
 const TeamLabel = "team"
 
 // resolveOwners names the owners of refs from Radar's caches in one
-// ownership session read as the caller (access), with no API call. The
-// manager comes from the ownership answer; repositories from the manager's
-// own object and, for Flux, its source object, each only where the caller
-// may read it. teamLabel is read on the workload, then its namespace.
-func resolveOwners(ctx context.Context, cache *k8s.ResourceCache, refs []WorkloadRef, access func(*ownership.Catalog) ownership.Access, teamLabel string) ([]WorkloadOwner, readreason.Code, error) {
+// ownership session read as the caller (access), with no API call beyond the
+// caller's memoized permission checks. The manager comes from the ownership
+// answer; repositories from the manager's own object and, for Flux, its
+// source object, each only where the caller may read it. teamLabel is read
+// on the workload, then its namespace.
+//
+// The ownership answer's "none" covers only what the caller may read, and
+// a manager the caller can't read leaves no trace in it. Where the caller's
+// access doesn't reach every manager, "none" is reported as not checked.
+func resolveOwners(ctx context.Context, cache *k8s.ResourceCache, refs []WorkloadRef, access func(*ownership.Catalog) ownership.Access, teamLabel string) ([]WorkloadOwner, Ownership, error) {
+	info := Ownership{TeamLabel: teamLabel}
 	if len(refs) == 0 {
-		return nil, "", nil
+		return nil, info, nil
 	}
 	session, err := k8s.BeginOwnershipRead(cache)
 	if err != nil || len(session.Catalog().DependentKinds()) == 0 {
-		return nil, readreason.ClusterConnecting, nil
+		info.Unavailable = readreason.ClusterConnecting
+		return nil, info, nil
 	}
 	rs, ok := session.(relations.Session)
 	if !ok {
-		return nil, readreason.ReadError, nil
+		info.Unavailable = readreason.ReadError
+		return nil, info, nil
 	}
 	acc := ownership.Unrestricted()
 	if access != nil {
 		acc = access(session.Catalog())
 	}
+	info.Unchecked = uncheckedReads(session.Catalog(), acc, teamLabel)
+	managersUnchecked := slices.ContainsFunc(info.Unchecked, func(u OwnerRead) bool {
+		return ownership.IsRecordingManager(resourceid.GroupKind{Group: u.Group, Kind: u.Kind})
+	})
 	view := ownership.NewView(session, acc)
 	r := ownerReader{rs: rs, acc: acc, teamLabel: teamLabel, namespaces: map[string]string{}}
 	var out []WorkloadOwner
 	for _, w := range refs {
 		if err := ctx.Err(); err != nil {
-			return nil, "", err
+			return nil, Ownership{}, err
 		}
 		ns := w.Namespace
 		if b, ok := resourceid.BuiltinForKind(w.Kind); ok && b.Group == w.Group && !b.Namespaced {
@@ -129,10 +160,10 @@ func resolveOwners(ctx context.Context, cache *k8s.ResourceCache, refs []Workloa
 			ns = ""
 		}
 		ref := resourceid.NewRef(w.Group, w.Kind, ns, w.Name)
-		if acc.CanRead(ref.GroupKind(), ns) != ownership.Allowed {
+		if d := acc.CanRead(ref.GroupKind(), ns); d != ownership.Allowed {
 			// Nothing of an object the caller can't read, its labels
 			// included: unknown.
-			out = append(out, WorkloadOwner{WorkloadRef: w, ManagerUnknown: true})
+			out = append(out, WorkloadOwner{WorkloadRef: w, ManagerUnknown: true, ManagerUnchecked: d == ownership.Denied})
 			continue
 		}
 		obj, read := rs.Borrow(ref)
@@ -163,15 +194,57 @@ func resolveOwners(ctx context.Context, cache *k8s.ResourceCache, refs []Workloa
 		}
 		// A workload the caller's access can't settle is unknown too: only a
 		// completed lookup may read as "none found".
-		owner.ManagerUnknown = owner.Manager == nil && answer.State != ownership.ManagerNone
+		none := answer.State == ownership.ManagerNone
+		owner.ManagerUnknown = owner.Manager == nil && (!none || managersUnchecked)
+		owner.ManagerUnchecked = owner.ManagerUnknown && (none || accessStoppedClaim(answer, managersUnchecked))
 		if owner.Manager != nil || owner.ManagerUnknown || owner.Team != "" {
 			out = append(out, owner)
 		}
 	}
 	if session.ValidateCaches() != nil {
-		return nil, readreason.ConnectionChanged, nil
+		return nil, Ownership{TeamLabel: teamLabel, Unavailable: readreason.ConnectionChanged}, nil
 	}
-	return out, "", nil
+	return out, info, nil
+}
+
+// uncheckedReads are the served kinds that could name an owner and that acc
+// doesn't let Radar read in every namespace. It asks about the caller's
+// access only, never about objects, so it can't say whether a hidden
+// manager exists. An undecided check is left out: the ownership answer
+// already reads it as unknown.
+func uncheckedReads(catalog *ownership.Catalog, acc ownership.Access, teamLabel string) []OwnerRead {
+	_, all := acc.Namespaces()
+	var out []OwnerRead
+	for _, gk := range ownership.RecordingManagerKinds() {
+		if _, served := catalog.Kind(gk); !served {
+			continue
+		}
+		switch acc.CanRead(gk, "") {
+		case ownership.Denied:
+			out = append(out, OwnerRead{Kind: gk.Kind, Group: gk.Group})
+		case ownership.Allowed:
+			if !all {
+				out = append(out, OwnerRead{Kind: gk.Kind, Group: gk.Group, Partial: true})
+			}
+		}
+	}
+	if teamLabel != "" && acc.CanRead(resourceid.GroupKind{Kind: "Namespace"}, "") == ownership.Denied {
+		out = append(out, OwnerRead{Kind: "Namespace"})
+	}
+	return out
+}
+
+// accessStoppedClaim reports whether the answer's evidence holds a claim
+// the caller's access left unsettled: one naming a manager the caller may
+// not read, or, when managersUnchecked, one naming no namespace (an Argo CD
+// tracking id), which only a list the caller can't read could resolve.
+func accessStoppedClaim(a ownership.ManagerAnswer, managersUnchecked bool) bool {
+	stopped := func(e ownership.ManagerEvidence) bool {
+		return slices.ContainsFunc(e.Claims, func(c ownership.CheckedClaim) bool {
+			return !c.Copied && (c.Check == ownership.ClaimWithheld || managersUnchecked && c.Check == ownership.ClaimUnresolved)
+		})
+	}
+	return stopped(a.Direct) || a.Via != nil && stopped(*a.Via) || slices.ContainsFunc(a.Between, stopped)
 }
 
 type ownerReader struct {

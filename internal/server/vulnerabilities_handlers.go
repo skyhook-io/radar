@@ -41,7 +41,10 @@ import (
 // repository, and its team label's value) come from the ownership caches
 // in one session, read with Related Resources' access (ownershipAccess): a
 // manager or source object the caller can't read contributes nothing but
-// the name the workload's own metadata already gives.
+// the name the workload's own metadata already gives. Where that access
+// doesn't reach every Argo CD or Flux manager, a workload with no manager
+// found reads as not checked, never none (ownership.unchecked says which
+// kinds), decided from the caller's access, not from what exists.
 //
 // Exposure (each row's workloads with a route from outside the cluster)
 // reads Services and Ingresses in the answer's namespaces and Gateways and

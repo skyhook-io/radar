@@ -50,6 +50,7 @@ func ownerCluster(t *testing.T) *k8s.ResourceCache {
 		ownerDeployment("shop", "worker", map[string]string{"kustomize.toolkit.fluxcd.io/name": "infra", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"}, nil),
 		ownerDeployment("other", "plain", nil, nil),
 		ownerDeployment("shop", "both", nil, map[string]string{"argocd.argoproj.io/tracking-id": "shop-api:apps/Deployment:shop/both"}),
+		ownerDeployment("shop", "loose", nil, nil),
 	)
 	k8s.ResetResourceCache()
 	if err := k8s.InitTestResourceCache(client); err != nil {
@@ -125,9 +126,9 @@ func ownersByName(owners []WorkloadOwner) map[string]WorkloadOwner {
 
 func TestResolveOwnersNamesManagersReposAndTeams(t *testing.T) {
 	cache := ownerCluster(t)
-	owners, unavailable, err := resolveOwners(context.Background(), cache, ownerRefs, nil, TeamLabel)
-	if err != nil || unavailable != "" {
-		t.Fatalf("resolveOwners: %v %q", err, unavailable)
+	owners, info, err := resolveOwners(context.Background(), cache, ownerRefs, nil, TeamLabel)
+	if err != nil || info.Unavailable != "" || len(info.Unchecked) != 0 {
+		t.Fatalf("resolveOwners: %v %+v", err, info)
 	}
 	got := ownersByName(owners)
 
@@ -212,8 +213,8 @@ func TestResolveOwnersReadsOnlyWhatTheCallerMay(t *testing.T) {
 	// "none found".
 	hidden := denyKinds{{Group: "apps", Kind: "Deployment"}}
 	owners, _, err = resolveOwners(context.Background(), cache, ownerRefs[:1], func(*ownership.Catalog) ownership.Access { return hidden }, TeamLabel)
-	if err != nil || len(owners) != 1 || !owners[0].ManagerUnknown || owners[0].Manager != nil || owners[0].Team != "" {
-		t.Errorf("unreadable workload = %+v, %v; want unknown, without its team label", owners, err)
+	if err != nil || len(owners) != 1 || !owners[0].ManagerUnknown || !owners[0].ManagerUnchecked || owners[0].Manager != nil || owners[0].Team != "" {
+		t.Errorf("unreadable workload = %+v, %v; want not checked, without its team label", owners, err)
 	}
 }
 
@@ -377,5 +378,73 @@ func TestOwnerIndexUnavailableIsUnknown(t *testing.T) {
 	resp.Ownership.Unavailable = ""
 	if got := ownerCells(ownerIndex(resp)(w), join); got[0] != "" {
 		t.Errorf("read, nothing found: %q", got)
+	}
+}
+
+// namespaceAccess reads namespaced kinds in its namespaces only, and no
+// Namespace object: a namespace-scoped user.
+type namespaceAccess []string
+
+func (a namespaceAccess) CanRead(kind resourceid.GroupKind, namespace string) ownership.Decision {
+	switch {
+	case kind.Kind == "Namespace" && kind.Group == "":
+		return ownership.Denied
+	case namespace == "" || slices.Contains(a, namespace):
+		return ownership.Allowed
+	}
+	return ownership.Denied
+}
+func (a namespaceAccess) Namespaces() ([]string, bool) { return a, false }
+
+// A caller whose access doesn't reach every Argo CD Application or Flux
+// object gets "not checked" for a workload with no manager found, not
+// "none": a manager they can't read leaves no trace in the answer.
+func TestResolveOwnersSaysAccessStoppedTheLookup(t *testing.T) {
+	cache := ownerCluster(t)
+	loose := WorkloadRef{Kind: "Deployment", Group: "apps", Namespace: "shop", Name: "loose"}
+	refs := append(slices.Clone(ownerRefs), loose)
+	owners, info, err := resolveOwners(context.Background(), cache, refs, func(*ownership.Catalog) ownership.Access { return namespaceAccess{"shop"} }, TeamLabel)
+	if err != nil || info.Unavailable != "" {
+		t.Fatalf("resolveOwners: %v %+v", err, info)
+	}
+	wantUnchecked := []OwnerRead{
+		{Kind: "Application", Group: "argoproj.io", Partial: true},
+		{Kind: "HelmRelease", Group: "helm.toolkit.fluxcd.io", Partial: true},
+		{Kind: "Kustomization", Group: "kustomize.toolkit.fluxcd.io", Partial: true},
+		{Kind: "Namespace"},
+	}
+	slices.SortFunc(info.Unchecked, func(a, b OwnerRead) int { return strings.Compare(a.Kind, b.Kind) })
+	if !slices.Equal(info.Unchecked, wantUnchecked) {
+		t.Errorf("unchecked = %+v, want %+v", info.Unchecked, wantUnchecked)
+	}
+	got := ownersByName(owners)
+	if web := got["web"]; web.Manager == nil || web.ManagerUnknown || web.ManagerUnchecked {
+		t.Errorf("web = %+v, want its Helm release, read from its own metadata", web)
+	}
+	for _, name := range []string{"loose", "api", "worker", "plain"} {
+		if o, listed := got[name]; !listed || o.Manager != nil || !o.ManagerUnknown || !o.ManagerUnchecked {
+			t.Errorf("%s = %+v (listed %v), want not checked with the caller's access", name, o, listed)
+		}
+	}
+	if got["loose"].Team != "" {
+		t.Errorf("loose team = %q, read from a Namespace the caller can't read", got["loose"].Team)
+	}
+
+	// With every namespace readable but Applications denied, the kind is
+	// named without Partial and an unmanaged workload is still not checked.
+	owners, info, err = resolveOwners(context.Background(), cache, []WorkloadRef{loose}, func(*ownership.Catalog) ownership.Access {
+		return denyKinds{{Group: "argoproj.io", Kind: "Application"}}
+	}, TeamLabel)
+	if err != nil || !slices.Equal(info.Unchecked, []OwnerRead{{Kind: "Application", Group: "argoproj.io"}}) {
+		t.Fatalf("unchecked = %+v, %v", info.Unchecked, err)
+	}
+	if len(owners) != 1 || !owners[0].ManagerUnchecked || owners[0].Team != "storefront" {
+		t.Errorf("loose = %+v, want not checked, with its namespace's team", owners)
+	}
+
+	// Radar could look everywhere: no manager is none, not unknown.
+	owners, info, err = resolveOwners(context.Background(), cache, []WorkloadRef{loose}, nil, TeamLabel)
+	if err != nil || len(info.Unchecked) != 0 || len(owners) != 1 || owners[0].ManagerUnknown || owners[0].ManagerUnchecked {
+		t.Errorf("unrestricted loose = %+v, %+v, %v; want none found", owners, info, err)
 	}
 }

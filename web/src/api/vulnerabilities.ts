@@ -251,8 +251,21 @@ export interface VulnerabilityWorkloadOwner {
   manager?: VulnerabilityOwnerManager
   /** No manager could be named, but the evidence doesn't say there is none. */
   managerUnknown?: boolean
+  /** With managerUnknown: the caller's access stopped the lookup, so "none" was never checked. */
+  managerUnchecked?: boolean
   team?: string
   teamFrom?: 'workload' | 'namespace'
+}
+
+/**
+ * A kind that could name an owner which the caller's access kept Radar from
+ * reading in full: an Argo CD or Flux kind, or Namespace for the team label.
+ * partial: readable in some namespaces, not every one.
+ */
+export interface VulnerabilityOwnerRead {
+  kind: string
+  group?: string
+  partial?: boolean
 }
 
 /** A shared read gap; `kinds` names what wasn't read, absent meaning the reports themselves. */
@@ -293,8 +306,11 @@ export interface VulnerabilitiesResponse {
   }
   /** The owners of the workloads the answer names. Present with `ownership` from a Radar that reads owners. */
   owners?: VulnerabilityWorkloadOwner[]
-  /** Absent from an older Radar: owners are unknown there. unavailable: why none could be read this time. */
-  ownership?: { teamLabel: string; unavailable?: string }
+  /**
+   * Absent from an older Radar: owners are unknown there. unavailable: why none could be read this time.
+   * unchecked: what the caller's access kept Radar from reading; absent from a Radar that doesn't say.
+   */
+  ownership?: { teamLabel: string; unavailable?: string; unchecked?: VulnerabilityOwnerRead[] }
   coverage: {
     complete: boolean
     gaps: VulnerabilityGap[]

@@ -55,7 +55,7 @@ import {
   ownerLookup,
 } from '../../api/vulnerabilities'
 import type { SelectedResource } from '../../types'
-import { OwnerCell, OwnerProvider, ownerInfo, ownerTip, useOwners } from '../vulnerabilities/owner'
+import { OwnerCell, OwnerProvider, ownerInfo, ownerTip, uncheckedReadsText, useOwners } from '../vulnerabilities/owner'
 import { EndOfLifeBadge, OPTIONAL_FILTERS, OptionalHead, availableColumns, columnsFor, daysSince, isoDate, optionalColumn, useOptionalColumns, useOptionalFilters } from '../vulnerabilities/columns'
 import { useConnection } from '../../context/ConnectionContext'
 import { useDesktopDownload } from '../../hooks/useDesktopDownload'
@@ -255,11 +255,10 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   // Every filter lives in the URL; the view and the namespace scope aren't filters.
   const clearFilters = () => update((p) => { for (const key of FILTER_KEYS) p.delete(key) }, true)
   const pageKey = JSON.stringify([view, namespaces, severities, fixableOnly, exposedOnly, eolOnly, risks, query, workload])
-  const findOwner = ownerLookup(data.owners)
-  // Owners were read and none of the table's workloads has one: a column of
-  // blanks would look broken, so the menu item says so instead. Owners of
-  // workloads only in the folds don't count; they show on hover there.
-  const ownerNone = !!data.ownership && !data.ownership.unavailable && !(data.workloads ?? []).some((w) => !!findOwner(w))
+  const ownerMenu = ownerMenuNote(data)
+  // A column of blanks would look broken, so with none found the menu item
+  // says so instead. A column of "Not checked" says something, so it stays.
+  const ownerNone = ownerMenu === NO_OWNER
   const fixChip = known && view !== 'fix'
   return (
     <div aria-busy={isFetching} className="flex-1 flex flex-col min-h-0 p-4 gap-4 overflow-auto">
@@ -274,7 +273,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
             <PageMenu
               params={tableParams}
               cluster={connection.clusterName || connection.context}
-              columns={data.view === view ? availableColumns(view, data).map((c) => ({ key: c.key, label: c.label, shown: optional.shown.has(c.key), ...(c.key === 'workload.owner' && ownerNone ? NO_OWNER : {}) })) : []}
+              columns={data.view === view ? availableColumns(view, data).map((c) => ({ key: c.key, label: c.label, shown: optional.shown.has(c.key), ...(c.key === 'workload.owner' ? ownerMenu : {}) })) : []}
               onToggleColumn={optional.toggle}
               filters={OPTIONAL_FILTERS.filter((f) => filterAvailable(f.key)).map((f) => ({ key: f.key, label: f.label, shown: optionalFilters.shown(f.key) }))}
               onToggleFilter={optionalFilters.toggle}
@@ -510,9 +509,32 @@ function emptyHeadline(view: VulnerabilityView, filtered: boolean, data: Vulnera
   return `No CVEs reported for the ${s.imagesScanned} scanned ${s.imagesScanned === 1 ? 'image' : 'images'} that run`
 }
 
+const OWNER_LOOKS_FOR = 'It looks for a Helm release, an Argo CD or Flux app, or a team label on the workload or its namespace.'
+
 const NO_OWNER = {
   hint: 'none found',
-  tooltip: 'Radar found no owner for these workloads. It looks for a Helm release, an Argo CD or Flux app, or a team label on the workload or its namespace.',
+  tooltip: `Radar found no owner for these workloads. ${OWNER_LOOKS_FOR}`,
+}
+
+/**
+ * The Owner menu item's note when none of the table's workloads has an
+ * owner: "none found" only when Radar could look everywhere with the
+ * viewer's access. Owners of workloads only in the folds don't count; they
+ * show on hover there.
+ */
+function ownerMenuNote(data: VulnerabilitiesResponse): { hint: string; tooltip: string } | undefined {
+  const ownership = data.ownership
+  if (!ownership || ownership.unavailable) return undefined
+  const find = ownerLookup(data.owners)
+  const owners = (data.workloads ?? []).map((w) => find(w))
+  if (owners.some((o) => o?.manager || o?.team)) return undefined
+  if (owners.some((o) => o?.managerUnchecked) || ownership.unchecked?.length) {
+    return {
+      hint: 'not checked with your access',
+      tooltip: `Radar couldn't check every place that names an owner for these workloads. ${uncheckedReadsText(ownership.unchecked) ?? "With your access, Radar couldn't read some of these workloads or the apps their labels name."} ${OWNER_LOOKS_FOR}`,
+    }
+  }
+  return owners.some((o) => o?.managerUnknown) ? undefined : NO_OWNER
 }
 
 const PAGE_DESCRIPTION = "Known CVEs in the images that run now, from Trivy Operator's reports."

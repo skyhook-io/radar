@@ -367,6 +367,42 @@ describe('Owner column', () => {
     expect(menuItem('Show Owner')!.getAttribute('aria-describedby')).toBeNull()
   })
 
+  function renderUnchecked() {
+    vi.mocked(useVulnerabilities).mockImplementation((p) => ({
+      data: {
+        ...response(p.view, 0),
+        workloads: [workload('web'), workload('plain')],
+        ownership: { teamLabel: 'team', unchecked: [{ kind: 'Application', group: 'argoproj.io', partial: true }, { kind: 'Namespace' }] },
+        owners: ['web', 'plain'].map((name) => ({ kind: 'Deployment', group: 'apps', namespace: 'shop', name, managerUnknown: true, managerUnchecked: true })),
+      },
+      isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn(),
+    } as unknown as ReturnType<typeof useVulnerabilities>))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    act(() => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/checks/vulnerabilities?by=workload']}>
+          <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+  }
+
+  it('says the owner was not checked when the viewer\'s access stopped the lookup, never none found', () => {
+    renderUnchecked()
+    act(() => menuButton()!.click())
+    const item = menuItems().find((b) => b.textContent?.startsWith('Show Owner'))!
+    expect(item.textContent).toBe('Show Ownernot checked with your access')
+    const description = document.getElementById(item.getAttribute('aria-describedby')!)?.textContent ?? ''
+    expect(description).toContain("With your access, Radar couldn't read Argo CD Applications outside your namespaces.")
+    expect(description).toContain("It also couldn't read namespaces")
+    expect(description).not.toContain('found no owner')
+    // The column stays available, and each cell says it wasn't checked.
+    act(() => item.click())
+    expect(heads().some((h) => h.includes('Owner'))).toBe(true)
+    expect(container.textContent).toContain('Not checked')
+    expect(container.textContent).not.toContain('Unknown')
+  })
+
   it('is not offered by a Radar that reads no owners', () => {
     renderWorkloads(true)
     act(() => menuButton()!.click())

@@ -364,12 +364,11 @@ func Read(ctx context.Context, cache *k8s.ResourceCache, req Request) (Response,
 	if err != nil {
 		return Response{}, err
 	}
-	resp.Ownership = &Ownership{TeamLabel: TeamLabel}
-	owners, unavailable, err := resolveOwners(ctx, cache, ownedWorkloads(&resp), req.OwnerAccess, TeamLabel)
+	owners, info, err := resolveOwners(ctx, cache, ownedWorkloads(&resp), req.OwnerAccess, TeamLabel)
 	if err != nil {
 		return Response{}, err
 	}
-	resp.Owners, resp.Ownership.Unavailable = owners, unavailable
+	resp.Owners, resp.Ownership = owners, &info
 	if cache != conn.ResourceCache() || dynamic != conn.DynamicResourceCache() || discovery != conn.Discovery() {
 		return Response{}, ErrConnectionChanged
 	}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ownerLookup, type VulnerabilityWorkloadOwner } from '../../api/vulnerabilities'
-import { managerLabel, ownerTip, shortRepo } from './owner'
+import { managerLabel, ownerTip, shortRepo, uncheckedReadsText } from './owner'
 
 const helm: VulnerabilityWorkloadOwner = {
   kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'web',
@@ -32,7 +32,23 @@ describe('owner', () => {
     expect(managerLabel({ tool: 'fluxcd', kind: 'Kustomization', namespace: 'f', name: 'x' })).toBe('Flux Kustomization')
   })
 
+  it('says when the viewer\'s access kept Radar from checking, not that nothing was found', () => {
+    const unchecked = { ...helm, manager: undefined, team: undefined, managerUnknown: true, managerUnchecked: true }
+    expect(ownerTip(unchecked)).toBe("Radar couldn't check what deploys it with your access.")
+    expect(uncheckedReadsText([
+      { kind: 'Application', group: 'argoproj.io', partial: true },
+      { kind: 'Kustomization', group: 'kustomize.toolkit.fluxcd.io', partial: true },
+      { kind: 'HelmRelease', group: 'helm.toolkit.fluxcd.io', partial: true },
+      { kind: 'Namespace' },
+    ])).toBe("With your access, Radar couldn't read Argo CD Applications, Flux Kustomizations or Flux HelmReleases outside your namespaces. It also couldn't read namespaces, where a team label may be.")
+    expect(uncheckedReadsText([{ kind: 'Application', group: 'argoproj.io' }])).toBe("With your access, Radar couldn't read Argo CD Applications.")
+    expect(uncheckedReadsText([])).toBeUndefined()
+    expect(uncheckedReadsText(undefined)).toBeUndefined()
+  })
+
   it('never uses an em dash in its copy', () => {
     expect(ownerTip(helm)).not.toContain('—')
+    expect(ownerTip({ ...helm, manager: undefined, managerUnknown: true, managerUnchecked: true })).not.toContain('—')
+    expect(uncheckedReadsText([{ kind: 'Application', group: 'argoproj.io', partial: true }, { kind: 'Namespace' }])).not.toContain('—')
   })
 })
