@@ -457,27 +457,31 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
 		return
 	}
 
+	if op == k8score.OpDelete {
+		t.maybeDrainPendingOnSync()
+		t.handlePodDelete(pod.UID)
+		return
+	}
+
 	if op == k8score.OpUpdate {
 		if prev := unwrapPod(oldObj); prev != nil {
 			if prev.UID != "" && prev.UID != pod.UID {
 				t.handlePodDelete(prev.UID)
 				op = k8score.OpAdd
-			} else if podRunningImageIDsEqual(prev, pod) {
+			} else if podControllerEqual(prev, pod) && podRunningImageIDsEqual(prev, pod) {
 				return
 			}
 		}
 	}
 
 	if !hasTrackedRootOwnerHint(pod) {
+		if op == k8score.OpUpdate {
+			t.handlePodDelete(pod.UID)
+		}
 		return
 	}
 
 	t.maybeDrainPendingOnSync()
-
-	if op == k8score.OpDelete {
-		t.handlePodDelete(pod.UID)
-		return
-	}
 
 	entries := extractRunningContainers(pod)
 	if op == k8score.OpAdd && len(entries) == 0 {
@@ -494,7 +498,7 @@ func (t *runningCodeTracker) observePod(op string, obj, oldObj any) {
 			}
 			t.stashPendingPod(pod.UID, pendingRSName, pendingRSUID, pod.Namespace, entries, baseline)
 		} else {
-			t.dropPendingPod(pod.UID)
+			t.handlePodDelete(pod.UID)
 		}
 		return
 	}
@@ -682,15 +686,6 @@ func (t *runningCodeTracker) stashPendingPod(podUID types.UID, rsName string, rs
 	for _, job := range jobs {
 		t.enqueueJob(job)
 	}
-}
-
-func (t *runningCodeTracker) dropPendingPod(podUID types.UID) {
-	if t.pendingRSCount.Load() == 0 {
-		return
-	}
-	t.mu.Lock()
-	t.removePendingPodLocked(podUID)
-	t.mu.Unlock()
 }
 
 func (t *runningCodeTracker) removePendingPodLocked(podUID types.UID) {
@@ -1953,6 +1948,14 @@ func hasTrackedRootOwnerHint(pod *corev1.Pod) bool {
 	default:
 		return false
 	}
+}
+
+func podControllerEqual(a, b *corev1.Pod) bool {
+	ca, cb := metav1.GetControllerOf(a), metav1.GetControllerOf(b)
+	if ca == nil || cb == nil {
+		return ca == cb
+	}
+	return ca.UID == cb.UID && ca.Kind == cb.Kind && ca.APIVersion == cb.APIVersion && ca.Name == cb.Name
 }
 
 // podRunningImageIDsEqual reports whether two observations of a Pod hold the

@@ -2667,3 +2667,64 @@ func TestRunningCodeTracker_NoRollbackOnMixedArchScaleDown(t *testing.T) {
 		t.Fatalf("expected no rolled_back event on mixed-arch scale-down, got %d events: %+v", len(events), events)
 	}
 }
+
+func TestRunningCodeTracker_OrphanedAndDeletedPodCleanup(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	controller := true
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "api-rs1", UID: "rs-1",
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller,
+			}},
+		},
+	}
+
+	t.Run("orphaning a pod on update removes it from tracking and its old cohort", func(t *testing.T) {
+		tracker, _, synced, _ := newTestRunningCodeHarness(t, rs)
+		digestA := testDigest("a")
+		pod := testDeploymentPod("default", "api-1", "pod-1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-1"}, pod, nil)
+		synced.Store(true)
+
+		orphaned := pod.DeepCopy()
+		orphaned.OwnerReferences = nil
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpUpdate, UID: "pod-1"}, orphaned, pod)
+
+		tracker.mu.Lock()
+		_, stillTracked := tracker.pods["pod-1"]
+		var count int
+		if root := tracker.roots["dep-api"]; root != nil && root.containers["api"] != nil {
+			count = root.containers["api"].current[digestA]
+		}
+		tracker.mu.Unlock()
+		if stillTracked || count != 0 {
+			t.Fatalf("orphaned pod leaked: stillTracked=%v cohortCount=%d, want false and 0", stillTracked, count)
+		}
+	})
+
+	t.Run("deleting a pod with missing owner references still removes it from tracking", func(t *testing.T) {
+		tracker, _, synced, _ := newTestRunningCodeHarness(t, rs)
+		digestA := testDigest("a")
+		pod := testDeploymentPod("default", "api-1", "pod-1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestA, true)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-1"}, pod, nil)
+		synced.Store(true)
+
+		deletedNoOwner := pod.DeepCopy()
+		deletedNoOwner.OwnerReferences = nil
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-1"}, deletedNoOwner, nil)
+
+		tracker.mu.Lock()
+		_, stillTracked := tracker.pods["pod-1"]
+		var count int
+		if root := tracker.roots["dep-api"]; root != nil && root.containers["api"] != nil {
+			count = root.containers["api"].current[digestA]
+		}
+		tracker.mu.Unlock()
+		if stillTracked || count != 0 {
+			t.Fatalf("deleted ownerless pod leaked: stillTracked=%v cohortCount=%d, want false and 0", stillTracked, count)
+		}
+	})
+}
