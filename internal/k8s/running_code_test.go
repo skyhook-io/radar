@@ -2136,3 +2136,165 @@ func TestRunningCodeTracker_UsesConnectionTimelineBinding(t *testing.T) {
 		t.Fatalf("tracker binding = %p, want connection's binding %p (global is %p)", cache.runningCode.binding, wantBinding, timeline.CaptureStore())
 	}
 }
+
+func TestRunningCodeTracker_BlockedWorkloadDoesNotDelayUnrelatedWorkload(t *testing.T) {
+	blockA1 := make(chan struct{})
+	a1Entered := make(chan struct{})
+	a1Done := atomic.Bool{}
+	a2EnteredBeforeA1Done := atomic.Bool{}
+	var aCalls atomic.Int32
+	var a1Once sync.Once
+
+	prev := SetRunningCodeResolver(func(ctx context.Context, job RunningCodeJob) (RunningCodeResolution, error) {
+		if job.Root.UID == "dep-a" {
+			call := aCalls.Add(1)
+			if call == 1 {
+				a1Once.Do(func() { close(a1Entered) })
+				select {
+				case <-blockA1:
+				case <-ctx.Done():
+					return RunningCodeResolution{}, ctx.Err()
+				}
+				a1Done.Store(true)
+			} else if !a1Done.Load() {
+				a2EnteredBeforeA1Done.Store(true)
+			}
+		}
+		return RunningCodeResolution{}, nil
+	})
+	t.Cleanup(func() {
+		select {
+		case <-blockA1:
+		default:
+			close(blockA1)
+		}
+		SetRunningCodeResolver(prev)
+	})
+
+	tracker, binding, _, clock := newTestRunningCodeHarness(t)
+	digestA, digestB, digestC := testDigest("a"), testDigest("b"), testDigest("c")
+
+	tracker.enqueueJob(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "svc-a", UID: "dep-a"},
+		Container:      "api",
+		OldDigests:     []string{digestA},
+		NewDigest:      digestB,
+		Images:         map[string]string{digestA: "ghcr.io/acme/a:v1", digestB: "ghcr.io/acme/a:v2"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     clock.Now(),
+		Binding:        binding,
+		ClusterContext: "test-ctx",
+	})
+	select {
+	case <-a1Entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("workload A job 1 did not enter resolver")
+	}
+
+	// Enqueue a second job for workload A (must wait behind A1) and a job for
+	// unrelated workload B (must not be delayed by blocked A1).
+	tracker.enqueueJob(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "svc-a", UID: "dep-a"},
+		Container:      "api",
+		OldDigests:     []string{digestB},
+		NewDigest:      digestC,
+		Images:         map[string]string{digestB: "ghcr.io/acme/a:v2", digestC: "ghcr.io/acme/a:v3"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     clock.Add(time.Second),
+		Binding:        binding,
+		ClusterContext: "test-ctx",
+	})
+	tracker.enqueueJob(RunningCodeJob{
+		Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "svc-b", UID: "dep-b"},
+		Container:      "api",
+		OldDigests:     []string{digestA},
+		NewDigest:      digestB,
+		Images:         map[string]string{digestA: "ghcr.io/acme/b:v1", digestB: "ghcr.io/acme/b:v2"},
+		Transition:     RunningCodeTransitionStarted,
+		ObservedAt:     clock.Add(2 * time.Second),
+		Binding:        binding,
+		ClusterContext: "test-ctx",
+	})
+
+	events := waitRunningCodeEvents(t, binding, 1)
+	if events[0].UID != "dep-b" {
+		t.Fatalf("first completed event UID = %q, want dep-b while dep-a is blocked", events[0].UID)
+	}
+	if aCalls.Load() != 1 {
+		t.Fatalf("workload A resolver calls while A1 blocked = %d, want 1 (per-workload ordering)", aCalls.Load())
+	}
+
+	close(blockA1)
+	events = waitRunningCodeEvents(t, binding, 3)
+	if len(events) != 3 {
+		t.Fatalf("total events = %d, want 3", len(events))
+	}
+	if a2EnteredBeforeA1Done.Load() {
+		t.Fatal("workload A job 2 entered resolver before job 1 finished")
+	}
+}
+
+func TestRunningCodeTracker_ResolverConcurrencyIsBounded(t *testing.T) {
+	gate := make(chan struct{})
+	var closeGate sync.Once
+	release := func() { closeGate.Do(func() { close(gate) }) }
+	var cur, peak, entered atomic.Int32
+
+	prev := SetRunningCodeResolver(func(ctx context.Context, _ RunningCodeJob) (RunningCodeResolution, error) {
+		n := cur.Add(1)
+		for {
+			p := peak.Load()
+			if n <= p || peak.CompareAndSwap(p, n) {
+				break
+			}
+		}
+		entered.Add(1)
+		defer cur.Add(-1)
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return RunningCodeResolution{}, ctx.Err()
+		}
+		return RunningCodeResolution{}, nil
+	})
+	t.Cleanup(func() {
+		release()
+		SetRunningCodeResolver(prev)
+	})
+
+	tracker, binding, _, clock := newTestRunningCodeHarness(t)
+	digestA, digestB := testDigest("a"), testDigest("b")
+	const total = runningCodeResolveWorkers + 2
+	for i := range total {
+		uid := fmt.Sprintf("dep-%d", i)
+		tracker.enqueueJob(RunningCodeJob{
+			Root:           RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: uid, UID: uid},
+			Container:      "api",
+			OldDigests:     []string{digestA},
+			NewDigest:      digestB,
+			Images:         map[string]string{digestA: "ghcr.io/acme/a:v1", digestB: "ghcr.io/acme/a:v2"},
+			Transition:     RunningCodeTransitionStarted,
+			ObservedAt:     clock.Add(time.Duration(i) * time.Second),
+			Binding:        binding,
+			ClusterContext: "test-ctx",
+		})
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for entered.Load() < runningCodeResolveWorkers && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(30 * time.Millisecond)
+	if got := entered.Load(); got != runningCodeResolveWorkers {
+		t.Fatalf("entered while gated = %d, want %d", got, runningCodeResolveWorkers)
+	}
+	if got := peak.Load(); got > runningCodeResolveWorkers {
+		t.Fatalf("peak concurrent resolutions = %d, want <= %d", got, runningCodeResolveWorkers)
+	}
+
+	release()
+	events := waitRunningCodeEvents(t, binding, total)
+	if len(events) != total {
+		t.Fatalf("events = %d, want %d", len(events), total)
+	}
+}

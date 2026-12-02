@@ -28,6 +28,7 @@ import (
 
 const (
 	runningCodeQueueSize          = 64
+	runningCodeResolveWorkers     = 4
 	runningCodeUnresolvedCap      = 4096
 	runningCodeMaxJobAge          = 5 * time.Minute
 	runningCodeResolveBudget      = 45 * time.Second
@@ -289,10 +290,12 @@ type runningCodeTracker struct {
 	podCapLogged     bool
 	observationTick  int
 
-	queue            chan RunningCodeJob
-	queueMu          sync.Mutex
-	unresolved       []RunningCodeJob
-	unresolvedNotify chan struct{}
+	queueMu       sync.Mutex
+	queue         []RunningCodeJob
+	unresolved    []RunningCodeJob
+	inFlight      map[string]bool
+	activeWorkers int
+	workNotify    chan struct{}
 
 	reconstructStarted  atomic.Bool
 	reconstructPassDone atomic.Bool
@@ -358,8 +361,8 @@ func newRunningCodeTrackerWithOptions(cache *ResourceCache, isSynced func() bool
 		pendingByRS:           make(map[types.UID]map[types.UID]*pendingPodEntry),
 		pendingPodRS:          make(map[types.UID]types.UID),
 		pendingRollbacks:      make(map[pendingRollbackKey]*pendingRollback),
-		queue:                 make(chan RunningCodeJob, runningCodeQueueSize),
-		unresolvedNotify:      make(chan struct{}, 1),
+		inFlight:              make(map[string]bool),
+		workNotify:            make(chan struct{}, 1),
 		reconstructQueue:      make(chan string, runningCodeReconstructQueueSize),
 		ctx:                   ctx,
 		cancel:                cancel,
@@ -1054,15 +1057,28 @@ func (t *runningCodeTracker) buildJobLocked(root RunningCodeRoot, container stri
 	}
 }
 
+func runningCodeWorkloadKey(root RunningCodeRoot) string {
+	if root.UID != "" {
+		return root.UID
+	}
+	return root.Kind + "/" + root.Namespace + "/" + root.Name
+}
+
 func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
 	if t.stopped.Load() {
 		return
 	}
-	select {
-	case t.queue <- job:
+	t.queueMu.Lock()
+	if len(t.queue) < runningCodeQueueSize {
+		t.queue = append(t.queue, job)
+		t.queueMu.Unlock()
+		select {
+		case t.workNotify <- struct{}{}:
+		default:
+		}
 		return
-	default:
 	}
+	t.queueMu.Unlock()
 
 	// Queue is full: do not block the informer callback; still record the row
 	// asynchronously with digests only (not_resolved) via the bounded fallback.
@@ -1102,24 +1118,63 @@ func (t *runningCodeTracker) enqueueJob(job RunningCodeJob) {
 	t.queueMu.Unlock()
 
 	select {
-	case t.unresolvedNotify <- struct{}{}:
+	case t.workNotify <- struct{}{}:
 	default:
 	}
 }
 
-func (t *runningCodeTracker) popUnresolved() (RunningCodeJob, bool) {
+func popFirstRunnable(jobs *[]RunningCodeJob, inFlight map[string]bool) (RunningCodeJob, string, bool) {
+	s := *jobs
+	for i, job := range s {
+		key := runningCodeWorkloadKey(job.Root)
+		if inFlight[key] {
+			continue
+		}
+		copy(s[i:], s[i+1:])
+		s[len(s)-1] = RunningCodeJob{}
+		s = s[:len(s)-1]
+		if len(s) == 0 {
+			s = nil
+		}
+		*jobs = s
+		return job, key, true
+	}
+	return RunningCodeJob{}, "", false
+}
+
+// popRunnableJob selects the next queued job whose workload has no job in
+// flight, preserving FIFO order per workload across both queue and overflow
+// while bounding total concurrent resolutions to runningCodeResolveWorkers.
+func (t *runningCodeTracker) popRunnableJob() (RunningCodeJob, string, bool) {
 	t.queueMu.Lock()
 	defer t.queueMu.Unlock()
-	if len(t.unresolved) == 0 {
-		return RunningCodeJob{}, false
+	if t.activeWorkers >= runningCodeResolveWorkers {
+		return RunningCodeJob{}, "", false
 	}
-	job := t.unresolved[0]
-	t.unresolved[0] = RunningCodeJob{}
-	t.unresolved = t.unresolved[1:]
-	if len(t.unresolved) == 0 {
-		t.unresolved = nil
+	if job, key, ok := popFirstRunnable(&t.queue, t.inFlight); ok {
+		t.inFlight[key] = true
+		t.activeWorkers++
+		return job, key, true
 	}
-	return job, true
+	// Any remaining job in t.queue belongs to an in-flight workload, so a
+	// workload not in t.inFlight has no earlier job waiting ahead of t.unresolved.
+	if job, key, ok := popFirstRunnable(&t.unresolved, t.inFlight); ok {
+		t.inFlight[key] = true
+		t.activeWorkers++
+		return job, key, true
+	}
+	return RunningCodeJob{}, "", false
+}
+
+func (t *runningCodeTracker) finishWorkloadJob(workloadKey string) {
+	t.queueMu.Lock()
+	delete(t.inFlight, workloadKey)
+	t.activeWorkers--
+	t.queueMu.Unlock()
+	select {
+	case t.workNotify <- struct{}{}:
+	default:
+	}
 }
 
 func (t *runningCodeTracker) run() {
@@ -1130,27 +1185,28 @@ func (t *runningCodeTracker) run() {
 	var tickerWG sync.WaitGroup
 	tickerWG.Go(t.runTicker)
 	defer tickerWG.Wait()
+	var workerWG sync.WaitGroup
+	defer workerWG.Wait()
+
 	for {
 		for {
 			if t.ctx.Err() != nil {
 				return
 			}
-			job, ok := t.popUnresolved()
+			job, workloadKey, ok := t.popRunnableJob()
 			if !ok {
 				break
 			}
-			t.handleJob(job)
+			workerWG.Go(func() {
+				defer t.finishWorkloadJob(workloadKey)
+				t.handleJob(job)
+			})
 		}
 
 		select {
 		case <-t.ctx.Done():
 			return
-		case job := <-t.queue:
-			if t.ctx.Err() != nil {
-				return
-			}
-			t.handleJob(job)
-		case <-t.unresolvedNotify:
+		case <-t.workNotify:
 		}
 	}
 }
