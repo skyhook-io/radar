@@ -26,6 +26,9 @@ import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
 import { IssueDiagnoseButton } from "../diagnose/LocalDiagnoseAction";
+import { SharedInstallAiLine } from "../cloudHints/SharedInstallAiLine";
+import { useDiagnose } from "../diagnose/DiagnoseContext";
+import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
 import { recordUsageEvent } from "../../api/usage-data";
 import { uncheckedSourceLines, uncheckedSubjectWhy } from "./uncheckedSources";
 import { UncheckedSourceHelp } from "./UncheckedSourceHelp";
@@ -199,6 +202,12 @@ export function IssuesPane({
     : undefined, [canGroup, inventory, namespaces.length]);
   const { connection } = useConnection();
   const navigate = useNavigate();
+  const cloudHints = useCloudHintsEnabled();
+  const diagnose = useDiagnose();
+  const sharedInstallAi =
+    cloudHints &&
+    diagnose.setupState === "off" &&
+    diagnose.unavailableReason === "shared";
   const apiResources = useAPIResources();
   const hasKarpenter = karpenterCapacityAvailable(
     useCapabilitiesContext().karpenter,
@@ -326,6 +335,8 @@ export function IssuesPane({
           </>
         }
       />
+
+      {sharedInstallAi && <SharedInstallAiLine />}
 
       {!subject && linkedIssueId && data && !pageIssues.some((issue) => issue.id === linkedIssueId) && (
         <p className="text-sm text-theme-text-secondary">The linked issue is outside the current results.</p>

@@ -1596,9 +1596,24 @@ Radar is free and fully functional without an account. A Cloud button in the
 header offers to connect the cluster to [Radar Cloud](https://app.radarhq.io) —
 optional, and nothing else depends on it.
 
+A few places also mention Radar Cloud where it adds something the local app
+can't do:
+
+- The AI setup screen lists Radar Cloud after the local agents, when no agent
+  is installed.
+- In a shared installation, where local AI investigations can't run, a line
+  above the issue list says so and names Radar Cloud. Its X hides it for good.
+  The Settings AI tab says the same.
+- A GitOps app that deploys to another cluster links to Radar Cloud, where both
+  clusters can be seen together.
+
+Each one opens the same Cloud dialog. None of them sends anything on its own.
+When one opens the Cloud dialog, the dialog's copy request and the links you
+open from it name that hint (below, and `utm_term` on the links).
+
 | Variable | Effect |
 |---|---|
-| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button entirely. `on` forces it on. |
+| `RADAR_CLOUD_FUNNEL=off` | Removes the Cloud button and every in-app Radar Cloud hint. `on` forces them on. |
 | `RADAR_HUB_URL` | Connect to your own Radar Cloud Self-Managed control plane instead of the hosted service. |
 | `RADAR_HUB_APP_URL` | That control plane's web origin, when it differs from `RADAR_HUB_URL`. |
 
@@ -1638,8 +1653,11 @@ request, all to Skyhook, none containing your resources, logs or events:
   release-only lookups when fetching release metadata.
 - **[Anonymous usage stats](usage-stats.md)**: once a day, strictly opt-in.
 - **Cloud dialog copy** — only when you *open* the Cloud dialog, to fetch the
-  current terms shown in it. No identifiers are sent. `RADAR_CLOUD_FUNNEL=off`
-  stops this request from ever happening.
+  current terms shown in it. It names which kind of setup footer the dialog
+  shows, whether Radar runs locally or in-cluster, and, when an in-app hint
+  opened the dialog, which one (a fixed name such as `ai-setup`). No
+  identifiers are sent. `RADAR_CLOUD_FUNNEL=off` stops this request from ever
+  happening.
 
 Disable automatic version checks with `--no-version-check`,
 `RADAR_DISABLE_VERSION_CHECK=1` (or `true`), or `"noVersionCheck": true` in
