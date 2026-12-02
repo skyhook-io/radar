@@ -454,3 +454,109 @@ func TestStoreWaitsForAReplicaStillLoading(t *testing.T) {
 		t.Fatalf("%+v", got.KEVStatus)
 	}
 }
+
+// testClock is a clock a test moves forward.
+type testClock struct{ at atomic.Int64 }
+
+func newTestClock() *testClock {
+	c := &testClock{}
+	c.at.Store(time.Now().UnixNano())
+	return c
+}
+func (c *testClock) now() time.Time           { return time.Unix(0, c.at.Load()) }
+func (c *testClock) add(d time.Duration)      { c.at.Add(int64(d)) }
+func withClock(s *Store, c *testClock) *Store { s.cfg.clock = c.now; s.created = c.now(); return s }
+
+// A tunnel that never connects: loading for LoadingFor after Radar started,
+// then unavailable with why, while the store keeps looking for credentials.
+func TestStoreWithoutCredentialsStopsLoading(t *testing.T) {
+	clock := newTestClock()
+	s := withClock(NewStore(Config{Hub: func() (Hub, bool) { return Hub{}, false }}), clock)
+	s.check(context.Background())
+	clock.add(s.cfg.LoadingFor - time.Second)
+	if got := snap(s); got.KEVStatus.State != StateLoading {
+		t.Fatalf("before the deadline: %+v", got.KEVStatus)
+	}
+	clock.add(time.Second)
+	if wait := s.check(context.Background()); wait != s.cfg.Wait {
+		t.Fatalf("next check in %v, want %v: the store keeps looking", wait, s.cfg.Wait)
+	}
+	got := snap(s)
+	for _, st := range []FeedStatus{got.KEVStatus, got.EPSSStatus} {
+		if st.State != StateUnavailable || !strings.Contains(st.Error, "couldn't reach Radar Cloud") {
+			t.Fatalf("after the deadline: %+v", st)
+		}
+	}
+}
+
+// The deadline for a tunnel that never connects runs from when Radar
+// started, so a page opened an hour later reads unavailable at once.
+func TestStoreWithoutCredentialsLongAfterStartIsUnavailable(t *testing.T) {
+	clock := newTestClock()
+	s := withClock(NewStore(Config{Hub: func() (Hub, bool) { return Hub{}, false }}), clock)
+	clock.add(time.Hour)
+	s.ensureStarted()
+	defer s.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	s.WaitLoaded(ctx)
+	if got := s.Snapshot(); got.KEVStatus.State != StateUnavailable || got.KEVStatus.Error == "" {
+		t.Fatalf("%+v", got.KEVStatus)
+	}
+}
+
+// Radar Cloud that says it is still loading reads unavailable after
+// LoadingFor, then ready once its copy arrives.
+func TestStoreRadarCloudStillLoadingStopsLoading(t *testing.T) {
+	clock := newTestClock()
+	hub := newFakeHub()
+	hub.kev = remoteFeed{Status: FeedStatus{State: StateLoading}}
+	s := withClock(storeFor(t, hub), clock)
+	s.check(context.Background())
+	clock.add(s.cfg.LoadingFor)
+	got := snap(s)
+	if got.KEVStatus.State != StateUnavailable || got.KEVStatus.Error != waitCopy {
+		t.Fatalf("%+v", got.KEVStatus)
+	}
+	if got.EPSSStatus.State != StateReady {
+		t.Fatalf("EPSS %+v", got.EPSSStatus)
+	}
+	hub.mu.Lock()
+	hub.kev = newFakeHub().kev
+	hub.mu.Unlock()
+	s.check(context.Background())
+	if got := snap(s); got.KEVStatus.State != StateReady || got.KEV == nil {
+		t.Fatalf("after the copy arrived: %+v", got.KEVStatus)
+	}
+}
+
+// A first check that hangs doesn't keep the feeds loading past LoadingFor.
+func TestStoreUnansweredCheckStopsLoading(t *testing.T) {
+	clock := newTestClock()
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer srv.Close()
+	defer close(release)
+	s := withClock(NewStore(Config{Hub: func() (Hub, bool) {
+		return Hub{Origin: srv.URL, Token: "rhc_test", Client: srv.Client()}, true
+	}}), clock)
+	defer s.Close()
+	s.Snapshot()
+	clock.add(s.cfg.LoadingFor)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		got := s.Snapshot()
+		if got.KEVStatus.State == StateUnavailable && got.KEVStatus.Error == waitAnswer {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%+v", got.KEVStatus)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

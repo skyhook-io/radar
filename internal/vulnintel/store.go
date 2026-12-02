@@ -1,6 +1,7 @@
 package vulnintel
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -79,6 +80,11 @@ type Config struct {
 	Poll       time.Duration
 	RetryAfter time.Duration
 	Wait       time.Duration
+	// LoadingFor is how long a feed without a copy may read as loading.
+	// Past it the feed reads as unavailable, with why, while the store
+	// keeps asking on its own schedule: a tunnel that never connects or a
+	// Radar Cloud that never answers must not keep a page waiting.
+	LoadingFor time.Duration
 	clock      func() time.Time
 }
 
@@ -92,6 +98,10 @@ type Store struct {
 	start sync.Once
 	stop  context.CancelFunc
 	done  chan struct{}
+
+	// created is when the store was made, about when Radar started;
+	// started when the first Snapshot started the loop.
+	created, started time.Time
 
 	mu        sync.RWMutex
 	kev, epss feed
@@ -111,6 +121,12 @@ type feed struct {
 	// loadedAt is Radar Cloud's LoadedAt for the copy in use.
 	loadedAt *time.Time
 	decode   func(io.Reader) (any, error)
+	// wait is why a feed without a copy is still loading, its error once
+	// loading has lasted LoadingFor. noHub counts that time from when the
+	// store was made rather than from the first read: the tunnel has had
+	// since Radar started to connect.
+	wait  string
+	noHub bool
 }
 
 // NewStore returns a store that hasn't asked for anything yet.
@@ -124,13 +140,16 @@ func NewStore(cfg Config) *Store {
 	if cfg.Wait <= 0 {
 		cfg.Wait = 15 * time.Second
 	}
+	if cfg.LoadingFor <= 0 {
+		cfg.LoadingFor = 30 * time.Second
+	}
 	if cfg.clock == nil {
 		cfg.clock = time.Now
 	}
 	loading := FeedStatus{State: StateLoading}
-	s := &Store{cfg: cfg, loaded: make(chan struct{}), done: make(chan struct{})}
-	s.kev = feed{name: "kev", status: loading, decode: func(r io.Reader) (any, error) { return DecodeKEV(r) }}
-	s.epss = feed{name: "epss", status: loading, decode: func(r io.Reader) (any, error) { return DecodeEPSS(r) }}
+	s := &Store{cfg: cfg, loaded: make(chan struct{}), done: make(chan struct{}), created: cfg.clock()}
+	s.kev = feed{name: "kev", status: loading, wait: waitAnswer, decode: func(r io.Reader) (any, error) { return DecodeKEV(r) }}
+	s.epss = feed{name: "epss", status: loading, wait: waitAnswer, decode: func(r io.Reader) (any, error) { return DecodeEPSS(r) }}
 	return s
 }
 
@@ -141,8 +160,16 @@ func epssVersion(e *EPSSScores) string {
 	return e.ScoreDate.UTC().Format(time.DateOnly)
 }
 
+// Why a feed is still loading.
+const (
+	waitAnswer  = "Radar Cloud hasn't answered yet"
+	waitConnect = "couldn't reach Radar Cloud: this Radar hasn't connected to it yet"
+	waitCopy    = "Radar Cloud is still loading its copy"
+)
+
 // Snapshot returns the feeds as held so far, starting the loop on the first
-// call.
+// call. A feed that has read as loading for LoadingFor reads as
+// unavailable, with why.
 func (s *Store) Snapshot() Snapshot {
 	s.ensureStarted()
 	s.mu.RLock()
@@ -156,6 +183,14 @@ func (s *Store) Snapshot() Snapshot {
 		f  *feed
 	}{{&snap.KEVStatus, &s.kev}, {&snap.EPSSStatus, &s.epss}} {
 		if p.f.data == nil {
+			since := s.started
+			if p.f.noHub || since.IsZero() {
+				since = s.created
+			}
+			if p.st.State == StateLoading && now.Sub(since) >= s.cfg.LoadingFor {
+				p.st.State = StateUnavailable
+				p.st.Error = cmp.Or(p.st.Error, p.f.wait)
+			}
 			continue
 		}
 		// Old on Radar Cloud, or Radar Cloud unreachable for as long.
@@ -187,6 +222,9 @@ func (s *Store) Close() {
 
 func (s *Store) ensureStarted() {
 	s.start.Do(func() {
+		s.mu.Lock()
+		s.started = s.cfg.clock()
+		s.mu.Unlock()
 		ctx, cancel := context.WithCancel(context.Background())
 		s.stop = cancel
 		go s.run(ctx)
@@ -223,8 +261,10 @@ const statusPath = "/api/agent/vulnerability-intel"
 func (s *Store) check(ctx context.Context) time.Duration {
 	hub, ok := s.cfg.Hub()
 	if !ok || hub.Origin == "" || hub.Token == "" || hub.Client == nil {
+		s.waiting(waitConnect, true)
 		return s.cfg.Wait
 	}
+	s.waiting(waitAnswer, false)
 	resp, err := s.get(ctx, hub, statusPath, "")
 	if err != nil {
 		s.fail(fmt.Sprintf("couldn't reach Radar Cloud: %v", err))
@@ -326,6 +366,9 @@ func (s *Store) apply(ctx context.Context, hub Hub, f *feed, remote remoteFeed) 
 		f.loadedAt = remote.Status.LoadedAt
 	}
 	st := remote.Status
+	if st.State == StateLoading {
+		f.wait = waitCopy
+	}
 	if f.data != nil {
 		// Radar Cloud's status describes its own copy; describe the one in
 		// use here, which differs when a download failed.
@@ -353,6 +396,7 @@ func (s *Store) apply(ctx context.Context, hub Hub, f *feed, remote remoteFeed) 
 		// Known exploited filter waits for it rather than giving up.
 		if f.data == nil {
 			st.State = StateLoading
+			f.wait = waitCopy
 		}
 		result = applySoon
 	case fetchErr != nil:
@@ -387,6 +431,15 @@ func (s *Store) fetch(ctx context.Context, hub Hub, f *feed, held string) (any, 
 		return nil, "", errNotLoaded
 	}
 	return nil, "", fmt.Errorf("Radar Cloud answered HTTP %d", resp.StatusCode)
+}
+
+// waiting records why both feeds wait.
+func (s *Store) waiting(why string, noHub bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, f := range []*feed{&s.kev, &s.epss} {
+		f.wait, f.noHub = why, noHub
+	}
 }
 
 // fail records a failed check on both feeds: each keeps its copy, and one
