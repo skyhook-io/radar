@@ -69,7 +69,7 @@
         "podLogs": { "type": "boolean" },
         "portForward": { "type": "boolean" },
         "selfUpgrade": { "type": "boolean", "description": "Allow Radar Cloud organization owners to trigger in-app upgrades." },
-        "traffic": { "type": "boolean", "description": "Read access to hubble-relay-client-certs for Hubble TLS." },
+        "traffic": { "type": "boolean", "description": "Read access to the hubble-relay-client-certs and whisker-backend-key-pair Secrets, the client certificates for Hubble and Calico Goldmane." },
         "metrics": { "type": "boolean", "description": "Read metrics.k8s.io for CPU/memory widgets." },
         "crdGroups": {
           "type": "object",

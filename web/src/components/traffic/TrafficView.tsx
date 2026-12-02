@@ -20,15 +20,21 @@ import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
-import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
+import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, collapseInternetFlows, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
 
 // Where a warning about which cluster the traffic belongs to points: how the map
 // keeps to this cluster in a shared metrics store, and how to set its label.
 const CLUSTER_SCOPE_DOCS_URL = 'https://github.com/skyhook-io/radar/blob/main/docs/configuration.md#traffic-map-in-a-shared-metrics-store'
 
-function ClusterScopeDocsLink() {
+// The docs a flows warning points to: the source's own, else the cluster-scope
+// docs when the warning is about which cluster the traffic belongs to.
+function flowsWarningDocsUrl(data: { warningDocsUrl?: string; warningClusterScope?: boolean } | undefined): string | undefined {
+  return data?.warningDocsUrl || (data?.warningClusterScope ? CLUSTER_SCOPE_DOCS_URL : undefined)
+}
+
+function WarningDocsLink({ href }: { href: string }) {
   return (
-    <a className="text-xs text-accent hover:underline" href={CLUSTER_SCOPE_DOCS_URL} target="_blank" rel="noopener noreferrer">
+    <a className="text-xs text-accent hover:underline" href={href} target="_blank" rel="noopener noreferrer">
       How to fix this
     </a>
   )
@@ -540,12 +546,13 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   // a hiccup, so retrying it is all cost and no progress.
   const warningRetriable = warningRetries(flowsData?.warningKind)
   const coverage = coverageLabel(flowsData?.coveredSince, flowsData?.timestamp)
+  const warningDocsHref = flowsWarningDocsUrl(flowsData)
   const flowsWarning = flowsData?.warning ? (
     <AlertBanner
       variant="warning"
       title={warningBannerTitle(flowsData.warningKind)}
       message={flowsData.warning}
-      action={flowsData.warningClusterScope ? <ClusterScopeDocsLink /> : undefined}
+      action={warningDocsHref ? <WarningDocsLink href={warningDocsHref} /> : undefined}
     />
   ) : null
 
@@ -898,51 +905,9 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   }, [graphInputFlows, aggregateExternal, detectServices])
 
   // Collapse inbound internet traffic (external sources → internal destinations)
-  const internetCollapsedFlows = useMemo<GraphFlow[]>(() => {
-    if (!collapseInternet) return processedFlows
-
-    // Group flows where external sources connect to internal destinations
-    const internetFlowsMap = new Map<string, GraphFlow>() // destKey -> aggregated flow
-    const nonInternetFlows: GraphFlow[] = []
-
-    processedFlows.forEach(flow => {
-      const sourceIsExternal = isExternal(flow.source.kind)
-      const destIsInternal = !isExternal(flow.destination.kind)
-
-      // Only collapse external → internal flows (inbound internet traffic)
-      if (sourceIsExternal && destIsInternal) {
-        // Key on destination + port, and on whether the direction is known: this
-        // collapse merges genuinely different external clients, so one of them
-        // arriving unoriented must not take the arrowhead off another's traffic.
-        const orientation = flow.directionUnknown ? '|u' : '|o'
-        const destKey = flow.destination.namespace
-          ? `${flow.destination.namespace}/${flow.destination.name}:${flow.port}${orientation}`
-          : `${flow.destination.name}:${flow.port}${orientation}`
-
-        const existing = internetFlowsMap.get(destKey)
-        if (existing) {
-          mergeFlowVolume(existing, flow)
-          mergeRawPairs(existing, flow)
-          mergeEdgePortInto(existing, flow)
-        } else {
-          // Create new "Internet" → destination flow
-          internetFlowsMap.set(destKey, {
-            ...flow,
-            rawPairs: [...(flow.rawPairs ?? [])],
-            source: {
-              name: 'Internet',
-              namespace: '',
-              kind: 'Internet',
-            },
-          })
-        }
-      } else {
-        nonInternetFlows.push(flow)
-      }
-    })
-
-    return [...nonInternetFlows, ...Array.from(internetFlowsMap.values())]
-  }, [processedFlows, collapseInternet])
+  const internetCollapsedFlows = useMemo<GraphFlow[]>(
+    () => (collapseInternet ? collapseInternetFlows(processedFlows) : processedFlows),
+    [processedFlows, collapseInternet])
 
   // When grouping addons:
   // 1. Aggregate internet → addon into single edge to group
@@ -1612,7 +1577,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                 onShowSystem={() => setHideSystem(false)}
                 onSwitchNamespace={onSetNamespaces && !namespaceLocked && focus.namespace ? () => onSetNamespaces([focus.namespace!]) : undefined}
                 warning={flowsData.warning}
-                warningClusterScope={flowsData.warningClusterScope}
+                warningDocsUrl={warningDocsHref}
                 onLeave={() => setFocus(null)}
               />
             </div>
@@ -1663,7 +1628,7 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
                   icon={AlertTriangle}
                   headline={emptyWarningHeadline(flowsData.warningKind)}
                   body={flowsData.warning}
-                  action={flowsData.warningClusterScope ? <ClusterScopeDocsLink /> : undefined}
+                  action={warningDocsHref ? <WarningDocsLink href={warningDocsHref} /> : undefined}
                   className="max-w-md"
                 />
               ) : (
@@ -1693,14 +1658,14 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
  * one of them means the workload is quiet: Radar may have hidden its traffic,
  * or never fetched it.
  */
-function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsideNamespaces, window, onShowAll, onShowSystem, onSwitchNamespace, warning, warningClusterScope, onLeave }: {
+function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsideNamespaces, window, onShowAll, onShowSystem, onSwitchNamespace, warning, warningDocsUrl, onLeave }: {
   focus: TrafficFocus
   /** Hide System is on: traffic with system namespaces was never fetched. */
   hideSystem: boolean
   /** The fetch's own warning: with it, absence is not proof of quiet. */
   warning?: string
-  /** The warning is about which cluster the traffic belongs to. */
-  warningClusterScope?: boolean
+  /** Docs that explain how to fix what the warning describes. */
+  warningDocsUrl?: string
   hiddenByFilters: boolean
   systemHidden: boolean
   outsideNamespaces: boolean
@@ -1753,7 +1718,7 @@ function FocusNotFound({ focus, hiddenByFilters, systemHidden, hideSystem, outsi
           >
             Leave focus
           </button>
-          {warningClusterScope && <ClusterScopeDocsLink />}
+          {warningDocsUrl && <WarningDocsLink href={warningDocsUrl} />}
         </div>
       }
       className="max-w-md"
