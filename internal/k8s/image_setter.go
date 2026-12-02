@@ -127,9 +127,9 @@ func imageFieldOwnersForNames(managedFields []metav1.ManagedFieldsEntry, contain
 }
 
 // ownedContainerImages walks a decoded FieldsV1 tree for
-// spec.template.spec.containers[name=X].image. An ancestor leaf (a node with
-// no child keys other than ".") owns every field beneath it, so allOwned is
-// true when an ancestor of the containers list is a leaf.
+// spec.template.spec.containers[name=X].image. An empty ancestor node owns
+// every field beneath it (so allOwned is true), whereas a node containing "."
+// marks only ownership of the node's own existence, not its children.
 func ownedContainerImages(root map[string]any, want map[string]struct{}) (allOwned bool, matched []string) {
 	node := root
 	for _, key := range []string{"f:spec", "f:template", "f:spec", "f:containers"} {
@@ -174,12 +174,7 @@ func ownedContainerImages(root map[string]any, want map[string]struct{}) (allOwn
 }
 
 func isFieldsLeaf(node map[string]any) bool {
-	for k := range node {
-		if k != "." {
-			return false
-		}
-	}
-	return true
+	return len(node) == 0
 }
 
 func laterOwner(at *time.Time, manager string, than *ImageFieldOwner) bool {

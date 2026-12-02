@@ -238,3 +238,51 @@ func TestResourceCache_CapturesImageSetByAndCleansOnDelete(t *testing.T) {
 	}
 	t.Fatalf("WorkloadImageSetBy was not cleaned after Deployment delete: %+v", cache.WorkloadImageSetBy(cached.UID, cached.ResourceVersion))
 }
+
+func TestImageFieldManager_DotOwnershipIsNotLeaf(t *testing.T) {
+	t0 := time.Date(2026, 11, 30, 9, 0, 0, 0, time.UTC)
+	t1 := t0.Add(5 * time.Minute)
+
+	// One manager owns only "." of the container element (its existence, not
+	// its children) with a newer timestamp; another owns f:image.
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api",
+			UID:       "dep-dot-uid",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				testManagedEntry("argocd-controller", metav1.ManagedFieldsOperationApply, t0,
+					`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"app\"}":{"f:image":{}}}}}}}`, ""),
+				testManagedEntry("hpa-or-mutator", metav1.ManagedFieldsOperationApply, t1,
+					`{"f:spec":{"f:template":{"f:spec":{"f:containers":{"k:{\"name\":\"app\"}":{".":{}}}}}}}`, ""),
+			},
+		},
+		Spec: appsv1.DeploymentSpec{
+			Template: corev1.PodTemplateSpec{
+				Spec: corev1.PodSpec{Containers: []corev1.Container{{Name: "app", Image: "ghcr.io/acme/api:v1"}}},
+			},
+		},
+	}
+
+	got := ImageFieldManager(dep, "app")
+	if got == nil || got.Manager != "argocd-controller" {
+		t.Fatalf("ImageFieldManager = %+v, want argocd-controller (manager owning only '.' must not claim f:image)", got)
+	}
+
+	// Ancestor owning only "." (existence) also must not claim all children.
+	dotAncestor := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "prod",
+			Name:      "api",
+			UID:       "dep-dot-anc",
+			ManagedFields: []metav1.ManagedFieldsEntry{
+				testManagedEntry("creator", metav1.ManagedFieldsOperationApply, t1,
+					`{"f:spec":{"f:template":{".":{}}}}`, ""),
+			},
+		},
+		Spec: dep.Spec,
+	}
+	if got := ImageFieldManager(dotAncestor, "app"); got != nil {
+		t.Fatalf("ImageFieldManager for '.'-only ancestor = %+v, want nil", got)
+	}
+}
