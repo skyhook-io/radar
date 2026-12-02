@@ -343,6 +343,13 @@ tests:
             apiGroups: ["argoproj.io"]
             resources: ["applications"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
+      - documentIndex: 4
+        contains:
+          path: rules
+          content:
+            apiGroups: ["kustomize.toolkit.fluxcd.io"]
+            resources: ["kustomizations"]
+            verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:patch"]
 
   - it: gitops binds Argo CD and Flux actions in the GitOps namespaces (bindings)
     template: templates/clusterrole-impersonation.yaml
@@ -377,6 +384,13 @@ tests:
             apiGroups: [""]
             resources: ["pods/eviction"]
             verbs: ["impersonate-on:user-info:get", "impersonate-on:user-info:create"]
+      - documentIndex: 0
+        contains:
+          path: rules
+          content:
+            apiGroups: [""]
+            resources: ["pods"]
+            verbs: ["impersonate-on:user-info:list"]
       - documentIndex: 0
         contains:
           path: rules
@@ -589,7 +603,7 @@ tests:
           content: {name: RADAR_IMPERSONATION_MODE, value: legacy}
       - notContains:
           path: spec.template.spec.containers[0].env
-          content: {name: RADAR_IMPERSONATION_PROFILE, value: read}
+          content: {name: RADAR_IMPERSONATION_PROFILE}
           any: true
 
   - it: sets no impersonation env without sign-in or cloud

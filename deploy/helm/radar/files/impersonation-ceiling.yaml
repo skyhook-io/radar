@@ -173,8 +173,21 @@ read:
       verbs: [get, list]
       collection: argo
     # GitOps capabilities and destination (internal/server/gitops_capabilities.go:193,211).
-    - groups: ["source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io"]
-      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets", "kustomizations", "helmreleases", "alerts"]
+    # One rule per group: RBAC grants every group x resource pair in a rule.
+    - groups: ["source.toolkit.fluxcd.io"]
+      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets"]
+      verbs: [get]
+      collection: flux
+    - groups: ["kustomize.toolkit.fluxcd.io"]
+      resources: ["kustomizations"]
+      verbs: [get]
+      collection: flux
+    - groups: ["helm.toolkit.fluxcd.io"]
+      resources: ["helmreleases"]
+      verbs: [get]
+      collection: flux
+    - groups: ["notification.toolkit.fluxcd.io"]
+      resources: ["alerts"]
       verbs: [get]
       collection: flux
     # RayCluster pods tab (internal/server/raycluster_pods.go:45).
@@ -195,8 +208,12 @@ read:
       collection: velero
     # CNPG tabs, report and capabilities (internal/cnpg/report.go:276,374,
     # internal/cnpg/actions.go:721,978,1081, internal/cnpg/cluster_ha.go:407).
-    - groups: ["postgresql.cnpg.io", "barmancloud.cnpg.io"]
-      resources: ["clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums", "objectstores"]
+    - groups: ["postgresql.cnpg.io"]
+      resources: ["clusters", "backups", "scheduledbackups", "poolers", "databases", "publications", "subscriptions", "failoverquorums"]
+      verbs: [get, list]
+      collection: cloudnativePg
+    - groups: ["barmancloud.cnpg.io"]
+      resources: ["objectstores"]
       verbs: [get, list]
       collection: cloudnativePg
 
@@ -284,16 +301,33 @@ tiers:
       resources: ["applications"]
       verbs: [get, patch]
       collection: argo
-    - groups: ["source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io", "notification.toolkit.fluxcd.io"]
-      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets", "kustomizations", "helmreleases", "alerts"]
+    - groups: ["source.toolkit.fluxcd.io"]
+      resources: ["gitrepositories", "ocirepositories", "helmrepositories", "helmcharts", "buckets"]
+      verbs: [get, patch]
+      collection: flux
+    - groups: ["kustomize.toolkit.fluxcd.io"]
+      resources: ["kustomizations"]
+      verbs: [get, patch]
+      collection: flux
+    - groups: ["helm.toolkit.fluxcd.io"]
+      resources: ["helmreleases"]
+      verbs: [get, patch]
+      collection: flux
+    - groups: ["notification.toolkit.fluxcd.io"]
+      resources: ["alerts"]
       verbs: [get, patch]
       collection: flux
   # Cluster-wide. Cordon, uncordon (pkg/k8score/node_ops.go:82,96,122) and
-  # drain's evictions in every namespace (pkg/k8score/node_ops.go:360).
+  # drain's evictions in every namespace (pkg/k8score/node_ops.go:360). Drain
+  # lists the node's pods across all namespaces (pkg/k8score/node_ops.go:127,284),
+  # which the read role can't grant when bound only in rbac.namespaces.
   nodes:
     - groups: [""]
       resources: ["nodes"]
       verbs: [patch]
+    - groups: [""]
+      resources: ["pods"]
+      verbs: [list]
     - groups: [""]
       resources: ["pods/eviction"]
       verbs: [create]
@@ -379,6 +413,9 @@ namespacedTypes:
   - secrets
   - serviceaccounts
   - controllerrevisions.apps
+  - leasecandidates.coordination.k8s.io
+  - workloads.scheduling.k8s.io
+  - podgroups.scheduling.k8s.io
   - localsubjectaccessreviews.authorization.k8s.io
   - leases.coordination.k8s.io
   - endpointslices.discovery.k8s.io
