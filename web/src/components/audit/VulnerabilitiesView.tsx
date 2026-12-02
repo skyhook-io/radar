@@ -221,6 +221,9 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
   const workloadFolds = !!workload && (view === 'image' || view === 'workload') && severities.length === 0 && !fixableOnly && !(exposedOnly && !!exposure) && !(eolOnly && eolCount !== undefined) && query === '' &&
     ((data.unscanned ?? []).length > 0 || (data.clean ?? []).length > 0 || (data.cleanWorkloads ?? []).length > 0)
   const rows = view === 'cve' ? data.cves ?? [] : view === 'workload' ? data.workloads ?? [] : view === 'fix' ? data.fixes ?? [] : data.images ?? []
+  // The clean fold lists the scanned images (or workloads) the filters keep
+  // that have no reported CVEs: they match too.
+  const cleanMatches = cleanCount(data, view)
 
   // With nothing scanned or readable there are no counts to show or filter.
   const known = findingsCertainty(data) !== 'unknown'
@@ -340,7 +343,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
           data={data}
           view={view}
           matches={filtered && known && data.view === view ? {
-            count: rows.length + (data.coverage.rowsOmitted ?? 0),
+            count: rows.length + (data.coverage.rowsOmitted ?? 0) + cleanMatches,
             // Every filter lives in the URL; the view and the namespace scope aren't filters.
             onClear: clearFilters,
           } : undefined}
@@ -358,7 +361,7 @@ export function VulnerabilitiesView({ namespaces, onNavigateToResource }: Vulner
           <EmptyState
             tone="neutral"
             icon={ShieldAlert}
-            headline={emptyHeadline(view, filtered, data, workloadFolds ? workload : null)}
+            headline={emptyHeadline(view, filtered, data, workloadFolds ? workload : null, cleanMatches)}
             action={filtered && !workloadFolds ? <button type="button" onClick={clearFilters} className="btn-secondary px-3 py-1.5 text-xs font-medium">Clear filters</button> : undefined}
             body={filtered && !workloadFolds ? undefined : data.summary.imagesScanned === 0 && data.summary.imagesUnscanned > 0 ? 'Trivy Operator scans each workload shortly after it starts. If nothing appears within a few minutes, check that it is running and that its target namespaces include these. The images waiting for a report are listed below.' : undefined}
           />
@@ -440,13 +443,18 @@ function PageMenu({ params, cluster, columns: columnChoices, onToggleColumn, fil
   return <RowActionMenu compact={false} ariaLabel="More actions" items={items} />
 }
 
-function emptyHeadline(view: VulnerabilityView, filtered: boolean, data: VulnerabilitiesResponse, workload: { name: string } | null): string {
+function emptyHeadline(view: VulnerabilityView, filtered: boolean, data: VulnerabilitiesResponse, workload: { name: string } | null, cleanMatches: number): string {
   // Narrowed to one workload, the folds below say what it runs.
   if (workload && (data.unscanned ?? []).length > 0) {
     const scanned = (data.clean ?? []).length > 0 || (data.cleanWorkloads ?? []).length > 0
     return scanned ? `No reported CVEs for ${workload.name}, and not every image it runs is scanned yet` : `No report yet for the images ${workload.name} runs`
   }
   if (workload && ((data.clean ?? []).length > 0 || (data.cleanWorkloads ?? []).length > 0)) return `No CVEs reported for ${workload.name}`
+  if (filtered && cleanMatches > 0) {
+    return view === 'image'
+      ? `None of the ${cleanMatches} matching ${cleanMatches === 1 ? 'image has' : 'images have'} a reported CVE`
+      : `None of the ${cleanMatches} matching ${cleanMatches === 1 ? 'workload runs' : 'workloads run'} an image with a reported CVE`
+  }
   if (filtered) return 'Nothing matches these filters'
   const s = data.summary
   if (!readsComplete(data.coverage) && totalFindings(s.counts) === 0 && s.imagesClean === 0) return 'No findings could be read in this scope'
@@ -1155,12 +1163,19 @@ function WorkloadFindings({ workload }: { workload: VulnerabilityWorkload }) {
   )
 }
 
+// How many scanned images (By image) or workloads (By workload) the clean
+// fold lists, those past the answer's cap included; 0 in the other views.
+function cleanCount(data: VulnerabilitiesResponse, view: VulnerabilityView): number {
+  const listed = view === 'image' ? (data.clean ?? []).length : view === 'workload' ? (data.cleanWorkloads ?? []).length : 0
+  return listed === 0 ? 0 : listed + (data.coverage.cleanOmitted ?? 0)
+}
+
 // Scanned and clean, folded away so the rows are the ones that need work.
 function CleanList({ data, view, onOpen }: { data: VulnerabilitiesResponse; view: VulnerabilityView; onOpen: (w: VulnerabilityWorkloadRef) => void }) {
   const images = view === 'image' ? data.clean ?? [] : []
   const workloads = view === 'workload' ? data.cleanWorkloads ?? [] : []
-  if (images.length + workloads.length === 0) return null
-  const count = images.length + workloads.length + (data.coverage.cleanOmitted ?? 0)
+  const count = cleanCount(data, view)
+  if (count === 0) return null
   return (
     <div className="shrink-0 rounded-lg border border-theme-border bg-theme-surface">
       <Disclosure
