@@ -26,7 +26,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { AlertBanner } from '../ui/drawer-components'
 import { DialogPortal } from '../ui/DialogPortal'
 import type { AccessReason, DeleteAccess, ImpersonationCapability, SelectedResource, WorkloadRevision } from '../../types'
-import { deniedAccessCopy, radarCapabilityCopy } from '../../utils/access-reason'
+import { accessReasonCopy, deniedAccessCopy, isRadarAccessReason, radarCapabilityCopy } from '../../utils/access-reason'
 import type { RadarUpgradeRequirement } from '../../types/fetch-error'
 import { displayKindName } from '../ui/drawer-components'
 import { getDefaultContainerName, getDefaultLogContainerName, getExecContainerNames, getInitContainerNames, getLogContainerNames } from '../resources/resource-utils'
@@ -124,6 +124,8 @@ interface ResourceActionsBarProps {
   impersonation?: ImpersonationCapability
   /** Capabilities.reasons for this resource's namespace; a Radar-side reason disables the matching action with its copy. */
   capabilityReasons?: Record<string, AccessReason>
+  /** Per-action reasons that override capabilityReasons, for a workload whose actions target more than itself (a Rollout's workloadRef). */
+  workloadActionReasons?: Partial<Record<'setImage' | 'restart' | 'rollback', AccessReason>>
   cascadeDependents?: CascadeDependent[]
   cascadeLoading?: boolean
   onDeletePreviewOpenChange?: (open: boolean) => void
@@ -254,7 +256,7 @@ export function ResourceActionsBar({
   canExec, canViewLogs, canPortForward,
   onOpenTerminal, onOpenLogs: openLogs, onOpenWorkloadLogs: openWorkloadLogs, replicaSetLogs, onCopyCommand,
   renderPortForward,
-  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
+  onDelete, isDeleting, deleteAccess, impersonation, capabilityReasons, workloadActionReasons, onDeletePreviewOpenChange, cascadeDetail, cascadeDependents, cascadeLoading, cascadeRootResolved, cascadePreviewFailed,
   onRestart, isRestarting, resourceActionAdapter,
   onPauseDeployment, onResumeDeployment, isPausingDeployment, isResumingDeployment,
   onLoadImages, onSetImages, isSettingImages, imageOwnership,
@@ -412,6 +414,13 @@ export function ResourceActionsBar({
   const radarBlocked = (key: string | undefined) =>
     key ? radarCapabilityCopy({ reasons: capabilityReasons, impersonation }, key) : undefined
   const workloadWriteBlocked = radarBlocked(WORKLOAD_WRITE_KEYS[kind])
+  const workloadActionBlocked = (action: 'setImage' | 'restart' | 'rollback') => {
+    const reason = workloadActionReasons?.[action]
+    return (isRadarAccessReason(reason) ? accessReasonCopy(reason, impersonation) : undefined) ?? workloadWriteBlocked
+  }
+  const setImageBlocked = workloadActionBlocked('setImage')
+  const restartBlocked = workloadActionBlocked('restart')
+  const rollbackBlocked = workloadActionBlocked('rollback')
   const cronTriggerBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.createJobs') : undefined
   const cronSuspendBlocked = kind === 'cronjobs' ? radarBlocked('workloadWrites.cronJobs') : undefined
   const submitBlocked = isWorkflowTemplate ? radarBlocked('workloadWrites.createWorkflows') : undefined
@@ -634,11 +643,11 @@ export function ResourceActionsBar({
       {supportsWorkloadActions && (
         <>
           {onLoadImages && onSetImages && !data?.metadata?.deletionTimestamp && (
-            <Tooltip content={workloadWriteBlocked} disabled={!workloadWriteBlocked} delay={150}>
+            <Tooltip content={setImageBlocked} disabled={!setImageBlocked} delay={150}>
               <button
                 onClick={() => setShowSetImage(true)}
-                disabled={!!workloadWriteBlocked}
-                aria-label={blockedLabel('set image', workloadWriteBlocked)}
+                disabled={!!setImageBlocked}
+                aria-label={blockedLabel('set image', setImageBlocked)}
                 className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <Box className="w-3.5 h-3.5" />
@@ -648,10 +657,10 @@ export function ResourceActionsBar({
           )}
           {onRestart && (
             <>
-              <Tooltip content={workloadWriteBlocked ?? supportUnknownReason} disabled={!restartUnknown && !workloadWriteBlocked} delay={150}>
+              <Tooltip content={restartBlocked ?? supportUnknownReason} disabled={!restartUnknown && !restartBlocked} delay={150}>
                 <button
                   onClick={() => {
-                    if (restartUnknown || workloadWriteBlocked) return
+                    if (restartUnknown || restartBlocked) return
                     if (restartMode === 'd4' && restartActionId) {
                       const subjectKind = displayKindName(resource.kind, data?.kind)
                       startReviewedAction({
@@ -672,8 +681,8 @@ export function ResourceActionsBar({
                       uid: data?.metadata?.uid,
                     })
                   }}
-                  disabled={effectiveRestarting || restartUnknown || !!workloadWriteBlocked}
-                  aria-label={blockedLabel('restart', workloadWriteBlocked)}
+                  disabled={effectiveRestarting || restartUnknown || !!restartBlocked}
+                  aria-label={blockedLabel('restart', restartBlocked)}
                   aria-busy={effectiveRestarting}
                   aria-describedby={restartUnknown ? supportUnknownId : undefined}
                   className="flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium btn-brand-muted rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
@@ -716,14 +725,14 @@ export function ResourceActionsBar({
             />
           )}
           {isRollbackKind && onRollback && (
-            <Tooltip content={workloadWriteBlocked ?? (hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists')} delay={150}>
+            <Tooltip content={rollbackBlocked ?? (hasMultipleRevisions ? 'View revision history and rollback' : 'Only one revision exists')} delay={150}>
               <button
                 onClick={() => setShowRevisions(true)}
-                disabled={!hasMultipleRevisions || !!workloadWriteBlocked}
-                aria-label={blockedLabel('roll back', workloadWriteBlocked)}
+                disabled={!hasMultipleRevisions || !!rollbackBlocked}
+                aria-label={blockedLabel('roll back', rollbackBlocked)}
                 className={clsx(
                   "flex items-center gap-1.5 px-2 py-1.5 text-xs font-medium rounded-lg transition-colors",
-                  hasMultipleRevisions && !workloadWriteBlocked
+                  hasMultipleRevisions && !rollbackBlocked
                     ? "text-white bg-amber-600 hover:bg-amber-700"
                     : "text-theme-text-disabled bg-theme-elevated"
                 )}

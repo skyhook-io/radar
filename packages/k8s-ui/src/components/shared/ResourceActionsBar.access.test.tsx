@@ -78,6 +78,14 @@ describe('Restart gating', () => {
     expect(restart(container).disabled).toBe(false)
     cleanup()
   })
+
+  it('takes a per-action reason when the namespace allows the workload itself', () => {
+    const data = { apiVersion: 'argoproj.io/v1alpha1', kind: 'Rollout', metadata: { name: 'web', namespace: 'shop', uid: 'u1' }, spec: {} }
+    const { container, cleanup } = mount({ kind: 'rollouts', data, extra: { workloadActionReasons: { restart: 'radar_ceiling' } } })
+    expect(restart(container).disabled).toBe(true)
+    expect(restart(container).getAttribute('aria-label')).toBe("Can't restart: Not enabled for Radar on this cluster")
+    cleanup()
+  })
 })
 
 describe('Workload actions the ceiling refuses', () => {

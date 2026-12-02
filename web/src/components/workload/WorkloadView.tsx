@@ -515,6 +515,7 @@ function useActionsBarProps(
     // Until the namespace answer arrives, the cluster-wide reasons would wrongly
     // disable actions the namespace allows.
     capabilityReasons: workloadWritesPending ? undefined : nsCaps.reasons,
+    workloadActionReasons: isRollout ? rolloutCapabilities?.reasons : undefined,
     onDeletePreviewOpenChange: setDeletePreviewOpen,
     cascadeDetail: cascadePreview,
     cascadeDependents: cascadePreview?.dependents,

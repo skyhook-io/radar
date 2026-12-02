@@ -269,6 +269,15 @@ func TestImpersonationProbe(t *testing.T) {
 		t.Fatalf("probe request not sent: %v", srv.seen())
 	}
 
+	// A server error or throttling says nothing about the ceiling.
+	for _, code := range []int{http.StatusInternalServerError, http.StatusTooManyRequests} {
+		srv.probeStatus.Store(int32(code))
+		probeImpersonation(context.Background(), base)
+		if s := impersonationProbeEntryFor(base).state; s.Available == nil || !*s.Available {
+			t.Fatalf("HTTP %d settled availability: %+v", code, s)
+		}
+	}
+
 	srv.probeStatus.Store(http.StatusForbidden)
 	probeImpersonation(context.Background(), base)
 	state = impersonationProbeEntryFor(base).state

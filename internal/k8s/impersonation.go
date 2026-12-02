@@ -428,12 +428,12 @@ func (e *impersonationProbeEntry) dueLocked(now time.Time) bool {
 }
 
 // probeImpersonation impersonates the probe identity and creates a
-// SelfSubjectReview. Any answer from the API server settles availability: a
-// success means constrained impersonation works through the ceiling, and a
-// refusal or other error status means it doesn't (on a cluster without the
-// feature, the request falls back to the plain impersonate verb the chart no
-// longer grants). A request that got no answer at all leaves the previous
-// state and is retried sooner.
+// SelfSubjectReview. A success means constrained impersonation works through
+// the ceiling, and a refusal or other client error means it doesn't (on a
+// cluster without the feature, the request falls back to the plain
+// impersonate verb the chart no longer grants). No answer, a server error or
+// throttling says nothing about the ceiling: it leaves the previous state and
+// is retried sooner.
 func probeImpersonation(ctx context.Context, base *rest.Config) {
 	e := impersonationProbeEntryFor(base)
 	e.mu.Lock()
@@ -474,7 +474,7 @@ func runImpersonationProbe(ctx context.Context, base *rest.Config) (Impersonatio
 		return ImpersonationAvailability{Available: &yes, CheckedAt: now}, true
 	}
 	var status apierrors.APIStatus
-	if !errors.As(err, &status) {
+	if !errors.As(err, &status) || status.Status().Code >= 500 || status.Status().Code == http.StatusTooManyRequests {
 		log.Printf("[auth] Constrained impersonation check got no answer: %v", err)
 		return ImpersonationAvailability{}, false
 	}
