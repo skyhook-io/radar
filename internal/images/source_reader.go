@@ -1102,7 +1102,7 @@ func sourceCacheKey(ref name.Reference, platform v1.Platform, platformAssumed, s
 }
 
 func shouldTryNextCredential(c credential, res sourceFetchResult) bool {
-	if res.failureReason == SourceUnknownAuthRequired || res.failureReason == SourceUnknownImageNotFound {
+	if refusedCredential(res) {
 		return true
 	}
 	if c.id() == "anonymous" && res.failureReason == SourceUnknownRateLimited {
@@ -1154,6 +1154,10 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 		provenanceStatus: ProvenanceNotChecked,
 		failureReason:    SourceUnknownUnavailable,
 	}
+	// A later credential refused (often a stale login) says nothing about an
+	// image anonymous callers can pull once the limit lifts, and its failure
+	// is cached far longer than the rate-limit backoff.
+	var rateLimited *sourceFetchResult
 
 	for _, c := range creds {
 		cacheKey := sourceCacheKey(g.ref, g.platform, g.platformAssumed, strictPolicy, c)
@@ -1185,6 +1189,7 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 			}
 			lastFailure = rl
 			if shouldTryNextCredential(c, rl) {
+				rateLimited = &rl
 				continue
 			}
 			return rl
@@ -1210,9 +1215,19 @@ func (r *SourceReader) fetchGroup(ctx context.Context, g *sourceGroup, strictPol
 		if !shouldTryNextCredential(c, res) {
 			return res
 		}
+		if res.failureReason == SourceUnknownRateLimited {
+			rateLimited = &res
+		}
 	}
 
+	if rateLimited != nil && refusedCredential(lastFailure) {
+		return *rateLimited
+	}
 	return lastFailure
+}
+
+func refusedCredential(res sourceFetchResult) bool {
+	return res.failureReason == SourceUnknownAuthRequired || res.failureReason == SourceUnknownImageNotFound
 }
 
 func (r *SourceReader) tryAcquireOutstanding() bool {

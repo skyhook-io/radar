@@ -4347,3 +4347,67 @@ func TestSourceReader_ShortCallerDeadlinePreservesConfigLabelsAndKeepsSharedFetc
 		}
 	})
 }
+
+func TestSourceReader_AnonymousRateLimitNotMaskedByRefusedCredential(t *testing.T) {
+	var enforce atomic.Bool
+	host, rt := newSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if enforce.Load() {
+				switch {
+				case r.Header.Get("Authorization") != "":
+					w.Header().Set("Www-Authenticate", `Basic realm="stale-login"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				case r.URL.Path == "/v2/":
+					w.Header().Set("Www-Authenticate", `Basic realm="stale-login"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				default:
+					w.WriteHeader(http.StatusTooManyRequests)
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	img := makeImageWithConfig(t, map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/public-app",
+		"org.opencontainers.image.revision": "abcdef1234567890abcdef1234567890abcdef12",
+	}, nil, time.Time{})
+	digestRef, _ := pushSingleImage(t, host, "public/app", "v1", img)
+	enforce.Store(true)
+
+	fakeNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	reader := newTestSourceReader(rt)
+	reader.now = func() time.Time { return fakeNow }
+	pod := makePod("prod", "pub-1", "node-1", "app", host+"/public/app:v1", digestRef)
+	secret := makeDockerPullSecret("prod", "stale-cred", "uid-stale", "1", host, "someone", "expired")
+	req := SourceRequest{
+		Pods:     []*corev1.Pod{pod},
+		Platform: amd64Platform,
+		Access: func(context.Context, *corev1.Pod) RegistryAccess {
+			return RegistryAccess{PullSecrets: []*corev1.Secret{secret}}
+		},
+	}
+
+	got := reader.Read(context.Background(), req)
+	if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != SourceUnknownRateLimited {
+		t.Fatalf("anonymous 429 then refused credential got %+v, want %s", got, SourceUnknownRateLimited)
+	}
+
+	// The refused credential's failure is cached for longer than the backoff;
+	// within the backoff it must not replace the rate limit.
+	fakeNow = fakeNow.Add(time.Minute)
+	got = reader.Read(context.Background(), req)
+	if len(got) != 1 || got[0].Unknown == nil || got[0].Unknown.Reason != SourceUnknownRateLimited {
+		t.Fatalf("second read within backoff got %+v, want %s", got, SourceUnknownRateLimited)
+	}
+
+	// Once the backoff ends anonymous is retried live, ahead of the cached refusal.
+	enforce.Store(false)
+	fakeNow = fakeNow.Add(rateLimitBackoff)
+	got = reader.Read(context.Background(), req)
+	if len(got) != 1 || got[0].Unknown != nil || got[0].Source.Revision == nil || got[0].Source.Revision.Value != "abcdef1234567890abcdef1234567890abcdef12" {
+		t.Fatalf("read after backoff got %+v, want anonymous success", got)
+	}
+}
