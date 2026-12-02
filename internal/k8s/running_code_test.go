@@ -2639,24 +2639,29 @@ func TestRunningCodeTracker_NoRollbackOnMixedArchScaleDown(t *testing.T) {
 	})
 	t.Cleanup(tracker.stop)
 
+	digestV1 := testDigest("1")
 	digestAmd := testDigest("a")
 	digestArm := testDigest("b")
+	podV1 := testDeploymentPod("default", "api-v1", "pod-v1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestV1, true)
+	podV1.Spec.NodeName = "node-amd64"
 	podAmd := testDeploymentPod("default", "api-amd", "pod-amd", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestAmd, true)
 	podAmd.Spec.NodeName = "node-amd64"
 	podArm := testDeploymentPod("default", "api-arm", "pod-arm", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestArm, true)
 	podArm.Spec.NodeName = "node-arm64"
 
-	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-amd"}, podAmd, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-v1"}, podV1, nil)
 	synced.Store(true)
 
-	// Arm64 Pod starts running child digest of the same multi-arch image.
+	// Roll out multi-arch v2 across amd64 and arm64; only one RunningCodeChanged row should fire.
 	clock.Advance(time.Minute)
-	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-arm"}, podArm, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-amd"}, podAmd, nil)
 	waitRunningCodeEvents(t, binding, 1)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-arm"}, podArm, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-v1"}, podV1, nil)
 
-	// Scale down arm64 node; only amd64 child digest remains. Must not emit rolled_back.
+	// Scale down the announced amd64 node; only arm64 child digest remains. Must not emit rolled_back.
 	clock.Advance(10 * time.Second)
-	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-arm"}, podArm, nil)
+	tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-amd"}, podAmd, nil)
 
 	clock.Advance(defaultRollbackGrace + 10*time.Second)
 	tracker.flushPendingRollbacks()
@@ -2789,4 +2794,116 @@ func TestRunningCodeTracker_StartupCoreCacheNoRace(t *testing.T) {
 	}()
 	close(start)
 	wg.Wait()
+}
+
+func TestRunningCodeTracker_NoExtraChangeOnMixedArchRolloutOrReschedule(t *testing.T) {
+	prevResolver := SetRunningCodeResolver(nil)
+	t.Cleanup(func() { SetRunningCodeResolver(prevResolver) })
+
+	newMixedArchHarness := func(t *testing.T) (*runningCodeTracker, *timeline.StoreBinding, *atomic.Bool, *testClock) {
+		t.Helper()
+		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 1000}); err != nil {
+			t.Fatalf("InitStore: %v", err)
+		}
+		t.Cleanup(timeline.ResetStore)
+		binding := timeline.CaptureStore()
+
+		controller := true
+		rs := &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default", Name: "api-rs1", UID: "rs-1",
+				OwnerReferences: []metav1.OwnerReference{{
+					APIVersion: "apps/v1", Kind: "Deployment", Name: "api", UID: "dep-api", Controller: &controller,
+				}},
+			},
+		}
+		nodeAmd := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-amd64"},
+			Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
+		}
+		nodeArm := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: "node-arm64"},
+			Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "arm64"}},
+		}
+		core, err := k8score.NewResourceCache(k8score.CacheConfig{
+			Client: fake.NewClientset(rs, nodeAmd, nodeArm),
+			ResourceScopes: map[string]k8score.ResourceScope{
+				"deployments": {Enabled: true},
+				"replicasets": {Enabled: true},
+				"pods":        {Enabled: true},
+				"nodes":       {Enabled: true},
+			},
+		})
+		if err != nil {
+			t.Fatalf("NewResourceCache: %v", err)
+		}
+		t.Cleanup(core.Stop)
+
+		clock := newTestClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+		var synced atomic.Bool
+		tracker := newRunningCodeTrackerWithOptions(&ResourceCache{ResourceCache: core}, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+			now:                   clock.Now,
+			rollbackCheckInterval: 5 * time.Millisecond,
+		})
+		t.Cleanup(func() {
+			tracker.stop()
+			<-tracker.done
+		})
+		return tracker, binding, &synced, clock
+	}
+
+	t.Run("mixed amd64 and arm64 rollout emits a single RunningCodeChanged row", func(t *testing.T) {
+		tracker, binding, synced, clock := newMixedArchHarness(t)
+		digestV1 := testDigest("1")
+		digestV2Amd := testDigest("a")
+		digestV2Arm := testDigest("b")
+
+		podV1 := testDeploymentPod("default", "api-v1", "pod-v1", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v1", "docker-pullable://"+digestV1, true)
+		podV1.Spec.NodeName = "node-amd64"
+		podV2Amd := testDeploymentPod("default", "api-v2-amd", "pod-v2-amd", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestV2Amd, true)
+		podV2Amd.Spec.NodeName = "node-amd64"
+		podV2Arm := testDeploymentPod("default", "api-v2-arm", "pod-v2-arm", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestV2Arm, true)
+		podV2Arm.Spec.NodeName = "node-arm64"
+
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-v1"}, podV1, nil)
+		synced.Store(true)
+
+		clock.Advance(time.Minute)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-v2-amd"}, podV2Amd, nil)
+		waitRunningCodeEvents(t, binding, 1)
+
+		clock.Advance(10 * time.Second)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-v2-arm"}, podV2Arm, nil)
+		time.Sleep(30 * time.Millisecond)
+
+		events := runningCodeRows(t, binding)
+		if len(events) != 1 {
+			t.Fatalf("got %d RunningCodeChanged rows on mixed-arch rollout, want 1: %+v", len(events), events)
+		}
+	})
+
+	t.Run("evicted pod rescheduled on another arch emits no RunningCodeChanged row", func(t *testing.T) {
+		tracker, binding, synced, clock := newMixedArchHarness(t)
+		digestAmd := testDigest("a")
+		digestArm := testDigest("b")
+
+		podAmd := testDeploymentPod("default", "api-amd", "pod-amd", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestAmd, true)
+		podAmd.Spec.NodeName = "node-amd64"
+		podArm := testDeploymentPod("default", "api-arm", "pod-arm", "api-rs1", "rs-1", "api", "ghcr.io/acme/api:v2", "docker-pullable://"+digestArm, true)
+		podArm.Spec.NodeName = "node-arm64"
+
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-amd"}, podAmd, nil)
+		synced.Store(true)
+
+		clock.Advance(time.Minute)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpDelete, UID: "pod-amd"}, podAmd, nil)
+		clock.Advance(10 * time.Second)
+		tracker.observeChange(nil, ResourceChange{Kind: "Pod", Operation: k8score.OpAdd, UID: "pod-arm"}, podArm, nil)
+		time.Sleep(30 * time.Millisecond)
+
+		events := runningCodeRows(t, binding)
+		if len(events) != 0 {
+			t.Fatalf("got %d RunningCodeChanged rows on arch reschedule, want 0: %+v", len(events), events)
+		}
+	})
 }

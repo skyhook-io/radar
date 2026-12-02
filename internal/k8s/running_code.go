@@ -627,6 +627,15 @@ func sameMultiArchImagePlatformSibling(core *k8score.ResourceCache, cs *runningC
 	return okA && okB && (osA != osB || archA != archB)
 }
 
+func sameMultiArchImagePlatformSiblingOfAny(core *k8score.ResourceCache, cs *runningContainerState, candidates []string, digest string) bool {
+	for _, c := range candidates {
+		if sameMultiArchImagePlatformSibling(core, cs, c, digest) {
+			return true
+		}
+	}
+	return false
+}
+
 func snapshotNodePlatform(core *k8score.ResourceCache, pod *corev1.Pod) (osName, arch string, ok bool) {
 	if core == nil || core.Nodes() == nil || pod == nil || pod.Spec.NodeName == "" {
 		return "", "", false
@@ -934,7 +943,10 @@ func (t *runningCodeTracker) applyPodEntriesLocked(podUID types.UID, rootRef Run
 
 		if !baseline {
 			if newDigest != "" && len(previous) > 0 && !slices.Contains(previous, newDigest) {
-				if !reappearedAnnounced {
+				core := t.coreCache.Load()
+				sibling := sameMultiArchImagePlatformSiblingOfAny(core, cs, previous, newDigest) ||
+					sameMultiArchImagePlatformSibling(core, cs, cs.lastAnnounced, newDigest)
+				if !reappearedAnnounced && !sibling {
 					delete(t.pendingRollbacks, rbKey)
 					jobs = append(jobs, t.buildJobLocked(root.root, containerName, previous, newDigest, RunningCodeTransitionStarted, cs, now))
 					cs.lastAnnounced = newDigest
