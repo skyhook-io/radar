@@ -7,12 +7,16 @@ describe('registryAccessMode', () => {
     expect(registryAccessMode({ deploymentMode: 'local', authEnabled: true })).toBe('local')
     expect(registryAccessMode({ deploymentMode: 'in-cluster', authEnabled: true, platform: 'eks' })).toBe('eks')
     expect(registryAccessMode({ deploymentMode: 'in-cluster', authEnabled: true, platform: 'gke-autopilot' })).toBe('gke')
+    expect(registryAccessMode({ deploymentMode: 'cloud', authEnabled: true, platform: 'eks' })).toBe('eks')
+    expect(registryAccessMode({ deploymentMode: 'cloud', authEnabled: true, platform: 'gke' })).toBe('gke')
+    expect(registryAccessMode({ deploymentMode: 'cloud', authEnabled: true, platform: 'gke-autopilot' })).toBe('gke')
     // A local Radar on a shared listener (no local terminal) has its own credentials off.
     expect(registryAccessMode({ deploymentMode: 'local', localTerminal: false })).toBeNull()
-    // In-cluster without authentication serves a shared listener: own credentials off.
+    // In-cluster and cloud without authentication serve a shared listener: own credentials off.
     expect(registryAccessMode({ deploymentMode: 'in-cluster', platform: 'eks' })).toBeNull()
+    expect(registryAccessMode({ deploymentMode: 'cloud', platform: 'eks' })).toBeNull()
     expect(registryAccessMode({ deploymentMode: 'in-cluster', authEnabled: true, platform: 'aks' })).toBeNull()
-    expect(registryAccessMode({ deploymentMode: 'cloud', authEnabled: true, platform: 'eks' })).toBeNull()
+    expect(registryAccessMode({ deploymentMode: 'cloud', authEnabled: true, platform: 'aks' })).toBeNull()
     expect(registryAccessMode({})).toBeNull()
   })
 

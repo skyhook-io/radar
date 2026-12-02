@@ -22,7 +22,7 @@ export function registryAccessMode(facts: RegistryAccessFacts): RegistryAccessMo
   if (facts.localTerminal === true) return 'local'
   if (facts.authEnabled !== true) return null
   if (facts.deploymentMode === 'local') return 'local'
-  if (facts.deploymentMode !== 'in-cluster') return null
+  if (facts.deploymentMode !== 'in-cluster' && facts.deploymentMode !== 'cloud') return null
   if (facts.platform === 'eks') return 'eks'
   if (facts.platform === 'gke' || facts.platform === 'gke-autopilot') return 'gke'
   return null
