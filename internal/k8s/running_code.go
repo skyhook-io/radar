@@ -93,9 +93,7 @@ type RunningCodeSide struct {
 // in the workload's pod template, as the API server recorded it. The manager
 // name is recorded as is; naming the tool behind it is the reader's job.
 type RunningCodeSetter struct {
-	Manager   string     `json:"manager"`
-	Operation string     `json:"operation,omitempty"`
-	Time      *time.Time `json:"time,omitempty"`
+	Manager string `json:"manager"`
 }
 
 // RunningCodeSides maps normalized image digests (repo@sha256:...) to resolved

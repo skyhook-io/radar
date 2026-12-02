@@ -84,8 +84,6 @@ export interface WorkloadImageSource {
 /** The field manager that owns a container's image in the workload's template. */
 export interface ImageSetBy {
   manager: string
-  operation?: string
-  time?: string
 }
 
 export interface WorkloadSourceRef {

@@ -60,13 +60,13 @@ func readImageSetter(ctx context.Context, client kubernetes.Interface, root k8s.
 		return nil
 	}
 
-	setter := k8s.ImageFieldManager(obj, container)
-	if setter == nil || setter.Time == nil ||
-		setter.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) ||
-		setter.Time.After(observedAt.Add(runningCodeSetterMaxFutureSkew)) {
+	owner := k8s.ImageFieldManager(obj, container)
+	if owner == nil || owner.Time == nil ||
+		owner.Time.Before(observedAt.Add(-runningCodeSetterMaxLead)) ||
+		owner.Time.After(observedAt.Add(runningCodeSetterMaxFutureSkew)) {
 		return nil
 	}
-	return setter
+	return &k8s.RunningCodeSetter{Manager: owner.Manager}
 }
 
 var errUnsupportedSetterKind = errors.New("image setter is read only for Deployments, StatefulSets and DaemonSets")

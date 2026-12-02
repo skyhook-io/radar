@@ -5,7 +5,6 @@ import (
 	"container/list"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"strings"
 	"sync"
 	"time"
@@ -22,25 +21,33 @@ import (
 
 const maxTrackedWorkloadImageSetters = defaultMaxTrackedRoots
 
+// ImageFieldOwner is the internal managedFields ownership record for a
+// container's image, retaining the write timestamp so historical attribution
+// can verify timing without exposing time on the wire.
+type ImageFieldOwner struct {
+	Manager string
+	Time    *time.Time
+}
+
 // ImageFieldManager names the field manager that owns container's image in
 // obj's pod template, from its managedFields. When several managers share the
 // field (for example after server-side apply wrote the same value), the latest
 // write wins.
-func ImageFieldManager(obj metav1.Object, container string) *RunningCodeSetter {
+func ImageFieldManager(obj metav1.Object, container string) *ImageFieldOwner {
 	if obj == nil || container == "" {
 		return nil
 	}
-	setters := imageFieldManagersForNames(obj.GetManagedFields(), []string{container})
-	setter, ok := setters[container]
+	owners := imageFieldOwnersForNames(obj.GetManagedFields(), []string{container})
+	owner, ok := owners[container]
 	if !ok {
 		return nil
 	}
-	return &setter
+	return &owner
 }
 
 // WorkloadImageFieldManagers names, per template container, the field manager
 // that owns its image in obj's managedFields.
-func WorkloadImageFieldManagers(obj metav1.Object, template corev1.PodTemplateSpec) map[string]RunningCodeSetter {
+func WorkloadImageFieldManagers(obj metav1.Object, template corev1.PodTemplateSpec) map[string]string {
 	if obj == nil || len(template.Spec.Containers) == 0 {
 		return nil
 	}
@@ -53,10 +60,18 @@ func WorkloadImageFieldManagers(obj metav1.Object, template corev1.PodTemplateSp
 	if len(names) == 0 {
 		return nil
 	}
-	return imageFieldManagersForNames(obj.GetManagedFields(), names)
+	owners := imageFieldOwnersForNames(obj.GetManagedFields(), names)
+	if len(owners) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(owners))
+	for name, owner := range owners {
+		out[name] = owner.Manager
+	}
+	return out
 }
 
-func imageFieldManagersForNames(managedFields []metav1.ManagedFieldsEntry, containers []string) map[string]RunningCodeSetter {
+func imageFieldOwnersForNames(managedFields []metav1.ManagedFieldsEntry, containers []string) map[string]ImageFieldOwner {
 	if len(managedFields) == 0 || len(containers) == 0 {
 		return nil
 	}
@@ -64,18 +79,17 @@ func imageFieldManagersForNames(managedFields []metav1.ManagedFieldsEntry, conta
 	for _, name := range containers {
 		want[name] = struct{}{}
 	}
-	var out map[string]RunningCodeSetter
+	var out map[string]ImageFieldOwner
 	record := func(container string, mf metav1.ManagedFieldsEntry, at *time.Time) {
 		if out == nil {
-			out = make(map[string]RunningCodeSetter, len(containers))
+			out = make(map[string]ImageFieldOwner, len(containers))
 		}
-		if cur, ok := out[container]; ok && !laterSetter(at, mf.Manager, &cur) {
+		if cur, ok := out[container]; ok && !laterOwner(at, mf.Manager, &cur) {
 			return
 		}
-		out[container] = RunningCodeSetter{
-			Manager:   mf.Manager,
-			Operation: string(mf.Operation),
-			Time:      at,
+		out[container] = ImageFieldOwner{
+			Manager: mf.Manager,
+			Time:    at,
 		}
 	}
 
@@ -168,7 +182,7 @@ func isFieldsLeaf(node map[string]any) bool {
 	return true
 }
 
-func laterSetter(at *time.Time, manager string, than *RunningCodeSetter) bool {
+func laterOwner(at *time.Time, manager string, than *ImageFieldOwner) bool {
 	switch {
 	case at != nil && than.Time != nil && !at.Equal(*than.Time):
 		return at.After(*than.Time)
@@ -181,7 +195,7 @@ func laterSetter(at *time.Time, manager string, than *RunningCodeSetter) bool {
 
 type workloadImageSetterVersion struct {
 	resourceVersion string
-	setters         map[string]RunningCodeSetter
+	managers        map[string]string
 }
 
 type workloadImageSetterRecord struct {
@@ -258,9 +272,9 @@ func (idx *workloadImageSetterIndex) capture(obj any) {
 		idx.mu.RUnlock()
 	}
 
-	var setters map[string]RunningCodeSetter
+	var managers map[string]string
 	if hasManagedFields {
-		setters = WorkloadImageFieldManagers(m, template)
+		managers = WorkloadImageFieldManagers(m, template)
 	}
 
 	idx.mu.Lock()
@@ -271,11 +285,11 @@ func (idx *workloadImageSetterIndex) capture(obj any) {
 			if !hasManagedFields {
 				return
 			}
-			rec.cur.setters = setters
+			rec.cur.managers = managers
 		} else {
 			rec.prev = rec.cur
 			rec.hasPrev = true
-			rec.cur = workloadImageSetterVersion{resourceVersion: rv, setters: setters}
+			rec.cur = workloadImageSetterVersion{resourceVersion: rv, managers: managers}
 		}
 		idx.order.MoveToBack(el)
 		return
@@ -289,7 +303,7 @@ func (idx *workloadImageSetterIndex) capture(obj any) {
 	}
 	rec := &workloadImageSetterRecord{
 		uid: uid,
-		cur: workloadImageSetterVersion{resourceVersion: rv, setters: setters},
+		cur: workloadImageSetterVersion{resourceVersion: rv, managers: managers},
 	}
 	idx.entries[uid] = idx.order.PushBack(rec)
 }
@@ -338,19 +352,23 @@ func (idx *workloadImageSetterIndex) load(uid types.UID, resourceVersion string)
 		return nil
 	}
 	rec := el.Value.(*workloadImageSetterRecord)
-	var src map[string]RunningCodeSetter
+	var src map[string]string
 	switch {
 	case rec.cur.resourceVersion == resourceVersion:
-		src = rec.cur.setters
+		src = rec.cur.managers
 	case rec.hasPrev && rec.prev.resourceVersion == resourceVersion:
-		src = rec.prev.setters
+		src = rec.prev.managers
 	default:
 		return nil
 	}
 	if len(src) == 0 {
 		return nil
 	}
-	return maps.Clone(src)
+	out := make(map[string]RunningCodeSetter, len(src))
+	for container, manager := range src {
+		out[container] = RunningCodeSetter{Manager: manager}
+	}
+	return out
 }
 
 // WorkloadImageSetBy returns the per-container image field managers captured

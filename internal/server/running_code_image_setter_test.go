@@ -60,8 +60,8 @@ func TestReadImageSetter(t *testing.T) {
 	t.Run("names the manager that owns the container's image", func(t *testing.T) {
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", managed...))
 		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen)
-		if got == nil || got.Manager != "argocd-controller" || got.Operation != "Update" || got.Time == nil || !got.Time.Equal(t1) {
-			t.Fatalf("setter = %+v, want argocd-controller Update at %s", got, t1)
+		if got == nil || got.Manager != "argocd-controller" {
+			t.Fatalf("setter = %+v, want argocd-controller", got)
 		}
 	})
 
@@ -70,8 +70,8 @@ func TestReadImageSetter(t *testing.T) {
 		shared = append(shared, managedEntry("ci-deployer", metav1.ManagedFieldsOperationApply, t1.Add(10*time.Minute), imageFields("api"), ""))
 		client := fake.NewClientset(setterDeployment("ghcr.io/acme/api:v42", shared...))
 		got := readImageSetter(context.Background(), client, setterRoot, "api", "ghcr.io/acme/api:v42", seen)
-		if got == nil || got.Manager != "ci-deployer" || got.Operation != "Apply" {
-			t.Fatalf("setter = %+v, want ci-deployer Apply", got)
+		if got == nil || got.Manager != "ci-deployer" {
+			t.Fatalf("setter = %+v, want ci-deployer", got)
 		}
 	})
 
@@ -195,8 +195,8 @@ func TestRunningCodeResolver_RecordsImageSetterOnNewSide(t *testing.T) {
 		t.Fatalf("old side must not be invented: %+v", sides)
 	}
 	raw, _ := json.Marshal(side.SetBy)
-	if string(raw) != `{"manager":"argocd-controller","operation":"Update","time":"2026-11-30T10:00:00Z"}` {
-		t.Fatalf("setBy JSON = %s", raw)
+	if string(raw) != `{"manager":"argocd-controller"}` {
+		t.Fatalf("setBy JSON = %s, want manager-only", raw)
 	}
 
 	denied := newRunningCodeResolverWithClient(false, false, false, func(k8s.RunningCodeJob) kubernetes.Interface { return nil })

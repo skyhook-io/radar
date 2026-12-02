@@ -377,7 +377,7 @@ describe('WorkloadSourceSection', () => {
     const data = makeResponse({
       deployment: { scope: 'manager', manager: { group: 'argoproj.io', kind: 'Application', namespace: 'argocd', name: 'web' }, tool: 'argocd', sources: [] },
       deploymentUnknown: undefined,
-      imageSetBy: { web: { manager: 'kubectl-client-side-apply', operation: 'Update' }, proxy: { manager: 'my-operator' } },
+      imageSetBy: { web: { manager: 'kubectl-client-side-apply' }, proxy: { manager: 'my-operator' } },
       images: [
         makeImage({
           container: 'web',

@@ -212,8 +212,12 @@ func TestWorkloadSource_ImageSetBy(t *testing.T) {
 		_, seen := serveWorkloadGET(t, dep)
 		got := getWorkloadSource(t)
 		setter, ok := got.ImageSetBy["app"]
-		if !ok || setter.Manager != "argocd-controller" || setter.Operation != "Update" || setter.Time == nil || !setter.Time.Equal(setAt) {
+		if !ok || setter.Manager != "argocd-controller" {
 			t.Fatalf("imageSetBy = %+v", got.ImageSetBy)
+		}
+		raw, err := json.Marshal(got.ImageSetBy)
+		if err != nil || string(raw) != `{"app":{"manager":"argocd-controller"}}` {
+			t.Fatalf("imageSetBy JSON = %s (err=%v), want manager-only", raw, err)
 		}
 		if users := seen(); len(users) != 0 {
 			t.Fatalf("live GETs = %q, want 0 (must read from informer transform capture)", users)

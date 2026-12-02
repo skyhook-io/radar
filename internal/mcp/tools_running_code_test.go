@@ -301,7 +301,7 @@ func TestProjectMCPRunningCode_SinceAndSetBy(t *testing.T) {
 			{Container: "worker", Kind: images.ContainerKindContainer, Pods: 1, Digest: "w@sha256:2", Source: rev("2222222" + strings.Repeat("b", 33)), RunningSince: "2026-11-30T08:00:00Z"},
 			{Container: "mesh", Kind: images.ContainerKindSidecar, Pods: 3, Digest: "m@sha256:1", Source: rev("3333333" + strings.Repeat("c", 33))},
 		},
-		ImageSetBy: map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller", Operation: "Update"}},
+		ImageSetBy: map[string]k8s.RunningCodeSetter{"app": {Manager: "argocd-controller"}},
 	}
 	want := []mcpRunningCodeEntry{
 		{Name: "app", Commit: "1111111", From: imagesource.OriginOCILabel, Since: "2026-11-30T09:02:00Z", SetBy: "argocd-controller"},
