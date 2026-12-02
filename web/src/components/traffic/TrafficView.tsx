@@ -20,7 +20,7 @@ import { useDesktopBlobDownload } from '../../hooks/useDesktopDownload'
 import { Tooltip } from '../ui/Tooltip'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import { DURATION_DOCK } from '@skyhook-io/k8s-ui/utils/animation'
-import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
+import { matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, keepAvailable, effectiveThreshold, volumeUnit, type VolumeUnit, isExternalKind, groupAddonFlows, mergeFlowVolume, coverageLabel, type GraphFlow, endpointPair, graphEndpoint, graphEndpointId, mergeRawPairs, mergeEdgePortInto, selectedEdgeMatcher, selectionRawPairs, selectionMatch, graphSize, GRAPH_DRAW_BUDGET, GRAPH_DRAW_CEILING, parseFocus, focusParam, focusId, focusNeighborhood, touchesFocus, endpointSummaries, namespaceSummaries, verdictChoices, type TrafficFocus, warningRetries, warningBannerTitle, emptyWarningHeadline, rateWindowSeconds } from './trafficFilters'
 
 // Where a warning about which cluster the traffic belongs to points: how the map
 // keeps to this cluster in a shared metrics store, and how to set its label.
@@ -582,9 +582,8 @@ export function TrafficView({ namespaces, onSetNamespaces }: TrafficViewProps) {
   }, [flowsData?.aggregated])
 
   const isRateBased = isRateBasedSource(sourcesData?.active)
-  // Caretta measures byte increases rather than connection or request counts, so
-  // a count threshold would hide every Caretta edge.
-  const hasVolumeCounts = sourcesData?.active !== 'caretta'
+  // A count threshold would hide every edge of a source that reports no counts.
+  const hasVolumeCounts = reportsVolumeCounts(sourcesData?.active)
 
   // Which L7 filters can return something, so the sidebar never offers a control
   // that matches nothing. Sources differ in what they can report: a rate-based one
