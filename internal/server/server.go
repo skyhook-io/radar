@@ -649,6 +649,7 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/cluster-info", s.handleClusterInfo)
 			r.Get("/capabilities", s.handleCapabilities)
 			r.Get("/cloud/owner-access/review", s.handleOwnerAccessReview)
+			r.Get("/cloud/cluster-access", s.handleCloudClusterAccess)
 			r.Get("/capacity", s.handleCapacityOverview)
 			r.Get("/capacity/pools", s.handleCapacityPools)
 			r.Get("/capacity/pools/{name}", s.handleCapacityPool)
@@ -1649,6 +1650,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		GitOpsWriteEvidence:          true,
 		GitOpsActionCapabilities:     true,
 		OwnerAccessGrantReview:       true,
+		CloudClusterAccess:           true,
 		ArgoRollbackSync:             true,
 		ArgoSyncInheritance:          true,
 		ArgoEnableSelfHealOff:        true,
