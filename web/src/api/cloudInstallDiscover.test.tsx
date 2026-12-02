@@ -16,10 +16,13 @@ function Probe({ maxAgeMs }: { maxAgeMs?: number }) {
   return <span>{q.data ? 'ready' : 'pending'}</span>
 }
 
+const firstRenders: string[] = []
+
 async function mountProbe(maxAgeMs?: number) {
   await act(async () => {
     root.render(<QueryClientProvider client={client}><Probe maxAgeMs={maxAgeMs} /></QueryClientProvider>)
   })
+  firstRenders.push(host.textContent ?? '')
   await vi.waitFor(() => expect(host.textContent).toBe('ready'))
   await act(async () => root.unmount())
   root = createRoot(host)
@@ -56,9 +59,11 @@ describe('useCloudInstallDiscover', () => {
     expect(calls).toBe(2)
   })
 
-  it('still asks again for a default caller after a cached one', async () => {
+  it('never shows a default caller the cached answer while it asks again', async () => {
+    firstRenders.length = 0
     await mountProbe(5 * 60_000)
     await mountProbe()
     expect(calls).toBe(2)
+    expect(firstRenders[1]).toBe('pending')
   })
 })
