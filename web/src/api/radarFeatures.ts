@@ -108,6 +108,10 @@ export const RADAR_FEATURES = {
   // Never blocks a control: an older Radar ignores the request body and names
   // the Job itself, so Trigger stays one click without the Job name dialog.
   cronJobTriggerJobName: { label: 'Job names for manual CronJob runs', flag: 'cronJobTriggerJobName', flagShippedWithEndpoint: true },
+  // A Radar with the flag answers kev=1 and carries KEV and EPSS in `intel`
+  // when Radar Cloud provides them; without Radar Cloud the answers have no
+  // `intel`.
+  vulnerabilityIntel: { label: 'Known exploited CVEs and EPSS scores', flag: 'vulnerabilityIntel', flagShippedWithEndpoint: true },
 } as const satisfies Record<string, RadarFeatureSpec>
 
 export type RadarFeature = keyof typeof RADAR_FEATURES

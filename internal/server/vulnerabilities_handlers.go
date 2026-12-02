@@ -12,6 +12,7 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/readplan"
 	"github.com/skyhook-io/radar/internal/vulnerabilities"
+	"github.com/skyhook-io/radar/pkg/ownership"
 	"github.com/skyhook-io/radar/pkg/readreason"
 )
 
@@ -19,9 +20,12 @@ import (
 // rolled up to the images that run now, by image, CVE, workload or fix.
 //
 // Query: view=image|cve|workload|fix|summary, severity=critical,high,
-// fixable=1, exposed=1, q=, namespaces=, and workloadKind + workloadNamespace +
-// workloadName (+ optional workloadGroup) to narrow to one workload (the
-// workload drawer).
+// fixable=1, exposed=1, risk= (risk factors, any of them; the answer also
+// carries the settings behind those), kev=1 (CISA Known Exploited only;
+// without the catalog 503 kev_loading with Retry-After while it is on its
+// way, else 503 kev_unavailable, never an empty "none"), q=, namespaces=,
+// and workloadKind + workloadNamespace + workloadName (+ optional
+// workloadGroup) to narrow to one workload (the workload drawer).
 //
 // Gate: the reports need the caller's own list permission on the report
 // kind, per namespace, as every other Trivy read surface does (search,
@@ -34,11 +38,32 @@ import (
 // Radar's identity, like the resource list; it is a GET, so the shared
 // listener's cross-site read guard applies.
 //
+// Owners (each named workload's Helm release or GitOps manager, its source
+// repository, and its team label's value) come from the ownership caches
+// in one session, read with Related Resources' access (ownershipAccess): a
+// manager or source object the caller can't read contributes nothing but
+// the name the workload's own metadata already gives. Where that access
+// doesn't reach every Argo CD or Flux manager, a workload with no manager
+// found reads as not checked, never none (ownership.unchecked says which
+// kinds), decided from the caller's access, not from what exists.
+//
+// KEV and EPSS come from Radar Cloud, on a Radar connected to it: Radar asks
+// for Radar Cloud's copy on the first read of a cluster with Trivy Operator,
+// then hourly. It is public data, the same for every caller, and a request
+// can't change where it comes from. Response.intel says whether each feed is
+// ready; until it is, the UI and CSV say "unavailable" rather than reading a
+// missing entry as "no". A Radar without Radar Cloud carries no intel.
+//
 // Exposure (each row's workloads with a route from outside the cluster)
 // reads Services and Ingresses in the answer's namespaces and Gateways and
 // Gateway API routes across the caller's whole namespace ceiling, which
 // namespace access covers for those kinds; the view's narrower picker
 // scope would otherwise drop a shared Gateway and change the answer.
+//
+// Risk factors (podRisk, each row's riskFactors) come from the specs of the
+// Pods and CronJobs the answer already reads, with the Best practices
+// checks' rules: no read of its own, and no wider than the caller's Pod
+// access.
 func (s *Server) handleVulnerabilities(w http.ResponseWriter, r *http.Request) {
 	resp, ok := s.readVulnerabilities(w, r, false)
 	if ok {
@@ -135,7 +160,9 @@ func vulnerabilityFilter(r *http.Request) vulnerabilities.Filter {
 		Severities: severities, FixableOnly: q.Get("fixable") == "1" || q.Get("fixable") == "true", Query: q.Get("q"),
 		ExposedOnly:     q.Get("exposed") == "1" || q.Get("exposed") == "true",
 		OSEndOfLifeOnly: q.Get("eol") == "1" || q.Get("eol") == "true",
+		KEVOnly:         q.Get("kev") == "1" || q.Get("kev") == "true",
 	}
+	filter.RiskFactors, _ = vulnerabilities.ParseRiskFactors(q.Get("risk"))
 	if kind, ns, name := q.Get("workloadKind"), q.Get("workloadNamespace"), q.Get("workloadName"); kind != "" && ns != "" && name != "" {
 		filter.Workload = &vulnerabilities.WorkloadRef{Kind: kind, Group: q.Get("workloadGroup"), Namespace: ns, Name: name}
 	}
@@ -162,6 +189,10 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 		s.writeError(w, http.StatusBadRequest, err.Error())
 		return vulnerabilities.Response{}, false
 	}
+	if _, err := vulnerabilities.ParseRiskFactors(q.Get("risk")); err != nil {
+		s.writeError(w, http.StatusBadRequest, err.Error())
+		return vulnerabilities.Response{}, false
+	}
 	if kind, ns, name := q.Get("workloadKind"), q.Get("workloadNamespace"), q.Get("workloadName"); kind != "" || name != "" {
 		if kind == "" || ns == "" || name == "" {
 			s.writeError(w, http.StatusBadRequest, "workloadKind, workloadNamespace and workloadName go together")
@@ -177,6 +208,7 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 		RouteNamespaces:      routeNamespaces,
 		RouteCeiling:         !routeCheckFailed,
 		ReportAccess:         s.searchKindAccess(r, s.computeSearchKindRBAC(r)),
+		OwnerAccess:          func(c *ownership.Catalog) ownership.Access { return s.ownershipAccess(r, c) },
 		View:                 view,
 		Filter:               vulnerabilityFilter(r),
 		Export:               export,
@@ -188,6 +220,11 @@ func (s *Server) readVulnerabilities(w http.ResponseWriter, r *http.Request, exp
 		switch {
 		case errors.Is(err, vulnerabilities.ErrNotInstalled):
 			s.writeErrorCode(w, http.StatusNotFound, string(readreason.KindUnknown), err.Error())
+		case errors.Is(err, vulnerabilities.ErrKEVLoading):
+			w.Header().Set("Retry-After", "5")
+			s.writeErrorCode(w, http.StatusServiceUnavailable, "kev_loading", err.Error())
+		case errors.Is(err, vulnerabilities.ErrKEVUnavailable):
+			s.writeErrorCode(w, http.StatusServiceUnavailable, "kev_unavailable", err.Error())
 		case errors.Is(err, vulnerabilities.ErrNotReady):
 			s.writeErrorCode(w, http.StatusServiceUnavailable, string(readreason.KindSyncPending), err.Error())
 		case errors.Is(err, vulnerabilities.ErrConnectionChanged):

@@ -7,6 +7,7 @@ package vulnerabilities
 import (
 	"time"
 
+	"github.com/skyhook-io/radar/internal/vulnintel"
 	"github.com/skyhook-io/radar/pkg/resourceapi"
 )
 
@@ -92,9 +93,68 @@ type Finding struct {
 	// publishedAt and lastModified are the scanner database's dates for the
 	// CVE (zero when it doesn't say): the CSV's, and CVE.PublishedAt's source.
 	publishedAt, lastModified time.Time
+	// KEV is CISA's Known Exploited Vulnerabilities entry for the ID, and
+	// EPSS FIRST's exploit prediction score. Absent means the feed doesn't
+	// list it only when Response.Intel says that feed is ready.
+	KEV  *vulnintel.KEV  `json:"kev,omitempty"`
+	EPSS *vulnintel.EPSS `json:"epss,omitempty"`
 	// ecosystem is how the package's versions are ordered (ecosystemOf);
 	// two packages share a name only within one ecosystem.
 	ecosystem string
+}
+
+// RiskFactor is a Pod setting of a workload that widens what a compromised
+// container reaches, read from the specs of its Pods that run (and a
+// CronJob's template) with the Best practices checks' rules
+// (audit.PodRisks). A row's RiskFactors are its workloads' together.
+type RiskFactor string
+
+const (
+	RiskPrivileged RiskFactor = "privileged"
+	RiskHostAccess RiskFactor = "hostAccess"
+	RiskRunsAsRoot RiskFactor = "runsAsRoot"
+	// RiskMayRunAsRoot: no setting rules root out and none sets a UID, so
+	// the image's USER decides, which Radar doesn't read. A workload that
+	// runs as root doesn't also carry it.
+	RiskMayRunAsRoot RiskFactor = "mayRunAsRoot"
+	// RiskDangerousCapabilities: a container adds a capability the
+	// dangerousCapabilities or insecureCapabilities check flags.
+	RiskDangerousCapabilities RiskFactor = "dangerousCapabilities"
+	// RiskPrivilegeEscalation: a container doesn't set
+	// allowPrivilegeEscalation: false.
+	RiskPrivilegeEscalation RiskFactor = "privilegeEscalation"
+	// RiskHostPort: a container binds a port on the node.
+	RiskHostPort RiskFactor = "hostPort"
+)
+
+// RiskSetting is one setting behind a risk factor: the Best practices check
+// that flags it and that check's message.
+type RiskSetting struct {
+	Factor RiskFactor `json:"factor"`
+	// Check is empty for a setting no Best practices check flags (a host
+	// port).
+	Check   string `json:"check,omitempty"`
+	Message string `json:"message"`
+}
+
+// RiskyWorkload is a workload with a risk factor, without a container: each
+// setting says which container, if it is one's.
+type RiskyWorkload struct {
+	WorkloadRef
+	Factors  []RiskFactor  `json:"factors"`
+	Settings []RiskSetting `json:"settings"`
+}
+
+// PodRisk is set on every answer; an older Radar sends none. Workloads are
+// the workloads the answer's rows name with any factor, each with all its
+// factors but only the settings behind those the screen marks: SeriousRisks,
+// and those the risk filter selects. Rows carry every factor in
+// RiskFactors, and so does the CSV. Counts are the workloads in scope with
+// each factor, before the filters: as many as selecting it keeps, so a
+// workload that runs as root counts as may too.
+type PodRisk struct {
+	Workloads []RiskyWorkload    `json:"workloads,omitempty"`
+	Counts    map[RiskFactor]int `json:"counts"`
 }
 
 // Fix is one package upgrade and what it clears: every fixable CVE in that
@@ -119,6 +179,8 @@ type Fix struct {
 	// CVEs lists at most MaxCVEsPerFix of CVEsTotal, worst first.
 	CVEs      []string `json:"cves"`
 	CVEsTotal int      `json:"cvesTotal"`
+	// KEVCVEs counts its CVEs in CISA's KEV catalog (see Response.Intel).
+	KEVCVEs int `json:"kevCves,omitempty"`
 	// Images and Workloads count every image and distinct workload that
 	// needs it.
 	Images    int `json:"images"`
@@ -135,6 +197,8 @@ type Fix struct {
 	// read every route kind (Exposure.Gaps): no route seen there is not
 	// "not exposed".
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // FixImage is one image a fix applies to.
@@ -171,6 +235,9 @@ type Image struct {
 	Fixable Counts `json:"fixable"`
 	// Matching is how many findings pass the request's filters.
 	Matching int `json:"matching"`
+	// KEVCVEs counts the distinct CVE IDs among the findings the filters
+	// keep that CISA's KEV catalog lists (see Response.Intel).
+	KEVCVEs int `json:"kevCves,omitempty"`
 	// FindingsUnread is true when the request's findings budget ran out
 	// before this image: its counts are unknown, not zero.
 	FindingsUnread bool `json:"findingsUnread,omitempty"`
@@ -193,6 +260,8 @@ type Image struct {
 	// read every route kind (Exposure.Gaps): no route seen there is not
 	// "not exposed".
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // CVE is one vulnerability across every image that carries it.
@@ -215,6 +284,9 @@ type CVE struct {
 	PublishedAt *time.Time `json:"publishedAt,omitempty"`
 	// lastModified is the latest of its findings', for the CSV.
 	lastModified time.Time
+	// KEV and EPSS are as on Finding.
+	KEV  *vulnintel.KEV  `json:"kev,omitempty"`
+	EPSS *vulnintel.EPSS `json:"epss,omitempty"`
 	// Images and Workloads count every image and distinct workload with it.
 	Images    int `json:"images"`
 	Workloads int `json:"workloads"`
@@ -231,6 +303,8 @@ type CVE struct {
 	// read every route kind (Exposure.Gaps): no route seen there is not
 	// "not exposed".
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // CVEImage is one image a CVE was found in, with each package it was found
@@ -254,12 +328,16 @@ type AffectedPackage struct {
 
 // Workload is one running workload and what its containers' images carry.
 type Workload struct {
-	Kind       string              `json:"kind"`
-	Group      string              `json:"group"`
-	Namespace  string              `json:"namespace"`
-	Name       string              `json:"name"`
-	Counts     Counts              `json:"counts"`
-	Fixable    Counts              `json:"fixable"`
+	Kind      string `json:"kind"`
+	Group     string `json:"group"`
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Counts    Counts `json:"counts"`
+	Fixable   Counts `json:"fixable"`
+	// KEVCVEs counts the distinct CVE IDs, among the findings the filters
+	// keep in its scanned images, that CISA's KEV catalog lists (see
+	// Response.Intel).
+	KEVCVEs    int                 `json:"kevCves,omitempty"`
 	Containers []WorkloadContainer `json:"containers"`
 	// Routes are its routes from outside the cluster, at most
 	// MaxRoutesPerWorkload of RoutesTotal in a list read.
@@ -268,6 +346,8 @@ type Workload struct {
 	// ExposureUnknown is true when it has no route Radar sees and runs in a
 	// namespace where Radar couldn't read every route kind (Exposure.Gaps).
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // WorkloadContainer is one container of a workload and an image it runs:
@@ -305,6 +385,8 @@ type CleanImage struct {
 	// read every route kind (Exposure.Gaps): no route seen there is not
 	// "not exposed".
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // Scanner names the tool and version that wrote a report.
@@ -335,6 +417,8 @@ type Unscanned struct {
 	// read every route kind (Exposure.Gaps): no route seen there is not
 	// "not exposed".
 	ExposureUnknown bool `json:"exposureUnknown,omitempty"`
+	// RiskFactors are the risk factors of the row's workloads, together.
+	RiskFactors []RiskFactor `json:"riskFactors,omitempty"`
 }
 
 // Summary describes everything in scope, before the request's filters.
@@ -351,6 +435,9 @@ type Summary struct {
 	// have a fixed version in at least one affected image.
 	FixableCriticalHighCVEs     int `json:"fixableCriticalHighCves"`
 	WorkloadsWithCriticalOrHigh int `json:"workloadsWithCriticalOrHigh"`
+	// KEVCVEs counts distinct CVE IDs in scope that CISA's KEV catalog lists;
+	// zero means none only when Response.Intel's KEV is ready.
+	KEVCVEs int `json:"kevCves"`
 	// Workloads counts the workloads in scope: those with a Pod that isn't
 	// finished, and CronJobs that aren't suspended.
 	Workloads int `json:"workloads"`
@@ -413,6 +500,23 @@ type Response struct {
 	// Exposure says where Radar looked for routes from outside the cluster;
 	// set on every answer.
 	Exposure *Exposure `json:"exposure,omitempty"`
+	// PodRisk says which workloads the rows name run with risky Pod
+	// settings; set on every answer.
+	PodRisk *PodRisk `json:"podRisk,omitempty"`
+	// risk is every workload's in scope, so a caller that trims the rows
+	// can name the risky ones again (KeepNamedRisks); marked are the
+	// factors the risk filter selects, whose settings the answer carries.
+	risk   map[WorkloadRef]*workloadRisk
+	marked riskBits
+	// Owners are the owners Radar knows of the workloads the answer names
+	// (each once, without a container); Ownership says how they were read.
+	// Set on every answer that names a workload.
+	Owners    []WorkloadOwner `json:"owners,omitempty"`
+	Ownership *Ownership      `json:"ownership,omitempty"`
+	// Intel is the state of the exploit-intelligence feeds the rows carry.
+	// Unless a feed is ready, a CVE without its entry is not known to be
+	// absent from it: the UI and the CSV say "unavailable".
+	Intel *Intel `json:"intel,omitempty"`
 	// WorkloadRuns is whether Filter.Workload names something that runs in
 	// the answer's scope, so an empty answer can't pass for "no CVEs". Not
 	// on the wire: the UI and agents learn it differently.
@@ -443,6 +547,21 @@ type Filter struct {
 	// as end of life (By workload: the workloads that run one). Unscanned
 	// images stay, as under a severity filter: their OS is unknown.
 	OSEndOfLifeOnly bool
+	// RiskFactors keeps the images a workload with any of these factors
+	// runs (By workload: those workloads), still listing every workload
+	// that runs them. RiskMayRunAsRoot also keeps those that run as root:
+	// they may too. The risk= query (ParseRiskFactors).
+	RiskFactors []RiskFactor
+	// KEVOnly keeps findings whose CVE is in CISA's KEV catalog. A read
+	// without the catalog fails with ErrKEVLoading or ErrKEVUnavailable
+	// rather than answering "none".
+	KEVOnly bool
+}
+
+// Intel is the state of each exploit-intelligence feed.
+type Intel struct {
+	KEV  vulnintel.FeedStatus `json:"kev"`
+	EPSS vulnintel.FeedStatus `json:"epss"`
 }
 
 const (
