@@ -2647,8 +2647,8 @@ func (d *DynamicResourceCache) WarmupParallel(gvrs []schema.GroupVersionResource
 	d.mu.RLock()
 	syncFuncs := make([]cache.InformerSynced, 0, len(started))
 	for _, key := range started {
-		if e, ok := d.informers[key]; ok {
-			syncFuncs = append(syncFuncs, e.informer.HasSynced)
+		if _, ok := d.informers[key]; ok {
+			syncFuncs = append(syncFuncs, d.syncedNow(key))
 		}
 	}
 	d.mu.RUnlock()

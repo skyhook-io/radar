@@ -27,6 +27,7 @@ type emptyKindAPI struct {
 	rv       string
 	objects  []unstructured.Unstructured
 	listErr  error
+	hold     chan struct{} // when set, full lists (not limit=1) wait for it to close
 	lists    int
 	watches  []*watch.FakeWatcher
 	watchRVs []string
@@ -37,7 +38,13 @@ func newEmptyKindCache(t *testing.T, lazy bool) (*DynamicResourceCache, *emptyKi
 	api := &emptyKindAPI{rv: "100"}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(),
 		map[schema.GroupVersionResource]string{emptyKindGVR: "WidgetList"})
-	dyn.PrependReactor("list", "widgets", func(k8stesting.Action) (bool, runtime.Object, error) {
+	dyn.PrependReactor("list", "widgets", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		api.mu.Lock()
+		hold := api.hold
+		api.mu.Unlock()
+		if hold != nil && action.(k8stesting.ListActionImpl).ListOptions.Limit != 1 {
+			<-hold
+		}
 		api.mu.Lock()
 		defer api.mu.Unlock()
 		api.lists++
@@ -235,6 +242,32 @@ func TestEmptyKindKeepsWatchWhileListFails(t *testing.T) {
 	api.listErr = nil
 	api.mu.Unlock()
 	waitUntilTrue(t, "a new watch", func() bool { return api.watchCount() >= 2 })
+}
+
+// Startup warm-up waits on the kind's current entry, so a kind promoted
+// while it waits is waited for until its informer has listed.
+func TestEmptyKindSyncFollowsPromotion(t *testing.T) {
+	d, api, _ := newEmptyKindCache(t, true)
+	if err := d.EnsureWatching(emptyKindGVR); err != nil {
+		t.Fatalf("EnsureWatching: %v", err)
+	}
+	waitUntilTrue(t, "the watch", func() bool { return api.watchCount() == 1 })
+	synced := d.syncedNow(informerKey{gvr: emptyKindGVR})
+	if !synced() {
+		t.Fatal("an empty kind's watch is synced")
+	}
+	hold := make(chan struct{})
+	api.mu.Lock()
+	api.hold = hold
+	api.mu.Unlock()
+	w, _ := api.lastWatch()
+	w.Add(api.add("first"))
+	waitUntilTrue(t, "the informer", func() bool { return informerHeld(d) })
+	if synced() {
+		t.Fatal("synced while the replacing informer's list is held")
+	}
+	close(hold)
+	waitUntilTrue(t, "the informer to sync", synced)
 }
 
 // A watch that keeps ending at once without an error may be dropping

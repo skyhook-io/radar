@@ -78,6 +78,7 @@ func (d *DynamicResourceCache) startEmptyKindWatchLocked(gvr schema.GroupVersion
 // backoff, as an informer would.
 func (d *DynamicResourceCache) runEmptyKindWatch(ctx context.Context, gvr schema.GroupVersionResource, entry *informerEntry, rv string) {
 	backoff := time.Second
+	failing := false
 	for ctx.Err() == nil {
 		started := time.Now()
 		created, lastRV, err := d.watchEmptyKind(ctx, gvr, rv)
@@ -94,14 +95,21 @@ func (d *DynamicResourceCache) runEmptyKindWatch(ctx context.Context, gvr schema
 				continue
 			}
 		}
-		if !waitFor(ctx, backoff) {
+		// Jittered so the empty kinds' watches, which all fail together when
+		// the API server goes away, don't retry in step.
+		if !waitFor(ctx, backoff/2+rand.N(backoff)) {
 			return
 		}
 		backoff = min(2*backoff, time.Minute)
 		list, err := d.config.DynamicClient.Resource(gvr).List(ctx, metav1.ListOptions{Limit: 1})
 		if err != nil {
+			if !failing && ctx.Err() == nil {
+				log.Printf("[dynamic cache] Listing empty %s.%s failed, retrying: %v", gvr.Resource, gvr.Group, err)
+			}
+			failing = true
 			continue
 		}
+		failing = false
 		if rv = emptyListRV(list); rv == "" {
 			d.promoteEmptyKind(gvr, entry)
 			return
@@ -142,6 +150,18 @@ func (d *DynamicResourceCache) watchEmptyKind(ctx context.Context, gvr schema.Gr
 				return true, lastRV, nil
 			}
 		}
+	}
+}
+
+// syncedNow reports whether key's current entry has synced. Unlike a
+// captured HasSynced, it follows an emptyKindWatch's replacement by its
+// informer. A key with no entry has nothing left to wait for.
+func (d *DynamicResourceCache) syncedNow(key informerKey) cache.InformerSynced {
+	return func() bool {
+		d.mu.RLock()
+		e := d.informers[key]
+		d.mu.RUnlock()
+		return e == nil || e.informer.HasSynced()
 	}
 }
 
