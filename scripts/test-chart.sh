@@ -473,6 +473,30 @@ render "string false must not enable integration write collections" $CLOUD --set
 assert_not_contains 'name: radar-owner-access-argocd$'                 "disabled collections have no write grant"
 echo
 
+# Constrained impersonation: no template may render the plain impersonate
+# verb, which Kubernetes falls back to and which bypasses the ceiling.
+CONSTRAINED_ALL=(--set auth.impersonation.mode=constrained --set auth.impersonation.profile=operate
+  --set 'auth.impersonation.namespaces={shop}' --set 'auth.impersonation.shell.namespaces={shop}'
+  --set 'auth.impersonation.gitops.namespaces={argocd}'
+  --set 'auth.impersonation.tiers={shell,gitops,edit,nodes,helm-restricted,helm-admin,probes,node-debug,node-runtime,upgrade-metrics}')
+render "constrained, every tier, sign-in" -n radar --set auth.mode=oidc "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+assert_contains 'impersonate:user-info'                                "identity rule rendered"
+echo
+
+render "constrained, every tier, cloud with rbac.namespaces" -n radar $CLOUD --set cloud.defaultRbac.nodeOps=false --set 'rbac.namespaces={shop,argocd,default}' "${CONSTRAINED_ALL[@]}"
+assert_not_contains '^ *- "?impersonate"?$|verbs: \["impersonate"\]'  "no plain impersonate in any template"
+echo
+
+echo "  Case: constrained guards also hold when schema validation is skipped"
+if OUT=$(helm template radar "$CHART_DIR" --skip-schema-validation --set auth.mode=proxy \
+    --set auth.impersonation.mode=constrained --set 'auth.impersonation.tiers={everything}' 2>&1); then
+  fail "unknown tier rendered"
+else
+  assert_contains 'unknown tier "everything"'                          "unknown tier refused"
+fi
+echo
+
 if [[ $FAIL -eq 0 ]]; then
   echo "All chart template tests passed."
   exit 0

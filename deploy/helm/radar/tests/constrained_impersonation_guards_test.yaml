@@ -1,0 +1,323 @@
+suite: constrained impersonation guards
+templates:
+  - templates/clusterrole-impersonation.yaml
+set:
+  auth.mode: proxy
+  auth.impersonation.mode: constrained
+tests:
+  - it: renders with only sign-in and the read profile
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses user-token mode
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+      auth.kubernetesCredentials: user-token
+      cloud.defaultRbac.create: false
+    asserts:
+      - failedTemplate:
+          errorPattern: "cannot be used with auth.kubernetesCredentials=user-token"
+
+  - it: refuses no sign-in and no cloud
+    set:
+      auth.mode: none
+    asserts:
+      - failedTemplate:
+          errorPattern: "needs auth.mode=proxy or oidc, or cloud.enabled=true"
+
+  - it: accepts cloud mode without auth.mode
+    set:
+      auth.mode: none
+      cloud.enabled: true
+      cloud.token: rhc_test
+      cloud.url: wss://hub.example.com/agent
+      cloud.clusterName: test
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses a pinned image older than 1.23.0
+    set:
+      image.tag: "1.22.1"
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires Radar 1.23.0 or later, but image.tag pins 1.22.1"
+
+  - it: accepts a pinned image at 1.23.0 and a non-release tag
+    set:
+      image.tag: "v1.23.0"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: accepts a non-release tag
+    set:
+      image.tag: "main-abc123"
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses rbac.podExec
+    set:
+      rbac.podExec: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.podExec=true: it lets Radar's ServiceAccount open a terminal"
+
+  - it: allows rbac.podExec when exec is turned off, since no grant renders
+    set:
+      rbac.podExec: true
+      disableExec: true
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses rbac.portForward
+    set:
+      rbac.portForward: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.portForward=true"
+
+  - it: refuses rbac.selfUpgrade
+    set:
+      rbac.selfUpgrade: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.selfUpgrade=true"
+
+  - it: refuses rbac.viewNodeRuntime
+    set:
+      rbac.viewNodeRuntime: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.viewNodeRuntime=true: nodes/proxy"
+
+  - it: refuses the wildcard CRD read
+    set:
+      rbac.crdGroups.all: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.crdGroups.all=true: get on every resource also opens pod terminals"
+
+  - it: refuses plain impersonate in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["users", "groups"]
+          verbs: ["impersonate"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule with verb \"impersonate\""
+
+  - it: refuses a wildcard verb in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets"]
+          verbs: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "rbac.additionalRules has a rule with verb \"\\*\""
+
+  - it: refuses constrained impersonation verbs in rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: [""]
+          resources: ["namespaces"]
+          verbs: ["impersonate-on:user-info:delete"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "put ceiling rules in auth.impersonation.extraRules"
+
+  - it: keeps ordinary rbac.additionalRules
+    set:
+      rbac.additionalRules:
+        - apiGroups: ["example.com"]
+          resources: ["widgets"]
+          verbs: ["get", "list"]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses plain impersonate in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: [""]
+          resources: ["users"]
+          verbs: ["impersonate"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.extraRules has a rule with verb \"impersonate\""
+
+  - it: refuses a wildcard verb in extraRules
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+          verbs: ["impersonate-on:user-info:*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "Wildcard verbs include impersonation"
+
+  - it: refuses an extraRules verb Radar's ServiceAccount would hold itself
+    set:
+      auth.impersonation.extraRules:
+        - apiGroups: ["apps"]
+          resources: ["deployments"]
+          verbs: ["delete"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "would be granted to Radar's ServiceAccount itself"
+
+  - it: refuses an empty CRD group
+    set:
+      auth.impersonation.crdGroups: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.crdGroups has \"\""
+
+  - it: refuses a wildcard CRD group
+    set:
+      auth.impersonation.crdGroups: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "crdGroups has \"\\*\""
+
+  - it: refuses a built-in group as a CRD group
+    set:
+      auth.impersonation.crdGroups: ["rbac.authorization.k8s.io"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "built-in groups"
+
+  - it: refuses a namespaced type in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: deployments.apps
+          verbs: [delete]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has deployments.apps, which is a namespaced type"
+
+  - it: refuses Secrets in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: secrets
+          verbs: [get]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped has secrets, which is a namespaced type"
+
+  - it: refuses a wildcard verb in clusterScoped
+    set:
+      auth.impersonation.clusterScoped:
+        - resource: namespaces
+          verbs: ["*"]
+    asserts:
+      - failedTemplate:
+          errorPattern: "clusterScoped verb \"\\*\" is not allowed"
+
+  - it: refuses operate with no namespaces
+    set:
+      auth.impersonation.profile: operate
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.namespaces is empty, but profile operate acts in it"
+
+  - it: refuses each namespaced write tier with no namespaces
+    set:
+      auth.impersonation.tiers: [edit, probes]
+    asserts:
+      - failedTemplate:
+          errorPattern: "but tier edit, tier probes acts in it"
+
+  - it: refuses helm tiers with no namespaces
+    set:
+      auth.impersonation.tiers: [helm-restricted]
+    asserts:
+      - failedTemplate:
+          errorPattern: "tier helm-restricted acts in it"
+
+  - it: refuses shell with no shell namespaces
+    set:
+      auth.impersonation.tiers: [shell]
+    asserts:
+      - failedTemplate:
+          errorPattern: "shell.namespaces is empty"
+
+  - it: refuses gitops with no gitops namespaces
+    set:
+      auth.impersonation.tiers: [gitops]
+    asserts:
+      - failedTemplate:
+          errorPattern: "gitops.namespaces is empty"
+
+  - it: refuses node-debug with no debug namespace
+    set:
+      auth.impersonation.tiers: [node-debug]
+      auth.impersonation.nodeDebug.namespace: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "nodeDebug.namespace is empty"
+
+  - it: accepts nodes and node-runtime with no namespaces
+    set:
+      auth.impersonation.tiers: [nodes, node-runtime, upgrade-metrics]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: refuses Radar's own namespace as a write namespace
+    release:
+      namespace: radar
+    set:
+      auth.impersonation.profile: operate
+      auth.impersonation.namespaces: [shop, radar]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.namespaces must not include Radar's own namespace radar"
+
+  - it: refuses Radar's own namespace as a shell namespace
+    release:
+      namespace: radar
+    set:
+      auth.impersonation.tiers: [shell]
+      auth.impersonation.shell.namespaces: [radar]
+    asserts:
+      - failedTemplate:
+          errorPattern: "shell.namespaces must not include Radar's own namespace"
+
+  - it: refuses a write namespace outside rbac.namespaces
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.profile: operate
+      auth.impersonation.namespaces: [shop, payments]
+    asserts:
+      - failedTemplate:
+          errorPattern: "auth.impersonation.namespaces has payments, which is outside rbac.namespaces"
+
+  - it: refuses a gitops namespace outside rbac.namespaces
+    set:
+      rbac.namespaces: [shop]
+      auth.impersonation.tiers: [gitops]
+      auth.impersonation.gitops.namespaces: [argocd]
+    asserts:
+      - failedTemplate:
+          errorPattern: "gitops.namespaces has argocd, which is outside rbac.namespaces"
+
+  - it: accepts write namespaces inside rbac.namespaces
+    set:
+      rbac.namespaces: [shop, payments]
+      auth.impersonation.profile: operate
+      auth.impersonation.namespaces: [shop]
+    asserts:
+      - notFailedTemplate: {}
+
+  - it: does not check anything in legacy mode
+    set:
+      auth.impersonation.mode: legacy
+      rbac.podExec: true
+      image.tag: "1.10.0"
+    asserts:
+      - notFailedTemplate: {}
+      - hasDocuments:
+          count: 0
