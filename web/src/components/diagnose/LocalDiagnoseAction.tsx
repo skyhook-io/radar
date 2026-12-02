@@ -400,14 +400,12 @@ export function IssueDiagnoseButton({
   group,
   namespace,
   name,
-  issueId,
   size = "default",
 }: {
   kind: string;
   group?: string;
   namespace: string;
   name: string;
-  issueId?: string;
   size?: "default" | "compact";
 }) {
   const d = useDiagnose();
@@ -421,13 +419,7 @@ export function IssueDiagnoseButton({
   const investigate = () => {
     recordUsageEvent({ type: "ui", name: "issue_action:investigate" });
     if (ready)
-      d.openInvestigation({
-        kind,
-        group: group ?? "",
-        namespace,
-        name,
-        issueId,
-      });
+      d.openInvestigation({ kind, group: group ?? "", namespace, name });
     else d.openHome();
   };
   const button = (

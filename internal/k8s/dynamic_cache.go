@@ -101,6 +101,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 
 		cfg := k8score.DynamicCacheConfig{
 			RequiredWatchKinds:          relationshipWatchKinds(),
+			ExtraWatchKinds:             customRelationWatchKinds,
 			DynamicClient:               client,
 			DirectClient:                directClient,
 			Discovery:                   sharedDiscovery,
@@ -112,6 +113,7 @@ func (conn *Connection) initDynamicResourceCache(changeCh chan k8score.ResourceC
 			Namespace:                   scope.target,
 			SyncStallAfter:              dynamicSyncStallAfter,
 			ObjectReadSyncWait:          dynamicObjectReadSyncWait,
+			WatchEmptyKindsLazily:       true,
 			DebugEvents:                 DebugEvents,
 		}
 		conn.configureDynamicCallbacks(&cfg)

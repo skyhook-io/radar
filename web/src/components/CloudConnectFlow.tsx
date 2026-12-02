@@ -31,7 +31,6 @@ export function CloudConnectFlow({
   onExit,
   tagUrl = (url) => url,
   connectedAction,
-  selfInstallUrl,
 }: {
   status: CloudInstallStatus
   blocked: CloudInstallBlocked | null
@@ -39,14 +38,9 @@ export function CloudConnectFlow({
   // Marks the Hub approval link with which hint opened the dialog, so the
   // page the person opens can say where they came from.
   tagUrl?: (url: string) => string
-  // What the person came to do once the cluster is in Radar Cloud (set up an
-  // alert, open a resource with the team), offered as the connected card's
-  // main action.
+  // What the person came to do once the cluster is in Radar Cloud (open the
+  // resource they were sharing), offered as the connected card's main action.
   connectedAction?: (connected: CloudInstallConnected) => { label: string; href: string } | null
-  // Radar Cloud sign-up, whose connect page gives the Helm commands to run by
-  // hand: offered on the plan card to someone who would rather not let this
-  // Radar install anything.
-  selfInstallUrl?: string
   // Which cluster this is, for the note a blocked person hands to an admin.
   where?: AdminNoteContext
   // Push a mutation's status response into the shared query state.
@@ -70,7 +64,7 @@ export function CloudConnectFlow({
     case 'preparing':
       return <PreparingCard step={status.prepareStep} context={where?.context} />
     case 'ready':
-      return <PlanCard status={status} onStatus={onStatus} onExit={onExit} tagUrl={tagUrl} selfInstallUrl={selfInstallUrl} />
+      return <PlanCard status={status} onStatus={onStatus} onExit={onExit} tagUrl={tagUrl} />
     case 'starting':
     case 'awaiting_approval':
       return <ApprovalCard status={status} onStatus={onStatus} />
@@ -458,13 +452,11 @@ function PlanCard({
   onStatus,
   onExit,
   tagUrl,
-  selfInstallUrl,
 }: {
   status: CloudInstallStatus
   onStatus: (st: CloudInstallStatus) => void
   onExit: () => void
   tagUrl: (url: string) => string
-  selfInstallUrl?: string
 }) {
   const plan = status.plan
   const [clusterName, setClusterName] = useState(plan?.defaultClusterName ?? '')
@@ -654,19 +646,6 @@ function PlanCard({
         organization first if you don't have one.{' '}
         {adopt ? 'Then your existing Radar is upgraded and connected.' : 'Then Radar is installed in your cluster.'}
       </p>
-      {selfInstallUrl && (
-        <p className="mt-4 border-t border-theme-border pt-4 text-[11.5px] leading-relaxed text-theme-text-tertiary">
-          Rather install it yourself?{' '}
-          <a
-            href={selfInstallUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary"
-          >
-            Get the Helm commands from Radar Cloud →
-          </a>
-        </p>
-      )}
     </div>
   )
 }

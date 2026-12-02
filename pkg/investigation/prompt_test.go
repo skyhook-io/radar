@@ -65,15 +65,37 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 		"highest severity critical: CrashLoopBackOff",
 		"Find the specific root cause",
 		"Start with Radar's `diagnose` tool for this workload",
+		"`runningCode`",
+		"`configRevision`",
+		"if `get_resource` lists `source` among its `include` values",
+		"`include=source`",
+		"observed at collection time",
+		"`may_be_inherited`",
+		"`unpaired`",
+		"`dirty_checkout`",
+		"`no_build_timestamp`",
+		"`image-tag`",
+		"manager's last recorded deployment (not per-Pod proof)",
 	} {
 		if !strings.Contains(broken, want) {
 			t.Errorf("broken prompt missing %q:\n%s", want, broken)
 		}
 	}
+	if strings.Contains(broken, "owning workload") {
+		t.Errorf("Deployment prompt must not tell the agent to look up an owning workload:\n%s", broken)
+	}
 
 	auditOnly := TaskPrompt(Target{Kind: "Pod", Namespace: "prod", Name: "api-7"},
 		&HealthSignal{Health: "healthy", AuditCount: 1, AuditSeverity: "high", TopFinding: "runAsRoot"}, Options{})
-	for _, want := range []string{"posture finding", "highest severity high", "mostly latent risk", "check them before dismissing", "Verify quickly"} {
+	for _, want := range []string{
+		"posture finding", "highest severity high", "mostly latent risk", "check them before dismissing", "Verify quickly",
+		"`runningCode`", "`configRevision`",
+		"if `get_resource` lists `source` among its `include` values",
+		"on the Pod's verified owning workload (not the Pod)",
+		"observed at collection time",
+		"`may_be_inherited`", "`unpaired`", "`dirty_checkout`", "`no_build_timestamp`", "`image-tag`",
+		"manager's last recorded deployment (not per-Pod proof)",
+	} {
 		if !strings.Contains(auditOnly, want) {
 			t.Errorf("audit-only prompt missing %q:\n%s", want, auditOnly)
 		}
@@ -107,6 +129,49 @@ func TestTaskPrompt_HealthAwareOpening(t *testing.T) {
 	grouped := TaskPrompt(Target{Kind: "Rollout", Group: "argoproj.io", Namespace: "prod", Name: "api"}, nil, Options{})
 	if !strings.Contains(grouped, "Pass `group=argoproj.io` to every Radar tool") {
 		t.Errorf("a grouped target must pin the group on every call:\n%s", grouped)
+	}
+	if !strings.Contains(grouped, "`include=source`") {
+		t.Errorf("argoproj.io Rollout should include source guidance:\n%s", grouped)
+	}
+	for _, tc := range []Target{
+		{Kind: "Rollout", Group: "example.com", Namespace: "prod", Name: "api"},
+		{Kind: "Job", Group: "example.com", Namespace: "prod", Name: "api"},
+		{Kind: "Workflow", Group: "example.com", Namespace: "prod", Name: "api"},
+		{Kind: "Deployment", Group: "example.com", Namespace: "prod", Name: "api"},
+		{Kind: "Pod", Group: "example.com", Namespace: "prod", Name: "api"},
+	} {
+		p := TaskPrompt(tc, nil, Options{})
+		if strings.Contains(p, "include=source") {
+			t.Errorf("colliding CRD %s must not receive include=source guidance:\n%s", tc.Label(), p)
+		}
+	}
+
+	// Kinds rejected by diagnose (ReplicaSet, CronJob, Workflow) must not be
+	// told to use diagnose, while kinds accepted by diagnose keep that guidance.
+	for _, tc := range []Target{
+		{Kind: "ReplicaSet", Group: "apps", Namespace: "prod", Name: "api-abc"},
+		{Kind: "CronJob", Group: "batch", Namespace: "prod", Name: "nightly"},
+		{Kind: "Workflow", Group: "argoproj.io", Namespace: "prod", Name: "etl"},
+	} {
+		p := TaskPrompt(tc, nil, Options{})
+		if strings.Contains(p, "`diagnose`") {
+			t.Errorf("%s prompt must not suggest `diagnose`:\n%s", tc.Kind, p)
+		}
+		if !strings.Contains(p, "`get_resource` already carries cached `runningCode` and `configRevision`") {
+			t.Errorf("%s prompt should still mention `get_resource` cached runningCode:\n%s", tc.Kind, p)
+		}
+	}
+	for _, tc := range []Target{
+		{Kind: "Deployment", Group: "apps", Namespace: "prod", Name: "api"},
+		{Kind: "StatefulSet", Group: "apps", Namespace: "prod", Name: "db"},
+		{Kind: "DaemonSet", Group: "apps", Namespace: "prod", Name: "agent"},
+		{Kind: "Rollout", Group: "argoproj.io", Namespace: "prod", Name: "web"},
+		{Kind: "Job", Group: "batch", Namespace: "prod", Name: "migrate"},
+	} {
+		p := TaskPrompt(tc, nil, Options{})
+		if !strings.Contains(p, "`diagnose` and `get_resource` already carry cached `runningCode` and `configRevision`") {
+			t.Errorf("%s prompt missing diagnose+get_resource runningCode guidance:\n%s", tc.Kind, p)
+		}
 	}
 }
 

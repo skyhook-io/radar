@@ -6,7 +6,7 @@ import type { SelectedResource } from '../types'
 import { kindToPluralWithGroup } from '../utils/navigation'
 
 export type HostResource = Pick<SelectedResource, 'kind' | 'group' | 'namespace' | 'name'>
-export type DetailSlots = Pick<ComponentProps<typeof WorkloadView>, 'renderSummary' | 'renderHeaderActions' | 'extraTabs' | 'renderStatusBadge'>
+export type DetailSlots = Pick<ComponentProps<typeof WorkloadView>, 'renderSummary' | 'renderHeaderActions' | 'extraTabs' | 'renderStatusBadge' | 'breadcrumb'>
 export type HostFeatures = Partial<Record<RadarFeature, RadarFeatureSupport>>
 export type KindListMode = 'table' | 'wait' | 'view'
 export interface HostKind { name: string; kind: string; group: string }
@@ -51,15 +51,15 @@ export function hostSupport(host: ResourceHost, features: HostFeatures): RadarFe
 
 function resourceKey(name: string, group: string): string { return `${group}\u0000${name}` }
 
-export function hostsForResource(hosts: readonly ResourceHost[], resource: HostResource): ResourceHost[] {
+export function hostsForResource(hosts: readonly ResourceHost[], resource: HostResource, features: HostFeatures = {}): ResourceHost[] {
   // An unresolved group must not select a colliding CRD, or be treated as core.
   if (resource.group === undefined) return []
   const plural = kindToPluralWithGroup(resource.kind, resource.group)
-  return hosts.filter(host => host.resources?.some(kind => kind.name === plural && kind.group === resource.group))
+  return hosts.filter(host => hostSupport(host, features) !== 'unsupported' && host.resources?.some(kind => kind.name === plural && kind.group === resource.group))
 }
 
-export function resourceHostForSlot(hosts: readonly ResourceHost[], resource: HostResource, slot: ExclusiveDetailSlot): ResourceHost | undefined {
-  return hostsForResource(hosts, resource).find(host => host.detailOwnership?.includes(slot))
+export function resourceHostForSlot(hosts: readonly ResourceHost[], resource: HostResource, slot: ExclusiveDetailSlot, features?: HostFeatures): ResourceHost | undefined {
+  return hostsForResource(hosts, resource, features).find(host => host.detailOwnership?.includes(slot))
 }
 
 export function composeResourceHosts(hosts: readonly ResourceHost[]): RendererOverrides {
@@ -88,6 +88,7 @@ export function composeDetailSlots(contributions: readonly { id: string; slots: 
   const summaries = contributions.filter(host => host.slots?.renderSummary)
   if (summaries.length > 1) throw new Error(`Resource host summary ownership conflict: ${summaries.map(host => host.id).join(', ')}`)
   const summary = summaries[0]?.slots?.renderSummary
+  const breadcrumb = summaries[0]?.slots?.breadcrumb
   const badges = contributions.filter(host => host.slots?.renderStatusBadge)
   if (badges.length > 1) throw new Error(`Resource host status badge ownership conflict: ${badges.map(host => host.id).join(', ')}`)
   const badge = badges[0]?.slots?.renderStatusBadge
@@ -99,7 +100,7 @@ export function composeDetailSlots(contributions: readonly { id: string; slots: 
     tabIds.add(tab.id)
   }
   return {
-    ...(summary ? { renderSummary: summary } : {}),
+    ...(summary ? { renderSummary: summary, ...(breadcrumb ? { breadcrumb } : {}) } : {}),
     ...(badge ? { renderStatusBadge: badge } : {}),
     ...(actions.length ? { renderHeaderActions: (props: Parameters<NonNullable<DetailSlots['renderHeaderActions']>>[0]) => actions.map(host => createElement(Fragment, { key: host.id }, host.slots!.renderHeaderActions!(props))) } : {}),
     ...(tabs.length ? { extraTabs: tabs } : {}),

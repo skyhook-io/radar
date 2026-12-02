@@ -1504,30 +1504,12 @@ func (m *WorkloadManager) rollbackDeployment(ctx context.Context, deployment *un
 // replaced rather than merged.
 func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normalizedKind string, workload *unstructured.Unstructured, revision int64) error {
 	namespace, name := workload.GetNamespace(), workload.GetName()
-	crGVR, ok, err := m.workloadGVR("controllerrevisions")
+	crList, err := m.listNamespaceControllerRevisions(ctx, namespace)
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("controllerrevisions resource not found")
-	}
-	crList, err := m.dynClient.Resource(crGVR).Namespace(namespace).List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return fmt.Errorf("failed to list controllerrevisions: %w", err)
-	}
 
-	var targetCR *unstructured.Unstructured
-	for i := range crList.Items {
-		cr := &crList.Items[i]
-		if !ownedBy(cr, workload.GetUID()) {
-			continue
-		}
-		revNum, found, err := unstructured.NestedInt64(cr.Object, "revision")
-		if err == nil && found && revNum == revision {
-			targetCR = cr
-			break
-		}
-	}
+	targetCR, _ := selectOwnedControllerRevision(crList.Items, workload, revision, false)
 	if targetCR == nil {
 		return fmt.Errorf("revision %d not found", revision)
 	}
@@ -1549,10 +1531,9 @@ func (m *WorkloadManager) rollbackControllerRevision(ctx context.Context, normal
 
 	// A resourceVersion in the patch makes the API server reject it with a
 	// conflict if the workload changed after it was read.
-	data["metadata"] = map[string]any{"resourceVersion": workload.GetResourceVersion()}
-	patchBytes, err := json.Marshal(data)
+	patchBytes, err := marshalControllerRevisionRollbackPatch(data, workload.GetResourceVersion(), "")
 	if err != nil {
-		return fmt.Errorf("failed to build rollback patch: %w", err)
+		return err
 	}
 
 	gvr, ok, err := m.workloadGVR(normalizedKind)

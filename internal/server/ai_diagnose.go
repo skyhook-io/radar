@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -408,10 +407,6 @@ func parseDiagnoseAskedAt(raw, question string, now time.Time) (time.Time, strin
 
 // validReasoningEffort allows the empty (default) value or one of Codex's
 // reasoning-effort levels — never an arbitrary string passed into CLI config.
-// Radar's issue IDs are short hex digests; the bound leaves room for other
-// hosts' IDs without letting arbitrary text into run history.
-var diagnoseIssueIDRe = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
-
 func validReasoningEffort(e string) bool {
 	switch e {
 	case "", "minimal", "low", "medium", "high":
@@ -445,7 +440,6 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 		Namespaces            []string `json:"namespaces"`
 		LookBack              string   `json:"lookBack"`
 		AskedAt               string   `json:"askedAt"`
-		IssueID               string   `json:"issueId"`
 	}
 	// Unknown fields are ignored rather than refused, so a newer UI can start
 	// a run on an older Radar.
@@ -552,12 +546,6 @@ func (s *Server) handleDiagnoseStart(w http.ResponseWriter, r *http.Request) {
 	if targeted {
 		spec.ManagedBy = s.detectManagedBy(r.Context(), kind, group, namespace, name)
 		spec.Health = s.detectDiagnoseHealth(r, kind, group, namespace, name)
-		// Recorded only so the UI can offer an alert on the issue the run came
-		// from. Anything that isn't an issue ID is dropped rather than refused:
-		// it never changes what the investigation does.
-		if id := strings.TrimSpace(body.IssueID); diagnoseIssueIDRe.MatchString(id) {
-			spec.IssueID = id
-		}
 	}
 	if !k8s.StillBound(r.Context()) {
 		s.writeErrorCode(w, http.StatusConflict, errCodeContextChanged,

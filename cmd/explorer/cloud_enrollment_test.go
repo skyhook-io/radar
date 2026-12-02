@@ -153,3 +153,19 @@ func TestCloudCAFileFlagLoads(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestJoinedHubOrigin(t *testing.T) {
+	if got := joinedHubOrigin(cloudStartup{mode: cloudEnrollMode, hubOrigin: "https://radar.example.com"}, "wss://ignored.example/agent", ""); got != "https://radar.example.com" {
+		t.Fatalf("enrollment: %q", got)
+	}
+	if got := joinedHubOrigin(cloudStartup{mode: cloudTokenMode}, "wss://api.radarhq.io/agent", ""); got != "https://api.radarhq.io" {
+		t.Fatalf("token: %q", got)
+	}
+	if got := joinedHubOrigin(cloudStartup{}, "wss://api.radarhq.io/agent", ""); got != "" {
+		t.Fatalf("local: %q", got)
+	}
+	// An explicit frontend address wins over the joined API origin.
+	if got := joinedHubOrigin(cloudStartup{mode: cloudEnrollMode, hubOrigin: "https://api.example.com"}, "", "https://radar.example.com"); got != "" {
+		t.Fatalf("explicit app URL: %q", got)
+	}
+}

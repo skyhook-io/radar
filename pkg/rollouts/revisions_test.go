@@ -431,9 +431,49 @@ func TestStripPodTemplateHashRemovesEmptyLabelMap(t *testing.T) {
 	template := map[string]any{
 		"metadata": map[string]any{"labels": map[string]any{PodTemplateHashLabel: "abc"}},
 	}
-	stripPodTemplateHash(template)
+	StripPodTemplateHash(template)
 
 	if _, found, _ := unstructured.NestedMap(template, "metadata", "labels"); found {
 		t.Error("labels map should be removed once the only key is stripped")
+	}
+}
+
+func TestBuildUndoJSONPatchGuardOpsAndLegacyParity(t *testing.T) {
+	tpl := map[string]any{
+		"spec": map[string]any{"containers": []any{map[string]any{"name": "app", "image": "web:v1"}}},
+	}
+
+	legacy, err := BuildUndoJSONPatch("", "", []string{"spec", "template"}, tpl)
+	if err != nil {
+		t.Fatalf("BuildUndoJSONPatch(legacy): %v", err)
+	}
+	var legacyOps []map[string]any
+	if err := json.Unmarshal(legacy, &legacyOps); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacyOps) != 1 || legacyOps[0]["op"] != "replace" || legacyOps[0]["path"] != "/spec/template" {
+		t.Fatalf("legacy ops = %#v, want single /spec/template replace", legacyOps)
+	}
+
+	guarded, err := BuildUndoJSONPatch("42", "ro-uid-1", []string{"spec", "template"}, tpl)
+	if err != nil {
+		t.Fatalf("BuildUndoJSONPatch(guarded): %v", err)
+	}
+	var guardedOps []map[string]any
+	if err := json.Unmarshal(guarded, &guardedOps); err != nil {
+		t.Fatal(err)
+	}
+	if len(guardedOps) != 3 {
+		t.Fatalf("guarded ops count = %d, want 3 (%s)", len(guardedOps), guarded)
+	}
+	for _, op := range guardedOps {
+		if op["op"] != "replace" {
+			t.Fatalf("expected only replace ops (no RFC 6902 test ops), got %#v", guardedOps)
+		}
+	}
+	if guardedOps[0]["path"] != "/metadata/resourceVersion" || guardedOps[0]["value"] != "42" ||
+		guardedOps[1]["path"] != "/metadata/uid" || guardedOps[1]["value"] != "ro-uid-1" ||
+		guardedOps[2]["path"] != "/spec/template" {
+		t.Fatalf("unexpected guarded ops: %#v", guardedOps)
 	}
 }

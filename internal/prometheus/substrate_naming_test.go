@@ -144,7 +144,7 @@ func TestSubstrateDottedQueries(t *testing.T) {
 		{"sum by (ate_worker_state, ate_sandbox_class) (avg by", result(series(map[string]string{"ate_worker_state": "idle"}, 2))},
 	}}
 	end := time.Unix(10_000*60, 0)
-	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute)
+	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute, substrateConcurrency)
 	if resp.Status == SubstrateChartError {
 		t.Fatalf("status = %s %q", resp.Status, resp.Reason)
 	}
@@ -191,7 +191,7 @@ func TestSubstrateSpellingPerComponent(t *testing.T) {
 		{verdictTotal, result(series(nil, 2))},
 	}}
 	end := time.Unix(10_000*60, 0)
-	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute)
+	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute, substrateConcurrency)
 	if resp.Status == SubstrateChartError {
 		t.Fatalf("status = %s %q", resp.Status, resp.Reason)
 	}
@@ -215,7 +215,7 @@ func TestSubstrateAmbiguousComponentRefusesOnlyItsCharts(t *testing.T) {
 	names := []string{"ate_workerpool_workers", "ate_workerpool_desired_workers", "ate.workerpool.desired_workers", "ate_workerpool_ready_workers"}
 	f := &fakeSubstrateProm{names: names, rules: []fakeRule{{"count by (job)", result(series(map[string]string{"job": "ateapi"}, 1))}, {"count(", result(series(nil, 1))}}}
 	end := time.Unix(10_000*60, 0)
-	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute)
+	resp := collectSubstratePool(context.Background(), f, unverifiedScope, "agents", "pool", "1h", end.Add(-time.Hour), end, time.Minute, substrateConcurrency)
 	if c := chartByID(resp.Charts, "readiness"); c.State != SubstrateChartAmbiguous || !strings.Contains(c.Reason, "atecontroller") {
 		t.Fatalf("readiness = %s %q, want ambiguous", c.State, c.Reason)
 	}

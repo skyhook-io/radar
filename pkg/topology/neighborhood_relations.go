@@ -513,7 +513,7 @@ func (n *neighborhood) declaredEdges(admitted admittedSession, draw lastHop, ref
 				if d.State != relations.TargetPresent {
 					continue
 				}
-				if e, ok := edgeFor(f.Name, r, d.Ref); ok && n.projectFamily(admitted, f.Name, d.Ref) {
+				if e, ok := edgeFor(f, r, d.Ref); ok && n.projectFamily(admitted, f.Name, d.Ref) {
 					n.edge(r, d.Ref, e)
 				}
 			}

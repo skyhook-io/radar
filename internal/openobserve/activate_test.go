@@ -540,11 +540,13 @@ func TestGuardsFollowStoreVersion(t *testing.T) {
 		f             *oofake.Server
 		legacyWarning bool
 		labelsAllowed bool
+		// refusal is a phrase the label lookup refusal must contain.
+		refusal string
 	}{
-		{name: "v0.14.7", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}, PublicVersion: "v0.14.7", Undetectable: true}, legacyWarning: true},
+		{name: "v0.14.7", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}, PublicVersion: "v0.14.7", Undetectable: true}, legacyWarning: true, refusal: "OpenObserve v0.14.7 answers them for every cluster"},
 		{name: "v1.1.2", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}, Version: "v1.1.2"}, legacyWarning: true, labelsAllowed: true},
 		{name: "v1.2.0", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}, Version: "v1.2.0", Legacy: true}, labelsAllowed: true},
-		{name: "unknown, probe says current", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}}},
+		{name: "unknown, probe says current", f: &oofake.Server{IDs: map[string]string{uidB: "oo-b"}}, refusal: "couldn't confirm its version"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			client := prometheus.NewClient(fake.NewClientset(), nil, "test", nil, false, nil)
@@ -566,7 +568,7 @@ func TestGuardsFollowStoreVersion(t *testing.T) {
 				}
 				return
 			}
-			if !errors.Is(err, oo.ErrLabelLookupsUnscoped) {
+			if !errors.Is(err, oo.ErrLabelLookupsUnscoped) || !strings.Contains(err.Error(), tc.refusal) {
 				t.Fatalf("label values err = %v", err)
 			}
 			if sent := tc.f.Recorded()[before:]; len(sent) != 0 {

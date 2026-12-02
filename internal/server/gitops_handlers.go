@@ -1192,6 +1192,7 @@ func (r *insightsResolver) ResourceProblems(group, kind, namespace, name string)
 		CanReadRelated: func(ref issues.Ref) bool {
 			return r.canAccess != nil && r.canAccess(ref.Group, ref.Kind, ref.Namespace, ref.Name)
 		},
+		OwnRunOnly: true,
 	}, group, kind, namespace, name)
 	out := make([]gitopsinsights.ResourceProblem, 0, len(related))
 	for _, iss := range related {

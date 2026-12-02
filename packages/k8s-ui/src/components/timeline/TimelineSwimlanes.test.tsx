@@ -12,7 +12,6 @@ import {
   clusterBreakdown,
   clusterDrawerState,
   resolveEventCluster,
-  restoreIsPending,
   eventSeverityRank,
   windowInsideGap,
   computeAutoExpandedLanes,
@@ -709,87 +708,6 @@ describe('resolveEventCluster (restore a persisted event id to its drawer state)
     const pinned = lane({ id: 'Pod/default/pinned', name: 'pinned', events: [at('pinnedEv', NOW - 20 * 60 * 1000)] })
     const out = resolveEventCluster([pinned, flat], new Set(), 'pinnedEv', timeToX)
     expect(out).toEqual({ events: [at('pinnedEv', NOW - 20 * 60 * 1000)], selectedId: 'pinnedEv' })
-  })
-})
-
-describe('restoreIsPending (URL ↔ drawer reconciliation guard)', () => {
-  // [selectedEventId, drawerSelectedId, settledId, expectedPending, why]
-  // dismissedId defaults to null (3-arg call) — the pre-dismissal behavior.
-  const cases: [string | null, string | null, string | null, boolean, string][] = [
-    [null, null, null, false, 'no id to restore'],
-    ['X', null, null, true, 'fresh id, drawer closed, never settled — restore must win over strip'],
-    ['X', null, 'X', false, 'already resolved/ruled-out — report is free to sync the URL'],
-    ['X', 'X', 'X', false, 'drawer already shows it'],
-    ['Y', 'X', null, false, 'open drawer (showing X) is authoritative even for a different id'],
-    ['Y', null, 'X', true, 'a NEW fresh id (Y) is pending even though a prior id (X) settled'],
-  ]
-  it.each(cases)('selected=%s drawer=%s settled=%s → pending=%s (%s)', (sel, drawer, settled, want) => {
-    expect(restoreIsPending(sel, drawer, settled)).toBe(want)
-  })
-
-  // [selectedEventId, drawerSelectedId, settledId, dismissedId, expectedPending, why]
-  const dismissedCases: [string | null, string | null, string | null, string | null, boolean, string][] = [
-    ['X', null, null, 'X', false, 'user just dismissed X — the not-yet-stripped ?event=X must NOT read as a pending restore (no reopen; report free to strip)'],
-    ['X', null, null, 'Y', true, 'a different id (Y) was dismissed — X is still a genuine pending restore'],
-    ['X', 'X', null, 'X', false, 'open drawer already shows X (dismissed is moot while open)'],
-    ['X', null, 'X', 'X', false, 'settled AND dismissed — still not pending'],
-  ]
-  it.each(dismissedCases)(
-    'selected=%s drawer=%s settled=%s dismissed=%s → pending=%s (%s)',
-    (sel, drawer, settled, dismissed, want) => {
-      expect(restoreIsPending(sel, drawer, settled, dismissed)).toBe(want)
-    },
-  )
-})
-
-// The restore effect and the report effect share ONE decision: attempt a restore
-// (open) exactly when restoreIsPending is true; report/strip the URL exactly when
-// it's false. The dismissed-id ref set on a user close (and cleared when the
-// selection settles to null) is what lets a user close win over the ?event= echo
-// without losing deep-link / history-nav restore. This models the two ref rules
-// the component applies (set-on-close, clear-on-null) around that shared predicate.
-describe('drawer close vs echo state machine (dismissed-id)', () => {
-  // Faithful mirror of the component's two dismissed-id ref rules:
-  //   - user close records the open id
-  //   - selection settling to null clears it
-  const onClose = (openId: string): string => openId
-  const onSelectionSettledNull = (): string | null => null
-
-  it('open → close → echo(same id) stays closed across the not-yet-stripped ?event=', () => {
-    // Drawer open on D, URL ?event=D. User closes: dismissed := D, drawer closes,
-    // but selectedEventId is still D (the strip hasn't landed).
-    let dismissed: string | null = onClose('D')
-    // Restore effect must NOT reopen; report effect IS free to strip → both driven
-    // by restoreIsPending === false.
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(false)
-    // A live poll re-renders mid-strip with selectedEventId still echoing D — still
-    // suppressed (the echo can't ride the poll into a reopen).
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(false)
-    // Strip lands: selection settles to null → dismissed clears.
-    dismissed = onSelectionSettledNull()
-    expect(dismissed).toBeNull()
-  })
-
-  it('close then genuinely re-select the SAME id → restore attempts (opens)', () => {
-    let dismissed: string | null = onClose('D')
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(false) // close wins
-    dismissed = onSelectionSettledNull() // strip settled → cleared
-    // User selects D again: fresh id, drawer closed, nothing dismissed → restore.
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(true)
-  })
-
-  it('back/forward to the SAME id after close → restore attempts (history is not an echo)', () => {
-    let dismissed: string | null = onClose('D')
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(false)
-    dismissed = onSelectionSettledNull() // the URL passed through clean, clearing dismissed
-    // History nav re-drives ?event=D → the cleared dismissal lets it restore.
-    expect(restoreIsPending('D', null, null, dismissed)).toBe(true)
-  })
-
-  it('ruled-out-id retry (A2) is unaffected: a settled miss stays non-pending regardless of dismissal', () => {
-    // settledId === want (ruled out) keeps it non-pending; dismissal is orthogonal.
-    expect(restoreIsPending('D', null, 'D', null)).toBe(false)
-    expect(restoreIsPending('D', null, 'D', 'D')).toBe(false)
   })
 })
 

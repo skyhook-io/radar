@@ -65,7 +65,6 @@ export function ResultCard({
   evidenceConflictExplainedBy,
   compactActions = false,
   assessmentAction,
-  assessmentFooter,
   assessmentSources,
   actionNotice,
   storyInline = false,
@@ -105,8 +104,6 @@ export function ResultCard({
   animate?: boolean;
   /** Additional navigation placed in the assessment action row. */
   assessmentAction?: ReactNode;
-  /** A full-width row closing the assessment: the host's own actions on it. */
-  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   /** Hide the repeated disclaimer when the enclosing surface provides context. */
   showDisclaimer?: boolean;
@@ -158,7 +155,6 @@ export function ResultCard({
         evidenceConflict={evidenceConflict}
         evidenceConflictExplainedBy={evidenceConflictExplainedBy}
         assessmentAction={assessmentAction}
-        assessmentFooter={assessmentFooter}
         assessmentSources={assessmentSources}
         storyInline={storyInline}
         revisedAfter={revisedAfter}
@@ -193,7 +189,6 @@ export function ResultCard({
           explanation={explanation}
           assessmentSources={assessmentSources}
           assessmentAction={assessmentAction}
-          assessmentFooter={assessmentFooter}
           animate={animate}
           storyInline={storyInline}
           revisedAfter={revisedAfter}
@@ -231,9 +226,6 @@ export function ResultCard({
         {assessmentAction && (
           <div className="mt-2 flex justify-end">{assessmentAction}</div>
         )}
-        {assessmentFooter && (
-          <AssessmentFooter>{assessmentFooter}</AssessmentFooter>
-        )}
       </>
     );
 
@@ -247,7 +239,6 @@ export function ResultCard({
       showDisclaimer={showDisclaimer}
       compactActions={compactActions}
       assessmentAction={assessmentAction}
-      assessmentFooter={assessmentFooter}
       assessmentSources={assessmentSources}
       actionNotice={actionNotice}
       storyInline={storyInline}
@@ -769,7 +760,6 @@ function AssessmentDetails({
   diagnosis,
   explanation,
   assessmentAction,
-  assessmentFooter,
   assessmentSources,
   showAnalysisDisclosure = false,
   showConfidence = false,
@@ -778,7 +768,6 @@ function AssessmentDetails({
   diagnosis: Diagnosis;
   explanation?: AssessmentExplanation;
   assessmentAction?: ReactNode;
-  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   showAnalysisDisclosure?: boolean;
   showConfidence?: boolean;
@@ -821,7 +810,6 @@ function AssessmentDetails({
         (showAnalysisDisclosure && diagnosis.confidence != null) ||
         explanation ||
         assessmentAction ||
-        assessmentFooter ||
         assessmentSources) && (
         <div>
           <div
@@ -960,25 +948,9 @@ function AssessmentDetails({
               </Collapse>
             </div>
           </div>
-          {assessmentFooter && (
-            <AssessmentFooter>{assessmentFooter}</AssessmentFooter>
-          )}
         </div>
       )}
     </>
-  );
-}
-
-// The host's actions on the whole assessment, closing the card under a rule so
-// they read as one row apart from the agent's own controls above.
-function AssessmentFooter({ children }: { children: ReactNode }) {
-  return (
-    <div
-      className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-theme-border/60 pt-2"
-      data-assessment-footer
-    >
-      {children}
-    </div>
   );
 }
 
@@ -991,7 +963,6 @@ function DiagnosisResult({
   showDisclaimer,
   compactActions,
   assessmentAction,
-  assessmentFooter,
   assessmentSources,
   actionNotice,
   storyInline = false,
@@ -1009,7 +980,6 @@ function DiagnosisResult({
   showDisclaimer: boolean;
   compactActions: boolean;
   assessmentAction?: ReactNode;
-  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   actionNotice?: string;
   storyInline?: boolean;
@@ -1329,7 +1299,6 @@ function DiagnosisResult({
           diagnosis={diagnosis}
           explanation={explanation}
           assessmentAction={assessmentAction}
-          assessmentFooter={assessmentFooter}
           assessmentSources={assessmentSources}
           showAnalysisDisclosure={showAnalysisDisclosure}
           showConfidence
@@ -1348,7 +1317,7 @@ function DiagnosisResult({
 }
 
 /** The banner line and the clipboard line for one adverse Radar card must be the same words. */
-export function healthFlagSentence(flag: {
+function healthFlagSentence(flag: {
   status: string;
   title: string;
   role?: string;
@@ -1356,38 +1325,6 @@ export function healthFlagSentence(flag: {
   return flag.status === "contradiction"
     ? `The agent calls ${flag.title} a ${flag.role} and still reports healthy`
     : `Radar flagged ${flag.title} · no explanation is linked to it`;
-}
-
-// How a Radar card the agent did address reads in Still open. Shared with the
-// full report so the pasted text qualifies the answer the way the card does.
-export function stillOpenSignalText(signal: {
-  status: string;
-  title: string;
-  claim?: string;
-}): string {
-  return signal.status === "explained"
-    ? `Radar flagged ${signal.title} · the agent looked at it and reads it as not a live problem: ${signal.claim}`
-    : `Radar flagged ${signal.title} · the agent reads it as related, but not what matters here: ${signal.claim}`;
-}
-
-// The health-signal qualifications as text: flagged cards head the answer,
-// explained or related ones join Still open.
-export function healthSignalCopy(
-  signals: readonly InvestigationHealthSignal[],
-): { flags: string[]; signals: string[] } {
-  return {
-    flags: signals
-      .filter(
-        (signal) =>
-          signal.status === "unaddressed" || signal.status === "contradiction",
-      )
-      .map(healthFlagSentence),
-    signals: signals
-      .filter(
-        (signal) => signal.status === "explained" || signal.status === "related",
-      )
-      .map(stillOpenSignalText),
-  };
 }
 
 export function AllClearCard({
@@ -1399,7 +1336,6 @@ export function AllClearCard({
   evidenceConflict,
   evidenceConflictExplainedBy,
   assessmentAction,
-  assessmentFooter,
   assessmentSources,
   storyInline = false,
   revisedAfter,
@@ -1417,7 +1353,6 @@ export function AllClearCard({
   evidenceConflict: boolean;
   evidenceConflictExplainedBy?: string[];
   assessmentAction?: ReactNode;
-  assessmentFooter?: ReactNode;
   assessmentSources?: ReactNode;
   storyInline?: boolean;
   revisedAfter?: string;
@@ -1461,7 +1396,10 @@ export function AllClearCard({
       (signal) => signal.status === "explained" || signal.status === "related",
     )
     .map((signal) => ({
-      text: stillOpenSignalText(signal),
+      text:
+        signal.status === "explained"
+          ? `Radar flagged ${signal.title} · the agent looked at it and reads it as not a live problem: ${signal.claim}`
+          : `Radar flagged ${signal.title} · the agent reads it as related, but not what matters here: ${signal.claim}`,
       onReveal:
         signal.sourceId && onRevealSource
           ? () => onRevealSource(signal.sourceId!)
@@ -1476,7 +1414,6 @@ export function AllClearCard({
         diagnosis={diagnosis}
         explanation={explanation}
         assessmentAction={assessmentAction}
-        assessmentFooter={assessmentFooter}
         assessmentSources={assessmentSources}
         showAnalysisDisclosure={detailed}
         analysisText={report}
@@ -1607,7 +1544,6 @@ export function InconclusiveCard({
   explanation,
   assessmentSources,
   assessmentAction,
-  assessmentFooter,
   animate,
   storyInline = false,
   revisedAfter,
@@ -1622,7 +1558,6 @@ export function InconclusiveCard({
   revisedAfter?: string;
   assessmentSources?: ReactNode;
   assessmentAction?: ReactNode;
-  assessmentFooter?: ReactNode;
   /** Reads Radar could not complete for this assessment; listed under Still open. */
   assessmentLimits?: string[];
   /** Sampling caps and history bounds Radar hit; folded beneath Still open. */
@@ -1672,7 +1607,6 @@ export function InconclusiveCard({
         explanation={explanation}
         assessmentSources={assessmentSources}
         assessmentAction={assessmentAction}
-        assessmentFooter={assessmentFooter}
       />
     </div>
   );

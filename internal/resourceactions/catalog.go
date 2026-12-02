@@ -20,15 +20,15 @@ const (
 	FamilyScale             Family = pkgactions.FamilyScale
 	FamilyDeploymentPause   Family = pkgactions.FamilyDeploymentPause
 	FamilyWorkloadRollback  Family = pkgactions.FamilyWorkloadRollback
-	FamilyWorkloadImages    Family = "workload-images"
+	FamilyWorkloadImages    Family = pkgactions.FamilyWorkloadImages
 	FamilyCronJob           Family = pkgactions.FamilyCronJob
-	FamilyRolloutDelivery   Family = "rollout-delivery"
-	FamilyArgoWorkflows     Family = "argo-workflows"
+	FamilyRolloutDelivery   Family = pkgactions.FamilyRolloutDelivery
+	FamilyArgoWorkflows     Family = pkgactions.FamilyArgoWorkflows
 	FamilyArgoCD            Family = "argocd"
-	FamilyFluxCD            Family = "fluxcd"
+	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
-	FamilyNode              Family = "node"
+	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
 	FamilyGenericResource   Family = "generic-resource"
@@ -56,7 +56,7 @@ const (
 	ActionCronJobResume  ActionID = pkgactions.ActionCronJobResume
 
 	// Argo Workflows.
-	ActionWorkflowStop           ActionID = "argoproj.io/Workflow/stop"
+	ActionWorkflowStop           ActionID = pkgactions.ActionWorkflowStop
 	ActionWorkflowTemplateSubmit ActionID = "argoproj.io/WorkflowTemplate/submit"
 
 	// Argo CD Applications.
@@ -80,8 +80,8 @@ const (
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
 
 	// Node operations.
-	ActionNodeCordon       ActionID = "core/Node/cordon"
-	ActionNodeUncordon     ActionID = "core/Node/uncordon"
+	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
+	ActionNodeUncordon     ActionID = pkgactions.ActionNodeUncordon
 	ActionNodeDrain        ActionID = "core/Node/drain"
 	ActionNodeDebug        ActionID = "core/Node/debug"
 	ActionNodeDebugCleanup ActionID = "core/Node/debug-cleanup"

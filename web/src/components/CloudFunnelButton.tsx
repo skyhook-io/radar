@@ -4,17 +4,16 @@ import { Bell, Check, Cloud, Globe, History, Sparkles, Users, X } from 'lucide-r
 import { Collapse, CollapseChevron } from '@skyhook-io/k8s-ui/components/ui/Collapse'
 import { DialogPortal } from '@skyhook-io/k8s-ui/components/ui/DialogPortal'
 import { Tooltip } from './ui/Tooltip'
-import { CSS_EASE, DURATION_HOVER_REVEAL_IN, prefersReducedMotion } from '../utils/animation'
 import { CloudConnectFlow } from './CloudConnectFlow'
 import { SelfManagedStart } from './SelfManagedStart'
 import {
-  type CloudAlertSubject,
   type CloudHintEntry,
+  type CloudHintSubject,
   OPEN_CLOUD_FUNNEL_EVENT,
   readOpenRequest,
   withCloudHintEntry,
 } from './cloudHints/cloudHints'
-import { alertRuleUrl, cloudResourceUrl, clusterIdFromUrl } from './cloudHints/cloudLinks'
+import { cloudResourceUrl } from './cloudHints/cloudLinks'
 import {
   type Handoff,
   exitFor,
@@ -61,13 +60,17 @@ const FALLBACK_APP_URL = 'https://app.radarhq.io'
 // copy as the fallback means an unreachable Hub, a self-hosted one, or an
 // offline laptop all render exactly what Radar rendered before this fetch
 // existed — the dialog never waits on the network and never shows a gap.
-// Two lines only: what it costs to start and what it is attested to. The
-// connection model is in "What it costs and how it works", and a line about
-// deleting your data read as a warning. The Hub's live list owns the wording;
-// here it is only the offline fallback.
+// Ordered by what matters most when deciding to connect a cluster: network
+// posture, then reversibility, then attestation, then billing. Deliberately
+// no data-locality claim — retention and alerts work because cluster data
+// flows out through the relay, so the list describes the connection model
+// instead. The SOC 2 line comes from the Hub's live list, which owns its
+// wording; here it is only the offline fallback.
 const DEFAULT_ASSURANCES = [
-  '3 clusters free, no card required',
+  'Secure outbound-only tunnel',
+  'Disconnect and delete your data anytime',
   'SOC 2 Type II · SSO & SCIM on Enterprise',
+  '3 clusters free, no card required',
 ]
 // Other surfaces open this dialog through openCloudFunnel (see cloudHints).
 export { openCloudFunnel } from './cloudHints/cloudHints'
@@ -124,11 +127,11 @@ export function CloudFunnelButton() {
   // and is reset below when the kubeconfig context changes — it must never
   // describe a cluster the user has switched away from.
   const [handoff, setHandoff] = useState<Handoff | null>(null)
-  // Which in-context hint opened the dialog, and for an alert hint the
-  // problem it was about. Both last for one open: the globe button, or the
-  // next hint, starts clean.
+  // Which in-context hint opened the dialog, and for a share the resource it
+  // was about. Both last for one open: the globe button, or the next hint,
+  // starts clean.
   const [entry, setEntry] = useState<CloudHintEntry | null>(null)
-  const [alertSubject, setAlertSubject] = useState<CloudAlertSubject | null>(null)
+  const [subject, setSubject] = useState<CloudHintSubject | null>(null)
   const prepareFailed = handoff?.retryable ?? false
 
   const capabilities = useCapabilities()
@@ -231,9 +234,9 @@ export function CloudFunnelButton() {
   })
 
   const openModal = (event?: Event) => {
-    const request = event ? readOpenRequest(event) : { entry: null, alert: null, view: 'pitch' }
+    const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
     setEntry(request.entry)
-    setAlertSubject(request.alert)
+    setSubject(request.subject)
     setOpen(true)
     setSelfManaged(request.view === 'self-managed')
     setSeen(true)
@@ -296,8 +299,6 @@ export function CloudFunnelButton() {
     return () => window.removeEventListener(OPEN_CLOUD_FUNNEL_EVENT, openModal)
   })
 
-  const closeModal = () => setOpen(false)
-
   // Re-attach to a server-owned flow whenever one is observed while the modal
   // is open — the status query may resolve after openModal ran.
   useEffect(() => {
@@ -323,24 +324,27 @@ export function CloudFunnelButton() {
   if (!capabilities.data?.cloudConnect) return null
 
   const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
-  // Opened from a hint about one issue or resource: once Radar knows the Radar
-  // Cloud cluster (already connected, or connected just now), the main action
-  // goes straight to that thing in Cloud instead of the cluster's front page.
-  const intentAction = (cluster: { id?: string; url?: string }): { label: string; href: string } | null => {
-    if (!alertSubject) return null
-    if (alertSubject.intent === 'team' || alertSubject.intent === 'share') {
-      const href = cluster.url ? cloudResourceUrl(cluster.url, alertSubject) : null
-      return href ? { label: `Open ${alertSubject.name} in Radar Cloud`, href: tag(href) } : null
-    }
-    const href = alertRuleUrl(appUrl, alertSubject, cluster.id ? { clusterId: cluster.id } : { context: clusterInfo.data?.context })
-    return href ? { label: 'Set up this alert in Radar Cloud', href: tag(href) } : null
+  // Opened to share one resource: once Radar knows the Radar Cloud cluster
+  // (already connected, or connected just now), the main action goes straight
+  // to that resource in Cloud instead of the cluster's front page. Only when
+  // that Cloud cluster is the subject's own: the same name on another cluster
+  // is a different resource. clusterContext is where clusterUrl came from:
+  // discovery runs on the current context, but an install flow keeps the
+  // context it started on across a switch.
+  const intentAction = (
+    clusterUrl: string | undefined,
+    clusterContext: string | undefined,
+  ): { label: string; href: string } | null => {
+    if (!subject || !clusterUrl || !clusterContext) return null
+    if (subject.context !== clusterContext) return null
+    const href = cloudResourceUrl(clusterUrl, subject)
+    return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
   }
-  const connectedIntent = alreadyConnected?.clusterUrl
-    ? intentAction({ id: clusterIdFromUrl(alreadyConnected.clusterUrl), url: alreadyConnected.clusterUrl })
-    : null
-  // Not connected here (or in-cluster), but the person may already use Radar
-  // Cloud: the rule form can still open, matching the cluster by name.
-  const unconnectedAlertLink = !alreadyConnected && alertSubject && alertSubject.intent !== 'team' ? intentAction({}) : null
+  const connectedIntent = intentAction(alreadyConnected?.clusterUrl, contextName)
+  // The share body describes the subject's cluster while the footer connects
+  // the current one, so after a switch the dialog falls back to the pitch.
+  const shareSubject = subject && subject.context === contextName ? subject : null
+
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
   // The prepare POST can take tens of seconds (chart download + preflight);
   // until the status poll observes the server-side flow, synthesize the
@@ -389,12 +393,12 @@ export function CloudFunnelButton() {
 
       <DialogPortal
         open={open}
-        onClose={closeModal}
+        onClose={() => setOpen(false)}
         ariaLabel="Radar Cloud"
         className="w-[580px] max-w-full max-h-[calc(100vh-2rem)] overflow-hidden flex flex-col"
       >
         <button
-          onClick={closeModal}
+          onClick={() => setOpen(false)}
           aria-label="Close"
           className="absolute top-3.5 right-3.5 z-10 p-1.5 rounded-md text-theme-text-tertiary hover:text-theme-text-primary hover:bg-theme-hover transition-colors"
         >
@@ -404,7 +408,9 @@ export function CloudFunnelButton() {
         {/* Only the body scrolls on short viewports — the close control and
             the footer CTA stay pinned so they never scroll away. This matters
             more with the connect flow, whose plan card is the tallest state. */}
-        {showFlow && flowForView ? (
+        {/* A request for the Self-Managed view wins over a hosted install in
+            progress; that install continues, and Back returns to it. */}
+        {!selfManaged && showFlow && flowForView ? (
           <div className="min-h-0 overflow-y-auto">
             <div className="px-8 pt-7">
               <Eyebrow />
@@ -414,10 +420,7 @@ export function CloudFunnelButton() {
               blocked={blocked}
               exit={tagExit(exitFor(appUrl, 'driver-blocked-card-browser-link', outcomeOf(flowForView), clusterInfo.data?.context))}
               tagUrl={tag}
-              // The same Radar Cloud link the footer used to offer, under the
-              // same name, so the Hub's reporting keeps counting it.
-              selfInstallUrl={tag(buildSignupUrl(appUrl, 'driver-footer-browser-link', handoff))}
-              connectedAction={(connected) => intentAction({ id: connected.clusterId, url: connected.clusterUrl })}
+              connectedAction={(connected) => intentAction(connected.clusterUrl, flowForView.plan?.contextName)}
               where={{ context: clusterInfo.data?.context, cluster: clusterInfo.data?.cluster }}
               onStatus={applyStatus}
               onExit={() => exitFlow(outcomeOf(flowForView))}
@@ -433,10 +436,10 @@ export function CloudFunnelButton() {
         ) : (
           <>
             <div className="min-h-0 overflow-y-auto">
-              {alertSubject ? (
-                <AlertBody subject={alertSubject} laterLink={unconnectedAlertLink?.href} />
+              {shareSubject ? (
+                <ShareBody subject={shareSubject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
-                <PitchBody freeTier={connectInfo.data?.freeTier} />
+                <PitchBody lane={pitchLane} freeTier={connectInfo.data?.freeTier} />
               )}
             </div>
             <ModalFooter
@@ -452,9 +455,10 @@ export function CloudFunnelButton() {
               assurances={connectInfo.data?.assurances}
               notice={connectInfo.data?.notice}
               self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
+              clusterName={clusterInfo.data?.context}
               alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
               connectedIntent={connectedIntent}
-              quiet={!!alertSubject}
+              quiet={!!shareSubject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
               clustersUrl={tag(`${appUrl}/clusters`)}
@@ -464,6 +468,7 @@ export function CloudFunnelButton() {
               selfLoading={inCluster && self.isPending}
               onConnect={startConnect}
               onSelfManaged={() => setSelfManaged(true)}
+              onLater={() => setOpen(false)}
             />
           </>
         )}
@@ -474,7 +479,7 @@ export function CloudFunnelButton() {
 
 // The Hub's list renders verbatim — no client-side additions, so the Hub owns
 // the wording and can update it without a binary release.
-export function assuranceItems(fromHub: string[] | undefined): string[] {
+function assuranceItems(fromHub?: string[]): string[] {
   return fromHub?.length ? fromHub : DEFAULT_ASSURANCES
 }
 
@@ -514,6 +519,7 @@ function ModalFooter({
   notice,
   self,
   selfLoading,
+  clusterName,
   alreadyConnected,
   connectedCount = 0,
   discoverPending = false,
@@ -522,6 +528,7 @@ function ModalFooter({
   quiet = false,
   onConnect,
   onSelfManaged,
+  onLater,
 }: {
   lane: 'driver' | 'wizard'
   clusterConnected: boolean
@@ -538,6 +545,10 @@ function ModalFooter({
   self?: CloudConnectSelf
   // True while in-cluster self-classification is still in flight.
   selfLoading?: boolean
+  // The kubeconfig context, named under the CTA so the click is about a
+  // specific cluster — kept out of the button, whose width must not depend
+  // on the name.
+  clusterName?: string
   // Driver lane: a Radar in the cluster that already carries Cloud settings.
   alreadyConnected?: CloudInstallConnectedRadar
   connectedCount?: number
@@ -548,15 +559,15 @@ function ModalFooter({
   // The configured Hub's clusters list — where to look when an install's
   // settings say it is connected but not where.
   clustersUrl?: string
-  // Opened from a hint and this cluster is already in Radar Cloud: go straight
-  // to that alert rule or resource there.
+  // Opened to share a resource and this cluster is already in Radar Cloud: go
+  // straight to that resource there.
   connectedIntent?: { label: string; href: string } | null
-  // Opened from a hint about one issue or resource: the dialog stays about
-  // the alert or the team, so it carries no assurance ticks (and so no
-  // free-tier line, which belongs to the general pitch).
+  // Opened to share one resource: the dialog stays about that, so it carries
+  // no assurance ticks.
   quiet?: boolean
   onConnect: () => void
   onSelfManaged: () => void
+  onLater: () => void
 }) {
   const gitops = self?.ownership === 'gitops'
   const ambiguous = self?.ownership === 'ambiguous'
@@ -572,7 +583,7 @@ function ModalFooter({
   const selfPending = selfLoading === true
   return (
     <div className="shrink-0 px-8 py-6 bg-theme-base border-t border-theme-border">
-      {self && (nkp || ambiguous || gitops) && (
+      {self && (self.ownership !== 'unknown' || nkp) && (
         <div className="mb-3.5 card-inner p-3 text-[12px] leading-relaxed text-theme-text-secondary">
           {nkp ? (
             <>
@@ -587,7 +598,7 @@ function ModalFooter({
               <code className="font-mono text-[11px]">radar cloud install</code> from a machine with
               kubectl. It inspects the release and refuses rather than guessing.
             </>
-          ) : (
+          ) : gitops ? (
             <>
               This Radar is managed by{' '}
               <b className="text-theme-text-primary">{self.controller || 'a GitOps controller'}</b>, so
@@ -604,6 +615,13 @@ function ModalFooter({
                   creates the token Secret. The token never goes into your repository.
                 </>
               )}
+            </>
+          ) : (
+            <>
+              Detected this install: namespace{' '}
+              <code className="font-mono text-[11px] text-theme-text-primary">{self.namespace}</code>, release{' '}
+              <code className="font-mono text-[11px] text-theme-text-primary">{self.release}</code>. The
+              wizard will target it directly.
             </>
           )}
         </div>
@@ -671,55 +689,58 @@ function ModalFooter({
             {lane === 'driver' ? 'Continue in Radar Cloud' : nkp ? 'Connect your NKP workspace' : self?.ownership === 'helm' || gitops ? 'Connect this cluster' : 'Try Cloud free'}
           </a>
         )}
-        {/* Self-Managed, a paid product with its own trial, as a quiet link
-            beside the hosted CTA: offered, never competing with it. The X
-            closes the dialog, so there is no "Maybe later". */}
+        {/* Self-Managed is a paid product with its own trial, so it gets a real
+            button beside the hosted CTA rather than a link near the exit, the
+            way GitLab and n8n show their self-managed tiers. Outlined, so the
+            hosted CTA stays the default. */}
         {!(lane === 'driver' && alreadyConnected) && (
           <button
             type="button"
             onClick={onSelfManaged}
-            className="whitespace-nowrap text-[12.5px] text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary transition-colors"
+            className="whitespace-nowrap px-4 py-2 rounded-[10px] border border-theme-border bg-theme-surface hover:bg-theme-hover text-theme-text-primary text-[13px] font-medium transition-colors"
           >
-            {SELF_HOST_LABEL}
+            Run Radar Cloud yourself
           </button>
         )}
+        <button onClick={onLater} className="ml-auto whitespace-nowrap text-[12px] text-theme-text-tertiary hover:text-theme-text-primary transition-colors">
+          {lane === 'driver' && alreadyConnected ? 'Close' : 'Maybe later'}
+        </button>
       </div>
-      {/* Mechanics, not marketing: a claim the plan card then fulfils, next
-          to the button whose click it de-risks. */}
-      {lane === 'driver' && clusterConnected && !alreadyConnected && (
-        <p className="mt-2.5 text-[11.5px] leading-relaxed text-theme-text-tertiary">Nothing installs until you approve it.</p>
-      )}
-      {lane === 'wizard' && self?.ownership === 'helm' && !nkp && (
-        <p className="mt-2.5 text-[11.5px] leading-relaxed text-theme-text-tertiary">
-          The wizard targets release <code className="font-mono text-[11px] text-theme-text-secondary">{self.release}</code> in
-          namespace <code className="font-mono text-[11px] text-theme-text-secondary">{self.namespace}</code>.
-        </p>
-      )}
       {/* The last attempt's stop, when Radar could not even inspect the
           cluster: the toast that first said so is gone in seconds, and "Try
-          again" alone does not say what to try again for. */}
+          again" alone does not say what to try again for. The footer link
+          above is the way around it. */}
       {lane === 'driver' && prepareError && (
         <p className="mt-2.5 text-[11.5px] leading-relaxed text-amber-600 dark:text-amber-400">
           Radar couldn’t inspect this cluster: {prepareError}
         </p>
       )}
-      {/* After an attempt that didn't connect there is no plan card to offer
-          the hand-run route, so it is offered here. */}
-      {lane === 'driver' && clusterConnected && !alreadyConnected && (prepareFailed || prepareError) && (
-        <p className="mt-2.5 text-[11.5px] leading-relaxed text-theme-text-tertiary">
-          Rather install it yourself?{' '}
+      {/* Mechanics, not marketing: a falsifiable claim the plan card then
+          fulfills. Sits next to the button whose click it de-risks. */}
+      {lane === 'driver' && clusterConnected && !alreadyConnected && (
+        <p className="mt-2.5 text-[11px] leading-relaxed text-theme-text-tertiary">
+          Nothing installs on click. You&apos;ll see what gets installed in{' '}
+          {clusterName ? <span className="text-theme-text-secondary">{clusterName}</span> : 'this cluster'} and approve
+          it before anything changes.{' '}
+          {/* Always offered: the browser wizard is a different workflow, not a
+              recovery path. Install-averse operators need this door before
+              anything fails, or they close the dialog instead. */}
           <a
             href={driverBrowserUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary"
+            className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary"
           >
-            Get the Helm commands from Radar Cloud →
+            Or set up in the browser →
           </a>
         </p>
       )}
+      {/* A 2-column grid, not flex-wrap: the long data-locality chip cannot
+          share a single row with the other three at this width, and flex
+          wrapping strands it as a 3+1 orphan. Two balanced columns read as a
+          designed layout at any chip length the Hub sends. */}
       {!quiet && (
-        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1.5 text-[11px] text-theme-text-tertiary">
+        <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-2 text-[11px] text-theme-text-tertiary">
           {assuranceItems(assurances).map((item) => (
             <span key={item} className="flex items-center gap-1">
               <Check className="w-3 h-3 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -732,32 +753,25 @@ function ModalFooter({
   )
 }
 
-// Opened from a hint about one issue or resource: the same dialog and footer,
-// with a body about what the person asked for instead of the general pitch. It
-// says where that runs and why, and nothing about how the connection works;
-// the footer carries that for the lane.
-function AlertBody({ subject, laterLink }: { subject: CloudAlertSubject; laterLink?: string }) {
-  const share = subject.intent === 'share'
-  // Share reuses the team dialog: the same resource, a different headline.
-  const team = subject.intent === 'team' || share
+// Opened to share one resource: the same dialog and footer, with a body about
+// sharing it instead of the general pitch. It says where the link works and
+// for whom, and nothing about how the connection works; the footer carries
+// that for the lane.
+function ShareBody({ subject, connected }: { subject: CloudHintSubject; connected: boolean }) {
   const chips = [
-    team ? undefined : subject.category,
     `${subject.kind} ${subject.name}`,
     subject.namespace ? `namespace ${subject.namespace}` : undefined,
     subject.context,
   ].filter((c): c is string => !!c)
-  const Icon = team ? Users : Bell
   return (
     <div className="px-8 pt-7 pb-4">
       <Eyebrow />
       <h3 className="flex items-center gap-2.5 text-[20px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-4">
-        <Icon className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        {share ? `Share ${subject.name} with your team` : team ? 'Investigate this with your team' : 'Alert me when this happens again'}
+        <Users className="w-5 h-5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        {`Share ${subject.name} with your team`}
       </h3>
       <div className="card-inner p-3 mb-4">
-        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">
-          {team ? 'Resource' : 'Alert when'}
-        </div>
+        <div className="text-[10.5px] font-semibold uppercase tracking-[0.08em] text-theme-text-tertiary mb-2">Resource</div>
         <div className="flex flex-wrap gap-1.5">
           {chips.map((chip) => (
             <span key={chip} className="rounded-md bg-theme-elevated px-2 py-0.5 text-[12px] text-theme-text-primary">
@@ -766,165 +780,123 @@ function AlertBody({ subject, laterLink }: { subject: CloudAlertSubject; laterLi
           ))}
         </div>
       </div>
-      {share ? (
-        <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-          In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
-          their RBAC allows.
+      <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
+        In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
+        their RBAC allows.
+      </p>
+      {/* Sharing starts by connecting the whole cluster, so say what that keeps,
+          as the general pitch does. */}
+      {!connected && (
+        <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
+          Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.
         </p>
-      ) : team ? (
-        <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-          In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, the investigation runs in your cluster where the whole team
-          can see it and pick it up. It starts fresh from the cluster, so it can reach a different conclusion than this local run.
-        </p>
-      ) : (
-        <>
-          <p className="text-[13.5px] leading-relaxed text-theme-text-secondary">
-            Radar only watches the cluster while it's open. Alerts need something watching around the clock. They run in{' '}
-            <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, so you get the alert even when nobody has Radar open.
-          </p>
-          {subject.issueId && (
-            <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
-              Radar Cloud opens the rule filled in for this issue; you review it and save.
-              {laterLink && (
-                <>
-                  {' '}
-                  <a href={laterLink} target="_blank" rel="noopener noreferrer" className="font-medium text-accent-text hover:underline underline-offset-2">
-                    Already use Radar Cloud? Set up this alert
-                  </a>
-                </>
-              )}
-            </p>
-          )}
-        </>
       )}
     </div>
   )
 }
 
-// What Radar Cloud adds, as five tiles. Pointing at one (hover, focus or
-// click) shows its sentence in the line under the row; leaving keeps the last
-// one, so nothing flickers. Alerts and investigations lead: they are the two
-// things the OSS binary cannot do at all.
-const PITCH_TILES = [
-  { icon: Bell, label: 'Alerts', rest: ' to Slack or any webhook. One per failure, not per crash-looping pod.' },
-  { icon: Sparkles, label: 'AI investigations', rest: ': root cause with evidence, automatic on alerts or on demand.' },
-  { icon: Users, label: 'Your team', rest: ': share any view with just a link, scoped by your existing RBAC.' },
-  { icon: Globe, label: 'Every cluster', rest: ': the whole fleet in one view and one MCP endpoint.' },
-  { icon: History, label: 'History', rest: ': events and changes kept long after Kubernetes deletes them.' },
-]
-
-// The footer's quiet link into the Self-Managed view.
-export const SELF_HOST_LABEL = 'Self-host Radar Cloud in your network'
-
-const LINK_QUIET = 'whitespace-nowrap underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary'
-
-function PitchBody({ freeTier }: { freeTier?: string }) {
-  const [active, setActive] = useState(0)
-  const detailId = useId()
-  const tile = PITCH_TILES[active]
+// The detail sits behind a disclosure so the first screen stays short.
+function PitchBody({ lane, freeTier }: { lane: 'driver' | 'wizard'; freeTier?: string }) {
+  const [moreOpen, setMoreOpen] = useState(false)
+  const moreId = useId()
+  // Hub-served prose fragment; the compiled fallback carries the same
+  // staleness trade as DEFAULT_ASSURANCES (rendered only when the Hub is
+  // unreachable or predates the field).
+  const freeLine = freeTier || 'free for 3 clusters'
+  // lead is the scannable anchor (medium, primary); rest stays secondary.
+  // Each bullet is one line at the dialog's width, so the first screen stays
+  // skimmable. Alerts and investigations lead: they are the two things the
+  // OSS binary cannot do at all. Team, fleet and history follow.
+  const highlights = [
+    { icon: Bell, lead: 'Alerts', rest: ' to Slack or any webhook. One per failure, not per crash-looping pod.' },
+    { icon: Sparkles, lead: 'AI investigations', rest: ': root cause with evidence, automatic on alerts or on demand' },
+    { icon: Users, lead: 'Your team', rest: ': share any view with just a link, scoped by your existing RBAC' },
+    { icon: Globe, lead: 'Every cluster', rest: ': the whole fleet in one view and one MCP endpoint' },
+    { icon: History, lead: 'History', rest: ': events and changes kept long after Kubernetes deletes them' },
+  ]
   return (
     <div className="px-8 pt-7 pb-5">
       <Eyebrow />
       <h3 className="text-[22px] font-semibold leading-tight tracking-tight text-theme-text-primary mb-3 text-balance">
         Close the laptop. Radar keeps watching.
       </h3>
-      <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-5">
-        Radar Cloud is the hosted side of Radar, for you and your team. The Radar you&apos;re running{' '}
+      <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-1.5">
+        Radar Cloud is the hosted side of Radar: alerts, AI root cause and every cluster in one place, for
+        you and your team.
+      </p>
+      <p className="text-[14px] leading-relaxed text-theme-text-secondary mb-6">
+        The Radar you're running{' '}
         <b className="text-theme-text-primary font-semibold">stays free and open source, always.</b>
       </p>
-      <ul className="grid grid-cols-3 gap-2 min-[480px]:grid-cols-5">
-        {PITCH_TILES.map(({ icon: Icon, label }, i) => {
-          const on = i === active
-          return (
-            <li key={label}>
-              <button
-                type="button"
-                aria-controls={detailId}
-                aria-pressed={on}
-                onMouseEnter={() => setActive(i)}
-                onFocus={() => setActive(i)}
-                onClick={() => setActive(i)}
-                className={`flex h-full w-full flex-col items-center gap-2 rounded-[10px] border px-1.5 pt-3.5 pb-3 text-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50 ${on ? 'border-emerald-500/60 bg-emerald-500/[0.08]' : 'border-theme-border bg-theme-surface hover:bg-theme-hover'}`}
-              >
-                <span
-                  className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors ${on ? 'bg-emerald-500 text-emerald-950' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}
-                >
-                  <Icon className="h-[18px] w-[18px]" aria-hidden />
-                </span>
-                <span className="flex min-h-[30px] items-center text-[12.5px] font-medium leading-tight text-theme-text-primary">
-                  {label}
-                </span>
-              </button>
-            </li>
-          )
-        })}
+      <ul className="space-y-2.5 mb-3">
+        {highlights.map(({ icon: Icon, lead, rest }) => (
+          <li key={lead} className="flex items-start gap-2.5 text-[13px] leading-relaxed text-theme-text-secondary">
+            <Icon className="w-4 h-4 shrink-0 mt-[3px] text-emerald-600 dark:text-emerald-400" />
+            <span>
+              <span className="font-medium text-theme-text-primary">{lead}</span>
+              {rest}
+            </span>
+          </li>
+        ))}
       </ul>
-      <div id={detailId} aria-live="polite" className="relative mt-3 rounded-[10px] border border-theme-border bg-theme-elevated px-4 py-3">
-        {/* The caret points at the selected tile on the five-column row; on
-            the narrow three-column wrap it has no single place to point. */}
-        <span
-          aria-hidden
-          className="absolute -top-[6px] hidden h-[11px] w-[11px] rotate-45 border-l border-t border-theme-border bg-theme-elevated min-[480px]:block"
-          style={{
-            left: `calc((100% - 32px) / 5 * ${active} + 8px * ${active} + (100% - 32px) / 10 - 6px)`,
-            transition: prefersReducedMotion() ? undefined : `left ${DURATION_HOVER_REVEAL_IN}ms ${CSS_EASE}`,
-          }}
-        />
-        <p className="text-[13px] leading-relaxed text-theme-text-secondary">
-          <span className="font-medium text-theme-text-primary">{tile.label}</span>
-          {tile.rest}
-        </p>
-      </div>
-      <CostAndHow freeTier={freeTier} />
-    </div>
-  )
-}
-
-// Cost first: it is why most people open this.
-function CostAndHow({ freeTier }: { freeTier?: string }) {
-  const [open, setOpen] = useState(false)
-  const id = useId()
-  // Hub-served prose fragment; the compiled fallback carries the same
-  // staleness trade as DEFAULT_ASSURANCES (rendered only when the Hub is
-  // unreachable or predates the field).
-  const freeLine = freeTier || 'free for 3 clusters'
-  return (
-    <>
-      {/* Underlined on purpose: next to the tiles, a plain label reads as one
-          more piece of the pitch rather than something to open. */}
+      {/* Underlined on purpose: at the bullet list's own color and size, and
+          with a leading glyph, it otherwise reads as one more bullet. */}
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        aria-controls={id}
-        className="flex items-center gap-1.5 mt-5 text-[12.5px] text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary transition-colors"
+        onClick={() => setMoreOpen((v) => !v)}
+        aria-expanded={moreOpen}
+        aria-controls={moreId}
+        className="flex items-center gap-1.5 mt-5 mb-3 text-[12.5px] text-theme-text-secondary underline underline-offset-2 decoration-theme-border hover:text-theme-text-primary transition-colors"
       >
-        <CollapseChevron open={open} className="w-3.5 h-3.5" />
-        What it costs and how it works
+        <CollapseChevron open={moreOpen} className="w-3.5 h-3.5" />
+        How it works and what it costs
       </button>
-      <Collapse open={open}>
-        <div id={id} className="pt-3 pb-1 pl-[18px] space-y-2.5 text-[12.5px] leading-relaxed text-theme-text-secondary">
-          <p>
-            <span className="font-medium text-theme-text-primary">Radar Cloud is {freeLine}</span>, including 100
-            investigations a month. Paid plans add investigations for every cluster, optional $1 overage, and SSO, SCIM
-            and audit logs.{' '}
-            <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className={LINK_QUIET}>See pricing →</a>
-          </p>
-          <p>
-            Radar runs in your cluster and connects out to Radar Cloud, so there&apos;s no ingress to open. People see
-            only what their permissions allow.
-          </p>
-          <p>
-            In our public benchmark, the same agent diagnosed faults 3× faster on average with Radar than with plain
-            kubectl.{' '}
-            <a href={BENCHMARK_URL} target="_blank" rel="noopener noreferrer" className={LINK_QUIET}>See the benchmarks →</a>
-          </p>
-          <p>
-            Built in the open by Skyhook, a CNCF Silver member.{' '}
-            <a href={ABOUT_URL} target="_blank" rel="noopener noreferrer" className={LINK_QUIET}>Meet us →</a>
-          </p>
+      <Collapse open={moreOpen}>
+        <div id={moreId} className="pt-1 pb-3 pl-[18px] space-y-3.5">
+          <section>
+            {/* No heading: the disclosure's own label already names this one. */}
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              {lane === 'driver'
+                ? "Setup runs here in the app: Radar is installed in your cluster and tunnels outward to Radar Cloud, so there's no ingress to open."
+                : "Radar runs in your cluster and tunnels outward to Radar Cloud, so there's no ingress to open."}{' '}
+              Live views are fetched from your cluster when someone opens them, within their permissions. Radar
+              Cloud stores event history, changes and investigation results, so you can go back in time to
+              debug.
+            </p>
+          </section>
+          <section>
+            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">Investigations</h4>
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              In our public benchmark, the same agent diagnosed faults 3× faster on average with Radar than with
+              plain kubectl, and Radar answered 1.6–3.6× faster on average than the other AI SRE tools we tested.
+              Run it automatically on the alert rules you choose, or on demand from any issue, with no CLI or API
+              key.{' '}
+              <a href={BENCHMARK_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
+                See the benchmarks →
+              </a>
+            </p>
+          </section>
+          <section>
+            <h4 className="text-[12.5px] font-semibold text-theme-text-primary mb-0.5">What it costs</h4>
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              Radar Cloud is {freeLine}, including 100 investigations a month. Paid plans add investigations for
+              every cluster, with optional $1 overage, plus enterprise features like SSO, SCIM and audit logs.{' '}
+              <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
+                See pricing →
+              </a>
+            </p>
+          </section>
+          <section>
+            {/* No heading: "built by Skyhook" already answers who is behind it. */}
+            <p className="text-[12px] leading-relaxed text-theme-text-secondary">
+              Built in the open by Skyhook, a CNCF Silver member and a small team you can actually talk to.{' '}
+              <a href={ABOUT_URL} target="_blank" rel="noopener noreferrer" className="whitespace-nowrap text-theme-text-secondary underline underline-offset-2 hover:text-theme-text-primary">
+                Meet us →
+              </a>
+            </p>
+          </section>
         </div>
       </Collapse>
-    </>
+    </div>
   )
 }

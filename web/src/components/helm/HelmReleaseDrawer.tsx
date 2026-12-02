@@ -40,8 +40,6 @@ interface HelmReleaseDrawerProps {
   isOpen?: boolean
   /** Right inset in px so the drawer sits beside a docked side panel (AI), not under it. */
   rightInset?: number
-  /** Top inset in px: the app's chrome above the drawer. */
-  headerHeight?: number
 }
 
 export function effectiveHelmStorageNamespace(release: SelectedHelmRelease): string {
@@ -149,14 +147,14 @@ export function upgradePickerVersions(available: string[] | undefined, current: 
 
 export const DEFAULT_SHOW_EFFECTIVE_VALUES = false
 
-export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, rightInset = 0, headerHeight }: HelmReleaseDrawerProps) {
+export function HelmReleaseDrawer({ release, onClose, onNavigateToResource, isOpen = true, rightInset = 0 }: HelmReleaseDrawerProps) {
   // A row built without Helm's storage says so, which spares a read that would
   // only be refused. A shared link doesn't, so it learns from the refusal.
   const { error } = useHelmRelease(effectiveHelmStorageNamespace(release), release.name, { enabled: !release.observed })
   const { support } = useRadarFeature('helmInventory')
   const observed = release.observed || (support === 'supported' && isHelmReleaseReadDenied(error))
   return (
-    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset} headerHeight={headerHeight}>
+    <HelmDrawerFrame onClose={onClose} isOpen={isOpen} rightInset={rightInset}>
       {observed ? (
         <ObservedHelmReleaseDrawer release={release} onClose={onClose} onNavigateToResource={onNavigateToResource} />
       ) : (

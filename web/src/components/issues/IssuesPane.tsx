@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { useApplications, useClusterInfo, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
+import { useApplications, useIssues, useSubjectIssues, type SubjectIssuesResponse } from "../../api/client";
 import {
   useAPIResources,
   karpenterCapacityAvailable,
@@ -26,7 +26,6 @@ import { buildIssueAppIndex } from "@skyhook-io/k8s-ui/components/issues";
 import { builtinGroupForKind } from "@skyhook-io/k8s-ui/utils/api-resources";
 import { AlertTriangle } from "lucide-react";
 import { IssueDiagnoseButton } from "../diagnose/LocalDiagnoseAction";
-import { CloudAlertPrompt } from "../cloudHints/CloudAlertPrompt";
 import { SharedInstallAiLine } from "../cloudHints/SharedInstallAiLine";
 import { useDiagnose } from "../diagnose/DiagnoseContext";
 import { useCloudHintsEnabled } from "../cloudHints/cloudHints";
@@ -207,7 +206,6 @@ export function IssuesPane({
   const navigate = useNavigate();
   const location = useLocation();
   const cloudHints = useCloudHintsEnabled();
-  const clusterContext = useClusterInfo().data?.context;
   const diagnose = useDiagnose();
   const sharedInstallAi =
     cloudHints &&
@@ -478,11 +476,6 @@ export function IssuesPane({
           onManualIssueToggle={clearLinkedIssue}
           anyData={subject ? !!related.data : !!data}
           onResourceClick={onResourceClick}
-          renderDetailSection={
-            cloudHints
-              ? ({ issue }) => <CloudAlertPrompt key={issue.id} issue={issue} context={clusterContext} />
-              : undefined
-          }
           onOpenIssueChange={expansion.onOpenIssueChange}
           expandedIssue={expansion.expandedIssue}
           timelineLinks={expansion.timelineLinks}
@@ -517,7 +510,6 @@ export function IssuesPane({
                   group={issue.group}
                   namespace={issue.namespace ?? ""}
                   name={issue.name}
-                  issueId={issue.id}
                 />
               </div>
             );

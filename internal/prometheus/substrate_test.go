@@ -399,7 +399,7 @@ func TestSubstrateNodeDuplicatesJudgedPerNode(t *testing.T) {
 		{"count(", result(series(nil, 1))},
 	}}
 	end := time.Unix(10_000*60, 0)
-	resp := collectSubstrateNode(context.Background(), f, unverifiedScope, "worker-1", "1h", end.Add(-time.Hour), end, time.Minute)
+	resp := collectSubstrateNode(context.Background(), f, unverifiedScope, "worker-1", "1h", end.Add(-time.Hour), end, time.Minute, substrateConcurrency)
 	if resp.Status != SubstrateAvailable {
 		t.Fatalf("status = %s %q, want available", resp.Status, resp.Reason)
 	}
@@ -428,5 +428,5 @@ func TestSubstrateChartTitlesNameUnformattedUnits(t *testing.T) {
 }
 
 func querySubstrateCharts(ctx context.Context, q seriesQuerier, resolve substrateScopeResolver, req substrateRequest) []SubstrateChart {
-	return newSubstrateRun(ctx, q, resolve, req).charts()
+	return newSubstrateRun(ctx, q, resolve, req).charts(substrateConcurrency)
 }

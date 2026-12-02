@@ -6,15 +6,10 @@ import (
 	"encoding/hex"
 	"strings"
 
-	appsv1 "k8s.io/api/apps/v1"
-	autoscalingv2 "k8s.io/api/autoscaling/v2"
-	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
-	policyv1 "k8s.io/api/policy/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
@@ -24,7 +19,7 @@ const lastAppliedAnnotation = "kubectl.kubernetes.io/last-applied-configuration"
 const HelmReleaseSecretType corev1.SecretType = "helm.sh/release.v1"
 
 // DropManagedFields is a SharedInformer transform that reduces memory usage
-// by removing managedFields and heavy annotations from cached objects.
+// by removing managedFields and kubectl last-applied from cached objects.
 // This is the union of transforms used by both Radar and skyhook-connector.
 //
 // It also replaces each value of a Helm release Secret (see
@@ -38,6 +33,9 @@ const HelmReleaseSecretType corev1.SecretType = "helm.sh/release.v1"
 func DropManagedFields(obj any) (any, error) {
 	if meta, ok := obj.(metav1.Object); ok {
 		meta.SetManagedFields(nil)
+		// Drift and the GitOps write guard read last-applied with a direct
+		// GET; nothing reads it from the cache.
+		delete(meta.GetAnnotations(), lastAppliedAnnotation)
 	}
 
 	if secret, ok := obj.(*corev1.Secret); ok && IsHelmReleaseSecret(secret) {
@@ -73,21 +71,6 @@ func DropManagedFields(obj any) (any, error) {
 			EventTime: event.EventTime,
 			Series:    event.Series,
 		}, nil
-	}
-
-	// Drop heavy annotations from common resources
-	switch obj.(type) {
-	case *corev1.Pod, *corev1.Service, *corev1.Node, *corev1.Namespace,
-		*corev1.PersistentVolumeClaim, *corev1.PersistentVolume,
-		*corev1.ConfigMap, *corev1.Secret, *corev1.ServiceAccount,
-		*appsv1.Deployment, *appsv1.DaemonSet, *appsv1.StatefulSet, *appsv1.ReplicaSet,
-		*networkingv1.Ingress, *networkingv1.IngressClass,
-		*batchv1.Job, *batchv1.CronJob,
-		*autoscalingv2.HorizontalPodAutoscaler,
-		*policyv1.PodDisruptionBudget, *storagev1.StorageClass:
-		if meta, ok := obj.(metav1.Object); ok && meta.GetAnnotations() != nil {
-			delete(meta.GetAnnotations(), lastAppliedAnnotation)
-		}
 	}
 
 	return obj, nil
@@ -153,6 +136,16 @@ func isHelmReleaseValueDigest(value []byte) bool {
 // For Longhorn Engines, also strips the status maps in
 // longhornEngineUnreadStatus.
 //
+// For Trivy SBOM reports, also strips the CycloneDX parts Radar never reads:
+// each component's properties and bom-ref, and the dependency graph. They are
+// about three quarters of a report, and on a cluster that runs Trivy the
+// reports can be most of Radar's memory. Component name, version, purl, type
+// and licenses stay for the list, search and AI context; the summary keeps the
+// dependency count.
+//
+// Every kind this strips beyond managedFields and last-applied must be listed
+// by TransformOmitsFields, so a single-object read returns the whole object.
+//
 // For CustomResourceDefinitions specifically, also strips:
 //   - spec.versions[].schema — the OpenAPI v3 schema. On operator-heavy
 //     clusters a single CRD's schema is 50-100KB (ArgoCD, cert-manager,
@@ -189,6 +182,18 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 		}
 	}
 
+	if isTrivySBOMReport(u) {
+		unstructured.RemoveNestedField(u.Object, "report", "components", "dependencies")
+		components, _, _ := unstructured.NestedFieldNoCopy(u.Object, "report", "components", "components")
+		list, _ := components.([]any)
+		for _, c := range list {
+			if m, ok := c.(map[string]any); ok {
+				delete(m, "properties")
+				delete(m, "bom-ref")
+			}
+		}
+	}
+
 	if u.GetKind() == "CustomResourceDefinition" {
 		// Strip .schema from each version entry. Preserve everything
 		// else (name, served, storage, deprecated, additionalPrinterColumns).
@@ -212,6 +217,29 @@ func DropUnstructuredManagedFields(obj any) (any, error) {
 	}
 
 	return u, nil
+}
+
+func isTrivySBOMReport(u *unstructured.Unstructured) bool {
+	kind := u.GetKind()
+	return (kind == "SbomReport" || kind == "ClusterSbomReport") && strings.HasPrefix(u.GetAPIVersion(), trivyGroup+"/")
+}
+
+const trivyGroup = "aquasecurity.github.io"
+
+// TransformOmitsFields reports whether DropUnstructuredManagedFields removes
+// fields of gvr's objects beyond managedFields and last-applied. Reads of one
+// such object go to the API server, so the detail view, YAML and MCP
+// get_resource see it whole; lists and search keep using the cache.
+func TransformOmitsFields(gvr schema.GroupVersionResource) bool {
+	switch {
+	case gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions":
+		return true
+	case gvr.Group == trivyGroup && (gvr.Resource == "sbomreports" || gvr.Resource == "clustersbomreports"):
+		return true
+	case gvr.Group == "longhorn.io" && gvr.Resource == "engines":
+		return true
+	}
+	return false
 }
 
 // StripUnstructuredFields removes managedFields and heavy internal annotations

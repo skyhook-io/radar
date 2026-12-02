@@ -14,8 +14,7 @@ import (
 // insufficient to read the resolved resource. Trivy findings can quote secrets,
 // and a MetalLB BGPPeer can hold its session password inline.
 func RequiresExactNamespaceAccess(gvr schema.GroupVersionResource) bool {
-	return gvr.Group == aicontext.TrivyGroup ||
-		gvr.Group == metalLBGroup && gvr.Resource == "bgppeers" ||
+	return topology.ExactAccessCRD(gvr) ||
 		gvr.Group == "" && (gvr.Resource == "secrets" || gvr.Resource == "limitranges") ||
 		gvr.Group == "rbac.authorization.k8s.io" && (gvr.Resource == "roles" || gvr.Resource == "rolebindings")
 }

@@ -172,7 +172,7 @@ func TestIssuesDynamicTerminationAuthorization(t *testing.T) {
 	for _, namespace := range []string{"", "visible", "hidden"} {
 		for _, detection := range k8s.DetectProblems(p.cache, namespace) {
 			if detection.Group == gvr.Group {
-				t.Fatalf("dashboard/MCP health detector included CR termination: %+v", detection)
+				t.Fatalf("Home dashboard health detector included CR termination: %+v", detection)
 			}
 		}
 	}

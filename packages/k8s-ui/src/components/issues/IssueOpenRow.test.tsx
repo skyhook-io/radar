@@ -68,6 +68,12 @@ describe.each([
     const recurred = { ...issue, first_seen: new Date(Date.now() - 60_000).toISOString() }
     await act(async () => root.render(<List onOpenIssueChange={onOpenIssueChange} issues={[recurred]} />))
     expect(onOpenIssueChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: issue.id, first_seen: recurred.first_seen }))
+
+    // A grouped issue that moves to another member (a Job series whose
+    // oldest run was deleted) must reach the host too.
+    const moved = { ...recurred, name: `${recurred.name}-next` }
+    await act(async () => root.render(<List onOpenIssueChange={onOpenIssueChange} issues={[moved]} />))
+    expect(onOpenIssueChange).toHaveBeenLastCalledWith(expect.objectContaining({ id: issue.id, name: moved.name }))
   })
 
   it('tells the host when the open row is closed', async () => {

@@ -88,6 +88,11 @@ declared by spec, status or labels, from the same caches, through the same sessi
 `relations.Session` is an ownership session that also reads index lookups (`Indexed`) and lends cached objects
 (`Borrow`), which the cache source implements.
 
+User-declared rules (`pkg/relations/custom`, configured as in
+[Custom relationship rules](configuration.md#custom-relationship-rules)) compile into families and are appended after
+the built-in ones by `FamiliesIn`, so every reader answers them without its own wiring. They never take part in
+ownership, and application grouping reads only `BuiltinFamiliesIn`.
+
 A **family** (`family.go`) is one way objects name others: the kinds that declare (each optionally narrowed to the
 target kinds it can declare), the kinds a declaration can name, and a function that visits what an object declares
 with the path declaring it. The `View` answers every family the same way:
@@ -129,7 +134,7 @@ The families so far:
 
 | Family | Sources → targets | File |
 |---|---|---|
-| `ConfigReferences` | Pods, pod-template workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Argo Rollout), Ingress TLS → ConfigMaps, Secrets, PersistentVolumeClaims, ServiceAccounts. ReplicaSets scaled explicitly to zero declare nothing, as the Topology screen draws none: usually they are a Deployment's old revisions, and a Deployment scaled to zero still declares through its own template | `config_references.go` |
+| `ConfigReferences` | Pods, pod-template workloads (Deployment, StatefulSet, DaemonSet, ReplicaSet, Job, CronJob, Argo Rollout), Ingress TLS → ConfigMaps, Secrets, PersistentVolumeClaims, ServiceAccounts. ReplicaSets scaled explicitly to zero declare nothing: usually they are a Deployment's old revisions, which the Topology screen doesn't draw, and a Deployment scaled to zero still declares through its own template | `config_references.go` |
 | `Autoscalers` | HorizontalPodAutoscalers and KEDA ScaledObjects → Deployments, StatefulSets, ReplicaSets, Rollouts; VerticalPodAutoscalers → those and DaemonSets | `families.go` |
 | `KEDAAuthentication` | ScaledObjects, ScaledJobs → TriggerAuthentications, ClusterTriggerAuthentications | `families.go` |
 | `IngressBackends` | Ingresses → their default and rule backend Services | `families.go` |

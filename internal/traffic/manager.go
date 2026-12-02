@@ -45,6 +45,9 @@ type Manager struct {
 	lastDetectedAt   time.Time
 	metrics          *prometheus.Client
 	lastMetricsEpoch uint64
+	// calico describes the Calico install when the CNI is Calico, for the
+	// recommendation. Written by detection under mu.
+	calico calicoInstall
 }
 
 func NewManager(client kubernetes.Interface, forwards *portforward.Manager, contextName, metricsURL string, metricsHeaders map[string]string) *Manager {
@@ -54,6 +57,8 @@ func NewManager(client kubernetes.Interface, forwards *portforward.Manager, cont
 	hubble.forwards, hubble.handles, hubble.lifetime = forwards, handles, lifetime
 	caretta := NewCarettaSource(client)
 	caretta.forwards, caretta.handles = forwards, handles
+	calico := NewCalicoSource(client)
+	calico.forwards, calico.handles = forwards, handles
 	caretta.metricsURL = metricsURL
 	caretta.headers = metricsHeaders
 	return &Manager{
@@ -63,7 +68,7 @@ func NewManager(client kubernetes.Interface, forwards *portforward.Manager, cont
 		k8sClient:   client,
 		contextName: contextName,
 		sources: map[string]TrafficSource{
-			"hubble": hubble, "caretta": caretta,
+			"hubble": hubble, "caretta": caretta, "calico": calico,
 			"istio": NewIstioSource(client), "beyla": NewBeylaSource(client),
 		},
 	}
@@ -90,6 +95,11 @@ func NewConnectionManager(conn *k8s.Connection, client *prometheus.Client, setti
 	istio.metrics = inputs
 	istio.waypointsFn = func() map[istioWorkload]bool { return istioWaypoints(inputs.cache) }
 	istio.ambientNamespaceFn = func() []string { return ambientNamespaces(inputs.cache) }
+	calico := m.sources["calico"].(*CalicoSource)
+	calico.dynamic = conn.Dynamic()
+	calico.workloadFor = func(namespace, generateName string) (string, string, bool) {
+		return cachedCalicoWorkload(inputs.cache, namespace, generateName)
+	}
 	return m
 }
 
@@ -155,8 +165,9 @@ func (m *Manager) detectSourcesLocked(ctx context.Context) (*SourcesResponse, er
 	}
 
 	// Check each registered source in deterministic priority order
-	// (hubble has deepest visibility, istio has L7 metrics, caretta is fallback, beyla is external eBPF)
-	sourceOrder := []string{"hubble", "istio", "caretta", "beyla"}
+	// (hubble has deepest visibility, istio has L7 metrics, calico reads the
+	// CNI's own flow data, caretta is fallback, beyla is external eBPF)
+	sourceOrder := []string{"hubble", "istio", "calico", "caretta", "beyla"}
 	// Collected in priority order so the active source can be reconciled against
 	// what is actually available once every source has reported.
 	available := make([]TrafficSource, 0, len(sourceOrder))
@@ -221,6 +232,10 @@ func (m *Manager) detectSourcesLocked(ctx context.Context) (*SourcesResponse, er
 	}
 
 	m.clusterInfo = clusterInfo
+	m.calico = calicoInstall{}
+	if clusterInfo.CNI == "calico" {
+		m.calico = m.detectCalicoInstall(ctx)
+	}
 	m.reconcileActiveSource(available)
 
 	// Set active source name in response
@@ -459,6 +474,22 @@ func (m *Manager) generateRecommendation(info *ClusterInfo, detected []SourceSta
 		}
 
 	case "calico":
+		if calico, ok := m.sources["calico"].(*CalicoSource); ok && calico.NeedsWhisker() {
+			return &Recommendation{
+				Name:           "calico",
+				Reason:         "Radar connects to Calico's Goldmane flow service with Calico Whisker's certificate. Turn on Whisker, then open this view again.",
+				InstallCommand: whiskerEnableCommand,
+				DocsURL:        calicoDocsURL,
+			}
+		}
+		for _, s := range detected {
+			if s.Name == "calico" && s.Status == "not_found" {
+				return nil
+			}
+		}
+		if rec := m.calico.recommendation(info.Platform); rec != nil {
+			return rec
+		}
 		return &Recommendation{
 			Name:      "caretta",
 			Reason:    "Caretta provides lightweight eBPF-based traffic visibility for Calico clusters.",

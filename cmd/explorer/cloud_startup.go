@@ -48,6 +48,26 @@ type cloudStartup struct {
 	warnings  []string
 }
 
+// joinedHubOrigin is the Hub this process joins: the enrollment address, or
+// the origin of the token-mode WebSocket URL. An explicit RADAR_HUB_APP_URL
+// names the Hub's frontend outright, so it returns "" to let that win.
+func joinedHubOrigin(start cloudStartup, cloudURL, explicitAppURL string) string {
+	if explicitAppURL != "" {
+		return ""
+	}
+	switch start.mode {
+	case cloudEnrollMode:
+		return start.hubOrigin
+	case cloudTokenMode:
+		origin, err := cloud.HubOriginFromWebSocketURL(cloudURL)
+		if err != nil {
+			return ""
+		}
+		return origin
+	}
+	return ""
+}
+
 // resolveCloudStartup decides how this process connects to a Hub, before
 // anything starts, so a configuration that can never work fails at once.
 func resolveCloudStartup(f cloudStartupFlags) (cloudStartup, error) {

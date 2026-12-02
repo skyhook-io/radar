@@ -51,6 +51,11 @@ type Config struct {
 	// Format: rhc_<random>.
 	Token string
 
+	// APIOrigin is Radar Cloud's HTTPS API origin, for calls Radar makes
+	// besides the tunnel (see CurrentHubAPI). Empty means the URL's origin;
+	// enrollment sets it, because its agent URL can be on another host.
+	APIOrigin string
+
 	// ClusterID stably identifies this cluster to Cloud. Derived from the
 	// token on the Cloud side; sent as a query param for clarity and logging.
 	ClusterID string
@@ -108,6 +113,15 @@ type Config struct {
 	// that this cluster is no longer selected, and when a user asks for a
 	// check. It runs on the poller's goroutine.
 	OnMetricsSource func(MetricsSourceDecision)
+
+	// OnCustomRelations, when set, receives the org's relationship rules
+	// whenever Hub's revision differs from CustomRelationsRevision. The agent
+	// asks at start, on each reconnect, when Hub nudges it, and every 15
+	// minutes. It runs on the poller's goroutine.
+	OnCustomRelations func(CustomRelationsResponse)
+	// CustomRelationsRevision is the revision of the rules last received, sent
+	// as If-None-Match.
+	CustomRelationsRevision func() string
 }
 
 func (c Config) validate() error {
@@ -150,6 +164,19 @@ func Run(ctx context.Context, cfg Config) error {
 		}
 	}
 
+	var relationsPoller *customRelationsPoller
+	if cfg.OnCustomRelations != nil {
+		poller, err := newCustomRelationsPoller(cfg)
+		if err != nil {
+			log.Printf("[cloud] custom relations checks disabled: %v", err)
+		} else {
+			pollCtx, stopPolling := context.WithCancel(ctx)
+			defer stopPolling()
+			go poller.run(pollCtx)
+			relationsPoller = poller
+		}
+	}
+
 	backoff := 1 * time.Second
 	const maxBackoff = 30 * time.Second
 
@@ -187,6 +214,7 @@ func Run(ctx context.Context, cfg Config) error {
 
 		log.Printf("[cloud] connected to Radar Cloud; serving streams")
 		connectedAt := time.Now()
+		publishHubAPI(cfg)
 		if cfg.OnConnected != nil {
 			cfg.OnConnected()
 		}
@@ -194,6 +222,9 @@ func Run(ctx context.Context, cfg Config) error {
 		// nobody.
 		if sourcePoller != nil {
 			sourcePoller.requestPoll()
+		}
+		if relationsPoller != nil {
+			relationsPoller.requestPoll()
 		}
 
 		if cfg.SelfUpgradeAvailable != nil {
