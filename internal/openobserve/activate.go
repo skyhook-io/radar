@@ -345,11 +345,11 @@ func (a *Activator) applyLocked(d decision, conn oo.Connection, cfg config.OpenO
 			MissingFamilies: familyNames(m.Missing),
 		}
 		a.enableLocked(prometheus.RelayConfig{
-			Key:          "openobserve-local|" + key + "|" + uid + "|" + optionsKey(m.Options) + fmt.Sprintf("|legacy=%v|labels-unscoped=%v", d.legacyStore, d.labelValuesUnscoped),
+			Key:          "openobserve-local|" + key + "|" + uid + "|" + optionsKey(m.Options) + fmt.Sprintf("|legacy=%v|labels-unscoped=%v|version=%s", d.legacyStore, d.labelValuesUnscoped, d.storeVersion),
 			Endpoint:     conn.PrometheusURL(),
 			Address:      Address(conn),
 			Source:       src,
-			NewTransport: transportFactory(conn, m.Options, storeGuards{legacy: d.legacyStore, labelValuesUnscoped: d.labelValuesUnscoped}, h),
+			NewTransport: transportFactory(conn, m.Options, storeGuards{legacy: d.legacyStore, labelValuesUnscoped: d.labelValuesUnscoped, storeVersion: d.storeVersion}, h),
 			Health:       h.get,
 		})
 	case outcomeUnreachable:
