@@ -267,15 +267,22 @@ func (t *runningCodeTracker) reconstructLoop() {
 // default, and a cap of a small share of its capacity, so old ReplicaSets
 // cannot push recent live rows out of the ring.
 func (t *runningCodeTracker) reconstructBounds(store timeline.EventStore) (since time.Time, maxRows int) {
-	stats := store.Stats()
-	if stats.RetentionAge > 0 {
-		since = t.now().Add(-stats.RetentionAge)
+	var retentionAge time.Duration
+	var maxEvents int
+	if cfg, ok := store.(timeline.RetentionConfig); ok {
+		retentionAge, maxEvents = cfg.RetentionConfig()
+	} else {
+		stats := store.Stats()
+		retentionAge, maxEvents = stats.RetentionAge, stats.MaxEvents
+	}
+	if retentionAge > 0 {
+		since = t.now().Add(-retentionAge)
 	} else {
 		since = t.now().Add(-runningCodeReconstructWindow)
 	}
 	maxRows = runningCodeReconstructMaxRows
-	if stats.MaxEvents > 0 {
-		maxRows = min(maxRows, max(1, stats.MaxEvents/runningCodeReconstructCapacityShare))
+	if maxEvents > 0 {
+		maxRows = min(maxRows, max(1, maxEvents/runningCodeReconstructCapacityShare))
 	}
 	return since, maxRows
 }
@@ -296,16 +303,34 @@ func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deploy
 	if store == nil {
 		return
 	}
-	since, maxRows := t.reconstructBounds(store)
 
-	var pending []pendingReconstructedChange
+	type depCandidates struct {
+		dep     *appsv1.Deployment
+		changes []reconstructedImageChange
+	}
+	var candidates []depCandidates
 	for _, dep := range deployments {
 		if dep == nil || dep.UID == "" {
 			continue
 		}
 		changes := reconstructedImageChanges(deploymentRevisions(dep, byOwner[string(dep.UID)]))
 		changes = slices.DeleteFunc(changes, func(c reconstructedImageChange) bool {
-			return c.at.IsZero() || c.at.Before(since)
+			return c.at.IsZero()
+		})
+		if len(changes) > 0 {
+			candidates = append(candidates, depCandidates{dep: dep, changes: changes})
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	since, maxRows := t.reconstructBounds(store)
+
+	var pending []pendingReconstructedChange
+	for _, c := range candidates {
+		changes := slices.DeleteFunc(c.changes, func(ch reconstructedImageChange) bool {
+			return ch.at.Before(since)
 		})
 		slices.SortStableFunc(changes, func(a, b reconstructedImageChange) int {
 			return b.at.Compare(a.at)
@@ -314,7 +339,7 @@ func (t *runningCodeTracker) reconstructDeployments(deployments []*appsv1.Deploy
 			changes = changes[:runningCodeReconstructPerDeployment]
 		}
 		for _, change := range changes {
-			pending = append(pending, pendingReconstructedChange{dep: dep, change: change})
+			pending = append(pending, pendingReconstructedChange{dep: c.dep, change: change})
 		}
 	}
 	if len(pending) == 0 {

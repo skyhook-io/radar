@@ -36,6 +36,7 @@ type (
 	StoreStats       = pkgtimeline.StoreStats
 	CompiledFilter   = pkgtimeline.CompiledFilter
 	EvictionBoundary = pkgtimeline.EvictionBoundary
+	RetentionConfig  = pkgtimeline.RetentionConfig
 
 	// Config types
 	StoreType   = pkgtimeline.StoreType

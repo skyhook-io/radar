@@ -636,3 +636,142 @@ func TestRunningCodeReconstruct_WaitsUntilStoreAttached(t *testing.T) {
 		t.Fatalf("rows = %d, want 1 reconstructed row after late store attach: %+v", len(rows), rows)
 	}
 }
+
+type statsCountingStore struct {
+	timeline.EventStore
+	statsCalls atomic.Int32
+}
+
+func (s *statsCountingStore) Stats() timeline.StoreStats {
+	s.statsCalls.Add(1)
+	return s.EventStore.Stats()
+}
+
+func TestRunningCodeReconstruct_NoStatsCallWithoutCandidateTransitions(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	spy := &statsCountingStore{EventStore: timeline.NewMemoryStore(1000)}
+	timeline.SetStoreForTest(spy)
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	cache := newTestRunningCodeCache(t,
+		reconstructDeployment(),
+		reconstructRS("api-1", "rs-1", 1, reconstructBase, 2, apiContainer("ghcr.io/acme/api:v1")),
+	)
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   func() time.Time { return reconstructNow },
+		rollbackCheckInterval: 5 * time.Millisecond,
+	})
+	t.Cleanup(tracker.stop)
+
+	startReconstruction(t, tracker, &synced)
+	if got := spy.statsCalls.Load(); got != 0 {
+		t.Fatalf("Stats() called %d times for a Deployment with <2 ReplicaSets, want 0", got)
+	}
+}
+
+type retentionConfigSpyStore struct {
+	*timeline.SQLiteStore
+	statsCalls atomic.Int32
+}
+
+func (s *retentionConfigSpyStore) Stats() timeline.StoreStats {
+	s.statsCalls.Add(1)
+	return s.SQLiteStore.Stats()
+}
+
+func TestRunningCodeReconstruct_UsesRetentionConfigWithoutStats(t *testing.T) {
+	prev := SetRunningCodeCachedSource(nil)
+	t.Cleanup(func() { SetRunningCodeCachedSource(prev) })
+
+	sq, err := timeline.NewSQLiteStore(filepath.Join(t.TempDir(), "timeline.db"))
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+	t.Cleanup(func() { _ = sq.Close() })
+
+	spy := &retentionConfigSpyStore{SQLiteStore: sq}
+	timeline.SetStoreForTest(spy)
+	t.Cleanup(timeline.ResetStore)
+	binding := timeline.CaptureStore()
+
+	cache := newTestRunningCodeCache(t,
+		reconstructDeployment(),
+		reconstructRS("api-1", "rs-1", 1, reconstructBase, 0, apiContainer("ghcr.io/acme/api:v1")),
+		reconstructRS("api-2", "rs-2", 2, reconstructBase.Add(time.Hour), 2, apiContainer("ghcr.io/acme/api:v2")),
+	)
+	var synced atomic.Bool
+	tracker := newRunningCodeTrackerWithOptions(cache, synced.Load, binding, "test-ctx", runningCodeTrackerOptions{
+		now:                   func() time.Time { return reconstructNow },
+		rollbackCheckInterval: 5 * time.Millisecond,
+	})
+	t.Cleanup(tracker.stop)
+
+	startReconstruction(t, tracker, &synced)
+	if got := spy.statsCalls.Load(); got != 0 {
+		t.Fatalf("Stats() called %d times on SQLiteStore implementing RetentionConfig, want 0", got)
+	}
+	if rows := runningCodeRows(t, binding); len(rows) != 1 {
+		t.Fatalf("rows = %d, want 1 reconstructed row: %+v", len(rows), rows)
+	}
+}
+
+func TestCloseResourceCache_DoesNotHoldLockDuringStop(t *testing.T) {
+	conn := &Connection{}
+	stopEntered := make(chan struct{})
+	releaseStop := make(chan struct{})
+
+	tCtx, cancel := context.WithCancel(context.Background())
+	tracker := &runningCodeTracker{
+		ctx:    tCtx,
+		cancel: cancel,
+		done:   make(chan struct{}),
+	}
+	go func() {
+		<-tCtx.Done()
+		close(stopEntered)
+		<-releaseStop
+		close(tracker.done)
+	}()
+
+	cache := &ResourceCache{runningCode: tracker}
+	state := conn.cacheState()
+	state.promoted.Store(cache)
+
+	closed := make(chan struct{})
+	go func() {
+		conn.closeResourceCache()
+		close(closed)
+	}()
+
+	select {
+	case <-stopEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closeResourceCache did not reach tracker stop")
+	}
+
+	acquired := make(chan struct{})
+	go func() {
+		state.mu.RLock()
+		state.mu.RUnlock()
+		close(acquired)
+	}()
+
+	select {
+	case <-acquired:
+	case <-time.After(500 * time.Millisecond):
+		close(releaseStop)
+		<-closed
+		t.Fatal("closeResourceCache held state.mu while waiting for cache.Stop()")
+	}
+
+	close(releaseStop)
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("closeResourceCache did not finish after stop released")
+	}
+}

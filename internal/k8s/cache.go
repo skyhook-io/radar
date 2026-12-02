@@ -645,14 +645,15 @@ func (s *connectionCache) clearSyncing() {
 
 func (s *connectionCache) promote(cache *ResourceCache, complete bool) bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed {
+		s.mu.Unlock()
 		cache.Stop()
 		return false
 	}
 	s.promoted.Store(cache)
 	s.syncing = nil
 	s.initialSyncComplete.Store(complete)
+	s.mu.Unlock()
 	return true
 }
 
@@ -799,18 +800,20 @@ func (conn *Connection) closeResourceCache() {
 	s := conn.cacheState()
 	s.closeCallbacks()
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.syncing != nil {
-		s.syncing.Stop()
-		s.syncing = nil
-	}
+	syncing := s.syncing
+	s.syncing = nil
 	// Detach before stopping so a new reader won't pick up a retiring cache.
-	if promoted := s.promoted.Swap(nil); promoted != nil {
-		promoted.Stop()
-	}
+	promoted := s.promoted.Swap(nil)
 	s.initialSyncComplete.Store(false)
 	s.recreates.clear()
 	s.tombstones.Clear()
+	s.mu.Unlock()
+	if syncing != nil {
+		syncing.Stop()
+	}
+	if promoted != nil {
+		promoted.Stop()
+	}
 }
 
 // recordK8sEventToTimeline records a K8s Event to the timeline store.
