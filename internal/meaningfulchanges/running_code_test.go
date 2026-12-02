@@ -354,3 +354,137 @@ func TestRecentRebuiltCodeChangesRequireGetReplicaSets(t *testing.T) {
 		t.Fatalf("allowed changes = %d (%+v), want 3", len(allowed.Changes), allowed.Changes)
 	}
 }
+
+func TestRebuiltCodeChangesHonoursGroupsAPIVersionAndSplitAt(t *testing.T) {
+	now := time.Now().UTC()
+
+	makeRebuilt := func(id, apiVersion string, at time.Time, tag string) timeline.TimelineEvent {
+		return timeline.TimelineEvent{
+			ID:             id,
+			Timestamp:      at,
+			Source:         timeline.SourceHistorical,
+			ClusterContext: k8s.ActiveClusterContext(),
+			Kind:           "Deployment",
+			APIVersion:     apiVersion,
+			Namespace:      "shop",
+			Name:           "api",
+			UID:            "dep-api",
+			EventType:      timeline.EventTypeUpdate,
+			Reason:         timeline.ReasonRunningCodeChanged,
+			Message:        "api: " + tag + " (from ReplicaSet history)",
+			Diff: &timeline.DiffInfo{
+				Summary: "api: " + tag + " (from ReplicaSet history)",
+				Fields: []timeline.FieldChange{{
+					Path:     "running.api",
+					OldValue: []k8s.RunningCodeSide{{Image: "ghcr.io/acme/api:prev"}},
+					NewValue: k8s.RunningCodeSide{Image: "ghcr.io/acme/api:" + tag, Reconstructed: true, Transition: string(k8s.RunningCodeTransitionStarted)},
+				}},
+			},
+		}
+	}
+
+	t.Run("Groups filter excludes apps and APIVersion must be apps", func(t *testing.T) {
+		timeline.ResetStore()
+		t.Cleanup(timeline.ResetStore)
+		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 50}); err != nil {
+			t.Fatalf("InitStore: %v", err)
+		}
+		store := timeline.GetStore()
+		for _, e := range []timeline.TimelineEvent{
+			makeRebuilt("apps-v1", "apps/v1", now.Add(-10*time.Minute), "v-apps"),
+			makeRebuilt("other-group", "example.com/v1", now.Add(-9*time.Minute), "v-other"),
+			makeRebuilt("no-apiversion", "", now.Add(-8*time.Minute), "v-empty"),
+		} {
+			if err := store.Append(context.Background(), e); err != nil {
+				t.Fatalf("append %s: %v", e.ID, err)
+			}
+		}
+
+		// Excluding apps returns no rebuilt rows at all.
+		for _, groups := range [][]string{{"example.com"}, {""}} {
+			res, err := Recent(context.Background(), Query{
+				Namespaces: []string{"shop"},
+				Kinds:      []string{"Deployment"},
+				Groups:     groups,
+				Name:       "api",
+				Since:      time.Hour,
+				Limit:      10,
+				EventIDs:   true,
+			})
+			if err != nil {
+				t.Fatalf("Recent(Groups=%v): %v", groups, err)
+			}
+			if len(res.Changes) != 0 {
+				t.Fatalf("Groups=%v returned rebuilt rows %+v, want none", groups, res.Changes)
+			}
+		}
+
+		// Including apps (or leaving Groups empty) returns ONLY the apps/v1 row,
+		// never the other-group or missing-APIVersion rows.
+		for _, groups := range [][]string{nil, {"apps"}, {"", "apps"}} {
+			res, err := Recent(context.Background(), Query{
+				Namespaces: []string{"shop"},
+				Kinds:      []string{"Deployment"},
+				Groups:     groups,
+				Name:       "api",
+				Since:      time.Hour,
+				Limit:      10,
+				EventIDs:   true,
+			})
+			if err != nil {
+				t.Fatalf("Recent(Groups=%v): %v", groups, err)
+			}
+			if len(res.Changes) != 1 || res.Changes[0].EventID != "apps-v1" {
+				t.Fatalf("Groups=%v changes = %+v, want only [apps-v1]", groups, res.Changes)
+			}
+		}
+	})
+
+	t.Run("SplitAt preserves rebuilt rows before the anchor despite many later rebuilt rows", func(t *testing.T) {
+		timeline.ResetStore()
+		t.Cleanup(timeline.ResetStore)
+		if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeMemory, MaxSize: 2 * NamedFetchBound}); err != nil {
+			t.Fatalf("InitStore: %v", err)
+		}
+		store := timeline.GetStore()
+		splitAt := now.Add(-30 * time.Minute)
+		// One rebuilt row before SplitAt, plus more than NamedFetchBound newer
+		// rebuilt rows after SplitAt. Without SplitAt, a single Limit=NamedFetchBound
+		// query drops the pre-anchor row.
+		if err := store.Append(context.Background(), makeRebuilt("before-anchor", "apps/v1", splitAt.Add(-5*time.Minute), "v-before")); err != nil {
+			t.Fatalf("append before-anchor: %v", err)
+		}
+		for i := range NamedFetchBound + 5 {
+			at := splitAt.Add(time.Duration(i+1) * time.Second)
+			if err := store.Append(context.Background(), makeRebuilt("after-"+time.Duration(i+1).String(), "apps/v1", at, "v-after")); err != nil {
+				t.Fatalf("append after %d: %v", i, err)
+			}
+		}
+
+		res, err := Recent(context.Background(), Query{
+			Namespaces: []string{"shop"},
+			Kinds:      []string{"Deployment"},
+			Name:       "api",
+			From:       now.Add(-time.Hour),
+			To:         now,
+			SplitAt:    splitAt,
+			EventIDs:   true,
+			Select: func(changes []issuesapi.RecentChange) ([]issuesapi.RecentChange, bool) {
+				return changes, false
+			},
+		})
+		if err != nil {
+			t.Fatalf("Recent with SplitAt: %v", err)
+		}
+		foundBefore := false
+		for _, c := range res.Changes {
+			if c.EventID == "before-anchor" {
+				foundBefore = true
+				break
+			}
+		}
+		if !foundBefore {
+			t.Fatalf("SplitAt query dropped pre-anchor rebuilt row (got %d rows)", len(res.Changes))
+		}
+	})
+}

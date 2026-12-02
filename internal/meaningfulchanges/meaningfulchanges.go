@@ -752,19 +752,41 @@ func rebuiltCodeChanges(ctx context.Context, store timeline.EventStore, q Query,
 	if len(eventTypes) > 0 && !slices.Contains(eventTypes, timeline.EventTypeUpdate) {
 		return nil, nil
 	}
-	conn := k8s.BoundOrCurrent(ctx)
-	return store.Query(ctx, timeline.QueryOptions{
-		Namespaces:     q.Namespaces,
-		Kinds:          []string{"Deployment"},
-		Names:          compactNames(q.Name),
-		Since:          q.start,
-		Until:          q.To,
-		Sources:        []timeline.EventSource{timeline.SourceHistorical},
-		Reasons:        []string{timeline.ReasonRunningCodeChanged},
-		ClusterContext: k8s.TimelineClusterContext(conn.ContextName()),
-		Limit:          bound,
-		IncludeManaged: true,
-	})
+	if len(q.Groups) > 0 && !slices.Contains(q.Groups, "apps") {
+		return nil, nil
+	}
+	clusterContext := k8s.TimelineClusterContext(k8s.BoundOrCurrent(ctx).ContextName())
+	query := func(sub Query) ([]timeline.TimelineEvent, error) {
+		return store.Query(ctx, timeline.QueryOptions{
+			Namespaces:        sub.Namespaces,
+			Kinds:             []string{"Deployment"},
+			Names:             compactNames(sub.Name),
+			APIGroups:         []string{"apps"},
+			RequireAPIVersion: true,
+			Since:             sub.start,
+			Until:             sub.To,
+			Sources:           []timeline.EventSource{timeline.SourceHistorical},
+			Reasons:           []string{timeline.ReasonRunningCodeChanged},
+			ClusterContext:    clusterContext,
+			Limit:             bound,
+			IncludeManaged:    true,
+		})
+	}
+	if q.SplitAt.IsZero() || !q.SplitAt.After(q.start) || (!q.To.IsZero() && !q.SplitAt.Before(q.To)) {
+		return query(q)
+	}
+	before, after := q, q
+	before.To = q.SplitAt
+	after.start = q.SplitAt.Add(time.Nanosecond)
+	early, err := query(before)
+	if err != nil {
+		return nil, err
+	}
+	late, err := query(after)
+	if err != nil {
+		return nil, err
+	}
+	return append(late, early...), nil
 }
 
 func readLiveCandidates(ctx context.Context, store timeline.EventStore, q Query, kinds []string, eventTypes []timeline.EventType, bound int) ([]timeline.TimelineEvent, bool, error) {
