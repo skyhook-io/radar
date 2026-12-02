@@ -1,10 +1,9 @@
-import type { Topology } from '@skyhook-io/k8s-ui/types/core'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   initNavigationMap,
   resetNavigationMap,
 } from '@skyhook-io/k8s-ui/utils/navigation'
-import { getNetworkPolicyResourceTarget, relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
+import { relatedResourcePath, resourcePath, withCrossViewParams, writeViewParams } from './navigation'
 
 afterEach(resetNavigationMap)
 
@@ -56,10 +55,6 @@ describe('JobSet investigation navigation', () => {
 })
 
 
-it('uses the Kubernetes kind for a Calico aggregate target', () => {
-  expect(getNetworkPolicyResourceTarget({nodes: [{id: 'policy', kind: 'CalicoNetworkPolicy', name: 'allow', status: 'healthy', data: {apiVersion: 'crd.projectcalico.org/v1', resourceKind: 'NetworkPolicy'}}], edges: []} as unknown as Topology))
-    .toEqual({kind: 'networkpolicies', group: 'crd.projectcalico.org'})
-})
 
 describe('withCrossViewParams', () => {
   it('carries the namespace pick and open investigation onto a bare path', () => {

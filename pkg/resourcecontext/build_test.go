@@ -1980,6 +1980,28 @@ func TestBuildDependencyReferencesAreAuthorized(t *testing.T) {
 	t.Fatalf("denied dependency did not disclose omission: %+v", denied.Omitted)
 }
 
+func TestBuildRuleReferencesAreAuthorized(t *testing.T) {
+	obj := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "platform.acme.io/v1", "kind": "InternalApp",
+		"metadata": map[string]any{"name": "checkout", "namespace": "shop"},
+	}}
+	rel := &topology.Relationships{
+		References: []topology.ResourceRef{{Kind: "Service", Namespace: "shop", Name: "checkout-svc", Label: "backend"}},
+		Referrers:  []topology.ResourceRef{{Kind: "Pipeline", Group: "platform.acme.io", Namespace: "shop", Name: "release"}},
+	}
+	rc := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel})
+	if len(rc.RuleReferences) != 1 || rc.RuleReferences[0].Name != "checkout-svc" || rc.RuleReferences[0].Label != "backend" || len(rc.RuleReferrers) != 1 || len(rc.Dependencies) != 0 {
+		t.Fatalf("rule reference context = %+v", rc)
+	}
+	denied := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel, AccessChecker: denyChecker{kind: "Service", namespace: "shop"}})
+	if len(denied.RuleReferences) != 0 || len(denied.RuleReferrers) != 1 {
+		t.Fatalf("denied rule reference context = %+v", denied)
+	}
+	if !slices.ContainsFunc(denied.Omitted, func(o OmittedField) bool { return o.Field == "ruleReferences" && o.Reason == OmittedRBACDenied }) {
+		t.Fatalf("denied reference did not disclose omission: %+v", denied.Omitted)
+	}
+}
+
 func TestProjectionDirectionalRoutingContext(t *testing.T) {
 	obj := &corev1.Service{ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "demo"}}
 	upstream := topology.ResourceRef{Kind: "Ingress", Group: "networking.k8s.io", Namespace: "demo", Name: "public"}

@@ -588,9 +588,7 @@ func dynamicCollectorTarget(conn *k8s.Connection, kind, group, verb string) coll
 // directRead reports a read that goes straight to the API server instead of an
 // informer.
 func directRead(gvr schema.GroupVersionResource, verb string) bool {
-	return k8s.ShouldBypassDynamicInformer(gvr) ||
-		(verb == "get" && ((gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions") ||
-			(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")))
+	return k8s.ShouldBypassDynamicInformer(gvr) || (verb == "get" && k8s.ShouldGetDirect(gvr))
 }
 
 func errKindLoading(resource string) error {

@@ -1,17 +1,14 @@
 import { useCapabilities } from '../../api/client'
 import { useNavCustomization } from '../../context/NavCustomization'
-import { local, safeGet, safeSet, session } from './hintStorage'
+import { local, safeGet, safeSet } from './hintStorage'
 
-// In-context pointers to Radar Cloud. Each names the surface it came from so
-// the links the person opens from the Cloud dialog can say so (utm_term).
-// Nothing here is sent anywhere on its own: the entry only rides in URLs the
-// person clicks.
+// In-context pointers to Radar Cloud. Each names the surface it came from,
+// one of the fixed names below, and nothing about the cluster or the person.
+// The name goes out twice: on the dialog's copy fetch to Radar Cloud when the
+// dialog opens, and as utm_term on the Radar Cloud links the person clicks. A
+// share also puts the resource's kind, namespace and name in the one link that
+// opens it in Radar Cloud.
 export const CLOUD_HINT_ENTRIES = [
-  'context-switch',
-  'timeline-history',
-  'alert-issue',
-  'alert-findings',
-  'team-findings',
   'ai-setup',
   'ai-shared',
   'settings-ai',
@@ -32,37 +29,30 @@ export function isCloudHintEntry(value: unknown): value is CloudHintEntry {
 }
 
 // What a hint was looking at, shown back in the Cloud dialog and used to build
-// the Radar Cloud link that picks up where the person left off: an alert rule
-// for this issue ("alert"), or this resource with the team ("team").
-export interface CloudAlertSubject {
-  intent?: 'alert' | 'team' | 'share'
-  // The problem's display label ("Crash loop"), when the hint knows it.
-  category?: string
-  // The raw issue category ("crashloop"), the value alert rules match on.
-  categoryRaw?: string
-  // Radar's stable issue ID; what an alert rule pins to.
-  issueId?: string
+// the Radar Cloud link that picks up where the person left off: this resource,
+// for the team to open ("share"). The kubeconfig context names the cluster the
+// resource lives in; a link is built only from that cluster's Radar Cloud URL.
+export interface CloudHintSubject {
+  intent?: 'share'
   kind: string
   group?: string
   name: string
   namespace?: string
-  context?: string
+  context: string
 }
 
-function isAlertSubject(value: unknown): value is CloudAlertSubject {
+function isHintSubject(value: unknown): value is CloudHintSubject {
   if (!value || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
   const optionalString = (x: unknown) => x === undefined || typeof x === 'string'
   return (
-    (v.intent === undefined || v.intent === 'alert' || v.intent === 'team' || v.intent === 'share') &&
-    optionalString(v.category) &&
-    optionalString(v.categoryRaw) &&
-    optionalString(v.issueId) &&
+    (v.intent === undefined || v.intent === 'share') &&
     optionalString(v.group) &&
     typeof v.kind === 'string' &&
     typeof v.name === 'string' &&
     optionalString(v.namespace) &&
-    optionalString(v.context)
+    typeof v.context === 'string' &&
+    v.context !== ''
   )
 }
 
@@ -72,26 +62,26 @@ export type CloudFunnelView = 'pitch' | 'self-managed'
 
 export interface CloudFunnelOpenRequest {
   entry: CloudHintEntry | null
-  alert: CloudAlertSubject | null
+  subject: CloudHintSubject | null
   view: CloudFunnelView
 }
 
 export const OPEN_CLOUD_FUNNEL_EVENT = 'radar:open-cloud-funnel'
 
 // Other OSS surfaces point at Radar Cloud by asking the top-bar button to open
-// its dialog, so there is one pitch and one connect flow. The button is
+// its dialog, so there is one dialog and one connect flow. The button is
 // mounted whenever Radar runs standalone; embedded hosts never mount it, and
 // every hint checks useCloudHintsEnabled before rendering.
-export function openCloudFunnel(entry?: CloudHintEntry, alert?: CloudAlertSubject, view?: CloudFunnelView) {
-  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, alert, view } }))
+export function openCloudFunnel(entry?: CloudHintEntry, subject?: CloudHintSubject, view?: CloudFunnelView) {
+  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, subject, view } }))
 }
 
 export function readOpenRequest(event: Event): CloudFunnelOpenRequest {
   const detail = event instanceof CustomEvent ? (event.detail as Record<string, unknown> | null) : null
   const entry = isCloudHintEntry(detail?.entry) ? detail.entry : null
-  const alert = entry && isAlertSubject(detail?.alert) ? detail.alert : null
+  const subject = entry === 'share' && isHintSubject(detail?.subject) ? detail.subject : null
   const view = detail?.view === 'self-managed' ? 'self-managed' : 'pitch'
-  return { entry, alert, view }
+  return { entry, subject, view }
 }
 
 // Entries that are their own campaign rather than one more way into the
@@ -126,7 +116,7 @@ export function useCloudHintsEnabled(): boolean {
   return !embedded && !!capabilities.data?.cloudConnect
 }
 
-export type CloudHintSurface = 'context-switch' | 'alert-issue' | 'alert-findings' | 'ai-shared'
+export type CloudHintSurface = 'ai-shared'
 
 const dismissKey = (surface: CloudHintSurface) => `radar.cloudHint.${surface}.dismissed`
 
@@ -137,43 +127,3 @@ export function isCloudHintDismissed(surface: CloudHintSurface): boolean {
 export function dismissCloudHint(surface: CloudHintSurface) {
   safeSet(local, dismissKey(surface), 'true')
 }
-
-// The issue prompt's X hides it for one issue in this tab only. Keyed by
-// context too: issue ids are per cluster, and a hide on one cluster must not
-// hide an unrelated issue after a switch.
-const issueHideKey = 'radar.cloudHint.alert-issue.hidden'
-
-function readHiddenIssues(): string[] {
-  try {
-    const parsed = JSON.parse(safeGet(session, issueHideKey) ?? '[]')
-    return Array.isArray(parsed) ? parsed.filter((v): v is string => typeof v === 'string') : []
-  } catch {
-    return []
-  }
-}
-
-export function issueHintKey(context: string | undefined, issueId: string): string {
-  return `${context ?? ''}\u0000${issueId}`
-}
-
-export function isIssueHintHidden(key: string): boolean {
-  return readHiddenIssues().includes(key)
-}
-
-export function hideIssueHint(key: string) {
-  const hidden = readHiddenIssues()
-  if (hidden.includes(key)) return
-  // Bounded: a long session with many hides should not grow storage forever.
-  safeSet(session, issueHideKey, JSON.stringify([...hidden, key].slice(-200)))
-}
-
-export {
-  CONTEXT_SWITCH_THRESHOLD,
-  CONTEXT_SWITCH_WINDOW_MS,
-  CONTEXT_SWITCHED_EVENT,
-  comparedContexts,
-  readSwitchLog,
-  recentSwitches,
-  recordContextSwitch,
-  type ContextSwitchRecord,
-} from './contextSwitchLog'

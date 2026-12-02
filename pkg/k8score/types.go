@@ -348,6 +348,11 @@ type DynamicCacheConfig struct {
 	// object-count deferral.
 	RequiredWatchKinds []schema.GroupKind
 
+	// ExtraWatchKinds, when set, are required kinds that can change while the
+	// cache runs, such as the kinds user-declared relationship rules read.
+	// Call ReconcileWatches after they change.
+	ExtraWatchKinds func() []schema.GroupKind
+
 	// DynamicClient is the dynamic Kubernetes client used to create informers.
 	DynamicClient dynamic.Interface
 
@@ -426,6 +431,12 @@ type DynamicCacheConfig struct {
 	// informer that hasn't finished its first list before answering from what
 	// has loaded. Zero means 2 seconds.
 	ObjectReadSyncWait time.Duration
+
+	// WatchEmptyKindsLazily holds a kind that has no objects cluster-wide with
+	// one watch connection instead of an informer, and starts the informer
+	// when the first object appears. Reads see the kind as synced and empty
+	// meanwhile. Kinds watched per namespace always get an informer.
+	WatchEmptyKindsLazily bool
 
 	// DebugEvents enables verbose debug logging.
 	DebugEvents bool

@@ -1404,6 +1404,22 @@ func argoRollbackSyncOperation(app *unstructured.Unstructured, entry map[string]
 
 // --- FluxCD operations ---
 
+// FluxReconcileRequestedAtAnnotation is the annotation Flux controllers watch
+// to trigger an immediate reconciliation.
+const FluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
+
+// FluxReconcilePatch returns the merge-patch payload that sets
+// metadata.annotations[reconcile.fluxcd.io/requestedAt] to requestedAt.
+func FluxReconcilePatch(requestedAt string) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{
+			"annotations": map[string]string{
+				FluxReconcileRequestedAtAnnotation: requestedAt,
+			},
+		},
+	}
+}
+
 // ReconcileFlux triggers a reconciliation on a FluxCD resource.
 func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxKindEntry, namespace, name string) (OperationResult, error) {
 	// Pre-flight GET so we can return ErrResourceTerminating cleanly.
@@ -1425,15 +1441,7 @@ func ReconcileFlux(ctx context.Context, dynClient dynamic.Interface, entry FluxK
 	}
 
 	timestamp := time.Now().Format(time.RFC3339Nano)
-	patch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
-	}
-
-	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, patch); err != nil {
+	if err := mergePatch(ctx, dynClient, entry.GVR, namespace, name, FluxReconcilePatch(timestamp)); err != nil {
 		if apierrors.IsNotFound(err) {
 			return OperationResult{}, fmt.Errorf("FluxCD %s %s/%s not found: %w", entry.Kind, namespace, name, err)
 		}
@@ -1543,13 +1551,7 @@ func SyncFluxWithSource(ctx context.Context, dynClient dynamic.Interface, kind, 
 	}
 	source, _ := syncSourceFor(resource)
 
-	reconcilePatch := map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
-				"reconcile.fluxcd.io/requestedAt": timestamp,
-			},
-		},
-	}
+	reconcilePatch := FluxReconcilePatch(timestamp)
 	// An ExternalArtifact is written by the controller that generates it; it has
 	// no reconcile request to honor, so only the consumer is reconciled.
 	if source.Kind == "ExternalArtifact" {
@@ -1607,6 +1609,12 @@ func SyncFluxWithSource(ctx context.Context, dynClient dynamic.Interface, kind, 
 type FluxSyncTarget struct {
 	Entry           FluxKindEntry
 	Namespace, Name string
+}
+
+// SupportsFluxReconcile reports whether the canonical, case-sensitive Flux kind
+// honors FluxReconcileRequestedAtAnnotation reconciliation requests.
+func SupportsFluxReconcile(kind string) bool {
+	return fluxReconcileRequestKinds[kind]
 }
 
 // SupportsFluxSyncWithSource reports whether the canonical Flux kind can start a source-chain sync.

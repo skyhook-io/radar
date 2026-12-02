@@ -97,7 +97,7 @@ var connectionFailureTypes = map[string]bool{
 
 // The traffic sources Radar can read flows from.
 var trafficSources = map[string]bool{
-	"hubble": true, "caretta": true, "istio": true, "beyla": true,
+	"hubble": true, "caretta": true, "istio": true, "beyla": true, "calico": true,
 }
 
 var browserFamilies = []struct{ marker, family string }{

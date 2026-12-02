@@ -607,7 +607,13 @@ func TestResourceDynamicPendingEmptyDoesNotBecomeAbsence(t *testing.T) {
 			<-r.Context().Done()
 			return
 		}
-		if r.URL.Query().Get("limit") != "1" {
+		// The access probe sees an object, so the kind gets an informer rather
+		// than a watch on an empty kind; that informer's list is held, and by
+		// the time it is released the object is gone.
+		items := []any{}
+		if r.URL.Query().Get("limit") == "1" {
+			items = []any{map[string]any{"apiVersion": "example.com/v1", "kind": "Widget", "metadata": map[string]any{"name": "leaving", "namespace": "alpha", "resourceVersion": "1"}}}
+		} else {
 			select {
 			case <-release:
 			case <-r.Context().Done():
@@ -615,7 +621,7 @@ func TestResourceDynamicPendingEmptyDoesNotBecomeAbsence(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList", "metadata": map[string]any{"resourceVersion": "1"}, "items": []any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "example.com/v1", "kind": "WidgetList", "metadata": map[string]any{"resourceVersion": "1"}, "items": items})
 	}))
 	t.Cleanup(api.Close)
 	dyn, err := dynamic.NewForConfig(&rest.Config{Host: api.URL})

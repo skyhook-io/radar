@@ -128,3 +128,114 @@ func TestWorkloadLogReaderEmitsFinalLine(t *testing.T) {
 		t.Fatal("final line duplicated")
 	}
 }
+
+// A following stream must not outlive the connection it started on: after a
+// switch it would show the next cluster's pod of the same name. It ends with a
+// notice saying why and a clean end, so the browser neither shows a failure
+// nor reconnects.
+func TestPodLogStreamEndsWhenItsConnectionRetires(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	apiserver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/log") {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("2026-10-13T10:00:00Z before the switch\n"))
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer apiserver.Close()
+	client, err := kubernetes.NewForConfig(&rest.Config{Host: apiserver.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prev := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(prev) })
+	if _, ok := k8s.ServingAdmission(); !ok {
+		t.Fatal("test fixture has no serving connection")
+	}
+
+	router := chi.NewRouter()
+	router.Get("/api/pods/{namespace}/{name}/logs/stream", (&Server{}).handlePodLogsStream)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/api/pods/prod/web/logs/stream?container=app", nil)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var body strings.Builder
+	buf := make([]byte, 4096)
+	retired := false
+	for {
+		n, err := resp.Body.Read(buf)
+		body.Write(buf[:n])
+		if !retired && strings.Contains(body.String(), "before the switch") {
+			k8s.RetireServingConnection()
+			retired = true
+		}
+		if err != nil {
+			break
+		}
+	}
+	got := body.String()
+	if !retired {
+		t.Fatalf("stream never delivered the first line: %s", got)
+	}
+	if !strings.Contains(got, `"notice_code":"connection_closed"`) || !strings.Contains(got, `"reason":"connection_closed"`) {
+		t.Fatalf("stream did not say it ended with its connection: %s", got)
+	}
+	if strings.Contains(got, "event: error") {
+		t.Fatalf("a retired connection is not a stream failure: %s", got)
+	}
+	if strings.Index(got, "event: notice") > strings.Index(got, "event: end") {
+		t.Fatalf("notice must come before the end: %s", got)
+	}
+}
+
+// With no admitted connection to watch (a switch or credential recovery in
+// progress), a stream would follow whatever client it got with nothing to end
+// it, so it is refused.
+func TestPodLogStreamRefusedWithoutAnAdmittedConnection(t *testing.T) {
+	t.Cleanup(k8s.SnapshotTestConnection())
+	client := logAPIServer(t, http.StatusOK, "", "2026-10-13T10:00:00Z must not stream")
+	prev := k8s.SetTestClient(client)
+	t.Cleanup(func() { k8s.SetTestClient(prev) })
+	k8s.RetireServingConnection()
+
+	router := chi.NewRouter()
+	router.Get("/api/pods/{namespace}/{name}/logs/stream", (&Server{}).handlePodLogsStream)
+	srv := httptest.NewServer(router)
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/pods/prod/web/logs/stream?container=app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	buf := make([]byte, 4096)
+	n, _ := resp.Body.Read(buf)
+	got := string(buf[:n])
+	if strings.Contains(got, "must not stream") || !strings.Contains(got, "cluster connection is changing") {
+		t.Fatalf("stream ran without a connection to watch: %s", got)
+	}
+}
+
+// The retirement decides the stream's last answer even when an upstream end
+// arrives before the watcher has cancelled anything.
+func TestLogFollowReadsRetirementDirectly(t *testing.T) {
+	done := make(chan struct{})
+	f := &logFollow{done: done}
+	rec := httptest.NewRecorder()
+	if f.endIfRetired(rec, rec) {
+		t.Fatal("ended a stream whose connection still serves")
+	}
+	close(done)
+	if !f.endIfRetired(rec, rec) || !strings.Contains(rec.Body.String(), `"reason":"connection_closed"`) {
+		t.Fatalf("retirement not reported: %s", rec.Body.String())
+	}
+}

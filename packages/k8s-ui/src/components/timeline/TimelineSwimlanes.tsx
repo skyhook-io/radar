@@ -510,30 +510,6 @@ export function resolveEventCluster(
   return null
 }
 
-/** URL ↔ drawer reconciliation guard. A `selectedEventId` (mount deep-link OR a
- *  post-mount back/forward nav) must win over the "sync the drawer's id back to
- *  the URL" effect until its restore attempt settles — otherwise a transient
- *  closed-drawer null strips the param before the (possibly still-loading) rows
- *  can resolve it. Pending stays true only while the drawer is CLOSED and the id
- *  hasn't been resolved-or-ruled-out yet (`settledId`); an OPEN drawer is
- *  authoritative, so the report effect is free to sync the URL to it. A
- *  `dismissedId` (the id the user just closed) is NOT pending: the close is
- *  authoritative, so the report effect must be free to strip the param even
- *  before the URL has caught up — otherwise the still-present ?event=<id> echoes
- *  back as a fresh restore and reopens the drawer. Pure + exported for tests. */
-export function restoreIsPending(
-  selectedEventId: string | null,
-  drawerSelectedId: string | null,
-  settledId: string | null,
-  dismissedId: string | null = null,
-): boolean {
-  if (selectedEventId == null) return false
-  if (drawerSelectedId != null) return false
-  if (selectedEventId === settledId) return false
-  if (selectedEventId === dismissedId) return false
-  return true
-}
-
 export interface TimelineSwimlanesProps {
   events: TimelineEvent[]
   isLoading?: boolean
@@ -610,14 +586,13 @@ export interface TimelineSwimlanesProps {
   onTogglePin?: (ref: PinnedLaneRef) => void
   // App-group name click → host navigates to the Applications page (?app=<key>).
   onAppClick?: (appKey: string) => void
-  // Observable drawer selection, for URL routing. When the host wires these,
-  // every drawer open/select/close (cluster row switches included) reports the
-  // SELECTED event id upward (close → null); and a non-null `selectedEventId` on
-  // a closed drawer is restored once lanes are built — resolved against the
-  // current render (same window/filters → same clustering → deterministic) via
-  // resolveEventCluster. An id absent after data settles reports null once (the
-  // host strips the stale param). Absent → the drawer stays fully internal and
-  // behavior is byte-identical.
+  // Host-owned selection, for URL routing. When the host passes
+  // onSelectedEventChange it owns the selection: `selectedEventId` is what the
+  // swimlane shows (resolved against the current render via resolveEventCluster),
+  // and every open, member switch and close calls onSelectedEventChange instead of
+  // changing anything here. An id that is on no rendered row once loading has
+  // settled is reported as null (the host strips the stale param). Without the
+  // callback the selection stays internal.
   selectedEventId?: string | null
   onSelectedEventChange?: (id: string | null) => void
   // True while the retained view is in LIVE mode (window latched to now, polling
@@ -779,20 +754,28 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
   const containerRef = useRef<HTMLDivElement>(null)
   const [zoom, setZoom] = useState(1)
   const [panOffset, setPanOffset] = useState(0)
-  // The detail drawer. A single marker opens a one-event drawer (today's exact
-  // panel); a cluster pill opens the SAME drawer carrying all N members so none
-  // is unreachable. `selectedId` is the member whose detail is shown.
-  const [drawer, setDrawer] = useState<{ events: TimelineEvent[]; selectedId: string } | null>(null)
-  // The id the user just closed, so the restore effect doesn't reopen it from a
-  // not-yet-stripped ?event= echo. Set on any user close (X / Escape / re-click),
-  // cleared when the selection settles to null or a new drawer opens.
-  const dismissedIdRef = useRef<string | null>(null)
-  // The member currently detailed — drives the marker/pill highlight so the pill
-  // whose cluster is open reads as selected.
-  const selectedEvent = useMemo(
-    () => (drawer ? drawer.events.find((e) => e.id === drawer.selectedId) ?? null : null),
-    [drawer],
-  )
+  // The selected event. A host that passes onSelectedEventChange owns it through
+  // selectedEventId; otherwise it lives here. Every user action goes through
+  // selectEvent and the drawer is derived from the selection, so there is one
+  // copy of it and nothing to keep in sync.
+  const hostOwnsSelection = onSelectedEventChange != null
+  const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null)
+  const selectedId = hostOwnsSelection ? (selectedEventId ?? null) : internalSelectedId
+  // The id the user last picked in this swimlane. Its marker is already in view,
+  // so only a selection made elsewhere (a link, the host's list) scrolls to it.
+  const pickedHereRef = useRef<string | null>(null)
+  const selectEvent = useCallback((id: string | null) => {
+    pickedHereRef.current = id
+    if (onSelectedEventChange) onSelectedEventChange(id)
+    else setInternalSelectedId(id)
+  }, [onSelectedEventChange])
+  // The members of the open drawer: one event, or a whole cluster. Kept from when
+  // the selection opened so a pan or zoom that regroups markers doesn't reshuffle
+  // an open drawer.
+  const [drawerMembers, setDrawerMembers] = useState<TimelineEvent[] | null>(null)
+  // A ±15-min neighbour picked in the drawer's rail. It isn't a member, but the
+  // drawer stays on the same rail and only its detail pane changes.
+  const [railPickId, setRailPickId] = useState<string | null>(null)
   const [isDragging, setIsDragging] = useState(false)
   // `offset` drives the uncontrolled pan; `windowFrom/To` capture the window at
   // grab time for the controlled path (shifting an absolute window, not panOffset).
@@ -893,53 +876,6 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
     setZoom(optimalZoom)
     setHasAutoZoomed(true)
   }, [events, hasAutoZoomed, controlled])
-
-  // Keyboard shortcuts
-  useRegisterShortcut({
-    id: 'swimlane-escape',
-    keys: 'Escape',
-    description: 'Close event detail',
-    category: 'Timeline',
-    scope: 'timeline',
-    handler: () => {
-      if (drawer) closeDrawer()
-    },
-  })
-
-  // ↑/↓ step through a cluster drawer's members (inert for a single-event drawer).
-  const moveClusterSelection = useCallback((dir: 1 | -1) => {
-    setDrawer((prev) => {
-      if (!prev || prev.events.length < 2) return prev
-      const idx = prev.events.findIndex((e) => e.id === prev.selectedId)
-      const next = (idx + dir + prev.events.length) % prev.events.length
-      return { ...prev, selectedId: prev.events[next].id }
-    })
-  }, [])
-  const clusterOpen = !!drawer && drawer.events.length > 1
-  useRegisterShortcut({
-    id: 'swimlane-cluster-prev',
-    keys: 'ArrowUp',
-    description: 'Previous clustered event',
-    category: 'Timeline',
-    scope: 'timeline',
-    handler: (e) => {
-      if (!clusterOpen) return
-      e.preventDefault()
-      moveClusterSelection(-1)
-    },
-  })
-  useRegisterShortcut({
-    id: 'swimlane-cluster-next',
-    keys: 'ArrowDown',
-    description: 'Next clustered event',
-    category: 'Timeline',
-    scope: 'timeline',
-    handler: (e) => {
-      if (!clusterOpen) return
-      e.preventDefault()
-      moveClusterSelection(1)
-    },
-  })
 
   // Apply the shared filters (deleted, activity-type, kind, search) through the
   // same predicates the list uses, so the two views can't drift.
@@ -1307,41 +1243,6 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
     [axisTicks, timeToX]
   )
 
-  // Open the detail drawer for a marker or a cluster pill. A single-event cluster
-  // opens today's one-event drawer (re-click toggles it closed). A multi-event
-  // cluster opens the drawer in CLUSTER mode carrying every member, ordered
-  // most-severe-first and preselecting the top one — that's exactly the event the
-  // pill's glyph already promised, so the drawer opens on the resource the user
-  // was looking at, with the other N-1 one click away. Re-clicking the same pill
-  // toggles it closed.
-  const openCluster = useCallback((cluster: TimelineEventCluster) => {
-    // clusterDrawerState fixes the member ordering (dominant first) so the click
-    // path and the URL-restore path can't drift; re-clicking the same cluster
-    // toggles the drawer closed.
-    const next = clusterDrawerState(cluster)
-    const key = next.events.map((e) => e.id).join('|')
-    const isToggleClose = !!drawer && drawer.events.map((e) => e.id).join('|') === key
-    if (isToggleClose) {
-      // Re-click on the open pill is a user close: record the dismissed id so the
-      // restore effect doesn't resurrect it from the not-yet-stripped ?event=.
-      dismissedIdRef.current = drawer!.selectedId
-      setDrawer(null)
-      return
-    }
-    // Opening (a new selection) clears any prior dismissal — the user intends to
-    // see this drawer, so nothing must suppress it.
-    dismissedIdRef.current = null
-    setDrawer(next)
-  }, [drawer])
-
-  // User close (X button / Escape). Records the dismissed id so the restore
-  // effect treats the id still sitting in ?event= as dismissed, not as a fresh
-  // deep-link to re-open. Cleared once the selection actually settles to null.
-  const closeDrawer = useCallback(() => {
-    if (drawer) dismissedIdRef.current = drawer.selectedId
-    setDrawer(null)
-  }, [drawer])
-
   // --- Observable drawer selection (URL routing) ---------------------------
   // The rendered rows the resolver searches: pinned rows first, then the visible
   // lanes, matching render order so restore lands on the same row the user sees.
@@ -1352,78 +1253,126 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
     () => (effectivePinnedOnly ? pinnedLaneRows : [...pinnedLaneRows, ...visibleLanes]),
     [effectivePinnedOnly, pinnedLaneRows, visibleLanes],
   )
-  // The id we've already resolved/ruled-out, so a settled miss reports null once.
-  // Doubles as the guard's `settledId`: a fresh selectedEventId (never settled)
-  // keeps restoreIsPending true so a still-loading restore wins over the strip.
-  const restoredForRef = useRef<string | null>(null)
-  // The last selectedEventId this effect observed, so it can tell a SELECTION
-  // change (re-resolve the open drawer to it) from a DRAWER or window change
-  // (leave an open drawer alone — a user opening a cluster, or a pan, is
-  // authoritative and must not be re-resolved back to the prior selection).
-  const prevSelRef = useRef<string | null>(selectedEventId ?? null)
-  // A selection opened from outside (a link, back/forward) can sit on a lane
-  // below the fold. A drawer the user opened by clicking a marker is already
-  // in view, so only the restore sets this.
-  const scrollToSelectedRef = useRef(false)
+  const inOpenDrawer = selectedId != null
+    && (!!drawerMembers?.some((e) => e.id === selectedId) || (drawerMembers != null && railPickId === selectedId))
+  // A selection outside the open drawer (a link, the host's list) resolves
+  // against the current render: same window and filters, same clusters.
+  const resolvedSelection = useMemo(
+    () => (selectedId == null || inOpenDrawer ? null : resolveEventCluster(resolverRows, expandedLanes, selectedId, timeToX)),
+    [selectedId, inOpenDrawer, resolverRows, expandedLanes, timeToX],
+  )
+  // Adjusting state while rendering (not in an effect): React re-renders before
+  // committing, and each branch stops once its condition no longer holds.
+  if (resolvedSelection && resolvedSelection.events !== drawerMembers) {
+    setDrawerMembers(resolvedSelection.events)
+    setRailPickId(null)
+  }
+  if (selectedId == null && drawerMembers != null) {
+    setDrawerMembers(null)
+    setRailPickId(null)
+  }
+  const members = resolvedSelection?.events ?? drawerMembers
+  const drawer = useMemo(() => {
+    if (selectedId == null || members == null || (resolvedSelection == null && !inOpenDrawer)) return null
+    return { events: members, selectedId }
+  }, [members, resolvedSelection, inOpenDrawer, selectedId])
+  // The member currently detailed. It drives the marker/pill highlight so the pill
+  // whose cluster is open reads as selected.
+  const selectedEvent = useMemo(
+    () => (drawer ? drawer.events.find((e) => e.id === drawer.selectedId) ?? null : null),
+    [drawer],
+  )
 
+  // Open the detail drawer for a marker or a cluster pill. A single-event cluster
+  // opens a one-event drawer; a multi-event cluster opens with every member,
+  // most-severe first, preselecting the top one (the glyph the pill promised).
+  // Re-clicking the open marker or pill closes it.
+  const openCluster = useCallback((cluster: TimelineEventCluster) => {
+    const next = clusterDrawerState(cluster)
+    const key = next.events.map((e) => e.id).join('|')
+    if (drawer && drawer.events.map((e) => e.id).join('|') === key) {
+      selectEvent(null)
+      return
+    }
+    setDrawerMembers(next.events)
+    setRailPickId(null)
+    selectEvent(next.selectedId)
+  }, [drawer, selectEvent])
+
+  const pickInDrawer = useCallback((id: string) => {
+    setRailPickId(drawerMembers?.some((e) => e.id === id) ? null : id)
+    selectEvent(id)
+  }, [drawerMembers, selectEvent])
+
+  const closeDrawer = useCallback(() => selectEvent(null), [selectEvent])
+
+  // A host selection that is on no rendered row once loading has settled is
+  // reported as cleared, once per id, so the host can drop a stale ?event= link.
+  const clearedIdRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!onSelectedEventChange) return
-    const want = selectedEventId ?? null
-    const selectionChanged = prevSelRef.current !== want
-    prevSelRef.current = want
-    // Clearing the selection re-arms the machine: an id ruled out once must be
-    // resolvable again if the user re-selects it (ref is keyed by id, not reset).
-    // The dismissed id is cleared here too: once the selection has settled to
-    // null the close is complete, so a later back/forward to the same id is a
-    // genuine restore, not the close echo.
-    if (want == null) {
-      restoredForRef.current = null
-      dismissedIdRef.current = null
-      return
-    }
-    // Skip only when the drawer already shows the EXACT wanted event; otherwise a
-    // new external selection (host list click, back/forward nav) re-resolves the
-    // drawer to it — including a different member of the same time-cluster, so its
-    // selectedId follows — instead of the report effect reverting to the stale id.
-    if (drawer && drawer.selectedId === want) return
-    // Only re-resolve an OPEN drawer when the selection itself changed. If this
-    // fire is from a drawer change (the user just opened a different cluster) or a
-    // pan, leave it — otherwise it snaps the click back to the stale selection.
-    if (drawer && !selectionChanged) return
-    if (restoredForRef.current === want) return
-    // A user close wins: the id the user just dismissed must not be reopened by
-    // the ?event=<id> the strip hasn't cleared yet. Once the selection settles to
-    // null (above) the dismissal clears, so a real re-select/history-nav restores.
-    if (dismissedIdRef.current === want) return
-    const resolved = resolveEventCluster(resolverRows, expandedLanes, want, timeToX)
-    if (resolved) {
-      restoredForRef.current = want
-      scrollToSelectedRef.current = true
-      setDrawer(resolved)
-      return
-    }
-    // Not on any row yet — keep waiting while data is still loading; only give up
-    // (strip the stale param, exactly once) after the fetch has settled.
-    if (isLoading) return
-    restoredForRef.current = want
+    if (selectedId == null) clearedIdRef.current = null
+    if (!onSelectedEventChange || selectedId == null || drawer || resolvedSelection || isLoading) return
+    if (clearedIdRef.current === selectedId) return
+    clearedIdRef.current = selectedId
     onSelectedEventChange(null)
-  }, [selectedEventId, drawer, resolverRows, expandedLanes, timeToX, isLoading, onSelectedEventChange])
+  }, [onSelectedEventChange, selectedId, drawer, resolvedSelection, isLoading])
 
-  // Bring a selection opened from outside into view once its marker renders.
+  // Bring a selection made outside the swimlane into view once its marker
+  // renders: it can sit on a lane below the fold.
+  const shownIdRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!scrollToSelectedRef.current || !drawer) return
-    scrollToSelectedRef.current = false
+    const id = drawer?.selectedId ?? null
+    if (id === shownIdRef.current) return
+    shownIdRef.current = id
+    const pickedHere = pickedHereRef.current === id
+    pickedHereRef.current = null
+    if (id == null || pickedHere) return
     containerRef.current?.querySelector('[data-selected-event]')?.scrollIntoView?.({ block: 'center', inline: 'nearest' })
   }, [drawer])
 
-  useEffect(() => {
-    if (!onSelectedEventChange) return
-    const want = selectedEventId ?? null
-    if (restoreIsPending(want, drawer?.selectedId ?? null, restoredForRef.current, dismissedIdRef.current)) return
-    const cur = drawer?.selectedId ?? null
-    if (cur === want) return
-    onSelectedEventChange(cur)
-  }, [drawer, selectedEventId, onSelectedEventChange])
+  // Keyboard shortcuts
+  useRegisterShortcut({
+    id: 'swimlane-escape',
+    keys: 'Escape',
+    description: 'Close event detail',
+    category: 'Timeline',
+    scope: 'timeline',
+    handler: () => {
+      if (drawer) closeDrawer()
+    },
+  })
+
+  // ↑/↓ step through a cluster drawer's members (inert for a single-event drawer).
+  const moveClusterSelection = useCallback((dir: 1 | -1) => {
+    if (!drawer || drawer.events.length < 2) return
+    const idx = drawer.events.findIndex((e) => e.id === drawer.selectedId)
+    selectEvent(drawer.events[(idx + dir + drawer.events.length) % drawer.events.length].id)
+  }, [drawer, selectEvent])
+  const clusterOpen = !!drawer && drawer.events.length > 1
+  useRegisterShortcut({
+    id: 'swimlane-cluster-prev',
+    keys: 'ArrowUp',
+    description: 'Previous clustered event',
+    category: 'Timeline',
+    scope: 'timeline',
+    handler: (e) => {
+      if (!clusterOpen) return
+      e.preventDefault()
+      moveClusterSelection(-1)
+    },
+  })
+  useRegisterShortcut({
+    id: 'swimlane-cluster-next',
+    keys: 'ArrowDown',
+    description: 'Next clustered event',
+    category: 'Timeline',
+    scope: 'timeline',
+    handler: (e) => {
+      if (!clusterOpen) return
+      e.preventDefault()
+      moveClusterSelection(1)
+    },
+  })
 
   // Zoom handlers - snap to predefined levels. Controlled: emit the would-be
   // window (end-anchored, clamped to bounds); uncontrolled: mutate `zoom`.
@@ -2146,7 +2095,7 @@ export function TimelineSwimlanes({ events, isLoading, onResourceClick, viewMode
         <EventDetailPanel
           events={drawer.events}
           selectedId={drawer.selectedId}
-          onSelectId={(id) => setDrawer((prev) => (prev ? { ...prev, selectedId: id } : prev))}
+          onSelectId={pickInDrawer}
           onClose={closeDrawer}
           onResourceClick={onResourceClick}
           allEvents={filteredEvents}

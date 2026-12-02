@@ -72,6 +72,12 @@ type EvictionBoundary interface {
 	EvictedThrough() time.Time
 }
 
+// RetentionConfig is implemented by stores that can report their configured
+// retention age and row capacity without scanning stored rows.
+type RetentionConfig interface {
+	RetentionConfig() (retentionAge time.Duration, maxEvents int)
+}
+
 // QueryOptions configures event queries
 type QueryOptions struct {
 	// Filters

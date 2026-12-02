@@ -141,7 +141,9 @@ func TestDynamicGetRetryHitStandsDuringPromotion(t *testing.T) {
 			if !promote.Load() {
 				return true, nil, collectorRefusal(gvr.GroupResource(), "list", "")
 			}
-		} else if a.(ktesting.ListActionImpl).GetListOptions().Limit == 0 && !allowNamespace.Load() {
+		} else if a.(ktesting.ListActionImpl).GetListOptions().Limit != 1 && !allowNamespace.Load() {
+			// Hold every list but Radar's access probe (Limit 1): the
+			// reflector pages its initial list with Limit 500, not 0.
 			return true, nil, fmt.Errorf("initial list held")
 		}
 		return false, nil, nil

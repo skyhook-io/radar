@@ -30,15 +30,9 @@ type relationEdge struct {
 	partial bool
 }
 
-// familyEdges and selectorEdges are generated from each producer's declared
-// field disposition. The graph projection tests check both endpoints.
-var familyEdges = func() map[string]relations.Disposition {
-	out := map[string]relations.Disposition{}
-	for _, f := range relations.Families("") {
-		out[f.Name] = f.Projection
-	}
-	return out
-}()
+// selectorEdges are generated from each producer's declared field
+// disposition; families are read from their own Projection, since custom
+// families arrive after start. The graph projection tests check both endpoints.
 var selectorEdges = func() map[string]relations.Disposition {
 	out := map[string]relations.Disposition{}
 	for _, f := range relations.SelectorFamilies() {
@@ -56,8 +50,8 @@ func projectedEdge(d relations.Disposition, source, target resourceid.Ref) (rela
 	return relationEdge{}, false
 }
 
-func edgeFor(family string, source, target resourceid.Ref) (relationEdge, bool) {
-	return projectedEdge(familyEdges[family], source, target)
+func edgeFor(family *relations.Family, source, target resourceid.Ref) (relationEdge, bool) {
+	return projectedEdge(family.Projection, source, target)
 }
 
 func routingDisposition(d relations.Disposition) bool {
@@ -189,6 +183,12 @@ func (n *neighborhood) edge(from, to resourceid.Ref, e relationEdge) {
 	}
 	s, t := n.node(source), n.node(target)
 	id := s + "-" + string(e.edge) + "-" + t
+	if e.edge == EdgeReferences && e.label != "" {
+		// Two rules can link the same pair with different meanings; each
+		// keeps its edge so neither label is lost. Node IDs never contain
+		// "#", so the label can't run into the target's ID.
+		id += "#" + e.label
+	}
 	if n.edges[id] {
 		return
 	}
@@ -219,7 +219,7 @@ func (n *neighborhood) cover(name string, c relations.Coverage) {
 func (n *neighborhood) answer(session relations.Session, v *relations.View, families []*relations.Family, selectors []*relations.SelectorFamily, subject resourceid.Ref, obj runtime.Object, routingOnly bool) {
 	gk := subject.GroupKind()
 	for _, f := range families {
-		disposition := familyEdges[f.Name]
+		disposition := f.Projection
 		if len(disposition.Rules) == 0 || !f.Covers(gk) || routingOnly && !routingDisposition(disposition) {
 			continue
 		}
@@ -241,7 +241,7 @@ func (n *neighborhood) answer(session relations.Session, v *relations.View, fami
 			n.extras.projectReferences(disposition, gk, refs)
 			for _, d := range refs.Declared {
 				if d.State == relations.TargetPresent {
-					if e, ok := edgeFor(f.Name, subject, d.Ref); ok {
+					if e, ok := edgeFor(f, subject, d.Ref); ok {
 						if n.projectFamily(session, f.Name, d.Ref) {
 							n.edge(subject, d.Ref, e)
 						}
@@ -263,7 +263,7 @@ func (n *neighborhood) answer(session relations.Session, v *relations.View, fami
 			n.extras.cover("ReferencedBy", referrers.Coverage)
 		}
 		for _, r := range referrers.Referrers {
-			if e, ok := edgeFor(f.Name, r.Ref, subject); ok {
+			if e, ok := edgeFor(f, r.Ref, subject); ok {
 				n.edge(r.Ref, subject, e)
 			}
 		}

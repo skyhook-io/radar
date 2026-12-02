@@ -14,13 +14,11 @@ interface HelmDrawerFrameProps {
   isOpen: boolean
   /** Right inset in px so the drawer sits beside a docked side panel (AI), not under it. */
   rightInset: number
-  /** Top inset in px: the app's chrome above the drawer. */
-  headerHeight?: number
   children: ReactNode
 }
 
 /** The Helm drawer's position, width and Esc handling, kept across a change of content. */
-export function HelmDrawerFrame({ onClose, isOpen, rightInset, headerHeight = HEADER_HEIGHT, children }: HelmDrawerFrameProps) {
+export function HelmDrawerFrame({ onClose, isOpen, rightInset, children }: HelmDrawerFrameProps) {
   const [drawerWidth, setDrawerWidth] = useState(DEFAULT_WIDTH)
   const [viewportWidth, setViewportWidth] = useState(() => (typeof window === 'undefined' ? DEFAULT_WIDTH : window.innerWidth))
   const [isResizing, setIsResizing] = useState(false)
@@ -86,7 +84,7 @@ export function HelmDrawerFrame({ onClose, isOpen, rightInset, headerHeight = HE
         TRANSITION_DRAWER,
         isOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0'
       )}
-      style={{ width: renderedDrawerWidth, top: `calc(${headerHeight}px + var(--radar-titlebar-h, 0px))`, right: rightInset, height: `calc(100vh - var(--radar-titlebar-h, 0px) - ${headerHeight}px - ${dockInset}px)` }}
+      style={{ width: renderedDrawerWidth, top: `calc(${HEADER_HEIGHT}px + var(--radar-titlebar-h, 0px))`, right: rightInset, height: `calc(100vh - var(--radar-titlebar-h, 0px) - ${HEADER_HEIGHT}px - ${dockInset}px)` }}
     >
       {/* Resize handle */}
       <div

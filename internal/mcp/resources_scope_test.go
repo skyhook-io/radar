@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/skyhook-io/radar/pkg/resourceapi"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -83,7 +84,7 @@ var clusterResources = []struct {
 		return handleGetTopology(ctx, nil, topologyInput{})
 	}},
 	{"health", handleResourceHealth, func(ctx context.Context) (*mcp.CallToolResult, any, error) {
-		return handleGetDashboard(ctx, nil, dashboardInput{})
+		return handleGetClusterOverview(ctx, nil, clusterOverviewInput{})
 	}},
 }
 
@@ -116,9 +117,8 @@ func decodeMarker(t *testing.T, text string) scopeMarker {
 	return m
 }
 
-// A caller who reads only team-a gets team-a's events and topology, marked as
-// covering only their namespaces, and is refused the health summary with a
-// pointer to get_dashboard for their namespace.
+// A caller who reads only team-a gets team-a's events, topology and overview,
+// each marked as covering only their namespaces.
 func TestClusterResourcesNarrowToCallerNamespaces(t *testing.T) {
 	seedTwoTeamCache(t)
 	ctx := withTestUserPerms(t, "alice", nil, []string{"team-a"})
@@ -142,18 +142,35 @@ func TestClusterResourcesNarrowToCallerNamespaces(t *testing.T) {
 	}
 
 	health := readResourceText(t, ctx, handleResourceHealth)
-	m := decodeMarker(t, health)
-	if !strings.Contains(m.Error, "get_dashboard") || !strings.Contains(m.Error, "team-a") || strings.Contains(health, "team-b") || strings.Contains(health, "marker") {
-		t.Errorf("cluster://health should refuse and point to get_dashboard for team-a: %s", health)
+	if strings.Contains(health, "team-b") {
+		t.Errorf("cluster://health returned data the caller can't read: %s", health)
 	}
+	assertOverviewCovers(t, health, []string{"team-a"})
 }
 
-func TestDashboardExplainsClusterWidePermissionWithAllNamespaceGrants(t *testing.T) {
+// Namespace-by-namespace grants across every namespace get an overview
+// covering exactly those namespaces, not a refusal for lacking cluster-wide
+// list pods.
+func TestClusterOverviewNarrowsForNamespaceGrants(t *testing.T) {
 	seedTwoTeamCache(t)
 	ctx := withTestUserPerms(t, "all-namespace-bindings", nil, []string{"team-a", "team-b"})
-	_, _, err := handleGetDashboard(ctx, nil, dashboardInput{})
-	if err == nil || !strings.Contains(err.Error(), "cluster-wide list pods permission") || strings.Contains(err.Error(), "access only some") {
-		t.Fatalf("dashboard refusal must explain the cluster-wide permission requirement: %v", err)
+	result, _, err := handleGetClusterOverview(ctx, nil, clusterOverviewInput{})
+	if err != nil {
+		t.Fatalf("overview refused: %v", err)
+	}
+	assertOverviewCovers(t, extractText(t, result), []string{"team-a", "team-b"})
+}
+
+func assertOverviewCovers(t *testing.T, text string, namespaces []string) {
+	t.Helper()
+	var o clusterOverview
+	if err := json.Unmarshal([]byte(text), &o); err != nil {
+		t.Fatalf("not an overview: %v: %s", err, text)
+	}
+	scope := o.Coverage.Scope
+	if scope.Type != resourceapi.ScopeNamespaces || scope.Namespaces == nil || !slices.Equal(scope.Namespaces.Names, namespaces) ||
+		!slices.Contains(o.Coverage.NarrowedBy, resourceapi.NarrowedByUserAccess) {
+		t.Errorf("overview coverage = %+v, want namespaces %v narrowed by the caller's access: %s", o.Coverage, namespaces, text)
 	}
 }
 
@@ -194,7 +211,7 @@ func TestClusterResourcesServeFullCallerLikeTheTool(t *testing.T) {
 	want := map[string][]string{
 		"events":   {"warning marker in team-a", "warning marker in team-b"},
 		"topology": {"team-a-svc", "team-b-svc"},
-		"health":   {"warning marker in team-a", "warning marker in team-b"},
+		"health":   {"team-a-svc", "team-b-svc"},
 	}
 	callers := map[string]context.Context{
 		"all namespaces": withTestUserPerms(t, "admin", nil, nil),

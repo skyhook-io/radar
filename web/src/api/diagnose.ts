@@ -239,9 +239,8 @@ export interface RunSummary {
   group: string;
   namespace: string;
   name: string;
-  /** The issue this session was started from. Hosts that key sessions by
-   *  issue group on it; Radar's own backend records it so the Findings card
-   *  can offer an alert on that exact issue. */
+  /** The issue this session is for, on hosts that key sessions by issue. Always
+   *  absent from Radar's own backend, which records no issue. */
   issueId?: string;
   context: string;
   agent?: string; // backend CLI that drove this run ("claude"/"codex")
@@ -469,9 +468,10 @@ export async function createRun(
     group: string;
     namespace: string;
     name: string;
-    // Associates the session with the issue it was started from. Hosts that
-    // group sessions by issue key on it; Radar's own backend only records it
-    // and echoes it on RunSummary, and it never changes what the run does.
+    // Associates the session with the issue it was started from, for hosts that
+    // group sessions that way. Inert for Radar's own backend, which neither reads
+    // it on start nor emits it on RunSummary — carried so both hosts share one
+    // request shape.
     issueId?: string;
     // Start a new session rather than continuing whatever the backend would
     // otherwise hand back for this target. Inert for Radar's own backend, which

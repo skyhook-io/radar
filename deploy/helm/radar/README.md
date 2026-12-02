@@ -321,10 +321,24 @@ Radar binary (including Radar Cloud self-upgrade) does not update RBAC. Missing 
 on an older `--reuse-values` installation default to enabled; set explicit false
 before upgrading if the added visibility is unwanted.
 
+### Reviewing cluster access in Cloud
+
+Open **Manage access** on a cluster row to review how that install is
+configured, including the namespace limit and whether Radar disables pod
+exec. Configure these through the Radar install. For an install managed by
+GitOps, update the values or manifests in Git.
+
+**Check permissions** asks Kubernetes whether the Radar agent can list or
+watch Secrets across all namespaces, or get any Secret. It does not read
+Secret objects. A denied check does not rule out grants in particular
+namespaces or on particular names. People and background identities have
+separate authorization. Older agents can still use supported managed grants
+while the installed settings and Secret checks show as unavailable.
+
 ### Cloud Owner permissions
 
 Helm approves the grants available on each cluster. Organization Owners turn
-the approved permissions for each integration on or off in **Settings → Access**.
+the approved permissions for each integration on or off from **Clusters → Manage access**.
 Changes apply on the next
 request without a Helm upgrade. Access verifies the permissions of each grant
 in its reported scope. **Check my access** previews the effect for the signed-in
@@ -379,7 +393,7 @@ including MCP. See the [exact grant rules](files/integration-write-baseline.yaml
 **Upgrading.** Older values that omit these settings inherit the table defaults,
 including with `--reuse-values`. Set unwanted grants to `false` before applying
 the chart. For self-managed deployments, upgrade Hub to a version with
-**Settings → Access** first. Upgrading the chart before Hub interrupts the
+per-cluster **Manage access** controls first. Upgrading the chart before Hub interrupts the
 chart-managed Argo CD grant until Hub can send its dedicated group.
 
 ### Radar Cloud background services (`radar:system`)
@@ -655,7 +669,7 @@ Disabled by default for security:
 | Secrets | `rbac.secrets: true` | View secrets in resource list. Also granted by `rbac.helm` (Helm stores releases in Secrets), by auth (`auth.mode` other than `none`), and in cloud mode, where every Secret read is re-checked against the requesting user's own RBAC. The grant is cluster-wide `get/list/watch` on all Secrets; `rbac.secrets: false` does not remove it in those modes. |
 | Terminal | `rbac.podExec: true` | Shell access to pods |
 | Pod Debug | A namespaced grant to `update` core `pods/ephemeralcontainers`, in addition to terminal access and `get pods` | Add an ephemeral toolbox container and open its terminal |
-| Port Forward | `rbac.portForward: true` | Port forwarding to pods. Also the fallback for traffic sources (Hubble/Caretta) — Radar dials the relay/metrics Service directly first, so in-cluster installs only need this when a NetworkPolicy or routing blocks Radar's namespace from reaching the service |
+| Port Forward | `rbac.portForward: true` | Port forwarding to pods. Also the fallback for traffic sources (Hubble/Calico/Caretta): Radar dials the relay/Goldmane/metrics Service directly first, so in-cluster installs only need this when a NetworkPolicy or routing blocks Radar's namespace from reaching the service |
 | Logs | `rbac.podLogs: true` | View pod logs (**enabled by default**) |
 | Helm Write | `rbac.helm: true` | Install/upgrade/rollback/uninstall Helm releases. Installs with auth and Cloud off: grants Radar's ServiceAccount create/update/patch/delete on all resource types, since Helm runs as it. Under auth or cloud-mode Helm runs as the signed-in user, so the ServiceAccount gets no write grant; instead a split helm add-on ClusterRole is emitted — `radar-helm` (member-safe: CRDs, storage, namespaces) and `radar-helm-admin` (owner-only: RBAC, webhooks, ApiServices) |
 | RBAC view | `rbac.viewRBAC: true` | Show ClusterRoles, ClusterRoleBindings, Roles, RoleBindings and CertificateSigningRequests in the resource browser. Off by default — cache-served reads bypass per-user RBAC, so this exposes the cluster's authorization graph to every authenticated Radar user. Auto-enabled under auth or cloud mode (every read is re-checked per user there). |
@@ -908,3 +922,81 @@ Radar uses its ServiceAccount permissions to access the Kubernetes API. The UI a
 helm uninstall radar -n radar
 kubectl delete namespace radar
 ```
+
+## Agent Substrate API
+
+With sign-in (OSS proxy/OIDC or Radar Hub), Radar reads Substrate as
+`system:serviceaccount:ate-system:ate-client` only after each person's own
+Kubernetes client successfully mints its token. Hub owners, members and viewers
+follow the same rule. Radar never falls back to its own ServiceAccount to mint.
+Without sign-in on a shared listener, API reads are disabled (`sharedRadar`).
+Kubernetes WorkerPools and Prometheus metrics retain their own access gates.
+Settings → Agent Substrate shows effective installation values and the caller's
+access outcome. Operators change them through Helm and roll out Radar; there are
+no shared/Cloud settings writes or operator token Secrets.
+
+| Value | Default | Meaning |
+|---|---|---|
+| `substrate.api.enabled` | `true` | `false` disables managed API reads for everyone (`apiDisabled`) |
+| `substrate.api.endpoint` | `api.ate-system.svc:443` | Direct host:port dial. May be blank when API access is disabled |
+| `substrate.api.serverName` | `api.ate-system.svc` | TLS server name |
+| `substrate.api.atespaces` | `[]` | Up to 64 unique DNS-1123 labels, used only when listing is denied; does not restrict the identity's access |
+| `substrate.api.caConfigMap.name` | `""` | Public PEM CA ConfigMap, mounted read-only when API access is enabled. Unset uses Substrate's live ClusterTrustBundle |
+| `substrate.api.caConfigMap.key` | `ca.crt` | ConfigMap key containing the PEM certificates |
+
+The values map to `RADAR_SUBSTRATE_API_ENABLED` (`true`/`false`),
+`RADAR_SUBSTRATE_ENDPOINT`, `RADAR_SUBSTRATE_SERVER_NAME`,
+`RADAR_SUBSTRATE_ATESPACES` (comma list) and, when mounted,
+`RADAR_SUBSTRATE_CA_FILE=/etc/radar/substrate-ca/ca.crt`. The volume is optional so Radar starts if the ConfigMap or key is missing. An eligible caller sees `invalidSettings` for the missing CA file.
+The gate reports `apiDisabled` when the operator turns reads off, or
+`sharedRadar` when a shared installation has no sign-in, before it checks the
+installation's endpoint and trust settings.
+
+
+Kubernetes's built-in `edit` role includes `create serviceaccounts/token`, and
+`admin` inherits it. With Radar Hub's default role bindings, members and owners
+therefore already qualify wherever those bindings cover `ate-system`; a
+separate Role is needed only for people without that existing grant. The default
+`view` role does not grant token creation. Operators can disable the integration
+with `substrate.api.enabled=false`. Check the intended person's actual access:
+
+```bash
+kubectl auth can-i create serviceaccounts/ate-client --subresource=token \
+  -n ate-system --as=alice --as-group=radar:member --as-group=system:authenticated
+```
+
+These Substrate values add **no token-mint RBAC** for Radar's ServiceAccount or its users.
+A cluster operator can apply this Role and bind it to the intended team:
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: substrate-client-token
+  namespace: ate-system
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [ate-client]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: substrate-readers
+  namespace: ate-system
+subjects:
+  - kind: Group
+    name: platform-team # The group Radar impersonates for these people.
+    apiGroup: rbac.authorization.k8s.io
+roleRef:
+  kind: Role
+  name: substrate-client-token
+  apiGroup: rbac.authorization.k8s.io
+```
+
+This permission lets those people obtain `ate-client` themselves. It is usually a
+global owner in Substrate; Radar uses only its read RPCs. Each person's proof lasts
+at most 50 minutes and is checked before warm-cache access; background reads do
+not mint tokens. For a private local CLI/Desktop connection, use **Settings →
+Agent Substrate** and `~/.radar/substrate.json` instead of installation values.
