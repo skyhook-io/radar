@@ -101,7 +101,7 @@ async function click(el: Element) {
 }
 
 function menu(): HTMLElement | null {
-  return document.body.querySelector('[role="menu"]')
+  return document.body.querySelector('[role="dialog"]')
 }
 
 function item(text: string): HTMLElement {
@@ -113,21 +113,33 @@ function item(text: string): HTMLElement {
 const ABSOLUTE = `${window.location.origin}${PATH}`
 
 describe('ShareLinkButton', () => {
-  it('offers Radar Cloud beside the local link when Radar runs on this computer', async () => {
+  it('copies at once, then says the link is local and offers Radar Cloud', async () => {
     render()
-    expect(trigger().getAttribute('aria-label')).toBe('Share')
+    expect(trigger().getAttribute('aria-label')).toBe('Copy link')
     expect(menu()).toBeNull()
     await click(trigger())
-    expect(menu()?.textContent).toContain('Copy local link')
-    expect(menu()?.textContent).toContain(`Works on this computer only (${window.location.host})`)
-    expect(menu()?.textContent).toContain('Get a team link')
-
-    await click(item('Copy local link'))
     expect(copyText).toHaveBeenCalledWith(ABSOLUTE)
     expect(recordUsageEvent).toHaveBeenCalledWith({ type: 'ui', name: 'share:copy-link' })
+    expect(menu()?.textContent).toContain('Local link copied')
+    expect(menu()?.textContent).toContain(`Works on this computer only (${window.location.host})`)
+    expect(menu()?.textContent).toContain('Get a team link')
   })
 
-  it('moves focus into the menu once it opens, and Escape returns it without closing what is underneath', async () => {
+  it('offers Radar Cloud with the first three copies only', async () => {
+    render()
+    for (let i = 0; i < 3; i++) {
+      await click(trigger())
+      expect(menu()?.textContent).toContain('Get a team link')
+      await click(trigger())
+      await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    }
+    await click(trigger())
+    expect(copyText).toHaveBeenCalledTimes(4)
+    expect(menu()).toBeNull()
+    expect(container.textContent).toContain('Link copied')
+  })
+
+  it('moves focus into the popup once it opens, and Escape returns it without closing what is underneath', async () => {
     const onOuterKey = vi.fn()
     document.addEventListener('keydown', onOuterKey)
     render()
@@ -135,7 +147,7 @@ describe('ShareLinkButton', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
-    expect(document.activeElement).toBe(item('Copy local link'))
+    expect(document.activeElement).toBe(item('Get a team link'))
     await act(async () => {
       document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     })
@@ -150,7 +162,8 @@ describe('ShareLinkButton', () => {
     await click(item('Get a team link'))
     expect(openShareInCloud).toHaveBeenCalledWith(SUBJECT, 'kind-test')
     expect(recordUsageEvent).toHaveBeenCalledWith({ type: 'ui', name: 'share:cloud' })
-    expect(copyText).not.toHaveBeenCalled()
+    // The local link was already copied by the first click.
+    expect(copyText).toHaveBeenCalledTimes(1)
   })
 
   it('opens this view in Radar Cloud when the cluster is already connected', async () => {
@@ -256,7 +269,8 @@ describe('ShareLinkButton', () => {
     render()
     await click(trigger())
     await click(document.body.querySelector('[aria-label="Don\'t show Radar Cloud here again"]')!)
-    expect(menu()?.textContent).not.toContain('Get a team link')
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(menu()).toBeNull()
     expect(window.localStorage.getItem('radar.share.cloudOption.hidden')).toBe('true')
 
     act(() => root.unmount())
@@ -279,7 +293,8 @@ describe('ShareLinkButton', () => {
     render()
     await click(trigger())
     await click(document.body.querySelector('[aria-label="Don\'t show Radar Cloud here again"]')!)
-    expect(menu()?.textContent).not.toContain('Get a team link')
+    await act(async () => { await new Promise((r) => setTimeout(r, 300)) })
+    expect(menu()).toBeNull()
 
     act(() => root.unmount())
     root = createRoot(container)
@@ -292,7 +307,7 @@ describe('ShareLinkButton', () => {
     state.copyOk = false
     render()
     await click(trigger())
-    const input = document.body.querySelector<HTMLInputElement>('[role="menu"] input')
+    const input = document.body.querySelector<HTMLInputElement>('[role="dialog"] input')
     expect(input?.value).toBe(ABSOLUTE)
     expect(recordUsageEvent).not.toHaveBeenCalled()
   })
@@ -309,7 +324,7 @@ describe('ShareLinkButton', () => {
       )
     })
     await click(trigger())
-    await click(item('Copy local link'))
+    await click(item('Get a team link'))
     expect(onRowClick).not.toHaveBeenCalled()
   })
 })

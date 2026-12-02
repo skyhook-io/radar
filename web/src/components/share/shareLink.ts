@@ -140,6 +140,33 @@ export function hideCloudShare(storage: StorageLike | undefined = defaultStorage
   listeners.forEach((listener) => listener())
 }
 
+// The Radar Cloud option rides along with a copy only a few times, then the
+// icon just copies. Counted per browser; held in memory when storage is blocked.
+const SHOWN_KEY = 'radar.share.cloudOption.shown'
+export const CLOUD_SHARE_SHOWS = 3
+let shownInMemory: number | null = null
+
+export function cloudShareShows(storage: StorageLike | undefined = defaultStorage()): number {
+  if (shownInMemory !== null) return shownInMemory
+  try {
+    const n = Number(storage?.getItem(SHOWN_KEY))
+    return Number.isFinite(n) && n > 0 ? n : 0
+  } catch {
+    return 0
+  }
+}
+
+export function noteCloudShareShown(storage: StorageLike | undefined = defaultStorage()): void {
+  const n = cloudShareShows(storage) + 1
+  shownInMemory = n
+  try {
+    storage?.setItem(SHOWN_KEY, String(n))
+  } catch {
+    // Blocked storage: the in-memory count above carries it.
+  }
+}
+
 export function resetCloudShareHiddenForTests(): void {
   hiddenInMemory = false
+  shownInMemory = null
 }

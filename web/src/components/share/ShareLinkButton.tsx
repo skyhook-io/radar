@@ -14,7 +14,17 @@ import { useCloudHintsEnabled } from '../cloudHints/cloudHints'
 import { openShareInCloud } from './openShareInCloud'
 import { isDesktopApp } from '../../utils/desktop-download'
 import { openExternal } from '../../utils/navigation'
-import { cloudViewUrl, hideCloudShare, isCloudShareHidden, isLoopbackHostname, subscribeCloudShareHidden, type ShareSubject } from './shareLink'
+import {
+  CLOUD_SHARE_SHOWS,
+  cloudShareShows,
+  cloudViewUrl,
+  hideCloudShare,
+  isCloudShareHidden,
+  isLoopbackHostname,
+  noteCloudShareShown,
+  subscribeCloudShareHidden,
+  type ShareSubject,
+} from './shareLink'
 
 const COPIED_MS = 1500
 const MENU_WIDTH = 288
@@ -50,9 +60,10 @@ interface ShareLinkButtonProps {
 }
 
 /**
- * Copies a link to what's on screen. Where the link only works on this computer
- * it opens a small menu that also offers Radar Cloud; everywhere else one click
- * copies. Nothing here shows until the person clicks it.
+ * Copies a link to what's on screen in one click. Where that link only works on
+ * this computer, the first few copies also open a small popup that confirms the
+ * copy, says the link is local, and offers Radar Cloud for a link the team can
+ * open. Nothing here shows until the person clicks it.
  */
 export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonProps) {
   const href = useHref(path)
@@ -72,6 +83,9 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
     }
   }, [cloud.available])
   const [open, setOpen] = useState(false)
+  // Whether this popup carries the Radar Cloud option, decided at the click so
+  // the count it uses up can't remove it from under the person.
+  const [withCloud, setWithCloud] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const [copied, setCopied] = useState(false)
   const [anchor, setAnchor] = useState<{ top: number; right: number } | null>(null)
@@ -141,14 +155,16 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
 
   const copy = async () => {
     const ok = await copyText(url)
+    const offerCloud = cloud.available && cloudShareShows() < CLOUD_SHARE_SHOWS
     if (ok) {
       recordUsageEvent({ type: 'ui', name: 'share:copy-link' })
       setCopied(true)
-      close(false)
-      return
     }
-    // The browser refused the clipboard: show the link to copy by hand.
-    setCopyFailed(true)
+    if (ok && !offerCloud) return
+    if (offerCloud) noteCloudShareShown()
+    setWithCloud(offerCloud)
+    // A refused clipboard shows the link to copy by hand.
+    setCopyFailed(!ok)
     setOpen(true)
   }
 
@@ -157,8 +173,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
       close(false)
       return
     }
-    if (cloud.available) setOpen(true)
-    else void copy()
+    void copy()
   }
 
   const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -171,7 +186,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
     items[next]?.focus()
   }
 
-  const label = cloud.available ? 'Share' : 'Copy link'
+  const label = 'Copy link'
   const iconClass = size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'
 
   return (
@@ -181,8 +196,6 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
           ref={triggerRef}
           type="button"
           aria-label={label}
-          aria-haspopup={cloud.available ? 'menu' : undefined}
-          aria-expanded={cloud.available ? open : undefined}
           aria-controls={open ? menuId : undefined}
           onClick={(e) => {
             // Inside an issue row the header toggles on click.
@@ -202,8 +215,8 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
         <div
           ref={menuRef}
           id={menuId}
-          role="menu"
-          aria-label={label}
+          role="dialog"
+          aria-label={copyFailed ? "Couldn't copy the link" : 'Link copied'}
           inert={!isOpen || undefined}
           // React events bubble through the portal to the issue row header.
           onClick={(e) => e.stopPropagation()}
@@ -227,12 +240,15 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
               />
             </div>
           ) : (
-            <button type="button" role="menuitem" onClick={() => void copy()} className={ITEM_CLASS}>
-              <span className="block text-sm font-medium text-theme-text-primary">Copy local link</span>
-              <span className="block text-xs text-theme-text-tertiary">Works on this computer only ({window.location.host})</span>
-            </button>
+            <div className="flex items-start gap-2 px-2.5 py-2">
+              <Check className="mt-0.5 h-4 w-4 shrink-0 text-green-500" aria-hidden />
+              <div>
+                <span className="block text-sm font-medium text-theme-text-primary">Local link copied</span>
+                <span className="block text-xs text-theme-text-tertiary">Works on this computer only ({window.location.host})</span>
+              </div>
+            </div>
           )}
-          {cloud.available && (
+          {withCloud && cloud.available && (
             <CloudShareItem
               path={path}
               desktop={desktop}
@@ -243,7 +259,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
               onConnect={(context) => openShareInCloud(subject, context)}
               onHide={() => {
                 cloud.hide()
-                menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+                close(true)
               }}
             />
           )}
