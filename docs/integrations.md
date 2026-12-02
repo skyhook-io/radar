@@ -2524,11 +2524,6 @@ Two projects run AI agents on Kubernetes, and Radar reads both: [Agent Sandbox](
 
 A claim forwards its Sandbox's reason; an in-progress or settled forwarded reason is left for the Sandbox to report, so it raises no Issue on the claim.
 
-<p align="center">
-  <img src="screenshots/integrations/agent-sandbox-list.png" alt="Sandbox list with status readings" width="800">
-  <br><em>Sandboxes: each status names the reason Agent Sandbox reports, colored by how much it needs attention</em>
-</p>
-
 **WorkerPool.** Its only condition, `Resolved`, sits per sandbox class in `status.sandboxClasses[]`, where Radar's generic condition handling never looks. A class that does not resolve to a usable SandboxConfig (`SandboxConfigNotFound`, `SandboxConfigDeleting`, `SandboxClassMismatch`, `DefaultConfigNotFound`) can cause a pool Issue, since Substrate keeps ready workers running on the last resolved config but cannot start new ones. The pool gets one configuration Issue with the strongest condition's severity and the evidence from each affected class. A current failure is **critical** (red) when workers are wanted and none is ready. Other unresolved conditions are warnings. A condition recorded for an older generation is reported as such rather than trusted, and a spec edit is not read as recovery. `pkg/health` holds this reading for AI summaries, and `pkg/health/testdata/substrate_workerpool.json` pins the UI to it. Workers that are not ready are left to the worker Deployment the pool owns. A Deployment that is never created has nothing to report it, and Substrate's controller only logs a rejected create (an admission policy, or a ServiceAccount or Deployment it may not create), so Radar raises a critical `DeploymentNotCreated` Issue when a pool wants workers, every class has resolved on the current generation, and 10 minutes later there is still no `status.selector` and no worker Pod. The pool's status then reads **Provisioning stalled** (red), from the same rule in `pkg/health`, so the badge and the Issue agree. A SandboxConfig stuck deleting because a pool still uses it is attributed to `ate-controller` (finalizer `sandboxconfig.ate.dev/workerpool-protection`).
 
 **Worker Pods.** A Pod labelled `ate.dev/worker-pool` shows its pool on Overview. Current actor assignments and links to the actors depend on a usable Substrate API read. Pod Logs and Metrics cover the shared worker Pod.
@@ -2587,6 +2582,11 @@ When the `agents.x-k8s.io` CRDs are discovered, Agent Sandbox joins the **Agents
 | **Sandboxes** | Every Sandbox, problems first, with its reason, its claim or warm pool, its expiry and age |
 | **Claims** | Every claim: whether it is bound, its warm pool and its expiry |
 | **Warm pools** | Ready of desired sandboxes, the template, and the claims that use each pool |
+
+<p align="center">
+  <img src="screenshots/integrations/agent-sandbox-overview.png" alt="Agent Sandbox Overview: Needs attention and At a glance, with the Agents row open in the sidebar" width="800">
+  <br><em>The Overview: what needs attention, most urgent first, each with a next step; the controller, sandboxes, claims and warm reserve at a glance</em>
+</p>
 
 A Sandbox, claim or warm pool opens on an **Overview** of that object (its problem and next step, its Pod's logs where you may read them, and the objects it relates to), with **Spec & status** and **YAML** beside it.
 
