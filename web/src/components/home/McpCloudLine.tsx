@@ -15,6 +15,7 @@ import { SIGNUP_QUERY } from '../cloudConnectHandoff'
 // connect flow connects one cluster.
 
 const DISMISS_KEY = 'radar.cloudHint.mcp.dismissed'
+const DISCOVER_MAX_AGE_MS = 5 * 60_000
 
 export function McpCloudLine({ onBeforeOpen }: { onBeforeOpen?: () => void }) {
   const hintsEnabled = useCloudHintsEnabled()
@@ -28,9 +29,10 @@ export function McpCloudLine({ onBeforeOpen }: { onBeforeOpen?: () => void }) {
   const enabled = hintsEnabled && !!cloudConnect && !dismissed
   // The same lookup the Cloud dialog runs when it opens: a Radar in this
   // cluster that already carries Cloud settings. Only the driver lane can run
-  // it, and this line mounts only while the MCP dialog is open.
+  // it, and this line mounts only while the MCP dialog is open. An answer a few
+  // minutes old is good enough for one line of wording.
   const lookup = enabled && cloudConnect?.lane === 'driver' && clusterConnected
-  const discovered = useCloudInstallDiscover(lookup, clusterInfo.data?.context)
+  const discovered = useCloudInstallDiscover(lookup, clusterInfo.data?.context, { maxAgeMs: DISCOVER_MAX_AGE_MS })
 
   // Wait for the answer rather than swap one sentence for the other under the
   // reader's eyes.
