@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -24,8 +26,11 @@ var (
 )
 
 const (
-	containerTypeRegular = "container"
-	containerTypeInit    = "initContainer"
+	WorkloadContainerTypeRegular = "container"
+	WorkloadContainerTypeInit    = "initContainer"
+
+	containerTypeRegular = WorkloadContainerTypeRegular
+	containerTypeInit    = WorkloadContainerTypeInit
 )
 
 type WorkloadContainerImage struct {
@@ -90,6 +95,9 @@ var workloadImageRoots = map[string]workloadImageRoot{
 		templatePath: []string{"spec", "template"},
 	},
 }
+
+// WorkloadImageKinds lists the normalized kinds supported by image updates.
+func WorkloadImageKinds() []string { return slices.Sorted(maps.Keys(workloadImageRoots)) }
 
 type resolvedWorkloadImageTarget struct {
 	normalizedKind string
@@ -254,7 +262,7 @@ func validateImageUpdates(updates []WorkloadImageUpdate) error {
 	}
 	seen := make(map[string]struct{}, len(updates))
 	for _, update := range updates {
-		if update.Type != containerTypeRegular && update.Type != containerTypeInit {
+		if !ValidateWorkloadImageContainerType(update.Type) {
 			return fmt.Errorf("%w: unknown container type %q", ErrInvalidImageUpdate, update.Type)
 		}
 		if update.Name == "" || update.PreviousImage == "" || update.Image == "" {
@@ -263,13 +271,161 @@ func validateImageUpdates(updates []WorkloadImageUpdate) error {
 		if update.Image == update.PreviousImage {
 			return fmt.Errorf("%w: image for %s is unchanged", ErrInvalidImageUpdate, update.Name)
 		}
-		key := update.Type + "\x00" + update.Name
+		key := workloadContainerKey(update.Type, update.Name)
 		if _, exists := seen[key]; exists {
 			return fmt.Errorf("%w: duplicate update for %s", ErrInvalidImageUpdate, update.Name)
 		}
 		seen[key] = struct{}{}
 	}
 	return nil
+}
+
+// ValidateWorkloadImageContainerType reports whether containerType is a
+// supported workload container list kind ("container" or "initContainer").
+func ValidateWorkloadImageContainerType(containerType string) bool {
+	return containerType == WorkloadContainerTypeRegular || containerType == WorkloadContainerTypeInit
+}
+
+func workloadContainerKey(containerType, name string) string {
+	return containerType + "\x00" + name
+}
+
+// InspectNativeWorkloadImages validates a live native apps/v1 workload
+// (Deployment, StatefulSet, or DaemonSet), checks that it is not terminating,
+// inventories its regular and init containers, and classifies its rollout
+// update behavior. Rollouts and other kinds are rejected.
+func InspectNativeWorkloadImages(obj *unstructured.Unstructured) (*WorkloadImageInventory, error) {
+	if obj == nil {
+		return nil, fmt.Errorf("%w: workload is required", ErrUnsupportedImageWorkload)
+	}
+	normalizedKind := NormalizeWorkloadKind(strings.ToLower(obj.GetKind()))
+	if normalizedKind == "rollouts" {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedImageWorkload, obj.GetKind())
+	}
+	rootInfo, ok := workloadImageRoots[normalizedKind]
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedImageWorkload, obj.GetKind())
+	}
+	if !obj.GetDeletionTimestamp().IsZero() {
+		return nil, fmt.Errorf("%s %s/%s: %w", obj.GetKind(), obj.GetNamespace(), obj.GetName(), ErrImageWorkloadTerminating)
+	}
+	resolved := &resolvedWorkloadImageTarget{
+		normalizedKind: normalizedKind,
+		root:           obj,
+		target:         obj,
+		targetGVR:      rootInfo.gvr,
+		targetName:     obj.GetName(),
+		templatePath:   rootInfo.templatePath,
+	}
+	return resolved.inventory()
+}
+
+// BuildWorkloadImagesStrategicMergePatch builds a single narrow, name-keyed
+// Strategic Merge Patch guarded by metadata.uid and metadata.resourceVersion
+// for native apps/v1 workloads (Deployment, StatefulSet, DaemonSet).
+//
+// Entries within containers and initContainers preserve the caller's relative
+// order because Kubernetes strategicpatch.mergeSlice imposes patch item order
+// onto the merged list. Callers must pass updates in live inventory order so
+// existing container and initContainer ordering is preserved.
+func BuildWorkloadImagesStrategicMergePatch(uid, resourceVersion string, updates []WorkloadContainerImage) ([]byte, error) {
+	if uid == "" || resourceVersion == "" {
+		return nil, fmt.Errorf("%w: uid and resourceVersion preconditions are required", ErrInvalidImageUpdate)
+	}
+	if len(updates) == 0 {
+		return nil, fmt.Errorf("%w: at least one changed image is required", ErrInvalidImageUpdate)
+	}
+
+	seen := make(map[string]struct{}, len(updates))
+	var regular []map[string]any
+	var initContainers []map[string]any
+	for _, u := range updates {
+		if !ValidateWorkloadImageContainerType(u.Type) {
+			return nil, fmt.Errorf("%w: unknown container type %q", ErrInvalidImageUpdate, u.Type)
+		}
+		if u.Name == "" || u.Image == "" {
+			return nil, fmt.Errorf("%w: container name and image are required", ErrInvalidImageUpdate)
+		}
+		key := workloadContainerKey(u.Type, u.Name)
+		if _, exists := seen[key]; exists {
+			return nil, fmt.Errorf("%w: duplicate update for %s", ErrInvalidImageUpdate, u.Name)
+		}
+		seen[key] = struct{}{}
+		entry := map[string]any{
+			"name":  u.Name,
+			"image": u.Image,
+		}
+		if u.Type == WorkloadContainerTypeInit {
+			initContainers = append(initContainers, entry)
+		} else {
+			regular = append(regular, entry)
+		}
+	}
+
+	podSpec := map[string]any{}
+	if len(regular) > 0 {
+		podSpec["containers"] = regular
+	}
+	if len(initContainers) > 0 {
+		podSpec["initContainers"] = initContainers
+	}
+	patch := map[string]any{
+		"metadata": map[string]any{
+			"uid":             uid,
+			"resourceVersion": resourceVersion,
+		},
+		"spec": map[string]any{
+			"template": map[string]any{
+				"spec": podSpec,
+			},
+		},
+	}
+	body, err := json.Marshal(patch)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build image strategic merge patch: %w", err)
+	}
+	return body, nil
+}
+
+// ConfirmWorkloadImagesStored verifies that the Kubernetes write response
+// matches the expected target identity and stored the exact expected regular
+// and init container inventory in exact list order (covering both updated and
+// untouched containers and initContainers). Any admission rewrite, list
+// reordering, addition, omission, target identity mismatch, or duplicate
+// container name fails closed.
+func ConfirmWorkloadImagesStored(
+	updated *unstructured.Unstructured,
+	expectedUID, expectedKind, expectedNamespace, expectedName string,
+	expectedInventory []WorkloadContainerImage,
+) bool {
+	if updated == nil || expectedUID == "" || len(expectedInventory) == 0 {
+		return false
+	}
+	if string(updated.GetUID()) != expectedUID ||
+		updated.GetKind() != expectedKind ||
+		updated.GetNamespace() != expectedNamespace ||
+		updated.GetName() != expectedName {
+		return false
+	}
+	stored, err := inventoryContainerImages(updated, []string{"spec", "template"})
+	if err != nil || len(stored) != len(expectedInventory) {
+		return false
+	}
+	seen := make(map[string]struct{}, len(expectedInventory))
+	for i, want := range expectedInventory {
+		if !ValidateWorkloadImageContainerType(want.Type) || want.Name == "" || want.Image == "" {
+			return false
+		}
+		key := workloadContainerKey(want.Type, want.Name)
+		if _, dup := seen[key]; dup {
+			return false
+		}
+		seen[key] = struct{}{}
+		if stored[i] != want {
+			return false
+		}
+	}
+	return true
 }
 
 func buildImagePatch(obj *unstructured.Unstructured, resource schema.GroupResource, templatePath []string, updates []WorkloadImageUpdate) ([]byte, []imageLocation, error) {
@@ -391,6 +547,15 @@ func missingImageConflict(resource schema.GroupResource, obj *unstructured.Unstr
 		obj.GetName(),
 		fmt.Errorf("%s %q no longer exists; review the latest images before applying", update.Type, update.Name),
 	)
+}
+
+// ClassifyWorkloadUpdateBehavior classifies how a workload's configured update
+// strategy affects pod rollout behavior after its pod template is updated.
+func ClassifyWorkloadUpdateBehavior(kind string, root *unstructured.Unstructured) WorkloadUpdateBehavior {
+	if root == nil {
+		return WorkloadUpdateBehavior{Type: "rolling"}
+	}
+	return classifyWorkloadUpdateBehavior(NormalizeWorkloadKind(kind), root)
 }
 
 func classifyWorkloadUpdateBehavior(normalizedKind string, root *unstructured.Unstructured) WorkloadUpdateBehavior {

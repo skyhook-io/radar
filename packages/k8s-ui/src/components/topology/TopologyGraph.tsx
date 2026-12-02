@@ -12,6 +12,7 @@ import {
   type Node,
   type Edge,
   type NodeTypes,
+  type EdgeTypes,
   type NodeChange,
   type Viewport,
   type FitViewOptions,
@@ -34,7 +35,9 @@ import { GroupNode } from './GroupNode'
 import { splitInternetByGroup } from './internet-groups'
 import { NEUTRAL_OWNER, type WorkloadFocus } from '../../utils/workload-colors'
 import { ownershipOf } from '../../utils/topology-neighborhood'
-import { buildHierarchicalElkGraph, applyHierarchicalLayout, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel } from './layout'
+import { buildHierarchicalElkGraph, applyHierarchicalLayout, getGroupKey, isGroupEffectivelyCollapsed, type GroupDisplayLevel, type EdgeRoute } from './layout'
+import { ElkRoutedEdge } from './ElkRoutedEdge'
+import { placementOverlaps, pickEdgeRoutes } from './layout-continuity'
 import type { Topology, TopologyNode, TopologyEdge, ViewMode, GroupingMode, HealthStatus } from '../../types'
 import { pluralize } from '../../utils/pluralize'
 import { foldHash } from '../../utils/structure-hash'
@@ -140,6 +143,7 @@ function buildEdges(
   groupLevels?: Map<string, GroupDisplayLevel>,
   smartDefaultActive = false,
   nodes?: TopologyNode[],
+  edgeRoutes?: Map<string, EdgeRoute>,
 ): Edge[] {
   const edges: Edge[] = []
   const seenEdgeIds = new Set<string>() // O(1) duplicate detection
@@ -222,11 +226,17 @@ function buildEdges(
       (isTrafficView && isTrafficEdge) || isRolloutTrafficEdge
     )
 
+    // An edge between two drawn nodes follows the route laid out around the
+    // nodes; one redirected to a collapsed group has none and keeps the step
+    // path.
+    const route = source === edge.source && target === edge.target ? edgeRoutes?.get(edge.id) : undefined
+
     edges.push({
       id: edgeId,
       source,
       target,
-      type: 'smoothstep',
+      type: route ? 'elkRouted' : 'smoothstep',
+      ...(route ? { data: { route } } : {}),
       animated,
       // labelTitle (declared route when the label shows an overridden tested
       // path) renders as a native SVG <title> tooltip inside React Flow's edge
@@ -246,6 +256,8 @@ function buildEdges(
 
   return edges
 }
+
+const edgeTypes: EdgeTypes = { elkRouted: ElkRoutedEdge }
 
 // Custom node types
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -465,6 +477,9 @@ export function TopologyGraph({
   // Prevents every cluster change from re-running a full ELK layout (which shifts all nodes).
   const savedPositionsRef = useRef<Map<string, { x: number; y: number }>>(new Map())
   const prevRetryCountRef = useRef(0)
+  const prevShapeRef = useRef('')
+  // ELK's routes for the edges of the latest layout, by topology edge id.
+  const edgeRoutesRef = useRef<Map<string, EdgeRoute>>(new Map())
   // Stores the current groupMap so collapse-all can reference group IDs without a stale closure
   const groupMapRef = useRef<Map<string, string[]>>(new Map())
   // Tracks whether the one-time smart default (collapse all for large clusters) has fired
@@ -661,6 +676,15 @@ export function TopologyGraph({
       savedPositionsRef.current.clear()
     }
 
+    // Positions and routes kept from another view or grouping belong to a
+    // different picture: nodes would land at another group's offsets.
+    const shapeKey = `${viewMode}|${groupingMode}`
+    if (shapeKey !== prevShapeRef.current) {
+      prevShapeRef.current = shapeKey
+      savedPositionsRef.current.clear()
+      edgeRoutesRef.current = new Map()
+    }
+
     // For the initial layout (no saved positions yet) run ELK for all nodes.
     // For subsequent updates, preserve existing positions — only new nodes get
     // ELK-computed positions. This prevents the whole graph from shifting every
@@ -720,7 +744,7 @@ export function TopologyGraph({
       { onSetLevel: handleSetLevel, onCardClick: handleCardClick, onMaximizeNamespace },
       hideGroupHeader,
       groupLevels
-    ).then(({ nodes: layoutedNodes, error }) => {
+    ).then(({ nodes: layoutedNodes, edgeRoutes, error }) => {
       // Check if a newer layout has started - if so, discard this stale result
       if (layoutVersionRef.current !== thisLayoutVersion) {
         return
@@ -739,16 +763,26 @@ export function TopologyGraph({
       // present in a previous layout). New nodes use the ELK-computed position.
       // This prevents the whole graph from shifting every time the topology changes.
       // isInitialLayout is captured in the outer effect scope.
-      const positionedNodes = isInitialLayout
+      const heldNodes = isInitialLayout
         ? layoutedNodes
         : layoutedNodes.map(node => {
             const saved = savedPositionsRef.current.get(node.id)
             return saved ? { ...node, position: saved } : node
           })
+      // A new node is placed where this layout put it, which can be where a
+      // kept node still sits (a second Pod beside the first, or kinds shown
+      // again by a filter), and a group that grew can reach its neighbour.
+      // Then the kept positions no longer make a picture, and the whole
+      // layout is used.
+      const relaidOut = !isInitialLayout && placementOverlaps(heldNodes, savedPositionsRef.current)
+      const positionedNodes = relaidOut ? layoutedNodes : heldNodes
+
+      edgeRoutesRef.current = pickEdgeRoutes(workingEdges, layoutedNodes, positionedNodes, edgeRoutes, edgeRoutesRef.current)
 
       // The ReactFlow fitView prop fires against the pre-layout canvas; once
-      // the first ELK layout lands the content can sit off-center. Re-frame it.
-      if (isInitialLayout) {
+      // the first ELK layout lands the content can sit off-center. Re-frame it,
+      // and after a relayout that moved everything.
+      if (isInitialLayout || relaidOut) {
         fitAllAfterLayoutRef.current = true
       }
 
@@ -806,7 +840,8 @@ export function TopologyGraph({
           nodesWithHandlers.length,
           groupLevels,
           smartDefaultActive,
-          workingNodes
+          workingNodes,
+          edgeRoutesRef.current,
         )
         setEdges(builtEdges)
       }
@@ -861,7 +896,7 @@ export function TopologyGraph({
     // fewer edges than nodes, so using edge count here could report "under
     // the threshold" and re-enable animations on a graph that's actually
     // over it.
-    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, isTrafficView, undefined, workingNodes.length, groupLevels, false, workingNodes)))
+    setEdges(prev => (prev.length === 0 ? prev : buildEdges(workingEdges, collapsedGroups, groupMapRef.current ?? new Map(), groupingMode, isTrafficView, undefined, workingNodes.length, groupLevels, false, workingNodes, edgeRoutesRef.current)))
     // layoutEpoch is a dep so this re-applies AFTER any in-flight ELK layout lands -
     // a stale layout closure can't leave the canvas painted with pre-probe styles.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1154,6 +1189,7 @@ export function TopologyGraph({
         onNodeMouseEnter={handleNodeMouseEnter}
         onNodeMouseLeave={handleNodeMouseLeave}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         fitView
         fitViewOptions={{ padding: fitViewPadding }}
         minZoom={0.1}

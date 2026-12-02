@@ -227,14 +227,14 @@ func (s *Server) serveJava4Shell(w http.ResponseWriter, r *http.Request, stream 
 			return *workload
 		}
 		return s.java4ShellWorkload(r.WithContext(ctx), cache, pod)
-	}, func(pod *corev1.Pod) images.Java4ShellRegistryAccess {
+	}, func(pod *corev1.Pod) images.RegistryAccess {
 		if accessCtx.Err() != nil || !current() {
-			return images.Java4ShellRegistryAccess{TimedOut: accessCtx.Err() != nil}
+			return images.RegistryAccess{TimedOut: accessCtx.Err() != nil}
 		}
-		access := s.java4ShellRegistryAccess(accessRequest, cache, pod)
+		access := s.registryAccess(accessRequest, cache, pod)
 		access.TimedOut = accessCtx.Err() != nil
 		if !current() {
-			return images.Java4ShellRegistryAccess{}
+			return images.RegistryAccess{}
 		}
 		return access
 	}, progress)
@@ -266,44 +266,6 @@ func (s *Server) serveJava4Shell(w http.ResponseWriter, r *http.Request, stream 
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
 	s.writeJSON(w, report)
-}
-
-func (s *Server) java4ShellRegistryAccess(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) images.Java4ShellRegistryAccess {
-	access := images.Java4ShellRegistryAccess{}
-	user := auth.UserFromContext(r.Context())
-	switch {
-	case user == nil:
-		if s.authConfig.Enabled() {
-			return access
-		}
-		access.RadarCredentials = !k8s.IsInCluster() && !s.sharedListener()
-	default:
-		if allowed, checked := s.imagePodReadDecision(r, pod.Namespace); !allowed || !checked {
-			return access
-		}
-		allowed, checked := s.imageExecDecision(r, pod.Namespace)
-		access.RadarCredentials = allowed && checked
-	}
-	for _, ref := range pod.Spec.ImagePullSecrets {
-		if ref.Name == "" {
-			continue
-		}
-		obj, found, _ := cache.ReadableObject("secrets", pod.Namespace, ref.Name)
-		if !found {
-			continue
-		}
-		secret := obj.(*corev1.Secret)
-		if secret.Type != corev1.SecretTypeDockerConfigJson {
-			continue
-		}
-		if user != nil && !access.RadarCredentials {
-			if allowed, checked := s.imagePullSecretDecision(r, pod.Namespace, ref.Name); !allowed || !checked {
-				continue
-			}
-		}
-		access.PullSecrets = append(access.PullSecrets, secret)
-	}
-	return access
 }
 
 func (s *Server) java4ShellWorkload(r *http.Request, cache *k8s.ResourceCache, pod *corev1.Pod) resourceid.Ref {

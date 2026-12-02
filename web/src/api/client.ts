@@ -5,7 +5,7 @@ import { createListRefetchInterval, normalizeResourceList, type ResourceListBody
 import type { CascadeDetail } from '@skyhook-io/k8s-ui/components/ui/ForceDeleteConfirmDialog'
 import { canonicalResourceGroup } from '@skyhook-io/k8s-ui/utils/api-resources'
 import { pluralize } from '@skyhook-io/k8s-ui/utils/pluralize'
-import type { ReadGap, ReadGapSet } from '@skyhook-io/k8s-ui/types/read-coverage'
+import type { ReadGap, ReadGapSet, ReadNameSet } from '@skyhook-io/k8s-ui/types/read-coverage'
 import type { ClusterScope } from '@skyhook-io/k8s-ui/types/cluster-scope'
 import type { WorkloadHistoryCoverage } from '@skyhook-io/k8s-ui/utils/workload-history-notes'
 import { knownKindForPluralWithGroup, pluralToKind } from '@skyhook-io/k8s-ui/utils/navigation'
@@ -199,11 +199,17 @@ export function apiFetch(
       }
 
       let authMode: string | undefined;
+      let errorCode: string | undefined;
       try {
         const body = await response.clone().json();
         authMode = body.authMode;
+        if (typeof body.code === "string") errorCode = body.code;
       } catch {
         console.warn("Authentication required (unable to determine auth mode)");
+      }
+
+      if (!authMode && errorCode === "identity_required") {
+        return response;
       }
 
       if (authMode === "oidc") {
@@ -496,6 +502,9 @@ export interface DashboardMetrics {
   // When false, only requests/capacity are meaningful — live usage (from
   // metrics-server) is unavailable and usage fields are zero.
   usageAvailable: boolean;
+  // Namespaces whose pods were summed into requestsMillis/requestPercent.
+  // Omitted when requests cover the whole cluster or from an older Radar.
+  requestsNamespaces?: ReadNameSet;
 }
 
 export interface MetricSummary {
@@ -689,6 +698,8 @@ export interface DashboardNetworkPolicyCoverage {
   // Workloads left out of totalWorkloads.
   ignoredNamespaceWorkloads?: number;
   hostNetworkWorkloads?: number;
+  // Kubernetes kind and API group of the counted policies. Older Radars omit it.
+  policyKinds?: { kind: string; group: string }[];
 }
 
 export interface DashboardGitOpsControllers {

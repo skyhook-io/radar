@@ -13,13 +13,17 @@ import (
 	"sigs.k8s.io/yaml"
 
 	cnpgsvc "github.com/skyhook-io/radar/internal/cnpg"
+	"github.com/skyhook-io/radar/internal/resourceactions"
+	"github.com/skyhook-io/radar/pkg/resourceid"
+	"github.com/skyhook-io/radar/pkg/rollouts"
 )
 
 // Every /api route family that serves a write method is classified here, so a
 // new family can't skip the table. Integration families act on integration
-// custom resources; workload routes also accept Argo Rollouts.
+// custom resources; workload and resource-actions routes also accept Argo
+// Rollouts (and any future integration actions registered in the D4 engine).
 var (
-	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi"}
+	integrationRouteFamilies = []string{"argo", "flux", "rollouts", "workflows", "workflowtemplates", "velero", "gitops", "cnpg", "policy", "capi", "resource-actions"}
 	// Built-in kinds (cronjobs, nodes, pods), generic edits of any object as
 	// the caller (resources), Helm, Radar's own settings, sessions and
 	// connections, and read-only queries sent as POST.
@@ -34,6 +38,9 @@ var (
 		"POST /api/gitops/write-evidence",
 		"POST /api/capi/clusters/{ns}/{name}/connect",
 		"POST /api/cnpg/clusters/{namespace}/{name}/protection/preview",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/access",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/preview",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/observe",
 	}
 )
 
@@ -57,19 +64,21 @@ func integrationWriteActions(method, route string) ([]string, error) {
 		return nil, fmt.Errorf("%s: classify /api/%s as an integration or non-integration route family", action, family)
 	case slices.Contains(nonMutatingIntegrationRoutes, action):
 		return nil, nil
+	case route == "/api/resource-actions/{group}/{kind}/{verb}/execute":
+		return resourceActionIntegrationWriteActions(action)
 	case strings.Contains(route, "{action}"):
 		var names []string
 		switch {
 		case family == "rollouts":
-			for name := range rolloutOperations {
-				names = append(names, name)
+			for _, op := range rollouts.Operations() {
+				names = append(names, op.Verb)
 			}
 		case route == "/api/cnpg/clusters/{namespace}/{name}/actions/{action}":
 			names = cnpgsvc.ClusterActions()
 		case route == "/api/cnpg/scheduledbackups/{namespace}/{name}/actions/{action}":
 			names = cnpgsvc.ScheduleActions()
 		case route == "/api/cnpg/poolers/{namespace}/{name}/actions/{action}":
-			names = poolerActions
+			names = cnpgsvc.PoolerActions()
 		default:
 			return nil, fmt.Errorf("%s dispatches on {action}; enumerate its actions here", action)
 		}
@@ -83,17 +92,75 @@ func integrationWriteActions(method, route string) ([]string, error) {
 	}
 }
 
+// resourceActionIntegrationWriteActions derives integration action inventory rows
+// for D4 execute from the canonical resource-actions engine and catalog. Built-in
+// Kubernetes kinds are skipped; every non-builtin registered action must have
+// reviewed RBAC rows in internal/testdata/integration-write-actions.yaml.
+func resourceActionIntegrationWriteActions(action string) ([]string, error) {
+	engine := resourceactions.DefaultEngine()
+	reg := resourceactions.Default()
+	var actions []string
+	for _, id := range engine.ActionIDs() {
+		entry, ok := reg.LookupByID(id)
+		if !ok {
+			return nil, fmt.Errorf("%s references unregistered resource action %q", action, id)
+		}
+		if b, builtin := resourceid.BuiltinForKind(entry.Key.Kind); builtin && b.Group == entry.Key.Group {
+			continue
+		}
+		actions = append(actions, action+" action="+string(id))
+	}
+	return actions, nil
+}
+
 func TestIntegrationWriteActionClassification(t *testing.T) {
 	for route, want := range map[string]bool{
 		"/api/crossplane/managedresources/{namespace}/{name}/pause": false,
 		"/api/argo/applications/{namespace}/{name}/sync":            true,
 		"/api/workloads/{kind}/{namespace}/{name}/restart":          true,
 		"/api/helm/releases/{namespace}/{name}/rollback":            true,
+		"/api/resource-actions/{group}/{kind}/{verb}/access":        true,
+		"/api/resource-actions/{group}/{kind}/{verb}/preview":       true,
+		"/api/resource-actions/{group}/{kind}/{verb}/observe":       true,
+		"/api/resource-actions/{group}/{kind}/{verb}/execute":       true,
 		"/assets/*": true,
 	} {
 		if _, err := integrationWriteActions(http.MethodPost, route); (err == nil) != want {
 			t.Errorf("%s: classified = %v, want %v (err %v)", route, err == nil, want, err)
 		}
+	}
+
+	for _, route := range []string{
+		"/api/resource-actions/{group}/{kind}/{verb}/access",
+		"/api/resource-actions/{group}/{kind}/{verb}/preview",
+		"/api/resource-actions/{group}/{kind}/{verb}/observe",
+	} {
+		actions, err := integrationWriteActions(http.MethodPost, route)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", route, err)
+		}
+		if len(actions) != 0 {
+			t.Errorf("%s: got actions %v, want none (no cluster mutation)", route, actions)
+		}
+	}
+
+	execActions, err := integrationWriteActions(http.MethodPost, "/api/resource-actions/{group}/{kind}/{verb}/execute")
+	if err != nil {
+		t.Fatalf("execute: unexpected error: %v", err)
+	}
+	for _, wantAction := range []string{
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback",
+		"POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale",
+	} {
+		if !slices.Contains(execActions, wantAction) {
+			t.Errorf("execute actions %v missing %q", execActions, wantAction)
+		}
+	}
+	if slices.Contains(execActions, "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=apps/Deployment/scale") {
+		t.Errorf("execute actions %v should not include built-in Kubernetes actions", execActions)
 	}
 }
 

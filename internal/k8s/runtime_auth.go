@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -82,6 +81,7 @@ func newSharedKubernetesClients(config *rest.Config) (*sharedKubernetesClients, 
 	// Informer LISTs share this transport; without a per-request deadline a
 	// LIST that stalls without a TCP reset freezes that kind's cache.
 	clientConfig.Wrap(k8score.WrapRequestDeadlines(serverURL.Path))
+	clientConfig.Wrap(k8score.WrapSingleAttemptWrite)
 	httpClient, err := rest.HTTPClientFor(clientConfig)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create Kubernetes HTTP client: %w", err)
@@ -277,9 +277,8 @@ func confirmRuntimeAuthFailure(generation, operationGeneration uint64) {
 	// episode's escalated one.
 	resetInconclusiveStreak()
 
-	// The whole teardown below runs while holding contextOpMu: connection-change
-	// and before-switch callbacks must never take contextOpMu or trigger a
-	// synchronous context operation, or this deadlocks.
+	// Connection-change observers run under contextOpMu during demotion and
+	// must not start another synchronous context operation.
 	currentContext := GetContextName()
 	// The raw error stays in the log only — exec-plugin failures can embed
 	// credential material (a malformed plugin's stdout is quoted verbatim by
@@ -290,11 +289,7 @@ func confirmRuntimeAuthFailure(generation, operationGeneration uint64) {
 	}
 	log.Printf("[k8s] Runtime Kubernetes authentication lost for context %q (%s); stopping cluster-backed work",
 		SanitizeForLog(currentContext), SanitizeForLog(demotionErr.Error()))
-	// Quiesce-in-place: fired with the current context so registered
-	// consumers cancel cluster-bound work; no actual switch follows.
-	notifyBeforeContextSwitch(currentContext)
 	CancelOngoingOperations()
-	stopActiveSessions()
 	ResetAllSubsystems()
 	startRuntimeAuthRecovery()
 }
@@ -380,44 +375,56 @@ func setRuntimeAuthEndpointProbe(probe func(context.Context, *rest.Config) error
 	runtimeAuthEndpointProbe = probe
 }
 
-func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) error {
-	if config == nil {
-		return errors.New("Kubernetes config is not initialized")
-	}
-	rawHost := strings.TrimSpace(config.Host)
-	if rawHost == "" {
-		return errors.New("Kubernetes API host is empty")
-	}
-	if !strings.Contains(rawHost, "://") {
-		rawHost = "https://" + rawHost
-	}
-	endpoint, err := url.Parse(rawHost)
-	if err != nil || endpoint.Hostname() == "" {
-		return fmt.Errorf("invalid Kubernetes API host %q", config.Host)
-	}
+// errProbeSetup marks a probe that never sent a request (an unreadable CA
+// file, say): it says nothing about whether the endpoint answers.
+var errProbeSetup = errors.New("endpoint probe setup failed")
 
-	// Strip every credential carrier so this is a pure reachability check —
-	// including client certs and transport wrappers, which CopyConfig carries
-	// over. Only the CA trust settings survive.
-	probeConfig := rest.CopyConfig(config)
-	probeConfig.Host = strings.TrimRight(rawHost, "/")
-	probeConfig.Username = ""
-	probeConfig.Password = ""
-	probeConfig.BearerToken = ""
-	probeConfig.BearerTokenFile = ""
-	probeConfig.AuthProvider = nil
-	probeConfig.ExecProvider = nil
-	probeConfig.Impersonate = rest.ImpersonationConfig{}
-	probeConfig.WrapTransport = nil
-	probeConfig.Transport = nil
-	probeConfig.TLSClientConfig.CertData = nil
-	probeConfig.TLSClientConfig.KeyData = nil
-	probeConfig.TLSClientConfig.CertFile = ""
-	probeConfig.TLSClientConfig.KeyFile = ""
-	probeConfig.Timeout = runtimeAuthEndpointProbeTimeout
-	httpClient, err := rest.HTTPClientFor(probeConfig)
+func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) error {
+	probeConfig, err := endpointProbeConfig(config)
 	if err != nil {
 		return err
+	}
+	_, err = probeEndpoint(ctx, probeConfig)
+	return err
+}
+
+// endpointProbeConfig is a credential-free config for config's API endpoint:
+// the URL the serving client resolves (a scheme-less host is HTTP unless TLS
+// settings make it HTTPS), its trust settings and proxy, nothing else. Built
+// field by field rather than with rest.CopyConfig, which writes through the
+// ExecProvider it shares with the original.
+func endpointProbeConfig(config *rest.Config) (*rest.Config, error) {
+	if config == nil {
+		return nil, fmt.Errorf("%w: Kubernetes config is not initialized", errProbeSetup)
+	}
+	if strings.TrimSpace(config.Host) == "" {
+		return nil, fmt.Errorf("%w: Kubernetes API host is empty", errProbeSetup)
+	}
+	endpoint, _, err := rest.DefaultServerUrlFor(config)
+	if err != nil || endpoint.Hostname() == "" {
+		return nil, fmt.Errorf("%w: invalid Kubernetes API host %q", errProbeSetup, config.Host)
+	}
+	endpoint.User = nil
+	return &rest.Config{
+		Host:    strings.TrimRight(endpoint.String(), "/"),
+		Proxy:   config.Proxy,
+		Timeout: runtimeAuthEndpointProbeTimeout,
+		TLSClientConfig: rest.TLSClientConfig{
+			Insecure:   config.Insecure,
+			ServerName: config.ServerName,
+			CAFile:     config.CAFile,
+			CAData:     config.CAData,
+			NextProtos: config.NextProtos,
+		},
+	}, nil
+}
+
+// probeEndpoint sends GET /version without credentials and returns the HTTP
+// status, or 0 when the endpoint answered with a TLS alert.
+func probeEndpoint(ctx context.Context, probeConfig *rest.Config) (int, error) {
+	httpClient, err := rest.HTTPClientFor(probeConfig)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %v", errProbeSetup, err)
 	}
 	// Any response — 401, or a 30x from an auth proxy fronting the apiserver —
 	// proves reachability. Following the redirect instead could chase a dead
@@ -427,7 +434,7 @@ func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) e
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeConfig.Host+"/version", nil)
 	if err != nil {
-		return err
+		return 0, fmt.Errorf("%w: %v", errProbeSetup, err)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -436,12 +443,12 @@ func defaultRuntimeAuthEndpointProbe(ctx context.Context, config *rest.Config) e
 		// credential-free probe at the handshake, and treating that as
 		// unreachable would veto every demotion behind such a proxy forever.
 		if strings.Contains(strings.ToLower(err.Error()), "remote error: tls:") {
-			return nil
+			return 0, nil
 		}
-		return err
+		return 0, err
 	}
 	_ = resp.Body.Close()
-	return nil
+	return resp.StatusCode, nil
 }
 
 // The published Error stays fixed for each auth variant; raw probe errors can
@@ -472,7 +479,7 @@ func transitionConnectedToRuntimeAuthFailure(classification string) bool {
 	connectionStatus = status
 	connectionStatusMu.Unlock()
 	if set != nil {
-		_ = set.Close()
+		safeReset("integrations", func() { _ = set.Close() })
 	}
 
 	runtimeAuthRecoveryOwed.Store(true)

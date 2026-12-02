@@ -298,6 +298,9 @@ export function WorkloadLogsViewer({ name, fetchAll, createStream, overrideDownl
           setNotice(typeof notice === 'string' ? notice : '')
         },
         onEnd: (data: any) => {
+          // The connection closed: keep the lines, the Pods and the notice that
+          // says why the stream stopped.
+          if (data?.reason === 'connection_closed') return
           setNotice('')
           // The stream ends when the workload has no Pods left.
           podsRef.current = []

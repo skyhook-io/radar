@@ -285,7 +285,7 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 	}
 
 	if pinExcludesVisible(ctx, []string{namespace}) {
-		return toJSONResult(rightsizingUnavailable("workload", ReasonOutsideNamespacePin))
+		return toJSONResult(rightsizingUnavailable(ctx, "workload", ReasonOutsideNamespacePin))
 	}
 
 	// The informer cache reads under Radar's ServiceAccount, so without this
@@ -306,7 +306,7 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 		case portforward.IsMemberClosed(ctx, err):
 			return nil, nil, errMetricsConnectionClosed
 		case errors.Is(err, prometheuspkg.ErrPrometheusUnavailable):
-			return toJSONResult(rightsizingUnavailable("workload", "prometheus_unavailable"))
+			return toJSONResult(rightsizingUnavailable(ctx, "workload", "prometheus_unavailable"))
 		case errors.Is(err, prometheuspkg.ErrRightsizingKindUnsupported):
 			return nil, nil, errUnsupportedRightsizingKind(kind)
 		default:
@@ -314,10 +314,10 @@ func rightsizingWorkloadScope(ctx context.Context, input getRightsizingInput) (*
 		}
 	}
 
-	return toJSONResult(workloadScopeResponse(resp, input))
+	return toJSONResult(workloadScopeResponse(ctx, resp, input))
 }
 
-func workloadScopeResponse(resp prometheuspkg.RightsizingResponse, input getRightsizingInput) rightsizingResponse {
+func workloadScopeResponse(ctx context.Context, resp prometheuspkg.RightsizingResponse, input getRightsizingInput) rightsizingResponse {
 	// keepAll: the caller named one workload, so every row is the answer it
 	// asked for — a handful of rows, and omitting any of them invites the agent
 	// to report the remainder as the whole container set.
@@ -355,7 +355,7 @@ func workloadScopeResponse(resp prometheuspkg.RightsizingResponse, input getRigh
 	if filtered.omitted.total() > 0 {
 		out.Omitted = &filtered.omitted
 	}
-	out.Remediation = rightsizingRemediation("workload", out.Reason)
+	out.Remediation = rightsizingRemediation(ctx, "workload", out.Reason)
 	out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 		state:             out.State,
 		includeAll:        input.IncludeAll,
@@ -419,10 +419,6 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 
 	set := connectionruntime.Capture(scanCtx)
 	manager := set.RightsizingScans()
-	var generation uint64
-	if manager != nil {
-		generation = manager.Generation()
-	}
 	allowed := scopedNamespacesForUser(scanCtx, requested)
 	if scanCtx.Err() != nil {
 		return nil, nil, fmt.Errorf("could not authorize scan scope within the request budget: %w", scanCtx.Err())
@@ -432,7 +428,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		excluded = excludedRequestedNamespaces(ctx, requested, allowed)
 	}
 	if allowed != nil && len(allowed) == 0 {
-		out := rightsizingScanUnavailable(scope, namespace, deniedScopeReason(ctx, requested))
+		out := rightsizingScanUnavailable(ctx, scope, namespace, deniedScopeReason(ctx, requested))
 		out.ExcludedNamespaces = excluded
 		setRightsizingScanGuidance(&out, input)
 		return toJSONResult(out)
@@ -447,13 +443,13 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 		if input.ScanID != "" {
 			return nil, nil, prometheuspkg.ErrRightsizingScanNotFound
 		}
-		out := rightsizingScanUnavailable(scope, namespace, "prometheus_unavailable")
+		out := rightsizingScanUnavailable(ctx, scope, namespace, "prometheus_unavailable")
 		out.ExcludedNamespaces = excluded
 		setRightsizingScanGuidance(&out, input)
 		return toJSONResult(out)
 	}
 	snapshot, err := manager.Resolve(scanCtx, prometheuspkg.RightsizingScanRequest{
-		Generation: generation, Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
+		Namespaces: allowed, Scope: scanScope, ID: input.ScanID,
 		Start: input.ScanID == "", Refresh: input.Refresh, Wait: rightsizingScanBudget,
 	})
 	if err != nil {
@@ -515,7 +511,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	out.SkippedDaemonSets, out.SkippedDaemonSetsTruncated = truncateRows(scan.Coverage.SkippedDaemonSets, skippedDaemonSetsMax)
 	out.Warnings = scan.Warnings
 	if scan.State == prometheuspkg.RightsizingScanUnavailable {
-		out.Remediation = rightsizingRemediation(scope, scan.Reason)
+		out.Remediation = rightsizingRemediation(ctx, scope, scan.Reason)
 		out.Workloads = []rightsizingWorkloadDTO{}
 		out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 			state:               out.State,
@@ -573,7 +569,7 @@ func rightsizingScanScope(ctx context.Context, input getRightsizingInput, scope 
 	}
 	// Remediation travels with the reason on every path, not only the
 	// unavailable one — it is the field the tool description points agents at.
-	out.Remediation = rightsizingRemediation(scope, out.Reason)
+	out.Remediation = rightsizingRemediation(ctx, scope, out.Reason)
 	out.Guidance = rightsizingGuidance(rightsizingGuidanceInput{
 		state:                      out.State,
 		includeAll:                 input.IncludeAll || input.Classification != "",
@@ -998,20 +994,20 @@ func (a mcpScanAuthorizer) FilterNamespaces(resource string, namespaces []string
 	return filterNamespacesByCanRead(a.ctx, "apps", resource, "list", namespaces)
 }
 
-func rightsizingScanUnavailable(scope, namespace, reason string) rightsizingResponse {
-	out := rightsizingUnavailable(scope, reason)
+func rightsizingScanUnavailable(ctx context.Context, scope, namespace, reason string) rightsizingResponse {
+	out := rightsizingUnavailable(ctx, scope, reason)
 	out.Namespace = namespace
 	return out
 }
 
-func rightsizingUnavailable(scope, reason string) rightsizingResponse {
+func rightsizingUnavailable(ctx context.Context, scope, reason string) rightsizingResponse {
 	return rightsizingResponse{
 		Scope:       scope,
 		ScannedAt:   time.Now().UTC().Format(time.RFC3339),
 		State:       prometheuspkg.RightsizingScanUnavailable,
 		Window:      "7d",
 		Reason:      reason,
-		Remediation: rightsizingRemediation(scope, reason),
+		Remediation: rightsizingRemediation(ctx, scope, reason),
 		Workloads:   []rightsizingWorkloadDTO{},
 		Guidance: rightsizingGuidance(rightsizingGuidanceInput{
 			state: prometheuspkg.RightsizingScanUnavailable, scope: scope, reason: reason,
@@ -1040,7 +1036,7 @@ func rightsizingReasonCode(reason string) string {
 	}
 }
 
-func rightsizingRemediation(scope, reason string) string {
+func rightsizingRemediation(ctx context.Context, scope, reason string) string {
 	// A workload answer is not a scan and carries no coverage block, so the
 	// scan's wording would point at fields this response does not have.
 	if scope == "workload" && reason == prometheuspkg.ReasonSomeEvidenceUnavailable {
@@ -1096,7 +1092,7 @@ func rightsizingRemediation(scope, reason string) string {
 	case reasonNamespacesExcluded:
 		return "Some requested namespaces were not scanned. excludedNamespaces names each one: access_denied means this identity cannot list workloads there; outside_namespace_pin means radar is pinned with --namespace-scope; not_cached means radar's informer cache does not hold workloads for that namespace (see coverage.partiallyCachedKinds), which is a limit of radar's own access, not this identity's. The rows cover effectiveNamespaces only."
 	case reasonNamespaceScopeLimited:
-		if pinned, ok := NamespacePinned(); ok {
+		if pinned, ok := NamespacePinned(ctx); ok {
 			return fmt.Sprintf("The scan succeeded but reached only namespace %s, which radar is pinned to with --namespace-scope. Report it as that scope; this identity's permissions are not the limit.", pinned)
 		}
 		return "The scan succeeded but reached only the namespaces in effectiveNamespaces — scope was resolved from this identity's per-namespace access rather than a cluster-wide grant, so namespaces outside that list were not scanned."

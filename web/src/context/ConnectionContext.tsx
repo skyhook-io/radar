@@ -23,6 +23,10 @@ export interface ConnectionState {
   // The connection Radar is serving (see connectionBinding.ts). Empty while a
   // switch is between connections; never sent by an in-cluster or older Radar.
   connectionId?: string
+  // Set while the serving connection's API server doesn't answer Radar's
+  // reachability checks (RFC 3339). The state stays 'connected' and the cache
+  // keeps serving its last state. Absent: reachable, or an older Radar.
+  apiUnreachableSince?: string
   // Per-kind readiness while the initial informer sync runs ('connecting'
   // with informers started). Drives the progressive app shell — absent once
   // connected or before informers exist.
@@ -46,7 +50,7 @@ interface ConnectionContextValue {
   contextSwitch?: ContextSwitchOperation
   retry: () => void
   isRetrying: boolean
-  updateFromSSE: (status: ConnectionState) => void
+  updateFromSSE: (status: ConnectionState, opts?: { handover: boolean }) => void
 }
 
 class ConnectionRetryError extends Error {
@@ -301,7 +305,10 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
         data.state === 'connected' && data.contextSwitch?.phase === 'succeeded' && data.contextSwitch.target === data.context) {
       followSwitch(data.contextSwitch.id)
     }
-    const becameConnected = current.state !== 'connected' && data.state === 'connected'
+    // The API server answering again is a reconnect for the data too: what the
+    // views fetched during the outage may have failed or gone stale.
+    const becameConnected = data.state === 'connected' &&
+      (current.state !== 'connected' || (Boolean(current.apiUnreachableSince) && !data.apiUnreachableSince))
     setConnection({
       state: data.state,
       context: data.context,
@@ -310,6 +317,8 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       errorType: data.errorType,
       progressMessage: data.progressMessage,
       disconnectedAt: data.disconnectedAt,
+      connectionId: data.connectionId,
+      apiUnreachableSince: data.apiUnreachableSince,
       syncStatus: data.syncStatus,
     })
     if (becameConnected) {
@@ -354,7 +363,7 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       const retryError = error as ConnectionRetryError
       if (retryError.status === 409) {
         if (attempt) setConnection(prev => prev === attempt.pendingConnection ? attempt.previousConnection : prev)
-        if (retryError.code !== 'reconnect_superseded') showApiNotice('Cluster retry unavailable', error.message, 'info')
+        if (retryError.code !== 'reconnect_superseded' && retryError.code !== 'switch_stopped') showApiNotice('Cluster retry unavailable', error.message, 'info')
         return
       }
       setConnection(prev => {
@@ -514,13 +523,15 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
   }, [retryMutation])
 
   // Handler for SSE connection_state events
-  const updateFromSSE = useCallback((status: ConnectionState) => {
+  const updateFromSSE = useCallback((status: ConnectionState, opts?: { handover: boolean }) => {
     // Feed the retry-race guards: a live SSE stream means retry failures must
     // not clobber a recovery it already delivered. The generation bump lets
     // in-flight polls detect they raced this frame.
     sseActiveRef.current = true
     sseGenerationRef.current += 1
     observeConnectionStatus(status)
+    const previous = connectionRef.current
+    const previousState = previous.state
     setConnection(prev => {
       // Don't transition back to 'connecting' from 'connected'. This happens when the
       // pod restarts and the SSE reconnects while the new pod's K8s cache is still
@@ -539,7 +550,15 @@ export function ConnectionProvider({ children }: { children: ReactNode }) {
       return status
     })
 
-    if (status.state === 'connected') {
+    // A frame that only says the API server stopped answering is not a
+    // reconnect: refetching now would just fail against the dead endpoint.
+    const onlyLostReachability = status.state === 'connected' && Boolean(status.apiUnreachableSince) && previousState === 'connected'
+    // Neither is a stream replaced for new parameters while connected to the
+    // same, reachable connection: the old stream delivered until the new one
+    // started, so nothing was missed.
+    const handedOver = Boolean(opts?.handover) && status.state === 'connected' && previousState === 'connected'
+      && status.context === previous.context && status.connectionId === previous.connectionId && !previous.apiUnreachableSince
+    if (status.state === 'connected' && !onlyLostReachability && !handedOver) {
       refreshCachesOnConnect()
     }
   }, [refreshCachesOnConnect])

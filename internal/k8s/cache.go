@@ -557,7 +557,10 @@ func (conn *Connection) initResourceCache(ctx context.Context) error {
 func (conn *Connection) configureTypedCallbacks(cfg *k8score.CacheConfig, observe func(ResourceChange, any, any)) {
 	state := conn.cacheState()
 	cluster := TimelineClusterContext(conn.ContextName())
-	binding := timeline.CaptureStore()
+	binding := conn.captureTimeline()
+	if binding == nil {
+		return
+	}
 	cfg.ComputeDiff = state.computeDiff
 	cfg.SyncProgress = func(synced, total int, minimalReady bool) {
 		state.whileOpen(func() { emitSyncProgress(synced, total, minimalReady) })
@@ -1760,6 +1763,16 @@ func ShouldBypassDynamicInformer(gvr schema.GroupVersionResource) bool {
 		(gvr.Group == "" && gvr.Resource == "endpoints")
 }
 
+// ShouldGetDirect reports whether a read of one gvr object goes to the API
+// server instead of the dynamic cache: kinds Radar doesn't cache, kinds whose
+// cached copy is missing fields (k8score.TransformOmitsFields), and
+// APIServices.
+func ShouldGetDirect(gvr schema.GroupVersionResource) bool {
+	return ShouldBypassDynamicInformer(gvr) ||
+		k8score.TransformOmitsFields(gvr) ||
+		(gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices")
+}
+
 // ErrUnknownDynamicKind is returned by ListDynamic / GetDynamicWithGroup when
 // the requested kind has no registered GVR in API discovery. Wrapped with
 // fmt.Errorf("%w: ..."), so callers should match with errors.Is. The HTTP
@@ -1860,11 +1873,7 @@ func (c *ResourceCache) getDynamicWithGroup(ctx context.Context, kind string, na
 	var err error
 	if preserveLastApplied {
 		u, err = dynamicCache.GetDirectPreserveLastApplied(ctx, gvr, namespace, name)
-	} else if forceDirect || ShouldBypassDynamicInformer(gvr) {
-		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
-	} else if gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions" {
-		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
-	} else if gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices" {
+	} else if forceDirect || ShouldGetDirect(gvr) {
 		u, err = dynamicCache.GetDirect(ctx, gvr, namespace, name)
 	} else {
 		u, err = dynamicCache.Get(gvr, namespace, name)

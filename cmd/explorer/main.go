@@ -20,6 +20,7 @@ import (
 	"github.com/skyhook-io/radar/internal/auth"
 	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/config"
+	"github.com/skyhook-io/radar/internal/customrelations"
 	"github.com/skyhook-io/radar/internal/diagnosecli"
 	"github.com/skyhook-io/radar/internal/k8s"
 	mcppkg "github.com/skyhook-io/radar/internal/mcp"
@@ -493,6 +494,9 @@ func main() {
 		HubAPIURL:                   hubAPIURL,
 		HubAppURL:                   hubAppURL,
 		CloudTunnelConfigured:       cloudTunnelConfigured,
+		// The raw variable, not hubAppURL: that one is derived from RADAR_HUB_URL
+		// when unset, and a derived value must not override the joined Hub.
+		JoinedHubOrigin: joinedHubOrigin(cloudStart, *cloudURL, strings.TrimSpace(os.Getenv("RADAR_HUB_APP_URL"))),
 		AuthConfig: auth.Config{
 			Mode:                      *authMode,
 			TokenReviewer:             k8s.ReviewUserToken,
@@ -559,12 +563,15 @@ func main() {
 	// zero entry mutates the corresponding exported variable in the k8s
 	// package. Must run before InitializeK8s so the first connect attempt
 	// already observes the operator-chosen bounds.
+	k8s.EnableReachabilityChecks()
 	k8s.ConfigureDeadlines(k8s.DeadlineOptions{
 		ContextSwitchTimeout: *contextSwitchTimeout,
 		FirstPaintBackstop:   *firstPaintBackstop,
 		NamespaceListTimeout: *namespaceListTimeout,
 		MaxScopeCandidates:   *maxScopeCandidates,
 	})
+
+	app.LoadCustomRelations()
 
 	// Initialize K8s client (local only — parses kubeconfig, no network)
 	t := time.Now()
@@ -586,6 +593,7 @@ func main() {
 	t = time.Now()
 	srv := app.CreateServer(cfg)
 	k8s.LogTiming(" Server created: %v", time.Since(t))
+	app.WatchCustomRelations(srv)
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
@@ -643,6 +651,10 @@ func main() {
 				SelfUpgradeAvailable: func() bool { return canSelfUpgrade(rootCtx, k8s.GetClient(), namespace, deploymentName) },
 				Handler:              srv.Handler(),
 				OnMetricsSource:      func(d cloud.MetricsSourceDecision) { app.ApplyHubMetricsSource(cfg.IntegrationRuntime, d) },
+				OnCustomRelations: func(r cloud.CustomRelationsResponse) {
+					_ = customrelations.Default.SetHub(r.Revision, r.YAML)
+				},
+				CustomRelationsRevision: customrelations.Default.HubRevision,
 			}
 			var runErr error
 			if cloudStart.mode == cloudEnrollMode {

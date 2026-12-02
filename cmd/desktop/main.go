@@ -263,11 +263,14 @@ func main() {
 	}
 
 	// The CLI's --max-scope-candidates, applied the same way the CLI applies it.
+	k8s.EnableReachabilityChecks()
 	k8s.ConfigureDeadlines(k8s.DeadlineOptions{MaxScopeCandidates: fileCfg.MaxScopeCandidates})
 
 	// Initialize K8s client — if this fails (e.g., no kubeconfig found, or more
 	// namespaces than Radar checks), still start the UI so the user sees the
 	// error instead of a silent exit.
+	app.LoadCustomRelations()
+
 	k8sInitErr := app.InitializeK8s(cfg)
 	k8sInitErr = withNamespaceCountCheck(k8sInitErr, cfg.Namespaces)
 	if k8sInitErr != nil {
@@ -287,6 +290,7 @@ func main() {
 
 	// Create server and attach desktop updater
 	srv := app.CreateServer(cfg)
+	app.WatchCustomRelations(srv)
 	if updateMode == updater.ModeInPlace {
 		srv.SetUpdater(updater.New())
 	}

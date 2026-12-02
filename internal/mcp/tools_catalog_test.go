@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -746,7 +747,7 @@ func TestDiagnoserAllowlistCoversAllReadTools(t *testing.T) {
 		missing = append(missing, tool.Name)
 	}
 	for name := range allowed {
-		if !registered[name] {
+		if !registered[name] && !slices.Contains(investigation.LegacyReadOnlyTools, name) {
 			stale = append(stale, name)
 		}
 	}

@@ -62,6 +62,7 @@ type CloudConnectConfig struct {
 	HubAppURL             string // Hub frontend origin for wizard links (default https://app.radarhq.io)
 	Kubeconfig            string // explicit kubeconfig override, for recovery command rendering
 	CloudTunnelConfigured bool   // --cloud-url was set on this process
+	JoinedHubOrigin       string // origin of the Hub this process joins in Cloud mode ("" = none)
 }
 
 const (

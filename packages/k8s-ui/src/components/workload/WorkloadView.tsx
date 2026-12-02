@@ -89,6 +89,8 @@ import {
 import { ServicePortCards, type ServicePortRenderProps } from '../resources/renderers/ServiceRenderer'
 import { isRolloutActivityVisible, rolloutMayAdvanceAutomatically, type WorkloadRolloutActivity } from '../../utils/workload-rollout'
 import { WorkloadRolloutNotice } from './WorkloadRolloutNotice'
+import { WorkloadSourceSection } from './WorkloadSourceSection'
+import type { WorkloadSourceState } from '../../types/workload-source'
 import { canonicalResourceGroup, isCoreBatchJob } from '../../utils/api-resources'
 import { formatRelativeAgeTime } from '../../utils/format'
 
@@ -181,6 +183,8 @@ type WorkloadViewBaseProps = {
   onCancelExpandIntent?: () => void
   /** Initial view tab — 'yaml' opens YAML directly */
   initialTab?: 'detail' | 'yaml'
+  /** Notifies the host when the drawer's active view changes (overview vs yaml vs spec). */
+  onDrawerViewChange?: (view: 'overview' | 'yaml' | 'spec') => void
   /** API group for CRD resources */
   group?: string
 
@@ -250,6 +254,8 @@ type WorkloadViewBaseProps = {
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   /** Wired by the host only while this workload has pods awaiting scheduling
    *  and Karpenter is available — absent otherwise, so no dead affordance. */
   onEvaluateCapacity?: () => void
@@ -515,6 +521,7 @@ export function WorkloadView({
   onExpandIntent,
   onCancelExpandIntent,
   initialTab,
+  onDrawerViewChange,
   group,
   breadcrumb,
   titlePrefix,
@@ -539,6 +546,7 @@ export function WorkloadView({
   workloadPods,
   workloadPodsLoading = false,
   workloadPodsError = null,
+  workloadSource,
   onEvaluateCapacity,
   servingResources,
   renderServicePortAction,
@@ -660,7 +668,8 @@ export function WorkloadView({
     // swallows the InvalidStateError that the API rejects with when
     // a new transition supersedes an in-flight one (rapid clicks).
     startViewTransitionSafe(() => flushSync(() => setShowYaml(yaml)))
-  }, [])
+    onDrawerViewChange?.(yaml ? 'yaml' : drawerSpec ? 'spec' : 'overview')
+  }, [drawerSpec, onDrawerViewChange])
 
   const [selectedEventId, setSelectedEventId] = useState<string | null>(null)
   const [selectedPod, setSelectedPod] = useState<string | null>(null)
@@ -992,6 +1001,8 @@ export function WorkloadView({
   const renderOverviewLeadForState = resourceGone ? undefined : renderOverviewLead
   const renderOverviewExtraForState = resourceGone ? undefined : renderOverviewExtra
   const renderDiagnoseTabForState = resourceGone ? undefined : renderDiagnoseTab
+  // Deleted workloads have no live Pods.
+  const effectiveWorkloadSource = resourceGone ? undefined : workloadSource
   // A host's summary, tabs and subheader can hold actions on the live object.
   const renderSummaryForState = resourceGone ? undefined : renderSummary
   const offeredExtraTabs = useMemo(() => {
@@ -1270,7 +1281,11 @@ export function WorkloadView({
                           key={id}
                           role="tab"
                           aria-selected={on}
-                          onClick={() => setDrawerSpec(id === 'spec')}
+                          onClick={() => {
+                            const nextSpec = id === 'spec'
+                            setDrawerSpec(nextSpec)
+                            onDrawerViewChange?.(nextSpec ? 'spec' : 'overview')
+                          }}
                           className={clsx(
                             'rounded-md px-2.5 py-1 font-medium transition-colors',
                             on ? 'bg-theme-surface text-theme-text-primary shadow-theme-sm' : 'text-theme-text-secondary hover:text-theme-text-primary',
@@ -1317,6 +1332,9 @@ export function WorkloadView({
                 updates={resourceFocusedUpdates}
                 eventsError={resourceFocusedK8sError}
                 updatesError={resourceFocusedUpdatesError}
+                sourceSection={effectiveWorkloadSource && !drawerSpec ? (
+                  <WorkloadSourceSection state={effectiveWorkloadSource} variant="section" />
+                ) : undefined}
                 mainFooter={renderOverviewExtraForState && renderOverviewExtraForState({ kind, namespace, name, group, context: 'drawer' })}
               />
               </>
@@ -1551,6 +1569,7 @@ export function WorkloadView({
               workloadPods={workloadPods}
               workloadPodsLoading={workloadPodsLoading}
               workloadPodsError={workloadPodsError}
+              workloadSource={effectiveTab === 'overview' ? effectiveWorkloadSource : undefined}
               servingResources={servingResources}
               renderServicePortAction={renderServicePortAction}
               renderServicePortPanel={renderServicePortPanel}
@@ -2244,6 +2263,7 @@ function InfoTab({
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   servingResources,
   renderServicePortAction,
   renderServicePortPanel,
@@ -2283,6 +2303,8 @@ function InfoTab({
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   onEvaluateCapacity?: () => void
   servingResources?: ServingResourceDetail[]
   renderServicePortAction?: (props: ServicePortRenderProps) => ReactNode
@@ -2352,6 +2374,9 @@ function InfoTab({
           updates={updates}
           eventsError={eventsError}
           updatesError={updatesError}
+          sourceSection={workloadSource ? (
+            <WorkloadSourceSection state={workloadSource} variant="section" />
+          ) : undefined}
           eventsHint={onSwitchToTimeline && (
             <button
               onClick={onSwitchToTimeline}
@@ -2383,6 +2408,7 @@ function InfoTab({
       workloadPods={workloadPods}
       workloadPodsLoading={workloadPodsLoading}
       workloadPodsError={workloadPodsError}
+      workloadSource={workloadSource}
       servingResources={servingResources}
       renderServicePortAction={renderServicePortAction}
       renderServicePortPanel={renderServicePortPanel}
@@ -2471,6 +2497,7 @@ function WorkloadOverviewTab({
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   servingResources,
   renderServicePortAction,
   renderServicePortPanel,
@@ -2497,6 +2524,8 @@ function WorkloadOverviewTab({
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   onEvaluateCapacity?: () => void
   servingResources?: ServingResourceDetail[]
   renderServicePortAction?: (props: ServicePortRenderProps) => ReactNode
@@ -2589,6 +2618,7 @@ function WorkloadOverviewTab({
                     workloadPods={workloadPods}
                     workloadPodsLoading={workloadPodsLoading}
                     workloadPodsError={workloadPodsError}
+                    workloadSource={workloadSource}
                     relationshipPods={relationships?.pods}
                     scalerDiagnostics={scalerDiagnostics}
                     hpaDiagnosis={hpaDiagnosis}
@@ -2659,7 +2689,7 @@ function WorkloadOverviewTab({
 
         <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_360px] 2xl:grid-cols-[minmax(0,1fr)_400px]">
           <div className="space-y-4">
-            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} />
+            <CurrentStateCard resource={resource} apiKind={apiKind} readiness={readiness} workloadSource={workloadSource} />
             <div className="grid items-start gap-4 phone:grid-cols-[minmax(0,1fr)] 2xl:grid-cols-2">
               {overviewShape === 'cronjob' ? (
                 <CronJobRunsCard
@@ -3219,7 +3249,7 @@ function getScalingSummary(
   }
 }
 
-function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; apiKind: string; readiness: ReadinessSummary }) {
+function CurrentStateCard({ resource, apiKind, readiness, workloadSource }: { resource: any; apiKind: string; readiness: ReadinessSummary; workloadSource?: WorkloadSourceState }) {
   const metadata = resource?.metadata || {}
   const templateSpec = getPodTemplateSpec(resource, apiKind)
   const containers = templateSpec?.containers ?? []
@@ -3266,6 +3296,11 @@ function CurrentStateCard({ resource, apiKind, readiness }: { resource: any; api
           />
         )}
       </div>
+      {workloadSource && (
+        <div className="mt-3 border-t border-theme-border-subtle pt-3">
+          <WorkloadSourceSection state={workloadSource} variant="inline" />
+        </div>
+      )}
     </OverviewCard>
   )
 }
@@ -3338,6 +3373,7 @@ function RuntimeCard({
   workloadPods,
   workloadPodsLoading,
   workloadPodsError,
+  workloadSource,
   relationshipPods,
   scalerDiagnostics,
   hpaDiagnosis,
@@ -3354,6 +3390,8 @@ function RuntimeCard({
   workloadPods?: WorkloadPodInfo[]
   workloadPodsLoading?: boolean
   workloadPodsError?: Error | null
+  /** Running code and GitOps deployment source evidence. Omit when the host doesn't fetch it. */
+  workloadSource?: WorkloadSourceState
   relationshipPods?: ResourceRef[]
   scalerDiagnostics?: ScalerDiagnosis[]
   hpaDiagnosis?: HPADiagnosis
@@ -3416,6 +3454,12 @@ function RuntimeCard({
             </div>
           ) : null}
         </div>
+
+        {workloadSource && (
+          <div className="border-t border-theme-border pt-3">
+            <WorkloadSourceSection state={workloadSource} variant="inline" />
+          </div>
+        )}
 
         <div className="border-t border-theme-border pt-3">
           <div className="mb-2 text-xs font-medium text-theme-text-tertiary">Pods</div>

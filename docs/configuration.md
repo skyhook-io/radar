@@ -326,7 +326,7 @@ For a private Amazon ECR image, the auth hint includes the registry hostname tha
 
 ```bash
 AWS_PROFILE=your-profile \
-  RADAR_JAVA4SHELL_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
+  RADAR_ECR_REGISTRIES=123456789012.dkr.ecr.us-east-1.amazonaws.com \
   radar check java4shell -A
 ```
 
@@ -609,11 +609,15 @@ Switching contexts in the UI never rewrites your kubeconfig — `kubectl` keeps 
 
 While you're connected, Radar first checks that the new cluster answers and accepts your credentials. If it doesn't, Radar shows why and how to fix it, and your current cluster stays connected: **Back to** returns to it at once. If a switch fails after Radar has already left the previous cluster, the same button switches back to it.
 
-In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
+In local Radar, **Cancel switch** keeps the current cluster while Radar checks the target. Once Radar begins closing the old cluster's sessions, it shows progress as the new cluster's resources load. **Stop switch** stops loading the target and lets you choose a cluster to reconnect. Sessions on the previous cluster have already closed; an open Logs tab keeps its lines, and **Stream** follows the new cluster. A change made from another tab that still shows the previous cluster is refused, and nothing changes on either cluster. **Hide progress** lets the switch continue. Select the switching indicator to reopen progress, or refresh the tab to follow the same switch. The connectivity timeout and initial workload sync limit apply to different stages.
 
 ### Expired credentials
 
 If an active context's credentials expire or are rejected, Radar disconnects cluster-backed work and retries automatically. After you re-authenticate, exec-based credentials are re-probed and static credentials are reloaded from kubeconfig on disk, so Radar can reconnect without a restart. Retries start after 30 seconds and back off to 5 minutes; a credential plugin that stops responding is retried less frequently.
+
+### When the API server stops answering
+
+If the cluster's API server stops answering while Radar is connected (a VPN drop, a laptop waking from sleep, an outage), Radar shows a banner and keeps showing the last state it received. Changes made in the UI are refused until the server answers again. The banner appears within about 30 seconds and clears on its own. An authenticating or mTLS proxy that answers on behalf of a down API server hides the outage.
 
 ### Integration settings when switching clusters
 
@@ -920,15 +924,15 @@ supported; local config persistence is not a replacement for deployment configur
 #### Automatic port-forwarding
 
 Running locally, Radar reaches the services it discovers in a cluster (Prometheus,
-Hubble Relay, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
+Hubble Relay, Calico Goldmane, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
 it can't reach them directly. Each port-forward is a `pods/portforward` request, which
 some clusters audit or alert on.
 
 To stop this, start Radar with `--disable-auto-port-forward`, or set
 `"disableAutoPortForward": true` in the config file. It applies to every context for
 the whole run. Prometheus, Hubble and Argo CD discovery still try a direct
-connection to the Service. Caretta and Kubecost discovery have no direct path from
-your machine. An integration Radar can't reach shows as unavailable and says why.
+connection to the Service. Calico, Caretta and Kubecost discovery have no direct path
+from your machine. An integration Radar can't reach shows as unavailable and says why.
 For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
 direct route to the `hubble-relay` Service.
@@ -1232,7 +1236,7 @@ The picker's list comes from a live namespace LIST. When that LIST fails for a r
 
 The picker shows your own filter. Radar itself can collect some kinds in only some namespaces, for example when its credentials can list Pods only in `team-a`. When it does, a **Partial** button appears beside the picker, unless you picked only namespaces where Radar collects every kind. Click or tap it (or focus it and press Enter or Space) to open a panel that lists which built-in kinds Radar collects in which namespaces, the same limit lists, counts and search report for the kinds they show; Esc, a click elsewhere or moving focus away closes it. A group of more than three kinds shows a count that expands into the full list. On a phone there is no room beside the picker, so the same list is at the bottom of the namespace dropdown instead. Only namespaces you can see are named. When Radar can't list every namespace it collects in (its namespace LIST is denied, or the namespaces it checked at startup were capped), the panel adds that it may collect in more than it lists. It covers the built-in kinds Radar watches through its dynamic cache too, such as DRA ResourceClaims; custom resources aren't covered yet. Under `--namespace-scope` the picker already says Radar watches one namespace, so it adds nothing.
 
-When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter, so it is one setting for every tab and every user. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace, which rebuilds the cache in place. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
+When Radar starts with `--namespace-scope`, the picker controls the process-wide cache scope instead of just a view filter, so it is one setting for every tab and every user. Namespaced informer caches are pinned to one namespace while cluster-scoped resources remain cluster-wide. Local/no-auth sessions can switch the scoped namespace by opening a fresh connection on the same clients. If opening fails, Radar goes disconnected and Retry opens the previous namespace pin. Auth-enabled and Radar Cloud sessions lock the picker to the startup namespace so one user cannot reshape the shared backend cache for everyone.
 
 **Single namespace only.** `--namespace-scope` pins the cache to exactly one namespace; scoping to several namespaces at once is not supported yet. Passing more than one (e.g. `--namespace=a,b`) fails at startup with a clear error rather than silently caching nothing. When scoped, the namespace picker becomes single-select, and a switch re-points the whole cache to the new namespace rather than adding to it.
 
@@ -1377,6 +1381,160 @@ events not fully visible**.
 - In a namespace whose consumer inventories are unreadable or unsynced, an eligible claim with an observed consumer or a Bound claim with `Unused=False` still passes; any other eligible claim is neither a finding nor a pass (`pvc-consumers`).
 - A Released Delete PV within its 1 h grace, with incomplete event coverage (complete only when the caller can see all namespaces) and no observed current warning, is unknown: neither evaluated nor passed (`pv-deletion-events`).
 - PV thresholds use time since `status.lastPhaseTransitionTime`, which also excludes warnings from before the current phase. Without a nonzero transition time, release duration is unknown: a Released Delete PV without a recent deletion warning is neither evaluated nor passed (`pv-release-time`); a recent warning still establishes failure. A Released Retain PV is flagged with **release time unknown** and **PV age**, without implying the 24 h grace elapsed.
+
+## Custom relationship rules
+
+Radar links resources through owner references, label selectors and the
+integrations it knows. Your own CRDs often name other objects in a field Radar
+can't interpret, such as an `InternalApp` naming its Service in
+`.spec.serviceName`. A relationship rule tells Radar which field names what.
+Radar then shows the link everywhere it shows relationships: Related Resources
+on both objects, the resources topology, the AI resource context and MCP tools.
+
+### Write a rule
+
+Put rule files in `~/.radar/relations/`: any number of `.yaml`, `.yml` or
+`.json` files. The CLI and Radar Desktop read the folder at startup and apply a
+file within a few seconds of it being added, edited or removed. No restart is
+needed.
+
+```yaml
+version: 1
+rules:
+- name: app-backing-service          # unique; lowercase letters, digits, dashes
+  source: {group: platform.acme.io, kind: InternalApp}
+  edge: uses                         # uses (default), configures, manages, exposes, routes-to
+  label: backend                     # optional edge label, up to 40 characters
+  ref:
+    path: .spec.serviceName          # client-go JSONPath, without braces
+    target: {group: "", kind: Service}
+- name: app-dependencies
+  source: {group: platform.acme.io, kind: InternalApp}
+  ref:
+    path: .spec.dependencies[*].serviceRef   # objects with name and optional namespace
+    crossNamespace: true                     # allow targets in other namespaces
+    target: {group: "", kind: Service}
+- name: pipeline-outputs
+  source: {group: platform.acme.io, kind: Pipeline}
+  edge: manages
+  ref:
+    path: .spec.outputs[*]           # objects naming their own kind
+    targets:                         # the kinds a value may name; others are skipped
+    - {group: apps, kind: Deployment}
+    - {group: platform.acme.io, kind: WorkerPool, scope: namespaced}
+```
+
+`path` is a JSONPath made of fields, indexes and filters, such as
+`.spec.serviceName` or `.spec.backends[?(@.enabled==true)].name`. The value it
+finds can be:
+
+- a bare name, looked up in the source's namespace;
+- a `namespace/name` string, when the rule sets `format: namespace/name`;
+- an object with `name` and an optional `namespace` (`fields` renames the keys
+  read from it);
+- with `targets`, an object that also carries `kind`, and `group` or
+  `apiVersion`, choosing among the listed kinds.
+
+A value naming another namespace is reported as an error unless the rule sets
+`crossNamespace: true`. A cluster-scoped source naming a namespaced target
+always needs it. Radar treats a target kind that isn't built in as namespaced;
+for a cluster-scoped custom kind, set `scope: cluster` on the target, or its
+names are looked up in the source's namespace and never match.
+
+`edge` decides the arrow's direction and where the link is listed:
+
+| `edge` | Drawn | Related Resources on the source | on the target |
+|---|---|---|---|
+| `uses` | source → target | Dependencies | Dependents |
+| `configures` | target → source | Config | Consumers |
+| `manages` | source → target | Manages | Managed by |
+| `exposes` | source → target | Backends | Routed from |
+| `routes-to` | source → target | Backends | Routed from |
+
+`protects` isn't accepted, because Radar reads it as network-policy coverage.
+
+### Where links appear
+
+- **Related Resources** on the source and on the target, in the sections the
+  table names.
+- **The resources topology.** A CRD object is drawn when it links to something
+  already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
+  view doesn't draw these links yet, and neither does the resources topology
+  for a rule whose source is a built-in kind such as a Deployment.
+- **The AI resource context and MCP tools.** `uses` links are listed as
+  dependencies and dependents; `configures` links aren't included.
+
+Application grouping doesn't use these rules.
+
+### Check that a rule works
+
+`GET /api/custom-relations/status` shows what Radar loaded and what each rule
+finds. With the CLI on its default port:
+
+```bash
+curl -s localhost:9280/api/custom-relations/status
+```
+
+It lists:
+
+- the folder and each file in it, any file Radar couldn't use with its problems,
+  and rules overridden by another file or by Radar Cloud;
+- the rules in effect and where each came from (`file:<name>` or `hub`);
+- for each kind the rules read, whether Radar holds its objects (below);
+- without authentication, a count per rule: the source objects, the targets
+  they name, how many of those Radar holds, and one example of a target it
+  doesn't hold. A rule that links nothing usually reads the wrong field, or a
+  field that holds something other than a name, such as a pattern. With
+  authentication on, the status names rules and kinds but no objects, and
+  leaves the counts out.
+
+| Kind state | Meaning |
+|---|---|
+| `ready` | Radar watches the kind and has listed its objects |
+| `built_in` | a built-in kind Radar already holds |
+| `syncing` | Radar is listing the kind's objects |
+| `not_installed` | the cluster doesn't serve the kind |
+| `not_watched` | Radar may not list it (usually the ServiceAccount's RBAC), or doesn't collect that built-in kind, as with Secrets in a default in-cluster install |
+| `unknown` | Radar isn't connected to a cluster yet |
+
+A rule over a kind that isn't `ready` or `built_in` links nothing yet.
+
+A file Radar can't use is reported and keeps its last usable version in effect
+(none, if it never had one); the other files still apply. When two files define
+a rule with the same name, the file first by name wins.
+
+### Rules from Radar Cloud
+
+An organization owner can save one rules document for the whole organization in
+Radar Cloud. Every connected Radar fetches it at start, on reconnect, when
+Radar Cloud announces a change, and every 15 minutes, and merges it with its
+local files by rule name; a local rule wins. A document Radar can't use leaves
+the previous rules in effect. This is how Radar installed in a cluster gets
+rules, since the chart has no setting for rule files.
+
+There is no settings page for it yet. Save the document with a personal access
+token:
+
+```bash
+jq -n --rawfile yaml rules.yaml '{yaml: $yaml}' |
+  curl -X PUT -H "Authorization: Bearer rhp_..." -H "Content-Type: application/json" \
+    --data-binary @- https://api.radarhq.io/api/orgs/<org_id>/custom-relations
+```
+
+An invalid document is refused with each problem named. `GET` on the same
+address returns the saved document, and `DELETE` removes it from every cluster.
+
+### Limits
+
+- One file or document up to 256 KiB, 100 rules, 100 targets per object.
+- At most 20 rules that read every namespace (`crossNamespace`, or a
+  cluster-scoped target).
+- Radar watches every kind a rule names, so a rule over a very large CRD costs
+  the memory of watching it, and each lookup a rule answers reads every object
+  of its source kinds. Neither is capped yet.
+- Installed in a cluster, Radar's ServiceAccount must be able to list each kind
+  a rule reads; add private API groups to the chart's
+  `rbac.additionalCrdGroups`.
 
 ## Radar Cloud
 

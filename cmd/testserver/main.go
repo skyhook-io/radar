@@ -152,7 +152,7 @@ func main() {
 		log.Fatal("Could not admit the test connection")
 	}
 
-	if err := timeline.InitStore(timeline.DefaultStoreConfig()); err != nil {
+	if err := k8s.Current().InitTimeline(timeline.DefaultStoreConfig()); err != nil {
 		log.Fatalf("InitStore: %v", err)
 	}
 
@@ -201,7 +201,7 @@ func main() {
 	}
 	k8s.CloseConnectionAdmissions()
 	srv.Stop()
-	timeline.ResetStore()
+	k8s.ResetAllSubsystems()
 	k8s.ResetTestState()
 }
 

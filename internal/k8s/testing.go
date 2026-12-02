@@ -75,7 +75,7 @@ func setTestDiscovery(d *ResourceDiscovery) func() {
 }
 
 // Test cache fixtures can start without clients or rebuild after a standalone
-// reset. Production installs the fresh connection in ResetAllSubsystems.
+// reset. Production installs a fresh candidate after closing the previous connection.
 func testCacheState() *connectionCache {
 	clientMu.Lock()
 	defer clientMu.Unlock()
@@ -447,6 +447,14 @@ func SetTestContextName(name string) string {
 	return prev
 }
 
+// ActiveClusterContext is the cluster identity timeline readers filter on for
+// the installed connection, for tests that seed timeline rows. It reads the
+// connection rather than the package-level context name, which a test can
+// leave set after restoring a different connection.
+func ActiveClusterContext() string {
+	return TimelineClusterContext(Current().ContextName())
+}
+
 // HoldTestClientWriteLock simulates kubeconfig file I/O under the writer lock.
 func HoldTestClientWriteLock() func() {
 	clientMu.Lock()
@@ -572,11 +580,24 @@ func SetTestIntegrations(set io.Closer) func() {
 	}
 }
 
+func SnapshotTestAdmissionHooks() func() {
+	effect := admissionEffect
+	connectionCallbacksMu.RLock()
+	callbacks := connectionCallbacks
+	connectionCallbacksMu.RUnlock()
+	return func() {
+		RegisterAdmissionEffect(effect)
+		connectionCallbacksMu.Lock()
+		connectionCallbacks = callbacks
+		connectionCallbacksMu.Unlock()
+	}
+}
+
 func AdmitTestIntegrations(build func(context.Context, *Connection) (io.Closer, func())) bool {
 	contextOpMu.Lock()
 	defer contextOpMu.Unlock()
 	conn := Current()
-	return admit(context.Background(), conn, ConnectionStatus{State: StateConnected, Context: conn.ContextName()}, build)
+	return admit(context.Background(), conn, ConnectionStatus{State: StateConnected, Context: conn.ContextName()}, AdmissionStartup, "", build)
 }
 
 func PublishTestConnectionStatus(status ConnectionStatus) {
@@ -587,7 +608,7 @@ func PublishTestConnectionStatus(status ConnectionStatus) {
 		}
 		build := Current()
 		clientMu.Unlock()
-		admit(context.Background(), build, status, nil)
+		admit(context.Background(), build, status, AdmissionStartup, "", nil)
 		return
 	}
 	SetConnectionStatus(status)
@@ -705,6 +726,19 @@ func SetTestPolicyReportIndex(idx *policyreports.Index) func() {
 	}
 }
 
+// SetTestReachabilityChecks makes admissions after it watch their API server
+// with the given intervals and probe, and returns a restore func.
+func SetTestReachabilityChecks(interval, recheck time.Duration, probe func(context.Context, *rest.Config) error) func() {
+	previous := reachabilitySettings.Swap(&reachabilityConfig{interval: interval, recheck: recheck, probe: probe})
+	return func() { reachabilitySettings.Store(previous) }
+}
+
+// SetTestAPIUnreachable flags or clears the serving connection's API server
+// as unreachable, the way the reachability watcher does.
+func SetTestAPIUnreachable(unreachable bool) {
+	setAPIUnreachable(ServingConnectionID(), unreachable)
+}
+
 // ResetTestState tears down the resource cache and resets all package-level
 // state so the next test starts clean.
 //
@@ -736,6 +770,10 @@ func ResetTestState() {
 	// Reset connection state
 	connectionStatusMu.Lock()
 	connectionStatus = ConnectionStatus{}
+	if serving != nil && serving.done != nil {
+		close(serving.done) // ends the admission's watchers
+		serving.done = nil
+	}
 	serving = nil
 	clusterLivenessProbe = defaultClusterLivenessProbe
 	connectionStatusMu.Unlock()
@@ -746,11 +784,9 @@ func ResetTestState() {
 	connectionCallbacksMu.Unlock()
 
 	contextSwitchMu.Lock()
-	beforeContextSwitchCallbacks = nil
-	contextSwitchCallbacks = nil
-	namespaceRescopeCallbacks = nil
 	contextSwitchProgressCallbacks = nil
 	contextSwitchMu.Unlock()
+	admissionEffect = nil
 
 	runtimeAuthChecksMu.Lock()
 	runtimeAuthChecks = make(map[uint64]struct{})
@@ -785,6 +821,7 @@ func ResetTestState() {
 	SetFallbackNamespace("")
 	ClearNamespaceScopeOverride()
 	SetNamespaceScopePreferenceResolver(nil)
+	SetNamespaceScopePreferencePersister(nil)
 
 	// Reset operation context so stale cancellations don't leak between tests
 	CancelOngoingOperations()
@@ -980,10 +1017,25 @@ func CloseTestConnectionDynamicCache(conn *Connection) {
 // client and discovery and admits it, the way a switch ends: whatever was
 // serving is retired first. It returns the new connection's ID.
 func InstallTestServingConnection(name string, cfg *rest.Config, dyn dynamic.Interface, disc discovery.DiscoveryInterface) (string, error) {
+	return installTestServingConnectionClients(name, cfg, &sharedKubernetesClients{dynamic: dyn}, disc)
+}
+
+// InstallTestServingConnectionFromConfig builds shared Kubernetes clients from
+// cfg through the production client constructor, installs them with discovery,
+// and admits the resulting connection.
+func InstallTestServingConnectionFromConfig(name string, cfg *rest.Config, disc discovery.DiscoveryInterface) (string, error) {
+	clients, err := newSharedKubernetesClients(cfg)
+	if err != nil {
+		return "", err
+	}
+	return installTestServingConnectionClients(name, cfg, clients, disc)
+}
+
+func installTestServingConnectionClients(name string, cfg *rest.Config, clients *sharedKubernetesClients, disc discovery.DiscoveryInterface) (string, error) {
 	RetireServingConnection()
 	clientMu.Lock()
 	contextName = name
-	installedConn.Store(installedConnectionLocked(cfg, &sharedKubernetesClients{dynamic: dyn}))
+	installedConn.Store(installedConnectionLocked(cfg, clients))
 	clientMu.Unlock()
 	if _, err := SetTestResourceDiscovery(disc); err != nil {
 		return "", err
