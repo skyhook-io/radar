@@ -246,7 +246,11 @@ func TestRebuiltRunningCodeRowsRequireGetReplicaSets(t *testing.T) {
 				return body
 			}
 			withRS := read("with-rs")
-			if !strings.Contains(withRS, "rebuilt-code-marker") {
+			if name == "issues" {
+				if strings.Contains(withRS, "rebuilt-code-marker") || strings.Contains(withRS, "rebuilt-code-row") {
+					t.Fatalf("with-rs: rebuilt row must be excluded from issues recent_changes: %s", withRS)
+				}
+			} else if !strings.Contains(withRS, "rebuilt-code-marker") {
 				t.Fatalf("with-rs: rebuilt row missing: %s", withRS)
 			}
 			if !strings.Contains(withRS, "live-code-marker") {
