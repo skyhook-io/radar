@@ -633,6 +633,9 @@ cloud:
     integrationWrite:
       argocd:
         owner: true
+      # Promote a waiting version to a Kargo stage.
+      kargo:
+        owner: true
       velero:
         owner: true
       # CNPG defaults on for built-in admin and cluster-admin Owner roles.

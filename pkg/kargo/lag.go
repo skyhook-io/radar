@@ -176,7 +176,7 @@ func lagFor(stage Stage, req FreightRequest, p Project, now time.Time) Lag {
 	switch {
 	case !stage.AutoPromotion:
 		lag.Reason = ReasonAutoPromotionOff
-		lag.Message = "Ready to promote. Auto-promotion is off for " + stage.Name + ", so it waits for someone to promote it in Kargo."
+		lag.Message = "Ready to promote. Auto-promotion is off for " + stage.Name + ", so it waits for someone to promote it."
 	case req.SelectionPolicy == SelectionMatchUpstream:
 		lag = lag.unknown(CauseMatchUpstream, stage.Name+" only auto-promotes the Freight its upstream Stage holds.")
 	case stage.HeldFor(req.Origin):

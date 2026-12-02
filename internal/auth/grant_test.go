@@ -15,6 +15,8 @@ func TestGrantString(t *testing.T) {
 		{Grant{Verb: "get", Resource: "pods", Subresource: "proxy", Namespace: "pgrt"}, "get pods/proxy in namespace pgrt"},
 		{Grant{Verb: "get", Resource: "pods", Subresource: "proxy"}, "get pods/proxy cluster-wide"},
 		{Grant{Verb: "get", Resource: "nodes"}, "get nodes cluster-wide"},
+		{Grant{Verb: "promote", Group: "kargo.akuity.io", Resource: "stages", Namespace: "kargo-demo", Name: "prod"}, "promote stages/prod (kargo.akuity.io) in namespace kargo-demo"},
+		{Grant{Verb: "get", Group: "example.io", Resource: "widgets", Name: "w1"}, "get widgets.example.io/w1 cluster-wide"},
 		{Grant{Verb: "get", Group: "admissionregistration.k8s.io", Resource: "mutatingwebhookconfigurations"}, "get mutatingwebhookconfigurations.admissionregistration.k8s.io cluster-wide"},
 	} {
 		if got := c.grant.String(); got != c.want {

@@ -8,6 +8,7 @@ import (
 	velerosvc "github.com/skyhook-io/radar/internal/velero"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/k8score"
+	kargopkg "github.com/skyhook-io/radar/pkg/kargo"
 	pkgactions "github.com/skyhook-io/radar/pkg/resourceactions"
 	"github.com/skyhook-io/radar/pkg/resourceid"
 	"github.com/skyhook-io/radar/pkg/rollouts"
@@ -28,6 +29,7 @@ const (
 	FamilyFluxCD            Family = pkgactions.FamilyFluxCD
 	FamilyCNPG              Family = "cnpg"
 	FamilyVelero            Family = "velero"
+	FamilyKargo             Family = "kargo"
 	FamilyNode              Family = pkgactions.FamilyNode
 	FamilyPodSession        Family = "pod-session"
 	FamilyPodEvict          Family = pkgactions.FamilyPodEvict
@@ -78,6 +80,9 @@ const (
 	ActionVeleroSchedulePause  ActionID = "velero.io/Schedule/pause"
 	ActionVeleroScheduleResume ActionID = "velero.io/Schedule/resume"
 	ActionVeleroBackupDelete   ActionID = "velero.io/Backup/delete"
+
+	// Kargo: promote a version to a Stage (creates a Promotion).
+	ActionKargoStagePromote ActionID = "kargo.akuity.io/Stage/promote"
 
 	// Node operations.
 	ActionNodeCordon       ActionID = pkgactions.ActionNodeCordon
@@ -205,6 +210,7 @@ func registerExistingCatalog(r *Registry) error {
 	cnpgPoolerTarget := resourceid.GroupKind{Group: cnpgsvc.Group, Kind: "Pooler"}
 	veleroScheduleTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Schedule"}
 	veleroBackupTarget := resourceid.GroupKind{Group: veleropkg.Group, Kind: "Backup"}
+	kargoStageTarget := resourceid.GroupKind{Group: kargopkg.Group, Kind: kargopkg.KindStage}
 	genericTarget := resourceid.GroupKind{Group: "k8s", Kind: "Resource"}
 	helmTarget := resourceid.GroupKind{Group: "helm.radar.skyhook.io", Kind: "Release"}
 	capiTarget := resourceid.GroupKind{Group: "cluster.x-k8s.io", Kind: "Cluster"}
@@ -243,6 +249,9 @@ func registerExistingCatalog(r *Registry) error {
 		catalogEntry(FamilyVelero, veleroScheduleTarget, "pause"),
 		catalogEntry(FamilyVelero, veleroScheduleTarget, "resume"),
 		catalogEntry(FamilyVelero, veleroBackupTarget, "delete"),
+
+		// Kargo (1).
+		catalogEntry(FamilyKargo, kargoStageTarget, "promote"),
 
 		// Node operations (5).
 		catalogEntry(FamilyNode, nodeTarget, "cordon"),

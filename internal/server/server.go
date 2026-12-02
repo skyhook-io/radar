@@ -718,6 +718,9 @@ func (s *Server) setupAppRoutes(r chi.Router) {
 			r.Get("/kargo/workspace", s.handleKargoWorkspace)
 			r.Get("/kargo/projects/{project}", s.handleKargoProject)
 			r.Get("/kargo/freight-aliases", s.handleKargoFreightAliases)
+			r.Get("/kargo/projects/{project}/capabilities", s.handleKargoCapabilities)
+			// POST: creates a Promotion as the caller, bound to the reviewed Stage facts.
+			s.bindAction(r, http.MethodPost, "/kargo/projects/{project}/stages/{stage}/promote", resourceactions.ActionKargoStagePromote, s.bindWrite(s.handleKargoPromote))
 			r.Get("/velero/workspace", s.handleVeleroWorkspace)
 			r.Get("/velero/schedules/{namespace}/{name}/activity", s.handleVeleroScheduleActivity)
 			r.Get("/velero/backupstoragelocations/{namespace}/{name}/backups", s.handleVeleroStoredBackups)
@@ -1678,6 +1681,7 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		OpenObserveCollectorPresence: true,
 		OpenObserveLocalSetup:        true,
 		KargoWorkspace:               true,
+		KargoPromote:                 true,
 	}
 }
 

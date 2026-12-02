@@ -1,8 +1,11 @@
-import { useQuery } from '@tanstack/react-query'
+import { useCallback } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { Issue, KargoFreight } from '@skyhook-io/k8s-ui'
 import type { WorkspaceKindCoverage } from '../components/workspace/coverage'
+import { actionErrorCode, type ActionCapability, type ActionErrorCode, type ActionRequest } from './actions'
 import { fetchJSON, useRadarFeature } from './client'
-import { getApiBase } from './config'
+import { apiUrl, getApiBase } from './config'
+import { useReviewedActionMutation } from './reviewedActionMutation'
 import { shouldRetryRadarQuery } from './radarFeatures'
 
 // Wire types of internal/server/kargo_workspace.go.
@@ -144,7 +147,7 @@ export function useKargoProject(project: string | undefined, options?: { enabled
     queryFn: ({ signal }) => guard(() => fetchJSON<KargoProjectResponse>(`/kargo/projects/${encodeURIComponent(project ?? '')}`, signal)),
     enabled: (options?.enabled ?? true) && !!project,
     staleTime: 10_000,
-    refetchInterval: 30_000,
+    refetchInterval: (query) => kargoRefetchInterval(base, project, query.state.data),
     // Another project's answer must never stand in for this one while it loads.
     placeholderData: (prev, prevQuery) => (prev && prevQuery?.queryKey[2] === base && prev.name === project ? prev : undefined),
     retry: shouldRetryRadarQuery,
@@ -164,4 +167,110 @@ export function useKargoFreightAliases(namespaces: string[], options?: { enabled
     placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === base ? prev : undefined),
     retry: shouldRetryRadarQuery,
   })
+}
+
+// While a promotion runs, or for a while after Radar started one, the project
+// is read every few seconds, so "Promoting now" and then the result show up
+// soon after they happen. Nothing is shown optimistically.
+const FAST_REFETCH_MS = 3_000
+const SLOW_REFETCH_MS = 30_000
+const FOLLOW_ACTION_MS = 2 * 60_000
+const followUntil = new Map<string, number>()
+
+function followKey(base: string, project: string | undefined) {
+  return `${base}\u0000${project ?? ''}`
+}
+
+export function kargoRefetchInterval(base: string, project: string | undefined, data: KargoProjectResponse | undefined): number {
+  const following = (followUntil.get(followKey(base, project)) ?? 0) > Date.now()
+  return following || data?.stages.some((s) => s.currentPromotion) ? FAST_REFETCH_MS : SLOW_REFETCH_MS
+}
+
+/** The facts a Promote confirmation binds; sent back unchanged. */
+export interface KargoStageFacts {
+  generation: number
+  /** The Freight the stage holds, by name. */
+  current: string[]
+  currentPromotion: string
+  lastPromotion: string
+  /** Promotions of the stage that haven't finished; null when they can't be listed. */
+  openPromotions: string[] | null
+  /** Per origin, the version it would promote next and whether Radar offers it now. */
+  waiting: { origin: string; freight: string; promotable: boolean }[]
+}
+
+export interface KargoStageCapability {
+  name: string
+  context: string
+  uid: string
+  facts: KargoStageFacts
+  actions: { promote: ActionCapability }
+}
+
+export interface KargoCapabilitiesResponse {
+  context: string
+  stages: KargoStageCapability[]
+}
+
+export interface KargoPromoteResult {
+  promotion: string
+  freight: string
+  /** Kargo will pause auto-promotion for this stage once the promotion runs. */
+  autoPromotionPaused: boolean
+}
+
+// /api/kargo/projects/{project}/capabilities: per stage, the facts a
+// confirmation binds and whether the caller may promote to it.
+export function useKargoCapabilities(project: string | undefined, options?: { enabled?: boolean }) {
+  const { guard, gatedKey, support } = useRadarFeature('kargoPromote')
+  const base = getApiBase()
+  return useQuery<KargoCapabilitiesResponse>({
+    queryKey: ['kargo', 'capabilities', base, project, ...gatedKey],
+    queryFn: ({ signal }) => guard(() => fetchJSON<KargoCapabilitiesResponse>(`/kargo/projects/${encodeURIComponent(project ?? '')}/capabilities`, signal)),
+    enabled: (options?.enabled ?? true) && !!project && support === 'supported',
+    staleTime: 5_000,
+    refetchInterval: (query) => (query.state.data?.stages.some((s) => s.facts.currentPromotion) ? FAST_REFETCH_MS : kargoRefetchInterval(base, project, undefined)),
+    retry: shouldRetryRadarQuery,
+  })
+}
+
+/** Refusals the Kargo handlers add to the shared ones. */
+export type KargoActionErrorCode = ActionErrorCode | 'rbac_denied' | 'freight_not_available' | 'kargo_webhook_unavailable'
+
+export function kargoActionErrorCode(err: unknown): KargoActionErrorCode | undefined {
+  return actionErrorCode<KargoActionErrorCode>(err)
+}
+
+type KargoPromoteVariables = { stage: string; request: ActionRequest<KargoStageFacts, { freight: string }> }
+
+// No mutation meta: a refusal stays in the dialog, and the caller words the
+// success toast from the result. Promotions to one project share a target, so
+// a second confirmation waits for the first one's answer.
+export function useKargoPromote(project: string, reviewedContext: string | undefined) {
+  const { guard } = useRadarFeature('kargoPromote')
+  const queryClient = useQueryClient()
+  const base = getApiBase()
+  const path = `/kargo/projects/${encodeURIComponent(project)}`
+  return useReviewedActionMutation<KargoPromoteResult, KargoPromoteVariables>(apiUrl(path), reviewedContext, {
+    mutationFn: ({ stage, request }) => guard(() =>
+      fetchJSON<KargoPromoteResult>(`${path}/stages/${encodeURIComponent(stage)}/promote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })),
+    onSuccess: () => {
+      followUntil.set(followKey(base, project), Date.now() + FOLLOW_ACTION_MS)
+      queryClient.invalidateQueries({ queryKey: ['kargo'] })
+    },
+    // A refusal over changed facts re-reads them, so the card shows the stage as it is now.
+    onError: (err) => {
+      if (kargoActionErrorCode(err) !== undefined) queryClient.invalidateQueries({ queryKey: ['kargo'] })
+    },
+  })
+}
+
+/** Reads the project and its capabilities again, for a card and a capability answer that disagree. */
+export function useKargoRefresh() {
+  const queryClient = useQueryClient()
+  return useCallback(() => { void queryClient.invalidateQueries({ queryKey: ['kargo'] }) }, [queryClient])
 }

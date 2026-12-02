@@ -9,13 +9,14 @@ import {
   type KargoFreight,
   type ResourceRef,
 } from '@skyhook-io/k8s-ui'
-import type { ResourceHost } from '../../integrations/resourceHost'
+import type { DetailSlots, ResourceHost } from '../../integrations/resourceHost'
 import type { SelectedResource } from '../../types'
 import { useKargoProject, type KargoProjectResponse } from '../../api/kargo'
 import { useRadarFeature } from '../../api/client'
 import { DrawerTrailBack } from '../workspace/DrawerTrailBack'
 import { useWorkspaceNavigate } from '../workspace/useWorkspaceNavigate'
 import { KARGO_GROUP, KARGO_PATH, kargoPipelinePath } from './routes'
+import { KargoPromote } from './KargoPromote'
 
 type KargoObject = {
   apiVersion?: string
@@ -110,6 +111,30 @@ export function KargoWarehouseRenderer({ data, onNavigate }: RendererProps) {
   return <BaseKargoWarehouseRenderer data={data} onNavigate={onNavigate} freights={produced?.freights} freightTotal={produced?.total} />
 }
 
+/**
+ * Promote in a Stage drawer's header, for each origin whose waiting version
+ * the card would offer. Reads the same project answer as the pipeline.
+ */
+function KargoStagePromote({ data, onNavigate }: { data: KargoObject; onNavigate?: (ref: ResourceRef) => void }) {
+  const project = useProjectFor(data)
+  const name = data?.metadata?.name
+  const stage = project?.stages.find((s) => s.name === name)
+  if (!project || !stage) return null
+  return (
+    <>
+      {stage.whyNotHere.map((lag) => (
+        <KargoPromote
+          key={lag.origin}
+          project={project.name}
+          stage={stage}
+          lag={lag}
+          onOpenPromotion={onNavigate ? (promotion) => onNavigate({ kind: 'Promotion', group: KARGO_GROUP, namespace: project.name, name: promotion }) : undefined}
+        />
+      ))}
+    </>
+  )
+}
+
 function KargoDrawerTrailBack({ resource }: { resource: SelectedResource }) {
   return <DrawerTrailBack resource={resource} pathPrefix={KARGO_PATH} kindLabel={(plural) => KIND_BY_PLURAL[plural]} />
 }
@@ -123,6 +148,12 @@ export const kargoResourceHost: ResourceHost = {
   id: 'kargo',
   feature: 'kargoWorkspace',
   renderers: { KargoStageRenderer, KargoFreightRenderer, KargoPromotionRenderer, KargoWarehouseRenderer },
+  resources: [{ name: 'stages', group: KARGO_GROUP }],
+  // A Stage's header carries Promote with every resource's actions.
+  detailSlots: (): DetailSlots => ({
+    renderHeaderActions: ({ resource, onNavigate }) =>
+      isApiGroup(resource?.apiVersion, KARGO_GROUP) ? <KargoStagePromote data={resource} onNavigate={onNavigate} /> : null,
+  }),
   drawerNavigation: {
     ownsPath: (pathname) => pathname === KARGO_PATH || pathname.startsWith(`${KARGO_PATH}/`),
     Component: KargoDrawerTrailBack,

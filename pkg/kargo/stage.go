@@ -151,6 +151,9 @@ type Stage struct {
 	HeldOrigins map[string]bool
 	// ControlFlow: the Stage has no promotion steps and only passes Freight on.
 	ControlFlow bool
+	// TargetAware: the Stage selects Targets (spec.targets) and is promoted
+	// through a PromotionRequest; Kargo refuses a plain Promotion for it.
+	TargetAware bool
 	// ArgoCDApps are the Argo CD Applications the last Promotion updated or
 	// waited on, from the Stage's argocd-context annotation.
 	ArgoCDApps []ObjectRef
@@ -172,6 +175,7 @@ func ParseStage(u *unstructured.Unstructured) Stage {
 		AutoPromotion: boolean(u.Object, "status", "autoPromotionEnabled"),
 		HeldOrigins:   heldOrigins(u),
 		ControlFlow:   len(objects(u.Object, "spec", "promotionTemplate", "spec", "steps")) == 0,
+		TargetAware:   targetAware(u),
 	}
 	s.Held = len(s.HeldOrigins) > 0
 	s.CurrentPromotion = promotionRecord(object(u.Object, "status", "currentPromotion"))
@@ -203,6 +207,11 @@ func (s Stage) RequestFor(origin Origin) (FreightRequest, bool) {
 // HeldFor reports whether auto-promotion is paused for origin.
 func (s Stage) HeldFor(origin Origin) bool {
 	return s.HeldOrigins[origin.String()]
+}
+
+func targetAware(u *unstructured.Unstructured) bool {
+	targets, found, _ := unstructured.NestedFieldNoCopy(u.Object, "spec", "targets")
+	return found && targets != nil
 }
 
 func heldOrigins(u *unstructured.Unstructured) map[string]bool {

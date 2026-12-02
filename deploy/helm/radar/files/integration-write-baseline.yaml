@@ -4,6 +4,8 @@ capabilities:
   argocd:
     # Used when cloud.defaultRbac.integrationWrite.argocd.owner is absent (e.g. --reuse-values).
     default: true
+  kargo:
+    default: true
   velero:
     default: true
   cnpg:
@@ -17,6 +19,17 @@ entries:
     verbs: ["get", "patch"]
     collection: "argo"
     capability: argocd
+  # promote is Kargo's own verb: its Promotion webhook checks it on the Stage.
+  - group: "kargo.akuity.io"
+    resources: ["promotions"]
+    verbs: ["get", "create"]
+    collection: "kargo"
+    capability: kargo
+  - group: "kargo.akuity.io"
+    resources: ["stages"]
+    verbs: ["get", "promote"]
+    collection: "kargo"
+    capability: kargo
   - group: "velero.io"
     resources: ["downloadrequests"]
     verbs: ["create", "get", "delete"]

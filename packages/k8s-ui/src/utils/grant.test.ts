@@ -13,6 +13,10 @@ describe('formatGrant', () => {
     expect(formatGrant({ verb: 'get', resource: 'nodes' })).toBe('get nodes cluster-wide')
     expect(formatGrant({ verb: 'list', group: 'postgresql.cnpg.io', resource: 'clusters' })).toBe('list clusters.postgresql.cnpg.io cluster-wide')
   })
+  it('words a grant narrowed to one object as its path, like the server', () => {
+    expect(formatGrant({ verb: 'promote', group: 'kargo.akuity.io', resource: 'stages', namespace: 'kargo-demo', name: 'prod' })).toBe('promote stages/prod (kargo.akuity.io) in namespace kargo-demo')
+    expect(formatGrant({ verb: 'get', group: 'example.io', resource: 'widgets', name: 'w1' })).toBe('get widgets.example.io/w1 cluster-wide')
+  })
   it('is undefined without a grant', () => {
     expect(formatGrant(undefined)).toBeUndefined()
   })
