@@ -47,13 +47,22 @@ export function bucketsFromStatus(httpStatus: number | undefined): string[] {
  *
  * Beyla and Istio read counters out of Prometheus, so what they report per edge is
  * a per-second rate: "connections" is really requests per second, and the error
- * count is errors per second. Hubble and Caretta observe individual flows and
- * report genuine counts. The distinction changes units, labels and the sensible
- * scale of a volume filter, so it lives in one place rather than being re-derived
- * wherever it is needed.
+ * count is errors per second. Hubble observes individual flows and reports genuine
+ * counts; Caretta reports no count at all (see reportsVolumeCounts). The
+ * distinction changes units, labels and the sensible scale of a volume filter, so
+ * it lives in one place rather than being re-derived wherever it is needed.
  */
 export function isRateBasedSource(source: string | undefined): boolean {
   return source === 'istio' || source === 'beyla'
+}
+
+/**
+ * Does this source report a per-edge count or rate at all? Caretta reports only the
+ * bytes moved in the window, so its edges carry a zero count that must be neither
+ * printed nor filtered on.
+ */
+export function reportsVolumeCounts(source: string | undefined): boolean {
+  return source !== 'caretta'
 }
 
 /**
@@ -899,10 +908,16 @@ export function namespaceSummaries(flows: AggregatedFlow[]): NamespaceSummary[] 
     .sort((a, b) => byProblemsThenVolume(a, b) || a.name.localeCompare(b.name))
 }
 
-/** The edges as table rows, problems first, then volume. */
+/** The edges as table rows, problems first, then volume, breaking zero-count ties by bytes. */
 export function connectionRows<T extends AggregatedFlow>(flows: T[]): T[] {
-  const keyed = flows.map(flow => ({ flow, errors: flowErrors(flow), drops: flowDrops(flow), volume: flow.connections }))
-  keyed.sort(byProblemsThenVolume)
+  const keyed = flows.map(flow => ({
+    flow,
+    errors: flowErrors(flow),
+    drops: flowDrops(flow),
+    volume: flow.connections,
+    bytes: flow.bytesSent + flow.bytesRecv,
+  }))
+  keyed.sort((a, b) => byProblemsThenVolume(a, b) || b.bytes - a.bytes)
   return keyed.map(k => k.flow)
 }
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { AggregatedFlow, TrafficFlow } from '../../types'
-import { dataByProtocol, protocolsOf, totalDataByProtocol, rateWindowSeconds, throughputLabel, protocolName, matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, keepAvailable, effectiveThreshold, volumeUnit, isExternalKind, isPolicyDropReason, requestRateOf, errorRateOf, formatRate, displayVolume, groupAddonFlows, collapseInternetFlows, mergeFlowVolume, dedupeHTTPPairs, coverageLabel, latencyWeightOf, endpointPair, selectionRawPairs, mergeRawPairs, graphEndpoint, graphSize, parseFocus, focusParam, focusId, touchesFocus, focusNeighborhood, endpointSummaries, searchEndpoints, namespaceSummaries, namespaceOverBudget, hasStatusData, connectionRows, selectionMatch, edgeCarriesPort, edgesOnPort, mergedEdgePort, mergeEdgePortInto, portLabel, selectedEdgeMatcher, verdictChoices, warningRetries, warningBannerTitle, emptyWarningHeadline, protocolLabel, type GraphFlow } from './trafficFilters'
+import { dataByProtocol, protocolsOf, totalDataByProtocol, rateWindowSeconds, throughputLabel, protocolName, matchesStatusRanges, bucketsFromCounts, bucketsFromStatus, isRateBasedSource, reportsVolumeCounts, keepAvailable, effectiveThreshold, volumeUnit, isExternalKind, isPolicyDropReason, requestRateOf, errorRateOf, formatRate, displayVolume, groupAddonFlows, collapseInternetFlows, mergeFlowVolume, dedupeHTTPPairs, coverageLabel, latencyWeightOf, endpointPair, selectionRawPairs, mergeRawPairs, graphEndpoint, graphSize, parseFocus, focusParam, focusId, touchesFocus, focusNeighborhood, endpointSummaries, searchEndpoints, namespaceSummaries, namespaceOverBudget, hasStatusData, connectionRows, selectionMatch, edgeCarriesPort, edgesOnPort, mergedEdgePort, mergeEdgePortInto, portLabel, selectedEdgeMatcher, verdictChoices, warningRetries, warningBannerTitle, emptyWarningHeadline, protocolLabel, type GraphFlow } from './trafficFilters'
 
 describe('matchesStatusRanges', () => {
   it('does not filter when nothing is selected', () => {
@@ -51,6 +51,15 @@ describe('isRateBasedSource', () => {
     expect(isRateBasedSource('caretta')).toBe(false)
     expect(isRateBasedSource(undefined)).toBe(false)
     expect(isRateBasedSource('')).toBe(false)
+  })
+})
+
+describe('reportsVolumeCounts', () => {
+  it('is false only for Caretta, which reports bytes alone', () => {
+    expect(reportsVolumeCounts('caretta')).toBe(false)
+    expect(reportsVolumeCounts('hubble')).toBe(true)
+    expect(reportsVolumeCounts('beyla')).toBe(true)
+    expect(reportsVolumeCounts(undefined)).toBe(true)
   })
 })
 
@@ -969,5 +978,20 @@ describe('likely-overlay edges in a selection', () => {
     const record = (f: AggregatedFlow) => ({ ...f, lastSeen: '2025-01-01T00:00:00Z' }) as unknown as TrafficFlow
     expect(on(record(tcp))).toBe(true)
     expect(on(record(overlay))).toBe(false)
+  })
+})
+
+describe('connectionRows', () => {
+  const row = (name: string, connections: number, bytesSent: number, bytesRecv: number): AggregatedFlow => ({
+    source: { namespace: 'shop', name: 'app', kind: 'Deployment' },
+    destination: { namespace: 'data', name, kind: 'Deployment' },
+    protocol: 'tcp', port: 5432, flowCount: 1, connections, bytesSent, bytesRecv, lastSeen: '',
+  })
+
+  it('orders zero-count bytes-only edges by total bytes descending', () => {
+    const small = row('small', 0, 100, 50)
+    const large = row('large', 0, 1000, 500)
+    const medium = row('medium', 0, 400, 200)
+    expect(connectionRows([small, medium, large]).map(f => f.destination.name)).toEqual(['large', 'medium', 'small'])
   })
 })

@@ -26,7 +26,7 @@ import { getNamespaceColor } from '../../utils/traffic-colors'
 import { Tooltip } from '../ui/Tooltip'
 import { TrafficData } from './TrafficData'
 import { describeTrafficNode } from './traffic-export'
-import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
+import { dataByProtocol, protocolsOf, throughputLabel, totalDataByProtocol, protocolName, isRateBasedSource, reportsVolumeCounts, isExternalKind, requestRateOf, errorRateOf, formatRate, formatConnections, formatVolume, MAX_VISIBLE_PORTS, displayVolume, latencyWeightOf, edgesOnPort, protocolLabel, portLabel, type TrafficFocus } from './trafficFilters'
 
 // ELK is 1.5 MB; load it with the first traffic layout, not with the app.
 let elkPromise: Promise<ELK> | null = null
@@ -449,6 +449,7 @@ function DetailsPanel({
   onFocus,
   flows,
   isRateBased,
+  hasVolumeCounts,
 }: {
   selection: Selection
   onClose: () => void
@@ -457,6 +458,7 @@ function DetailsPanel({
   // True for sources that measure a rate rather than counting connections —
   // Istio and Beyla both do. Changes the wording and the /s suffix.
   isRateBased: boolean
+  hasVolumeCounts: boolean
 }) {
   if (!selection) return null
 
@@ -680,7 +682,7 @@ function DetailsPanel({
                         .map(([proto, count]) => (
                           <span key={proto} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-theme-bg text-theme-text-secondary">
                             <span className="font-medium">{proto}</span>
-                            {!(isRateBased && !count) && <span className="text-theme-text-tertiary">{formatVolume(count, isRateBased)}{isRateBased ? '/s' : ''}</span>}
+                            {!((isRateBased || !hasVolumeCounts) && !count) &&<span className="text-theme-text-tertiary">{formatVolume(count, isRateBased)}{isRateBased ? '/s' : ''}</span>}
                           </span>
                         ))}
                     </div>
@@ -875,10 +877,10 @@ function DetailsPanel({
                       : protocolLabel(edgeData.flow?.l7Protocol && protocolName(edgeData.flow.l7Protocol), protocolName(edgeData.protocol))}
                   </div>
                 </div>
-                {(!isRateBased || edgeData.connections > 0) && (
-                  // A rate-based source reports no request rate for traffic with no
-                  // HTTP, and "0/s" beside a data figure in megabytes reads as "no
-                  // traffic" rather than "not measured".
+                {(edgeData.connections > 0 || (!isRateBased && !(edgeData.flow && (edgeData.flow.bytesSent > 0 || edgeData.flow.bytesRecv > 0)))) && (
+                  // Rate-based sources and bytes-only sources (like Caretta) report
+                  // no count here; showing "0" beside megabytes of Data reads as no
+                  // traffic rather than unmeasured count.
                   <div className="p-2 rounded bg-theme-elevated">
                     <div className="text-theme-text-tertiary">{isRateBased ? 'Request Rate' : 'Connections'}</div>
                     <div className="text-theme-text-primary font-medium">
@@ -1162,6 +1164,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
   // Beyla is rate-based too: its Connections field carries requests per second,
   // not a connection count, so it needs the same label Istio gets.
   const isRateBased = isRateBasedSource(trafficSource)
+  const hasVolumeCounts = reportsVolumeCounts(trafficSource)
   const connLabel = isRateBased ? 'req/s' : 'conn'
   const [layoutedNodes, setLayoutedNodes] = useState<Node<TrafficNodeData>[]>([])
   const [layoutedEdges, setLayoutedEdges] = useState<Edge[]>([])
@@ -1405,10 +1408,9 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       const errorLabel = hasErrors
         ? ` · ${isRateBased ? `${formatRate(errorRateOf(flow))} err/s` : `${formatConnections(flow.errorCount ?? 0)} err`}`
         : ''
-      // A source that measures rates has no count for an edge with no requests on
-      // it — a plain TCP conversation, or one whose direction is unknown. Printing
-      // "0/s" there reads as no traffic, on an edge that may be carrying megabytes.
-      const bytesOnly = isRateBased && !flow.connections
+      // Sources that measure only bytes on TCP edges (Istio TCP, Beyla TCP,
+      // Caretta) report connections=0; draw throughput rather than "0".
+      const bytesOnly = !flow.connections && (isRateBased || !hasVolumeCounts)
       const countLabel = bytesOnly ? '' : connStr
       const throughput = bytesOnly ? throughputLabel(flow, windowSeconds) : ''
       const edgeLabel = [throughput || l7Label + countLabel, latencyLabel, errorLabel]
@@ -1465,7 +1467,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       addonGroupEdge, // Pass this for adding after group is created
       addonGroupOutEdge, // Pass this for adding group → kubernetes edge
     }
-  }, [flows, hotPathThreshold, showNamespaceGroups, serviceCategories, addonMode, isRateBased, connLabel, windowSeconds])
+  }, [flows, hotPathThreshold, showNamespaceGroups, serviceCategories, addonMode, isRateBased, hasVolumeCounts, connLabel, windowSeconds])
 
   // Apply ELK layout
   const applyLayout = useCallback(async (claim: () => boolean) => {
@@ -1604,7 +1606,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: 'addon-group',
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || !hasVolumeCounts) && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,
@@ -1638,7 +1640,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
           target: targetId,
           type: 'smoothstep',
           animated: isHotEdge,
-          label: isRateBased && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
+          label: (isRateBased || !hasVolumeCounts) && !connections ? throughputLabel(groupFlow, windowSeconds) : isRateBased ? `${formatRate(displayVolume(groupFlow, isRateBased))}/s` : formatConnections(connections),
           labelBgStyle: {
             fill: '#581c87', // purple-900
             fillOpacity: 0.9,
@@ -1680,7 +1682,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
       setLayoutedEdges(rawEdges)
       setElkUnavailable(false)
     }
-  }, [rawNodes, rawEdges, addonMode, addonGroupEdge, addonGroupOutEdge, hotPathThreshold, isRateBased, windowSeconds])
+  }, [rawNodes, rawEdges, addonMode, addonGroupEdge, addonGroupOutEdge, hotPathThreshold, isRateBased, hasVolumeCounts, windowSeconds])
 
   // Run layout when flows change. Runs install their results in the order
   // they started, so a fast-changing graph still lands each layout instead of
@@ -1842,6 +1844,7 @@ export function TrafficGraph({ flows, hotPathThreshold = 0, showNamespaceGroups 
             : undefined}
           flows={flows}
           isRateBased={isRateBased}
+          hasVolumeCounts={hasVolumeCounts}
         />
       )}
     </div>

@@ -15,6 +15,8 @@ import {
 interface TrafficConnectionsTableProps {
   flows: AggregatedFlow[]
   isRateBased: boolean
+  /** False when the source exports only byte volume without connection counts (Caretta). */
+  hasVolumeCounts?: boolean
   selection: TrafficGraphSelection | null
   onSelect: (selection: TrafficGraphSelection | null) => void
   onFocus: (focus: TrafficFocus) => void
@@ -57,7 +59,7 @@ function selectedRows(rows: GraphFlow[], selection: TrafficGraphSelection | null
  * the problems are comes first. Selecting a row loads its records into the
  * flow list, as selecting an edge does; a name narrows the view to it.
  */
-export function TrafficConnectionsTable({ flows, isRateBased, selection, onSelect, onFocus, focusedId }: TrafficConnectionsTableProps) {
+export function TrafficConnectionsTable({ flows, isRateBased, hasVolumeCounts = true, selection, onSelect, onFocus, focusedId }: TrafficConnectionsTableProps) {
   const rows = useMemo(() => connectionRows(flows), [flows])
   const selected = useMemo(() => selectedRows(rows, selection), [rows, selection])
   const showStatus = useMemo(() => flows.some(hasStatusData), [flows])
@@ -137,7 +139,7 @@ export function TrafficConnectionsTable({ flows, isRateBased, selection, onSelec
                 {isExternalKind(flow.destination.kind) && <span className="ml-1 text-theme-text-tertiary">ext</span>}
               </span>
               <span className="text-right tabular-nums text-theme-text-secondary">
-                {isRateBased && !flow.connections ? '—' : isRateBased ? formatRate(displayVolume(flow, true)) : flow.connections.toLocaleString()}
+                {(isRateBased || !hasVolumeCounts) && !flow.connections ? '—' : isRateBased ? formatRate(displayVolume(flow, true)) : flow.connections.toLocaleString()}
               </span>
               {showData && (
                 <span className="text-right tabular-nums text-theme-text-secondary">
