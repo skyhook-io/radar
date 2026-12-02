@@ -12,6 +12,13 @@ import (
 	"time"
 
 	"github.com/google/go-containerregistry/pkg/authn"
+	"github.com/google/go-containerregistry/pkg/name"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	ggcrtypes "github.com/google/go-containerregistry/pkg/v1/types"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -518,4 +525,143 @@ func TestTunnelModeTreatsRegistryPolicyAsShared(t *testing.T) {
 		t.Fatal("authenticated tunnel request must disable RadarCredentials without user")
 	}
 	_ = runtime.Object(dep)
+}
+
+func pushTestMultiArchIndex(t *testing.T, host, repo, tag string, amdLabels, armLabels map[string]string) string {
+	t.Helper()
+	makeChild := func(arch string, labels map[string]string) v1.Image {
+		img, err := random.Image(64, 1)
+		if err != nil {
+			t.Fatalf("random.Image: %v", err)
+		}
+		cfg, err := img.ConfigFile()
+		if err != nil {
+			t.Fatalf("ConfigFile: %v", err)
+		}
+		cfg = cfg.DeepCopy()
+		cfg.OS = "linux"
+		cfg.Architecture = arch
+		cfg.Created = v1.Time{Time: time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)}
+		cfg.Config.Labels = labels
+		img, err = mutate.ConfigFile(img, cfg)
+		if err != nil {
+			t.Fatalf("mutate.ConfigFile: %v", err)
+		}
+		return mutate.MediaType(img, ggcrtypes.OCIManifestSchema1)
+	}
+	amdImg := makeChild("amd64", amdLabels)
+	armImg := makeChild("arm64", armLabels)
+	idx := mutate.AppendManifests(
+		mutate.IndexMediaType(empty.Index, ggcrtypes.OCIImageIndex),
+		mutate.IndexAddendum{
+			Add:        amdImg,
+			Descriptor: v1.Descriptor{MediaType: ggcrtypes.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "amd64"}},
+		},
+		mutate.IndexAddendum{
+			Add:        armImg,
+			Descriptor: v1.Descriptor{MediaType: ggcrtypes.OCIManifestSchema1, Platform: &v1.Platform{OS: "linux", Architecture: "arm64"}},
+		},
+	)
+	ref, err := name.ParseReference(host+"/"+repo+":"+tag, name.Insecure)
+	if err != nil {
+		t.Fatalf("ParseReference: %v", err)
+	}
+	if err := remote.WriteIndex(ref, idx); err != nil {
+		t.Fatalf("remote.WriteIndex: %v", err)
+	}
+	d, err := idx.Digest()
+	if err != nil {
+		t.Fatalf("idx.Digest: %v", err)
+	}
+	return host + "/" + repo + "@" + d.String()
+}
+
+func TestRunningCodeResolver_PlatformIndependentHistoryOnly(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+
+	revA := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	revB := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	revSame := "cccccccccccccccccccccccccccccccccccccccc"
+
+	disagreeDigest := pushTestMultiArchIndex(t, host, "acme/multi-disagree", "v1",
+		map[string]string{"org.opencontainers.image.source": "https://github.com/acme/api", "org.opencontainers.image.revision": revA},
+		map[string]string{"org.opencontainers.image.source": "https://github.com/acme/api", "org.opencontainers.image.revision": revB},
+	)
+	agreeDigest := pushTestMultiArchIndex(t, host, "acme/multi-agree", "v2",
+		map[string]string{"org.opencontainers.image.source": "https://github.com/acme/api", "org.opencontainers.image.revision": revSame},
+		map[string]string{"org.opencontainers.image.source": "https://github.com/acme/api", "org.opencontainers.image.revision": revSame},
+	)
+
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "node-amd64"},
+		Status:     corev1.NodeStatus{NodeInfo: corev1.NodeSystemInfo{OperatingSystem: "linux", Architecture: "amd64"}},
+	}
+	useTestResourceCache(t, fake.NewClientset(node))
+	cache := k8s.GetResourceCache()
+
+	makeSnap := func(podName, image, digest string) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: podName},
+			Spec: corev1.PodSpec{
+				NodeName:   "node-amd64",
+				Containers: []corev1.Container{{Name: "api", Image: image}},
+			},
+			Status: corev1.PodStatus{
+				Phase: corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{
+					Name:    "api",
+					Image:   image,
+					ImageID: "docker-pullable://" + digest,
+					State:   corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
+				}},
+			},
+		}
+	}
+
+	resolver := newRunningCodeSourceResolver(false, false, false)
+	sides, err := resolver(context.Background(), k8s.RunningCodeJob{
+		Cache:      cache,
+		Root:       k8s.RunningCodeRoot{Group: "apps", Kind: "Deployment", APIVersion: "apps/v1", Namespace: "prod", Name: "api", UID: "dep-1"},
+		Container:  "api",
+		OldDigests: []string{disagreeDigest},
+		NewDigest:  agreeDigest,
+		Images: map[string]string{
+			disagreeDigest: host + "/acme/multi-disagree:v1",
+			agreeDigest:    host + "/acme/multi-agree:v2",
+		},
+		Snapshots: map[string]*corev1.Pod{
+			disagreeDigest: makeSnap("api-1", host+"/acme/multi-disagree:v1", disagreeDigest),
+			agreeDigest:    makeSnap("api-2", host+"/acme/multi-agree:v2", agreeDigest),
+		},
+		ObservedAt: time.Now().UTC(),
+	})
+	if err != nil {
+		t.Fatalf("resolver error: %v", err)
+	}
+
+	disagree := sides[disagreeDigest]
+	if disagree.Revision != nil || disagree.Repository != nil || disagree.Unknown != images.SourceUnknownPlatformUnknown {
+		t.Fatalf("disagreeing multi-arch index must store platform_unknown without commit, got %+v", disagree)
+	}
+
+	agree := sides[agreeDigest]
+	if agree.Revision == nil || agree.Revision.Value != revSame || agree.Unknown != "" {
+		t.Fatalf("agreeing multi-arch index should resolve commit %s, got %+v", revSame, agree)
+	}
+
+	// Even after a Node-aware /source read caches the amd64 child of disagreeDigest,
+	// CachedSource for rebuilt history must not expose that platform-specific child.
+	_ = images.DefaultSourceReader(false).Read(context.Background(), images.SourceRequest{
+		Pods: []*corev1.Pod{makeSnap("api-node", host+"/acme/multi-disagree:v1", disagreeDigest)},
+		Platform: func(string) (v1.Platform, bool) {
+			return v1.Platform{OS: "linux", Architecture: "amd64"}, true
+		},
+	})
+	cachedSource := newRunningCodeCachedSource(false, false, false)
+	if side, ok := cachedSource(context.Background(), cache, "prod", &corev1.PodSpec{}, disagreeDigest); ok {
+		t.Fatalf("CachedSource must not leak a Node-platform-selected child into history, got %+v", side)
+	}
+	if side, ok := cachedSource(context.Background(), cache, "prod", &corev1.PodSpec{}, agreeDigest); !ok || side.Revision == nil || side.Revision.Value != revSame {
+		t.Fatalf("CachedSource should still answer platform-independent agreeing index, got %+v (ok=%v)", side, ok)
+	}
 }

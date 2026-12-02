@@ -343,6 +343,7 @@ type sourceFetchResult struct {
 	provenanceFailureReason string
 	resolvedPlatform        v1.Platform
 	platformResolved        bool
+	platformSpecific        bool
 	failureReason           string
 	blockedPrivateHost      bool
 	skipped                 bool
@@ -1010,7 +1011,7 @@ func (r *SourceReader) CachedSource(ctx context.Context, specImage string, acces
 	slices.Sort(keys)
 	var hits []sourceFetchResult
 	for _, key := range keys {
-		if res, hit := r.getCachedLocked(key); hit && !res.skipped && res.failureReason == "" {
+		if res, hit := r.getCachedLocked(key); hit && !res.skipped && res.failureReason == "" && !res.platformSpecific {
 			hits = append(hits, res)
 		}
 	}
@@ -1582,7 +1583,9 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 			failureReason:    SourceUnknownPlatformUnknown,
 		}, false, false, nil
 	case platformSelectMultiple:
-		return r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, ref, idx, idxManifest.Manifests, sel.candidates)
+		res, provRL, provInt, err := r.fetchMultiArchAgreement(ctx, lookupCtx, cancelLookup, ref, idx, idxManifest.Manifests, sel.candidates)
+		res.platformSpecific = sel.platformSpecific
+		return res, provRL, provInt, err
 	}
 
 	childDesc := sel.descriptor
@@ -1604,6 +1607,7 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 	if f, _ := ctx.Value(inflightFetchKey{}).(*inflightSourceFetch); f != nil {
 		partial := derivedFromConfig(cfg, nil, ProvenanceUnreadable)
 		partial.provenanceFailureReason = SourceUnknownBudgetExhausted
+		partial.platformSpecific = sel.platformSpecific
 		if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
 			partial.resolvedPlatform = resolvedPlatform
 			partial.platformResolved = true
@@ -1617,6 +1621,7 @@ func (r *SourceReader) fetchImageSource(ctx context.Context, ref name.Reference,
 
 	res := derivedFromConfig(cfg, prov, provStatus)
 	res.provenanceFailureReason = provenanceFailureReason(provStatus, provRateLimited, provInterrupted)
+	res.platformSpecific = sel.platformSpecific
 	if platformAssumed && platformKnown && resolvedPlatform.OS != "" && resolvedPlatform.Architecture != "" {
 		res.resolvedPlatform = resolvedPlatform
 		res.platformResolved = true
@@ -1968,6 +1973,7 @@ type platformSelection struct {
 	descriptor       v1.Descriptor
 	resolvedPlatform v1.Platform
 	platformKnown    bool
+	platformSpecific bool
 	candidates       []v1.Descriptor
 }
 
@@ -2039,8 +2045,9 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 	}
 	if len(matches) > 1 {
 		return platformSelection{
-			kind:       platformSelectMultiple,
-			candidates: matches,
+			kind:             platformSelectMultiple,
+			candidates:       matches,
+			platformSpecific: len(runnable) > len(matches),
 		}
 	}
 	d := matches[0]
@@ -2049,6 +2056,7 @@ func selectPlatformDescriptor(manifests []v1.Descriptor, target v1.Platform, pla
 		descriptor:       d,
 		resolvedPlatform: *d.Platform,
 		platformKnown:    true,
+		platformSpecific: len(runnable) > 1,
 	}
 }
 

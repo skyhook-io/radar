@@ -4,7 +4,6 @@ import (
 	"context"
 
 	"github.com/google/go-containerregistry/pkg/name"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -87,15 +86,14 @@ func newRunningCodeSourceResolver(authEnabled, inCluster, sharedListener bool) f
 			return k8s.RunningCodeSides{}, nil
 		}
 
-		platformFor := func(nodeName string) (v1.Platform, bool) {
-			return cachedNodePlatform(job.Cache, nodeName)
-		}
-
+		// Shared history rows are readable without list nodes, so resolve
+		// without a Node platform: a commit is recorded only when it is
+		// platform-independent (single-platform image, or all index children agree).
 		reader := images.DefaultSourceReader(inCluster)
 		read := func(pods []*corev1.Pod) []images.ImageSource {
 			return reader.Read(ctx, images.SourceRequest{
 				Pods:                pods,
-				Platform:            platformFor,
+				Platform:            nil,
 				StrictAddressPolicy: strictPolicy,
 				Access: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
 					if reqCtx.Err() != nil {
