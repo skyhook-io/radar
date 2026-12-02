@@ -1,10 +1,10 @@
 import { createContext, useContext } from 'react'
 import { clsx } from 'clsx'
-import { Flame, Globe } from 'lucide-react'
+import { Flame, Globe, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { WithTooltip } from '../ui/Tooltip'
-import { Badge, type BadgeSeverity } from '@skyhook-io/k8s-ui/components/ui/Badge'
-import { CertaintyGlyph, gapReasonText, VULN_SEVERITY_BADGE, VULN_SEVERITY_BAR, VULN_SEVERITY_TEXT, type Certainty } from '@skyhook-io/k8s-ui'
+import { Tooltip, WithTooltip } from '../ui/Tooltip'
+import { Badge } from '@skyhook-io/k8s-ui/components/ui/Badge'
+import { CertaintyGlyph, gapReasonText, VULN_SEVERITY_BAR, VULN_SEVERITY_TEXT, type Certainty } from '@skyhook-io/k8s-ui'
 import { SEVERITY_TEXT } from '@skyhook-io/k8s-ui/utils/badge-colors'
 import type {
   ExposedWorkload,
@@ -60,13 +60,18 @@ export function imageParts(ref: string): { name: string; path: string } {
   return slash < 0 ? { name: bare, path: '' } : { name: bare.slice(slash + 1), path: bare.slice(0, slash) }
 }
 
-/** An image's name and tag, with the full reference on hover. */
-export function ImageName({ image, className }: { image: string; className?: string }) {
+/**
+ * An image's name and tag, with the full reference on hover, and the
+ * scanned digest under it when there is one: rows leave the digest out.
+ */
+export function ImageName({ image, digest, className }: { image: string; digest?: string; className?: string }) {
   const { name } = imageParts(image)
+  const label = <span className={clsx('truncate font-mono', className)}>{name}</span>
+  if (!digest || image.includes(digest)) return <WithTooltip tip={image}>{label}</WithTooltip>
   return (
-    <WithTooltip tip={image}>
-      <span className={clsx('truncate font-mono', className)}>{name}</span>
-    </WithTooltip>
+    <Tooltip content={<span className="flex flex-col gap-0.5"><span>{image}</span><span className="opacity-80">{digest}</span></span>} delay={300}>
+      {label}
+    </Tooltip>
   )
 }
 
@@ -91,11 +96,15 @@ export function SeverityCounts({ counts }: { counts: VulnerabilityCounts }) {
   )
 }
 
-// fromScore: the scanner gave no severity; Radar rated the CVSS score.
-export function SeverityBadge({ severity, fromScore, score }: { severity: VulnerabilitySeverity; fromScore?: boolean; score?: number }) {
+/**
+ * A severity in a table cell: its word in the severity's colour, no pill,
+ * so the colour that decides priority stands out from the marks around it.
+ * fromScore: the scanner gave no severity; Radar rated the CVSS score.
+ */
+export function SeverityText({ severity, fromScore, score }: { severity: VulnerabilitySeverity; fromScore?: boolean; score?: number }) {
   const label = SEVERITIES.find((s) => s.key === severity)?.label ?? 'Unknown'
-  const badge = <span className={clsx('badge-sm w-fit justify-self-start border', VULN_SEVERITY_BADGE[upper(severity)])}>{label}</span>
-  return fromScore ? <WithTooltip tip={`Trivy gave no severity; rated from its CVSS score${score !== undefined ? ` (${score.toFixed(1)})` : ''}`}>{badge}</WithTooltip> : badge
+  const text = <span className={clsx('w-fit justify-self-start text-xs font-medium', VULN_SEVERITY_TEXT[upper(severity)], fromScore && 'underline decoration-dotted underline-offset-2')}>{label}</span>
+  return fromScore ? <WithTooltip tip={`Trivy gave no severity; rated from its CVSS score${score !== undefined ? ` (${score.toFixed(1)})` : ''}`}>{text}</WithTooltip> : text
 }
 
 /**
@@ -206,48 +215,34 @@ export function ExposedMark({ exposed, tip }: { exposed?: ExposedWorkload; tip?:
   )
 }
 
-/**
- * Up to `shown` distinct workload names for a collapsed row, exposed ones
- * first, and how many more names there are. When `marked` says which
- * workloads carry a risk mark, the first of them is named too, so the row's
- * marks and exposure each have a name beside them.
- */
-export function summaryNames(workloads: VulnerabilityWorkloadRef[], exposure?: ExposureLookup, shown = 2, marked?: (w: VulnerabilityWorkloadRef) => boolean): { names: { name: string; exposed?: ExposedWorkload }[]; rest: number } {
-  const byName = new Map<string, { exposed?: ExposedWorkload; marked: boolean }>()
-  for (const w of workloads) {
-    const exposed = routesFor(exposure, w)
-    const prev = byName.get(w.name)
-    byName.set(w.name, { exposed: prev?.exposed ?? exposed, marked: !!prev?.marked || !!marked?.(w) })
-  }
-  const all = [...byName].map(([name, n]) => ({ name, ...n }))
-  const ordered = [...all.filter((n) => n.exposed), ...all.filter((n) => !n.exposed)]
-  const names = ordered.slice(0, shown)
-  // Every name fits when the list isn't full, the marked one included; else
-  // it takes the last place, after the exposed names ahead of it.
-  const firstMarked = ordered.find((n) => n.marked)
-  if (firstMarked && names.length > 0 && !names.some((n) => n.marked)) names[names.length - 1] = firstMarked
-  return { names: names.map(({ name, exposed }) => ({ name, exposed })), rest: Math.max(0, ordered.length - names.length) }
+const workloadKey = (w: VulnerabilityWorkloadRef) => `${w.group}/${w.kind}/${w.namespace}/${w.name}`
+
+/** The distinct workloads in a list of workload containers. */
+export function distinctWorkloads(workloads: VulnerabilityWorkloadRef[]): VulnerabilityWorkloadRef[] {
+  return [...new Map(workloads.map((w) => [workloadKey(w), w])).values()]
 }
 
-/** "checkout, worker +4" for a list of workloads, each named once, exposed ones first with the mark. */
-export function WorkloadSummary({ workloads, exposure, suffix }: { workloads: VulnerabilityWorkloadRef[]; exposure?: ExposureLookup; suffix?: string }) {
-  const risk = useContext(RiskContext)
-  const { names, rest } = summaryNames(workloads, exposure, 2, risk && ((w) => isMarked(risk.lookup.get(riskKey(w))?.factors, risk.selected)))
-  return (
-    <span className="flex min-w-0 items-baseline text-theme-text-secondary">
-      <span className="truncate">
-        {names.map((n, i) => (
-          <span key={n.name}>
-            {i > 0 && ', '}
-            {n.exposed && <span className="mr-1 inline-flex align-[-1px]"><ExposedMark exposed={n.exposed} /></span>}
-            {n.name}
-          </span>
-        ))}
-        {rest > 0 && ` +${rest}`}
-        {suffix}
-      </span>
-    </span>
-  )
+/**
+ * The names behind a row's workload count, for its tooltip: "web, worker
+ * and 4 more, in 2 namespaces". total is how many workloads the row counts,
+ * when the list is capped; capped says the list is cut short with no total.
+ * first names the workloads to lead with, so the row's exposure and risk
+ * badge each have a name in the list.
+ */
+export function workloadNamesTip(workloads: VulnerabilityWorkloadRef[], { total, capped = false, listed = 6, first = [] }: { total?: number; capped?: boolean; listed?: number; first?: ((w: VulnerabilityWorkloadRef) => boolean)[] } = {}): string | undefined {
+  const distinct = distinctWorkloads(workloads)
+  if (distinct.length === 0) return undefined
+  const rank = (w: VulnerabilityWorkloadRef) => {
+    const i = first.findIndex((f) => f(w))
+    return i < 0 ? first.length : i
+  }
+  const all = distinct.map((w, i) => ({ w, i })).sort((a, b) => rank(a.w) - rank(b.w) || a.i - b.i).map(({ w }) => w)
+  const names = all.slice(0, listed).map((w) => w.name)
+  const more = (total ?? all.length) - names.length
+  const named = more > 0 ? `${names.join(', ')} and ${more} more` : capped ? `${names.join(', ')} and more` : listWords(names)
+  const namespaces = distinctNamespaces(all)
+  const partial = capped || (total !== undefined && total > all.length)
+  return `${named}, in ${partial ? 'at least ' : ''}${namespaces} ${namespaces === 1 ? 'namespace' : 'namespaces'}`
 }
 
 /**
@@ -265,10 +260,9 @@ export function exposedCountTip(exposed: ExposedWorkload[], exposedTotal: number
 }
 
 /**
- * "3 exposed" with the mark, under a row's workload count ("1 exposed
- * workload" where the row counts containers);
- * "Exposure unknown" when none is known exposed but some may be; nothing
- * otherwise.
+ * "3 exposed" with the mark, after a row's workload count; "exposure
+ * unknown" when none is known exposed but some may be; nothing otherwise.
+ * workloads is the count beside it when exact, for the tooltip's "N of M".
  */
 export function ExposedCount({ exposed, total, workloads, unknown }: { exposed?: ExposedWorkload[]; total?: number; workloads?: number; unknown?: boolean }) {
   const Icon = EXPOSURE.icon
@@ -276,17 +270,15 @@ export function ExposedCount({ exposed, total, workloads, unknown }: { exposed?:
     if (!unknown) return null
     return (
       <WithTooltip tip={EXPOSURE.unknownTip}>
-        <span className="whitespace-nowrap text-xs text-theme-text-tertiary">{EXPOSURE.unknown}</span>
+        <span className="whitespace-nowrap text-xs text-theme-text-tertiary" tabIndex={0} aria-label={`${EXPOSURE.unknown}. ${EXPOSURE.unknownTip}`}>{EXPOSURE.unknown.toLowerCase()}</span>
       </WithTooltip>
     )
   }
   const tip = exposedCountTip(exposed ?? [], total, workloads)
-  // Under a workload count the total is already on screen, so the line
-  // says only how many are exposed; the tooltip says "N of M".
-  const text = workloads === undefined ? `${total} exposed ${total === 1 ? 'workload' : 'workloads'}` : `${total} exposed`
+  const text = `${total} exposed`
   return (
     <WithTooltip tip={tip}>
-      <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-theme-text-secondary" aria-label={tip}>
+      <span className="inline-flex items-center gap-1 whitespace-nowrap text-xs text-theme-text-secondary" tabIndex={0} aria-label={tip}>
         <Icon className="h-3 w-3 shrink-0" aria-hidden />
         {text}
       </span>
@@ -300,32 +292,27 @@ export function ExposedCount({ exposed, total, workloads, unknown }: { exposed?:
  * checks (Privileged container, Run as non-root, Host network/PID/IPC,
  * sensitive host path, runtime socket, privilege escalation, capabilities)
  * and claim no more than the Pod spec shows: with no UID set, the image's
- * USER decides, which Radar doesn't read, so the word is "may". Listed in
- * the order the risk filter and the marks use.
+ * USER decides, which Radar doesn't read, so the word is "may". Listed
+ * most serious first: the order the risk filter and the risk badge use.
  */
-export const RISK_FACTORS: Record<VulnerabilityRiskFactor, { label: string; tip: string; severity: BadgeSeverity }> = {
-  privileged: { label: 'Privileged', severity: 'alert', tip: 'Privileged mode gives a container every host capability, so compromising it reaches the node.' },
-  hostAccess: { label: 'Host access', severity: 'alert', tip: "Sharing the host's network, PID or IPC namespace, or mounting the container runtime socket or a sensitive host path, lets a compromised container reach the node." },
-  runsAsRoot: { label: 'Runs as root', severity: 'warning', tip: 'runAsUser is 0: a compromised process is root in its container.' },
-  mayRunAsRoot: { label: 'May run as root', severity: 'neutral', tip: "Nothing in the Pod spec rules root out (runAsNonRoot, or a non-root runAsUser), so the image's USER decides. Radar doesn't read the image's USER." },
-  dangerousCapabilities: { label: 'Dangerous capabilities', severity: 'warning', tip: 'Added capabilities such as SYS_ADMIN, NET_ADMIN or ALL give near-root powers; NET_RAW, SYS_PTRACE, MKNOD and DAC_OVERRIDE allow packet spoofing, process injection or device access. The same lists the capability checks use.' },
-  privilegeEscalation: { label: 'Allows privilege escalation', severity: 'neutral', tip: "allowPrivilegeEscalation isn't set to false, so a process can gain more privileges than its parent, through a setuid binary for example. Most specs leave it unset." },
-  hostPort: { label: 'Host port', severity: 'neutral', tip: "A container binds a port on the node's own address, so it answers there without a Service. The Exposed mark doesn't count host ports." },
+export const RISK_FACTORS: Record<VulnerabilityRiskFactor, { label: string; tip: string }> = {
+  privileged: { label: 'Privileged', tip: 'Privileged mode gives a container every host capability, so compromising it reaches the node.' },
+  hostAccess: { label: 'Host access', tip: "Sharing the host's network, PID or IPC namespace, or mounting the container runtime socket or a sensitive host path, lets a compromised container reach the node." },
+  runsAsRoot: { label: 'Runs as root', tip: 'runAsUser is 0: a compromised process is root in its container.' },
+  mayRunAsRoot: { label: 'May run as root', tip: "Nothing in the Pod spec rules root out (runAsNonRoot, or a non-root runAsUser), so the image's USER decides. Radar doesn't read the image's USER." },
+  dangerousCapabilities: { label: 'Dangerous capabilities', tip: 'Added capabilities such as SYS_ADMIN, NET_ADMIN or ALL give near-root powers; NET_RAW, SYS_PTRACE, MKNOD and DAC_OVERRIDE allow packet spoofing, process injection or device access. The same lists the capability checks use.' },
+  privilegeEscalation: { label: 'Allows privilege escalation', tip: "allowPrivilegeEscalation isn't set to false, so a process can gain more privileges than its parent, through a setuid binary for example. Most specs leave it unset." },
+  hostPort: { label: 'Host port', tip: "A container binds a port on the node's own address, so it answers there without a Service. The Exposed mark doesn't count host ports." },
 }
 
 export const RISK_ORDER = Object.keys(RISK_FACTORS) as VulnerabilityRiskFactor[]
 
 /**
- * The factors that always mark workloads. The others are common, so they
- * show as marks only while the risk filter selects them, and otherwise sit
- * behind a "+N" after the marks.
+ * The factors that always bring up the risk badge. The others are common,
+ * so they bring it up only while the risk filter selects them, and
+ * otherwise count in its "+N".
  */
 export const SERIOUS_RISKS: VulnerabilityRiskFactor[] = ['privileged', 'hostAccess', 'runsAsRoot']
-
-/** Whether a workload's factors include one that shows as a mark. */
-export function isMarked(factors: VulnerabilityRiskFactor[] | undefined, selected: ReadonlySet<VulnerabilityRiskFactor> | undefined): boolean {
-  return !!factors?.some((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
-}
 
 /** The answer's risky workloads by group/kind/namespace/name; any container of one matches. */
 export type RiskLookup = Map<string, RiskyWorkload>
@@ -348,46 +335,107 @@ export function useWorkloadRisk(w: RiskKey): RiskyWorkload | undefined {
   return useContext(RiskContext)?.lookup.get(riskKey(w))
 }
 
-/**
- * A row's or workload's risk factors as small badges, strongest first: the
- * serious three, and any the risk filter selects. Given the workload's
- * settings, each badge's tooltip names them in the checks' words; else it
- * says what the factor means. The rest follow as a quiet "+N" whose tooltip
- * names them, shown only after a badge: on its own it would sit on nearly
- * every row.
- */
-export function RiskMarks({ factors, settings, className }: { factors?: VulnerabilityRiskFactor[]; settings?: RiskyWorkload['settings']; className?: string }) {
-  const selected = useContext(RiskContext)?.selected
+/** The risk badge's words: its lead factor and how many more, or null for no badge. */
+export function riskBadgeLabel(factors: VulnerabilityRiskFactor[] | undefined, selected?: ReadonlySet<VulnerabilityRiskFactor>): string | null {
   const present = RISK_ORDER.filter((f) => factors?.includes(f))
-  const shown = present.filter((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
-  const rest = present.filter((f) => !shown.includes(f))
-  if (shown.length === 0) return null
-  const restTip = `Also: ${rest.map((f) => RISK_FACTORS[f].label).join(', ')}. Select one under Risk factors to mark it. The page menu shows that filter.`
+  const lead = present.find((f) => SERIOUS_RISKS.includes(f) || selected?.has(f))
+  if (!lead) return null
+  return present.length > 1 ? `${RISK_FACTORS[lead].label} +${present.length - 1}` : RISK_FACTORS[lead].label
+}
+
+/**
+ * A row's or workload's risk factors as one small gray badge: the most
+ * serious factor and a count of the rest, "Privileged +2". Only a serious
+ * factor, or one the risk filter selects, brings it up: the common ones
+ * alone would put it on nearly every row. Its tooltip lists every factor,
+ * in the checks' words when the workload's settings are given, else with
+ * what the factor means.
+ */
+export function RiskBadge({ factors, settings, className }: { factors?: VulnerabilityRiskFactor[]; settings?: RiskyWorkload['settings']; className?: string }) {
+  const selected = useContext(RiskContext)?.selected
+  const label = riskBadgeLabel(factors, selected)
+  if (!label) return null
+  const lines = RISK_ORDER.filter((f) => factors?.includes(f)).map((f) => {
+    const { label: name, tip } = RISK_FACTORS[f]
+    const said = (settings ?? []).filter((s) => s.factor === f).map((s) => s.message)
+    return { f, name, text: said.length > 0 ? `${said.join('. ')}. ${tip}` : tip }
+  })
+  const text = `Risk factors: ${lines.map((l) => `${l.name}: ${l.text}`).join(' ')}`
   return (
-    <span className={clsx('inline-flex flex-wrap items-center gap-1', className)}>
-      {shown.map((f) => {
-        const { label, tip, severity } = RISK_FACTORS[f]
-        const said = (settings ?? []).filter((s) => s.factor === f).map((s) => s.message)
-        const text = said.length > 0 ? `${said.join('. ')}. ${tip}` : `${label}: ${tip}`
-        return (
-          <WithTooltip key={f} tip={text}>
-            <span className="inline-flex shrink-0 font-sans" tabIndex={0} aria-label={text}><Badge severity={severity} size="sm">{label}</Badge></span>
-          </WithTooltip>
-        )
-      })}
-      {rest.length > 0 && (
-        <WithTooltip tip={restTip}>
-          <span className="shrink-0 text-xs text-theme-text-tertiary" tabIndex={0} aria-label={restTip}>+{rest.length}</span>
-        </WithTooltip>
-      )}
-    </span>
+    <Tooltip
+      delay={300}
+      content={
+        <ul className="flex flex-col gap-1.5">
+          {lines.map((l) => <li key={l.f}><span className="font-medium">{l.name}:</span> {l.text}</li>)}
+        </ul>
+      }
+    >
+      <span className={clsx('inline-flex min-w-0 shrink-0 font-sans', className)} tabIndex={0} aria-label={text}>
+        <Badge severity="neutral" size="sm" className="min-w-0 whitespace-nowrap">
+          <ShieldAlert className="h-3 w-3" aria-hidden />
+          <span className="truncate">{label}</span>
+        </Badge>
+      </span>
+    </Tooltip>
   )
 }
 
-/** A workload's marks, from the view's lookup. */
-export function WorkloadRiskMarks({ workload, className }: { workload: RiskKey; className?: string }) {
+/** A workload's risk badge, from the view's lookup. */
+export function WorkloadRiskBadge({ workload, className }: { workload: RiskKey; className?: string }) {
   const risk = useWorkloadRisk(workload)
-  return risk ? <RiskMarks factors={risk.factors} settings={risk.settings} className={className} /> : null
+  return risk ? <RiskBadge factors={risk.factors} settings={risk.settings} className={className} /> : null
+}
+
+/**
+ * A row's workloads on one line: how many, how many of them are exposed,
+ * and its risk badge, "6 · 4 exposed". The names are on the count's
+ * tooltip, exposed and badged workloads first, and in the expanded row.
+ * total is the row's workload count; without one the count is read from
+ * the listed workloads, a floor when capped.
+ */
+export function WorkloadsCell({ workloads, total, capped = false, exposed, exposedTotal, exposureUnknown, riskFactors }: {
+  workloads: VulnerabilityWorkloadRef[]
+  total?: number
+  capped?: boolean
+  exposed?: ExposedWorkload[]
+  exposedTotal?: number
+  exposureUnknown?: boolean
+  riskFactors?: VulnerabilityRiskFactor[]
+}) {
+  const risk = useContext(RiskContext)
+  const exposedLookup = exposureLookup(exposed)
+  const names = workloadNamesTip(workloads, {
+    total,
+    capped,
+    first: [
+      (w) => !!routesFor(exposedLookup, w),
+      (w) => !!risk && riskBadgeLabel(risk.lookup.get(riskKey(w))?.factors, risk.selected) !== null,
+    ],
+  })
+  const atLeast = total === undefined && capped
+  const count = total ?? distinctWorkloads(workloads).length
+  const exposure = !!exposedTotal || !!exposureUnknown
+  const shown = `${atLeast ? '≥ ' : ''}${count}`
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-xs">
+      <WithTooltip tip={names}>
+        <span
+          className={clsx('font-mono font-medium tabular-nums text-theme-text-primary', names && 'underline decoration-dotted underline-offset-2')}
+          tabIndex={names ? 0 : undefined}
+          aria-label={names ? `${atLeast ? 'At least ' : ''}${count} ${count === 1 ? 'workload' : 'workloads'}: ${names}` : undefined}
+        >
+          {shown}
+        </span>
+      </WithTooltip>
+      {exposure && (
+        <>
+          <span aria-hidden className="text-theme-text-tertiary">·</span>
+          <ExposedCount exposed={exposed} total={exposedTotal} workloads={atLeast ? undefined : count} unknown={exposureUnknown} />
+        </>
+      )}
+      <RiskBadge factors={riskFactors} className="ml-0.5" />
+    </span>
+  )
 }
 
 /** Whether an exposure gap covers this namespace, so its routes are unknown. */

@@ -83,19 +83,19 @@ function render(path: string, withRisk = true, counts?: Parameters<typeof respon
   ))
 }
 
-const riskChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]')).find((b) => /^Risk/.test(b.textContent?.trim() ?? ''))
+const moreChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith('More filters'))
 const seriousChip = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-pressed]')).find((b) => b.textContent?.trim() === 'Serious risk')
 const menuButton = () => container.querySelector<HTMLButtonElement>('button[aria-label="More actions"]')
-const menuItem = (label: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('[role="menu"] [role^="menuitem"]')).find((b) => b.textContent === label)
-const showRiskFactors = () => {
-  act(() => menuButton()!.click())
-  act(() => menuItem('Show Risk factors filter')!.click())
+const openMore = () => act(() => moreChip()!.click())
+const riskLabels = () => {
+  const section = Array.from(document.body.querySelectorAll('[role="dialog"] p')).find((p) => p.textContent === 'Risk factors')?.parentElement
+  return section ? Array.from(section.querySelectorAll('label')).map((l) => l.textContent) : undefined
 }
-const pick = (label: string) => Array.from(document.body.querySelectorAll('label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+const pick = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
 const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
-const plus = (el: Element) => Array.from(el.querySelectorAll('[aria-label^="Also:"]')).map((m) => m.textContent)
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
-const marksIn = (el: Element) => Array.from(el.querySelectorAll('[aria-label]')).map((m) => m.textContent ?? '').filter((t) => ['Privileged', 'Host access', 'Runs as root', 'May run as root', 'Dangerous capabilities', 'Host port', 'Allows privilege escalation'].includes(t))
+// The one risk badge in an element: its words, or none.
+const badgesIn = (el: Element) => Array.from(el.querySelectorAll('[aria-label^="Risk factors:"]')).map((m) => m.textContent)
 
 beforeEach(() => {
   localStorage.clear()
@@ -111,24 +111,22 @@ afterEach(() => {
 })
 
 describe('risky Pod settings', () => {
-  it('filters through one checklist chip with a count per factor, kept in the URL', () => {
+  it('filters through the risk factors checklist in More filters, a count per factor, kept in the URL', () => {
     render('/checks/vulnerabilities?by=image&severity=critical')
-    // Optional: off until the page menu shows it.
-    expect(riskChip()).toBeUndefined()
-    showRiskFactors()
-    expect(riskChip()!.textContent).toBe('Risk factors')
-    act(() => riskChip()!.click())
-    const labels = Array.from(document.body.querySelectorAll('label')).map((l) => l.textContent)
-    expect(labels).toEqual(['Privileged(1)', 'Host access(0)', 'Runs as root(0)', 'May run as root(2)', 'Dangerous capabilities(0)', 'Allows privilege escalation(0)', 'Host port(1)'])
+    expect(moreChip()!.textContent).toBe('More filters')
+    openMore()
+    expect(riskLabels()).toEqual(['Privileged(1)', 'Host access(0)', 'Runs as root(0)', 'May run as root(2)', 'Dangerous capabilities(0)', 'Allows privilege escalation(0)', 'Host port(1)'])
     act(() => pick('Host port').click())
     expect(urlParams().get('risk')).toBe('hostPort')
     expect(urlParams().get('severity')).toBe('critical')
     expect(lastParams()).toMatchObject({ risk: ['hostPort'], severities: ['critical'] })
-    expect(riskChip()!.textContent).toBe('Risk: Host port')
+    expect(moreChip()!.textContent).toBe('More filters · 1')
     act(() => pick('Privileged').click())
     expect(urlParams().get('risk')).toBe('privileged,hostPort')
-    // Says what is selected, not the first of it.
-    expect(riskChip()!.textContent).toBe('Risk: 2 factors')
+    // The risk factors count as one filter.
+    expect(moreChip()!.textContent).toBe('More filters · 1')
+    act(() => pick('Fix available').click())
+    expect(moreChip()!.textContent).toBe('More filters · 2')
     expect(container.textContent).toMatch(/1 image match/)
     act(() => Array.from(container.querySelectorAll('button')).find((b) => b.textContent === 'Clear filters')!.click())
     expect(urlParams().has('risk')).toBe(false)
@@ -136,48 +134,60 @@ describe('risky Pod settings', () => {
     expect(vulnerabilitiesPath({ view: 'cve', risk: ['privileged', 'hostPort'] })).toBe('/vulnerabilities?view=cve&risk=privileged%2ChostPort')
   })
 
-  it('marks the serious factors, and puts the common ones behind +N', () => {
+  it('folds a row\'s factors into one gray badge: the most serious, and how many more', () => {
     render('/checks/vulnerabilities?by=image')
     const row = rows()[0]
-    expect(marksIn(row)).toEqual(['Privileged'])
-    expect(plus(row)).toEqual(['+2'])
+    expect(badgesIn(row)).toEqual(['Privileged +2'])
+    // Gray with a mark: never a status colour.
+    const badge = row.querySelector('[aria-label^="Risk factors:"] .badge-sm')!
+    expect(badge.className).toContain('text-theme-text-secondary')
+    expect(badge.querySelector('svg')).not.toBeNull()
+    // Its tooltip lists every factor, not only the one it names.
+    const label = row.querySelector('[aria-label^="Risk factors:"]')!.getAttribute('aria-label')!
+    expect(label).toContain('Privileged: ')
+    expect(label).toContain('May run as root: ')
+    expect(label).toContain('Host port: ')
     act(() => row.click())
     const items = Array.from(container.querySelectorAll('li'))
     const web = items.find((li) => li.textContent?.startsWith('web'))!
     const worker = items.find((li) => li.textContent?.startsWith('worker'))!
-    expect(marksIn(web)).toEqual(['Privileged'])
-    expect(plus(web)).toEqual(['+1'])
-    // Only common factors: no badge, and no lone +N.
-    expect(marksIn(worker)).toEqual([])
-    expect(plus(worker)).toEqual([])
+    expect(badgesIn(web)).toEqual(['Privileged +1'])
+    // Only common factors: no badge.
+    expect(badgesIn(worker)).toEqual([])
     // The tooltip says which container, in the check's words.
-    expect(web.querySelector('[aria-label^="Container \\"app\\" runs in privileged mode"]')).not.toBeNull()
+    expect(web.querySelector('[aria-label^="Risk factors:"]')!.getAttribute('aria-label')).toContain('Privileged: Container "app" runs in privileged mode. ')
   })
 
-  it('marks a common factor once the filter selects it', () => {
+  it('puts the risk badge on the one-line workloads cell', () => {
+    render('/checks/vulnerabilities?by=image')
+    const cell = rows()[0].querySelector('[aria-label^="2 workloads:"]')!.closest('span.flex')!
+    expect(badgesIn(cell)).toEqual(['Privileged +2'])
+  })
+
+  it('brings up the badge for a common factor once the filter selects it', () => {
     render('/checks/vulnerabilities?by=workload&risk=hostPort')
-    expect(rows().map(marksIn)).toEqual([['Privileged'], ['Host port']])
-    expect(plus(rows()[1])).toEqual(['+1'])
+    expect(rows().map(badgesIn)).toEqual([['Privileged +1'], ['Host port +1']])
   })
 
   const none = { privileged: 0, hostAccess: 0, runsAsRoot: 0, mayRunAsRoot: 0, dangerousCapabilities: 0, privilegeEscalation: 0, hostPort: 0 }
 
-  it('hides the chips when no workload in scope has a risk factor', () => {
-    localStorage.setItem('radar-vulnerability-filters', JSON.stringify({ risk: true }))
+  it('offers no risk filter when no workload in scope has a risk factor', () => {
     render('/checks/vulnerabilities?by=image', true, none)
-    expect(riskChip()).toBeUndefined()
+    openMore()
+    expect(riskLabels()).toBeUndefined()
     expect(seriousChip()).toBeUndefined()
   })
 
   it('still shows the checklist a link sets with other factors, whatever the counts', () => {
     render('/checks/vulnerabilities?by=image&risk=privileged', true, none)
-    expect(riskChip()!.textContent).toBe('Risk: Privileged')
+    expect(moreChip()!.textContent).toBe('More filters · 1')
+    openMore()
+    expect(pick('Privileged').checked).toBe(true)
     expect(seriousChip()).toBeUndefined()
   })
 
   it('turns the serious factors on and off with one chip, leaving the common ones out', () => {
     render('/checks/vulnerabilities?by=image&severity=critical&exposed=1')
-    expect(riskChip()).toBeUndefined()
     expect(seriousChip()!.getAttribute('aria-pressed')).toBe('false')
     act(() => seriousChip()!.click())
     expect(urlParams().get('risk')).toBe('privileged,hostAccess,runsAsRoot')
@@ -185,8 +195,8 @@ describe('risky Pod settings', () => {
     expect(urlParams().get('exposed')).toBe('1')
     expect(lastParams()).toMatchObject({ risk: ['privileged', 'hostAccess', 'runsAsRoot'] })
     expect(seriousChip()!.getAttribute('aria-pressed')).toBe('true')
-    // Its own selection doesn't bring the checklist in.
-    expect(riskChip()).toBeUndefined()
+    // Its own selection doesn't count in More filters: the chip shows it.
+    expect(moreChip()!.textContent).toBe('More filters')
     act(() => seriousChip()!.click())
     expect(urlParams().has('risk')).toBe(false)
   })
@@ -194,9 +204,8 @@ describe('risky Pod settings', () => {
   it('is on exactly when the URL selects the serious factors and nothing else', () => {
     render('/checks/vulnerabilities?by=image&risk=runsAsRoot,privileged,hostAccess')
     expect(seriousChip()!.getAttribute('aria-pressed')).toBe('true')
-    showRiskFactors()
-    expect(riskChip()!.textContent).toBe('Risk: 3 factors')
-    act(() => riskChip()!.click())
+    openMore()
+    expect(['Privileged', 'Host access', 'Runs as root'].every((f) => pick(f).checked)).toBe(true)
     act(() => pick('Host port').click())
     expect(urlParams().get('risk')).toBe('privileged,hostAccess,runsAsRoot,hostPort')
     expect(seriousChip()!.getAttribute('aria-pressed')).toBe('false')
@@ -227,12 +236,12 @@ describe('risky Pod settings', () => {
     expect(lookup.get('argoproj.io/Rollout/shop/web')?.factors).toEqual(['privileged'])
   })
 
-  it('shows no chip, menu item or mark when Radar sends no podRisk', () => {
+  it('shows no filter or badge when Radar sends no podRisk', () => {
     render('/checks/vulnerabilities?by=image&risk=privileged', false)
-    expect(riskChip()).toBeUndefined()
     expect(seriousChip()).toBeUndefined()
-    // The Risk factors item is all this answer's menu would hold.
+    openMore()
+    expect(riskLabels()).toBeUndefined()
     expect(menuButton()).toBeNull()
-    expect(marksIn(container)).toEqual([])
+    expect(badgesIn(container)).toEqual([])
   })
 })

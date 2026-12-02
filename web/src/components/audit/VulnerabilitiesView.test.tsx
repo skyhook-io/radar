@@ -99,6 +99,11 @@ function render(path: string, withExposure = true, intel?: VulnerabilitiesRespon
 const button = (label: string) => Array.from(container.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)
 const lastParams = () => vi.mocked(useVulnerabilities).mock.calls.at(-1)![0]
 const marks = () => container.querySelectorAll('svg[aria-label^="Exposed via"]')
+// Table rows, not the filter chips that open a panel.
+const rowButtons = () => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])'))
+const panelLabels = () => Array.from(document.body.querySelectorAll('[role="dialog"] label')).map((l) => l.textContent)
+const check = (label: string) => Array.from(document.body.querySelectorAll('[role="dialog"] label')).find((l) => l.textContent?.startsWith(label))!.querySelector<HTMLInputElement>('input[type="checkbox"]')!
+const chip = (prefix: string) => Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="dialog"]')).find((b) => b.textContent?.startsWith(prefix))
 
 beforeEach(() => {
   container = document.createElement('div')
@@ -137,18 +142,63 @@ describe('VulnerabilitiesView', () => {
     expect(urlParams().has('exposed')).toBe(false)
   })
 
-  it('marks only the exposed workload when a row runs in both', () => {
+  it('puts a row\'s workloads on one line, the names on hover, and marks only the exposed one when expanded', () => {
     render('/checks/vulnerabilities?by=image')
-    // Collapsed "Running in": web leads with the mark, worker has none.
-    expect(marks()).toHaveLength(1)
-    const running = marks()[0].closest('span.truncate')!
-    expect(running.textContent).toBe('web, worker')
-    act(() => container.querySelector<HTMLButtonElement>('button[aria-expanded]:not([aria-haspopup])')!.click())
+    // Collapsed: how many, how many exposed, and no names or per-name marks.
+    const count = container.querySelector('[aria-label^="2 workloads:"]')!
+    expect(count.getAttribute('aria-label')).toBe('2 workloads: web and worker, in 1 namespace')
+    const cell = count.closest('span.flex')!
+    expect(cell.textContent).toBe('2·1 exposed')
+    expect(marks()).toHaveLength(0)
+    expect(rowButtons()[0].textContent).not.toContain('worker')
+    act(() => rowButtons()[0].click())
     // Expanded: the mark sits beside web's link only.
     const marked = Array.from(marks()).map((m) => m.closest('li')?.textContent ?? '').filter(Boolean)
     expect(marked).toHaveLength(1)
     expect(marked[0]).toContain('web')
     expect(marked[0]).not.toContain('worker')
+  })
+
+  it('says exposure unknown after the count when no workload is known exposed but some may be', () => {
+    vi.mocked(useVulnerabilities).mockImplementation((p) => {
+      const data = response(p.view, true)
+      data.cves = data.cves!.map((c) => ({ ...c, exposureUnknown: true }))
+      return { data, isLoading: false, isFetching: false, isPlaceholderData: false, error: null, dataUpdatedAt: 0, refetch: vi.fn() } as unknown as ReturnType<typeof useVulnerabilities>
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, enabled: false } } })
+    act(() => root.render(
+      <QueryClientProvider client={client}>
+        <MemoryRouter initialEntries={['/checks/vulnerabilities?by=cve']}>
+          <VulnerabilitiesView namespaces={[]} onNavigateToResource={vi.fn()} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    ))
+    expect(rowButtons()[0].textContent).toContain('2·exposure unknown')
+  })
+
+  it('filters by severity from one dropdown, kept in the URL, and names what is selected', () => {
+    render('/checks/vulnerabilities?by=cve')
+    expect(chip('Severity')!.textContent).toBe('Severity')
+    act(() => chip('Severity')!.click())
+    // Counts inside, unrated last, and the first checkbox takes focus.
+    expect(panelLabels()).toEqual(['Critical(1)', 'High(0)', 'Medium(0)', 'Low(0)', 'Unrated(0)'])
+    expect(document.activeElement).toBe(check('Critical'))
+    act(() => check('Critical').click())
+    expect(urlParams().get('severity')).toBe('critical')
+    expect(lastParams().severities).toEqual(['critical'])
+    expect(chip('Critical')).toBeDefined()
+    act(() => check('Unrated').click())
+    expect(urlParams().get('severity')).toBe('critical,unknown')
+    expect(chip('Severity: 2')).toBeDefined()
+    // Escape closes it and gives focus back to the chip.
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })) })
+    expect(document.activeElement).toBe(chip('Severity: 2'))
+  })
+
+  it('reads a shared link\'s severities into the dropdown', () => {
+    render('/checks/vulnerabilities?severity=high')
+    expect(chip('High')).toBeDefined()
+    expect(lastParams().severities).toEqual(['high'])
   })
 
   it('counts the exposed workloads beside the mark on rows that span workloads', () => {
@@ -161,7 +211,7 @@ describe('VulnerabilitiesView', () => {
 
   it('shows the route, nothing, or Exposure unknown per workload', () => {
     render('/checks/vulnerabilities?by=workload')
-    const rows = Array.from(container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'))
+    const rows = rowButtons()
     const cell = (i: number) => rows[i].querySelector('div.grid')!.children[2].textContent
     expect(cell(0)).toBe('LoadBalancer shop/web and 1 more')
     expect(cell(1)).toBe('Exposure unknown')
@@ -171,8 +221,7 @@ describe('VulnerabilitiesView', () => {
   it('offers See traffic in an exposed workload\'s expanded row, never inside the row\'s toggle', () => {
     render('/checks/vulnerabilities?by=workload')
     expect(button('See traffic')).toBeUndefined()
-    const row = container.querySelector<HTMLButtonElement>('button[aria-expanded]')!
-    act(() => row.click())
+    act(() => rowButtons()[0].click())
     const link = button('See traffic')
     expect(link).toBeDefined()
     expect(link!.parentElement!.closest('button')).toBeNull()

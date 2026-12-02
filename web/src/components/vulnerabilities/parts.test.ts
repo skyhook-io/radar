@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from '../../api/client'
 import { hasVulnerabilityReports, isKindUnknown, parseWorkloadParam, vulnerabilitiesPath, workloadParam } from '../../api/vulnerabilities'
-import { exposedCountTip, exposureGapSentence, exposureLookup, exposureUnknownIn, feedNote, feedStatusText, findingsCertainty, intelNotes, gapSentence, imageParts, routesTip, summaryNames } from './parts'
+import { exposedCountTip, exposureGapSentence, exposureUnknownIn, feedNote, feedStatusText, findingsCertainty, intelNotes, gapSentence, imageParts, riskBadgeLabel, routesTip, workloadNamesTip } from './parts'
+import { moreFiltersLabel, severityFilterLabel } from './filters'
 
 describe('vulnerabilities helpers', () => {
   it('builds the request from filters', () => {
@@ -70,30 +71,35 @@ describe('vulnerabilities helpers', () => {
   const w = (name: string, container = 'app', namespace = 'shop') => ({ kind: 'Deployment', group: 'apps', namespace, name, container })
   const route = { via: 'LoadBalancer', namespace: 'kube-system', name: 'traefik' }
 
-  it('summarizes workloads by distinct name', () => {
-    const names = summaryNames([w('a'), w('a', 'sidecar'), w('b'), w('c'), w('d')])
-    expect(names.names.map((n) => n.name)).toEqual(['a', 'b'])
-    expect(names.rest).toBe(2)
-  })
-
-  it('lists exposed workloads first and marks only them, whatever the container', () => {
-    const exposure = exposureLookup([{ kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'c', routes: [route] }])
-    const names = summaryNames([w('a'), w('b'), w('c', 'sidecar')], exposure)
-    expect(names.names.map((n) => [n.name, n.exposed?.routes])).toEqual([['c', [route]], ['a', undefined]])
-    expect(names.rest).toBe(1)
+  it('names a row\'s workloads once each, for its count\'s tooltip', () => {
+    expect(workloadNamesTip([w('a'), w('a', 'sidecar'), w('b')])).toBe('a and b, in 1 namespace')
     // Same name in another namespace is another workload.
-    expect(summaryNames([w('c', 'app', 'other')], exposure).names[0].exposed).toBeUndefined()
+    expect(workloadNamesTip([w('a'), w('a', 'app', 'other')])).toBe('a and a, in 2 namespaces')
+    expect(workloadNamesTip([w('a'), w('b'), w('c')], { total: 8, listed: 2 })).toBe('a, b and 6 more, in at least 1 namespace')
+    expect(workloadNamesTip([w('a'), w('b')], { capped: true })).toBe('a, b and more, in at least 1 namespace')
+    expect(workloadNamesTip([])).toBeUndefined()
+    // Exposed first, then the ones behind the risk badge, so both are named.
+    const first = [(x: { name: string }) => x.name === 'd', (x: { name: string }) => x.name === 'e']
+    expect(workloadNamesTip([w('a'), w('b'), w('c'), w('d'), w('e')], { listed: 2, first })).toBe('d, e and 3 more, in 1 namespace')
   })
 
-  it('names the workload behind a risk mark, after the exposed one', () => {
-    const exposure = exposureLookup([{ kind: 'Deployment', group: 'apps', namespace: 'shop', name: 'c', routes: [route] }])
-    const marked = (x: { name: string }) => x.name === 'e'
-    const names = summaryNames([w('a'), w('b'), w('c'), w('d'), w('e')], exposure, 2, marked)
-    expect(names.names.map((n) => n.name)).toEqual(['c', 'e'])
-    expect(names.rest).toBe(3)
-    // Already named: nothing moves.
-    expect(summaryNames([w('e'), w('a'), w('b')], undefined, 2, marked).names.map((n) => n.name)).toEqual(['e', 'a'])
-    expect(summaryNames([w('a'), w('e')], undefined, 2, marked).names.map((n) => n.name)).toEqual(['a', 'e'])
+  it('leads the risk badge with the most serious factor and counts every other one', () => {
+    expect(riskBadgeLabel(['mayRunAsRoot', 'privileged', 'hostPort'])).toBe('Privileged +2')
+    expect(riskBadgeLabel(['runsAsRoot', 'hostAccess'])).toBe('Host access +1')
+    expect(riskBadgeLabel(['runsAsRoot'])).toBe('Runs as root')
+    // Common factors alone bring no badge, unless the risk filter selects one.
+    expect(riskBadgeLabel(['mayRunAsRoot', 'hostPort'])).toBeNull()
+    expect(riskBadgeLabel(['mayRunAsRoot', 'hostPort'], new Set(['hostPort']))).toBe('Host port +1')
+    expect(riskBadgeLabel(undefined)).toBeNull()
+  })
+
+  it('labels the severity and More filters chips by what is on', () => {
+    expect(severityFilterLabel([])).toBe('Severity')
+    expect(severityFilterLabel(['critical'])).toBe('Critical')
+    expect(severityFilterLabel(['unknown'])).toBe('Unrated')
+    expect(severityFilterLabel(['high', 'critical'])).toBe('Severity: 2')
+    expect(moreFiltersLabel(0)).toBe('More filters')
+    expect(moreFiltersLabel(2)).toBe('More filters · 2')
   })
 
   it('says how many of a count have a route, listing the first few', () => {
