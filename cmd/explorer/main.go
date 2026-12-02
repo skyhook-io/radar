@@ -293,6 +293,14 @@ func main() {
 		log.Printf("[auth] Kubernetes credentials: user-token (no impersonation)")
 	}
 	pkgauth.SetCredentialMode(credentialMode)
+	impersonation, err := pkgauth.ImpersonationConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	pkgauth.SetImpersonationConfig(impersonation)
+	if pkgauth.ConstrainedImpersonation() {
+		log.Printf("[auth] Impersonation: constrained (profile %q, tiers %v)", impersonation.Profile, impersonation.Tiers)
+	}
 	if *showVersion {
 		fmt.Printf("radar %s\n", version)
 		os.Exit(0)
@@ -594,6 +602,7 @@ func main() {
 
 	rootCtx, rootCancel := startServer(srv, startupStart)
 	defer rootCancel()
+	go k8s.RunImpersonationProbeLoop(rootCtx)
 
 	// Open browser — server is confirmed ready to accept connections
 	if !cfg.NoBrowser {
