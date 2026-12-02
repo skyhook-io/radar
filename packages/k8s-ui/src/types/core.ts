@@ -253,6 +253,7 @@ export interface FeatureCapabilities {
   vulnerabilitiesExport?: boolean // GET /api/vulnerabilities/export
   runtimeAdvisoryChecks?: boolean
   runtimeAdvisoryProgress?: boolean
+  vulnerabilityIntel?: boolean // KEV and EPSS on /api/vulnerabilities when Radar Cloud provides them; kev=1
   sealedSecretsController?: boolean // GET /api/sealedsecrets/controller
   traefikRoutes?: boolean // GET /api/traefik/routes
   cronJobTriggerJobName?: boolean
