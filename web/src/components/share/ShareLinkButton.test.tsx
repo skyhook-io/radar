@@ -13,6 +13,8 @@ const state = vi.hoisted(() => ({
   pending: false,
   fetching: false,
   desktop: false,
+  discoverError: false,
+  partialScan: false,
   discoverEnabled: [] as boolean[],
   copyOk: true,
 }))
@@ -26,7 +28,7 @@ vi.mock('../../api/client', () => ({
   useCloudInstallDiscover: (enabled: boolean) => {
     state.discoverEnabled.push(enabled)
     const pending = enabled && state.pending
-    return { data: enabled && !pending ? { connected: state.connected, partialScan: false } : undefined, isError: false, isPending: pending, isFetching: enabled && (pending || state.fetching) }
+    return { data: enabled && !pending && !state.discoverError ? { connected: state.connected, partialScan: state.partialScan } : undefined, isError: enabled && state.discoverError, isPending: pending, isFetching: enabled && (pending || state.fetching) }
   },
 }))
 vi.mock('../../api/usage-data', () => ({ recordUsageEvent }))
@@ -55,6 +57,8 @@ beforeEach(() => {
   state.pending = false
   state.fetching = false
   state.desktop = false
+  state.discoverError = false
+  state.partialScan = false
   openExternal.mockClear()
   state.discoverEnabled = []
   state.copyOk = true
@@ -184,6 +188,22 @@ describe('ShareLinkButton', () => {
     await act(async () => { await new Promise((r) => setTimeout(r, 0)) })
     await click(item('Open in Radar Cloud'))
     expect(openExternal).toHaveBeenCalledWith('https://cloud.example/c/abc/resources/pods?namespaces=shop&resource=shop%2Fcheckout-0')
+  })
+
+  it('does not ask to connect when the lookup failed or could not see the whole cluster', async () => {
+    for (const setup of [() => { state.discoverError = true }, () => { state.partialScan = true }]) {
+      state.discoverError = false
+      state.partialScan = false
+      setup()
+      render()
+      await click(trigger())
+      expect(menu()?.textContent).not.toContain('Connect this cluster')
+      expect(menu()?.textContent).toContain('Share with Radar Cloud')
+      await click(item('Share with Radar Cloud'))
+      expect(openShareInCloud).toHaveBeenLastCalledWith(SUBJECT, 'kind-test')
+      act(() => root.unmount())
+      root = createRoot(container)
+    }
   })
 
   it('does not ask a connected cluster without a page link to connect', async () => {

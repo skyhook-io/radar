@@ -58,6 +58,19 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
   const href = useHref(path)
   const url = typeof window === 'undefined' ? href : new URL(href, window.location.origin).toString()
   const cloud = useShareCloudOption()
+  // The menu keeps clicks from the issue row, which also keeps them from the
+  // desktop app's window handler that sends links to the system browser, so
+  // the Cloud link does that itself. Asked when the button renders, long
+  // before anyone can click inside the menu.
+  const [desktop, setDesktop] = useState(false)
+  useEffect(() => {
+    if (!cloud.available) return
+    let live = true
+    void isDesktopApp().then((d) => live && setDesktop(d))
+    return () => {
+      live = false
+    }
+  }, [cloud.available])
   const [open, setOpen] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
   const [copied, setCopied] = useState(false)
@@ -222,6 +235,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
           {cloud.available && (
             <CloudShareItem
               path={path}
+              desktop={desktop}
               onOpenCloud={() => {
                 recordUsageEvent({ type: 'ui', name: 'share:cloud' })
                 close(false)
@@ -245,7 +259,7 @@ export function ShareLinkButton({ path, subject, size = 'md' }: ShareLinkButtonP
  * runs when someone opens it: the same one the Radar Cloud dialog makes, which
  * lets a cluster that is already connected open this view there directly.
  */
-function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string; onOpenCloud: () => void; onConnect: (context?: string) => void; onHide: () => void }) {
+function CloudShareItem({ path, desktop, onOpenCloud, onConnect, onHide }: { path: string; desktop: boolean; onOpenCloud: () => void; onConnect: (context?: string) => void; onHide: () => void }) {
   const capabilities = useCapabilities()
   const clusterInfo = useClusterInfo()
   const clusterConnected = useConnection().connection.state === 'connected'
@@ -253,17 +267,9 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
   const discovered = useCloudInstallDiscover(lookup, clusterInfo.data?.context)
   const connected = discovered.isError ? undefined : discovered.data?.connected[0]
   const cloudHref = connected?.clusterUrl ? cloudViewUrl(connected.clusterUrl, path) : null
-  // The menu stops clicks from reaching the issue row, which also keeps them
-  // from the desktop app's window handler that sends links to the system
-  // browser, so this link does that itself there.
-  const [desktop, setDesktop] = useState(false)
-  useEffect(() => {
-    let live = true
-    void isDesktopApp().then((d) => live && setDesktop(d))
-    return () => {
-      live = false
-    }
-  }, [])
+  // A failed lookup, or a partial one that found nothing, can't tell whether
+  // the cluster is connected, so the item doesn't ask to connect it.
+  const unknown = discovered.isError || (!connected && !!discovered.data?.partialScan)
 
   return (
     <div className="relative">
@@ -304,7 +310,12 @@ function CloudShareItem({ path, onOpenCloud, onConnect, onHide }: { path: string
           }}
           className={clsx(ITEM_CLASS, 'pr-9')}
         >
-          {connected ? (
+          {unknown ? (
+            <>
+              <span className="block text-sm font-medium text-theme-text-primary">Share with Radar Cloud</span>
+              <span className="block text-xs text-theme-text-tertiary">See how this cluster can share views with your team</span>
+            </>
+          ) : connected ? (
             // Connected, but Radar has no page link for it (another Radar
             // Cloud, or an id it can't read): the dialog says where to go.
             <>
