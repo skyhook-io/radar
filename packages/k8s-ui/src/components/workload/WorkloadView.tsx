@@ -1065,10 +1065,7 @@ export function WorkloadView({
   const showCostTab = isCostAvailable ? isCostAvailable(kind, resource) : false
   const normalizedKind = kindToPlural(kind).toLowerCase()
   const logsWithoutPods = actionsBarProps?.replicaSetLogTab || supportsLogsWithoutPods(normalizedKind, kind, group, resource?.apiVersion)
-  // A Pod has its own logs. Its pod list arrives only after the Pod itself, so
-  // waiting for it would drop a ?tab=logs link before the list exists.
-  const isPod = normalizedKind === 'pods' && !group
-  const logsTabVisible = Boolean(renderLogsTab) && (allPods.length > 0 || logsWithoutPods || isPod)
+  const logsTabVisible = Boolean(renderLogsTab) && (allPods.length > 0 || logsWithoutPods)
   const metricsTabVisible = Boolean(showMetricsTab && renderMetricsTab)
   const costTabVisible = Boolean(showCostTab && renderCostTab)
   const podEvidenceLoading = resourceLoading || workloadPodsLoading || eventsLoading

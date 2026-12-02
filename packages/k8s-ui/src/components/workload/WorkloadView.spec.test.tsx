@@ -439,17 +439,3 @@ it('uses the singular replica label for a single replica', () => {
   expect(html).toContain('1 replica<')
   expect(html).not.toContain('1 replicas')
 })
-
-// A drill-in such as the Sandbox drawer's "Pod logs" opens /workload/pods/…?tab=logs
-// before the Pod's pod list exists; the Logs tab must not fall back to Overview.
-it('keeps a Pod on its Logs tab before its pod list has loaded', () => {
-  const host = document.createElement('div')
-  const root = createRoot(host)
-  const onTabChange = vi.fn()
-  const pod = { ...resource, kind: 'Pod', apiVersion: 'v1' }
-  act(() => root.render(<WorkloadView {...props} kind="pods" group="" resource={pod} activeTab="logs"
-    onTabChange={onTabChange} renderLogsTab={() => <div>Pod log lines</div>} renderSummary={undefined} />))
-  expect(host.textContent).toContain('Pod log lines')
-  expect(onTabChange).not.toHaveBeenCalledWith('overview', expect.anything())
-  act(() => root.unmount())
-})
