@@ -58,6 +58,27 @@ describe('canonicalizeSelectedKind', () => {
       )
     ).toEqual({ name: 'httproutes', kind: 'HTTPRoute', group: 'gateway.networking.k8s.io' })
   })
+
+  it.each(['httproutes', 'HTTPRoute'])('resolves the group for a bare %s route', (slug) => {
+    expect(
+      canonicalizeSelectedKind({ name: slug, kind: slug, group: '' }, [httpRoute], [httpRoute])
+    ).toEqual({ name: 'httproutes', kind: 'HTTPRoute', group: httpRoute.group })
+  })
+
+  it('leaves a bare plural unchanged when multiple groups serve it', () => {
+    const otherRoute = { ...httpRoute, group: 'example.io', kind: 'ExampleRoute' }
+    const resources = [httpRoute, otherRoute]
+    expect(
+      canonicalizeSelectedKind({ name: 'httproutes', kind: 'httproutes', group: '' }, resources, resources)
+    ).toBeNull()
+  })
+
+  it('keeps the core group when discovery only reports a shadowing CRD', () => {
+    const customEndpoints = { ...endpoints, group: 'example.io', isCrd: true }
+    expect(
+      canonicalizeSelectedKind({ name: 'endpoints', kind: 'Endpoints', group: '' }, [customEndpoints], [customEndpoints])
+    ).toBeNull()
+  })
 })
 
 describe('deriveSidebarResourceCounts', () => {

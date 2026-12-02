@@ -58,7 +58,7 @@ import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource } from '../../types'
 import { isForbiddenError } from '../../types/fetch-error'
 import type { NavigateToResource } from '../../utils/navigation'
-import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
+import { builtinGroupForKind, categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
   getPodStatus,
@@ -4049,7 +4049,13 @@ export function canonicalizeSelectedKind(
   const match = apiResources?.find(r =>
     r.kind === selectedKind.kind && r.group === selectedKind.group
   )
-  return match ? { name: match.name, kind: match.kind, group: match.group } : null
+  if (match) return { name: match.name, kind: match.kind, group: match.group }
+  if (selectedKind.group || builtinGroupForKind(selectedKind.name) === '') return null
+
+  const matches = apiResources?.filter(r => r.name === selectedKind.name || r.kind === selectedKind.kind)
+  if (matches?.length !== 1) return null
+  const [{ name, kind, group }] = matches
+  return { name, kind, group }
 }
 
 export function deriveSidebarResourceCounts(
@@ -5587,16 +5593,6 @@ export function ResourcesView({
     }))
   }, [categories])
 
-  // Correct selectedKind when apiResources loads (handles URL deep-links to CRD resources)
-  // getInitialKindFromURL can't look up CRDs, so name may be wrong (e.g., 'HTTPRoute' instead of 'httproutes')
-  useEffect(() => {
-    if (!apiResources) return
-    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
-    if (canonicalKind) {
-      setSelectedKind(canonicalKind)
-    }
-  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group])
-
   // Resource data — prefer new lightweight props over legacy resourceQueries array
   const resourceQueries = resourceQueriesProp ?? []
   const useNewCountsMode = resourceCountsProp !== undefined || selectedKindQueryProp !== undefined
@@ -5780,6 +5776,20 @@ export function ResourcesView({
     setProblemFilters(remembered.problemFilters)
     setRestoredKindSearch(restored)
   }, [selectedKindIdentity, selectedKind, rememberedKindSearch])
+
+  useEffect(() => {
+    if (!apiResources) return
+    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
+    if (!canonicalKind) return
+    // Filters carried by a bare link belong to its resolved kind.
+    if (canonicalKind.group !== selectedKind.group && hasFilterIntent(locationSearch ?? window.location.search)) {
+      const identity = selectedKindIdentityOf(canonicalKind)
+      prevKindRef.current = identity
+      setFiltersKind(identity)
+      filtersArrivedRef.current = 'url'
+    }
+    setSelectedKind(canonicalKind)
+  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group, locationSearch])
 
   const kindFiltersSearch = useMemo(
     () => kindFiltersToSearch({ columnFilters, columnFilterExcludes, problemFilters }),

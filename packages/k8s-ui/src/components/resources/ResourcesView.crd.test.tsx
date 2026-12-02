@@ -12,7 +12,7 @@ window.matchMedia = vi.fn().mockReturnValue({ matches: false, addEventListener: 
 Element.prototype.scrollIntoView = vi.fn()
 let root: ReturnType<typeof createRoot>
 let host: HTMLDivElement
-afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear() })
+afterEach(() => { act(() => root?.unmount()); host?.remove(); localStorage.clear(); window.history.replaceState(null, '', '/') })
 
 it('shows definition columns and only served versions, marking deprecated ones', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -25,4 +25,36 @@ it('shows definition columns and only served versions, marking deprecated ones',
   expect(table.textContent).not.toContain('storage')
   expect(table.textContent).not.toContain('v1alpha1')
   expect(Array.from(table.querySelectorAll('th')).map(th => th.textContent).join(',')).not.toContain('Namespace')
+})
+
+it('selects the first row with its discovered group on a bare kind route', async () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const kind: APIResource = { group: 'example.io', version: 'v1', kind: 'Widget', name: 'widgets', namespaced: true, isCrd: true, verbs: ['get', 'list'] }
+  const data = { apiVersion: 'example.io/v1', kind: 'Widget', metadata: { name: 'first-widget', namespace: 'default' } }
+  const onResourceClick = vi.fn()
+  const onNavigate = vi.fn()
+  window.history.replaceState(null, '', '/resources/widgets?filters=namespace%3Adefault')
+
+  await act(async () => root.render(
+    <VirtuosoMockContext.Provider value={{ viewportHeight: 600, itemHeight: 48 }}>
+      <KeyboardShortcutProvider>
+        <ResourcesView
+          namespaces={[]}
+          apiResources={[kind]}
+          resourceCounts={{ 'example.io/Widget': 1 }}
+          selectedKindQuery={{ isLoading: false, data: [data], resourceName: kind.name, group: kind.group }}
+          onResourceClick={onResourceClick}
+          onNavigate={onNavigate}
+        />
+      </KeyboardShortcutProvider>
+    </VirtuosoMockContext.Provider>,
+  ))
+
+  expect(onNavigate).toHaveBeenLastCalledWith('/resources/widgets?filters=namespace%3Adefault&apiGroup=example.io', { replace: true })
+  const row = host.querySelector<HTMLTableRowElement>('tbody tr')!
+  expect(row.textContent).toContain('first-widget')
+  act(() => row.querySelector('td')!.click())
+  expect(onResourceClick).toHaveBeenCalledExactlyOnceWith({ kind: 'widgets', group: 'example.io', namespace: 'default', name: 'first-widget' })
 })
