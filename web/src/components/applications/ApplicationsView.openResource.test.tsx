@@ -4,14 +4,15 @@ import { createRoot } from 'react-dom/client'
 import { MemoryRouter, useLocation, useNavigationType } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ToastProvider, workloadKey, type AppHistory, type AppRow, type AppWorkload, type SelectedResource } from '@skyhook-io/k8s-ui'
+import { ToastProvider, workloadKey, type AppHistory, type AppRow, type AppWorkload, type FeatureCapabilities, type SelectedResource } from '@skyhook-io/k8s-ui'
+import { radarFeatureSupport, type RadarFeature } from '../../api/radarFeatures'
 import { ApplicationsView } from './ApplicationsView'
 
 let apps: AppRow[] = []
 const idle = { data: undefined, isLoading: false, isFetching: false, isPending: false, isSuccess: false, isError: false, error: null }
 let history: Omit<typeof idle, 'data'> & { data?: AppHistory }
 let timelineMode: 'local' | 'retained' = 'local'
-let sourceSupport: 'supported' | 'unknown' | 'unsupported' = 'supported'
+let capabilities: { features?: FeatureCapabilities } | undefined = { features: { workloadSource: true, runningCodeHistory: true } }
 const historyReads: Array<{ kind: string; name: string }> = []
 let workloadHistory: unknown = undefined
 let timelineEvents: unknown[] = []
@@ -23,7 +24,7 @@ vi.mock('../../api/client', () => ({
   useGitOpsTree: () => idle,
   useHelmRelease: () => idle,
   useIssues: () => idle,
-  useRadarFeature: () => ({ support: sourceSupport }),
+  useRadarFeature: (feature: RadarFeature) => ({ support: radarFeatureSupport(feature, capabilities, undefined) }),
   useWorkloadHistory: (kind: string, _ns: string, name: string, _group?: string, enabled?: boolean) => {
     if (enabled) historyReads.push({ kind, name })
     return { ...idle, data: enabled ? workloadHistory : undefined, isSuccess: Boolean(enabled && workloadHistory !== undefined) }
@@ -81,7 +82,7 @@ function LocationProbe() {
 beforeEach(() => {
   history = idle
   timelineMode = 'local'
-  sourceSupport = 'supported'
+  capabilities = { features: { workloadSource: true, runningCodeHistory: true } }
   historyReads.length = 0
   workloadHistory = undefined
   timelineEvents = []
@@ -283,7 +284,7 @@ it('keeps the Environments panel past the code read limit and says why code is n
 })
 
 it('says nothing about the read limit while workload source support is not yet known', async () => {
-  sourceSupport = 'unknown'
+  capabilities = undefined
   const names = Array.from({ length: 13 }, (_, i) => `svc-${i}`)
   const env = (envName: string): AppRow => ({
     ...app(`shop-${envName}/shop`, names),
@@ -386,6 +387,53 @@ describe('Deploys recording boundary and code notes', () => {
     expect(historyReads).toHaveLength(0)
     expect(notes()).toEqual([])
     expect(container.querySelector('[data-history-boundary]')).toBeNull()
+  })
+
+  it('suppresses the code-change divider and delivery code labels when runningCodeHistory is absent or false, while still rendering code rows', async () => {
+    const argoCode = {
+      id: 'code-1',
+      timestamp: new Date(now - 2 * 3600_000 + 30_000).toISOString(),
+      source: 'informer',
+      kind: 'Deployment',
+      apiVersion: 'apps/v1',
+      namespace: 'shop',
+      name: 'web',
+      eventType: 'update',
+      reason: 'RunningCodeChanged',
+      diff: {
+        summary: '',
+        fields: [{
+          path: 'running.app',
+          oldValue: [{ digest: 'r@sha256:1', image: 'r/web:v1' }],
+          newValue: { digest: 'r@sha256:2', image: 'r/web:v2', setBy: { manager: 'argocd-controller' } },
+        }],
+      },
+    }
+    withDeliveries()
+    workloadHistory = dated(5)
+    timelineEvents = [argoCode]
+    apps = [gitopsApp([deployment('web'), deployment('worker')])]
+
+    // Flag true: divider, "shipped code", and "code not recorded" all render.
+    capabilities = { features: { runningCodeHistory: true } }
+    await renderAt('/applications?app=shop%2Fweb&view=deploys')
+    expect(container.querySelector('[data-history-boundary]')).not.toBeNull()
+    expect(notes()).toEqual(['shipped', 'not_recorded'])
+    expect(container.querySelector('[data-code-change-badge]')).not.toBeNull()
+
+    // Flag absent, false, or capabilities still loading: no divider, no delivery
+    // code labels, no boundary-only workload history fetch, and any code rows still render.
+    for (const caps of [{ features: {} }, { features: { runningCodeHistory: false } }, undefined]) {
+      historyReads.length = 0
+      capabilities = caps
+      await renderAt('/applications?app=shop%2Fweb&view=deploys')
+      expect(container.querySelector('[data-history-boundary]')).toBeNull()
+      expect(notes()).toEqual([])
+      expect(container.textContent).not.toContain('code not recorded')
+      expect(container.textContent).not.toContain('shipped code')
+      expect(historyReads).toHaveLength(0)
+      expect(container.querySelector('[data-code-change-badge]')).not.toBeNull()
+    }
   })
 })
 

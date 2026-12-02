@@ -34,6 +34,10 @@ export interface ApplicationDeploysProps {
   /** How far the recorded code changes reach, from the host's timeline. */
   codeChangesNote?: ReactNode;
   historyBoundary?: DeploysHistoryBoundary | null;
+  /** Whether the connected Radar records running-code changes. Defaults to
+   *  true; when false, the code-change divider and "shipped code" / "code not
+   *  recorded" labels are omitted while any code rows still render. */
+  codeHistoryRecorded?: boolean;
 }
 
 export interface ArgoSyncDetailsProps {
@@ -226,7 +230,7 @@ type DeployItem =
   | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
   | { type: "code"; key: string; time: number; change: AppCodeChange };
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary }: ApplicationDeploysProps) {
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary, codeHistoryRecorded = true }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
@@ -249,16 +253,17 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   const manager = gitOpsManagerOfSource(source);
-  const boundaryAt = historyBoundary && Number.isFinite(historyBoundary.atMs) ? historyBoundary.atMs : undefined;
+  const effectiveBoundary = codeHistoryRecorded ? historyBoundary : null;
+  const boundaryAt = effectiveBoundary && Number.isFinite(effectiveBoundary.atMs) ? effectiveBoundary.atMs : undefined;
   const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
-    if (!manager || !group.record) return undefined;
+    if (!codeHistoryRecorded || !manager || !group.record) return undefined;
     if (group.nested.length > 0) return "shipped";
     const t = group.record.time;
     if (!Number.isFinite(t)) return undefined;
     if (boundaryAt !== undefined && t < boundaryAt) return "not_recorded";
     return undefined;
   };
-  const rows = collapseRuns(groupBySync(items, manager), noteFor, boundaryAt);
+  const rows = collapseRuns(groupBySync(items, codeHistoryRecorded ? manager : undefined), noteFor, boundaryAt);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
@@ -288,9 +293,9 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         );
           if (!firstOlder) return node;
           return [
-            <Tooltip key={`boundary-${boundaryAt}`} content={historyBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
-              <div role="separator" tabIndex={0} aria-label={historyBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
-                {historyBoundary!.label}
+            <Tooltip key={`boundary-${boundaryAt}`} content={effectiveBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
+              <div role="separator" tabIndex={0} aria-label={effectiveBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
+                {effectiveBoundary!.label}
               </div>
             </Tooltip>,
             node,

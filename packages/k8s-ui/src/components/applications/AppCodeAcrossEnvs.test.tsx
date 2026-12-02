@@ -968,4 +968,24 @@ describe('ApplicationDeploys code rows', () => {
     expect(html).toContain('Delivery records could not be refreshed')
     expect(html).toContain('bbbbbbb')
   })
+
+  it('omits divider and shipped/not-recorded labels when codeHistoryRecorded is false while still rendering code rows', () => {
+    const src = { type: 'gitops' as const, kind: 'Application', namespace: 'argocd', name: 'api-prod', tool: 'argocd' }
+    const sync = (iso: string, rev: string) => ({ type: 'gitops' as const, title: 'Argo CD sync', revision: rev.repeat(40), timestamp: iso, status: 'Succeeded', git: { repoURL: 'https://github.com/acme/deploy' } })
+    const boundary = { atMs: Date.parse('2026-11-23T12:00:00Z'), label: 'Radar started recording code changes at 12:00', tooltip: 'in memory' }
+    const el = mount(
+      <ApplicationDeploys
+        source={src}
+        historyBoundary={boundary}
+        codeHistoryRecorded={false}
+        records={[sync('2026-11-23T15:00:00Z', 'a'), sync('2026-11-23T10:00:00Z', 'b')]}
+        codeChanges={[{ ...change, timestamp: '2026-11-23T15:01:00Z', setBy: { by: 'argocd', manager: 'argocd-controller' } }]}
+      />,
+    )
+    expect(el.querySelector('[data-history-boundary]')).toBeNull()
+    expect(el.querySelectorAll('[data-code-note]')).toHaveLength(0)
+    expect(el.textContent).not.toContain('shipped code')
+    expect(el.textContent).not.toContain('code not recorded')
+    expect(el.textContent).toContain('bbbbbbb')
+  })
 })

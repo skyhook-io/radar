@@ -663,6 +663,8 @@ function AppDetailRoute({
   );
   const sourceReads = useWorkloadSources(codeTargets);
   const { support: sourceSupport } = useRadarFeature("workloadSource");
+  const { support: runningCodeHistorySupport } = useRadarFeature("runningCodeHistory");
+  const recordsCodeHistory = runningCodeHistorySupport === "supported";
   const tooManyForCode = sourceSupport === "supported" && overCrossEnvLimit;
   const environmentCode = useMemo<AppCodeEnv[] | null>(() => {
     const summarizeWithReads = (a: AppRow, reads: Map<string, WorkloadSourcesRead>) => {
@@ -786,7 +788,7 @@ function AppDetailRoute({
   // is complete. A retained store keeps code rows across agent restarts, so
   // the agent's start is no boundary there.
   const boundaryWorkload = useMemo(() => {
-    if (!requestedDeploys || timelineSource.capabilities.mode === "retained") return undefined;
+    if (!requestedDeploys || !recordsCodeHistory || timelineSource.capabilities.mode === "retained") return undefined;
     const tracked = appWorkloads.filter((w) => CODE_HISTORY_KINDS.has(w.kind) && (w.group ?? "apps") === "apps");
     if (tracked.length === 0) return undefined;
     const parseTimestamp = (ts?: string) => {
@@ -804,7 +806,7 @@ function AppDetailRoute({
       }
     }
     return oldest;
-  }, [requestedDeploys, timelineSource.capabilities.mode, appWorkloads]);
+  }, [requestedDeploys, recordsCodeHistory, timelineSource.capabilities.mode, appWorkloads]);
   const boundaryHistory = useWorkloadHistory(
     boundaryWorkload ? kindToPluralWithGroup(boundaryWorkload.kind, boundaryWorkload.group ?? "") : "",
     boundaryWorkload?.namespace ?? "",
@@ -815,24 +817,27 @@ function AppDetailRoute({
   // Name the ReplicaSet rebuild only when rebuilt rows are actually listed.
   const rebuiltListed = codeChanges.some((c) => c.reconstructed);
   const deploysBoundary = useMemo(() => {
+    if (!recordsCodeHistory) return null;
     const coverage = boundaryHistory.data?.historyCoverage;
     const boundary = workloadHistoryBoundary(coverage);
     if (!boundary || !coverage?.reasons.includes("observation_started_late")) return boundary;
     const earlier = rebuiltListed ? "earlier ones come only from ReplicaSet history" : "earlier code changes may be missing";
     return { ...boundary, label: `Radar started recording code changes at ${formatBoundaryTime(boundary.atMs)} · ${earlier}` };
-  }, [boundaryHistory.data?.historyCoverage, rebuiltListed]);
-  const codeChangesNote = historyTimelineQuery.isError
-    ? "Recorded code changes could not be loaded."
-    : historyTimelineQuery.isLoading
-      ? ""
-      : [
-        historyTimelineQuery.truncated ? "Older events are not loaded, so earlier code changes may be missing." : null,
-        timelineSource.capabilities.mode === "retained" && (historyTimelineQuery.coverage?.length ?? 0) > 0
-          ? "Recording coverage is incomplete for part of this range."
-          : null,
-      ].filter(Boolean).join(" ");
+  }, [recordsCodeHistory, boundaryHistory.data?.historyCoverage, rebuiltListed]);
+  const codeChangesNote = !recordsCodeHistory
+    ? ""
+    : historyTimelineQuery.isError
+      ? "Recorded code changes could not be loaded."
+      : historyTimelineQuery.isLoading
+        ? ""
+        : [
+          historyTimelineQuery.truncated ? "Older events are not loaded, so earlier code changes may be missing." : null,
+          timelineSource.capabilities.mode === "retained" && (historyTimelineQuery.coverage?.length ?? 0) > 0
+            ? "Recording coverage is incomplete for part of this range."
+            : null,
+        ].filter(Boolean).join(" ");
   const renderDeploys = deliverySource && (deliveryRecords.length > 0 || requestedDeploys)
-    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} />
+    ? () => <ApplicationDeploys source={deliverySource} records={deliveryRecords} loading={historyQuery.isLoading} unavailable={historyQuery.isError} partialSources={partialSources} onOpenSource={openSource} codeChanges={codeChanges} multiWorkload={appWorkloads.length > 1} codeChangesNote={codeChangesNote} historyBoundary={deploysBoundary} codeHistoryRecorded={recordsCodeHistory} />
     : needsDeploySource && (historyQuery.isError || sourceUnavailable)
       ? () => <AlertBanner className="m-4" variant="warning" title={sourceUnavailable ? "Delivery records are unavailable" : "Delivery records could not be refreshed"} items={partialSources} />
       : undefined;
