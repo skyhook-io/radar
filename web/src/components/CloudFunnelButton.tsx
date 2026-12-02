@@ -867,8 +867,9 @@ function CostAndHow({ freeTier }: { freeTier?: string }) {
             <a href={PRICING_URL} target="_blank" rel="noopener noreferrer" className={LINK_QUIET}>See pricing →</a>
           </p>
           <p>
-            Radar runs in your cluster and connects out to Radar Cloud, so there&apos;s no ingress to open. People see
-            only what their permissions allow.
+            Radar runs in your cluster and connects out to Radar Cloud, so there&apos;s no ingress to open. Live views
+            are read from your cluster when someone opens them, and people see only what their permissions allow.
+            Radar Cloud stores event history, changes and investigation results.
           </p>
           <p>
             In our public benchmark, the same agent diagnosed faults 3× faster on average with Radar than with plain
