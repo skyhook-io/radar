@@ -57,7 +57,7 @@ import { clsx } from 'clsx'
 import { ResourceBar } from '../ui/ResourceBar'
 import type { SelectedResource, APIResource } from '../../types'
 import { isForbiddenError } from '../../types/fetch-error'
-import type { NavigateToResource } from '../../utils/navigation'
+import { apiVersionToGroup, type NavigateToResource } from '../../utils/navigation'
 import { categorizeResources, CORE_RESOURCES, findAPIResourceForRoute, supportsWorkloadLogAction } from '../../utils/api-resources'
 import { copyText } from '../../utils/clipboard'
 import {
@@ -4941,7 +4941,7 @@ export function ResourcesView({
       kind: selectedKind.name,
       namespace: resource.metadata.namespace || '',
       name: resource.metadata.name,
-      group: selectedKind.group,
+      group: selectedKind.group || apiVersionToGroup(resource.apiVersion),
     }
     onResourceClick?.(isSelected ? null : stripped)
   }, [onRowSelect, onResourceClick, selectedKind.name, selectedKind.group])
@@ -5039,7 +5039,12 @@ export function ResourcesView({
         const res = getHighlightedResource()
         if (!res?.metadata?.name) return
         const cb = onResourceClickYaml || onResourceClick
-        cb?.({ kind: selectedKind.name, namespace: res.metadata.namespace || '', name: res.metadata.name, group: selectedKind.group })
+        cb?.({
+          kind: selectedKind.name,
+          namespace: res.metadata.namespace || '',
+          name: res.metadata.name,
+          group: selectedKind.group || apiVersionToGroup(res.apiVersion),
+        })
       },
       enabled: highlightedIndex >= 0 && !compareMode,
     },
