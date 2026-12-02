@@ -265,6 +265,12 @@ function verdictText(cmp: AppCodeEnvComparison | undefined, viewed: AppCodeEnv):
   const sides = [viewed, cmp.env];
   if (sides.some((e) => e.status === "loading")) return "reading…";
   if (sides.some((e) => e.status === "unreadable" || e.commits.length === 0)) return null;
+  const staleLines: ReasonLine[] = sides
+    .filter((e) => e.stale)
+    .map((e) => ({ where: e.env, reason: "source refresh failed; cached code may be out of date" }));
+  if (staleLines.length > 0) {
+    return <Explained text="can't compare" lines={staleLines} fallback="Source refresh failed; cached code may be out of date." />;
+  }
   const blocking = cmp.workloads.filter((w) => w.verdict === "unknown");
   const lines: ReasonLine[] = blocking.flatMap((w) => unknownPairLines(w, viewed, cmp.env));
   const fallback = !viewed.complete || !cmp.env.complete

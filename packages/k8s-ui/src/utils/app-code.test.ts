@@ -319,10 +319,18 @@ describe('round-two evidence rules', () => {
     expect(cmp.compareUrl).toBeUndefined()
   })
 
-  it('a stale refresh blocks Same', () => {
-    const a = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])], { stale: true })
-    const b = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
-    expect(compareEnvironments([a, b], 's')[0].verdict).toBe('unknown')
+  it('a stale refresh blocks both Same and Differs', () => {
+    const sameStale = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])], { stale: true })
+    const sameFresh = env('p', 'prod', [ready('api', [row({ revision: SHA_A })])])
+    expect(compareEnvironments([sameStale, sameFresh], 's')[0].verdict).toBe('unknown')
+
+    const diffFresh = env('s', 'staging', [ready('api', [row({ revision: SHA_A })])])
+    const diffStale = env('p', 'prod', [ready('api', [row({ revision: SHA_B })])], { stale: true })
+    const [cmp] = compareEnvironments([diffFresh, diffStale], 's')
+    expect(cmp.verdict).toBe('unknown')
+    expect(cmp.compareUrl).toBeUndefined()
+    expect(cmp.workloads[0].verdict).toBe('unknown')
+    expect(diffStale.stale).toBe(true)
   })
 })
 

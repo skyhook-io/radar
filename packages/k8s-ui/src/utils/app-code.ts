@@ -37,7 +37,7 @@ export interface AppCodeWorkloadRef {
 export type AppCodeWorkloadRead =
   | { workload: AppCodeWorkloadRef; status: 'loading' }
   | { workload: AppCodeWorkloadRef; status: 'unreadable'; denied?: boolean; message?: string }
-  | { workload: AppCodeWorkloadRef; status: 'ready'; source: WorkloadSourceResponse }
+  | { workload: AppCodeWorkloadRef; status: 'ready'; source: WorkloadSourceResponse; stale?: boolean }
 
 /** One environment instance of the app and its workloads' source reads. */
 export interface AppCodeEnvInput {
@@ -98,6 +98,8 @@ export interface AppCodeWorkload {
    *  the fix can be matched to the registry. */
   unknownReasons: Array<{ container: string; reason: AppCodeUnknownReason; images?: string[] }>
   deployment?: WorkloadDeploymentSource
+  /** Refresh failed; source data came from a cached snapshot. */
+  stale?: boolean
 }
 
 /** The server's image unknown reason, or why the client didn't use a value it got. */
@@ -167,6 +169,8 @@ export interface AppCodeEnv {
   rolloutNote?: string
   /** Every workload of the environment has a source read. */
   complete: boolean
+  /** Refresh failed on at least one workload; cached code may be out of date. */
+  stale?: boolean
   health?: string
   ready?: number
   desired?: number
@@ -335,11 +339,13 @@ export function summarizeWorkload(read: AppCodeWorkloadRead): AppCodeWorkload {
         : { container, reason }))
       .sort((a, b) => a.container.localeCompare(b.container)),
     deployment: source.deployment,
+    ...(read.stale ? { stale: true } : {}),
   }
 }
 
 export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
   const workloads = input.workloads.map(summarizeWorkload)
+  const stale = Boolean(input.stale || workloads.some((w) => w.stale))
   const commits: AppCommit[] = []
   for (const w of workloads) for (const c of w.containers) for (const commit of c.commits) addDistinct(commits, commit)
   let status: AppCodeEnvStatus
@@ -348,7 +354,7 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
   else if (commits.length === 0) status = 'unknown'
   else if (
     input.complete === false ||
-    input.stale ||
+    stale ||
     workloads.some((w) => !workloadFullyKnown(w))
   ) status = 'partial'
   else status = 'known'
@@ -360,7 +366,8 @@ export function summarizeEnv(input: AppCodeEnvInput): AppCodeEnv {
     commits,
     deployment: workloads.find((w) => w.deployment)?.deployment,
     rolloutNote: input.rolloutNote,
-    complete: input.complete !== false && !input.stale,
+    complete: input.complete !== false && !stale,
+    ...(stale ? { stale: true } : {}),
     health: input.health,
     ready: input.ready,
     desired: input.desired,
@@ -433,7 +440,7 @@ export function buildCommitCompareUrl(repository: string | undefined, from: stri
 
 function compareWorkloads(viewed: AppCodeWorkload | undefined, other: AppCodeWorkload | undefined): AppCodeWorkloadComparison {
   const name = (viewed ?? other)!.workload.name
-  if (!viewed || !other || viewed.status !== 'known' || other.status !== 'known') {
+  if (!viewed || !other || viewed.status !== 'known' || other.status !== 'known' || viewed.stale || other.stale) {
     return { name, viewed, other, verdict: 'unknown' }
   }
   let verdict: AppCodeVerdict = 'same'
@@ -490,6 +497,13 @@ export function compareEnvironments(envs: AppCodeEnv[], viewedKey: string, envTo
       const workloads = pairWorkloads(viewed.workloads, env.workloads, envTokens).map(([v, o]) => compareWorkloads(v, o))
       if (viewed.status === 'unreadable' || env.status === 'unreadable') {
         return { env, verdict: 'unknown' as const, workloads }
+      }
+      if (viewed.stale || env.stale) {
+        return {
+          env,
+          verdict: 'unknown' as const,
+          workloads: workloads.map((w) => (w.verdict === 'unknown' ? w : { ...w, verdict: 'unknown' as const, compareUrl: undefined })),
+        }
       }
       const complete = viewed.complete && env.complete
       const verdict: AppCodeVerdict = workloads.some((w) => w.verdict === 'differs')
