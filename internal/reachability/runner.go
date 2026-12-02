@@ -361,6 +361,14 @@ func waitAndReadProbeJob(ctx context.Context, client kubernetes.Interface, names
 	var lastPod *corev1.Pod
 	var refusal string
 	var refusalChecked time.Time
+	// The event read runs beside the pod poll, one at a time, so a slow
+	// apiserver can't hold up seeing a pod that has already finished.
+	type refusalCheck struct {
+		msg   string
+		final bool
+	}
+	refusals := make(chan refusalCheck, 1)
+	checking := false
 	// The most informative snapshot seen, not just the last: a pull-failing pod
 	// oscillates ErrImagePull → ImagePullBackOff → ContainerCreating, and a
 	// timeout that samples only the final state reports the uninformative
@@ -381,10 +389,21 @@ func waitAndReadProbeJob(ctx context.Context, client kubernetes.Interface, names
 			if pullFailedPod != nil {
 				attributed = pullFailedPod
 			}
-			if lastPod == nil && refusal != "" {
+			// A refusal the Job controller may still retry past explains a
+			// run only when the Job's own deadline ran out; a shorter request
+			// budget or a cancel is told as such.
+			if lastPod == nil && refusal != "" && budget == 0 && ctx.Err() == context.DeadlineExceeded {
 				return nil, podRefusedError(refusal)
 			}
 			return nil, probeTimeoutError(attributed, lastListErr, budget)
+		case r := <-refusals:
+			checking = false
+			if r.final && lastPod == nil {
+				return nil, podRefusedError(r.msg)
+			}
+			if r.msg != "" {
+				refusal = r.msg
+			}
 		case <-ticker.C:
 			pods, err := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
 			if err != nil {
@@ -400,13 +419,12 @@ func waitAndReadProbeJob(ctx context.Context, client kubernetes.Interface, names
 				continue
 			}
 			if len(pods.Items) == 0 {
-				if time.Since(refusalChecked) >= time.Second {
-					refusalChecked = time.Now()
-					if msg, final := podCreationRefused(ctx, client, namespace, job); final {
-						return nil, podRefusedError(msg)
-					} else if msg != "" {
-						refusal = msg
-					}
+				if !checking && time.Since(refusalChecked) >= time.Second {
+					refusalChecked, checking = time.Now(), true
+					go func() {
+						msg, final := podCreationRefused(ctx, client, namespace, job)
+						refusals <- refusalCheck{msg, final}
+					}()
 				}
 				continue
 			}

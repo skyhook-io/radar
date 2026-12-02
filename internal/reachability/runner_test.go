@@ -603,6 +603,23 @@ func TestWaitKeepsWaitingPastARetryableRefusal(t *testing.T) {
 	}
 }
 
+// A shorter request budget that runs out is told as the budget, not as
+// the retryable refusal seen meanwhile.
+func TestBudgetExpiryIsNotReadAsARetryableRefusal(t *testing.T) {
+	quota := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "radar-probe-abc.2", Namespace: "shop"},
+		InvolvedObject: corev1.ObjectReference{Kind: "Job", Name: "radar-probe-abc", Namespace: "shop", UID: "job-uid"},
+		Reason:         "FailedCreate",
+		Message:        `Error creating: pods "radar-probe-abc-y" is forbidden: exceeded quota: compute`,
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	_, err := waitAndReadProbeJob(ctx, fake.NewClientset(quota), "shop", probeJobRef{name: "radar-probe-abc", uid: "job-uid"}, probeRunLabelKey+"=abc", 1500*time.Millisecond)
+	if err == nil || strings.Contains(err.Error(), "exceeded quota") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
 // A quota refusal whose quota text runs past the shown length is still a
 // quota refusal: the whole message is classified, only the shown one cut.
 func TestLongQuotaRefusalIsNotFinal(t *testing.T) {
