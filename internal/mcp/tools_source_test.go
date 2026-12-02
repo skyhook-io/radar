@@ -1097,8 +1097,11 @@ func TestGetResourceIncludeSource_CompactProjectionAndSizeCap(t *testing.T) {
 	if len(rawProj) > mcpWorkloadSourceMaxBytes {
 		t.Fatalf("worst-case projected source = %d bytes, exceeds %d byte cap", len(rawProj), mcpWorkloadSourceMaxBytes)
 	}
+	if proj.Deployment == nil || len(proj.Deployment.Sources) != 0 || proj.Deployment.OmittedSources != 6 {
+		t.Fatalf("expected byte cap to trim all deployment sources before image rows, got deployment=%+v", proj.Deployment)
+	}
 	if proj.OmittedRows <= 2 {
-		t.Fatalf("expected byte cap to trim extra rows beyond count cap, got omittedRows=%d", proj.OmittedRows)
+		t.Fatalf("expected byte cap to trim extra image rows once deployment sources are exhausted, got omittedRows=%d", proj.OmittedRows)
 	}
 }
 
@@ -1785,4 +1788,175 @@ func TestProjectMCPWorkloadSourceKeepsTemplateContainers(t *testing.T) {
 	if len(proj.TemplateContainers) != 2 || proj.TemplateContainers[0] != "app" {
 		t.Fatalf("templateContainers = %v, want [app migrate]", proj.TemplateContainers)
 	}
+}
+
+func TestProjectMCPWorkloadSource_SupersetRunningEvidenceAndBudgetOrder(t *testing.T) {
+	t.Run("projects runningSince, runningSinceFrom, previous, and imageSetBy", func(t *testing.T) {
+		proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+			Workload:   resourceid.NewRef("apps", "Deployment", "prod", "api"),
+			ObservedAt: "2026-12-01T12:00:00Z",
+			Images: []images.ImageSource{
+				{
+					Container:        "app",
+					Kind:             images.ContainerKindContainer,
+					Digest:           "ghcr.io/acme/api@sha256:" + strings.Repeat("2", 64),
+					Pods:             2,
+					Provenance:       images.ProvenanceRead,
+					RunningSince:     "2026-12-01T11:00:00Z",
+					RunningSinceFrom: images.RunningSinceRecorded,
+					Previous: &images.PreviousImage{
+						Revision:   strings.Repeat("1", 40),
+						Repository: "https://github.com/acme/api",
+						Image:      "ghcr.io/acme/api:v1",
+						Digest:     "ghcr.io/acme/api@sha256:" + strings.Repeat("1", 64),
+					},
+				},
+			},
+			ImageSetBy: map[string]k8s.RunningCodeSetter{
+				"app": {Manager: "argocd-controller"},
+			},
+		})
+		raw, err := json.Marshal(proj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		row0 := decoded["images"].([]any)[0].(map[string]any)
+		if row0["runningSince"] != "2026-12-01T11:00:00Z" {
+			t.Errorf("runningSince = %v, want 2026-12-01T11:00:00Z", row0["runningSince"])
+		}
+		if row0["runningSinceFrom"] != images.RunningSinceRecorded {
+			t.Errorf("runningSinceFrom = %v, want %q", row0["runningSinceFrom"], images.RunningSinceRecorded)
+		}
+		prev, ok := row0["previous"].(map[string]any)
+		if !ok {
+			t.Fatalf("previous missing from image row: %s", raw)
+		}
+		if prev["revision"] != strings.Repeat("1", 40) || prev["repository"] != "https://github.com/acme/api" ||
+			prev["image"] != "ghcr.io/acme/api:v1" || prev["digest"] != "sha256:"+strings.Repeat("1", 64) {
+			t.Errorf("previous = %v, want compact digest and fields", prev)
+		}
+		setBy, ok := decoded["imageSetBy"].(map[string]any)
+		if !ok || setBy["app"] != "argocd-controller" {
+			t.Errorf("imageSetBy = %v, want {app: argocd-controller}", decoded["imageSetBy"])
+		}
+	})
+
+	t.Run("trims deployment sources and residual fields before dropping image rows", func(t *testing.T) {
+		longRepo := "https://github.com/acme/" + strings.Repeat("r", 420)
+		longRev := strings.Repeat("a", 40)
+		var imgs []images.ImageSource
+		for i := range 9 {
+			imgs = append(imgs, images.ImageSource{
+				Container:        fmt.Sprintf("c-%02d", i),
+				Kind:             images.ContainerKindContainer,
+				Digest:           fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+1),
+				Platform:         "linux/amd64",
+				Pods:             1,
+				NewestPodAt:      "2026-12-01T11:55:00Z",
+				Provenance:       images.ProvenanceRead,
+				RunningSince:     "2026-12-01T11:00:00Z",
+				RunningSinceFrom: images.RunningSinceRecorded,
+				Source: imagesource.Evidence{
+					Repository: &imagesource.Fact{Value: longRepo, Origin: imagesource.OriginProvenance},
+					Revision:   &imagesource.Fact{Value: longRev, Origin: imagesource.OriginProvenance},
+				},
+			})
+		}
+		var depSources []gitops.DeploymentSource
+		for range 4 {
+			depSources = append(depSources, gitops.DeploymentSource{
+				RepoURL:          longRepo,
+				Path:             strings.Repeat("p", 300),
+				AppliedRef:       "release/2026",
+				Revision:         longRev,
+				ComparedRevision: strings.Repeat("b", 40),
+				TargetRevision:   strings.Repeat("t", 100),
+			})
+		}
+		proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+			Workload:   resourceid.NewRef("apps", "Deployment", "prod", "budget-order"),
+			ObservedAt: "2026-12-01T12:00:00Z",
+			Images:     imgs,
+			Deployment: &gitops.Deployment{
+				Scope:   gitops.DeploymentScopeManager,
+				Manager: resourceid.NewRef("argoproj.io", "Application", "argocd", "budget-order"),
+				Tool:    gitops.DeploymentToolArgoCD,
+				Sources: depSources,
+			},
+			TemplateContainers: []string{"c-00", "c-01", "c-02", "c-03", "c-04", "c-05", "c-06", "c-07", "c-08"},
+			ImageSetBy:         map[string]k8s.RunningCodeSetter{"c-00": {Manager: "argocd-controller"}},
+		})
+		raw, err := json.Marshal(proj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > mcpWorkloadSourceMaxBytes {
+			t.Fatalf("projected source = %d bytes, exceeds %d", len(raw), mcpWorkloadSourceMaxBytes)
+		}
+		if len(proj.Images) != 9 || proj.OmittedRows != 0 {
+			t.Fatalf("image rows dropped before deployment sources: len=%d omittedRows=%d deployment.omittedSources=%d", len(proj.Images), proj.OmittedRows, proj.Deployment.OmittedSources)
+		}
+		if proj.Deployment == nil || proj.Deployment.OmittedSources == 0 {
+			t.Fatalf("expected deployment sources to be trimmed first, got deployment=%+v", proj.Deployment)
+		}
+	})
+
+	t.Run("trims residual fields before dropping image rows when deployment is absent", func(t *testing.T) {
+		longRepo := "https://github.com/acme/" + strings.Repeat("r", 300)
+		longRev := strings.Repeat("a", 40)
+		var imgs []images.ImageSource
+		var tmpl []string
+		setBy := map[string]k8s.RunningCodeSetter{}
+		for i := range 9 {
+			name := fmt.Sprintf("svc-%02d", i)
+			tmpl = append(tmpl, name)
+			setBy[name] = k8s.RunningCodeSetter{Manager: "argocd-application-controller"}
+			imgs = append(imgs, images.ImageSource{
+				Container:        name,
+				Kind:             images.ContainerKindContainer,
+				Digest:           fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+1),
+				Platform:         "linux/amd64",
+				Pods:             1,
+				NewestPodAt:      "2026-12-01T11:55:00Z",
+				Provenance:       images.ProvenanceRead,
+				RunningSince:     "2026-12-01T11:00:00Z",
+				RunningSinceFrom: images.RunningSinceRecorded,
+				Source: imagesource.Evidence{
+					Repository: &imagesource.Fact{Value: longRepo, Origin: imagesource.OriginProvenance},
+					Revision:   &imagesource.Fact{Value: longRev, Origin: imagesource.OriginProvenance},
+				},
+				Previous: &images.PreviousImage{
+					Revision:   strings.Repeat("b", 40),
+					Repository: longRepo,
+					Image:      "ghcr.io/acme/svc:prev",
+					Digest:     fmt.Sprintf("ghcr.io/acme/svc@sha256:%064x", i+100),
+				},
+			})
+		}
+		proj := projectMCPWorkloadSource(&server.WorkloadSourceResponse{
+			Workload:           resourceid.NewRef("apps", "Deployment", "prod", "residuals"),
+			ObservedAt:         "2026-12-01T12:00:00Z",
+			Images:             imgs,
+			TemplateContainers: tmpl,
+			ImageSetBy:         setBy,
+		})
+		raw, err := json.Marshal(proj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(raw) > mcpWorkloadSourceMaxBytes {
+			t.Fatalf("projected source = %d bytes, exceeds %d", len(raw), mcpWorkloadSourceMaxBytes)
+		}
+		if len(proj.Images) != 9 || proj.OmittedRows != 0 {
+			t.Fatalf("expected all 9 image rows to survive after trimming residual fields, got len=%d omittedRows=%d", len(proj.Images), proj.OmittedRows)
+		}
+		if len(proj.TemplateContainers) != 0 || len(proj.ImageSetBy) != 0 || proj.Images[len(proj.Images)-1].Previous != nil {
+			t.Fatalf("expected residual fields to be trimmed before image rows: templateContainers=%d imageSetBy=%d lastPrev=%+v",
+				len(proj.TemplateContainers), len(proj.ImageSetBy), proj.Images[len(proj.Images)-1].Previous)
+		}
+	})
 }

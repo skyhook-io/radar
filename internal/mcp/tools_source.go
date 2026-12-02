@@ -49,22 +49,28 @@ type mcpWorkloadSource struct {
 	// TemplateContainers lets an agent tell the workload's own containers from
 	// ones injected into its Pods (a mesh proxy) when comparing environments.
 	TemplateContainers []string `json:"templateContainers,omitempty"`
+	// ImageSetBy maps each template container name to the field manager that
+	// owns its image on the workload now.
+	ImageSetBy map[string]string `json:"imageSetBy,omitempty"`
 }
 
 type mcpImageSource struct {
-	Container         string               `json:"container"`
-	Kind              images.ContainerKind `json:"kind"`
-	Image             string               `json:"image,omitempty"`
-	Digest            string               `json:"digest,omitempty"`
-	Platform          string               `json:"platform,omitempty"`
-	Pods              int                  `json:"pods"`
-	NewestPodAt       string               `json:"newestPodAt,omitempty"`
-	Repository        *mcpSourceFact       `json:"repository,omitempty"`
-	Revision          *mcpRevisionFact     `json:"revision,omitempty"`
-	RevisionCandidate *mcpRevisionFact     `json:"revisionCandidate,omitempty"`
-	Provenance        string               `json:"provenance"`
-	PlatformAssumed   bool                 `json:"platformAssumed,omitempty"`
-	Unknown           string               `json:"unknown,omitempty"`
+	Container         string                `json:"container"`
+	Kind              images.ContainerKind  `json:"kind"`
+	Image             string                `json:"image,omitempty"`
+	Digest            string                `json:"digest,omitempty"`
+	Platform          string                `json:"platform,omitempty"`
+	Pods              int                   `json:"pods"`
+	NewestPodAt       string                `json:"newestPodAt,omitempty"`
+	Repository        *mcpSourceFact        `json:"repository,omitempty"`
+	Revision          *mcpRevisionFact      `json:"revision,omitempty"`
+	RevisionCandidate *mcpRevisionFact      `json:"revisionCandidate,omitempty"`
+	Provenance        string                `json:"provenance"`
+	PlatformAssumed   bool                  `json:"platformAssumed,omitempty"`
+	Unknown           string                `json:"unknown,omitempty"`
+	RunningSince      string                `json:"runningSince,omitempty"`
+	RunningSinceFrom  string                `json:"runningSinceFrom,omitempty"`
+	Previous          *images.PreviousImage `json:"previous,omitempty"`
 }
 
 type mcpSourceFact struct {
@@ -162,6 +168,38 @@ func compactImageRef(raw string) string {
 	return raw[:cut]
 }
 
+func projectMCPPrevious(prev *images.PreviousImage) *images.PreviousImage {
+	if prev == nil {
+		return nil
+	}
+	out := images.PreviousImage{
+		Revision:   prev.Revision,
+		Repository: prev.Repository,
+		Image:      compactImageRef(prev.Image),
+		Digest:     compactImageDigest(prev.Digest),
+	}
+	if out == (images.PreviousImage{}) {
+		return nil
+	}
+	return &out
+}
+
+func projectMCPImageSetBy(setBy map[string]k8s.RunningCodeSetter) map[string]string {
+	if len(setBy) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(setBy))
+	for container, setter := range setBy {
+		if setter.Manager != "" {
+			out[container] = setter.Manager
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadSource {
 	if resp == nil {
 		return nil
@@ -182,6 +220,9 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 			RevisionCandidate: projectMCPRevision(img.Source.RevisionCandidate),
 			Provenance:        img.Provenance,
 			PlatformAssumed:   img.PlatformAssumed,
+			RunningSince:      img.RunningSince,
+			RunningSinceFrom:  img.RunningSinceFrom,
+			Previous:          projectMCPPrevious(img.Previous),
 		}
 		if digest == "" {
 			row.Image = compactImageRef(img.Image)
@@ -198,6 +239,7 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 		Images:             rows,
 		OmittedRows:        len(resp.Images) - limit,
 		TemplateContainers: resp.TemplateContainers,
+		ImageSetBy:         projectMCPImageSetBy(resp.ImageSetBy),
 	}
 	if resp.Deployment != nil {
 		dep := resp.Deployment
@@ -221,19 +263,48 @@ func projectMCPWorkloadSource(resp *server.WorkloadSourceResponse) *mcpWorkloadS
 	}
 
 	// Enforce the 8 KiB ceiling even under worst-case max-length URLs/paths.
+	// Budget running evidence first: trim GitOps deployment sources and
+	// residual metadata before dropping image rows.
 	for {
 		raw, err := json.Marshal(proj)
 		if err != nil || len(raw) <= mcpWorkloadSourceMaxBytes {
 			break
+		}
+		if proj.Deployment != nil && len(proj.Deployment.Sources) > 0 {
+			proj.Deployment.Sources = proj.Deployment.Sources[:len(proj.Deployment.Sources)-1]
+			proj.Deployment.OmittedSources++
+			continue
+		}
+		if len(proj.TemplateContainers) > 0 {
+			proj.TemplateContainers = nil
+			continue
+		}
+		if len(proj.ImageSetBy) > 0 {
+			proj.ImageSetBy = nil
+			continue
+		}
+		trimmedPrev := false
+		for i := len(proj.Images) - 1; i >= 0; i-- {
+			if proj.Images[i].Previous != nil {
+				proj.Images[i].Previous = nil
+				trimmedPrev = true
+				break
+			}
+		}
+		if trimmedPrev {
+			continue
 		}
 		if len(proj.Images) > 0 {
 			proj.Images = proj.Images[:len(proj.Images)-1]
 			proj.OmittedRows++
 			continue
 		}
-		if proj.Deployment != nil && len(proj.Deployment.Sources) > 0 {
-			proj.Deployment.Sources = proj.Deployment.Sources[:len(proj.Deployment.Sources)-1]
-			proj.Deployment.OmittedSources++
+		if proj.Deployment != nil {
+			proj.Deployment = nil
+			continue
+		}
+		if proj.DeploymentUnknown != nil {
+			proj.DeploymentUnknown = nil
 			continue
 		}
 		break
@@ -264,6 +335,9 @@ func attachWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, result 
 		return
 	}
 	result["source"] = projectMCPWorkloadSource(resp)
+	if cr := projectMCPConfigRevision(resp.Deployment); cr != nil {
+		result["configRevision"] = cr
+	}
 }
 
 // readWorkloadSource applies the include=source gates and assembles the

@@ -153,10 +153,13 @@ func TestGetResourceRunningCode_CacheOnlyStates(t *testing.T) {
 	}
 
 	// include=source reads the registry and fills the cache; it returns the
-	// full source block instead of runningCode.
+	// full source block instead of runningCode while keeping configRevision.
 	full, _ := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "shop", Include: "source"})
-	if full.Source == nil || full.RunningCode != nil || full.ConfigRevision != nil {
-		t.Fatalf("include=source = source:%v runningCode:%v configRevision:%v, want only source", full.Source != nil, full.RunningCode, full.ConfigRevision)
+	if full.Source == nil || full.RunningCode != nil {
+		t.Fatalf("include=source = source:%v runningCode:%v, want source without runningCode", full.Source != nil, full.RunningCode)
+	}
+	if full.ConfigRevision == nil || *full.ConfigRevision != *cold.ConfigRevision {
+		t.Fatalf("include=source configRevision = %+v, want %+v", full.ConfigRevision, cold.ConfigRevision)
 	}
 	afterFull := requests.Load()
 	if afterFull == 0 {
@@ -395,6 +398,18 @@ func TestGetResourceRunningCode_SinceAndSetBy(t *testing.T) {
 	}
 	if gets.Load() != 0 {
 		t.Fatalf("workload GETs = %d, want 0", gets.Load())
+	}
+
+	full, fullRaw := getRunningCode(t, ctx, getResourceInput{Kind: "Deployment", Namespace: "prod", Name: "api", Include: "source"})
+	if full.Source == nil || len(full.Source.Images) != 1 {
+		t.Fatalf("include=source missing image row: %s", fullRaw)
+	}
+	row := full.Source.Images[0]
+	if row.RunningSince != "2026-11-29T08:00:00Z" || row.RunningSinceFrom != images.RunningSinceReplicaSet {
+		t.Fatalf("include=source row = %+v, want runningSince from ReplicaSet", row)
+	}
+	if full.Source.ImageSetBy["app"] != "argocd-controller" {
+		t.Fatalf("include=source imageSetBy = %+v, want app=argocd-controller", full.Source.ImageSetBy)
 	}
 }
 
