@@ -11,6 +11,8 @@ import { kindToPlural, kindToPluralWithGroup } from '@skyhook-io/k8s-ui/utils/na
 import type { Relationships, ResourceRef, ResourceWithRelationships, WorkloadPodInfo } from '../../../types'
 import type { ScalerDiagnosis } from '@skyhook-io/k8s-ui/components/resources/renderers/WorkloadRenderer'
 import { WorkloadVulnerabilitiesSection } from '../../vulnerabilities/WorkloadVulnerabilitiesSection'
+import { useNamespacedCapabilities } from '../../../contexts/CapabilitiesContext'
+import { radarCapabilityCopy } from '@skyhook-io/k8s-ui/utils/access-reason'
 
 // Map plural lowercase kind to singular PascalCase for ownerReferences matching
 function getOwnerKind(kind: string): string {
@@ -27,6 +29,11 @@ function getOwnerKind(kind: string): string {
 // The workloads the vulnerability rollup names: a ReplicaSet's Pods are
 // named by their Deployment, so a ReplicaSet drawer has no section.
 const VULNERABILITY_KINDS = new Set(['Deployment', 'StatefulSet', 'DaemonSet'])
+
+const SCALE_WRITE_KEYS: Record<string, string> = {
+  deployments: 'workloadWrites.deployments',
+  statefulsets: 'workloadWrites.statefulSets',
+}
 
 interface WorkloadRendererProps {
   kind: string
@@ -51,6 +58,12 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
   // (matches PodRenderer's semantics — the SA every Pod uses by default).
   const saName = data?.spec?.template?.spec?.serviceAccountName || 'default'
   const namespace = metadata.namespace ?? ''
+  const nsCaps = useNamespacedCapabilities(namespace)
+  // Until the namespace answer arrives, the cluster-wide reasons would wrongly
+  // disable a Scale the namespace allows.
+  const scaleDeniedReason = nsCaps.workloadWritesPending || !SCALE_WRITE_KEYS[kind]
+    ? undefined
+    : radarCapabilityCopy(nsCaps, SCALE_WRITE_KEYS[kind])
   const { data: rbacData, isLoading: rbacLoading, error: rbacError } = useRBACSubject(
     'ServiceAccount', namespace, saName, !!namespace,
   )
@@ -124,6 +137,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, scaleBlockedBy, workl
         })
       }}
       isScalePending={scaleMutation.isPending}
+      scaleDeniedReason={scaleDeniedReason}
       resourceActionAdapter={resourceActionAdapter}
       onRequestRefresh={() => {
         queryClient.invalidateQueries({ queryKey: ['resource', kind, metadata.namespace, metadata.name] })

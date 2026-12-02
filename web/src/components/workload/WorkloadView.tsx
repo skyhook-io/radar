@@ -39,6 +39,8 @@ import {
   setImageWrites,
   setImageSelectionKey,
   gitOpsWriteEvidencePaths,
+  isRadarAccessReason,
+  offeredWorkloadWrites,
   type SetImageSelection,
   type WorkloadImageTarget,
 } from '@skyhook-io/k8s-ui'
@@ -364,7 +366,10 @@ function useActionsBarProps(
   const openWorkloadLogs = useOpenWorkloadLogs()
   const openNodeTerminal = useOpenNodeTerminal()
   const nsCaps = useNamespacedCapabilities(namespace)
-  const { canViewLogs, canPortForward, workloadWrites, workloadWritesPending } = nsCaps
+  const { canViewLogs, canPortForward, workloadWritesPending } = nsCaps
+  // A write the Radar ceiling refuses stays offered; the actions bar shows it
+  // disabled with the reason instead of hiding it like the user's own denial.
+  const workloadWrites = offeredWorkloadWrites(nsCaps.workloadWrites, nsCaps)
   const { canExec, debugImage, unverifiedReview, debugDenial, reviewStatus } = usePodDetailAccess(pod, nsCaps)
   const queryClient = useQueryClient()
   // Live forward when local+RBAC; otherwise (in-cluster/Cloud) still surface the
@@ -395,11 +400,11 @@ function useActionsBarProps(
   // Restart and Rollback are the generic workload buttons, so a Rollout has to
   // withhold the callback the way promote-full does. Permissive until the probe
   // answers — withholding while it loads would flicker the shared buttons.
-  const rolloutAllows = (verb: 'restart' | 'rollback') =>
-    !isRollout || !rolloutCapabilities || rolloutCapabilities[verb]
+  const rolloutAllows = (verb: 'restart' | 'rollback' | 'setImage') =>
+    !isRollout || !rolloutCapabilities || rolloutCapabilities[verb] === true || isRadarAccessReason(rolloutCapabilities.reasons?.[verb])
   const imageUpdatesSupported = features?.workloadImages === true
   const canSetImages = isRolloutShape
-    ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && rolloutCapabilities?.setImage === true
+    ? imageUpdatesSupported && isRollout && !rolloutCapabilitiesPending && Boolean(rolloutCapabilities) && rolloutAllows('setImage')
     : !workloadWritesPending && canSetWorkloadImages({ name: kind, group }, workloadWrites, imageUpdatesSupported)
   const { support: replicaSetLogSupport } = useRadarFeature('replicaSetLogs')
   const isAppsReplicaSet = kind === 'replicasets' && group === 'apps'
