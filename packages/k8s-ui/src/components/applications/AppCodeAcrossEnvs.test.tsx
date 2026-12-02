@@ -553,6 +553,56 @@ describe('ApplicationDeploys code rows', () => {
     act(() => root?.unmount()); host?.remove()
     el = mount(<ApplicationDeploys source={src} records={[sync('2026-11-23T10:00:00Z', 'Failed')]} codeChanges={[at('roll', '2026-11-23T10:01:00Z', 'argocd')]} />)
     expect(nestedUnder(el)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
+    // An approximate-time rebuilt row between a delivery and a later manager-set code row is NOT a barrier.
+    const approxBetween: AppCodeChange = { ...change, id: 'approx-mid', timestamp: '2026-11-23T10:01:00Z', reconstructed: true, approximateTime: true }
+    const acrossApprox = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[sync('2026-11-23T10:00:00Z')]}
+        codeChanges={[at('after-approx', '2026-11-23T10:02:00Z', 'argocd'), approxBetween]}
+      />,
+    )
+    expect(nestedUnder(acrossApprox)).toHaveLength(1)
+    expect(nestedUnder(acrossApprox)[0]).toContain('image set by Argo CD')
+    act(() => root?.unmount()); host?.remove()
+
+    // Earlier qualifying delivery in the window (blocked by a manual edit) prevents forward attachment to a later delivery.
+    const blockedEarlier = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[syncRev('2026-11-23T10:15:00Z', 'b'), syncRev('2026-11-23T10:00:00Z', 'a')]}
+        codeChanges={[at('self-heal', '2026-11-23T10:06:00Z', 'argocd'), at('manual', '2026-11-23T10:05:00Z', 'kubectl')]}
+      />,
+    )
+    expect(nestedUnder(blockedEarlier)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
+    // Earlier qualifying delivery in the window (blocked by a failed sync) also prevents forward attachment to a later delivery.
+    const blockedByFailed = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[
+          syncRev('2026-11-23T10:10:00Z', 'b'),
+          syncRev('2026-11-23T10:05:00Z', 'x', 'Failed'),
+          syncRev('2026-11-23T10:00:00Z', 'a'),
+        ]}
+        codeChanges={[at('after-fail', '2026-11-23T10:06:00Z', 'argocd')]}
+      />,
+    )
+    expect(nestedUnder(blockedByFailed)).toHaveLength(0)
+    act(() => root?.unmount()); host?.remove()
+
+    // Without matching setter evidence, a code row before a later qualifying delivery stays standalone.
+    const noSetter = mount(
+      <ApplicationDeploys
+        source={src}
+        records={[sync('2026-11-23T10:10:00Z')]}
+        codeChanges={[{ ...change, id: 'unset', timestamp: '2026-11-23T10:09:45Z' }]}
+      />,
+    )
+    expect(nestedUnder(noSetter)).toHaveLength(0)
   })
 
   it('names the container when one workload changes several', () => {

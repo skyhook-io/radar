@@ -184,7 +184,8 @@ function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefin
     items.forEach((item, ci) => {
       // A rebuilt row's time is only a lower bound: it can't place the change
       // next to a delivery.
-      if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.approximateTime) return;
+      if (item.type !== "code" || item.change.setBy?.by !== manager || item.change.approximateTime || !Number.isFinite(item.time)) return;
+      let hasEarlierQualifying = false;
       let bestEarlier = -1;
       let bestEarlierGap = Infinity;
       let bestLater = -1;
@@ -193,12 +194,14 @@ function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefin
         if (other.type !== "record" || !Number.isFinite(other.time) || !isQualifyingDelivery(other.record)) return;
         const gap = Math.abs(item.time - other.time);
         if (gap > NEST_WINDOW_MS) return;
+        if (other.time <= item.time) hasEarlierQualifying = true;
         const [lo, hi] = ci < ri ? [ci, ri] : [ri, ci];
-        // Another delivery (failed or in-progress ones too) or a change
-        // someone else made in between means this delivery isn't the one that
-        // shipped it; the same manager's other changes from one sync are not a
-        // barrier.
-        if (items.slice(lo + 1, hi).some((x) => x.type === "record" || x.change.setBy?.by !== manager)) return;
+        // Another delivery (failed or in-progress ones too) or an exact-time
+        // change someone else made in between means this delivery isn't the one
+        // that shipped it; the same manager's other changes from one sync and
+        // approximate-time rows (whose timestamp is only a lower bound) are not
+        // barriers.
+        if (items.slice(lo + 1, hi).some((x) => x.type === "record" || (!x.change.approximateTime && x.change.setBy?.by !== manager))) return;
         if (other.time <= item.time) {
           if (gap < bestEarlierGap) {
             bestEarlier = ri;
@@ -209,7 +212,9 @@ function groupBySync(items: DeployItem[], manager: AppCodeSetter["by"] | undefin
           bestLaterGap = gap;
         }
       });
-      const best = bestEarlier >= 0 ? bestEarlier : bestLater;
+      // Attach forward to a later delivery only when no earlier qualifying
+      // delivery exists in the window (even one blocked by a barrier).
+      const best = bestEarlier >= 0 ? bestEarlier : hasEarlierQualifying ? -1 : bestLater;
       if (best >= 0) attachedTo.set(ci, best);
     });
   }
