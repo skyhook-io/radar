@@ -130,6 +130,14 @@ func runningCodeEntry(img images.ImageSource) mcpRunningCodeEntry {
 		e.State = runningCodeStateNotRead
 	case ev.RevisionCandidate != nil:
 		e.Unverified = &mcpUnverifiedCommit{Value: compactCommit(ev.RevisionCandidate.Value), Reason: runningCodeTagOnly}
+		switch {
+		case img.Unknown != nil && img.Unknown.Reason != "" && img.Unknown.Reason != images.SourceUnknownNoMetadata:
+			e.State = runningCodeStateUnknown
+			e.Reason = img.Unknown.Reason
+		case img.Provenance == images.ProvenanceUnreadable:
+			e.State = runningCodeStateUnknown
+			e.Reason = runningCodeReasonProvenanceUnreadable
+		}
 	default:
 		e.State = runningCodeStateUnknown
 		switch {

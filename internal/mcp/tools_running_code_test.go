@@ -742,3 +742,72 @@ func TestRunningCodeMoreHint(t *testing.T) {
 		})
 	}
 }
+
+func TestRunningCodeEntry_ActionableFailureKeptWithTagCandidate(t *testing.T) {
+	cand := imagesource.Evidence{RevisionCandidate: &imagesource.Fact{Value: "3bddd44", Origin: imagesource.OriginImageTag}}
+	cases := []struct {
+		name           string
+		img            images.ImageSource
+		wantState      string
+		wantReason     string
+		wantUnverified bool
+	}{
+		{
+			name:           "registry_auth_required stays visible alongside tag_only",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownAuthRequired}},
+			wantState:      runningCodeStateUnknown,
+			wantReason:     images.SourceUnknownAuthRequired,
+			wantUnverified: true,
+		},
+		{
+			name:           "image_identity_unknown stays visible alongside tag_only",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownIdentityUnknown}},
+			wantState:      runningCodeStateUnknown,
+			wantReason:     images.SourceUnknownIdentityUnknown,
+			wantUnverified: true,
+		},
+		{
+			name:           "rate_limited stays visible alongside tag_only",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownRateLimited}},
+			wantState:      runningCodeStateUnknown,
+			wantReason:     images.SourceUnknownRateLimited,
+			wantUnverified: true,
+		},
+		{
+			name:           "unreadable provenance stays visible alongside tag_only",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Provenance: images.ProvenanceUnreadable},
+			wantState:      runningCodeStateUnknown,
+			wantReason:     runningCodeReasonProvenanceUnreadable,
+			wantUnverified: true,
+		},
+		{
+			name:           "no_source_metadata leaves tag_only without error state",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownNoMetadata}},
+			wantState:      "",
+			wantReason:     "",
+			wantUnverified: true,
+		},
+		{
+			name:           "not_read precedence hides tag_only",
+			img:            images.ImageSource{Container: "api", Kind: images.ContainerKindContainer, Source: cand, Unknown: &images.SourceUnknown{Reason: images.SourceUnknownNotRead}},
+			wantState:      runningCodeStateNotRead,
+			wantReason:     "",
+			wantUnverified: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := runningCodeEntry(tc.img)
+			if got.State != tc.wantState || got.Reason != tc.wantReason {
+				t.Fatalf("entry state/reason = (%q, %q), want (%q, %q) (entry=%+v)", got.State, got.Reason, tc.wantState, tc.wantReason, got)
+			}
+			if tc.wantUnverified {
+				if got.Unverified == nil || got.Unverified.Value != "3bddd44" || got.Unverified.Reason != runningCodeTagOnly {
+					t.Fatalf("entry unverified = %+v, want {3bddd44, tag_only}", got.Unverified)
+				}
+			} else if got.Unverified != nil {
+				t.Fatalf("entry unverified = %+v, want nil", got.Unverified)
+			}
+		})
+	}
+}
