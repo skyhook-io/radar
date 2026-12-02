@@ -5777,20 +5777,6 @@ export function ResourcesView({
     setRestoredKindSearch(restored)
   }, [selectedKindIdentity, selectedKind, rememberedKindSearch])
 
-  useEffect(() => {
-    if (!apiResources) return
-    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
-    if (!canonicalKind) return
-    // Filters carried by a bare link belong to its resolved kind.
-    if (canonicalKind.group !== selectedKind.group && hasFilterIntent(locationSearch ?? window.location.search)) {
-      const identity = selectedKindIdentityOf(canonicalKind)
-      prevKindRef.current = identity
-      setFiltersKind(identity)
-      filtersArrivedRef.current = 'url'
-    }
-    setSelectedKind(canonicalKind)
-  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group, locationSearch])
-
   const kindFiltersSearch = useMemo(
     () => kindFiltersToSearch({ columnFilters, columnFilterExcludes, problemFilters }),
     [columnFilters, columnFilterExcludes, problemFilters],
@@ -5812,6 +5798,20 @@ export function ResourcesView({
     if (arrived === 'restore' || (arrived === 'url' && !kindFiltersSearch)) return
     onKindFiltersChange(selectedKind, kindFiltersSearch)
   }, [filtersKind, selectedKindIdentity, kindFiltersSearch, selectedKind, onKindFiltersChange])
+
+  useEffect(() => {
+    if (!apiResources) return
+    const canonicalKind = canonicalizeSelectedKind(selectedKind, resourcesToCount, apiResources)
+    if (!canonicalKind) return
+    // Filters carried by a bare link belong to its resolved kind.
+    if (canonicalKind.group !== selectedKind.group && hasFilterIntent(locationSearch ?? window.location.search)) {
+      const identity = selectedKindIdentityOf(canonicalKind)
+      prevKindRef.current = identity
+      setFiltersKind(identity)
+      filtersArrivedRef.current = 'url'
+    }
+    setSelectedKind(canonicalKind)
+  }, [apiResources, resourcesToCount, selectedKind.name, selectedKind.kind, selectedKind.group, locationSearch])
 
   // Toggle sort for a column
   const handleSort = useCallback((column: string) => {

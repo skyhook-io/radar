@@ -58,3 +58,28 @@ it('selects the first row with its discovered group on a bare kind route', async
   act(() => row.querySelector('td')!.click())
   expect(onResourceClick).toHaveBeenCalledExactlyOnceWith({ kind: 'widgets', group: 'example.io', namespace: 'default', name: 'first-widget' })
 })
+
+it('preserves saved kind filters when a bare CRD link carries only a search', async () => {
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  const kind: APIResource = { group: 'example.io', version: 'v1', kind: 'Widget', name: 'widgets', namespaced: true, isCrd: true, verbs: ['get', 'list'] }
+  const onKindFiltersChange = vi.fn()
+  const onNavigate = vi.fn()
+  window.history.replaceState(null, '', '/resources/widgets?search=foo')
+
+  await act(async () => root.render(
+    <KeyboardShortcutProvider>
+      <ResourcesView
+        namespaces={[]}
+        apiResources={[kind]}
+        rememberedKindSearch={({ group }) => group === kind.group ? 'filters=namespace%3Adefault' : undefined}
+        onKindFiltersChange={onKindFiltersChange}
+        onNavigate={onNavigate}
+      />
+    </KeyboardShortcutProvider>,
+  ))
+
+  expect(onNavigate).toHaveBeenLastCalledWith('/resources/widgets?search=foo&apiGroup=example.io', { replace: true })
+  expect(onKindFiltersChange).not.toHaveBeenCalledWith(expect.objectContaining({ name: kind.name, group: kind.group }), '')
+})
