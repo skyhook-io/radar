@@ -82,8 +82,7 @@ Artifact Registry on GKE. Denied or non-authoritative checks drop the credential
 with anonymous fallback. The `pullSecrets` query parameter and ServiceAccount pull
 secrets are ignored. Every registry request, including redirects and token
 endpoints, is checked before Radar connects: link-local addresses (cloud metadata)
-are refused, and loopback is refused in-cluster (locally it is allowed only for the
-registry the Pod's image names). Private addresses are allowed, because self-hosted
+and loopback addresses are refused. Private addresses are allowed, because self-hosted
 registries often serve tokens or layers from a second internal host. Credentials
 are sent only over HTTPS, as the node's container runtime does by default; a
 registry that needs credentials over plain HTTP can't be inspected. Behind an HTTP
@@ -222,7 +221,9 @@ Two things still hold on a shared listener without authentication:
    - saved Prometheus credentials are sent only to the server they were
      configured for;
    - image inspection reads only images a Pod runs, through the Pod's pull
-     Secrets, never with Radar's own registry credentials;
+     Secrets and the network guard (refusing loopback and link-local addresses),
+     never with Radar's own registry credentials; MCP `get_runtime_versions`
+     likewise withholds Radar's own registry credentials;
    - connecting the cluster to Radar Cloud, which outlasts the request, needs an
      explicit acknowledgement.
 
