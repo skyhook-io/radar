@@ -384,7 +384,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
               <button
                 type="button"
                 disabled
-                aria-label={scaleDisabledReason}
+                aria-label={!isScaleBlocked && scaleDeniedReason ? `Can't scale: ${scaleDeniedReason}` : scaleDisabledReason}
                 className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-theme-text-tertiary bg-theme-elevated border border-theme-border rounded cursor-not-allowed"
               >
                 <Scale className="w-3 h-3" />

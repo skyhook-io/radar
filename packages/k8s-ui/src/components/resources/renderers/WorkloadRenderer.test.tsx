@@ -108,7 +108,7 @@ describe('WorkloadRenderer', () => {
     )
 
     expect(html).toContain('disabled=""')
-    expect(html).toContain('aria-label="Not enabled for Radar on this cluster"')
+    expect(html).toContain('aria-label="Can&#x27;t scale: Not enabled for Radar on this cluster"')
   })
 
   it('disables manual scaling when an HPA or KEDA ScaledObject owns replicas', () => {
