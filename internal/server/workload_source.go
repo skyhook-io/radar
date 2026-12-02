@@ -93,8 +93,8 @@ type WorkloadSourceOptions struct {
 	// CacheOnly reads image source evidence without contacting a registry
 	// (see images.SourceRequest.CacheOnly).
 	CacheOnly bool
-	// CanReadReplicaSets gates dating a Deployment's digest by its
-	// ReplicaSet's creation; nil skips that rule.
+	// CanReadReplicaSets gates rebuilt ReplicaSet history rows and dating a
+	// Deployment's digest by its ReplicaSet's creation; nil skips both.
 	CanReadReplicaSets func(ctx context.Context) bool
 	// UserClient returns the client that reads the workload's managedFields
 	// for imageSetBy: the requesting user's when one is signed in. Nil, or a

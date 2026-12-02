@@ -332,6 +332,117 @@ func TestWorkloadSource_RunningSinceFromReplicaSet(t *testing.T) {
 	})
 }
 
+func TestWorkloadSource_RebuiltRunningSinceRequiresGetReplicaSets(t *testing.T) {
+	host := newWorkloadSourceTestRegistry(t, nil)
+	digestRef := pushTestOCIImage(t, host, "acme/api", "v1.2.3", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/api.git",
+		"org.opencontainers.image.revision": sinceTestRevision,
+	})
+	prevDigest := host + "/acme/api@sha256:" + strings.Repeat("0", 64)
+	rebuiltAt := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+
+	seedUsers := func(t *testing.T) *authTestEnv {
+		t.Helper()
+		env := newAuthTestServer(t)
+		for user, canRS := range map[string]bool{"no-rs": false, "with-rs": true} {
+			perms := &auth.UserPermissions{AllowedNamespaces: []string{"prod"}}
+			perms.SetCanI("get", "apps", "deployments", "prod", true)
+			perms.SetCanI("list", "", "pods", "prod", true)
+			perms.SetCanI("get", "", "pods", "prod", true)
+			perms.SetCanI("get", "apps", "replicasets", "prod", canRS)
+			perms.SetCanI("list", "", "nodes", "", false)
+			env.srv.seedUserPerms(user, nil, perms)
+		}
+		return env
+	}
+
+	readSource := func(t *testing.T, env *authTestEnv, user string) WorkloadSourceResponse {
+		t.Helper()
+		resp := env.authGet(t, "/api/workloads/deployments/prod/api/source", user, "")
+		body := readBody(t, resp)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d, body = %s", user, resp.StatusCode, body)
+		}
+		var got WorkloadSourceResponse
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatalf("%s: decode: %v", user, err)
+		}
+		return got
+	}
+
+	t.Run("rebuilt row does not populate runningSince or previous without get replicasets", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = metav1.NewTime(rebuiltAt.Add(-time.Hour))
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		store := useMemoryTimeline(t)
+		row := codeChangeRow("rebuilt-current", string(dep.UID), "app", rebuiltAt,
+			k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3", Reconstructed: true},
+			k8s.RunningCodeSide{
+				Digest:   prevDigest,
+				Image:    host + "/acme/api:v1.2.2",
+				Revision: &imagesource.Fact{Value: sinceTestOldRevision, Origin: imagesource.OriginOCILabel},
+			})
+		row.Source = timeline.SourceHistorical
+		if err := store.Append(context.Background(), row); err != nil {
+			t.Fatalf("append: %v", err)
+		}
+
+		env := seedUsers(t)
+		denied := readSource(t, env, "no-rs").Images[0]
+		if denied.RunningSince != "" || denied.RunningSinceFrom != "" || denied.Previous != nil {
+			t.Fatalf("no-rs leaked rebuilt runningSince/previous: %+v", denied)
+		}
+
+		allowed := readSource(t, env, "with-rs").Images[0]
+		if allowed.RunningSince != rebuiltAt.Format(time.RFC3339) || allowed.RunningSinceFrom != images.RunningSinceRecorded {
+			t.Fatalf("with-rs runningSince = %q from %q, want %q recorded", allowed.RunningSince, allowed.RunningSinceFrom, rebuiltAt.Format(time.RFC3339))
+		}
+		if allowed.Previous == nil || allowed.Previous.Digest != prevDigest || allowed.Previous.Revision != sinceTestOldRevision {
+			t.Fatalf("with-rs previous = %+v, want prev digest/revision", allowed.Previous)
+		}
+	})
+
+	t.Run("unreadable newer rebuilt row is filtered before choosing newest row per container", func(t *testing.T) {
+		dep, rs, pod := makeTestDeploymentAndPod("prod", "api", host+"/acme/api:v1.2.3", digestRef, "")
+		rs.CreationTimestamp = metav1.NewTime(rebuiltAt.Add(-2 * time.Hour))
+		rs.Annotations = map[string]string{"deployment.kubernetes.io/revision-history": "1"}
+		initWorkloadSourceCaches(t, append(testNamespaces("prod"), dep, rs, pod), nil)
+		store := useMemoryTimeline(t)
+
+		liveAt := rebuiltAt.Add(-time.Hour)
+		live := codeChangeRow("live-row", string(dep.UID), "app", liveAt,
+			k8s.RunningCodeSide{Digest: digestRef, Image: host + "/acme/api:v1.2.3"},
+			k8s.RunningCodeSide{Digest: prevDigest, Image: host + "/acme/api:v1.2.2"})
+		rebuilt := codeChangeRow("rebuilt-newer", string(dep.UID), "app", rebuiltAt,
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.4", Reconstructed: true},
+			k8s.RunningCodeSide{Image: host + "/acme/api:v1.2.3"})
+		rebuilt.Source = timeline.SourceHistorical
+		for _, row := range []timeline.TimelineEvent{live, rebuilt} {
+			if err := store.Append(context.Background(), row); err != nil {
+				t.Fatalf("append %s: %v", row.ID, err)
+			}
+		}
+
+		env := seedUsers(t)
+		// Caller without ReplicaSet access only sees the live row, so the
+		// unreadable newer rebuilt row does not shadow it.
+		denied := readSource(t, env, "no-rs").Images[0]
+		if denied.RunningSince != liveAt.Format(time.RFC3339) || denied.RunningSinceFrom != images.RunningSinceRecorded {
+			t.Fatalf("no-rs runningSince = %q from %q, want live row %q", denied.RunningSince, denied.RunningSinceFrom, liveAt.Format(time.RFC3339))
+		}
+		if denied.Previous == nil || denied.Previous.Digest != prevDigest {
+			t.Fatalf("no-rs previous = %+v, want live row's previous %q", denied.Previous, prevDigest)
+		}
+
+		// Caller with ReplicaSet access sees the newer rebuilt row, whose digest
+		// is absent/different, so the older live row does not date it.
+		allowed := readSource(t, env, "with-rs").Images[0]
+		if allowed.RunningSince != "" || allowed.RunningSinceFrom != "" || allowed.Previous != nil {
+			t.Fatalf("with-rs = %+v, want empty since newer rebuilt row supersedes older live row", allowed)
+		}
+	})
+}
+
 func resetImageSetByCache(t *testing.T) {
 	t.Helper()
 	reset := func() {

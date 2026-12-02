@@ -38,14 +38,31 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 			changes, _ = k8s.RecentRunningCodeChanges(ctx, timeline.GetStore(), k8s.TimelineClusterContext(opts.Conn.ContextName()), workload, workloadUID)
 		}
 	}
+	var canReadReplicaSets *bool
+	readReplicaSets := func() bool {
+		if opts.CanReadReplicaSets == nil {
+			return false
+		}
+		if canReadReplicaSets == nil {
+			allowed := opts.CanReadReplicaSets(ctx)
+			canReadReplicaSets = &allowed
+		}
+		return *canReadReplicaSets
+	}
+
+	// Filter out rebuilt rows the caller cannot read before selecting the
+	// newest row per container, so neither runningSince nor previous derives
+	// from ReplicaSet history without get replicasets.
 	latest := map[string]k8s.RunningCodeChange{}
 	for _, c := range changes {
+		if c.Reconstructed && !readReplicaSets() {
+			continue
+		}
 		if _, seen := latest[c.Container]; !seen {
 			latest[c.Container] = c
 		}
 	}
 
-	var canReadReplicaSets *bool
 	for i := range rows {
 		row := &rows[i]
 		if row.Digest == "" {
@@ -62,14 +79,7 @@ func annotateRunningSince(ctx context.Context, opts WorkloadSourceOptions, rows 
 			}
 			continue
 		}
-		if workload.Kind != "Deployment" || opts.CanReadReplicaSets == nil {
-			continue
-		}
-		if canReadReplicaSets == nil {
-			allowed := opts.CanReadReplicaSets(ctx)
-			canReadReplicaSets = &allowed
-		}
-		if !*canReadReplicaSets {
+		if workload.Kind != "Deployment" || !readReplicaSets() {
 			continue
 		}
 		if at, ok := k8s.DeploymentReplicaSetSince(opts.Cache, workloadUID, pods, row.Container, row.Digest); ok {

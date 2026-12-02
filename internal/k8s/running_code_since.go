@@ -27,10 +27,11 @@ const (
 // RunningCodeChange is one container's change on a RunningCodeChanged
 // timeline row.
 type RunningCodeChange struct {
-	Container string
-	At        time.Time
-	New       RunningCodeSide
-	Old       []RunningCodeSide
+	Container     string
+	At            time.Time
+	New           RunningCodeSide
+	Old           []RunningCodeSide
+	Reconstructed bool
 }
 
 // RecentRunningCodeChanges reads the newest RunningCodeChanged rows recorded
@@ -72,6 +73,7 @@ func RecentRunningCodeChanges(ctx context.Context, store timeline.EventStore, cl
 			}
 			remarshal(field.OldValue, &change.Old)
 			change.Container, change.At = container, event.Timestamp
+			change.Reconstructed = event.Source == timeline.SourceHistorical || change.New.Reconstructed
 			out = append(out, change)
 		}
 	}
