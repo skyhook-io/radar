@@ -62,8 +62,9 @@ type exportExtras struct {
 
 type imageMeta struct {
 	digest, os string
-	// osEOL is the os_end_of_life cell: yes, no, or blank when the report
-	// names no OS.
+	// osEOL is the os_end_of_life cell: yes or no as the report states
+	// it, blank when it doesn't (Trivy writes nothing for "no" and for an
+	// OS it has no end-of-life data for).
 	osEOL   string
 	scanner Scanner
 	// scanned is the oldest of the reports merged for the image: the row
@@ -83,7 +84,7 @@ func (j *rollup) imageMetas() map[string]imageMeta {
 	for id, agg := range j.images {
 		r := agg.report
 		meta := imageMeta{digest: r.digest, os: r.os, scanned: agg.oldestScan()}
-		if r.osKnown {
+		if r.osEOLKnown {
 			meta.osEOL = yesNo(r.osEOL)
 		}
 		meta.scanner = r.scanner

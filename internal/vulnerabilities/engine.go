@@ -28,13 +28,14 @@ type report struct {
 	digest   string
 	os       string
 	osFamily string
-	// osKnown is whether the report has an OS block; osEOL is its eosl,
-	// which Trivy omits when false.
-	osKnown   bool
-	osEOL     bool
-	scanner   Scanner
-	scannedAt time.Time
-	findings  []Finding
+	// osEOL is the report's eosl. Trivy omits it when false, which is
+	// also what it writes for an OS it has no end-of-life data for, so
+	// only an eosl the report states is known (osEOLKnown).
+	osEOL      bool
+	osEOLKnown bool
+	scanner    Scanner
+	scannedAt  time.Time
+	findings   []Finding
 	// unread is true when the findings budget ran out before this report.
 	unread bool
 }
@@ -67,8 +68,7 @@ func reportHeader(u *unstructured.Unstructured) (report, bool) {
 	if osInfo, _ := body["os"].(map[string]any); osInfo != nil {
 		r.osFamily = str(osInfo["family"])
 		r.os = strings.TrimSpace(r.osFamily + " " + str(osInfo["name"]))
-		r.osEOL, _ = osInfo["eosl"].(bool)
-		r.osKnown = r.os != "" || r.osEOL
+		r.osEOL, r.osEOLKnown = osInfo["eosl"].(bool)
 	}
 	if sc, _ := body["scanner"].(map[string]any); sc != nil {
 		r.scanner = Scanner{Name: str(sc["name"]), Version: str(sc["version"])}

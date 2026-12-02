@@ -177,8 +177,10 @@ func TestExportReportFields(t *testing.T) {
 		byImage[r["image"]] = r
 	}
 	for image, want := range map[string]map[string]string{
-		"acme/old:1":     {"os": "debian 10.4", "os_end_of_life": "yes", "scanner": "Trivy", "scanner_version": "0.76.1"},
-		"acme/new:1":     {"os": "debian 11", "os_end_of_life": "no", "scanner": "", "scanner_version": ""},
+		"acme/old:1": {"os": "debian 10.4", "os_end_of_life": "yes", "scanner": "Trivy", "scanner_version": "0.76.1"},
+		// No eosl in the report: Trivy writes the same for "no" and for an
+		// OS it has no end-of-life data for, so the cell stays empty.
+		"acme/new:1":     {"os": "debian 11", "os_end_of_life": "", "scanner": "", "scanner_version": ""},
 		"acme/pending:1": {"os": "", "os_end_of_life": "", "scanner": "", "scanner_version": ""},
 	} {
 		for col, v := range want {
@@ -252,5 +254,15 @@ func TestExportReportFields(t *testing.T) {
 	}
 	if len(workloads) != 2 || workloads["checkout"] != StatusOK || workloads["pending"] != StatusNotScanned {
 		t.Fatalf("workloads, eol only: %v", workloads)
+	}
+}
+
+func TestExportEndOfLifeNoOnlyWhenStated(t *testing.T) {
+	items, targets := reportFieldsFixture()
+	items[1].Object["report"].(map[string]any)["os"] = map[string]any{"family": "debian", "name": "11", "eosl": false}
+	for _, r := range exportRows(t, mustExport(t, items, targets, ViewImage, Filter{}), Filter{}) {
+		if r["image"] == "acme/new:1" && r["os_end_of_life"] != "no" {
+			t.Fatalf("a stated eosl false reads no: %v", r)
+		}
 	}
 }
