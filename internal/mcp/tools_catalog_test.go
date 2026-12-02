@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -285,11 +286,12 @@ func TestToolCatalogContextBudget(t *testing.T) {
 		// query_prometheus's warning that Radar adds no cluster filter in a
 		// multi-cluster store adds 83.
 		// manage_cronjob adds 120 for an optional Job name.
-		// Measured 75,478; retain 33 bytes headroom.
+		// list_vulnerabilities' Known exploited filter adds 121.
+		// Measured 75,805; retain 33 bytes headroom.
 		// Every tool description and schema is sent to each MCP client and spends
 		// its context, so the cap makes any growth a deliberate choice.
 		// Opt-in Service curl and exec remain a separate allowance below.
-		maxCatalogBytes         = 75609
+		maxCatalogBytes         = 75838
 		maxToolDescriptionBytes = 3200
 	)
 
@@ -746,7 +748,7 @@ func TestDiagnoserAllowlistCoversAllReadTools(t *testing.T) {
 		missing = append(missing, tool.Name)
 	}
 	for name := range allowed {
-		if !registered[name] {
+		if !registered[name] && !slices.Contains(investigation.LegacyReadOnlyTools, name) {
 			stale = append(stale, name)
 		}
 	}

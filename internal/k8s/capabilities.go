@@ -280,6 +280,7 @@ type FeatureCapabilities struct {
 	VulnerabilitiesExport   bool `json:"vulnerabilitiesExport"`   // GET /api/vulnerabilities/export
 	RuntimeAdvisoryChecks   bool `json:"runtimeAdvisoryChecks"`   // GET /api/vulnerabilities/java4shell
 	RuntimeAdvisoryProgress bool `json:"runtimeAdvisoryProgress"` // GET /api/vulnerabilities/java4shell/stream
+	VulnerabilityIntel      bool `json:"vulnerabilityIntel"`      // /api/vulnerabilities carries KEV and EPSS when Radar Cloud provides them, and answers kev=1
 	// GET /api/sealedsecrets/controller
 	SealedSecretsController bool `json:"sealedSecretsController"`
 	// GET /api/traefik/routes

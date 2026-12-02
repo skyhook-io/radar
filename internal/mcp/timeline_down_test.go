@@ -68,25 +68,3 @@ func TestIssuesToolSaysWhenRecentChangesCouldNotBeRead(t *testing.T) {
 		t.Fatal("recent_changes_error is empty with no timeline store; the missing feed reads as no changes")
 	}
 }
-
-func TestDashboardSaysWhenRecentChangesCouldNotBeRead(t *testing.T) {
-	installUnavailableDeployment(t)
-	timeline.ResetStore()
-	t.Cleanup(timeline.ResetStore)
-
-	var dashboard mcpDashboard
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		dashboard = buildDashboard(context.Background(), k8s.GetResourceCache(), "shop", false, false)
-		if len(dashboard.Problems) > 0 {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	if len(dashboard.Problems) == 0 {
-		t.Fatal("setup: the dashboard found no problems to look up changes for")
-	}
-	if dashboard.RecentChangesError == "" {
-		t.Fatal("recentChangesError is empty with no timeline store; the missing changes read as none")
-	}
-}

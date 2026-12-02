@@ -223,3 +223,11 @@ func TestRelationshipWarmupBeforeDeferredGateAndAfterReplacement(t *testing.T) {
 	close(gate)
 	<-finished
 }
+
+// Without a cache a built-in kind's state is unknown, not built_in: a rule
+// over it links nothing until Radar holds its objects.
+func TestTypedKindStateWithoutACache(t *testing.T) {
+	if got := typedKindState(nil, "Secret"); got != "unknown" {
+		t.Fatalf("typedKindState(nil) = %q", got)
+	}
+}

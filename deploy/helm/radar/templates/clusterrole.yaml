@@ -254,12 +254,14 @@ rules:
   {{- end }}
 
   {{- if .Values.rbac.traffic }}
-  # Traffic visibility (Hubble/Cilium) - scoped to only the TLS cert secret
+  # Traffic visibility - scoped to the client certificates Radar presents:
+  # Hubble Relay's, and Calico Whisker's for reading Calico Goldmane
   - apiGroups: [""]
     resources:
       - secrets
     resourceNames:
       - hubble-relay-client-certs
+      - whisker-backend-key-pair
     verbs: ["get"]
   {{- end }}
 

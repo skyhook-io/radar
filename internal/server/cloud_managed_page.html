@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open Radar in Radar Cloud</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<style>
+  :root { color-scheme: light dark; --bg: #f6f8fa; --card: #ffffff; --text: #0f172a; --muted: #475569; --border: #e2e8f0; --accent: #0f766e; --accent-text: #ffffff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0b1220; --card: #111a2e; --text: #e2e8f0; --muted: #94a3b8; --border: #1e293b; --accent: #2dd4bf; --accent-text: #042f2e; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 440px; width: 100%; background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 32px; text-align: center; }
+  img { width: 56px; height: 56px; border-radius: 12px; }
+  h1 { font-size: 20px; margin: 16px 0 8px; }
+  p { margin: 0 0 20px; color: var(--muted); }
+  a.button { display: inline-block; padding: 10px 18px; border-radius: 8px; background: var(--accent); color: var(--accent-text); font-weight: 600; text-decoration: none; }
+  a.button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+</style>
+</head>
+<body>
+<main>
+  <img src="images/radar/radar-icon.svg" alt="">
+  <h1>Radar for this cluster is in Radar Cloud</h1>
+  <p>This cluster uses Radar through Radar Cloud, so Radar no longer opens at this address.</p>
+  <a class="button" href="{{.CloudURL}}">Open Radar Cloud</a>
+</main>
+</body>
+</html>

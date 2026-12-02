@@ -6,7 +6,7 @@ import {
   type PrometheusStatus,
 } from "../../api/client";
 import { useNavCustomization } from "../../context/NavCustomization";
-import { unavailableReason } from '../settings/openobserveStatus';
+import { sourceNote, unavailableReason } from '../settings/openobserveStatus';
 import { previousSettingsNote, usePreviousIntegrationSettings } from '../../hooks/usePreviousIntegrationSettings';
 
 const openMetricsSettings = () => window.dispatchEvent(new CustomEvent('radar:open-settings', { detail: { section: 'prometheus' } }));
@@ -34,18 +34,21 @@ function NotConnected({ status, isWorkload }: MetricsNotConnectedProps) {
   const outcome = openObservePath ? discoverMutation.data : undefined;
   const failure = openObservePath ? discoverMutation.error?.message : undefined;
   const notFound = outcome === "none" || outcome === "collector";
+  const offersOpenObserve = !!openObservePath || status?.source?.kind === "openobserve";
+  const reason = status?.error || sourceNote(status?.source);
   return (
     <div className="flex flex-col items-center justify-center py-12 gap-4">
       <WifiOff className="w-10 h-10 text-theme-text-quaternary" />
       <div className="text-center">
         <p className="text-sm text-theme-text-secondary mb-1">
-          {openObservePath ? "No metrics source connected" : "Prometheus not connected"}
+          {offersOpenObserve ? "No metrics source connected" : "Prometheus not connected"}
         </p>
-        <p className="text-xs text-theme-text-tertiary mb-4">
-          {status?.error || (openObservePath
-            ? "Radar can read metrics from Prometheus or OpenObserve."
-            : "Connect to view historical CPU, memory, and network metrics")}
-        </p>
+        {offersOpenObserve ? <>
+          <p className={clsx("text-xs text-theme-text-tertiary", !reason && "mb-4")}>Radar can read metrics from Prometheus or OpenObserve.</p>
+          {reason && <p className="mt-1 mb-4 text-xs text-theme-text-tertiary">{reason}</p>}
+        </> : <p className="text-xs text-theme-text-tertiary mb-4">
+          {reason || "Connect to view historical CPU, memory, and network metrics"}
+        </p>}
         {(notFound || failure) && <p role="status" className="text-sm text-theme-text-secondary mb-4">
           {failure
             ? failure

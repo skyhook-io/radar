@@ -17,7 +17,6 @@ import (
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/meaningfulchanges"
 	"github.com/skyhook-io/radar/internal/readscope"
-	"github.com/skyhook-io/radar/internal/timeline"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/issuesapi"
 	pkgopencost "github.com/skyhook-io/radar/pkg/opencost"
@@ -101,23 +100,6 @@ func recentChangeViewer(ctx context.Context) meaningfulchanges.Viewer {
 // complete, go only to such callers.
 func callerReadsAllNamespaces(ctx context.Context) bool {
 	return filterNamespacesForUser(ctx, nil) == nil
-}
-
-// filterTimelineEventsRBAC is filterRecentChangesRBAC's twin for raw timeline
-// events (the MCP dashboard queries the store directly). Auth off → unchanged.
-func filterTimelineEventsRBAC(ctx context.Context, events []timeline.TimelineEvent) []timeline.TimelineEvent {
-	if pkgauth.UserFromContext(ctx) == nil {
-		return events
-	}
-	authz := mcpChangeAuthorizer(ctx)
-	disc := k8s.BoundOrCurrent(ctx).Discovery()
-	out := events[:0]
-	for _, e := range events {
-		if disc.ChangeReadAllowed(e.Kind, e.APIVersion, e.Namespace, authz) {
-			out = append(out, e)
-		}
-	}
-	return out
 }
 
 // MCP read tools share the cluster-wide resource cache (populated by the pod

@@ -348,6 +348,11 @@ type DynamicCacheConfig struct {
 	// object-count deferral.
 	RequiredWatchKinds []schema.GroupKind
 
+	// ExtraWatchKinds, when set, are required kinds that can change while the
+	// cache runs, such as the kinds user-declared relationship rules read.
+	// Call ReconcileWatches after they change.
+	ExtraWatchKinds func() []schema.GroupKind
+
 	// DynamicClient is the dynamic Kubernetes client used to create informers.
 	DynamicClient dynamic.Interface
 

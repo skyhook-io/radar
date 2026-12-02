@@ -59,6 +59,9 @@ func TestDigestGoldenVectors(t *testing.T) {
 		byName["pod_evict_core_group"] == byName["pod_evict_pending_bypasses_pdb"] {
 		t.Fatalf("expected distinct Pod eviction golden digests for Running vs Pending: %+v", byName)
 	}
+	if byName["node_cordon_cluster_scope"] == "" {
+		t.Fatalf("missing cluster-scoped Node cordon golden digest vector: %+v", byName)
+	}
 }
 
 func TestCanonicalJSONAndDigestInvariants(t *testing.T) {

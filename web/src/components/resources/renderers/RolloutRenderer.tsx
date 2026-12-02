@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { RolloutRenderer as BaseRolloutRenderer } from '@skyhook-io/k8s-ui/components/resources/renderers/RolloutRenderer'
 import {
   useRolloutAction,
@@ -11,9 +12,10 @@ import {
 interface RolloutRendererProps {
   data: any
   onNavigate?: (ref: { kind: string; namespace: string; name: string }) => void
+  sourceSection?: ReactNode
 }
 
-export function RolloutRenderer({ data, onNavigate }: RolloutRendererProps) {
+export function RolloutRenderer({ data, onNavigate, sourceSection }: RolloutRendererProps) {
   const namespace = data?.metadata?.namespace ?? ''
   const name = data?.metadata?.name ?? ''
   const { data: capabilities } = useRolloutCapabilities(namespace, name)
@@ -33,6 +35,7 @@ export function RolloutRenderer({ data, onNavigate }: RolloutRendererProps) {
       analysisRunHistoryError={analysisRunsError}
       revisions={revisions}
       pods={podsResponse?.pods}
+      sourceSection={sourceSection}
     />
   )
 }

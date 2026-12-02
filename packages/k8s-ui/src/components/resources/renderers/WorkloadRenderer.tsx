@@ -54,6 +54,8 @@ interface WorkloadRendererProps {
   rbacData?: RBACSubjectResponse | null
   rbacLoading?: boolean
   rbacError?: Error | null
+  /** A host-rendered Source section shown directly after Status (before Policy / Vulnerabilities). */
+  sourceSection?: ReactNode
   /**
    * Policy findings for this workload. Undefined means the host didn't wire the
    * fetch, so the section is omitted entirely — consumers that skip it get the
@@ -139,7 +141,7 @@ function compactHPASummary(diagnosis: HPADiagnosis): string {
   return diagnosis.summary
 }
 
-export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
+export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, isScalePending, resourceActionAdapter, scaleBlockedBy, scalerDiagnostics, workloadPods, onRequestRefresh, rbacData, rbacLoading, rbacError, sourceSection, policyData, policyLoading, policyError, namespaceLimitRangeNames, vulnerabilitySection }: WorkloadRendererProps) {
   const titleId = useId()
   const status = data.status || {}
   const spec = data.spec || {}
@@ -424,6 +426,7 @@ export function WorkloadRenderer({ kind, data, onNavigate, onViewPods, onScale, 
         </div>
       </DialogPortal>
 
+      {sourceSection}
       {policyData !== undefined && (
         <PolicySection data={policyData} loading={policyLoading} error={policyError} />
       )}

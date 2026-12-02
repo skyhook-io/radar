@@ -325,7 +325,7 @@ func readDynamicResourceGet(ctx context.Context, cache *k8s.ResourceCache, kind,
 	current := func() bool {
 		return cache == conn.ResourceCache() && dynamicCache == conn.DynamicResourceCache() && !dynamicCache.IsStopped()
 	}
-	if k8s.ShouldBypassDynamicInformer(gvr) || (gvr.Group == "apiextensions.k8s.io" && gvr.Resource == "customresourcedefinitions") || (gvr.Group == "apiregistration.k8s.io" && gvr.Resource == "apiservices") {
+	if k8s.ShouldGetDirect(gvr) {
 		resource, err := dynamicCache.GetDirect(ctx, gvr, namespace, name)
 		if !current() {
 			return nil, errReadHandlesChanged

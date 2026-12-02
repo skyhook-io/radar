@@ -255,10 +255,15 @@ func (d *DynamicResourceCache) recentDenial(gvr schema.GroupVersionResource, pre
 	if !ok || d.stopped || time.Since(denial.at) >= deniedScopeTTL {
 		return nil
 	}
-	return noAccessError(gvr, denial.err)
+	return scopeError(gvr, denial.err)
 }
 
-func noAccessError(gvr schema.GroupVersionResource, err error) error {
+// scopeError explains why a kind could not be listed. A walk cut short because
+// the cache stopped is reported as stopped, not as missing access.
+func scopeError(gvr schema.GroupVersionResource, err error) error {
+	if errors.Is(err, context.Canceled) {
+		return fmt.Errorf("stopped listing %s.%s/%s: the cluster connection closed: %w", gvr.Resource, gvr.Group, gvr.Version, err)
+	}
 	return fmt.Errorf("no access to %s.%s/%s: %w", gvr.Resource, gvr.Group, gvr.Version, err)
 }
 
@@ -545,12 +550,12 @@ func (d *DynamicResourceCache) ensureWatchingContext(ctx context.Context, gvr sc
 			if !d.retainAuthProbeFailure(gvr, preferredNS, complete, err) && errors.Is(err, errScopeProbeIncomplete) && preferredNS == "" {
 				d.retainObservation(gvr, DynamicObservationDeferred, "scope_probe_incomplete", true)
 			}
-			return nil, noAccessError(gvr, err)
+			return nil, scopeError(gvr, err)
 		}
 		for _, scopeNS := range scopes {
 			if err := d.startWatchingScope(gvr, scopeNS, keepNamespaceWatches && o.failedOpen); errors.Is(err, errNamespaceWatchesKept) {
 				kept = true
-				return nil, noAccessError(gvr, errScopeProbeIncomplete)
+				return nil, scopeError(gvr, errScopeProbeIncomplete)
 			} else if err != nil {
 				truncated := preferredNS == "" && len(scopes) > 0 && scopes[0] != "" && (!complete || d.config.NamespaceFallbacksTruncated)
 				d.retainObservation(gvr, DynamicObservationDeferred, "watch_start_failed", truncated)
@@ -2950,7 +2955,7 @@ func (d *DynamicResourceCache) onCRDEvent(old, obj any) {
 			return
 		}
 		required := false
-		for _, k := range d.config.RequiredWatchKinds {
+		for _, k := range d.requiredKinds() {
 			if gvr, ok := d.config.Discovery.GetGVRWithGroup(k.Kind, k.Group); ok && key == gvr.Group+"/"+gvr.Resource {
 				required = true
 				break

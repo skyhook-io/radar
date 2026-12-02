@@ -26,10 +26,11 @@ entries:
     verbs: ["get", "patch", "create"]
     scope: Namespaced
     reason: "The standard Argo Workflows install aggregates Workflow writes into admin and edit."
-    source: "internal/server/workflow_stop.go; https://github.com/argoproj/argo-workflows/blob/main/manifests/cluster-install-no-crds/workflow-controller-rbac/workflow-aggregate-roles.yaml"
+    source: "internal/server/workflow_stop.go; internal/resourceactions/workflow_stop.go; https://github.com/argoproj/argo-workflows/blob/main/manifests/cluster-install-no-crds/workflow-controller-rbac/workflow-aggregate-roles.yaml"
     actions:
       - "POST /api/workflows/{namespace}/{name}/stop"
       - "POST /api/workflowtemplates/{namespace}/{name}/submit"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Workflow/stop"
   - group: "argoproj.io"
     resources: ["workflowtemplates"]
     verbs: ["get"]
@@ -49,6 +50,21 @@ entries:
       - "POST /api/flux/{kind}/{namespace}/{name}/sync-with-source"
       - "POST /api/flux/{kind}/{namespace}/{name}/suspend"
       - "POST /api/flux/{kind}/{namespace}/{name}/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/Bucket/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/Bucket/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/Bucket/suspend"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/GitRepository/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/GitRepository/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/GitRepository/suspend"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmChart/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmChart/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmChart/suspend"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmRepository/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmRepository/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/HelmRepository/suspend"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/OCIRepository/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/OCIRepository/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=source.toolkit.fluxcd.io/OCIRepository/suspend"
       - "MCP manage_gitops tool=fluxcd action=reconcile"
       - "MCP manage_gitops tool=fluxcd action=sync-with-source"
       - "MCP manage_gitops tool=fluxcd action=suspend"
@@ -64,6 +80,9 @@ entries:
       - "POST /api/flux/{kind}/{namespace}/{name}/sync-with-source"
       - "POST /api/flux/{kind}/{namespace}/{name}/suspend"
       - "POST /api/flux/{kind}/{namespace}/{name}/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=kustomize.toolkit.fluxcd.io/Kustomization/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=kustomize.toolkit.fluxcd.io/Kustomization/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=kustomize.toolkit.fluxcd.io/Kustomization/suspend"
       - "MCP manage_gitops tool=fluxcd action=reconcile"
       - "MCP manage_gitops tool=fluxcd action=sync-with-source"
       - "MCP manage_gitops tool=fluxcd action=suspend"
@@ -79,6 +98,9 @@ entries:
       - "POST /api/flux/{kind}/{namespace}/{name}/sync-with-source"
       - "POST /api/flux/{kind}/{namespace}/{name}/suspend"
       - "POST /api/flux/{kind}/{namespace}/{name}/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=helm.toolkit.fluxcd.io/HelmRelease/reconcile"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=helm.toolkit.fluxcd.io/HelmRelease/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=helm.toolkit.fluxcd.io/HelmRelease/suspend"
       - "MCP manage_gitops tool=fluxcd action=reconcile"
       - "MCP manage_gitops tool=fluxcd action=sync-with-source"
       - "MCP manage_gitops tool=fluxcd action=suspend"
@@ -93,6 +115,8 @@ entries:
       - "POST /api/flux/{kind}/{namespace}/{name}/reconcile"
       - "POST /api/flux/{kind}/{namespace}/{name}/suspend"
       - "POST /api/flux/{kind}/{namespace}/{name}/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=notification.toolkit.fluxcd.io/Alert/resume"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=notification.toolkit.fluxcd.io/Alert/suspend"
       - "MCP manage_gitops tool=fluxcd action=reconcile"
       - "MCP manage_gitops tool=fluxcd action=suspend"
       - "MCP manage_gitops tool=fluxcd action=resume"
@@ -113,6 +137,7 @@ entries:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
       - "POST /api/workloads/{kind}/{namespace}/{name}/images kind=rollouts"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/restart"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback"
       - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/scale"
       - "MCP manage_rollout action=abort"
       - "MCP manage_rollout action=retry"
@@ -122,6 +147,15 @@ entries:
       - "MCP manage_workload kind=rollout action=restart"
       - "MCP manage_workload kind=rollout action=scale"
       - "MCP manage_workload kind=rollout action=rollback"
+  - group: "argoproj.io"
+    resources: ["rollouts"]
+    verbs: ["get"]
+    scope: Namespaced
+    reason: "Reviewed abort and retry read the Rollout to validate state and guard the status write; they do not require patch on the root Rollout."
+    source: "internal/resourceactions/rollout_abort_retry.go"
+    actions:
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry"
   - group: "argoproj.io"
     resources: ["rollouts/status"]
     verbs: ["patch"]
@@ -134,6 +168,8 @@ entries:
       - "POST /api/rollouts/{namespace}/{name}/{action} action=promote"
       - "POST /api/rollouts/{namespace}/{name}/{action} action=promote-full"
       - "POST /api/rollouts/{namespace}/{name}/{action} action=skip-step"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/abort"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/retry"
       - "MCP manage_rollout action=abort"
       - "MCP manage_rollout action=retry"
       - "MCP manage_rollout action=promote"
@@ -157,6 +193,7 @@ entries:
     source: "pkg/rollouts/revisions.go (Undo)"
     actions:
       - "POST /api/workloads/{kind}/{namespace}/{name}/rollback kind=rollouts"
+      - "POST /api/resource-actions/{group}/{kind}/{verb}/execute action=argoproj.io/Rollout/rollback"
       - "MCP manage_workload kind=rollout action=rollback"
   - group: ""
     resources: ["podtemplates"]

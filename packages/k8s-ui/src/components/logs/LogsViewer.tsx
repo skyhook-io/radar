@@ -9,6 +9,8 @@ import type { LogExportPayload } from '../../utils/log-export'
 import type { LogPalette } from './log-palette'
 import { Tooltip } from '../ui/Tooltip'
 import { useToast } from '../ui/Toast'
+import { AlertTriangle } from 'lucide-react'
+import { toneTextClass } from '../ui/status-tone'
 
 export interface LogsFetchParams {
   container: string
@@ -279,6 +281,14 @@ function PodLogsViewer({
   return (
     <div className="flex h-full min-h-0 flex-col">
     {(fetchError || streamError) && entries.length > 0 && <div role="alert" className="shrink-0 border-b border-theme-border bg-theme-surface px-3 py-2 text-xs text-theme-text-secondary">{fetchError || streamError} · Previously loaded logs remain below.</div>}
+    {/* With lines on screen the empty state can't carry the notice, e.g. why
+        the stream ended. */}
+    {streamNotice && entries.length > 0 && (
+      <div role="status" className="flex shrink-0 items-baseline gap-1.5 border-b border-theme-border bg-theme-elevated px-3 py-1 text-xs text-theme-text-secondary">
+        <AlertTriangle className={`h-3 w-3 shrink-0 self-center ${toneTextClass('degraded')}`} aria-hidden />
+        <span>{streamNotice}</span>
+      </div>
+    )}
     <div className="min-h-0 flex-1">
     <LogCore
       entries={entries}
