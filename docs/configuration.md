@@ -925,7 +925,7 @@ supported; local config persistence is not a replacement for deployment configur
 #### Automatic port-forwarding
 
 Running locally, Radar reaches the services it discovers in a cluster (Prometheus,
-Hubble Relay, Calico Goldmane, Caretta's metrics store, Kubecost, Argo CD, Agent Substrate's API) through a port-forward when
+Hubble Relay, Calico Goldmane, Caretta's metrics store, Kubecost, Argo CD) through a port-forward when
 it can't reach them directly. Each port-forward is a `pods/portforward` request, which
 some clusters audit or alert on.
 
@@ -936,8 +936,11 @@ connection to the Service. Calico, Caretta and Kubecost discovery have no direct
 from your machine. An integration Radar can't reach shows as unavailable and says why.
 For metrics (which Caretta traffic also reads), Kubecost and Argo CD, save the URL
 for that cluster in Settings to use it. Hubble has no URL setting, so it needs a
-direct route to the `hubble-relay` Service. For Agent Substrate, set an endpoint in
-[Settings → Agent Substrate](#agent-substrate-connection).
+direct route to the `hubble-relay` Service.
+
+Agent Substrate's API is reached through a port-forward whenever no endpoint is
+saved; there is no direct attempt first. With port-forwarding off, save an endpoint
+in [Settings → Agent Substrate](#agent-substrate-connection).
 
 Port-forwards you start from the UI, and evidence collection you trigger from the UI
 or an AI agent, still open port-forwards.
@@ -1124,10 +1127,13 @@ you can disconnect it.
   the file on every call, so a rotated token is picked up without reconnecting.
 - **Atespaces** (optional) names up to 64 atespaces to read one by one, for an
   identity that may read them but not list them.
-- **Advanced:** by default Radar port-forwards to Service `ate-system/api` and
-  verifies its certificate against the cluster's trust bundles. An **Endpoint**
-  (`host:port`) dials directly instead, with an optional **CA file** and
-  **Server name**. With `--disable-auto-port-forward`, set an endpoint.
+- **Advanced:** by default Radar port-forwards to Service `ate-system/api`, which
+  needs your Kubernetes access to forward to its Pod, and verifies the server's
+  certificate against Substrate's ClusterTrustBundles in the cluster, which you
+  need access to list. An **Endpoint** (`host:port`) dials directly instead.
+  It still verifies against those bundles unless you give a **CA file** (PEM),
+  and checks the name `api.ate-system.svc` unless you set a **Server name**.
+  With `--disable-auto-port-forward`, set an endpoint.
 
 The choice is saved per context in `~/.radar/substrate.json`. It is a separate
 file from `clusters.json` because older Radar versions reject integration types
@@ -1144,7 +1150,12 @@ On in-cluster Radar and Radar Hub, **Settings → Agent Substrate** is read-only
 it shows the installation's settings and whether you can read. Operators set
 `substrate.api.*` in the Helm chart (see
 [installation settings](in-cluster.md#installation-settings)) or the matching
-`RADAR_SUBSTRATE_*` environment variables. Who may read is described in
+environment variables: `RADAR_SUBSTRATE_API_ENABLED` (default `true`),
+`RADAR_SUBSTRATE_ENDPOINT` (default `api.ate-system.svc:443`),
+`RADAR_SUBSTRATE_SERVER_NAME` (default `api.ate-system.svc`),
+`RADAR_SUBSTRATE_CA_FILE` (a PEM file; unset uses Substrate's ClusterTrustBundles)
+and `RADAR_SUBSTRATE_ATESPACES` (a comma-separated fallback for when listing
+atespaces is denied). Who may read is described in
 [Authentication](authentication.md#agent-substrate-api).
 
 ## Workload metrics overrides by run mode

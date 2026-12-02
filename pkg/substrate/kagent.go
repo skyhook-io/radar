@@ -51,7 +51,10 @@ func MarkKagentSessions(actors []Actor, kagentServed bool) {
 // crashed; kagent 1.0.1 has no button or CLI command for it (later versions
 // add Recover on the chat). Deleting the chat in kagent ("Stop active turns
 // and delete") always works. A standalone sandbox has neither: kagent's
-// SandboxService creates, suspends, resumes and deletes it.
+// SandboxService creates, suspends, resumes and deletes it. Checked live
+// against kagent 1.0.1: after kubectl ate update actor --template,
+// RevertSession answers "runtime Actor identity or template changed", so no
+// step ever offers a kubectl ate move or revert for these actors.
 const (
 	kagentCrashedStep = "These actors look like kagent sessions. Recover each through kagent (its RevertSession API, or Recover on the chat where offered) or delete the chat there, never with kubectl ate."
 	// kagentAside follows a generic step when only some actors are kagent's.

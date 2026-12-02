@@ -37,7 +37,8 @@ const (
 	// CodeTargetChanged: the current Kubernetes target differs from the one the
 	// caller reviewed or the one the settings were saved for.
 	CodeTargetChanged = "targetChanged"
-	// CodeNotInstalled: Service ate-system/api does not exist.
+	// CodeNotInstalled: Service ate-system/api (to port-forward to) or
+	// ServiceAccount ate-system/ate-client (to mint for) does not exist.
 	CodeNotInstalled    = "notInstalled"
 	CodeTLS             = "tls"
 	CodeUnreachable     = "unreachable"
