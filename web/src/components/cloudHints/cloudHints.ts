@@ -29,7 +29,7 @@ export function isCloudHintEntry(value: unknown): value is CloudHintEntry {
 // What a hint was looking at, shown back in the Cloud dialog and used to build
 // the Radar Cloud link that picks up where the person left off: this resource,
 // for the team to open ("share").
-export interface CloudAlertSubject {
+export interface CloudHintSubject {
   intent?: 'share'
   kind: string
   group?: string
@@ -38,7 +38,7 @@ export interface CloudAlertSubject {
   context?: string
 }
 
-function isAlertSubject(value: unknown): value is CloudAlertSubject {
+function isHintSubject(value: unknown): value is CloudHintSubject {
   if (!value || typeof value !== 'object') return false
   const v = value as Record<string, unknown>
   const optionalString = (x: unknown) => x === undefined || typeof x === 'string'
@@ -58,7 +58,7 @@ export type CloudFunnelView = 'pitch' | 'self-managed'
 
 export interface CloudFunnelOpenRequest {
   entry: CloudHintEntry | null
-  alert: CloudAlertSubject | null
+  subject: CloudHintSubject | null
   view: CloudFunnelView
 }
 
@@ -68,16 +68,16 @@ export const OPEN_CLOUD_FUNNEL_EVENT = 'radar:open-cloud-funnel'
 // its dialog, so there is one dialog and one connect flow. The button is
 // mounted whenever Radar runs standalone; embedded hosts never mount it, and
 // every hint checks useCloudHintsEnabled before rendering.
-export function openCloudFunnel(entry?: CloudHintEntry, alert?: CloudAlertSubject, view?: CloudFunnelView) {
-  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, alert, view } }))
+export function openCloudFunnel(entry?: CloudHintEntry, subject?: CloudHintSubject, view?: CloudFunnelView) {
+  window.dispatchEvent(new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry, subject, view } }))
 }
 
 export function readOpenRequest(event: Event): CloudFunnelOpenRequest {
   const detail = event instanceof CustomEvent ? (event.detail as Record<string, unknown> | null) : null
   const entry = isCloudHintEntry(detail?.entry) ? detail.entry : null
-  const alert = entry && isAlertSubject(detail?.alert) ? detail.alert : null
+  const subject = entry && isHintSubject(detail?.subject) ? detail.subject : null
   const view = detail?.view === 'self-managed' ? 'self-managed' : 'pitch'
-  return { entry, alert, view }
+  return { entry, subject, view }
 }
 
 // Entries that are their own campaign rather than one more way into the

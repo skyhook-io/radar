@@ -1,5 +1,5 @@
 import { kindToPluralWithGroup } from '../../utils/navigation'
-import type { CloudAlertSubject } from './cloudHints'
+import type { CloudHintSubject } from './cloudHints'
 
 // Deep links from a Radar that already knows its Radar Cloud cluster.
 
@@ -18,7 +18,7 @@ export function clusterIdFromUrl(url: string | undefined): string | undefined {
 // can open it. The cluster URL may already carry a query (tracking tags),
 // which is kept. Anything that isn't a Radar Cloud cluster page gets no deep
 // link.
-export function cloudResourceUrl(clusterUrl: string, subject: CloudAlertSubject): string | null {
+export function cloudResourceUrl(clusterUrl: string, subject: CloudHintSubject): string | null {
   const clusterId = clusterIdFromUrl(clusterUrl)
   if (!clusterId) return null
   const url = new URL(clusterUrl)

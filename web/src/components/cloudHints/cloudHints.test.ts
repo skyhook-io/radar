@@ -22,36 +22,36 @@ afterEach(() => {
 describe('open request', () => {
   it('accepts a known entry and its subject', () => {
     const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, {
-      detail: { entry: 'share', alert: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' } },
+      detail: { entry: 'share', subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' } },
     })
     expect(readOpenRequest(event)).toEqual({
       entry: 'share',
-      alert: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' },
+      subject: { intent: 'share', kind: 'Pod', name: 'api-1', namespace: 'shop' },
       view: 'pitch',
     })
   })
 
-  it('drops a forged entry, and an alert that arrives without a valid entry', () => {
+  it('drops a forged entry, and a subject that arrives without a valid entry', () => {
     const forged = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, {
-      detail: { entry: '"><script>', alert: { kind: 'Pod', name: 'x' } },
+      detail: { entry: '"><script>', subject: { kind: 'Pod', name: 'x' } },
     })
-    expect(readOpenRequest(forged)).toEqual({ entry: null, alert: null, view: 'pitch' })
+    expect(readOpenRequest(forged)).toEqual({ entry: null, subject: null, view: 'pitch' })
   })
 
   it('drops a malformed subject but keeps the entry', () => {
-    const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry: 'share', alert: { kind: 3 } } })
-    expect(readOpenRequest(event)).toEqual({ entry: 'share', alert: null, view: 'pitch' })
+    const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, { detail: { entry: 'share', subject: { kind: 3 } } })
+    expect(readOpenRequest(event)).toEqual({ entry: 'share', subject: null, view: 'pitch' })
   })
 
   it('drops a subject with an intent it does not know', () => {
     const event = new CustomEvent(OPEN_CLOUD_FUNNEL_EVENT, {
-      detail: { entry: 'share', alert: { intent: 'alert', kind: 'Pod', name: 'api-1' } },
+      detail: { entry: 'share', subject: { intent: 'alert', kind: 'Pod', name: 'api-1' } },
     })
-    expect(readOpenRequest(event).alert).toBeNull()
+    expect(readOpenRequest(event).subject).toBeNull()
   })
 
   it('treats a plain event (the globe button) as no entry', () => {
-    expect(readOpenRequest(new Event(OPEN_CLOUD_FUNNEL_EVENT))).toEqual({ entry: null, alert: null, view: 'pitch' })
+    expect(readOpenRequest(new Event(OPEN_CLOUD_FUNNEL_EVENT))).toEqual({ entry: null, subject: null, view: 'pitch' })
   })
 
   it('knows only the listed entries', () => {

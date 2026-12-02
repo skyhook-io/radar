@@ -310,6 +310,7 @@ describe('Cloud dialog opened from an in-context hint', () => {
     const text = document.body.textContent ?? ''
     expect(text).toContain('Pod api-1')
     expect(text).toContain('namespace shop')
+    expect(text).toContain('Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.')
     expect(text).not.toContain('Meet Radar Cloud')
     expect(new URL(signupLink()!.href).searchParams.get('utm_term')).toBe('share')
     // A feature dialog stays about the feature: no assurance ticks, so no
@@ -335,6 +336,21 @@ describe('Cloud dialog actions for a cluster already in Radar Cloud', () => {
     expect(new URL(link!.href).pathname).toBe('/c/cl_123/resources/deployments')
     expect(new URL(link!.href).searchParams.get('utm_term')).toBe('share')
     expect(document.body.textContent).toContain('Share checkout-api with your team')
+    expect(document.body.textContent).not.toContain('Connecting the cluster lets Radar Cloud store')
+  })
+
+  it('links the cluster, not the resource, when Radar has moved to another context', async () => {
+    connection.state = 'connected'
+    discovery.connected = [{ namespace: 'radar', deployment: 'radar', clusterUrl: 'https://cloud.example/c/cl_123' }]
+    await render()
+    await until(() => expect(document.querySelector('[aria-label="Radar Cloud"]')).not.toBeNull())
+    await act(async () =>
+      openCloudFunnel('share', { intent: 'share', kind: 'Deployment', group: 'apps', name: 'checkout-api', namespace: 'shop', context: 'another-cluster' }),
+    )
+    await until(() => expect(document.body.textContent).toContain('This cluster is already connected to Radar Cloud.'))
+    const links = Array.from(document.querySelectorAll('a'))
+    expect(links.find((a) => a.textContent === 'Open checkout-api in Radar Cloud')).toBeUndefined()
+    expect(new URL(links.find((a) => a.textContent === 'Open in Radar Cloud')!.href).pathname).toBe('/c/cl_123')
   })
 })
 

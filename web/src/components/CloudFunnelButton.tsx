@@ -8,7 +8,7 @@ import { CSS_EASE, DURATION_HOVER_REVEAL_IN, prefersReducedMotion } from '../uti
 import { CloudConnectFlow } from './CloudConnectFlow'
 import { SelfManagedStart } from './SelfManagedStart'
 import {
-  type CloudAlertSubject,
+  type CloudHintSubject,
   type CloudHintEntry,
   OPEN_CLOUD_FUNNEL_EVENT,
   readOpenRequest,
@@ -127,7 +127,7 @@ export function CloudFunnelButton() {
   // was about. Both last for one open: the globe button, or the next hint,
   // starts clean.
   const [entry, setEntry] = useState<CloudHintEntry | null>(null)
-  const [alertSubject, setAlertSubject] = useState<CloudAlertSubject | null>(null)
+  const [subject, setSubject] = useState<CloudHintSubject | null>(null)
   const prepareFailed = handoff?.retryable ?? false
 
   const capabilities = useCapabilities()
@@ -230,9 +230,9 @@ export function CloudFunnelButton() {
   })
 
   const openModal = (event?: Event) => {
-    const request = event ? readOpenRequest(event) : { entry: null, alert: null, view: 'pitch' }
+    const request = event ? readOpenRequest(event) : { entry: null, subject: null, view: 'pitch' }
     setEntry(request.entry)
-    setAlertSubject(request.alert)
+    setSubject(request.subject)
     setOpen(true)
     setSelfManaged(request.view === 'self-managed')
     setSeen(true)
@@ -324,11 +324,14 @@ export function CloudFunnelButton() {
   const tagExit = (exit: ReturnType<typeof exitFor>) => ({ ...exit, href: tag(exit.href) })
   // Opened to share one resource: once Radar knows the Radar Cloud cluster
   // (already connected, or connected just now), the main action goes straight
-  // to that resource in Cloud instead of the cluster's front page.
+  // to that resource in Cloud instead of the cluster's front page. Only while
+  // Radar is still on the subject's context: after a switch, the cluster Radar
+  // knows is another one, and the same name there is a different resource.
   const intentAction = (clusterUrl: string | undefined): { label: string; href: string } | null => {
-    if (!alertSubject || !clusterUrl) return null
-    const href = cloudResourceUrl(clusterUrl, alertSubject)
-    return href ? { label: `Open ${alertSubject.name} in Radar Cloud`, href: tag(href) } : null
+    if (!subject || !clusterUrl) return null
+    if (subject.context && subject.context !== contextName) return null
+    const href = cloudResourceUrl(clusterUrl, subject)
+    return href ? { label: `Open ${subject.name} in Radar Cloud`, href: tag(href) } : null
   }
   const connectedIntent = intentAction(alreadyConnected?.clusterUrl)
   const showFlow = inFlowView && (blocked !== null || prepare.isPending || flowLive)
@@ -423,8 +426,8 @@ export function CloudFunnelButton() {
         ) : (
           <>
             <div className="min-h-0 overflow-y-auto">
-              {alertSubject ? (
-                <ShareBody subject={alertSubject} />
+              {subject ? (
+                <ShareBody subject={subject} connected={lane === 'driver' && !!alreadyConnected} />
               ) : (
                 <PitchBody freeTier={connectInfo.data?.freeTier} />
               )}
@@ -444,7 +447,7 @@ export function CloudFunnelButton() {
               self={inCluster && self.data ? { ...self.data, wizardUrl: self.data.wizardUrl && tag(self.data.wizardUrl) } : undefined}
               alreadyConnected={alreadyConnected && { ...alreadyConnected, clusterUrl: alreadyConnected.clusterUrl && tag(alreadyConnected.clusterUrl) }}
               connectedIntent={connectedIntent}
-              quiet={!!alertSubject}
+              quiet={!!subject}
               connectedCount={alreadyConnected ? (discovered.data?.connected.length ?? 0) : 0}
               discoverPending={discoverPending}
               clustersUrl={tag(`${appUrl}/clusters`)}
@@ -726,7 +729,7 @@ function ModalFooter({
 // sharing it instead of the general pitch. It says where the link works and
 // for whom, and nothing about how the connection works; the footer carries
 // that for the lane.
-function ShareBody({ subject }: { subject: CloudAlertSubject }) {
+function ShareBody({ subject, connected }: { subject: CloudHintSubject; connected: boolean }) {
   const chips = [
     `${subject.kind} ${subject.name}`,
     subject.namespace ? `namespace ${subject.namespace}` : undefined,
@@ -753,6 +756,13 @@ function ShareBody({ subject }: { subject: CloudAlertSubject }) {
         In <b className="font-semibold text-theme-text-primary">Radar Cloud</b>, anyone on your team can open this link. They see what
         their RBAC allows.
       </p>
+      {/* Sharing starts by connecting the whole cluster, so say what that keeps,
+          as the general pitch does. */}
+      {!connected && (
+        <p className="mt-2.5 text-[12.5px] leading-relaxed text-theme-text-tertiary">
+          Connecting the cluster lets Radar Cloud store its event history, changes and investigation results.
+        </p>
+      )}
     </div>
   )
 }
