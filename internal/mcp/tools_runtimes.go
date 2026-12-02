@@ -11,8 +11,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 
+	"github.com/skyhook-io/radar/internal/cloud"
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
+	"github.com/skyhook-io/radar/internal/server"
 )
 
 type runtimeVersionsInput struct {
@@ -88,16 +90,29 @@ func handleGetRuntimeVersions(ctx context.Context, _ *mcp.CallToolRequest, input
 			return secrets
 		},
 	}, images.InventoryOptions{
-		Runtime: input.Runtime,
-		FixedIn: fixedIn,
-		Limit:   input.Limit,
-		// Radar's own registry credentials are the user's own only when
-		// Radar runs on their machine with auth off; in-cluster they belong
-		// to Radar's ServiceAccount, even without auth.
-		RadarCredentials: user == nil && !k8s.IsInCluster(),
+		Runtime:          input.Runtime,
+		FixedIn:          fixedIn,
+		Limit:            input.Limit,
+		RadarCredentials: runtimeRadarCredentials(ctx, user != nil),
 	})
 
 	return toJSONResult(runtimeVersionsResponse{Inventory: inv, Basis: runtimeVersionsBasis, NamespacesWithoutPodAccess: denied})
+}
+
+// runtimeRadarCredentials reports whether get_runtime_versions may fall back to
+// Radar's own registry credentials. Those belong to the caller only on a local
+// loopback listener or stdio with authentication off; in-cluster, on a shared
+// listener, over an authenticated tunnel, or with authentication enabled they
+// belong to the host or Radar's ServiceAccount, not the caller.
+func runtimeRadarCredentials(ctx context.Context, userPresent bool) bool {
+	if userPresent || k8s.IsInCluster() || cloud.IsAuthenticatedTunnelRequest(ctx) {
+		return false
+	}
+	if policy, hasPolicy := server.WorkloadSourcePolicyFromContext(ctx); hasPolicy {
+		return !policy.AuthEnabled && !policy.SharedListener
+	}
+	local, _ := ctx.Value(runtimeLocalCallerKey{}).(bool)
+	return local
 }
 
 // runtimePods returns the Pods the caller may list, and which asked-for
