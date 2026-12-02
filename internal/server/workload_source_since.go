@@ -15,6 +15,8 @@ import (
 	"github.com/skyhook-io/radar/pkg/resourceid"
 )
 
+const runningSinceAnnotationTimeout = 2 * time.Second
+
 // annotateRunningSince dates each image row's digest and names what the
 // container ran before it. The recorded change the Pods were seen starting
 // wins; a Deployment's digest is otherwise dated by its ReplicaSet when that

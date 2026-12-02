@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -41,6 +42,7 @@ import (
 	"github.com/skyhook-io/radar/internal/images"
 	"github.com/skyhook-io/radar/internal/k8s"
 	"github.com/skyhook-io/radar/internal/server"
+	"github.com/skyhook-io/radar/internal/timeline"
 	pkgauth "github.com/skyhook-io/radar/pkg/auth"
 	"github.com/skyhook-io/radar/pkg/gitops"
 	"github.com/skyhook-io/radar/pkg/imagesource"
@@ -1959,4 +1961,99 @@ func TestProjectMCPWorkloadSource_SupersetRunningEvidenceAndBudgetOrder(t *testi
 				len(proj.TemplateContainers), len(proj.ImageSetBy), proj.Images[len(proj.Images)-1].Previous)
 		}
 	})
+}
+
+func TestGetResourceIncludeSource_ExpiredFacetDeadlinePreservesRunningSince(t *testing.T) {
+	var slow atomic.Bool
+	host := newMCPSourceTestRegistry(t, func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if slow.Load() {
+				select {
+				case <-time.After(2 * time.Second):
+				case <-r.Context().Done():
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	digestRef := pushMCPTestOCIImage(t, host, "acme/mcp-slow-since", "v1", map[string]string{
+		"org.opencontainers.image.source":   "https://github.com/acme/mcp-slow-since",
+		"org.opencontainers.image.revision": "dddddddddddddddddddddddddddddddddddddddd",
+	})
+	slow.Store(true)
+
+	dep, rs, pod := makeMCPTestDeploymentAndPod("prod", "slow-since", host+"/acme/mcp-slow-since:v1", digestRef, "node-1")
+	initMCPWorkloadSourceCaches(t, []runtime.Object{dep, rs, pod}, nil)
+
+	timeline.ResetStore()
+	if err := timeline.InitStore(timeline.StoreConfig{Type: timeline.StoreTypeSQLite, Path: filepath.Join(t.TempDir(), "timeline.db")}); err != nil {
+		t.Fatalf("InitStore: %v", err)
+	}
+	t.Cleanup(timeline.ResetStore)
+
+	changedAt := time.Date(2026, 11, 30, 9, 2, 0, 0, time.UTC)
+	oldDigest := host + "/acme/mcp-slow-since@sha256:" + strings.Repeat("0", 64)
+	row := timeline.TimelineEvent{
+		ID:             "slow-since-row",
+		Timestamp:      changedAt,
+		Source:         timeline.SourceInformer,
+		ClusterContext: k8s.ActiveClusterContext(),
+		Kind:           "Deployment",
+		APIVersion:     "apps/v1",
+		Namespace:      "prod",
+		Name:           "slow-since",
+		UID:            string(dep.UID),
+		EventType:      timeline.EventTypeUpdate,
+		Reason:         timeline.ReasonRunningCodeChanged,
+		Diff: &timeline.DiffInfo{Fields: []timeline.FieldChange{{
+			Path: "running.app",
+			OldValue: []k8s.RunningCodeSide{{
+				Digest:   oldDigest,
+				Image:    host + "/acme/mcp-slow-since:v0",
+				Revision: &imagesource.Fact{Value: strings.Repeat("a", 40), Origin: imagesource.OriginOCILabel},
+			}},
+			NewValue: k8s.RunningCodeNewSide{
+				RunningCodeSide: k8s.RunningCodeSide{Digest: digestRef},
+			},
+		}}},
+	}
+	if err := timeline.GetStore().Append(context.Background(), row); err != nil {
+		t.Fatalf("append timeline row: %v", err)
+	}
+
+	prevBudget := mcpWorkloadSourceBudget
+	mcpWorkloadSourceBudget = 80 * time.Millisecond
+	t.Cleanup(func() { mcpWorkloadSourceBudget = prevBudget })
+
+	ctx := context.WithValue(t.Context(), runtimeLocalCallerKey{}, true)
+	res, _, err := handleGetResource(ctx, nil, getResourceInput{
+		Kind:      "Deployment",
+		Namespace: "prod",
+		Name:      "slow-since",
+		Include:   "source",
+		Context:   "none",
+	})
+	if err != nil {
+		t.Fatalf("slow registry should return partial budget_exhausted row, not error: %v", err)
+	}
+	var got struct {
+		Source *mcpWorkloadSource `json:"source"`
+	}
+	if err := json.Unmarshal([]byte(extractText(t, res)), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Source == nil || len(got.Source.Images) != 1 {
+		t.Fatalf("source = %+v, want 1 image row", got.Source)
+	}
+	img := got.Source.Images[0]
+	if img.Unknown != images.SourceUnknownBudgetExhausted {
+		t.Fatalf("unknown = %q, want %q", img.Unknown, images.SourceUnknownBudgetExhausted)
+	}
+	if img.RunningSince != changedAt.Format(time.RFC3339) || img.RunningSinceFrom != images.RunningSinceRecorded {
+		t.Fatalf("runningSince = (%q, %q), want (%q, %q)", img.RunningSince, img.RunningSinceFrom, changedAt.Format(time.RFC3339), images.RunningSinceRecorded)
+	}
+	if img.Previous == nil || img.Previous.Revision != strings.Repeat("a", 40) {
+		t.Fatalf("previous = %+v, want recorded previous revision", img.Previous)
+	}
 }

@@ -475,6 +475,7 @@ func readWorkloadSource(ctx context.Context, cache *k8s.ResourceCache, kind, gro
 		StrictAddressPolicy: strictPolicy,
 		Budget:              mcpWorkloadSourceBudget,
 		Deadline:            facetDeadline,
+		AnnotationContext:   readCtx,
 		RegistryAccess: func(reqCtx context.Context, pod *corev1.Pod) images.RegistryAccess {
 			return mcpRegistryAccess(reqCtx, cache, pod, authEnabled, sharedListener)
 		},

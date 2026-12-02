@@ -74,18 +74,23 @@ func WorkloadSourceTarget(kind, group string) (targetGroup, resource string, ok 
 // WorkloadSourceOptions configures AssembleWorkloadSource for both the REST
 // handler and MCP get_resource include=source.
 type WorkloadSourceOptions struct {
-	Conn                 *k8s.Connection
-	Cache                *k8s.ResourceCache
-	StillCurrent         func() bool
-	Kind                 string
-	Group                string
-	Namespace            string
-	Name                 string
-	ExpectedWorkloadUID  types.UID
-	CanListNodes         func(ctx context.Context) bool
-	StrictAddressPolicy  bool
-	Budget               time.Duration
-	Deadline             time.Time
+	Conn                *k8s.Connection
+	Cache               *k8s.ResourceCache
+	StillCurrent        func() bool
+	Kind                string
+	Group               string
+	Namespace           string
+	Name                string
+	ExpectedWorkloadUID types.UID
+	CanListNodes        func(ctx context.Context) bool
+	StrictAddressPolicy bool
+	Budget              time.Duration
+	Deadline            time.Time
+	// AnnotationContext, when set, is the parent context (before Deadline was
+	// added) used to derive the short post-read annotation timeout so a
+	// budget-exhausted partial read still resolves runningSince/previous while
+	// honoring caller cancellation and connection retirement.
+	AnnotationContext    context.Context
 	RegistryAccess       func(ctx context.Context, pod *corev1.Pod) images.RegistryAccess
 	OwnershipAccess      func(catalog *ownership.Catalog) ownership.Access
 	ExactOwnershipAccess func(catalog *ownership.Catalog) ownership.Access
@@ -242,10 +247,22 @@ func AssembleWorkloadSource(ctx context.Context, opts WorkloadSourceOptions) (*W
 	templateContainers, _ := k8s.WorkloadTemplateContainers(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
 	templateImages, _ := k8s.WorkloadTemplateImages(opts.Cache, canonicalKind, opts.Namespace, opts.Name)
 
-	annotateRunningSince(ctx, opts, imgSources, pods, workloadRef, workloadUID)
+	annotateParent := ctx
+	if opts.AnnotationContext != nil {
+		annotateParent = opts.AnnotationContext
+	}
+	if annotateParent.Err() != nil {
+		return nil, annotateParent.Err()
+	}
+	annotateCtx, cancelAnnotate := context.WithTimeout(annotateParent, runningSinceAnnotationTimeout)
+	defer cancelAnnotate()
+	annotateRunningSince(annotateCtx, opts, imgSources, pods, workloadRef, workloadUID)
 	imageSetBy := readCachedImageSetBy(opts.Cache, workloadRef, workloadUID)
 	if !current() {
 		return nil, ErrWorkloadSourceChanged
+	}
+	if annotateParent.Err() != nil {
+		return nil, annotateParent.Err()
 	}
 
 	return &WorkloadSourceResponse{
