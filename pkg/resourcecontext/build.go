@@ -1534,7 +1534,7 @@ func runsOnCandidate(pod *corev1.Pod, rel *topology.Relationships, extras *topol
 }
 
 func toContextRef(r topology.ResourceRef) ContextRef {
-	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name}
+	return ContextRef{Kind: r.Kind, Group: r.Group, Namespace: r.Namespace, Name: r.Name, Label: r.Label}
 }
 
 // toContextRefs translates a slice of topology.ResourceRef into ContextRefs.

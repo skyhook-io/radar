@@ -866,6 +866,17 @@ interface RelatedResourcesSectionProps {
 // would carry the note.
 const KINDS_WITH_CHILDREN = new Set(['deployments', 'replicasets', 'statefulsets', 'daemonsets', 'jobs', 'cronjobs', 'services', 'rollouts'])
 
+// byRuleLabel groups a rule's links by the rule's label, which is what says
+// what each link means; unlabelled links come first.
+function byRuleLabel(refs: ResourceRef[]): Array<[string, ResourceRef[]]> {
+  const groups = new Map<string, ResourceRef[]>()
+  for (const ref of refs) {
+    const key = ref.label ?? ''
+    groups.set(key, [...(groups.get(key) ?? []), ref])
+  }
+  return [...groups].sort(([a], [b]) => (a === '' ? -1 : b === '' ? 1 : a.localeCompare(b)))
+}
+
 export function RelatedResourcesSection({ relationships, onNavigate, kind, trackedBy }: RelatedResourcesSectionProps) {
   if (!relationships) return null
 
@@ -1021,12 +1032,12 @@ export function RelatedResourcesSection({ relationships, onNavigate, kind, track
         {relationships.dependents && relationships.dependents.length > 0 && (
           <RelationshipGroup label="Required By" refs={dedupeResourceRefs(relationships.dependents)} onNavigate={onNavigate} />
         )}
-        {references.length > 0 && (
-          <RelationshipGroup label="References" refs={dedupeResourceRefs(references)} onNavigate={onNavigate} />
-        )}
-        {referencedBy.length > 0 && (
-          <RelationshipGroup label="Referenced By" refs={dedupeResourceRefs(referencedBy)} onNavigate={onNavigate} />
-        )}
+        {byRuleLabel(references).map(([ruleLabel, refs]) => (
+          <RelationshipGroup key={`references-${ruleLabel}`} label={ruleLabel ? `References · ${ruleLabel}` : 'References'} refs={dedupeResourceRefs(refs)} onNavigate={onNavigate} />
+        ))}
+        {byRuleLabel(referencedBy).map(([ruleLabel, refs]) => (
+          <RelationshipGroup key={`referenced-by-${ruleLabel}`} label={ruleLabel ? `Referenced By · ${ruleLabel}` : 'Referenced By'} refs={dedupeResourceRefs(refs)} onNavigate={onNavigate} />
+        ))}
         {relationships.monitors && relationships.monitors.length > 0 && (
           <RelationshipGroup label="Monitored By" refs={dedupeResourceRefs(relationships.monitors)} onNavigate={onNavigate} />
         )}

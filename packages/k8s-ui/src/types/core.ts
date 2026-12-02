@@ -750,6 +750,8 @@ export interface ResourceRef {
    * was recorded, not that the object exists.
    */
   state?: 'denied' | 'access_unverified'
+  /** What the relationship rule that linked this object says the link means; only on references and referencedBy. */
+  label?: string
 }
 
 // Computed relationships for a resource

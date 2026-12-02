@@ -1986,11 +1986,11 @@ func TestBuildRuleReferencesAreAuthorized(t *testing.T) {
 		"metadata": map[string]any{"name": "checkout", "namespace": "shop"},
 	}}
 	rel := &topology.Relationships{
-		References: []topology.ResourceRef{{Kind: "Service", Namespace: "shop", Name: "checkout-svc"}},
+		References: []topology.ResourceRef{{Kind: "Service", Namespace: "shop", Name: "checkout-svc", Label: "backend"}},
 		Referrers:  []topology.ResourceRef{{Kind: "Pipeline", Group: "platform.acme.io", Namespace: "shop", Name: "release"}},
 	}
 	rc := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel})
-	if len(rc.RuleReferences) != 1 || rc.RuleReferences[0].Name != "checkout-svc" || len(rc.RuleReferrers) != 1 || len(rc.Dependencies) != 0 {
+	if len(rc.RuleReferences) != 1 || rc.RuleReferences[0].Name != "checkout-svc" || rc.RuleReferences[0].Label != "backend" || len(rc.RuleReferrers) != 1 || len(rc.Dependencies) != 0 {
 		t.Fatalf("rule reference context = %+v", rc)
 	}
 	denied := fixtureContext(context.Background(), obj, nil, Options{Relationships: rel, AccessChecker: denyChecker{kind: "Service", namespace: "shop"}})

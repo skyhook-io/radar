@@ -25,6 +25,7 @@ version: 1
 rules:
 - name: backing-service
   source: {group: platform.acme.io, kind: InternalApp}
+  label: backend
   ref: {path: .spec.serviceName, target: {group: "", kind: Service}}
 - name: dependencies
   source: {group: platform.acme.io, kind: InternalApp}
@@ -148,14 +149,18 @@ func TestRelatedResourcesAnswerCustomRules(t *testing.T) {
 	appRef, svcRef := projectionRef(app), projectionRef(svc)
 
 	rel, _ := RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), appRef, app, nil, nil)
-	if !slices.ContainsFunc(rel.References, func(r ResourceRef) bool { return r.Kind == "Service" && r.Name == "checkout-svc" }) {
+	if !slices.ContainsFunc(rel.References, func(r ResourceRef) bool {
+		return r.Kind == "Service" && r.Name == "checkout-svc" && r.Label == "backend"
+	}) {
 		t.Fatalf("app references = %+v, want the Service", rel.References)
 	}
 	if len(rel.Dependencies) > 0 {
 		t.Fatalf("a rule's link is a reference, not a dependency: %+v", rel.Dependencies)
 	}
 	rel, _ = RelationsAnswerWithExtras(s, access, access, ownership.NewView(s, access), svcRef, svc, nil, nil)
-	if !slices.ContainsFunc(rel.Referrers, func(r ResourceRef) bool { return r.Kind == "InternalApp" && r.Name == "checkout" }) {
+	if !slices.ContainsFunc(rel.Referrers, func(r ResourceRef) bool {
+		return r.Kind == "InternalApp" && r.Name == "checkout" && r.Label == "backend"
+	}) {
 		t.Fatalf("service referrers = %+v, want the InternalApp", rel.Referrers)
 	}
 	if len(rel.Dependents) > 0 {

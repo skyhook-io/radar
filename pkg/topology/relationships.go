@@ -414,7 +414,9 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 				rel.Protects = append(rel.Protects, *ref)
 			}
 		case EdgeReferences:
-			rel.References = append(rel.References, *ref)
+			r := *ref
+			r.Label = edge.Label
+			rel.References = append(rel.References, r)
 		case EdgeConfigures:
 			if source := refForNodeID(edge.Source); source != nil && source.Group == "monitoring.coreos.com" && (source.Kind == "ServiceMonitor" || source.Kind == "PodMonitor") {
 				rel.MonitorTargets = append(rel.MonitorTargets, *ref)
@@ -513,7 +515,9 @@ func getRelationshipsWithObject(kind, namespace, name string, obj any, topo *Top
 				}
 			}
 		case EdgeReferences:
-			rel.Referrers = append(rel.Referrers, *ref)
+			r := *ref
+			r.Label = edge.Label
+			rel.Referrers = append(rel.Referrers, r)
 		case EdgeConfigures:
 			if isConfigurationDependency(ref) {
 				rel.Dependencies = appendResourceRef(rel.Dependencies, *ref)

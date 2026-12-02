@@ -222,6 +222,9 @@ type ContextRef struct {
 	// target's existence and state are unknown then. Empty means no qualifier
 	// was recorded, which is not proof the target exists.
 	State string `json:"state,omitempty"`
+	// Label is what the relationship rule that linked this object says the
+	// link means, set only on ruleReferences and ruleReferrers.
+	Label string `json:"label,omitempty"`
 }
 
 // ScalerRef is one scaledBy entry: the scaler's identity plus, when the

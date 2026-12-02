@@ -514,6 +514,9 @@ type ResourceRef struct {
 	// is known then, not whether the target exists or its state. Empty means
 	// no qualifier was recorded, which is not proof the target exists.
 	State string `json:"state,omitempty"`
+	// Label is the label of the relationship rule that linked this object,
+	// set only on References and Referrers.
+	Label string `json:"label,omitempty"`
 }
 
 // The values of ResourceRef.State.

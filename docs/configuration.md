@@ -1445,21 +1445,23 @@ A rule records only that a field of the source names the target. Radar
 draws the link from source to target and lists it as **References** on the
 source and **Referenced By** on the target. It doesn't read more into it: a
 rule's link never appears as a dependency, a backend or management, and it
-never takes part in ownership. Use `label` to say what the link means; it is
-shown on the link in the topology.
+never takes part in ownership. Use `label` to say what the link means; Radar
+shows it on the link in the topology, beside References in Related
+Resources, and to AI agents.
 
 ### Where links appear
 
-- **Related Resources**: References on the source, Referenced By on the
-  target. An object Radar already lists in another section, such as a
-  ScaledObject under Autoscaler, isn't listed again.
+- **Related Resources**: References on the source and Referenced By on the
+  target, named by the rule's label, such as "References · backend". An
+  object Radar already lists in another section, such as a ScaledObject
+  under Autoscaler, isn't listed again.
 - **The resources topology**, as a dotted teal edge with the rule's label. A
-  CRD object is drawn when it links to something
-  already drawn, up to 50 per kind, and only when CRDs are shown. The traffic
+  CRD object is drawn when it links to something already drawn, up to 50 per
+  kind, and only when CRDs are shown. The traffic
   view doesn't draw these links yet, and neither does the resources topology
   for a rule whose source is a built-in kind such as a Deployment.
 - **The AI resource context and MCP tools**, as `ruleReferences` on the source
-  and `ruleReferrers` on the target.
+  and `ruleReferrers` on the target, each with the rule's `label`.
 
 Application grouping doesn't use these rules.
 

@@ -1603,9 +1603,10 @@ a controller has successfully reconciled the dependency.
 
 `ruleReferences` and `ruleReferrers` are the links the org's
 [relationship rules](configuration.md#custom-relationship-rules) declare: what
-the resource names through a rule, and what names it through one. A rule
-records only that a field names an object, so these never stand for a
-dependency, routing or management.
+the resource names through a rule, and what names it through one, each with
+the rule's `label` when it has one. A rule records only that a field names an
+object, so these never stand for a dependency, routing or management; the
+label is the author's word for the link.
 
 In MCP and REST AI resource context, `dependencies`, `dependents`,
 `exposedBy`, `backends`, `selectedBy`, `protects`, `healthChecks`,

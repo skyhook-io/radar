@@ -58,6 +58,14 @@ describe('RelatedResourcesSection relationship rules', () => {
     expect(html).toContain('checkout')
   })
 
+  it('names each rule link by its label', () => {
+    const svc = { kind: 'Service', namespace: 'shop', name: 'checkout-svc', label: 'backend' }
+    const cm = { kind: 'ConfigMap', namespace: 'shop', name: 'checkout-config', label: 'config' }
+    const html = renderToString(<RelatedResourcesSection relationships={{ references: [svc, cm] }} onNavigate={() => {}} />)
+    expect(html).toContain('References · backend')
+    expect(html).toContain('References · config')
+  })
+
   it('leaves out a referrer another group already lists', () => {
     const scaler = { kind: 'ScaledObject', group: 'keda.sh', namespace: 'shop', name: 'web-scaler' }
     const html = renderToString(<RelatedResourcesSection relationships={{ scalers: [scaler], referencedBy: [scaler] }} onNavigate={() => {}} />)
