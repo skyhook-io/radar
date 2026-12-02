@@ -28,6 +28,8 @@ export interface PolicyRuleSummary {
 export interface PolicyDirectionSummary {
   restricted: boolean
   denyAll: boolean
+  /** Some rule has no peers and no ports, so this policy leaves nothing in this direction denied. */
+  allowsAll: boolean
   rules: PolicyRuleSummary[]
 }
 
@@ -66,6 +68,7 @@ function summarizeDirection(rules: unknown, restricted: boolean, peerKey: 'from'
   return {
     restricted,
     denyAll: restricted && list.length === 0,
+    allowsAll: list.some((rule) => isEmptyList(rule?.[peerKey]) && isEmptyList(rule?.ports)),
     rules: list.map((rule, i) => ({
       index: i + 1,
       ports: Array.isArray(rule?.ports) ? rule.ports.map(formatNetworkPolicyPort) : [],
@@ -73,6 +76,8 @@ function summarizeDirection(rules: unknown, restricted: boolean, peerKey: 'from'
     })),
   }
 }
+
+const isEmptyList = (value: unknown) => !Array.isArray(value) || value.length === 0
 
 function isEmptySelector(selector: any): boolean {
   if (!selector || typeof selector !== 'object') return true
