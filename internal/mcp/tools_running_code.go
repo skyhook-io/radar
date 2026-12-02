@@ -17,21 +17,46 @@ import (
 const (
 	mcpRunningCodeMaxEntries = 10
 
-	runningCodeStateNotRead = "not_read"
-	runningCodeStateUnknown = "unknown"
-	runningCodeTagOnly      = "tag_only"
-	runningCodeMore         = "include=source"
+	runningCodeStateNotRead               = "not_read"
+	runningCodeStateUnknown               = "unknown"
+	runningCodeTagOnly                    = "tag_only"
+	runningCodeMore                       = "get_resource include=source"
+	runningCodeScopeOwningWorkloadCohorts = "owning_workload_cohorts"
 )
 
 // mcpRunningCode is get_resource's default, cache-only summary of the commits
 // a workload's containers run. include=source carries the full evidence.
 type mcpRunningCode struct {
+	// Scope is set when runningCode describes an owning workload's cohorts
+	// rather than only the target object (as when diagnose targets a Pod).
+	Scope string `json:"scope,omitempty"`
 	// Workload names the workload described when it is not the object read,
 	// as when diagnose is pointed at one of its Pods.
 	Workload   *resourceid.Ref       `json:"workload,omitempty"`
 	Containers []mcpRunningCodeEntry `json:"containers"`
 	Omitted    int                   `json:"omitted,omitempty"`
 	More       string                `json:"more"`
+}
+
+func runningCodeMoreHint(ref resourceid.Ref) string {
+	if ref.Kind == "" || ref.Name == "" {
+		return runningCodeMore
+	}
+	var b strings.Builder
+	b.WriteString("get_resource kind=")
+	b.WriteString(ref.Kind)
+	if ref.Group != "" && ref.Group != "apps" && ref.Group != "batch" {
+		b.WriteString(" group=")
+		b.WriteString(ref.Group)
+	}
+	if ref.Namespace != "" {
+		b.WriteString(" namespace=")
+		b.WriteString(ref.Namespace)
+	}
+	b.WriteString(" name=")
+	b.WriteString(ref.Name)
+	b.WriteString(" include=source")
+	return b.String()
 }
 
 const (
@@ -173,7 +198,7 @@ func projectMCPRunningCode(resp *server.WorkloadSourceResponse) *mcpRunningCode 
 		}
 	}
 
-	out := &mcpRunningCode{Containers: []mcpRunningCodeEntry{}, More: runningCodeMore}
+	out := &mcpRunningCode{Containers: []mcpRunningCodeEntry{}, More: runningCodeMoreHint(resp.Workload)}
 	for _, name := range order {
 		slots := byName[name]
 		// Pod start times are UTC RFC3339, so they compare as strings. A tie

@@ -564,7 +564,9 @@ func diagnoseWorkload(ctx context.Context, input diagnoseInput, expectedOwner *o
 	if target, ok := runningCodeTarget(ctx, cache, obj, canonicalGroup, canonicalKind, input.Namespace, input.Name); ok {
 		resp.RunningCode, resp.ConfigRevision = readRunningCode(ctx, cache, target.ref.Kind, target.ref.Group, target.ref.Namespace, target.ref.Name, target.uid)
 		if resp.RunningCode != nil && target.owner {
+			resp.RunningCode.Scope = runningCodeScopeOwningWorkloadCohorts
 			resp.RunningCode.Workload = &target.ref
+			resp.RunningCode.More = runningCodeMoreHint(target.ref)
 		}
 	}
 	resp.DNSContext = dnsContextForDiagnose(ctx, cache, obj, pods, resp.LogsCurrent, resp.LogsPrevious, resp.Events)

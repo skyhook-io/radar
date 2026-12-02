@@ -132,8 +132,9 @@ func TestGetResourceRunningCode_CacheOnlyStates(t *testing.T) {
 		t.Fatalf("default get_resource contacted the registry %d times", n)
 	}
 	t.Logf("cold runningCode: %s", mustJSON(t, cold.RunningCode))
-	if cold.RunningCode == nil || cold.RunningCode.More != "include=source" {
-		t.Fatalf("runningCode missing on default read: %s", coldBody)
+	wantMore := "get_resource kind=Deployment namespace=prod name=shop include=source"
+	if cold.RunningCode == nil || cold.RunningCode.More != wantMore {
+		t.Fatalf("runningCode missing or bad more hint on default read (want %q): %s", wantMore, coldBody)
 	}
 	if e := runningCodeEntryByName(t, cold.RunningCode, "app"); e.State != "not_read" || e.Commit != "" || e.Unverified != nil {
 		t.Fatalf("cold app = %+v, want not_read", e)
@@ -440,6 +441,13 @@ func TestDiagnoseRunningCode(t *testing.T) {
 		if got.RunningCode == nil || got.RunningCode.Workload != nil {
 			t.Fatalf("runningCode = %s, want present without a workload name", mustJSON(t, got.RunningCode))
 		}
+		wantMore := "get_resource kind=Deployment namespace=prod name=api include=source"
+		if got.RunningCode.More != wantMore {
+			t.Fatalf("more = %q, want %q", got.RunningCode.More, wantMore)
+		}
+		if strings.Contains(mustJSON(t, got.RunningCode), `"scope"`) {
+			t.Fatalf("workload diagnose should not emit pod-owner scope: %s", mustJSON(t, got.RunningCode))
+		}
 		if e := runningCodeEntryByName(t, got.RunningCode, "app"); e.Since != "2026-11-29T08:00:00Z" {
 			t.Fatalf("app = %+v", e)
 		}
@@ -447,10 +455,22 @@ func TestDiagnoseRunningCode(t *testing.T) {
 
 	t.Run("a Pod carries its Deployment's, named", func(t *testing.T) {
 		got := diagnose(t, local, "pod", pod.Name)
-		t.Logf("runningCode: %s", mustJSON(t, got.RunningCode))
+		rawRC := mustJSON(t, got.RunningCode)
+		t.Logf("runningCode: %s", rawRC)
 		want := resourceid.NewRef("apps", "Deployment", "prod", "api")
 		if got.RunningCode == nil || got.RunningCode.Workload == nil || *got.RunningCode.Workload != want {
-			t.Fatalf("runningCode = %s, want the Deployment's", mustJSON(t, got.RunningCode))
+			t.Fatalf("runningCode = %s, want the Deployment's", rawRC)
+		}
+		wantMore := "get_resource kind=Deployment namespace=prod name=api include=source"
+		if got.RunningCode.More != wantMore {
+			t.Fatalf("more = %q, want %q", got.RunningCode.More, wantMore)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal([]byte(rawRC), &decoded); err != nil {
+			t.Fatal(err)
+		}
+		if decoded["scope"] != "owning_workload_cohorts" {
+			t.Fatalf("scope = %v, want owning_workload_cohorts (%s)", decoded["scope"], rawRC)
 		}
 	})
 
@@ -689,5 +709,36 @@ func TestMCPRunningCodeCompactCommitNewestAndNotRead(t *testing.T) {
 	})
 	if warmEntry.State != "" || warmEntry.Unverified == nil || warmEntry.Unverified.Value != "20260412" || warmEntry.Unverified.Reason != runningCodeTagOnly {
 		t.Fatalf("warm tag candidate = %+v, want unverified tag_only 20260412", warmEntry)
+	}
+}
+
+func TestRunningCodeMoreHint(t *testing.T) {
+	cases := []struct {
+		name string
+		ref  resourceid.Ref
+		want string
+	}{
+		{
+			name: "built-in apps workload omits group",
+			ref:  resourceid.NewRef("apps", "Deployment", "prod", "api"),
+			want: "get_resource kind=Deployment namespace=prod name=api include=source",
+		},
+		{
+			name: "CRD workload includes group",
+			ref:  resourceid.NewRef("argoproj.io", "Rollout", "prod", "web"),
+			want: "get_resource kind=Rollout group=argoproj.io namespace=prod name=web include=source",
+		},
+		{
+			name: "empty ref falls back to generic hint",
+			ref:  resourceid.Ref{},
+			want: "get_resource include=source",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := runningCodeMoreHint(tc.ref); got != tc.want {
+				t.Fatalf("runningCodeMoreHint(%+v) = %q, want %q", tc.ref, got, tc.want)
+			}
+		})
 	}
 }
