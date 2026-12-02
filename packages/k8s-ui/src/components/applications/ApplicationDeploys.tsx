@@ -34,13 +34,6 @@ export interface ApplicationDeploysProps {
   /** How far the recorded code changes reach, from the host's timeline. */
   codeChangesNote?: ReactNode;
   historyBoundary?: DeploysHistoryBoundary | null;
-  /** The time from which the listed code rows are every running-code change
-   *  of the app's workloads. Only a delivery after it can say the running
-   *  code didn't change; one before it says the code wasn't recorded. Omit
-   *  when the host can't date it: no delivery then says "unchanged". */
-  codeRecordedFrom?: number | null;
-  /** The current time; tests pass a fixed one. */
-  now?: number;
 }
 
 export interface ArgoSyncDetailsProps {
@@ -53,13 +46,11 @@ export interface ArgoSyncDetailsProps {
 export const ArgoSyncDetailsContext = createContext<ComponentType<ArgoSyncDetailsProps> | null>(null);
 
 /** What a delivery did to the running code: it shipped the code rows nested
- *  under it; Radar was recording and saw no change once its rollout had time
- *  to settle; or it predates what Radar recorded. */
-export type DeliveryCodeNote = "shipped" | "unchanged" | "not_recorded";
+ *  under it, or it predates what Radar recorded. */
+export type DeliveryCodeNote = "shipped" | "not_recorded";
 
 const CODE_NOTE_TEXT: Record<DeliveryCodeNote, string> = {
   shipped: "shipped code",
-  unchanged: "running code unchanged",
   not_recorded: "code not recorded",
 };
 
@@ -238,7 +229,7 @@ type DeployItem =
   | { type: "record"; key: string; time: number; record: AppHistoryAnchor }
   | { type: "code"; key: string; time: number; change: AppCodeChange };
 
-export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary, codeRecordedFrom, now = Date.now() }: ApplicationDeploysProps) {
+export function ApplicationDeploys({ records, source, partialSources, unavailable, loading, onOpenSource, codeChanges, multiWorkload, codeChangesNote, historyBoundary }: ApplicationDeploysProps) {
   // Newest first. Deliveries without a time keep their order after timed rows.
   // Keys stay stable as new deliveries arrive (an open row stays open); a
   // repeated record gets its occurrence number.
@@ -261,42 +252,16 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     ...(codeChanges ?? []).map((change): DeployItem => ({ type: "code", key: change.id, time: Date.parse(change.timestamp), change })),
   ].sort((a, b) => (b.time === a.time ? 0 : b.time > a.time ? 1 : -1));
   const manager = managerOf(source);
-  const exactCodeTimes = items
-    .filter((x) => x.type === "code" && !x.change.approximateTime && Number.isFinite(x.time))
-    .map((x) => x.time);
-  const recordedFrom = codeRecordedFrom != null && Number.isFinite(codeRecordedFrom) ? codeRecordedFrom : undefined;
   const boundaryAt = historyBoundary && Number.isFinite(historyBoundary.atMs) ? historyBoundary.atMs : undefined;
-  const recordingStart = Math.max(boundaryAt ?? -Infinity, recordedFrom ?? -Infinity);
-  const recordingBoundary = Number.isFinite(recordingStart) ? recordingStart : undefined;
-  // A rebuilt change with an approximate time happened between its lower-bound
-  // time and when recording began (or a newer exact code row), so it only
-  // blocks "unchanged" within that window.
-  const approximateWindows = (codeChanges ?? [])
-    .filter((c) => c.approximateTime)
-    .map((c) => Date.parse(c.timestamp))
-    .filter(Number.isFinite)
-    .map((start) => {
-      let end = Infinity;
-      if (recordingBoundary !== undefined && recordingBoundary > start) end = recordingBoundary;
-      for (const ct of exactCodeTimes) {
-        if (ct > start && ct < end) end = ct;
-      }
-      return [start, end] as const;
-    });
   const noteFor = (group: DeployGroup): DeliveryCodeNote | undefined => {
     if (!manager || !group.record) return undefined;
     if (group.nested.length > 0) return "shipped";
     const t = group.record.time;
     if (!Number.isFinite(t)) return undefined;
-    if ((boundaryAt !== undefined && t < boundaryAt) || (recordedFrom !== undefined && t < recordedFrom)) return "not_recorded";
-    if (recordedFrom === undefined || now - t < SETTLE_MS) return undefined;
-    if (approximateWindows.some(([start, end]) => t >= start && t < end)) return undefined;
-    // A change this delivery may have caused can stand alone (another change
-    // came between them): then it isn't a delivery that changed nothing.
-    if (exactCodeTimes.some((ct) => Math.abs(ct - t) <= NEST_WINDOW_MS)) return undefined;
-    return "unchanged";
+    if (boundaryAt !== undefined && t < boundaryAt) return "not_recorded";
+    return undefined;
   };
-  const rows = collapseRuns(groupBySync(items, manager), noteFor, recordingBoundary);
+  const rows = collapseRuns(groupBySync(items, manager), noteFor, boundaryAt);
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6">
       <section className="overflow-hidden rounded-lg border border-theme-border bg-theme-surface">
@@ -312,8 +277,8 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
           const time = rowTime(row);
           // One divider, above the first row older than the boundary, and only
           // when such a row exists: a recent-only list says nothing.
-          const firstOlder = historyBoundary != null && time < historyBoundary.atMs &&
-            rows.findIndex((r) => rowTime(r) < historyBoundary.atMs) === i;
+          const firstOlder = boundaryAt !== undefined && time < boundaryAt &&
+            rows.findIndex((r) => rowTime(r) < boundaryAt) === i;
           const node = row.kind === "run" ? (
             <DeliveryRun key={row.groups[0].record.key} groups={row.groups} note={row.note} source={source} onOpenSource={onOpenSource} />
           ) : row.group.record ? (
@@ -326,7 +291,7 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
         );
           if (!firstOlder) return node;
           return [
-            <Tooltip key={`boundary-${historyBoundary!.atMs}`} content={historyBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
+            <Tooltip key={`boundary-${boundaryAt}`} content={historyBoundary!.tooltip} wrapperClassName="block" wrapperStyle={FULL_WIDTH}>
               <div role="separator" tabIndex={0} aria-label={historyBoundary!.label} data-history-boundary="" className="flex w-full items-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent gap-2 border-b border-theme-border bg-theme-base px-4 py-1 text-xs text-theme-text-tertiary before:flex-1 before:border-t before:border-dashed before:border-theme-border after:flex-1 after:border-t after:border-dashed after:border-theme-border">
                 {historyBoundary!.label}
               </div>
@@ -339,9 +304,6 @@ export function ApplicationDeploys({ records, source, partialSources, unavailabl
     </div>
   );
 }
-
-// A delivery's rollout needs a moment before "unchanged" can be said of it.
-const SETTLE_MS = 5 * 60 * 1000;
 
 type RecordGroup = Extract<DeployGroup, { record: object }>;
 type DeployRow =

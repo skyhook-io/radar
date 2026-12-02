@@ -1650,7 +1650,6 @@ func advertisedFeatures() k8s.FeatureCapabilities {
 		PolicyResource:               true,
 		WorkloadHistory:              true,
 		WorkloadSource:               true,
-		RunningCodeHistory:           true,
 		CNPGWorkspace:                true,
 		CNPGProtectionSetup:          true,
 		CNPGPostureChecks:            true,
